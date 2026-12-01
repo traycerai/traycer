@@ -24,10 +24,10 @@ import {
   DesktopStateTestMain,
 } from "./desktop-state-test-bridge";
 import {
-  installRealDraftImages,
   realDraftImagesMain,
   type RealDraftImagesMain,
 } from "@/lib/composer/__tests__/real-draft-images-main";
+import { launchDesktopDraftWindow } from "./desktop-draft-window";
 
 const COMPOSER_KEY = "traycer-gui-app:composer-drafts-by-task";
 const ACCOUNT_A = "account-a";
@@ -146,16 +146,7 @@ async function openDraftWindowWithImages(
   windowId: string,
   images: RealDraftImagesMain | null,
 ): Promise<DraftWindow> {
-  vi.resetModules();
-  if (images === null) {
-    Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
-  } else {
-    installRealDraftImages(images, windowId);
-  }
-  const entry = await import("../../../../preferences");
-  const folded = entry.foldDraftsForDesktopImport(window.localStorage);
-  await entry.openDesktopPreferences(main.openWindow(windowId));
-  await entry.adoptFoldedDraftSources(window.localStorage, folded);
+  await launchDesktopDraftWindow(main, windowId, images);
   return {
     composer: await import("@/stores/composer/composer-draft-store"),
     bots: await import("@/stores/bots/bot-drafts-store"),

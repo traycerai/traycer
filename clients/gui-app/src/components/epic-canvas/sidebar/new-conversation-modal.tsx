@@ -102,6 +102,7 @@ import {
 import type { FileNodeSettle } from "@/lib/composer/file-attachment-upload";
 import { useDraftsPutFileBlob } from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
 import { useComposerPendingImageIngest } from "@/hooks/composer/use-composer-pending-image-ingest";
+import { useEditorEmptiesOnClear } from "@/hooks/composer/use-editor-empties-on-clear";
 import {
   mentionRootsFromWorktreeIntent,
   useWorkspaceMentionRoots,
@@ -1382,6 +1383,20 @@ export function NewConversationModalBody(props: {
     runPendingImageJob: paste.runPendingImageJob,
     draftId: null,
   });
+  const catchUpOnClear = useEditorEmptiesOnClear(editorRef, () => {
+    const patch =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+    return {
+      content: patch?.content ?? seed.content,
+      selection: patch?.selection ?? null,
+    };
+  });
+  // A clear applied while the editor was being created removed the draft it
+  // was created from: it starts afresh before its pending images are read.
+  const handleEditorReady = useCallback(() => {
+    catchUpOnClear();
+    reingestPendingImages();
+  }, [catchUpOnClear, reingestPendingImages]);
   const attachmentPending = composerAttachmentsHoldSend(
     paste,
     hasPendingFileAttachment,
@@ -2726,7 +2741,7 @@ export function NewConversationModalBody(props: {
         // A draft restored into this modal can already carry a pending b64 node
         // (the editor is created with `initialContent` and fires no document
         // change for it), so the sweep runs once the handle exists as well.
-        onEditorReady={reingestPendingImages}
+        onEditorReady={handleEditorReady}
         // No terminal surface: a sign-in terminal tile is bound to the TAB's
         // host, while this composer creates on a placement-resolved host that
         // may be another machine, and this modal sits above the canvas the tile

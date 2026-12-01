@@ -7,6 +7,8 @@ import {
 } from "@/stores/home/draft-runtime-registry";
 import * as landingDraftContent from "@/stores/home/landing-draft-content";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import { openDesktopPreferences } from "@/lib/persist/preference-storage";
 
 const PLACEMENT: DraftSubmissionPlacement = {
   refKey: "draft:test",
@@ -610,5 +612,27 @@ describe("DraftRuntimeRegistry", () => {
       new Set(["live-hash"]),
     );
     expect(draftRuntimeRegistry.liveContents()).toEqual([seeded]);
+  });
+
+  // Owner ruling for unsent drafts: "Clear them in every window".
+  it("drops every runtime when its window hears another window's Clear, writing nothing and rooting no image it held", async () => {
+    const main = await DesktopStateTestMain.create();
+    try {
+      await openDesktopPreferences(main.bridge);
+      useLandingDraftStore.getState().createDraftWithId("draft-a", null);
+      const runtime = draftRuntimeRegistry.attach("draft-a");
+      if (runtime === null) throw new Error("expected keyed draft runtime");
+      runtime.setSnapshot(imageContent("cleared-hash"), null);
+      expect(draftRuntimeRegistry.liveImageRoots()).toContain("cleared-hash");
+
+      await main.service.clear({ requestId: "clear" });
+      vi.advanceTimersByTime(300);
+
+      expect(draftRuntimeRegistry.liveImageRoots()).toEqual(new Set());
+      expect(draftRuntimeRegistry.getOrHydrate("draft-a")).toBeNull();
+      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    } finally {
+      await main.close();
+    }
   });
 });

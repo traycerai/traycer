@@ -84,6 +84,7 @@ import type { UseMutationResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { DraftsPutBlobResponseV12 } from "@traycer/protocol/host/drafts/schemas";
 import { usePutFileBlob } from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
+import { subscribeAppliedClear } from "@/lib/persist/preference-storage";
 
 export const IMAGE_MIME_PREFIX = "image/";
 /**
@@ -398,7 +399,9 @@ async function runImageIngest<Attrs>(
     const result = await imageIngest.convert(files, signal);
     release = result.release;
     const converted = result.attrs;
-    if (converted.length === 0) return;
+    // An ended job places nothing it read: a clear may have emptied the
+    // draft it was filling meanwhile.
+    if (converted.length === 0 || signal.aborted) return;
     const acceptedCount = Math.min(
       converted.length,
       Math.max(0, insertion.insert(converted)),
@@ -1010,6 +1013,17 @@ export function useComposerPasteEvents<Attrs>(args: {
       controllers.clear();
     };
   }, []);
+
+  // A clear in any window removed the draft every image job here was
+  // filling: each ends at once, so none places what it read into the draft
+  // that replaced it.
+  useEffect(
+    () =>
+      subscribeAppliedClear(() => {
+        controllersRef.current.forEach((controller) => controller.abort());
+      }),
+    [],
+  );
 
   const trackPendingImageJob = useCallback(
     (job: (signal: AbortSignal) => Promise<void>) => {

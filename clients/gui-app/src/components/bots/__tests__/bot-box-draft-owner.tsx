@@ -10,6 +10,7 @@ import {
   BotMessageComposer,
   type BotComposerEdit,
 } from "@/components/bots/bot-message-composer";
+import type { BotImageReach } from "@/hooks/bots/use-bot-send-version";
 import { NO_BOT_REPLY } from "@/components/bots/__tests__/bot-box-test-support";
 import { BotTestRunnerHost } from "@/components/bots/__tests__/bot-test-runner-host";
 import {
@@ -29,6 +30,7 @@ import {
 function Box(props: {
   readonly conversation: string;
   readonly edit: BotComposerEdit | null;
+  readonly imageReach: BotImageReach;
 }): ReactNode {
   const failure = useBotSendFailure();
   // The edit lives with the owner, as the thread panel keeps it: the box's
@@ -45,7 +47,7 @@ function Box(props: {
         threadId={null}
         announcementId={null}
         sendable
-        imageReach="none"
+        imageReach={props.imageReach}
         placeholder={OWNER_LABEL}
         label={OWNER_LABEL}
         testId="bot-channel-composer"
@@ -98,6 +100,7 @@ function OwnerBoxWith(props: {
   readonly initial: string;
   readonly before: ReactNode;
   readonly edit: BotComposerEdit | null;
+  readonly imageReach: BotImageReach;
 }): ReactNode {
   const [conversation, setConversation] = useState(props.initial);
   return (
@@ -112,13 +115,38 @@ function OwnerBoxWith(props: {
       >
         Switch
       </button>
-      <Box conversation={conversation} edit={props.edit} />
+      <Box
+        conversation={conversation}
+        edit={props.edit}
+        imageReach={props.imageReach}
+      />
     </BotIdentityContext>
   );
 }
 
 export function OwnerBox(props: { readonly initial: string }): ReactNode {
-  return <OwnerBoxWith initial={props.initial} before={null} edit={null} />;
+  return (
+    <OwnerBoxWith
+      initial={props.initial}
+      before={null}
+      edit={null}
+      imageReach="none"
+    />
+  );
+}
+
+/** The box on a bot whose host takes the images a message carries. */
+export function OwnerBoxTakingImages(props: {
+  readonly initial: string;
+}): ReactNode {
+  return (
+    <OwnerBoxWith
+      initial={props.initial}
+      before={null}
+      edit={null}
+      imageReach="delivered"
+    />
+  );
 }
 
 /** The box, with a second writer of the drafts store standing before it (`SecondMover`). */
@@ -131,6 +159,7 @@ export function OwnerBoxWithSecondMover(props: {
     <OwnerBoxWith
       initial={props.initial}
       edit={null}
+      imageReach="none"
       before={
         <SecondMover
           boxKey={props.initial}
@@ -148,6 +177,11 @@ export function OwnerBoxEditing(props: {
   readonly edit: BotComposerEdit;
 }): ReactNode {
   return (
-    <OwnerBoxWith initial={props.initial} before={null} edit={props.edit} />
+    <OwnerBoxWith
+      initial={props.initial}
+      before={null}
+      edit={props.edit}
+      imageReach="none"
+    />
   );
 }

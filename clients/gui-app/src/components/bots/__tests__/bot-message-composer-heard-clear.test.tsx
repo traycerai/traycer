@@ -1,0 +1,229 @@
+/**
+ * The bot message box in a desktop window that hears another window's Clear
+ * local app state. Owner rulings: "All windows show the clear" and, for
+ * unsent drafts, "Clear them in every window". The REAL box over the real
+ * drafts store, served by a main process the clear runs in.
+ */
+import {
+  botMentionHostClientMock,
+  emptyBotMentionHostListsMock,
+} from "@/components/bots/__tests__/bot-mention-host-test-support";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import type {
+  BotConversationSendRequest,
+  BotConversationSendResponse,
+} from "@traycer/protocol/host/bot/conversation-schemas";
+import type { ImagePreparationSession } from "@/lib/composer/composer-image-preparation";
+import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import { launchDesktopDraftWindow } from "@/lib/persist/__tests__/desktop-draft-window";
+import {
+  BOT_ID,
+  CHANNEL,
+  IMAGE_B64,
+  OWNER_LABEL,
+  TEST_USER_ID,
+} from "@/stores/bots/__tests__/bot-box-draft-persist-support";
+
+const mocks = vi.hoisted(() => ({
+  /** Each send the box made, settled by the case. */
+  sends: [] as Array<PromiseWithResolvers<BotConversationSendResponse>>,
+  /** While set, an image's preparation waits for it before it starts. */
+  preparationGate: null as Promise<void> | null,
+}));
+
+vi.mock(
+  "@/hooks/host/use-host-client-for-host-id",
+  () => botMentionHostClientMock,
+);
+vi.mock(
+  "@/hooks/bots/use-environment-host-lists-query",
+  () => emptyBotMentionHostListsMock,
+);
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => ({ stub: "tab-host-client" }),
+}));
+vi.mock("@/hooks/bots/use-bot-mutations", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/bots/use-bot-mutations")>()),
+  useBotConversationSendMutation: () => ({
+    mutateAsync: (_request: BotConversationSendRequest) => {
+      const send = Promise.withResolvers<BotConversationSendResponse>();
+      mocks.sends.push(send);
+      return send.promise;
+    },
+    isPending: false,
+  }),
+}));
+vi.mock("@/lib/composer/composer-image-preparation", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/lib/composer/composer-image-preparation")
+    >();
+  return {
+    ...actual,
+    createComposerImagePreparationSession: (): ImagePreparationSession => {
+      const session = actual.createComposerImagePreparationSession();
+      return {
+        prepare: async (args) => {
+          if (mocks.preparationGate !== null) await mocks.preparationGate;
+          return session.prepare(args);
+        },
+      };
+    },
+  };
+});
+
+const FAILED_POST = {
+  requestId: "request-failed",
+  text: "Original failed post",
+  content: null,
+  held: [],
+};
+
+let main: DesktopStateTestMain | null = null;
+let cleanup: () => void = () => {};
+
+beforeEach(() => {
+  window.localStorage.clear();
+  installFreshIndexedDb();
+  mocks.sends.length = 0;
+  mocks.preparationGate = null;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+});
+
+afterEach(async () => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  await main?.close();
+  main = null;
+});
+
+type Owner = typeof import("@/components/bots/__tests__/bot-box-draft-owner");
+
+/** The box `render` mounts, in a desktop window over a main process. */
+async function openBox(render: (owner: Owner) => ReactNode) {
+  const clearing = await DesktopStateTestMain.create();
+  main = clearing;
+  await launchDesktopDraftWindow(clearing, "w2", null);
+  const { useBotDraftsStore } = await import("@/stores/bots/bot-drafts-store");
+  const { botBoxDraftsKey } = await import("@/lib/persist");
+  useBotDraftsStore.persist.setOptions({ name: botBoxDraftsKey(TEST_USER_ID) });
+  await useBotDraftsStore.persist.rehydrate();
+  const rtl = await import("@testing-library/react");
+  const owner = await import("@/components/bots/__tests__/bot-box-draft-owner");
+  const box = await import("@/components/bots/__tests__/bot-box-test-support");
+  const query = await import("@tanstack/react-query");
+  cleanup = rtl.cleanup;
+  rtl.render(
+    <query.QueryClientProvider client={new query.QueryClient()}>
+      {render(owner)}
+    </query.QueryClientProvider>,
+  );
+  await rtl.act(async () => {});
+  return {
+    rtl,
+    type: (sequence: string) => box.typeKeys(OWNER_LABEL, sequence),
+    text: () => box.boxText(OWNER_LABEL),
+    document: () => JSON.stringify(box.boxEditor(OWNER_LABEL).getJSON()),
+    input: () => box.boxInput(OWNER_LABEL),
+    /** The channel box's kept draft. */
+    kept: () => useBotDraftsStore.getState().threadBoxes[BOT_ID]?.[CHANNEL],
+    /** A failed send offered back beside the channel box's draft. */
+    offered: () => useBotDraftsStore.getState().unsentBoxes[BOT_ID]?.[CHANNEL],
+    clearInAnotherWindow: () =>
+      rtl.act(async () => {
+        await clearing.service.clear({ requestId: "clear" });
+      }),
+  };
+}
+
+it("empties the open box when its window hears another window's Clear, and neither undo nor its next keystroke brings the draft back", async () => {
+  const box = await openBox(({ OwnerBox }) => <OwnerBox initial={CHANNEL} />);
+  // History groups edits made close together: a minute apart, the typing
+  // and the clear are separate undo steps.
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  box.type("before the clear");
+  expect(box.text()).toBe("before the clear");
+  now.mockReturnValue(61_000);
+
+  await box.clearInAnotherWindow();
+
+  expect(box.text()).toBe("");
+  box.rtl.act(() => {
+    box.rtl.fireEvent.keyDown(box.input(), { key: "z", ctrlKey: true });
+  });
+  expect(box.text()).toBe("");
+  expect(box.kept()).toBeUndefined();
+  box.rtl.act(() => {
+    box.rtl.fireEvent.keyDown(box.input(), {
+      key: "z",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+  });
+  expect(box.text()).toBe("");
+  expect(box.kept()).toBeUndefined();
+  box.type("after");
+  expect(box.kept()?.text).toBe("after");
+});
+
+it("ends an edit of a failed message when its window hears another window's Clear, dropping the unsent change to it", async () => {
+  const box = await openBox(({ OwnerBoxEditing }) => (
+    <OwnerBoxEditing initial={CHANNEL} edit={FAILED_POST} />
+  ));
+  expect(box.text()).toBe("Original failed post");
+  box.type(" unsent edits");
+
+  await box.clearInAnotherWindow();
+
+  expect(box.text()).toBe("");
+  // The edit ended: what is typed next is a new draft, kept as one.
+  box.type("after");
+  expect(box.kept()?.text).toBe("after");
+});
+
+it("brings nothing back when a send that began before another window's Clear is refused after it", async () => {
+  const box = await openBox(({ OwnerBox }) => <OwnerBox initial={CHANNEL} />);
+  box.type("before the clear{Enter}");
+  expect(mocks.sends).toHaveLength(1);
+
+  await box.clearInAnotherWindow();
+  expect(box.text()).toBe("");
+  box.rtl.act(() => {
+    mocks.sends[0].reject(new Error("refused after the clear"));
+  });
+  await box.rtl.act(() => vi.advanceTimersByTimeAsync(1_000));
+
+  expect(box.text()).toBe("");
+  expect(box.kept()).toBeUndefined();
+  expect(box.offered()).toBeUndefined();
+});
+
+it("places no image whose read began before its window heard another window's Clear", async () => {
+  const gate = Promise.withResolvers<void>();
+  mocks.preparationGate = gate.promise;
+  const box = await openBox(({ OwnerBoxTakingImages }) => (
+    <OwnerBoxTakingImages initial={CHANNEL} />
+  ));
+  const bytes = Uint8Array.from(atob(IMAGE_B64), (char) => char.charCodeAt(0));
+  const image = new File([bytes], "shot.png", { type: "image/png" });
+  box.rtl.fireEvent.paste(box.input(), {
+    clipboardData: {
+      files: [image],
+      types: ["Files"],
+      items: [{ kind: "file", type: image.type, getAsFile: () => image }],
+      getData: () => "",
+    },
+  });
+
+  await box.clearInAnotherWindow();
+  box.rtl.act(() => {
+    gate.resolve();
+  });
+  await box.rtl.act(() => vi.advanceTimersByTimeAsync(1_000));
+
+  expect(box.document()).not.toContain("imageAttachment");
+  expect(box.kept()).toBeUndefined();
+});
