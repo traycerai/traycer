@@ -60,8 +60,10 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
  *   the page makes its frame not rendered for one pass in a window Chromium
  *   treats as hidden, and a copy that keeps it hidden recovers it in one it
  *   treats as occluded (`browser-view/manager/browser-view-guest-rest.ts`).
- *   Neither changes what a person sees. A copy still pending after a moment
- *   holds the window drawing until it ends, for at most two seconds.
+ *   Neither changes what a person sees. A copy still stuck half a second
+ *   after the hand-back in a window that wants a copy holds the window
+ *   drawing until it ends: at most once per hand-back, for at most two
+ *   seconds, so after a command's own 15 s the window draws at most two more.
  *
  * A document's demand belongs to the document that made it. Each new document
  * re-asserts its own demand when it installs (normally "not required"), and

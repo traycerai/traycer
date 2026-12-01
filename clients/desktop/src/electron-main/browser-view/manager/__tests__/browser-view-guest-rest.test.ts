@@ -298,6 +298,104 @@ describe("BrowserViewGuestRest", () => {
     expect(h.contents.captureRequests).toEqual([RESET_COPY]);
   });
 
+  it("asks again when the page declines a pending copy's re-hide, the window being back on screen", async () => {
+    vi.useFakeTimers();
+    const h = setup();
+    h.contents.deferCaptures = true;
+    h.handBack();
+    h.reset.current = "rehide";
+    await vi.advanceTimersByTimeAsync(GUEST_RESET_COPY_GRACE_MS);
+    expect(h.rehides).toHaveLength(1);
+
+    h.reset.current = "copy";
+    h.answerRehide(false);
+    await vi.advanceTimersByTimeAsync(GUEST_RESET_COPY_GRACE_MS);
+
+    expect(h.windowHolds).toEqual([h.entry]);
+    expect(h.contents.captureRequests).toEqual([RESET_COPY]);
+  });
+
+  it("re-hides a pending copy's guest at the window's bound once the window was hidden while held", async () => {
+    vi.useFakeTimers();
+    const h = setup();
+    h.contents.deferCaptures = true;
+    h.handBack();
+    await vi.advanceTimersByTimeAsync(GUEST_RESET_COPY_GRACE_MS);
+    expect(h.windowHolds).toEqual([h.entry]);
+
+    h.reset.current = "rehide";
+    await vi.advanceTimersByTimeAsync(GUEST_RESET_WINDOW_HOLD_MS);
+
+    expect(h.windowHolds).toEqual([]);
+    expect(h.rehides).toHaveLength(1);
+    expect(h.contents.captureRequests).toEqual([RESET_COPY]);
+  });
+
+  it("holds the window at most once for a hand-back, however often its pending copy is rescued", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(log, "warn").mockImplementation(() => undefined);
+    const h = setup();
+    const holds: number[] = [];
+    h.contents.deferCaptures = true;
+    h.handBack();
+    await vi.advanceTimersByTimeAsync(GUEST_RESET_COPY_GRACE_MS);
+    holds.push(h.windowHolds.length);
+    h.reset.current = "rehide";
+    await vi.advanceTimersByTimeAsync(GUEST_RESET_WINDOW_HOLD_MS);
+
+    h.reset.current = "copy";
+    h.answerRehide(false);
+    await vi.advanceTimersByTimeAsync(GUEST_RESET_COPY_GRACE_MS);
+    holds.push(h.windowHolds.length);
+
+    expect(holds).toEqual([1, 0]);
+    h.handBack();
+    await vi.advanceTimersByTimeAsync(GUEST_RESET_COPY_GRACE_MS);
+    expect(h.windowHolds).toEqual([h.entry]);
+  });
+
+  /** A hand-back whose first two copies fail, its third still pending. */
+  async function lastCopyPending(
+    contents: FakeWebContents,
+    handBack: () => void,
+  ): Promise<void> {
+    const capture = contents.capturePage.bind(contents);
+    vi.spyOn(contents, "capturePage")
+      .mockImplementationOnce(() => Promise.reject(new Error(NO_SURFACE)))
+      .mockImplementationOnce(() => Promise.reject(new Error(NO_SURFACE)))
+      .mockImplementation(capture);
+    contents.deferCaptures = true;
+    handBack();
+    await vi.advanceTimersByTimeAsync(GUEST_RESET_RETRY_MS * 2);
+    expect(contents.capturePage).toHaveBeenCalledTimes(GUEST_RESET_STEPS);
+  }
+
+  it("gives a hand-back that adopts a pending copy its own attempts when that copy fails", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(log, "warn").mockImplementation(() => undefined);
+    const h = setup();
+    await lastCopyPending(h.contents, h.handBack);
+
+    h.handBack();
+    h.contents.resolveNextCapture(new Uint8Array());
+    await vi.advanceTimersByTimeAsync(GUEST_RESET_RETRY_MS);
+
+    expect(h.contents.capturePage).toHaveBeenCalledTimes(GUEST_RESET_STEPS + 1);
+  });
+
+  it("re-hides for a hand-back that adopted a pending copy which ends once the window is hidden", async () => {
+    vi.useFakeTimers();
+    const h = setup();
+    await lastCopyPending(h.contents, h.handBack);
+
+    h.handBack();
+    h.reset.current = "rehide";
+    h.contents.resolveNextCapture(Uint8Array.from([1]));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(h.rehides).toHaveLength(1);
+  });
+
   it("holds no window for a pending copy once a reader has taken the guest again", async () => {
     vi.useFakeTimers();
     const h = setup();
