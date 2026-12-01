@@ -28,16 +28,17 @@ const overlayReturnTargets = new WeakMap<Element, ReturnTargets>();
  * `ref` records, as the overlay's first content mounts and before Radix moves
  * focus into it, the focused element and then the tile and pane that hold it.
  * Content Radix remounts while the overlay stays open (a modality change, a
- * close and reopen faster than the close's focus step) keeps that record. The
- * close handler runs `onCloseAutoFocus` first: a handler that prevents the
- * default has placed focus itself, or kept it out on purpose, and is left
- * alone. A close step that finds content of this overlay mounted again is not
- * the overlay closing and does nothing more. Otherwise Radix focuses the
+ * close and reopen faster than the close's focus step) keeps that record, and
+ * a close step that finds content of this overlay mounted again is not the
+ * overlay closing: it is cancelled before the caller's `onCloseAutoFocus` or
+ * Radix's trigger focus can act. On a real close the caller's handler runs
+ * first: a handler that prevents the default has placed focus itself, or kept
+ * it out on purpose, and is left alone. Otherwise Radix focuses the
  * trigger once the handler returns, and only when that leaves focus on the
  * body, with no primary-focus request waiting to place it, does the first
  * recorded place that can still take it get it: the element, or the tile or
- * pane it was in when the element has gone or is hidden, or else the active
- * pane. When focus has moved on into another open overlay (a dialog one of
+ * pane it was in when the element has gone or is hidden, or else the focused
+ * surface's active pane. When focus has moved on into another open overlay (a dialog one of
  * the palette's commands opened), that overlay takes these places over, after
  * its own, for when it closes in turn.
  */
@@ -81,8 +82,14 @@ export function useOverlayFocusReturn<T extends Element>(
   );
   const handleCloseAutoFocus = useCallback(
     (event: Event) => {
+      // Content of this overlay mounted again before this close step ran: the
+      // overlay is open, so neither the caller nor Radix's trigger focus may
+      // act on a close it no longer has.
+      if (mountedContentRef.current !== null) {
+        event.preventDefault();
+        return;
+      }
       onCloseAutoFocus?.(event);
-      if (mountedContentRef.current !== null) return;
       const record = returnTargetsRef.current;
       returnTargetsRef.current = null;
       if (event.defaultPrevented || record === null) return;
@@ -161,18 +168,22 @@ function handOver(element: Element, targets: readonly Focusable[]): void {
   }
 }
 
-/** The active pane's selected tile, then the pane: where a pane that lost its tile puts focus. */
+/**
+ * The focused workspace surface's active pane: its selected tile, then the
+ * pane. A pane is active only within its own surface, and a split shows
+ * several surfaces, so the surface is what picks one.
+ */
 function activePaneTargets(): Focusable[] {
+  const pane = document.querySelector(
+    '[data-surface-ref][data-focused="true"] [data-testid="tab-group"][data-active="true"]',
+  );
+  if (pane === null) return [];
   const targets: Focusable[] = [];
-  for (const pane of document.querySelectorAll(
-    '[data-testid="tab-group"][data-active="true"]',
-  )) {
-    const layer = pane.querySelector(
-      '[data-testid="pane-tab-layer"][data-selected="true"]',
-    );
-    if (isFocusable(layer)) targets.push(layer);
-    if (isFocusable(pane)) targets.push(pane);
-  }
+  const layer = pane.querySelector(
+    '[data-testid="pane-tab-layer"][data-selected="true"]',
+  );
+  if (isFocusable(layer)) targets.push(layer);
+  if (isFocusable(pane)) targets.push(pane);
   return targets;
 }
 

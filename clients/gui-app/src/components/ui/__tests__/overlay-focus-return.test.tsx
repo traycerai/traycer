@@ -91,13 +91,34 @@ function TileOpenerDialog({
         </div>
       ) : null}
       {includeActivePaneFallback ? (
-        <div data-testid="tab-group" data-active="true" tabIndex={-1}>
+        <>
           <div
-            data-testid="pane-tab-layer"
-            data-selected="true"
-            tabIndex={-1}
-          />
-        </div>
+            data-surface-ref="unfocused"
+            data-visible="true"
+            data-focused="false"
+          >
+            <div data-testid="tab-group" data-active="true" tabIndex={-1}>
+              <div
+                data-testid="pane-tab-layer"
+                data-selected="true"
+                tabIndex={-1}
+              />
+            </div>
+          </div>
+          <div
+            data-surface-ref="focused"
+            data-visible="true"
+            data-focused="true"
+          >
+            <div data-testid="tab-group" data-active="true" tabIndex={-1}>
+              <div
+                data-testid="pane-tab-layer"
+                data-selected="true"
+                tabIndex={-1}
+              />
+            </div>
+          </div>
+        </>
       ) : null}
       <button type="button" onClick={() => setOpen(true)}>
         Open programmatically
@@ -121,6 +142,44 @@ function TileOpenerDialog({
   );
 }
 
+function ReopenableDialog({
+  withTrigger,
+  onCloseAutoFocus,
+  includeOpenerField,
+}: {
+  readonly withTrigger: boolean;
+  readonly onCloseAutoFocus: ((event: Event) => void) | undefined;
+  readonly includeOpenerField: boolean;
+}) {
+  const [open, updateOpen] = useState(false);
+  return (
+    <>
+      {includeOpenerField ? <input aria-label="Page search" /> : null}
+      <Dialog open={open} onOpenChange={updateOpen}>
+        {withTrigger ? (
+          <DialogTrigger>Dialog trigger</DialogTrigger>
+        ) : (
+          <button type="button" onClick={() => updateOpen(true)}>
+            Open programmatically
+          </button>
+        )}
+        <DialogContent onCloseAutoFocus={onCloseAutoFocus}>
+          <DialogTitle>Dialog title</DialogTitle>
+          <button
+            type="button"
+            onClick={() => {
+              flushSync(() => updateOpen(false));
+              flushSync(() => updateOpen(true));
+            }}
+          >
+            Close and reopen
+          </button>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
 /**
  * Closes with Escape and runs the close to its end on a fake clock: Radix's
  * restore runs in a `setTimeout(0)` and the focus return in a microtask after it.
@@ -128,6 +187,10 @@ function TileOpenerDialog({
 async function closeAndSettle(): Promise<void> {
   vi.useFakeTimers();
   closeDialog("Escape");
+  await settleFocusStep();
+}
+
+async function settleFocusStep(): Promise<void> {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(1);
     await Promise.resolve();
@@ -342,34 +405,13 @@ describe("overlay focus return", () => {
   });
 
   it("keeps its return place when the same dialog reopens before close autofocus runs", async () => {
-    function ReopenableDialog() {
-      const [open, updateOpen] = useState(false);
-      return (
-        <>
-          <input aria-label="Page search" />
-          <button type="button" onClick={() => updateOpen(true)}>
-            Open programmatically
-          </button>
-          <Dialog open={open} onOpenChange={updateOpen}>
-            <DialogContent>
-              <DialogTitle>Dialog title</DialogTitle>
-              <button type="button">Dialog action</button>
-              <button
-                type="button"
-                onClick={() => {
-                  flushSync(() => updateOpen(false));
-                  flushSync(() => updateOpen(true));
-                }}
-              >
-                Close and reopen
-              </button>
-            </DialogContent>
-          </Dialog>
-        </>
-      );
-    }
-
-    render(<ReopenableDialog />);
+    render(
+      <ReopenableDialog
+        withTrigger={false}
+        onCloseAutoFocus={undefined}
+        includeOpenerField
+      />,
+    );
     const opener = screen.getByRole("textbox", { name: "Page search" });
     opener.focus();
     fireEvent.click(
@@ -389,6 +431,61 @@ describe("overlay focus return", () => {
     await closeAndSettle();
 
     expect(document.activeElement).toBe(opener);
+  });
+
+  it("skips the caller close handler for a superseded close", async () => {
+    vi.useFakeTimers();
+    const onCloseAutoFocus = vi.fn();
+    render(
+      <ReopenableDialog
+        withTrigger={false}
+        onCloseAutoFocus={onCloseAutoFocus}
+        includeOpenerField={false}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open programmatically" }),
+    );
+    screen.getByRole("dialog", { name: "Dialog title" });
+    await settleFocusStep();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close and reopen" }));
+    screen.getByRole("dialog", { name: "Dialog title" });
+    await settleFocusStep();
+    expect(onCloseAutoFocus).not.toHaveBeenCalled();
+
+    closeDialog("Escape");
+    await settleFocusStep();
+
+    expect(onCloseAutoFocus).toHaveBeenCalledOnce();
+  });
+
+  it("does not restore trigger focus for a superseded close", async () => {
+    vi.useFakeTimers();
+    render(
+      <ReopenableDialog
+        withTrigger
+        onCloseAutoFocus={undefined}
+        includeOpenerField={false}
+      />,
+    );
+    const trigger = screen.getByRole("button", { name: "Dialog trigger" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    await settleFocusStep();
+    const triggerFocus = vi.spyOn(trigger, "focus");
+    triggerFocus.mockClear();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close and reopen" }));
+    const reopenedDialog = screen.getByRole("dialog", { name: "Dialog title" });
+    await settleFocusStep();
+    expect(reopenedDialog.contains(document.activeElement)).toBe(true);
+    expect(triggerFocus).not.toHaveBeenCalled();
+
+    closeDialog("Escape");
+    await settleFocusStep();
+
+    expect(document.activeElement).toBe(trigger);
   });
 
   it("falls back to the tile layer when its focused opener is removed", async () => {
@@ -451,7 +548,7 @@ describe("overlay focus return", () => {
 
     expect(document.activeElement).toBe(
       document.querySelector(
-        '[data-testid="tab-group"][data-active="true"] [data-testid="pane-tab-layer"][data-selected="true"]',
+        '[data-surface-ref="focused"][data-visible="true"] [data-testid="tab-group"][data-active="true"] [data-testid="pane-tab-layer"][data-selected="true"]',
       ),
     );
   });
