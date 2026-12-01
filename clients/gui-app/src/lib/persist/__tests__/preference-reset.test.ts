@@ -8,6 +8,7 @@ import type {
   PreferenceRecordValue,
   PreferenceSnapshot,
 } from "@/lib/persist/preference-storage";
+import { ScriptedPreferenceRecords } from "./scripted-preference-records";
 
 function deviceKey(leaf: string): string {
   const key = `traycer-gui-app:${leaf}`;
@@ -47,7 +48,7 @@ function snapshotFor(
 class ScriptedBridge implements DesktopPreferenceBridge {
   readonly written: {
     readonly key: string;
-    readonly value: PreferenceRecordValue;
+    readonly value: PreferenceRecordValue | null;
   }[] = [];
   readonly removes: string[] = [];
   duringOpen: PreferenceChange[] = [];
@@ -55,7 +56,11 @@ class ScriptedBridge implements DesktopPreferenceBridge {
   rejectRemoves = false;
   private readonly listeners = new Set<(change: PreferenceChange) => void>();
 
-  constructor(private readonly opened: PreferenceSnapshot) {}
+  private readonly records: ScriptedPreferenceRecords;
+
+  constructor(private readonly opened: PreferenceSnapshot) {
+    this.records = new ScriptedPreferenceRecords(opened);
+  }
 
   open: DesktopPreferenceBridge["open"] = () => {
     this.opens += 1;
@@ -66,10 +71,11 @@ class ScriptedBridge implements DesktopPreferenceBridge {
   };
 
   setItem: DesktopPreferenceBridge["setItem"] = (request) => {
-    this.written.push({ key: request.id.key, value: request.value });
+    const value = this.records.write(request);
+    this.written.push({ key: request.id.key, value });
     return Promise.resolve({
       requestId: request.requestId,
-      record: { value: request.value, revision: this.opened.revision + 1 },
+      record: { value, revision: this.opened.revision + 1 },
     });
   };
 
@@ -94,7 +100,10 @@ class ScriptedBridge implements DesktopPreferenceBridge {
     Promise.resolve({
       requestId: request.requestId,
       saved: true,
-      record: { value: request.value, revision: this.opened.revision + 1 },
+      record: {
+        value: this.records.confirm(request),
+        revision: this.opened.revision + 1,
+      },
     });
 
   setClearTime: DesktopPreferenceBridge["setClearTime"] = (request) =>
@@ -141,6 +150,7 @@ class ScriptedBridge implements DesktopPreferenceBridge {
   };
 
   emit(change: PreferenceChange): void {
+    if (change.kind === "cleared") this.records.clear();
     for (const listener of this.listeners) listener(change);
   }
 
@@ -191,7 +201,7 @@ function lastSettingsState(bridge: ScriptedBridge): Record<string, unknown> {
   if (last === undefined || last.key !== SETTINGS_KEY) {
     throw new Error("settings was not written");
   }
-  if (!isRecord(last.value.state)) {
+  if (last.value === null || !isRecord(last.value.state)) {
     throw new Error("settings write has no state");
   }
   return last.value.state;
@@ -252,10 +262,16 @@ describe("preference reset", () => {
     const writes = bridge.written.length;
     settings.useSettingsStore.getState().setWorkspaceFileWordWrap(false);
     expect(bridge.written.length).toBe(writes + 1);
+    // The edit names only the field it changed; the cleared fields stay
+    // absent, so a reread serves their defaults.
     const written = lastSettingsState(bridge);
-    expect(written.workspaceFileWordWrap).toBe(false);
-    expect(written.theme).toBe("system");
-    expect(written.showGreeting).toBe(true);
+    expect(written).toEqual({ workspaceFileWordWrap: false });
+    await settings.useSettingsStore.persist.rehydrate();
+    expect(settings.useSettingsStore.getState().workspaceFileWordWrap).toBe(
+      false,
+    );
+    expect(settings.useSettingsStore.getState().theme).toBe("system");
+    expect(settings.useSettingsStore.getState().showGreeting).toBe(true);
   });
 
   it("keeps a write that lands between the two deliveries of one clear", async () => {

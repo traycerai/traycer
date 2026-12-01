@@ -245,7 +245,7 @@ function deleteLandingDraftWithUndo(
     ? (draft.runSettingsKey ?? draft.id)
     : undefined;
   const retirement =
-    key === undefined ? undefined : offerDesktopLandingUndo(draft.id);
+    key === undefined ? undefined : offerDesktopLandingUndo(draft);
   try {
     remove();
   } catch (error) {

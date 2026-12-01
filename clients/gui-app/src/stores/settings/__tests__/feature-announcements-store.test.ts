@@ -44,7 +44,7 @@ describe("useFeatureAnnouncementsStore", () => {
     expect(isFeatureAnnouncementConsumed(consumed, "login-import")).toBe(false);
   });
 
-  it("persists only the consumed map (partialize)", () => {
+  it("persists the consumed map and the claimants (partialize)", () => {
     useFeatureAnnouncementsStore.getState().consume("login-import");
 
     const raw = window.localStorage.getItem(PERSIST_KEY);
@@ -56,7 +56,8 @@ describe("useFeatureAnnouncementsStore", () => {
       throw new Error("Expected a zustand-persist envelope");
     }
     const state = (parsed as { readonly state: unknown }).state;
-    expect(Object.keys(state as object)).toEqual(["consumed"]);
+    // A claimant is kept so a resent claim from the same window wins again.
+    expect(Object.keys(state as object)).toEqual(["consumed", "claimants"]);
   });
 
   it("merge drops an id this build does not know", async () => {
@@ -132,11 +133,13 @@ describe("useFeatureAnnouncementsStore", () => {
     ).toBe(true);
   });
 
-  it("claim() answers true once, then false, and records the id", () => {
-    const first = useFeatureAnnouncementsStore.getState().claim("login-import");
+  it("claim() answers true once, then false, and records the id", async () => {
+    const first = await useFeatureAnnouncementsStore
+      .getState()
+      .claim("login-import");
     expect(first).toBe(true);
 
-    const second = useFeatureAnnouncementsStore
+    const second = await useFeatureAnnouncementsStore
       .getState()
       .claim("login-import");
     expect(second).toBe(false);
@@ -149,7 +152,7 @@ describe("useFeatureAnnouncementsStore", () => {
     ).toBe(true);
   });
 
-  it("claim() loses to another window's record already in localStorage, and adopts it", () => {
+  it("claim() loses to another window's record already in localStorage, and adopts it", async () => {
     // The other window's write, straight into storage - exactly what a
     // second renderer's own `consume()`/`claim()` would have produced,
     // without going through THIS window's store at all.
@@ -168,13 +171,13 @@ describe("useFeatureAnnouncementsStore", () => {
       ),
     ).toBe(false);
 
-    const claimed = useFeatureAnnouncementsStore
+    const claimed = await useFeatureAnnouncementsStore
       .getState()
       .claim("login-import");
 
     expect(claimed).toBe(false);
-    // The synchronous rehydrate inside claim() is what adopted the other
-    // window's record before the id check ran.
+    // The claim is decided against the stored record, and the rehydrate
+    // after its answer adopts the other window's record.
     expect(
       useFeatureAnnouncementsStore.getState().consumed["login-import"],
     ).toBe(123);

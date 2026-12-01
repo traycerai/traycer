@@ -4,3 +4,7 @@ export {
   openDesktopPreferences,
   type DesktopPreferenceBridge,
 } from "@/lib/persist/preference-storage";
+export {
+  installDesktopUndeliveredSends,
+  type UndeliveredSendsBridge,
+} from "@/lib/persist/undelivered-sends-port";

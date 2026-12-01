@@ -5,6 +5,7 @@ const lineageEntrySchema = z.strictObject({
   key: id,
   status: z.enum(["live", "replaced", "unresolved", "retired", "undo"]),
   sequence: z.number().int().nonnegative(),
+  undoOfferId: id.optional(),
 });
 
 export const landingDraftLineageSchema = z.record(id, lineageEntrySchema);
@@ -12,17 +13,25 @@ export type LandingDraftLineage = Readonly<
   z.infer<typeof landingDraftLineageSchema>
 >;
 
+const ownershipEpoch = id.nullable().optional();
 export const landingDraftLineageEditSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("link"), draftId: id, predecessor: id }),
   z.strictObject({
-    kind: z.enum([
-      "observe-delete",
-      "retire",
-      "offer-undo",
-      "finish-undo",
-      "cancel-undo",
-    ]),
+    kind: z.literal("link"),
     draftId: id,
+    predecessor: id,
+    ownershipEpoch,
+    undoOfferId: id.optional(),
+  }),
+  z.strictObject({
+    kind: z.enum(["observe-delete", "retire"]),
+    draftId: id,
+    ownershipEpoch,
+  }),
+  z.strictObject({
+    kind: z.enum(["offer-undo", "finish-undo", "cancel-undo"]),
+    draftId: id,
+    ownershipEpoch,
+    undoOfferId: id,
   }),
 ]);
 
@@ -54,7 +63,13 @@ export function applyLandingDraftLineageEdits(
     const original = before(next, edit.draftId);
     if (edit.kind === "link") {
       const predecessor = before(next, edit.predecessor);
-      if (original !== undefined || predecessor?.status === "retired") continue;
+      if (
+        original !== undefined ||
+        predecessor?.status === "retired" ||
+        (edit.undoOfferId !== undefined &&
+          !ownsUndoOffer(predecessor, edit.undoOfferId))
+      )
+        continue;
       const key = predecessor?.key ?? edit.predecessor;
       next = {
         ...next,
@@ -63,6 +78,11 @@ export function applyLandingDraftLineageEdits(
       };
       continue;
     }
+    if (
+      (edit.kind === "finish-undo" || edit.kind === "cancel-undo") &&
+      !ownsUndoOffer(original, edit.undoOfferId)
+    )
+      continue;
     const status = statusAfter(original?.status, edit.kind);
     if (status === undefined || status === original?.status) continue;
     next = {
@@ -71,6 +91,36 @@ export function applyLandingDraftLineageEdits(
         key: original?.key ?? edit.draftId,
         status,
         sequence: ++sequence,
+        ...(edit.kind === "offer-undo"
+          ? { undoOfferId: edit.undoOfferId }
+          : {}),
+      },
+    };
+  }
+  return next;
+}
+
+function ownsUndoOffer(
+  entry: LandingDraftLineage[string] | undefined,
+  offerId: string,
+): boolean {
+  return entry?.status === "undo" && entry.undoOfferId === offerId;
+}
+
+/** A toast belongs to a renderer that no longer exists after a restart. */
+export function settleSavedLandingUndoOffers(
+  lineage: LandingDraftLineage,
+  restoredRows: ReadonlySet<string>,
+): LandingDraftLineage {
+  let next = lineage;
+  for (const [draftId, entry] of Object.entries(lineage)) {
+    if (entry.status !== "undo") continue;
+    next = {
+      ...next,
+      [draftId]: {
+        key: entry.key,
+        sequence: entry.sequence,
+        status: restoredRows.has(draftId) ? "live" : "retired",
       },
     };
   }

@@ -38,7 +38,9 @@ import {
   providerDisplayName,
 } from "@/lib/provider-ordering";
 import {
+  handOverStagedSandbox,
   readStagedSandbox,
+  stagedCreateKeySaved,
   stagedCreateNeedsFreshKey,
   stagedSandboxMoveInFlight,
   useStagedSandboxStore,
@@ -52,11 +54,13 @@ import {
 import {
   pendingSendSurfaceKey,
   pendingSandboxSendFacts,
+  pendingSandboxSendWithdrawalState,
   usePendingSandboxSendStore,
   type PendingSandboxSend,
   type PendingSandboxSendRequest,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
 import {
   isNewConversationDraftOccupied,
   useNewConversationModalStore,
@@ -226,35 +230,65 @@ export function handPendingSandboxSend(
     return null;
   const id = uuidv4();
   const surfaceKey = pendingSendSurfaceKey(id);
-  reservePendingSandboxSendOwnership(id);
+  const ownership = reservePendingSandboxSendOwnership(id);
   markPendingSandboxSendHanded(id);
   const store = useStagedSandboxStore.getState();
-  store.adopt(input.fromSurfaceKey, surfaceKey);
-  // Publish the stage first: a different window must never see a send with
-  // its stage missing, nor mint a different sandbox create key for it.
-  store.report(surfaceKey, {
-    clientRequestId: stage.clientRequestId ?? id,
-    ownerId: null,
-    sendTaken: true,
-    terminalLaunch: null,
-    openTerminal: input.request.kind === "terminal",
-  });
-  usePendingSandboxSendStore.getState().add({
-    id,
-    userId: useAuthStore.getState().profile?.userId ?? null,
-    epicId: input.epicId,
-    request: input.request,
-    content: input.content,
-    ...(input.sandboxSetupFixFile === undefined
-      ? {}
-      : { sandboxSetupFixFile: input.sandboxSetupFixFile }),
-    text: input.text,
-    settings: input.settings,
-    createdAt: input.now,
-    epicConfirmed: input.epicConfirmed,
-    delivery: null,
-    dispatch: null,
-  });
+  const clientRequestId = stage.clientRequestId ?? id;
+  let restoreStage: (() => void) | null = null;
+  // On the desktop a send main did not save stays the surface's: its stage
+  // goes back, nothing is created, and the caller keeps the draft.
+  const abandon = (): null => {
+    try {
+      usePendingSandboxSendStore.setState((state) => {
+        if (!Object.hasOwn(state.sends, id)) return state;
+        const sends = { ...state.sends };
+        delete sends[id];
+        return { sends };
+      });
+      restoreStage?.();
+    } catch {
+      // Memory reloads from main after a failed write.
+    }
+    forgetPendingSandboxSendHanded(id);
+    ownership.release();
+    return null;
+  };
+  try {
+    restoreStage = handOverStagedSandbox(input.fromSurfaceKey, surfaceKey);
+    // Publish the stage first: a different window must never see a send with
+    // its stage missing, nor mint a different sandbox create key for it.
+    store.report(surfaceKey, {
+      clientRequestId,
+      ownerId: null,
+      sendTaken: true,
+      terminalLaunch: null,
+      openTerminal: input.request.kind === "terminal",
+    });
+    usePendingSandboxSendStore.getState().add({
+      id,
+      userId: useAuthStore.getState().profile?.userId ?? null,
+      epicId: input.epicId,
+      request: input.request,
+      content: input.content,
+      ...(input.sandboxSetupFixFile === undefined
+        ? {}
+        : { sandboxSetupFixFile: input.sandboxSetupFixFile }),
+      text: input.text,
+      settings: input.settings,
+      createdAt: input.now,
+      epicConfirmed: input.epicConfirmed,
+      delivery: null,
+      dispatch: null,
+    });
+  } catch (error) {
+    if (!desktopUndeliveredSends()) throw error;
+    return abandon();
+  }
+  if (
+    !stagedCreateKeySaved(surfaceKey, clientRequestId) ||
+    pendingSandboxSendWithdrawalState(id) === "gone"
+  )
+    return abandon();
   return id;
 }
 

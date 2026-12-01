@@ -419,21 +419,28 @@ function sendLandingLineageEdits(): void {
   void desktopProjectionBridge.update({ landingLineageEdits: edits });
 }
 
-export function offerDesktopLandingUndo(draftId: string): {
+export function offerDesktopLandingUndo(
+  draft: Pick<LandingDraftTab, "id" | "ownershipEpoch">,
+): {
   readonly cancel: () => void;
   readonly restore: (restoredId: string) => void;
   readonly finish: () => void;
 } {
-  publishLandingLineage({ kind: "offer-undo", draftId });
+  const undoOfferId = uuidv4();
+  const ownershipEpoch = draft.ownershipEpoch ?? null;
+  const edit = { draftId: draft.id, ownershipEpoch, undoOfferId };
+  publishLandingLineage({ kind: "offer-undo", ...edit });
   return {
-    cancel: () => publishLandingLineage({ kind: "cancel-undo", draftId }),
+    cancel: () => publishLandingLineage({ kind: "cancel-undo", ...edit }),
     restore: (restoredId) =>
       publishLandingLineage({
         kind: "link",
-        predecessor: draftId,
+        predecessor: draft.id,
         draftId: restoredId,
+        ownershipEpoch,
+        undoOfferId,
       }),
-    finish: () => publishLandingLineage({ kind: "finish-undo", draftId }),
+    finish: () => publishLandingLineage({ kind: "finish-undo", ...edit }),
   };
 }
 
@@ -490,6 +497,13 @@ export function applyLandingDraftDesktopProjection(
     };
   }
   if (snapshot.landingDraftLineageOnly === true) return;
+  if (snapshot.landingDraftOwnershipChange !== undefined) {
+    applyLandingDraftOwnershipChange(
+      snapshot,
+      snapshot.landingDraftOwnershipChange,
+    );
+    return;
+  }
   const drafts = uniqueLandingDrafts(readProjectedDrafts(snapshot));
   const activeDraftId = readProjectedActiveDraftId(snapshot, drafts);
   const currentState = useLandingDraftStore.getState();
@@ -561,6 +575,35 @@ export function applyLandingDraftDesktopProjection(
   // [C1] Desktop drafts arrive asynchronously over IPC, so the orphan sweep is
   // gated until they do: the FIRST projection means the draft set is now known.
   markLandingDraftsReady();
+}
+
+function applyLandingDraftOwnershipChange(
+  snapshot: DesktopPerWindowSnapshot,
+  draftId: string,
+): void {
+  const row = snapshot.landingDrafts.find((draft) => draft.id === draftId);
+  if (row === undefined) return;
+  const restored = readProjectedDrafts({
+    ...snapshot,
+    landingDrafts: [row],
+  }).at(0);
+  const ownershipEpoch = restored?.ownershipEpoch;
+  if (restored === undefined || ownershipEpoch === undefined) return;
+  applyingDesktopProjection = true;
+  try {
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.some((draft) => draft.id === draftId)
+        ? state.drafts.map((draft) =>
+            draft.id === draftId ? { ...draft, ownershipEpoch } : draft,
+          )
+        : [...state.drafts, restored],
+      activeDraftId:
+        state.activeDraftId ??
+        (snapshot.activeLandingDraftId === draftId ? draftId : null),
+    }));
+  } finally {
+    applyingDesktopProjection = false;
+  }
 }
 
 function readProjectedDrafts(
@@ -771,7 +814,11 @@ function retireLandingDraftStage(id: string): StagedSandboxTarget | null {
 
 function retireDesktopDraftRunSelection(draft: LandingDraftTab): void {
   if (accountPreferencesServedByMainProcess())
-    publishLandingLineage({ kind: "retire", draftId: draft.id });
+    publishLandingLineage({
+      kind: "retire",
+      draftId: draft.id,
+      ownershipEpoch: draft.ownershipEpoch ?? null,
+    });
 }
 
 function destroyLandingDraft(
@@ -1029,6 +1076,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
             kind: "link",
             predecessor: sourceId,
             draftId: nextId,
+            ownershipEpoch: source.ownershipEpoch ?? null,
           });
         notifyDraftLocalEdit(nextId);
         return true;
@@ -2763,22 +2811,34 @@ function rememberHostDocumentRunSettingsSuccessor(
   document: Extract<DraftDocument, { kind: "landing" }>,
   draft: LandingDraftTab,
 ): void {
-  if (document.supersedes !== null && draft.runSettingsKey !== undefined)
-    publishLandingLineage({
-      kind: "link",
-      predecessor: document.supersedes,
-      draftId: draft.id,
-    });
+  if (document.supersedes === null || draft.runSettingsKey === undefined)
+    return;
+  const predecessor = useLandingDraftStore
+    .getState()
+    .drafts.find((row) => row.id === document.supersedes);
+  publishLandingLineage({
+    kind: "link",
+    predecessor: document.supersedes,
+    draftId: draft.id,
+    ...(predecessor?.ownershipEpoch === undefined
+      ? {}
+      : { ownershipEpoch: predecessor.ownershipEpoch }),
+  });
 }
 
 export function applyLandingHostDelete(draftId: string): void {
   const store = useLandingDraftStore.getState();
-  const wasLanding =
-    store.drafts.some((draft) => draft.id === draftId) ||
-    landingDraftIsRetired(draftId);
+  const prior = store.drafts.find((draft) => draft.id === draftId);
   store.applyHostDelete(draftId);
-  if (wasLanding && accountPreferencesServedByMainProcess())
-    publishLandingLineage({ kind: "observe-delete", draftId });
+  if (
+    (prior !== undefined || landingDraftIsRetired(draftId)) &&
+    accountPreferencesServedByMainProcess()
+  )
+    publishLandingLineage({
+      kind: "observe-delete",
+      draftId,
+      ownershipEpoch: prior?.ownershipEpoch ?? null,
+    });
 }
 
 export function collectLandingDirtyWrites(hostId: string): ReadonlyArray<{

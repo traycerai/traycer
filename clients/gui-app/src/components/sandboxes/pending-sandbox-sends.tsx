@@ -213,7 +213,10 @@ import {
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import {
+  registerInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { newConversationSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { useEpicSessionHostIdForEpic } from "@/lib/registries/epic-session-registry";
@@ -2290,7 +2293,9 @@ function registerDispatchHandoff(
   if (send.request.kind !== "chat") return;
   const { initialMessage } = dispatch.input;
   if (initialMessage === undefined || initialMessage === null) return;
-  useInitialChatHandoffStore.getState().register({
+  // The host accepted the create: the send's own record keeps the message,
+  // so a handoff that was not saved only loses the eager tile open.
+  registerInitialChatHandoff({
     hostId: dispatch.input.hostId,
     userId: send.userId,
     epicId: send.epicId,

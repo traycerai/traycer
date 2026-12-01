@@ -115,6 +115,7 @@ export interface DesktopPerWindowSnapshot {
   readonly revision?: number;
   readonly landingDraftLineage?: LandingDraftLineage;
   readonly landingDraftLineageOnly?: boolean;
+  readonly landingDraftOwnershipChange?: string;
   readonly epicTabs: readonly DesktopPerWindowEpicViewTab[];
   readonly activeTabId: string | null;
   readonly canvasByTabId: Readonly<Record<string, DesktopJsonValue>>;

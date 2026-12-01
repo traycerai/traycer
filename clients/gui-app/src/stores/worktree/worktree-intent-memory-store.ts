@@ -25,7 +25,7 @@ import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
 import {
   accountPreferenceStorage,
-  withAccountPreferenceOperation,
+  withPreferenceOperation,
 } from "@/lib/persist/preference-storage";
 import { migrateOnRead } from "@/lib/persist/migrate-on-read";
 import {
@@ -153,7 +153,7 @@ export const useWorktreeIntentMemoryStore = create<WorktreeIntentMemoryStore>()(
         if (hostId === null) return;
         // Always write - no value dedup. `updatedAt` is the recency key the cap
         // sorts on, so re-selecting the same choice must still refresh it.
-        withAccountPreferenceOperation(
+        withPreferenceOperation(
           { kind: "worktree-folder", hostId, intent, updatedAt },
           () =>
             set((state) => {
@@ -187,7 +187,7 @@ export const useWorktreeIntentMemoryStore = create<WorktreeIntentMemoryStore>()(
         // Always write - no value dedup. `updatedAt` is the recency key the cap
         // sorts on, so even re-selecting the same intent must refresh it; a
         // just-touched epic must not be evicted as "least recently used".
-        withAccountPreferenceOperation(
+        withPreferenceOperation(
           { kind: "worktree-epic", hostId, epicId, intent, updatedAt },
           () =>
             set((state) => {
@@ -219,37 +219,35 @@ export const useWorktreeIntentMemoryStore = create<WorktreeIntentMemoryStore>()(
       clearEpicIntent: (epicIds) => {
         if (epicIds.length === 0) return;
         const dropped = new Set(epicIds);
-        withAccountPreferenceOperation(
-          { kind: "worktree-clear-epics", epicIds },
-          () =>
-            set((state) => {
-              let changed = false;
-              const byHost: Record<string, WorktreeIntentMemoryHostBucket> = {};
-              for (const [hostId, bucket] of Object.entries(state.byHost)) {
-                const epicIntentByEpicId = omitKeys(
-                  bucket.epicIntentByEpicId,
-                  dropped,
-                );
-                if (epicIntentByEpicId === bucket.epicIntentByEpicId) {
-                  byHost[hostId] = bucket;
-                  continue;
-                }
-                changed = true;
-                byHost[hostId] = { ...bucket, epicIntentByEpicId };
-              }
-              const legacyEpicIntentByEpicId = omitKeys(
-                state.legacyEpicIntentByEpicId,
+        withPreferenceOperation({ kind: "worktree-clear-epics", epicIds }, () =>
+          set((state) => {
+            let changed = false;
+            const byHost: Record<string, WorktreeIntentMemoryHostBucket> = {};
+            for (const [hostId, bucket] of Object.entries(state.byHost)) {
+              const epicIntentByEpicId = omitKeys(
+                bucket.epicIntentByEpicId,
                 dropped,
               );
-              if (legacyEpicIntentByEpicId !== state.legacyEpicIntentByEpicId) {
-                changed = true;
+              if (epicIntentByEpicId === bucket.epicIntentByEpicId) {
+                byHost[hostId] = bucket;
+                continue;
               }
-              return changed ? { byHost, legacyEpicIntentByEpicId } : state;
-            }),
+              changed = true;
+              byHost[hostId] = { ...bucket, epicIntentByEpicId };
+            }
+            const legacyEpicIntentByEpicId = omitKeys(
+              state.legacyEpicIntentByEpicId,
+              dropped,
+            );
+            if (legacyEpicIntentByEpicId !== state.legacyEpicIntentByEpicId) {
+              changed = true;
+            }
+            return changed ? { byHost, legacyEpicIntentByEpicId } : state;
+          }),
         );
       },
       purgeRemovedWorktreeIntents: (hostId, removed) => {
-        withAccountPreferenceOperation(
+        withPreferenceOperation(
           {
             kind: "worktree-purge",
             hostId,

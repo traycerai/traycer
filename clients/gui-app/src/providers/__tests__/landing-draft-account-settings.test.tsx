@@ -235,7 +235,6 @@ afterEach(() => {
   });
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState());
   useComposerRunSettingsStore.getState().resetForTests();
-  useWorkspaceFoldersStore.setState(useWorkspaceFoldersStore.getInitialState());
   localStorage.clear();
 });
 
@@ -276,6 +275,7 @@ describe("landing draft settings", () => {
         act(() => run.setGlobalRunSettings(HOST, SETTINGS, 3));
         expect(screen.getByText("alice-draft-model medium")).toBeTruthy();
       } finally {
+        useWorkspaceFoldersStore.getState().removeFolder(HOST, "/repo");
         cleanup();
         bindAccountPreferences(null);
         await main.close();

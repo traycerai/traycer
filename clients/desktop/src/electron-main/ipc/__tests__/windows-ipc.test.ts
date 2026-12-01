@@ -3,7 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopStateStore } from "../../windows/desktop-state-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
+import {
+  RunnerHostEvent,
+  RunnerHostInvoke,
+} from "../../../ipc-contracts/ipc-channels";
 import type { DesktopPublishedHostSnapshot } from "../../../ipc-contracts/host-types";
 import type {
   IpcManagedWindow,
@@ -18,6 +21,14 @@ import type {
   WindowSummary,
 } from "../../../ipc-contracts/window-types";
 import { shouldPreserveClosedWindowSnapshot } from "../windows-ipc";
+import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admissions";
+import {
+  DesktopStateService,
+  nodeDesktopStateFs,
+  systemDesktopStateClock,
+} from "../../desktop-state/desktop-state-service";
+import { DESKTOP_STATE_ROUTES } from "../../desktop-state/desktop-state-routes";
+import { parseLandingDrafts } from "../../../ipc-contracts/window-state-parsers";
 import { FakeHostController } from "./fake-host-controller";
 
 describe("shouldPreserveClosedWindowSnapshot", () => {
@@ -392,6 +403,7 @@ async function buildBridgeWithState(
   perWindowState: PerWindowState,
 ) {
   const mod = await import("../register-runner-ipc");
+  const session = new DesktopAuthSession();
   const bridge = new mod.RunnerIpcBridge({
     host: new FakeHost(),
     hostController: new FakeHostController(),
@@ -403,11 +415,114 @@ async function buildBridgeWithState(
     windowRegistry: registry,
     ownership: new EpicWindowOwnership(null),
     perWindowState,
-    authSession: new DesktopAuthSession(),
+    authSession: session,
     quitState: undefined,
   });
-  return { bridge, perWindowState };
+  return { bridge, perWindowState, session };
 }
+
+const RUN_SETTINGS = "traycer-gui-app:composer-run-settings";
+const ACCOUNT = "alice";
+const PICK = {
+  settings: {
+    harnessId: "codex",
+    model: "terra",
+    ultracode: false,
+    permissionMode: "supervised",
+    reasoningEffort: "low",
+    serviceTier: null,
+    agentMode: "regular",
+    profileId: null,
+  },
+  followsDefault: false,
+} as const;
+const EMPTY_IMPORT = { kind: "complete", values: {} } as const;
+
+async function registerDurableDraftWindows(directory: string) {
+  const filePath = join(directory, "desktop-windows.json");
+  const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  const snapshots = new DesktopStateStore({ filePath, logger });
+  await snapshots.load();
+  const registry = new FakeWindowRegistry();
+  const source = buildWindow();
+  registry.add("window-a", 101, source);
+  const { bridge, session } = await buildBridgeWithState(
+    registry,
+    new PerWindowState(snapshots),
+  );
+  const preferences = new DesktopStateService({
+    directory: join(directory, "preferences"),
+    routes: DESKTOP_STATE_ROUTES,
+    logger,
+    fs: nodeDesktopStateFs,
+    clock: systemDesktopStateClock,
+  });
+  const accounts = new DesktopStateAdmissions(session);
+  session.set({
+    status: "signed-in",
+    token: "fixture",
+    profile: { userId: ACCOUNT, userName: ACCOUNT, email: "alice@example.com" },
+    credentialVersion: 0,
+  });
+  bridge.install();
+  bridge.installDesktopState(preferences, accounts);
+  return { bridge, snapshots, preferences, accounts, registry, source };
+}
+
+function draftWindowInvoke(channel: string, senderId: number, input: unknown) {
+  const handler = ipcMainState.handlers.get(channel);
+  if (handler === undefined) throw new Error("Handler missing: " + channel);
+  return Promise.resolve(handler(sender(senderId), input));
+}
+
+async function loadDraftPicks(windows: AwaitedDraftWindows, senderId: number) {
+  return draftWindowInvoke(RunnerHostInvoke.desktopStateLoadAccount, senderId, {
+    accountId: ACCOUNT,
+    admissionId: windows.accounts.current().admissionId,
+    requestId: "load-window-account",
+    importReport: EMPTY_IMPORT,
+    emailImport: null,
+  });
+}
+
+interface AwaitedDraftWindows {
+  readonly accounts: DesktopStateAdmissions;
+}
+
+async function writeDraftPicks(
+  windows: AwaitedDraftWindows,
+  drafts: readonly string[],
+): Promise<void> {
+  await loadDraftPicks(windows, 101);
+  for (const draftKey of drafts) {
+    await draftWindowInvoke(RunnerHostInvoke.desktopStateSetItem, 101, {
+      requestId: "choose-model:" + draftKey,
+      admissionId: windows.accounts.current().admissionId,
+      clearRevision: 0,
+      id: { key: RUN_SETTINGS, accountId: ACCOUNT },
+      edit: {
+        version: 2,
+        fields: [],
+        operation: { kind: "run-draft", draftKey, ...PICK },
+      },
+    });
+  }
+}
+
+async function closeDraftWindows(
+  windows: FullDurableDraftWindows,
+): Promise<void> {
+  windows.bridge.dispose();
+  windows.accounts.dispose();
+  await windows.snapshots.flush();
+  await windows.preferences.flush();
+}
+
+type FullDurableDraftWindows = AwaitedDraftWindows & {
+  readonly bridge: { dispose(): void };
+  readonly snapshots: DesktopStateStore;
+  readonly preferences: DesktopStateService;
+};
 
 function draftOpenHandler(): InvokeHandler {
   const handler = ipcMainState.handlers.get(
@@ -698,6 +813,237 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       expect(registry.forceCloseRequests).toEqual([]);
     } finally {
       bridge.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the moved draft pick after a stale source delete and reopen", async () => {
+    const directory = await mkdtemp(
+      join(tmpdir(), "traycer-stale-source-delete-"),
+    );
+    const original = await registerDurableDraftWindows(directory);
+    const moved = buildDraft("moved");
+    await writeDraftPicks(original, [moved.id]);
+    await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
+      landingDrafts: [moved],
+    });
+    const accepted = Promise.withResolvers<void>();
+    const delivered = Promise.withResolvers<void>();
+    const persist = original.snapshots.setWindowSnapshots.bind(
+      original.snapshots,
+    );
+    vi.spyOn(original.snapshots, "setWindowSnapshots").mockImplementation(
+      (entries, lineage) => {
+        const written = persist(entries, lineage);
+        if (entries["created-1"] === undefined) return written;
+        accepted.resolve();
+        return written.then(() => delivered.promise);
+      },
+    );
+    const move = draftWindowInvoke(
+      RunnerHostInvoke.windowsRequestOpenDraftInNewWindow,
+      101,
+      moved.id,
+    );
+    try {
+      await accepted.promise;
+      await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
+        landingDraftEdits: [
+          { kind: "remove", draftId: moved.id, ownershipEpoch: null },
+        ],
+        landingLineageEdits: [{ kind: "retire", draftId: moved.id }],
+      });
+      delivered.resolve();
+      expect(await move).toMatchObject({ result: "moved" });
+      await closeDraftWindows(original);
+      const reopened = await registerDurableDraftWindows(directory);
+      try {
+        reopened.registry.add("created-1", 1001, buildWindow());
+        expect(
+          await draftWindowInvoke(
+            RunnerHostInvoke.perWindowStateGet,
+            1001,
+            undefined,
+          ),
+        ).toMatchObject({
+          landingDrafts: [{ id: moved.id }],
+        });
+        expect(await loadDraftPicks(reopened, 1001)).toMatchObject({
+          records: {
+            [RUN_SETTINGS]: {
+              value: {
+                state: { landingRunSettingsByDraftId: { [moved.id]: PICK } },
+              },
+            },
+          },
+        });
+      } finally {
+        await closeDraftWindows(reopened);
+      }
+    } finally {
+      delivered.resolve();
+      await closeDraftWindows(original);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("retires only the abandoned removal after restart and keeps a live Undo's choice", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "traycer-abandoned-undo-"));
+    const original = await registerDurableDraftWindows(directory);
+    const live = buildDraft("live-undo");
+    const dead = buildDraft("dead-undo");
+    const stillPresent = buildDraft("undo-without-removal");
+    const restored = { ...buildDraft("restored"), runSettingsKey: live.id };
+    try {
+      await writeDraftPicks(original, [live.id, dead.id, stillPresent.id]);
+      await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
+        landingDrafts: [live, dead, stillPresent],
+      });
+      await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
+        landingDraftEdits: [live, dead].map((row) => ({
+          kind: "remove",
+          draftId: row.id,
+          ownershipEpoch: null,
+        })),
+        landingLineageEdits: [live, dead, stillPresent].map((row) => ({
+          kind: "offer-undo",
+          draftId: row.id,
+          undoOfferId: row.id,
+        })),
+      });
+      await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
+        landingDraftEdits: [{ kind: "create", draft: restored }],
+        landingLineageEdits: [
+          {
+            kind: "link",
+            predecessor: live.id,
+            draftId: restored.id,
+            undoOfferId: live.id,
+          },
+        ],
+      });
+      await closeDraftWindows(original);
+      const reopened = await registerDurableDraftWindows(directory);
+      try {
+        expect(
+          await draftWindowInvoke(
+            RunnerHostInvoke.perWindowStateGet,
+            101,
+            undefined,
+          ),
+        ).toMatchObject({
+          landingDrafts: [
+            { id: stillPresent.id },
+            { id: restored.id, runSettingsKey: live.id },
+          ],
+        });
+        expect(await loadDraftPicks(reopened, 101)).toHaveProperty(
+          [
+            "records",
+            RUN_SETTINGS,
+            "value",
+            "state",
+            "landingRunSettingsByDraftId",
+          ],
+          { [live.id]: PICK, [stillPresent.id]: PICK },
+        );
+      } finally {
+        await closeDraftWindows(reopened);
+      }
+    } finally {
+      await closeDraftWindows(original);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("lets the source type after rollback while another projection awaits its reply", async () => {
+    const directory = await mkdtemp(
+      join(tmpdir(), "traycer-rollback-publish-"),
+    );
+    const original = await registerDurableDraftWindows(directory);
+    const draft = buildDraft("restored-after-load-error");
+    await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
+      landingDrafts: [draft],
+    });
+    const rollbackAccepted = Promise.withResolvers<void>();
+    const allowRollback = Promise.withResolvers<void>();
+    const allowUnrelated = Promise.withResolvers<void>();
+    const persist = original.snapshots.setWindowSnapshots.bind(
+      original.snapshots,
+    );
+    vi.spyOn(original.snapshots, "setWindowSnapshots").mockImplementation(
+      (entries, lineage) => {
+        const written = persist(entries, lineage);
+        const source = entries["window-a"];
+        if (source?.activeRoute === "/settings/general")
+          return written.then(() => allowUnrelated.promise);
+        if (
+          source?.landingDrafts.length === 1 &&
+          entries["created-1"]?.landingDrafts.length === 0
+        ) {
+          rollbackAccepted.resolve();
+          return written.then(() => allowRollback.promise);
+        }
+        return written;
+      },
+    );
+    original.registry.createFailure = new Error("destination load failed");
+    const move = expect(
+      draftWindowInvoke(
+        RunnerHostInvoke.windowsRequestOpenDraftInNewWindow,
+        101,
+        draft.id,
+      ),
+    ).rejects.toThrow("destination load failed");
+    let unrelated: Promise<unknown> | undefined;
+    try {
+      await rollbackAccepted.promise;
+      unrelated = draftWindowInvoke(
+        RunnerHostInvoke.perWindowStateUpdate,
+        101,
+        { activeRoute: "/settings/general" },
+      );
+      allowRollback.resolve();
+      await move;
+      const payload = original.source.sentMessages.findLast(
+        ({ channel }) => channel === RunnerHostEvent.perWindowStateChange,
+      )?.payload;
+      const rows =
+        typeof payload === "object" &&
+        payload !== null &&
+        "landingDrafts" in payload
+          ? parseLandingDrafts(payload.landingDrafts)
+          : [];
+      const renderedEpoch =
+        rows.find((row) => row.id === draft.id)?.ownershipEpoch ?? null;
+      allowUnrelated.resolve();
+      await unrelated;
+
+      const content = { type: "doc", text: "typed after rollback" };
+      await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
+        landingDraftEdits: [
+          {
+            kind: "set",
+            draftId: draft.id,
+            ownershipEpoch: renderedEpoch,
+            fields: { content },
+          },
+        ],
+      });
+      const reopened = new DesktopStateStore({
+        filePath: join(directory, "desktop-windows.json"),
+        logger: { warn: vi.fn(), error: vi.fn() },
+      });
+      await reopened.load();
+      expect(reopened.getWindowSnapshots()["window-a"]).toMatchObject({
+        activeRoute: "/settings/general",
+        landingDrafts: [{ id: draft.id, content }],
+      });
+    } finally {
+      allowRollback.resolve();
+      allowUnrelated.resolve();
+      await unrelated;
+      await closeDraftWindows(original);
       await rm(directory, { recursive: true, force: true });
     }
   });

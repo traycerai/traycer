@@ -3,6 +3,7 @@ import {
   applyLandingDraftLineageEdits,
   landingDraftKeysToPrune,
   type LandingDraftLineage,
+  type LandingDraftLineageEdit,
 } from "@traycer-clients/shared/landing-draft-lineage";
 import { randomUUID } from "node:crypto";
 import { movedTabLayout } from "./moved-tab-layout";
@@ -19,14 +20,8 @@ import type { DesktopStateStore } from "./desktop-state-store";
 export interface PerWindowStateChange {
   readonly windowId: string;
   readonly snapshot: PerWindowSnapshot;
-  /**
-   * How this change was produced. `"clear"` is a window-teardown wipe (the
-   * durable snapshot was deleted); it is deliberately NOT forwarded to a renderer
-   * (see the IPC forwarder), so a reloading / re-registering live window is never
-   * clobbered with `createEmptyPerWindowSnapshot()`. `"update"` is an ordinary
-   * state write and forwards normally.
-   */
-  readonly origin: "update" | "clear";
+  /** Only renderer-authored updates can be echoes. */
+  readonly origin: "update" | "clear" | "landing-transfer";
 }
 
 type PerWindowStateListener = (change: PerWindowStateChange) => void;
@@ -172,7 +167,9 @@ export class PerWindowState {
       "activeLandingDraftId" in patch
         ? (patch.activeLandingDraftId ?? null)
         : current.activeLandingDraftId;
-    const lineageEdits = patch.landingLineageEdits ?? [];
+    const lineageEdits = (patch.landingLineageEdits ?? []).filter((edit) =>
+      this.acceptsLandingLineage(windowId, edit),
+    );
     if (this.store === null && lineageEdits.length > 0) {
       this.landingDraftLineage = applyLandingDraftLineageEdits(
         this.landingDraftLineage,
@@ -303,7 +300,7 @@ export class PerWindowState {
       await this.store?.flush();
       return;
     }
-    await this.commitSnapshots(changes);
+    await this.commitSnapshots(changes, null);
   }
 
   private applyLandingDraftEdits(
@@ -320,11 +317,10 @@ export class PerWindowState {
         continue;
       }
       const row = rows.get(edit.draftId);
-      const owner = this.transferredDrafts.get(edit.draftId);
       if (
         row === undefined ||
         (row.ownershipEpoch ?? null) !== edit.ownershipEpoch ||
-        (owner !== undefined && owner.windowId !== windowId)
+        !this.ownsLandingIncarnation(windowId, row.id, edit.ownershipEpoch)
       )
         continue;
       if (edit.kind === "remove") {
@@ -343,16 +339,60 @@ export class PerWindowState {
     return [...rows.values()];
   }
 
+  private acceptsLandingLineage(
+    windowId: string,
+    edit: LandingDraftLineageEdit,
+  ): boolean {
+    const draftId = edit.kind === "link" ? edit.predecessor : edit.draftId;
+    if (
+      this.ownsLandingIncarnation(
+        windowId,
+        draftId,
+        edit.ownershipEpoch ?? null,
+      )
+    )
+      return true;
+    if (
+      edit.kind !== "link" ||
+      edit.ownershipEpoch !== undefined ||
+      edit.undoOfferId !== undefined
+    )
+      return false;
+    // A host successor can arrive after the moved predecessor's accepted
+    // tombstone. There is no mounted incarnation left to author that link.
+    const lineage =
+      this.store?.getLandingDraftLineage() ?? this.landingDraftLineage;
+    const owner = this.transferredDrafts.get(draftId);
+    return (
+      lineage[draftId]?.status === "unresolved" &&
+      owner !== undefined &&
+      !this.get(owner.windowId).landingDrafts.some(
+        (draft) => draft.id === draftId,
+      )
+    );
+  }
+
+  private ownsLandingIncarnation(
+    windowId: string,
+    draftId: string,
+    epoch: string | null,
+  ): boolean {
+    const owner = this.transferredDrafts.get(draftId);
+    return owner === undefined
+      ? epoch === null
+      : owner.windowId === windowId && owner.epoch === epoch;
+  }
+
   private acceptLandingDrafts(
     windowId: string,
     drafts: readonly PerWindowLandingDraft[],
     current: PerWindowSnapshot,
   ): readonly PerWindowLandingDraft[] {
     const accepted = uniqueLandingDrafts(drafts).filter((draft) => {
-      const owner = this.transferredDrafts.get(draft.id);
-      return (
-        owner === undefined ||
-        (owner.windowId === windowId && draft.ownershipEpoch === owner.epoch)
+      return this.ownsLandingIncarnation(
+        windowId,
+        draft.id,
+        draft.ownershipEpoch ?? null,
       );
     });
     const rejected = new Set(
@@ -409,24 +449,28 @@ export class PerWindowState {
     if (original === undefined) return null;
     const draft = { ...original, ownershipEpoch: randomUUID() };
     const destination = this.get(destinationWindowId);
-    this.transferredDrafts.set(draftId, {
+    const owner = {
       windowId: destinationWindowId,
       epoch: draft.ownershipEpoch,
-    });
-    const durable = this.commitSnapshots({
-      [sourceWindowId]: withoutDraft(source, draftId),
-      [destinationWindowId]: {
-        ...destination,
-        revision: (destination.revision ?? 0) + 1,
-        landingDrafts: [...destination.landingDrafts, draft],
-        activeLandingDraftId: draft.id,
-        tabStripLayout: movedTabLayout(
-          source.tabStripLayout,
-          "draft",
-          draft.id,
-        ),
+    };
+    this.transferredDrafts.set(draftId, owner);
+    const durable = this.commitSnapshots(
+      {
+        [sourceWindowId]: withoutDraft(source, draftId),
+        [destinationWindowId]: {
+          ...destination,
+          revision: (destination.revision ?? 0) + 1,
+          landingDrafts: [...destination.landingDrafts, draft],
+          activeLandingDraftId: draft.id,
+          tabStripLayout: movedTabLayout(
+            source.tabStripLayout,
+            "draft",
+            draft.id,
+          ),
+        },
       },
-    });
+      { draftId, owner },
+    );
     return {
       sourceWindowId,
       destinationWindowId,
@@ -451,29 +495,46 @@ export class PerWindowState {
 
     const source = this.get(sourceWindowId);
     const restored = { ...draft, ownershipEpoch: randomUUID() };
-    this.transferredDrafts.set(draft.id, {
+    const restoredOwner = {
       windowId: sourceWindowId,
       epoch: restored.ownershipEpoch,
-    });
-    await this.commitSnapshots({
-      [sourceWindowId]: {
-        ...source,
-        revision: (source.revision ?? 0) + 1,
-        landingDrafts: [...source.landingDrafts, restored],
-        activeLandingDraftId:
-          source.activeLandingDraftId ?? (transfer.wasActive ? draft.id : null),
+    };
+    this.transferredDrafts.set(draft.id, restoredOwner);
+    await this.commitSnapshots(
+      {
+        [sourceWindowId]: {
+          ...source,
+          revision: (source.revision ?? 0) + 1,
+          landingDrafts: [...source.landingDrafts, restored],
+          activeLandingDraftId:
+            source.activeLandingDraftId ??
+            (transfer.wasActive ? draft.id : null),
+        },
+        [destinationWindowId]: withoutDraft(destination, draft.id),
       },
-      [destinationWindowId]: withoutDraft(destination, draft.id),
-    });
+      { draftId: draft.id, owner: restoredOwner },
+    );
     return true;
   }
 
   private async commitSnapshots(
     entries: Readonly<Record<string, PerWindowSnapshot>>,
+    transfer: {
+      readonly draftId: string;
+      readonly owner: TransferredDraftOwner;
+    } | null,
   ): Promise<void> {
     for (const [windowId, snapshot] of Object.entries(entries))
       this.snapshots.set(windowId, snapshot);
     await this.store?.setWindowSnapshots(entries, []);
+    if (transfer !== null) {
+      this.publishLandingTransfer(
+        Object.keys(entries),
+        transfer.draftId,
+        transfer.owner,
+      );
+      return;
+    }
     for (const [windowId, snapshot] of Object.entries(entries)) {
       if (this.snapshots.get(windowId) === snapshot)
         this.events.emit("change", {
@@ -481,6 +542,25 @@ export class PerWindowState {
           snapshot: this.landingProjection(windowId),
           origin: "update",
         });
+    }
+  }
+
+  private publishLandingTransfer(
+    windows: readonly string[],
+    draftId: string,
+    owner: TransferredDraftOwner,
+  ): void {
+    if (this.transferredDrafts.get(draftId) !== owner) return;
+    for (const windowId of windows) {
+      if (!this.snapshots.has(windowId)) continue;
+      this.events.emit("change", {
+        windowId,
+        snapshot: {
+          ...this.landingProjection(windowId),
+          landingDraftOwnershipChange: draftId,
+        },
+        origin: "landing-transfer",
+      });
     }
   }
 

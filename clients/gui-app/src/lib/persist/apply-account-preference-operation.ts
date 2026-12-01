@@ -1,5 +1,6 @@
 import {
   accountPreferenceOperationRoute,
+  isAccountPreferenceOperation,
   type AccountPreferenceOperation,
 } from "@traycer-clients/shared/account-preference-operations";
 import {
@@ -8,6 +9,7 @@ import {
   type PreferenceEdit,
   type PreferenceFieldRecord,
   type PreferenceFieldValue,
+  type PreferenceOperationOutcome,
 } from "@traycer-clients/shared/preference-field-edits";
 import {
   COMPOSER_HARNESS_MEMORY_CAP,
@@ -364,15 +366,24 @@ function applyOperation(
   }
 }
 
-export function applyAccountPreferenceOperation(
+/**
+ * What an account operation does to the live record. An operation for a
+ * record of a newer version leaves it alone.
+ */
+export function applyAccountPreferenceOperationOutcome(
   record: PreferenceFieldRecord | null,
   edit: PreferenceEdit,
-): PreferenceFieldRecord | null {
+): PreferenceOperationOutcome {
   const { operation } = edit;
-  if (operation === undefined) return applyPreferenceEdit(record, edit);
+  if (operation === undefined || !isAccountPreferenceOperation(operation)) {
+    const next = applyPreferenceEdit(record, edit);
+    return next === null
+      ? { kind: "unchanged" }
+      : { kind: "applied", record: next };
+  }
   const version =
     typeof record?.version === "number" ? record.version : edit.version;
-  if (version > edit.version) return record;
+  if (version > edit.version) return { kind: "unchanged" };
   const state = migratePreferenceState(
     accountPreferenceOperationRoute(operation),
     record?.state,
@@ -380,8 +391,20 @@ export function applyAccountPreferenceOperation(
     { settings: null, leftPanel: null },
   );
   return {
-    ...record,
-    version: edit.version,
-    state: applyOperation(isFieldRecord(state) ? state : {}, operation),
+    kind: "applied",
+    record: {
+      ...record,
+      version: edit.version,
+      state: applyOperation(isFieldRecord(state) ? state : {}, operation),
+    },
   };
+}
+
+export function applyAccountPreferenceOperation(
+  record: PreferenceFieldRecord | null,
+  edit: PreferenceEdit,
+): PreferenceFieldRecord | null {
+  const outcome = applyAccountPreferenceOperationOutcome(record, edit);
+  if (outcome.kind === "applied") return outcome.record;
+  return edit.operation === undefined ? null : record;
 }

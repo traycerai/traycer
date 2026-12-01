@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PerWindowSnapshot } from "../../../ipc-contracts/window-types";
 import { DesktopStateStore } from "../desktop-state-store";
 import { EpicWindowOwnership } from "../epic-window-ownership";
-import { PerWindowState } from "../per-window-state";
+import { PerWindowState, type PerWindowStateChange } from "../per-window-state";
 
 const logger = {
   warn: vi.fn(),
@@ -262,7 +262,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     const deleteSpy = vi.spyOn(store, "deleteWindowSnapshot");
     const perWindowState = new PerWindowState(store);
 
-    const origins: Array<"update" | "clear"> = [];
+    const origins: PerWindowStateChange["origin"][] = [];
     perWindowState.on("change", (change) => {
       origins.push(change.origin);
     });

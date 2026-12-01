@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { PreferenceOperation } from "./preference-field-edits";
 import { chatRunSettingsSchema } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   worktreeFolderIntentSchema,
@@ -88,4 +89,16 @@ export function accountPreferenceOperationRoute(
   if (operation.kind.startsWith("run-")) return "composer-run-settings";
   if (operation.kind.startsWith("harness-")) return "composer-harness-memory";
   return "worktree-intent-memory";
+}
+
+const ACCOUNT_OPERATION_KINDS: ReadonlySet<string> = new Set(
+  accountPreferenceOperationSchema.options.map(
+    (option) => option.shape.kind.value,
+  ),
+);
+
+export function isAccountPreferenceOperation(
+  operation: PreferenceOperation,
+): operation is AccountPreferenceOperation {
+  return ACCOUNT_OPERATION_KINDS.has(operation.kind);
 }

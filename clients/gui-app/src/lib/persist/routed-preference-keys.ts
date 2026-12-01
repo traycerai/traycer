@@ -130,7 +130,7 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
   {
     key: "traycer-gui-app:composer-mirror-line-seen",
     scope: "device",
-    members: null,
+    members: "seen",
   },
   {
     key: "traycer-gui-app:session-import-unseen",

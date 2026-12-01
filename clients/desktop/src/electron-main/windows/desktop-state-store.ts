@@ -1,6 +1,7 @@
 import {
   applyLandingDraftLineageEdits,
   landingDraftLineageSchema,
+  settleSavedLandingUndoOffers,
   type LandingDraftLineageEdit,
   type LandingDraftLineage,
 } from "@traycer-clients/shared/landing-draft-lineage";
@@ -72,7 +73,11 @@ interface UnreadChanges {
 }
 
 type FileRead =
-  | { readonly kind: "payload"; readonly payload: DesktopStatePayload }
+  | {
+      readonly kind: "payload";
+      readonly payload: DesktopStatePayload;
+      readonly settledUndo: boolean;
+    }
   | { readonly kind: "missing" }
   | { readonly kind: "unparsable" }
   | { readonly kind: "error"; readonly error: unknown };
@@ -132,6 +137,7 @@ export class DesktopStateStore {
         this.payload = read.payload;
         this.durableLandingDraftLineage = this.getLandingDraftLineage();
         this.authoritative = true;
+        if (read.settledUndo) void this.scheduleWrite().catch(() => undefined);
         break;
       case "missing":
         this.authoritative = true;
@@ -485,7 +491,21 @@ export class DesktopStateStore {
     ) {
       return { kind: "unparsable" };
     }
-    return { kind: "payload", payload: parseDesktopStatePayload(parsed) };
+    const payload = parseDesktopStatePayload(parsed);
+    const lineage = payload.landingDraftLineage ?? {};
+    const savedRows = new Set(
+      Object.values(payload.windows).flatMap((snapshot) =>
+        snapshot.landingDrafts.map(({ id }) => id),
+      ),
+    );
+    const settled = settleSavedLandingUndoOffers(lineage, savedRows);
+    return settled === lineage
+      ? { kind: "payload", payload, settledUndo: false }
+      : {
+          kind: "payload",
+          payload: { ...payload, landingDraftLineage: settled },
+          settledUndo: true,
+        };
   }
 
   /** Rename an unparsable file aside, so the empty payload owns the name. */

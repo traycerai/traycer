@@ -7,7 +7,14 @@ import { retainLegacyLayoutFields } from "@/lib/layout/legacy-layout-records";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
-import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  preferenceStorage,
+  withPreferenceOperation,
+} from "@/lib/persist/preference-storage";
+import {
+  addToDeviceList,
+  removeFromDeviceList,
+} from "@/lib/persist/device-preference-lists";
 import {
   basePersistOptions,
   installCrossWindowRehydrate,
@@ -759,22 +766,37 @@ export const useSettingsStore = create<SettingsState>()(
         set((s) => ({ linkOpen: { ...s.linkOpen, ...patch } }));
       },
       addBrowserDevOrigin: (origin) => {
-        set((s) => {
-          if (s.browserDevOrigins.includes(origin)) return s;
-          return {
-            browserDevOrigins: [...s.browserDevOrigins, origin].slice(-50),
-          };
-        });
+        withPreferenceOperation(
+          { kind: "list-add", list: "browser-dev-origins", item: origin },
+          () => {
+            set((s) => {
+              const added = addToDeviceList(
+                s.browserDevOrigins,
+                origin,
+                "browser-dev-origins",
+              );
+              return added.kind === "applied"
+                ? { browserDevOrigins: added.list }
+                : s;
+            });
+          },
+        );
       },
       removeBrowserDevOrigin: (origin) => {
-        set((s) => {
-          const browserDevOrigins = s.browserDevOrigins.filter(
-            (candidate) => candidate !== origin,
-          );
-          return browserDevOrigins.length === s.browserDevOrigins.length
-            ? s
-            : { browserDevOrigins };
-        });
+        withPreferenceOperation(
+          { kind: "list-remove", list: "browser-dev-origins", item: origin },
+          () => {
+            set((s) => {
+              const browserDevOrigins = removeFromDeviceList(
+                s.browserDevOrigins,
+                origin,
+              );
+              return browserDevOrigins === s.browserDevOrigins
+                ? s
+                : { browserDevOrigins };
+            });
+          },
+        );
       },
       setTilePlacement: (patch) => {
         set((s) => ({ tilePlacement: { ...s.tilePlacement, ...patch } }));

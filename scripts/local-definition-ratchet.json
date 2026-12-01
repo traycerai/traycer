@@ -181,7 +181,6 @@
       "clients/gui-app/src/stores/sandboxes/pending-sandbox-send-store.ts": 1,
       "clients/gui-app/src/stores/settings/keybinding-store.ts": 1,
       "clients/gui-app/src/stores/settings/settings-store.ts": 1,
-      "clients/gui-app/src/stores/settings/theme-library-store.ts": 1,
       "clients/gui-app/src/stores/tabs/desktop-tabs-persistence.ts": 1,
       "clients/gui-app/src/stores/tabs/store.ts": 1,
       "clients/gui-app/src/stores/tabs/tracy-layout-migration.ts": 1,
