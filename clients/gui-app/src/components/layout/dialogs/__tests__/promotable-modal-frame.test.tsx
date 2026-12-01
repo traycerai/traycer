@@ -5,7 +5,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { PromotableModalFrame } from "@/components/layout/dialogs/promotable-modal-frame";
@@ -23,6 +23,7 @@ import { useTitleBarDragStore } from "@/stores/layout/title-bar-drag-store";
 describe("PromotableModalFrame", () => {
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
   });
 
   async function waitForDismissableLayerListener(): Promise<void> {
@@ -99,5 +100,103 @@ describe("PromotableModalFrame", () => {
     fireEvent.keyDown(document.body, { key: "Escape" });
 
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  /** Opened from code, never from a trigger: how Settings and History open. */
+  function ControlledFrame(): ReactNode {
+    const [open, updateOpen] = useState(false);
+    const [modal, updateModal] = useState(true);
+    return (
+      <>
+        <input aria-label="Page search" />
+        <button type="button" onClick={() => updateOpen(true)}>
+          Open frame programmatically
+        </button>
+        <DialogPrimitive.Root
+          open={open}
+          onOpenChange={updateOpen}
+          modal={modal}
+        >
+          <PromotableModalFrame
+            icon={<span data-testid="icon" />}
+            title="Settings"
+            contentClassName="h-[80vh] w-[80vw]"
+            dataAttributes={{}}
+            headerActions={
+              <>
+                <button type="button" onClick={() => updateModal(false)}>
+                  Set nonmodal
+                </button>
+                <button type="button" onClick={() => updateModal(true)}>
+                  Set modal
+                </button>
+              </>
+            }
+            promoteAriaLabel="Open Settings as a tab"
+            promoteTestId="promote"
+            closeTestId="close"
+            onPromote={() => {}}
+            onClose={() => {}}
+            onEscapeKeyDown={() => {}}
+            onOpenAutoFocus={undefined}
+          >
+            <div data-testid="modal-body">body</div>
+          </PromotableModalFrame>
+        </DialogPrimitive.Root>
+      </>
+    );
+  }
+
+  async function settle(): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+      // The return runs in a microtask after Radix's close step.
+      await Promise.resolve();
+    });
+  }
+
+  async function openFromField(): Promise<HTMLElement> {
+    vi.useFakeTimers();
+    render(<ControlledFrame />);
+    const opener = screen.getByRole("textbox", { name: "Page search" });
+    opener.focus();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open frame programmatically" }),
+    );
+    await settle();
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    return opener;
+  }
+
+  function escape(): void {
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "Settings" }), {
+      key: "Escape",
+    });
+  }
+
+  it("returns focus to the field that was focused before a trigger-less frame opened", async () => {
+    const opener = await openFromField();
+
+    escape();
+    await settle();
+
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("keeps focus and the original return place across a modality remount", async () => {
+    const opener = await openFromField();
+
+    fireEvent.click(screen.getByRole("button", { name: "Set nonmodal" }));
+    await settle();
+    expect(document.activeElement).not.toBe(opener);
+    fireEvent.click(screen.getByRole("button", { name: "Set modal" }));
+    await settle();
+    expect(document.activeElement).not.toBe(opener);
+
+    escape();
+    await settle();
+
+    expect(document.activeElement).toBe(opener);
   });
 });

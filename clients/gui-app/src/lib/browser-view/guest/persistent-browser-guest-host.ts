@@ -17,6 +17,7 @@ import type {
   BrowserViewGuestViewportRequested,
 } from "@traycer-clients/shared/platform/browser-view";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
+import { cssEscape } from "@/lib/dom/css-escape";
 import { runPresentationLossBlur } from "@/components/epic-tabs/pane-visibility-context";
 import {
   attachGuestFramePressRelay,
@@ -31,6 +32,8 @@ import {
 const PERSISTENT_BROWSER_GUEST_HOST_TEST_ID = "persistent-browser-guest-host";
 const BROWSER_GUEST_REGISTRATION_ATTRIBUTE = "data-browser-guest-registration";
 const BROWSER_GUEST_STATE_ATTRIBUTE = "data-browser-guest-state";
+/** On the app element a guest is drawn over: its tile's surface. */
+const BROWSER_GUEST_TILE_ATTRIBUTE = "data-browser-guest-tile";
 
 export interface BrowserGuestActivateEvent {
   readonly defaultPrevented: boolean;
@@ -76,6 +79,44 @@ export function browserGuestRegistrationOf(
   return (
     element.parentElement?.getAttribute(BROWSER_GUEST_REGISTRATION_ATTRIBUTE) ??
     null
+  );
+}
+
+/** Marks `surface` as the tile the guest is drawn over. */
+export function markBrowserGuestTile(
+  surface: HTMLElement,
+  registrationId: string,
+): void {
+  surface.setAttribute(BROWSER_GUEST_TILE_ATTRIBUTE, registrationId);
+}
+
+/** Clears the mark, unless another guest has since taken `surface`. */
+export function unmarkBrowserGuestTile(
+  surface: HTMLElement,
+  registrationId: string,
+): void {
+  if (surface.getAttribute(BROWSER_GUEST_TILE_ATTRIBUTE) === registrationId) {
+    surface.removeAttribute(BROWSER_GUEST_TILE_ATTRIBUTE);
+  }
+}
+
+/**
+ * The tile a presented guest's `<webview>` is drawn over. The `<webview>`
+ * lives in this window-level host, outside the DOM of the surface that shows
+ * it, so this is how a surface finds a page it owns. Null for any other
+ * element, and for a guest that is parked rather than shown.
+ */
+export function browserGuestTileOf(element: Element): HTMLElement | null {
+  const registrationId = browserGuestRegistrationOf(element);
+  if (
+    registrationId === null ||
+    element.parentElement?.getAttribute(BROWSER_GUEST_STATE_ATTRIBUTE) !==
+      "presented"
+  ) {
+    return null;
+  }
+  return document.querySelector<HTMLElement>(
+    `[${BROWSER_GUEST_TILE_ATTRIBUTE}="${cssEscape(registrationId)}"]`,
   );
 }
 

@@ -14,15 +14,17 @@ import {
   type FakeStreamSession,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
+import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 
 /**
- * Web (no runner host) and phone (`browserView: null`) both subscribe as a
- * driving tile. The phone case is a coarse-pointer touch: the tap finishes
+ * Web (no runner host) and phone (a runner host with `browserView: null`) both
+ * subscribe as a driving tile. The phone case is a coarse-pointer touch: the tap finishes
  * before the host grants the arm, and the grant replays it.
  */
 interface DrivingShell {
   readonly name: string;
-  readonly runnerHost: { readonly browserView: null } | null;
+  readonly runnerHost: IRunnerHost | null;
   readonly coarse: boolean;
   readonly hint: string;
 }
@@ -36,14 +38,14 @@ const DRIVING_SHELLS: readonly DrivingShell[] = [
   },
   {
     name: "phone",
-    runnerHost: { browserView: null },
+    runnerHost: createFakeRunnerHost({ hasLocalHost: false }),
     coarse: true,
     hint: "Tap the screencast to control this browser tab.",
   },
 ];
 
 const shellState = vi.hoisted(() => ({
-  runnerHost: null as { readonly browserView: null } | null,
+  runnerHost: null as IRunnerHost | null,
   coarse: false,
 }));
 
@@ -194,7 +196,7 @@ describe.each(DRIVING_SHELLS)("BrowserPeekTile on a $name shell", (shell) => {
 
 describe("BrowserPeekTile on a phone shell", () => {
   beforeEach(() => {
-    shellState.runnerHost = { browserView: null };
+    shellState.runnerHost = createFakeRunnerHost({ hasLocalHost: false });
     shellState.coarse = true;
     hookState.visible = true;
     hookState.streamClient = new FakeStreamClient(true);
