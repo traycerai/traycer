@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from "node:fs/promises";
+import { legacyBatchSchemas } from "@traycer-clients/shared/legacy-import";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -120,6 +121,14 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
       ledger: service,
     });
     store.load();
+    // As desktop startup registers it.
+    service.registerLegacyFamily("sends", {
+      apply: (batch) => {
+        store.applyLegacy(legacyBatchSchemas.sends.parse(batch).entries);
+        return Promise.resolve();
+      },
+    });
+    await service.recoverLegacy();
     return new UndeliveredSendsTestMain(folder, service, store, clock);
   }
 

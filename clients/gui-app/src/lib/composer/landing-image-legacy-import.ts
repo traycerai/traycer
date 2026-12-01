@@ -1,27 +1,25 @@
 /**
  * Moves the draft image bytes an earlier desktop build kept in IndexedDB into
- * the main process's store, once per partition.
+ * the main process's store, once, through the legacy import's `images`
+ * family.
  *
- * Every window's partition is imported, not only this one's: a bot draft
- * names images another window stored. The `draft-move:*` handoffs are not
+ * Every window's partition is read, not only this one's: a bot draft names
+ * images another window stored. The `draft-move:*` handoffs are not
  * partitions and are left to `landing-image-move`.
  *
- * A partition is recorded as imported only once every entry is either in
- * main or permanently refused (its bytes do not hash to its key); a failed
- * read or put leaves it for the next start. Its databases are deleted only
- * after that record is durable, and a recorded partition still present is
- * deleted again at each start. The import does not wait for a deletion,
- * which another window's open connection can hold back indefinitely.
- *
- * A clear retires every partition: their images belonged to the drafts it
- * removed. Main answers whether one was ever accepted, and waits to answer
- * until it can tell. Once one was, nothing here is read again, however long
- * a window holding a partition open keeps its deletion back. Every put and
- * the record carry the clear revision main answered; a clear accepted while
- * the import runs refuses them.
+ * Main answers first whether the family is decided. Once it is (taken in, or
+ * retired by a clear), the partitions are deleted unread. Otherwise every
+ * partition is read whole and each image that matches its hash is put under
+ * the clear revision main answered; one that cannot be read reports the
+ * source unavailable, which holds image collection this launch and decides
+ * nothing. Main then pins what was put until the drafts that may name it are
+ * decided, and answers `done`; only then are the partitions deleted. The
+ * deletion is not awaited: another window's open connection can hold it back
+ * indefinitely.
  */
 
 import type { DraftImagesBridge } from "@traycer-clients/shared/platform/draft-images";
+import type { LegacyImportBridge } from "@/lib/persist/legacy-import-bridge";
 import { PERSIST_PREFIX } from "@/lib/persist/keys";
 import { appLogger, describeLogError } from "@/lib/logger";
 
@@ -93,15 +91,17 @@ async function readPartition(
   }
 }
 
-/** A clear main accepted overtook the import: nothing more of it is kept. */
-class LegacyImportRetired extends Error {}
-
+/**
+ * Puts a partition's images under `clearRevision`; answers their hashes, or
+ * `null` once a clear overtook the import.
+ */
 async function importPartition(
   bridge: DraftImagesBridge,
   factory: IDBFactory,
   name: string,
   clearRevision: number,
-): Promise<void> {
+): Promise<readonly string[] | null> {
+  const hashes: string[] = [];
   for (const [hash, bytes] of await readPartition(factory, name)) {
     if ((await sha256Hex(bytes)) !== hash) {
       appLogger.warn(
@@ -111,8 +111,10 @@ async function importPartition(
       continue;
     }
     const outcome = await bridge.put(hash, bytes, clearRevision);
-    if (outcome.kind === "fenced") throw new LegacyImportRetired();
+    if (outcome.kind === "fenced") return null;
+    hashes.push(hash);
   }
+  return hashes;
 }
 
 async function deletePartition(
@@ -128,7 +130,9 @@ async function deletePartition(
 async function legacyPartitions(
   factory: IDBFactory,
 ): Promise<ReadonlyArray<string>> {
-  if (typeof factory.databases !== "function") return [];
+  if (typeof factory.databases !== "function") {
+    throw new Error("this runtime cannot list its IndexedDB databases");
+  }
   const partitions = new Set<string>();
   for (const { name } of await factory.databases()) {
     if (name === undefined || !name.startsWith(PARTITION_PREFIX)) continue;
@@ -148,36 +152,11 @@ function indexedDBFactory(): IDBFactory | undefined {
   return globalThis.indexedDB;
 }
 
-export async function importLegacyLandingImages(
-  bridge: DraftImagesBridge,
-): Promise<void> {
-  const factory = indexedDBFactory();
-  if (factory === undefined) return;
-  const plan = await bridge.legacyImport();
-  const imported = new Set(plan.kind === "importable" ? plan.imported : []);
-  for (const partition of await legacyPartitions(factory)) {
-    try {
-      if (plan.kind === "importable" && !imported.has(partition)) {
-        await importPartition(
-          bridge,
-          factory,
-          `${PARTITION_PREFIX}${partition}${BYTES_SUFFIX}`,
-          plan.revision,
-        );
-        const marked = await bridge.markImported(partition, plan.revision);
-        if (marked.kind === "fenced") return;
-      }
-    } catch (error) {
-      // A clear overtook the import: every partition is retired with it.
-      if (error instanceof LegacyImportRetired) return;
-      appLogger.warn(
-        "[landing-image-import] partition left for the next start",
-        {
-          error: describeLogError(error),
-        },
-      );
-      continue;
-    }
+function deletePartitions(
+  factory: IDBFactory,
+  partitions: ReadonlyArray<string>,
+): void {
+  for (const partition of partitions) {
     // Not awaited: a window holding the database open keeps its deletion
     // waiting for as long as it does, and the import is complete without it.
     void deletePartition(factory, partition).catch((error: unknown) => {
@@ -186,4 +165,68 @@ export async function importLegacyLandingImages(
       });
     });
   }
+}
+
+export async function importLegacyLandingImages(
+  bridge: DraftImagesBridge,
+  legacy: LegacyImportBridge,
+): Promise<void> {
+  const factory = indexedDBFactory();
+  if (factory === undefined) return;
+  const status = await legacy.importLegacy({
+    family: "images",
+    scan: { kind: "status" },
+  });
+  let partitions: ReadonlyArray<string>;
+  try {
+    partitions = await legacyPartitions(factory);
+  } catch (error) {
+    appLogger.warn("[landing-image-import] partitions could not be listed", {
+      error: describeLogError(error),
+    });
+    if (status.kind === "kept") {
+      await legacy.importLegacy({
+        family: "images",
+        scan: { kind: "unavailable" },
+      });
+    }
+    return;
+  }
+  // After the mark, nothing reads a partition except to delete it.
+  if (status.kind === "done") {
+    deletePartitions(factory, partitions);
+    return;
+  }
+  const hashes: string[] = [];
+  for (const partition of partitions) {
+    let put: readonly string[] | null;
+    try {
+      put = await importPartition(
+        bridge,
+        factory,
+        `${PARTITION_PREFIX}${partition}${BYTES_SUFFIX}`,
+        status.revision,
+      );
+    } catch (error) {
+      appLogger.warn(
+        "[landing-image-import] partition left for the next start",
+        {
+          error: describeLogError(error),
+        },
+      );
+      await legacy.importLegacy({
+        family: "images",
+        scan: { kind: "unavailable" },
+      });
+      return;
+    }
+    // A clear overtook the import: it retired every partition with it.
+    if (put === null) return;
+    hashes.push(...put);
+  }
+  const answer = await legacy.importLegacy({
+    family: "images",
+    scan: { kind: "complete", batch: { hashes } },
+  });
+  if (answer.kind === "done") deletePartitions(factory, partitions);
 }

@@ -1865,14 +1865,6 @@ subscribeDraftsClear((revision) => {
   if (revision > landingClearFence) emptyForClear(revision);
 });
 
-/**
- * The clear this window's landing drafts live under: a draft created now is
- * sent to main under it, and main refuses one from before its latest clear.
- */
-export function landingDraftsClearRevision(): number {
-  return landingClearFence;
-}
-
 /** A fresh window's drafts and clear fence, for a test that shares this module. */
 export function resetLandingDraftsForTests(): void {
   landingClearFence = 0;
@@ -1894,6 +1886,33 @@ function emptyForClear(revision: number): void {
   if (emptied.length === 0) return;
   applyWorktreeStagingWrite(captureAccountWriteLifetime(), (staging) => {
     staging.releaseLandingDrafts(emptied);
+  });
+}
+
+/**
+ * The saved row of a closed start-page draft converted from the retired
+ * prompt stash, as the window's projection writes it: main installs it into
+ * the window's landing drafts, and the window hears it as a restored row.
+ */
+export function legacyStashLandingRow(input: {
+  readonly id: string;
+  readonly content: JsonContent;
+  readonly lastTouchedAt: number;
+}): DesktopPerWindowLandingDraft {
+  return projectLandingDraftForDesktop({
+    id: input.id,
+    content: input.content,
+    selection: null,
+    lastTouchedAt: input.lastTouchedAt,
+    settings: null,
+    composerMode: "chat",
+    workspace: emptyLandingDraftWorkspaceSnapshot(),
+    workspaceSeedPending: false,
+    ...freshLandingMirrorState(),
+    generation: 1,
+    closed: true,
+    returnedSandbox: null,
+    namedHostId: null,
   });
 }
 

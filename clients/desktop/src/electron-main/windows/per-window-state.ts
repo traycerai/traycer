@@ -320,6 +320,50 @@ export class PerWindowState {
     });
   }
 
+  /**
+   * The legacy prompt stash's apply: each converted row is put into
+   * `windowId`'s landing drafts where none has its id, with the window file's
+   * receipt for `generation`, in one write. A file holding that receipt
+   * takes nothing; one this launch could not read is not known not to, and
+   * takes nothing yet. Resolves once the write is on disk; the window hears
+   * the rows as restored ones.
+   */
+  async takeLegacyStash(
+    windowId: string,
+    rows: readonly PerWindowLandingDraft[],
+    generation: number,
+  ): Promise<void> {
+    const store = this.store;
+    if (store !== null && !store.loadedAuthoritatively()) {
+      throw new Error("the window file has not been read");
+    }
+    if (store?.getLegacyStash() === generation) return;
+    const current = this.get(windowId);
+    const present = new Set(current.landingDrafts.map(({ id }) => id));
+    const added = rows.filter(
+      ({ id }) => !present.has(id) && !this.transferredDrafts.has(id),
+    );
+    const next: PerWindowSnapshot = {
+      ...current,
+      revision: (current.revision ?? 0) + 1,
+      landingDrafts: [...current.landingDrafts, ...added],
+    };
+    this.snapshots.set(windowId, next);
+    if (store !== null) {
+      store.recordLegacyStash(generation);
+      await store.setWindowSnapshots({ [windowId]: next }, [], null);
+    }
+    if (added.length === 0) return;
+    this.events.emit("change", {
+      windowId,
+      snapshot: {
+        ...this.landingProjection(windowId),
+        landingDraftsRestored: added.map(({ id }) => id),
+      },
+      origin: "landing-restore",
+    });
+  }
+
   legacyLandingAccount(): string | null {
     return this.store?.getLegacyLandingAccount() ?? null;
   }

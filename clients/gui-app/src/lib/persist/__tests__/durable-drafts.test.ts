@@ -2,7 +2,14 @@ import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -22,6 +29,7 @@ import {
   DesktopStateTestAuthSession,
   type DesktopStateTestBridge,
   DesktopStateTestMain,
+  readLegacyMark,
 } from "./desktop-state-test-bridge";
 import {
   realDraftImagesMain,
@@ -228,36 +236,6 @@ async function renderLateComposer(late: { window: DraftWindow }) {
     }),
   );
   return { editor, view, EMPTY_COMPOSER_DOC };
-}
-
-/**
- * A window whose scan of Local Storage fails: the main process takes over
- * no record this launch, and the window serves each undecided one from Local
- * Storage.
- */
-async function openDraftWindowServingLocally(
-  main: DesktopStateTestMain,
-  windowId: string,
-): Promise<DraftWindow> {
-  vi.resetModules();
-  Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
-  const entry = await import("../../../../preferences");
-  const folded = entry.foldDraftsForDesktopImport(window.localStorage);
-  const bridge = main.openWindow(windowId);
-  const open = bridge.open.bind(bridge);
-  bridge.open = (request) =>
-    open({ ...request, importReport: { kind: "failed" } });
-  await entry.openDesktopPreferences(bridge);
-  await entry.adoptFoldedDraftSources(window.localStorage, folded);
-  return {
-    composer: await import("@/stores/composer/composer-draft-store"),
-    bots: await import("@/stores/bots/bot-drafts-store"),
-    storage: await import("@/lib/bots/bot-box-draft-storage"),
-    budget: await import("@/lib/composer/landing-image-budget"),
-    interviews: await import("@/stores/composer/interview-draft-store"),
-    newConversations:
-      await import("@/stores/epics/new-conversation-modal-store"),
-  };
 }
 
 /** An account's bot drafts as a build that kept them in Local Storage wrote them. */
@@ -757,28 +735,70 @@ describe("durable interview and new-agent drafts", () => {
   });
 });
 
-describe("drafts Local Storage holds after the record took over", () => {
-  it("keeps what a launch serving the record from Local Storage wrote over an older source", async () => {
-    writeOlderBuildBotDrafts(ACCOUNT_A, { [ANCHOR]: "from before" });
-    const main = await launchMain();
-    const first = await openDraftWindowServingLocally(main, "w1");
-    await readAccountBoxes(first, ACCOUNT_A);
-    await typeInBox(first, "edited this launch");
-    await main.quit();
-    // A build that kept drafts in Local Storage ran in between.
-    writeOlderBuildBotDrafts(ACCOUNT_A, {
-      [ANCHOR]: "from before",
-      "anchor-2": "older build",
-    });
+describe("drafts an earlier build left in Local Storage", () => {
+  const ANSWER = {
+    questionIdentity: "q-1",
+    selected: ["Yes"],
+    selectedOptionIndices: [0],
+    otherText: "typed answer",
+    otherSelected: true,
+  };
+  const INTERVIEW_SOURCE = `traycer-gui-app:interview-drafts-by-task:${chatDraftKey(ADDRESS)}:block-1`;
 
-    const next = await launchMain();
-    const second = await openDraftWindow(next, "w1");
-    const boxes = await readAccountBoxes(second, ACCOUNT_A);
-    expect(boxes[BOT]?.[ANCHOR]?.text).toBe("edited this launch");
-    expect(boxes[BOT]?.["anchor-2"]?.text).toBe("older build");
-  });
+  function writeInterviewSource(draftId: string): void {
+    window.localStorage.setItem(
+      INTERVIEW_SOURCE,
+      JSON.stringify({ pageIndex: 0, answers: [], draftId }),
+    );
+  }
 
-  it("takes in drafts a build that kept them in Local Storage wrote after the record took over", async () => {
+  /** A main whose writes to a file matching `pattern` wait for `release`. */
+  async function launchHoldingWrites(pattern: RegExp): Promise<{
+    main: DesktopStateTestMain;
+    held: Promise<void>;
+    release: () => void;
+  }> {
+    const reached = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const main = await DesktopStateTestMain.createIn(
+      directory === "" ? await mkdtemp(join(tmpdir(), "drafts-")) : directory,
+      new DesktopStateTestAuthSession(),
+      {
+        ...nodeDesktopStateFs,
+        writeFile: async (path, data) => {
+          if (pattern.test(path)) {
+            reached.resolve();
+            await gate.promise;
+          }
+          await nodeDesktopStateFs.writeFile(path, data);
+        },
+      },
+    );
+    directory = main.directory;
+    mains.push(main);
+    return { main, held: reached.promise, release: () => gate.resolve() };
+  }
+
+  /** The ledger's mark of the drafts family, as the folder holds it. */
+  function draftsMark(): Promise<{ generation: number } | undefined> {
+    return readLegacyMark(directory, "drafts");
+  }
+
+  /** What a stop after the destination's write and before the stage's proven removal leaves. */
+  async function putBackStage(batch: unknown): Promise<void> {
+    const mark = await draftsMark();
+    if (mark === undefined) throw new Error("the drafts are not marked");
+    await writeFile(
+      join(directory, "legacy-drafts.staged.json"),
+      JSON.stringify({
+        formatVersion: 1,
+        generation: mark.generation,
+        body: { batch },
+      }),
+    );
+  }
+
+  it("never takes in drafts an older build wrote after the drafts were taken in, and deletes them unread", async () => {
     writeOlderBuildBotDrafts(ACCOUNT_A, { [ANCHOR]: "first" });
     const main = await launchMain();
     const first = await openDraftWindow(main, "w1");
@@ -796,7 +816,6 @@ describe("drafts Local Storage holds after the record took over", () => {
       JSON.stringify({
         state: {
           drafts: {
-            [chatDraftKey(ADDRESS)]: { content: doc("older edit") },
             [chatDraftKey(OTHER_ADDRESS)]: {
               content: doc("older new"),
               selection: null,
@@ -806,35 +825,23 @@ describe("drafts Local Storage holds after the record took over", () => {
         version: 1,
       }),
     );
+    const read = vi.spyOn(Storage.prototype, "getItem");
 
     const next = await launchMain();
     const second = await openDraftWindow(next, "w1");
+    // Owner ruling, "No, bring 1.5.x drafts once": nothing after the mark.
     const boxes = await readAccountBoxes(second, ACCOUNT_A);
-    // What the record held stays; what only the older build wrote joins it.
     expect(boxes[BOT]?.[ANCHOR]?.text).toBe("first");
-    expect(boxes[BOT]?.["anchor-2"]?.text).toBe("older new");
-    await next.flush();
-    const relaunched = await relaunchAfterChromiumLoss(next, "w1");
-    expect(composerText(relaunched.window, ADDRESS)).toEqual(doc("kept"));
-    expect(composerText(relaunched.window, OTHER_ADDRESS)).toEqual(
-      doc("older new"),
-    );
+    expect(boxes[BOT]?.["anchor-2"]).toBeUndefined();
+    expect(composerText(second, ADDRESS)).toEqual(doc("kept"));
+    expect(composerText(second, OTHER_ADDRESS)).toBeUndefined();
+    expect(draftKeysInLocalStorage()).toEqual([]);
     expect(
-      (await readAccountBoxes(relaunched.window, ACCOUNT_A))[BOT]?.["anchor-2"]
-        ?.text,
-    ).toBe("older new");
+      read.mock.calls.filter(([key]) =>
+        /bot-box-drafts:|composer-drafts-by-task/u.test(key),
+      ),
+    ).toEqual([]);
   });
-});
-
-describe("drafts an earlier build left in Local Storage", () => {
-  const INTERVIEW_SOURCE = `traycer-gui-app:interview-drafts-by-task:${chatDraftKey(ADDRESS)}:block-1`;
-
-  function writeInterviewSource(draftId: string): void {
-    window.localStorage.setItem(
-      INTERVIEW_SOURCE,
-      JSON.stringify({ pageIndex: 0, answers: [], draftId }),
-    );
-  }
 
   it("takes in none of them after main accepted the Clear and quit before Chromium's sweep, and removes them", async () => {
     writeInterviewSource("iv-before-clear");
@@ -860,23 +867,36 @@ describe("drafts an earlier build left in Local Storage", () => {
     ).toBeNull();
   });
 
-  it("takes in none of them when the Clear lands while the adoption waits for its record", async () => {
-    writeInterviewSource("iv-before-clear");
-    const main = await launchMain();
-    const late = await openDraftWindowLateAttach(main, "w1", () => undefined);
-
-    await main.service.clear({ requestId: "clear" });
-    await late.attach();
-    await vi.runOnlyPendingTimersAsync();
+  it("waits for the first launch's import when Clear is pressed during it, then empties everything", async () => {
+    writeInterviewSource("iv-first-launch");
+    writeOlderBuildBotDrafts(ACCOUNT_A, { [ANCHOR]: "first launch" });
+    const { main, held, release } = await launchHoldingWrites(
+      /legacy-drafts\.staged/u,
+    );
+    const opening = launchDesktopDraftWindow(main, "w1", null);
+    await held;
+    let cleared = false;
+    const clear = main.service.clear({ requestId: "clear" }).then(() => {
+      cleared = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    // The Clear waits for the import's own commit, in the same lane.
+    expect(cleared).toBe(false);
+    release();
+    await opening;
+    await clear;
     await main.flush();
 
     const after = await relaunchAfterChromiumLoss(main, "w1");
     expect(
       after.window.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1"),
     ).toBeNull();
+    expect(
+      (await readAccountBoxes(after.window, ACCOUNT_A))[BOT]?.[ANCHOR],
+    ).toBeUndefined();
   });
 
-  it("takes in every source when Local Storage has no room for the folded record", async () => {
+  it("takes in every source whatever room Local Storage has", async () => {
     writeOlderBuildBotDrafts(ACCOUNT_A, { [ANCHOR]: "near quota" });
     writeInterviewSource("iv-near-quota");
     const setItem = Storage.prototype.setItem.bind(window.localStorage);
@@ -899,7 +919,7 @@ describe("drafts an earlier build left in Local Storage", () => {
     ).toBe("iv-near-quota");
     await main.quit();
 
-    // The next launch has room: its scan never takes the adopted record whole.
+    // The next launch reads nothing of it again.
     const roomy = await launchMain();
     expect(
       (await readAccountBoxes(await openDraftWindow(roomy, "w1"), ACCOUNT_A))[
@@ -917,20 +937,15 @@ describe("drafts an earlier build left in Local Storage", () => {
     ).toBe("iv-near-quota");
   });
 
-  it("keeps the sources and the route key until the adopted drafts are on disk", async () => {
-    const main = await launchMain();
-    await openDraftWindow(main, "w1");
-    await main.quit();
-    // Downgraded: the older build writes its own keys again, the composer's
-    // under the route key itself.
-    writeInterviewSource("iv-older-build");
+  it("keeps the sources until the drafts are on disk, and takes them in at the next launch", async () => {
+    writeInterviewSource("iv-unsaved");
     window.localStorage.setItem(
       COMPOSER_KEY,
       JSON.stringify({
         state: {
           drafts: {
             [chatDraftKey(ADDRESS)]: {
-              content: doc("older build"),
+              content: doc("unsaved"),
               selection: null,
             },
           },
@@ -938,10 +953,8 @@ describe("drafts an earlier build left in Local Storage", () => {
         version: 1,
       }),
     );
-
     // Main cannot write the draft records; the app is killed before it can.
-    const failing = await DesktopStateTestMain.createIn(
-      directory,
+    const failing = await DesktopStateTestMain.createWithSessionAndFs(
       new DesktopStateTestAuthSession(),
       {
         ...nodeDesktopStateFs,
@@ -953,13 +966,9 @@ describe("drafts an earlier build left in Local Storage", () => {
         },
       },
     );
-    const late = await openDraftWindowLateAttach(
-      failing,
-      "w1",
-      () => undefined,
-    );
-    await late.attach();
-    await vi.advanceTimersByTimeAsync(0);
+    directory = failing.directory;
+    mains.push(failing);
+    await openDraftWindow(failing, "w1");
     expect(window.localStorage.getItem(INTERVIEW_SOURCE)).not.toBeNull();
     expect(window.localStorage.getItem(COMPOSER_KEY)).not.toBeNull();
 
@@ -968,59 +977,142 @@ describe("drafts an earlier build left in Local Storage", () => {
     expect(
       relaunched.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1")
         ?.draftId,
-    ).toBe("iv-older-build");
-    expect(composerText(relaunched, ADDRESS)).toEqual(doc("older build"));
+    ).toBe("iv-unsaved");
+    expect(composerText(relaunched, ADDRESS)).toEqual(doc("unsaved"));
     expect(draftKeysInLocalStorage()).toEqual([]);
   });
 
-  it("never puts back a draft the person removed while its adoption waited to be saved", async () => {
-    writeInterviewSource("iv-adopted");
+  it("keeps a draft removed after the import gone when main stopped before the stage's removal was proven", async () => {
+    writeInterviewSource("iv-removed");
+    writeOlderBuildBotDrafts(ACCOUNT_A, { [ANCHOR]: "whole record" });
+    const sources: Record<string, string> = {};
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const key = window.localStorage.key(index);
+      if (key !== null) sources[key] = window.localStorage.getItem(key) ?? "";
+    }
     const main = await launchMain();
-    await openDraftWindow(main, "w1");
-    await main.quit();
-    // The cleanup after that adoption never ran.
-    writeInterviewSource("iv-adopted");
-
-    let denied = true;
-    const next = await DesktopStateTestMain.createIn(
-      directory,
-      new DesktopStateTestAuthSession(),
-      {
-        ...nodeDesktopStateFs,
-        writeFile: async (path, data) => {
-          if (denied && path.includes("interview-drafts-by-task")) {
-            throw new Error("EIO");
-          }
-          await nodeDesktopStateFs.writeFile(path, data);
-        },
-      },
-    );
-    mains.push(next);
-    const refused = Promise.withResolvers<undefined>();
-    const save = next.service.saveConfirmed.bind(next.service);
-    vi.spyOn(next.service, "saveConfirmed").mockImplementation(
-      async (request) => {
-        const result = await save(request);
-        if (!result.saved) refused.resolve(undefined);
-        return result;
-      },
-    );
-    const late = await openDraftWindowLateAttach(next, "w1", () => undefined);
-    await late.attach();
-    // The adoption's first save is refused, and it waits to try again.
-    await refused.promise;
-    late.window.interviews.useInterviewDraftStore
+    const first = await openDraftWindow(main, "w1");
+    // A named removal, and a whole record's.
+    first.interviews.useInterviewDraftStore
       .getState()
       .clearDraft(ADDRESS, "block-1");
-    denied = false;
-    await next.flush();
-    await vi.runOnlyPendingTimersAsync();
-    await next.flush();
+    await main.flush();
+    await main.service.removeItem({
+      requestId: "remove-bot-boxes",
+      id: { key: "traycer-gui-app:bot-box-drafts-by-account", accountId: null },
+      clearRevision: main.service.acceptedClearRevision(),
+    });
+    await main.quit();
+    // The batch the import staged, still there after the crash.
+    for (const [key, value] of Object.entries(sources))
+      window.localStorage.setItem(key, value);
+    const { importLegacyLocalStorage } =
+      await import("@/lib/persist/desktop-draft-import");
+    let staged: unknown = null;
+    await importLegacyLocalStorage(
+      {
+        importLegacy: (request) => {
+          if (request.family === "drafts" && request.scan.kind === "complete")
+            staged = request.scan.batch;
+          return Promise.resolve({ kind: "kept", revision: 0 });
+        },
+      },
+      window.localStorage,
+    );
+    await putBackStage(staged);
 
+    const next = await launchMain();
+    const relaunched = await openDraftWindow(next, "w1");
+    expect(
+      relaunched.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1"),
+    ).toBeNull();
+    expect(
+      (await readAccountBoxes(relaunched, ACCOUNT_A))[BOT]?.[ANCHOR],
+    ).toBeUndefined();
+    expect(await readdir(directory)).not.toContain("legacy-drafts.staged.json");
+  });
+
+  it("brings a hidden 1.5.x draft across once, after a draft at its address was written and removed", async () => {
+    // Chromium shows an empty view on the first upgraded launch.
+    const main = await launchMain();
+    const first = await openDraftWindow(main, "w1");
+    first.interviews.useInterviewDraftStore
+      .getState()
+      .saveDraft(ADDRESS, "block-1", { pageIndex: 1, answers: [ANSWER] });
+    await main.flush();
+    first.interviews.useInterviewDraftStore
+      .getState()
+      .clearDraft(ADDRESS, "block-1");
+    await main.quit();
+    expect(await draftsMark()).toBeUndefined();
+    // A later launch's view shows the 1.5.x copy at that address.
+    writeInterviewSource("iv-hidden");
+
+    const next = await launchMain();
+    const second = await openDraftWindow(next, "w1");
+    // Owner ruling on (A), "Yes, bring it across once".
+    expect(
+      second.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1")?.draftId,
+    ).toBe("iv-hidden");
+    second.interviews.useInterviewDraftStore
+      .getState()
+      .clearDraft(ADDRESS, "block-1");
+    await next.flush();
+    // Seen again in Chromium: once is once.
+    writeInterviewSource("iv-hidden");
     const after = await relaunchAfterChromiumLoss(next, "w1");
     expect(
       after.window.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1"),
     ).toBeNull();
+  });
+
+  it("serves main's draft at an address and takes the rest in when the mark failed the launch before", async () => {
+    window.localStorage.setItem(
+      COMPOSER_KEY,
+      JSON.stringify({
+        state: {
+          drafts: {
+            [chatDraftKey(ADDRESS)]: { content: doc("1.5.x"), selection: null },
+            [chatDraftKey(OTHER_ADDRESS)]: {
+              content: doc("1.5.x other"),
+              selection: null,
+            },
+          },
+        },
+        version: 1,
+      }),
+    );
+    let ledgerFails = true;
+    const failing = await DesktopStateTestMain.createWithSessionAndFs(
+      new DesktopStateTestAuthSession(),
+      {
+        ...nodeDesktopStateFs,
+        writeFile: async (path, data) => {
+          // The ledger's temp file: its rename never happens.
+          if (ledgerFails && /[/\\]import\.\d+\.\d+\.tmp$/u.test(path))
+            throw new Error("EIO");
+          await nodeDesktopStateFs.writeFile(path, data);
+        },
+      },
+    );
+    directory = failing.directory;
+    mains.push(failing);
+    const first = await openDraftWindow(failing, "w1");
+    expect(composerText(first, ADDRESS)).toBeUndefined();
+    first.composer.useComposerDraftStore
+      .getState()
+      .setSnapshot(ADDRESS, doc("typed this launch"), null);
+    ledgerFails = false;
+    await failing.flush();
+    expect(draftKeysInLocalStorage()).toContain(COMPOSER_KEY);
+    await failing.quit();
+
+    const next = await launchMain();
+    const second = await openDraftWindow(next, "w1");
+    // Main's row wins at its address; the rest is taken in, once.
+    expect(composerText(second, ADDRESS)).toEqual(doc("typed this launch"));
+    expect(composerText(second, OTHER_ADDRESS)).toEqual(doc("1.5.x other"));
+    expect(draftKeysInLocalStorage()).toEqual([]);
   });
 
   it("takes in a draft from before drafts were kept by task when Local Storage has no room to move it", async () => {

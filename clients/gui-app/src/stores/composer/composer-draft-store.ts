@@ -687,8 +687,8 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
     {
       ...basePersistOptions(COMPOSER_DRAFTS_KEY),
       // On the desktop the main process keeps the drafts: the record is
-      // routed, imported once from Local Storage after the retired records
-      // were folded into it (`foldDraftsForDesktopImport`). Elsewhere every
+      // routed, and Local Storage's drafts, the retired records folded in,
+      // are taken in once (`importLegacyLocalStorage`). Elsewhere every
       // read of the saved drafts first moves this device's drafts from the
       // retired chat-id-keyed record, row by row (`adoptLegacyComposerDrafts`).
       // On the read, not at module load, so a rehydrate meets the same rule

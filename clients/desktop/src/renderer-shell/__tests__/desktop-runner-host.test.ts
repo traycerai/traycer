@@ -572,6 +572,9 @@ function buildFakeBridge(
       open: async () => {
         throw new Error("not used by the runner host");
       },
+      importLegacy: async () => {
+        throw new Error("not used by the runner host");
+      },
       awaitDurable: async () => {
         throw new Error("not used by the runner host");
       },

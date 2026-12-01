@@ -18,13 +18,18 @@ import {
 } from "@traycer-clients/shared/account-preference-operations";
 import { devicePreferenceOperationKey } from "@traycer-clients/shared/device-preference-operations";
 import {
-  DRAFT_SOURCES_RETIRED,
-  type DraftEntry,
-  type DraftEntryOperation,
+  DRAFT_RECORD_KEYS,
+  withMissingDraftEntries,
 } from "@traycer-clients/shared/draft-entry-operations";
+import {
+  LEGACY_FAMILIES,
+  legacyBatchSchemas,
+  type LegacyFamily,
+  type LegacyImportAnswer,
+  type LegacyImportRequest,
+} from "@traycer-clients/shared/legacy-import";
 import type { PreferenceOperationOutcome } from "@traycer-clients/shared/preference-field-edits";
 import { preferenceEditOutcome } from "@/lib/persist/apply-preference-operation";
-import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type {
@@ -369,6 +374,11 @@ interface RecordUnit extends WriteStreak {
    * no delete unlinks the file before that retirement is on disk.
    */
   emailSource: string | null;
+  /**
+   * A draft record the pending drafts import has yet to reach durably: its
+   * edits are held until the import's write, with its receipt, is on disk.
+   */
+  legacyApplyOwed: boolean;
 }
 
 interface Cutoffs {
@@ -387,6 +397,37 @@ interface Cutoffs {
    * by every ledger write, so a clear's own rename carries it.
    */
   readonly draftImagesFrom: number;
+  /**
+   * Each legacy family's decision: taken in at `generation`, or retired by
+   * the clear of `generation`. A family without one is undecided.
+   */
+  readonly legacyMarks: ReadonlyMap<LegacyFamily, LegacyMark>;
+}
+
+interface LegacyMark {
+  readonly generation: number;
+  readonly state: "imported" | "retired";
+}
+
+/**
+ * A family takes its legacy data in through this: `apply` puts the batch into
+ * the family's destination where it holds nothing, set-if-absent, and writes,
+ * in the same rename, the destination's receipt that it took the family. A
+ * destination whose receipt is on disk is skipped. Resolves once every
+ * destination holds the batch and its receipt durably; throws otherwise, and
+ * is asked again.
+ */
+export interface LegacyFamilyApplier {
+  apply(batch: JsonValue, generation: number): Promise<void>;
+}
+
+/**
+ * A family whose mark is committed and whose stage is not yet proven gone.
+ * `batch` is `null` while a fault keeps the stage from being read.
+ */
+interface LegacyPending {
+  readonly batch: JsonValue | null;
+  readonly generation: number;
 }
 
 interface LedgerRead {
@@ -428,7 +469,31 @@ const EMPTY_CUTOFFS: Cutoffs = {
   accountRetirements: new Map(),
   clearFiles: [],
   draftImagesFrom: 0,
+  legacyMarks: new Map(),
 };
+
+const DRAFT_RECORD_KEY_SET: ReadonlySet<string> = new Set(DRAFT_RECORD_KEYS);
+
+/** A complete scan that found nothing to take in: no proof the source is empty (#4404). */
+function legacyBatchEmpty(request: LegacyImportRequest): boolean {
+  if (request.scan.kind !== "complete") return true;
+  switch (request.family) {
+    case "drafts":
+      return request.scan.batch.records.every(
+        ({ entries }) => entries.length === 0,
+      );
+    case "sends":
+      return Object.keys(request.scan.batch.entries).length === 0;
+    case "images":
+      return request.scan.batch.hashes.length === 0;
+    case "stash":
+      return request.scan.batch.rows.length === 0;
+  }
+}
+
+function legacyStem(family: LegacyFamily): string {
+  return `legacy-${family}.staged`;
+}
 
 type ReadResult =
   | { readonly kind: "missing" }
@@ -559,6 +624,18 @@ export class DesktopStateService {
   private readonly changeListeners = new Set<
     (change: DesktopStateChange) => void
   >();
+  private readonly legacyAppliers = new Map<
+    LegacyFamily,
+    LegacyFamilyApplier
+  >();
+  private readonly legacyPending = new Map<LegacyFamily, LegacyPending>();
+  private readonly legacyWork: WriteStreak = {
+    retry: null,
+    retryAttempt: 0,
+    failing: false,
+  };
+  /** A legacy source this launch could not be read whole: image collection holds. */
+  private legacyScanUnavailable = false;
 
   constructor(options: DesktopStateServiceOptions) {
     this.options = options;
@@ -586,6 +663,9 @@ export class DesktopStateService {
         this.records.set(route.file, newRecordUnit(route, null, route.file));
       }
     }
+    this.legacyAppliers.set("drafts", {
+      apply: (batch) => this.applyLegacyDrafts(batch),
+    });
   }
 
   /** Read every file. Runs once, as the first turn, before any window exists. */
@@ -860,7 +940,9 @@ export class DesktopStateService {
   ): "pending" | "retired" | "eligible" {
     const cutoff = this.accountChoiceRetirementCutoff(accountId);
     if (cutoff === null) return "pending";
-    return this.legacyImportsRetired() || cutoff > 0 ? "retired" : "eligible";
+    return this.ledger.cutoffs.clearCutoff > 0 || cutoff > 0
+      ? "retired"
+      : "eligible";
   }
 
   async importLegacyLandingPicks(
@@ -1010,12 +1092,6 @@ export class DesktopStateService {
         ? accountPreferenceOperationRoute(operation) === unit.route.file
         : devicePreferenceOperationKey(operation) === unit.route.key;
       if (!ownRoute) return { kind: "refused", reason: "wrong-route" };
-      if (
-        operation.kind === "draft-entries-adopt" &&
-        this.legacyImportsRetired()
-      ) {
-        return { kind: "refused", reason: DRAFT_SOURCES_RETIRED };
-      }
     } else if (unit.route.record !== "persist") {
       return { kind: "refused", reason: "wrong-route" };
     }
@@ -1216,15 +1292,10 @@ export class DesktopStateService {
           refusal: CONFIRMED_CLEARED,
         };
       }
-      const adoption =
-        request.operation.kind === "draft-entries-adopt" &&
-        !this.legacyImportsRetired()
-          ? await this.unadopted(unit, request.operation)
-          : null;
       const applied = this.editOutcome(unit, unit.current.value, {
         version: request.version,
         fields: [],
-        operation: adoption?.operation ?? request.operation,
+        operation: request.operation,
       });
       if (applied.kind === "refused") {
         return {
@@ -1234,15 +1305,7 @@ export class DesktopStateService {
           refusal: applied.reason,
         };
       }
-      // An adoption imports the record: the file it saves carries the mark,
-      // so no later scan takes the record whole.
-      const adopting = request.operation.kind === "draft-entries-adopt";
-      if (adopting) unit.marked = true;
-      if (
-        applied.kind === "unchanged" &&
-        unit.current === unit.durable &&
-        !adopting
-      ) {
+      if (applied.kind === "unchanged" && unit.current === unit.durable) {
         return {
           requestId: request.requestId,
           saved: true,
@@ -1349,10 +1412,6 @@ export class DesktopStateService {
       this.settleDurable(unit, unit.editSeq);
       cancelTimers(unit);
       await this.retireAfterCommit(unit, marked);
-      if (adoption !== null && adoption.keys.length > 0) {
-        this.retireInMemory(adoption.keys);
-        await this.flushLedger();
-      }
       this.emitRecord(request.requestId, unit);
       return {
         requestId: request.requestId,
@@ -1360,41 +1419,6 @@ export class DesktopStateService {
         record: unit.current,
       };
     });
-  }
-
-  /**
-   * The adoption without what main has taken in before, and the ledger keys
-   * of what it takes now. An entry the record holds on disk is the record's:
-   * its key is retired here, before anything else can change the record, so
-   * however the person changes or removes it since, no later adoption puts it
-   * back. An entry an adoption saved is retired with that save.
-   */
-  private async unadopted(
-    unit: RecordUnit,
-    operation: Extract<DraftEntryOperation, { kind: "draft-entries-adopt" }>,
-  ): Promise<{
-    readonly operation: DraftEntryOperation;
-    readonly keys: readonly string[];
-  }> {
-    const state = asRecordValue(unit.durable.value?.state ?? null);
-    const held: string[] = [];
-    const entries: DraftEntry[] = [];
-    const keys: string[] = [];
-    for (const entry of operation.entries) {
-      const key = adoptionKey(unit.route.key, entry);
-      if (this.ledger.retired.has(key)) continue;
-      if (holdsPath(state, entry.path)) {
-        held.push(key);
-        continue;
-      }
-      entries.push(entry);
-      keys.push(key);
-    }
-    if (held.length > 0) {
-      this.retireInMemory(held);
-      await this.flushLedger();
-    }
-    return { operation: { ...operation, entries }, keys };
   }
 
   /**
@@ -1503,9 +1527,12 @@ export class DesktopStateService {
           accountRetirements,
           clearFiles: files,
           draftImagesFrom: previous.draftImagesFrom,
+          legacyMarks: this.retiredUndecided(previous.legacyMarks, generation),
         },
         () => {
           revision = this.nextRevision();
+          this.legacyPending.clear();
+          cancelRetry(this.legacyWork);
           this.acceptClear(request.requestId, revision, files);
         },
       );
@@ -2158,33 +2185,352 @@ export class DesktopStateService {
   }
 
   /**
-   * Retire the import key of a store kept outside the routes, once its own
-   * file holds the import: the ledger then answers that store's import once,
-   * across a clear and a lost file, as it does a route's.
+   * Take a family's legacy data in through `applier` from now on. Registered
+   * before any window opens; a family staged by an earlier launch is finished
+   * by `recoverLegacy`.
    */
-  retireImportKey(key: string): void {
-    if (this.ledger.retired.has(key)) return;
-    this.retireInMemory([key]);
-    this.runTurn(() => this.flushLedger());
+  registerLegacyFamily(
+    family: LegacyFamily,
+    applier: LegacyFamilyApplier,
+  ): void {
+    this.legacyAppliers.set(family, applier);
+  }
+
+  /** Finish every family an earlier launch staged and marked. Before any window opens. */
+  async recoverLegacy(): Promise<void> {
+    await this.load();
+    await this.turn(() => this.finishPendingLegacy());
   }
 
   /**
-   * Retired in memory, owed or not; the store's own file mark covers owed.
-   * Every key is retired once a clear is: that clear's own commit decides it.
+   * The one way legacy data is taken in, for every family, in this lane:
+   *
+   * 1. A family the ledger holds a mark for is decided: `done`, its source
+   *    is deleted unread. A status request, a source that could not be read
+   *    whole, and an empty batch (#4404: an empty view is no proof) decide
+   *    nothing.
+   * 2. The batch is staged privately, synced, then the mark is committed in
+   *    the ledger. A mark whose sync is not proven, a failed apply and an
+   *    unproven stage removal leave the family pending and retried; nothing
+   *    of the family is applied before its mark is proven.
+   * 3. The applier writes the batch into the destination, set-if-absent,
+   *    with its receipt, durably. Then the stage is unlinked and the folder
+   *    sync proven, and only then is the answer `done`.
+   *
+   * A clear retires every family not yet marked, and every pending one.
    */
-  importKeyRetired(key: string): boolean {
-    return this.ledger.retired.has(key) || this.legacyImportsRetired();
+  async importLegacy(
+    request: LegacyImportRequest,
+  ): Promise<LegacyImportAnswer> {
+    await this.load();
+    return this.turn(async () => {
+      const kept: LegacyImportAnswer = {
+        kind: "kept",
+        revision: this.clearRevision,
+      };
+      if (this.ledger.blocked) return kept;
+      const { family, scan } = request;
+      if (this.ledger.cutoffs.legacyMarks.has(family)) {
+        if (this.legacyPending.has(family)) await this.finishPendingLegacy();
+        return this.legacyPending.has(family) ? kept : { kind: "done" };
+      }
+      if (scan.kind === "unavailable") this.legacyScanUnavailable = true;
+      if (scan.kind !== "complete" || legacyBatchEmpty(request)) return kept;
+      const batch = parseJsonValue(scan.batch) ?? null;
+      if (batch === null || !this.legacyAppliers.has(family)) return kept;
+      return (await this.publishLegacy(family, batch))
+        ? { kind: "done" }
+        : kept;
+    });
+  }
+
+  /** Steps 2 and 3 of `importLegacy`; answers whether the family is done. */
+  private async publishLegacy(
+    family: LegacyFamily,
+    batch: JsonValue,
+  ): Promise<boolean> {
+    const previous = this.ledger.cutoffs;
+    const generation = previous.clearGeneration;
+    const stem = legacyStem(family);
+    const staged = await this.writeStemFile(
+      stem,
+      envelopeText({ batch }, false, null, generation),
+    );
+    if (staged.kind !== "committed") {
+      await this.unlinkQuietly(this.pathOf(stem));
+      return false;
+    }
+    const marks = new Map(previous.legacyMarks);
+    marks.set(family, { generation, state: "imported" });
+    const outcome = await this.commitCutoff(
+      [],
+      { ...previous, legacyMarks: marks },
+      () => {
+        this.legacyPending.set(family, { batch, generation });
+        if (family === "drafts") this.oweDraftApply(batch, generation);
+      },
+    );
+    if (outcome.kind === "failed") {
+      await this.unlinkQuietly(this.pathOf(stem));
+      return false;
+    }
+    // An unproven mark is finished once the ledger's sync is proven.
+    await this.finishPendingLegacy();
+    return !this.legacyPending.has(family);
+  }
+
+  /** Apply each pending family and unlink its stage, retrying what is owed. */
+  private async finishPendingLegacy(): Promise<void> {
+    if (this.legacyPending.size === 0) return;
+    // Nothing of a family is applied before its mark is proven on disk.
+    if (this.ledger.blocked || this.ledger.syncOwed !== null) {
+      this.scheduleRetry(this.legacyWork, () => this.finishPendingLegacy());
+      return;
+    }
+    let owed = false;
+    for (const [family, held] of [...this.legacyPending]) {
+      const applier = this.legacyAppliers.get(family);
+      if (applier === undefined) continue;
+      const pending = await this.readPendingStage(family, held);
+      if (pending === null) {
+        owed = true;
+        continue;
+      }
+      if (pending.batch === null) {
+        this.legacyPending.delete(family);
+        continue;
+      }
+      try {
+        await applier.apply(pending.batch, pending.generation);
+      } catch (error) {
+        owed = true;
+        this.noteOutcome(
+          this.legacyWork,
+          `legacy-${family}`,
+          { kind: "failed", error },
+          "retry",
+        );
+        continue;
+      }
+      // A clear accepted during the apply retired the family.
+      if (this.legacyPending.get(family) !== pending) continue;
+      const removed = await this.unlinkStemFile(
+        this.pathOf(legacyStem(family)),
+      );
+      if (removed.kind !== "committed") {
+        owed = true;
+        this.noteOutcome(this.legacyWork, `legacy-${family}`, removed, "retry");
+        continue;
+      }
+      this.legacyPending.delete(family);
+    }
+    if (owed) {
+      this.scheduleRetry(this.legacyWork, () => this.finishPendingLegacy());
+    } else if (this.legacyPending.size === 0) {
+      this.noteOutcome(
+        this.legacyWork,
+        "legacy",
+        { kind: "committed" },
+        "retry",
+      );
+      cancelRetry(this.legacyWork);
+    }
   }
 
   /**
-   * Whether the ledger holds a clear. A clear's commit retires everything an
-   * earlier build kept in Chromium at once, so every legacy import (routed
-   * records, drafts and their adoption, undelivered sends, landing picks,
-   * draft images, the prompt stash) is decided by this alone, never by a
-   * missing file or a sweep that may not have run.
+   * The pending family with its batch read: `null` while the stage cannot
+   * be read, and `batch: null` once it is found gone, which only its proven
+   * removal after a finished apply leaves.
    */
-  legacyImportsRetired(): boolean {
-    return this.ledger.cutoffs.clearCutoff > 0;
+  private async readPendingStage(
+    family: LegacyFamily,
+    pending: LegacyPending,
+  ): Promise<LegacyPending | null> {
+    if (pending.batch !== null) return pending;
+    const read = await this.readEnvelope(this.pathOf(legacyStem(family)));
+    if (read.kind === "missing") return pending;
+    if (read.kind === "error") return null;
+    const batch =
+      read.kind === "ok" ? asRecordValue(read.body)?.batch : undefined;
+    if (
+      read.kind !== "ok" ||
+      batch === undefined ||
+      read.generation !== pending.generation
+    ) {
+      // Not the stage this mark names: nothing of it is taken in.
+      await this.unlinkQuietly(this.pathOf(legacyStem(family)));
+      return { batch: null, generation: pending.generation };
+    }
+    const next = { batch, generation: pending.generation };
+    this.legacyPending.set(family, next);
+    if (family === "drafts") this.oweDraftApply(batch, pending.generation);
+    return next;
+  }
+
+  /**
+   * Hold the edits of every draft record the drafts batch names until it
+   * reaches it with its receipt. One whose file holds the receipt already,
+   * or that a delete removed after the import's mark, owes nothing. With the
+   * batch unread, every draft record waits.
+   */
+  private oweDraftApply(batch: JsonValue | null, generation: number): void {
+    const keys =
+      batch === null
+        ? null
+        : new Set<string>(
+            legacyBatchSchemas.drafts
+              .safeParse(batch)
+              .data?.records.map(({ key }) => key) ?? [],
+          );
+    for (const unit of this.deviceRecords()) {
+      if (!DRAFT_RECORD_KEY_SET.has(unit.route.key)) continue;
+      unit.legacyApplyOwed =
+        (keys === null || keys.has(unit.route.key)) &&
+        !this.legacyDraftReceipt(unit, generation);
+    }
+  }
+
+  /**
+   * The draft record took the import of `generation` already: its file
+   * carries the mark, or a delete after it removed the record. A record
+   * whose file could not be read is not known to.
+   */
+  private legacyDraftReceipt(unit: RecordUnit, generation: number): boolean {
+    if (
+      (this.ledger.cutoffs.recordCutoffs.get(unit.retireKey) ?? 0) > generation
+    )
+      return true;
+    return (
+      unit.marked &&
+      !unit.blocked &&
+      !unit.rereadOwed &&
+      !unit.checkUnlink &&
+      unit.durable === unit.current
+    );
+  }
+
+  /**
+   * The drafts family's apply: each draft record the batch names takes the
+   * record whole where main holds none, and each draft where it holds
+   * nothing at the draft's path otherwise. The write carries the import mark,
+   * the record's receipt; held edits replay over it in the same write.
+   */
+  private async applyLegacyDrafts(batch: JsonValue): Promise<void> {
+    const parsed = legacyBatchSchemas.drafts.parse(batch);
+    let unproven = 0;
+    for (const { key, record, entries } of parsed.records) {
+      const unit = this.records.get(this.routesByKey.get(key)?.file ?? "");
+      if (unit === undefined || !unit.legacyApplyOwed) continue;
+      if (unit.blocked || unit.rereadOwed || unit.checkUnlink) {
+        unproven += 1;
+        continue;
+      }
+      if (!unit.marked) {
+        const base =
+          unit.current.value ??
+          asRouteRecord(unit.route, parseJsonValue(record) ?? null);
+        const value =
+          base === null
+            ? null
+            : unit.current.value === null
+              ? base
+              : withMissingDraftEntries(base, entries);
+        unit.marked = true;
+        if (value !== null) {
+          unit.current = { value, revision: this.nextRevision() };
+          unit.editSeq += 1;
+          unit.dirty = true;
+          this.emitRecord(null, unit);
+        } else if (unit.current.value !== null) {
+          // Nothing to add: the receipt is written alone.
+          unit.dirty = true;
+        }
+      }
+      unit.legacyApplyOwed = false;
+      await this.writeRecord(unit);
+      if (unit.dirty) {
+        unit.legacyApplyOwed = true;
+        unproven += 1;
+      }
+    }
+    if (unproven > 0) {
+      throw new Error(`${unproven} draft records are not saved yet`);
+    }
+  }
+
+  /** Whether `family` is marked and still owes its apply or its stage removal. */
+  legacyFamilyPending(family: LegacyFamily): boolean {
+    return this.legacyPending.has(family);
+  }
+
+  /**
+   * What image collection may do: `held` while a legacy source this launch
+   * could not be read whole may name any image; `pinLegacy` while the drafts
+   * or the stash, the only families that name legacy images, are undecided.
+   */
+  legacyImageCollection(): {
+    readonly held: boolean;
+    readonly pinLegacy: boolean;
+  } {
+    const marks = this.ledger.cutoffs.legacyMarks;
+    return {
+      held: this.legacyScanUnavailable,
+      pinLegacy:
+        !marks.has("drafts") ||
+        !marks.has("stash") ||
+        this.legacyPending.has("drafts") ||
+        this.legacyPending.has("stash"),
+    };
+  }
+
+  /** The marks a clear writes: every family not decided, or still pending, is retired. */
+  private retiredUndecided(
+    marks: ReadonlyMap<LegacyFamily, LegacyMark>,
+    generation: number,
+  ): ReadonlyMap<LegacyFamily, LegacyMark> {
+    const next = new Map(marks);
+    for (const family of LEGACY_FAMILIES) {
+      if (!marks.has(family) || this.legacyPending.has(family)) {
+        next.set(family, { generation, state: "retired" });
+      }
+    }
+    return next;
+  }
+
+  /**
+   * A stage left by an earlier launch: finished when its family is marked
+   * at its generation and no clear came after; deleted unread otherwise.
+   */
+  private async readLegacyStages(): Promise<void> {
+    for (const family of LEGACY_FAMILIES) {
+      const stem = legacyStem(family);
+      const read = await this.readEnvelope(this.pathOf(stem));
+      if (read.kind === "missing") continue;
+      const mark = this.ledger.cutoffs.legacyMarks.get(family);
+      const batch =
+        read.kind === "ok" ? asRecordValue(read.body)?.batch : undefined;
+      if (read.kind === "error" && mark?.state === "imported") {
+        // A read fault is no proof the stage is gone: it is read again.
+        this.legacyPending.set(family, {
+          batch: null,
+          generation: mark.generation,
+        });
+        if (family === "drafts") this.oweDraftApply(null, mark.generation);
+        continue;
+      }
+      if (
+        read.kind === "ok" &&
+        batch !== undefined &&
+        mark?.state === "imported" &&
+        read.generation === mark.generation &&
+        read.generation >= this.ledger.cutoffs.clearCutoff
+      ) {
+        this.legacyPending.set(family, { batch, generation: mark.generation });
+        if (family === "drafts") this.oweDraftApply(batch, mark.generation);
+        continue;
+      }
+      await this.unlinkQuietly(this.pathOf(stem));
+    }
   }
 
   /** A routed key's route, or `null` for a key that is not routed. */
@@ -2229,6 +2575,8 @@ export class DesktopStateService {
     if (await this.recoverLedger("startup")) {
       await this.flushLedger();
       await this.finishClear();
+      // Before any window: what a crash left staged is served applied.
+      await this.finishPendingLegacy();
     }
   }
 
@@ -2268,6 +2616,7 @@ export class DesktopStateService {
         this.retireInMemory([unit.retireKey, ...emailSourceKeys(unit)]);
       }
     }
+    await this.readLegacyStages();
     // A receipt that arrives while a delete commits is judged too, before
     // the ledger opens and held edits replay.
     do {
@@ -2318,6 +2667,7 @@ export class DesktopStateService {
       }
     }
     await this.finishClear();
+    await this.finishPendingLegacy();
     this.emit({ kind: "ledger-ready" });
     // Windows admitted while the ledger was blocked hold no receipt or
     // cutoffs; they hear the ones it holds.
@@ -3078,6 +3428,7 @@ export class DesktopStateService {
           accountRetirements: Object.fromEntries(cutoffs.accountRetirements),
           clearFiles: cutoffs.clearFiles,
           draftImagesFrom: cutoffs.draftImagesFrom,
+          legacyMarks: Object.fromEntries(cutoffs.legacyMarks),
         },
         null,
         2,
@@ -3196,7 +3547,8 @@ export class DesktopStateService {
       this.recordHeld(unit) ||
       unit.checkUnlink ||
       unit.rereadOwed ||
-      unit.undiscovered
+      unit.undiscovered ||
+      unit.legacyApplyOwed
     );
   }
 
@@ -3422,6 +3774,8 @@ export class DesktopStateService {
     cancelTimers(unit);
     unit.scanned = true;
     unit.servedLocally = false;
+    // The delete's cutoff, above the import's generation, keeps the import out.
+    unit.legacyApplyOwed = false;
     if (unit.importPending !== null) {
       settlePending(unit.importPending);
       unit.importPending = null;
@@ -3808,12 +4162,14 @@ function newRecordUnit(
     retry: null,
     retryAttempt: 0,
     failing: false,
-    scanned: false,
     marked: false,
     servedLocally: false,
     importPending: null,
     emailSource: null,
     undiscovered: false,
+    // A draft record is the drafts import's alone: no open scan decides it.
+    scanned: DRAFT_RECORD_KEY_SET.has(route.key),
+    legacyApplyOwed: false,
   };
 }
 
@@ -3839,32 +4195,6 @@ function emailSourceKeys(unit: RecordUnit): readonly string[] {
   return unit.emailSource === null
     ? []
     : [emailRetireKey(unit.route, unit.emailSource)];
-}
-
-/**
- * The retired-list entry of one draft an adoption took in: its record, its
- * path and its value, so the same draft is never adopted again and a new one
- * at the same path is.
- */
-function adoptionKey(routeKey: string, entry: DraftEntry): string {
-  const digest = createHash("sha256")
-    .update(JSON.stringify([entry.path, entry.value]))
-    .digest("hex");
-  return `draft-adopted:${routeKey}:${digest}`;
-}
-
-/** Whether `state` holds anything at `path`. */
-function holdsPath(
-  state: DesktopStateRecordValue | null,
-  path: readonly string[],
-): boolean {
-  let current: JsonValue | null = state;
-  for (const segment of path) {
-    const record = asRecordValue(current);
-    if (record === null || !Object.hasOwn(record, segment)) return false;
-    current = record[segment] ?? null;
-  }
-  return true;
 }
 
 /** The retired-list entry a clear writes for every account's bucket of `route`. */
@@ -4068,13 +4398,15 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
   const files = fields.clearFiles;
   const receipts = fields.accountRetirements;
   const imagesFrom = fields.draftImagesFrom;
+  const legacyMarks = parseLegacyMarks(fields.legacyMarks);
+  if (legacyMarks === null) return null;
   if (
     generation === undefined &&
     clear === undefined &&
     scoped === undefined &&
     files === undefined
   ) {
-    return EMPTY_CUTOFFS;
+    return { ...EMPTY_CUTOFFS, legacyMarks };
   }
   if (
     typeof generation !== "number" ||
@@ -4151,7 +4483,33 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     accountRetirements,
     clearFiles,
     draftImagesFrom,
+    legacyMarks,
   };
+}
+
+function parseLegacyMarks(
+  value: JsonValue | undefined,
+): ReadonlyMap<LegacyFamily, LegacyMark> | null {
+  const marks = new Map<LegacyFamily, LegacyMark>();
+  if (value === undefined) return marks;
+  const recorded = asRecordValue(value);
+  if (recorded === null) return null;
+  for (const family of LEGACY_FAMILIES) {
+    const mark = recorded[family];
+    if (mark === undefined) continue;
+    const fields = asRecordValue(mark);
+    const generation = fields?.generation;
+    const state = fields?.state;
+    if (
+      typeof generation !== "number" ||
+      !Number.isSafeInteger(generation) ||
+      generation < 0 ||
+      (state !== "imported" && state !== "retired")
+    )
+      return null;
+    marks.set(family, { generation, state });
+  }
+  return marks;
 }
 
 function parseRetiredList(body: JsonValue): readonly string[] | null {

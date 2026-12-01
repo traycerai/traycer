@@ -29,10 +29,15 @@ class StillLedger implements DraftImageLedger {
     cutoff: 0,
     imagesFrom: 0,
   };
+  collection = { held: false, pinLegacy: false };
   private readonly listeners = new Set<(change: { kind: string }) => void>();
 
   clearFence(): DraftImageClearFence {
     return this.fence;
+  }
+
+  legacyImageCollection(): { held: boolean; pinLegacy: boolean } {
+    return this.collection;
   }
 
   onChange(listener: (change: { kind: string }) => void): () => void {
@@ -269,13 +274,33 @@ describe("DraftImageStore", () => {
     );
   });
 
-  it("records an imported partition durably", async () => {
-    await (await openStore(noRoots)).markImported("window-1", 0);
+  it("keeps a pinned legacy image, across a restart, until its drafts are decided", async () => {
+    const legacy = image("legacy");
+    const first = await openStore(noRoots);
+    await first.put(legacy.hash, legacy.bytes, 0);
+    await first.pinLegacy([legacy.hash]);
+    ledger.collection = { held: false, pinLegacy: true };
 
-    expect(await (await openStore(noRoots)).legacyImport()).toEqual({
-      kind: "importable",
-      revision: 0,
-      imported: ["window-1"],
+    const reopened = await openStore(noRoots);
+    expect(await reopened.collect(() => Promise.resolve(answered([])))).toEqual(
+      { kind: "collected", hashes: [] },
+    );
+
+    ledger.collection = { held: false, pinLegacy: false };
+    expect(await reopened.collect(() => Promise.resolve(answered([])))).toEqual(
+      { kind: "collected", hashes: [legacy.hash] },
+    );
+  });
+
+  it("collects nothing while a legacy source this launch could not be read may name an image", async () => {
+    const unnamed = image("unnamed");
+    const store = await openStore(noRoots);
+    await store.put(unnamed.hash, unnamed.bytes, 0);
+    ledger.collection = { held: true, pinLegacy: false };
+
+    expect(await store.collect(() => Promise.resolve(answered([])))).toEqual({
+      kind: "held",
+      reason: "legacy source unreadable",
     });
   });
 });

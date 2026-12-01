@@ -6,7 +6,19 @@ export function mintDraftId(): string {
 }
 
 /**
- * Namespace for the one draft id that is derived rather than minted
+ * Namespace for a start-page draft converted from the retired prompt stash:
+ * the same stash entry converts to the same id in every window and every
+ * replay of its import. Fixed forever.
+ */
+const STASH_DRAFT_NAMESPACE = "22de91b7-3075-4f7a-97a9-06bed7cf2c51";
+
+/** The draft id a stash entry converts to. */
+export function stashDraftId(stashId: string): string {
+  return uuidv5(stashId, STASH_DRAFT_NAMESPACE);
+}
+
+/**
+ * Namespace for the composer draft id that is derived rather than minted
  * (`legacyComposerDraftId`). Fixed forever: every window, and the host's
  * re-key of rows written under the earlier prefixed form, must land on the
  * same id for the same composer. The host mirrors this constant

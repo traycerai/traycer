@@ -1,3 +1,5 @@
+import { legacyBatchSchemas } from "@traycer-clients/shared/legacy-import";
+import { parseLandingDraft } from "../../ipc-contracts/window-state-parsers";
 import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
 import { createHostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
 import { createHostTokenFilePersistence } from "@traycer-clients/shared/auth/host-token-file";
@@ -761,6 +763,21 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     ledger: desktopStateService,
   });
   undeliveredSends.load();
+  // Every legacy family's destination takes its apply through the service's
+  // one publication; a family a crash left staged is finished before any
+  // window is served (`recoverLegacy`, once the windows' state exists).
+  desktopStateService.registerLegacyFamily("sends", {
+    apply: (batch) => {
+      undeliveredSends.applyLegacy(
+        legacyBatchSchemas.sends.parse(batch).entries,
+      );
+      return Promise.resolve();
+    },
+  });
+  desktopStateService.registerLegacyFamily("images", {
+    apply: (batch) =>
+      draftImageStore.pinLegacy(legacyBatchSchemas.images.parse(batch).hashes),
+  });
   // A send not yet delivered keeps its images; unread or held, collection holds.
   draftImageStore.registerPersistedImageRootSource(() =>
     undeliveredSends.rootHashes(),
@@ -901,6 +918,20 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
 
   const ownership = new EpicWindowOwnership(desktopStateStore);
   const perWindowState = new PerWindowState(desktopStateStore);
+  desktopStateService.registerLegacyFamily("stash", {
+    apply: (batch, generation) => {
+      const { windowId, rows } = legacyBatchSchemas.stash.parse(batch);
+      return perWindowState.takeLegacyStash(
+        windowId,
+        rows.flatMap((row) => {
+          const draft = parseLandingDraft(row);
+          return draft === null ? [] : [{ ...draft, settings: null }];
+        }),
+        generation,
+      );
+    },
+  });
+  await desktopStateService.recoverLegacy();
   // Every window's landing drafts and canvases, as main holds them and as the
   // file has them: never narrower than either.
   draftImageStore.registerPersistedImageRootSource(() => {

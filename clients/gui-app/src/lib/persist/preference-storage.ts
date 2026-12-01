@@ -556,8 +556,8 @@ interface PreferenceBackend {
 const DEVICE_KEYS: ReadonlySet<string> = new Set(DEVICE_PREFERENCE_KEYS);
 
 /**
- * Draft records whose Local Storage copy the draft adoption removes, once
- * main has every draft it holds on disk (`adoptFoldedDraftSources`).
+ * Draft records: main takes their Local Storage copies in once, with their
+ * sources (`importLegacyLocalStorage`), never through the open's scan.
  */
 const DRAFT_KEYS: ReadonlySet<string> = new Set(DRAFT_RECORD_KEYS);
 
@@ -1932,7 +1932,6 @@ class DesktopPreferences implements PreferenceBackend {
           if (
             this.startupScan.kind === "complete" &&
             DEVICE_KEYS.has(key) &&
-            !DRAFT_KEYS.has(key) &&
             !this.localKeys.has(key)
           ) {
             removeIfUnchanged(key, this.startupScan.values, key);
@@ -2990,6 +2989,7 @@ function scanLocalStorage(): PreferenceImportReport {
   try {
     const values: Record<string, string> = {};
     for (const key of DEVICE_PREFERENCE_KEYS) {
+      if (DRAFT_KEYS.has(key)) continue;
       const raw = window.localStorage.getItem(key);
       if (raw !== null) values[key] = raw;
     }

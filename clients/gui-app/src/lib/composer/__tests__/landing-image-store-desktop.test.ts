@@ -160,7 +160,7 @@ describe("desktop draft images", () => {
     // A read that misses while the import runs waits for it.
     expect(await store.getImageBytes(keptHash)).toEqual(kept);
     expect([...main.blobs.keys()]).toEqual([keptHash]);
-    expect([...main.imported]).toEqual(["window-0"]);
+    expect([...main.pinned]).toEqual([keptHash]);
     await vi.waitUntil(async () => (await indexedDB.databases()).length === 1);
     const names = (await indexedDB.databases()).map(({ name }) => name);
     expect(names).toEqual([
@@ -219,7 +219,7 @@ describe("desktop draft images", () => {
 
     expect(await store.getImageBytes(beforeHash)).toBeUndefined();
     expect(main.blobs.size).toBe(0);
-    expect(main.imported.size).toBe(0);
+    expect(main.pinned.size).toBe(0);
   });
 
   it("never deletes bytes from the renderer", async () => {

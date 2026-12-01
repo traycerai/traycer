@@ -4,19 +4,29 @@
  * version pin and its refusal to CREATE the database are exercised for real;
  * the landing image partition is the usual `idb-keyval` fake.
  */
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { LegacyImportRequest } from "@traycer-clients/shared/legacy-import";
+import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import { realDraftImagesMain } from "@/lib/composer/__tests__/real-draft-images-main";
+import { stashDraftId } from "@/lib/drafts/draft-ids";
+import {
+  DesktopStateTestAuthSession,
+  DesktopStateTestMain,
+  readLegacyMark,
+} from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import {
+  launchDesktopDraftWindow,
+  openSavedLandingWindows,
+} from "@/lib/persist/__tests__/desktop-draft-window";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import type { ImageBlob } from "@/lib/attachments/image-bytes";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { resetLandingImageBudgetReservationsForTesting } from "@/lib/composer/landing-image-budget";
-import {
-  getImageBytes,
-  startImageWrite,
-} from "@/lib/composer/landing-image-store";
+import { getImageBytes } from "@/lib/composer/landing-image-store";
 import {
   STASH_DB_NAME,
   convertStashEntry,
@@ -24,16 +34,6 @@ import {
   resetStashMigrationForTests,
 } from "@/lib/drafts/stash-migration";
 import { setActiveDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
-import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
-import {
-  installRealDraftImages,
-  realDraftImagesMain,
-} from "@/lib/composer/__tests__/real-draft-images-main";
-import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
-import {
-  launchDesktopDraftWindow,
-  openSavedLandingWindows,
-} from "@/lib/persist/__tests__/desktop-draft-window";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
@@ -373,8 +373,6 @@ describe("local stash migration", () => {
       lastTouchedAt: 500,
       readBlob: () => deferred,
       stillCurrent: () => true,
-      admitted: () => Promise.resolve(true),
-      write: startImageWrite(),
     };
 
     // The local IndexedDB pass and a host apply of the same id, overlapping:
@@ -393,115 +391,43 @@ describe("local stash migration", () => {
   });
 });
 
-describe("local stash migration on desktop", () => {
-  const mains: DesktopStateTestMain[] = [];
-
-  /** This runtime as a desktop window, its main process's ledger fresh. */
-  async function desktopWindow(): Promise<DesktopStateTestMain> {
-    const main = await DesktopStateTestMain.create();
-    mains.push(main);
-    installRealDraftImages(
-      await realDraftImagesMain(main.directory, main.service),
-      "w1",
-    );
-    return main;
-  }
-
-  function textEntry(id: string, createdAt: number): SeedEntry {
-    return {
-      id,
-      createdAt,
-      content: {
-        type: "doc",
-        content: [{ type: "paragraph", content: [{ type: "text", text: id }] }],
-      },
-      blobHashes: [],
-    };
-  }
-
-  beforeEach(() => {
-    // An earlier test's spy on the store's install outlives its restore in
-    // the state object it was made on.
-    useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
-  });
-
-  afterEach(async () => {
-    Reflect.deleteProperty(globalThis, "runnerHost");
-    for (const main of mains.splice(0)) await main.close();
-  });
-
-  it("converts nothing from a stash a Clear main accepted retired, and deletes it", async () => {
-    await seedStashDb([textEntry("stash-before-clear", 100)], []);
-    const main = await desktopWindow();
-    await main.service.clear({ requestId: "clear" });
-
-    await migrateLocalStash();
-
-    expect(useLandingDraftStore.getState().drafts).toHaveLength(0);
-    expect(await databaseNames()).not.toContain(STASH_DB_NAME);
-  });
-
-  it("installs nothing more once a Clear lands partway through the pass", async () => {
-    await seedStashDb(
-      [textEntry("stash-newer", 200), textEntry("stash-older", 100)],
-      [],
-    );
-    const main = await desktopWindow();
-    // The Clear is accepted while the first converted row is being saved.
-    setActiveDesktopPerWindowProjectionBridge({
-      update: () => Promise.resolve(),
-      flush: async () => {
-        await main.service.clear({ requestId: "clear" });
-      },
-      dispose: () => undefined,
-    });
-
-    await migrateLocalStash();
-
-    expect(draftTexts()).toEqual(["stash-newer"]);
-  });
-});
-
-describe("the stash pass in a desktop window whose clear lands mid-pass", () => {
+describe("the local stash on desktop, taken in through main", () => {
   const mains: DesktopStateTestMain[] = [];
   const folders: string[] = [];
 
   /**
-   * A desktop window through the desktop entry, its preferences open, its
-   * draft images in main's real store and its landing drafts projected to
-   * main's window file. `flush` stands for the per-window projection's flush.
+   * A desktop window through the desktop entry, its draft images in main's
+   * real store and its landing drafts in main's window file, which takes the
+   * stash's rows.
    */
-  async function openStashWindow(flush: () => Promise<void>) {
-    const main = await DesktopStateTestMain.create();
+  async function openStashWindow(folder: string | null) {
+    const main =
+      folder === null
+        ? await DesktopStateTestMain.create()
+        : await DesktopStateTestMain.createIn(
+            mains[0]?.directory ?? "",
+            new DesktopStateTestAuthSession(),
+            nodeDesktopStateFs,
+          );
     mains.push(main);
     const images = await realDraftImagesMain(main.directory, main.service);
     await launchDesktopDraftWindow(main, "w1", images);
-    const folder = await mkdtemp(join(tmpdir(), "traycer-windows-"));
-    folders.push(folder);
-    const { windows } = await openSavedLandingWindows(main, folder);
-    const bridge = {
-      update: async (patch: DesktopPerWindowStatePatch) => {
-        await windows.update("w1", patch);
+    const windowsFolder =
+      folder ?? (await mkdtemp(join(tmpdir(), "traycer-windows-")));
+    if (folder === null) folders.push(windowsFolder);
+    const { windows } = await openSavedLandingWindows(main, windowsFolder);
+    await main.service.recoverLegacy();
+    const requests: LegacyImportRequest[] = [];
+    const bridge = main.openWindow("w1");
+    Reflect.set(Reflect.get(globalThis, "runnerHost"), "desktopState", {
+      importLegacy: (request: LegacyImportRequest) => {
+        requests.push(request);
+        return bridge.importLegacy(request);
       },
-      flush,
-      dispose: () => undefined,
-    };
-    const landing = await import("@/stores/home/landing-draft-store");
-    landing.setLandingDraftDesktopProjectionBridge(bridge);
-    (
-      await import("@/lib/windows/per-window-projection-debounce")
-    ).setActiveDesktopPerWindowProjectionBridge(bridge);
+    });
     (await import("@/lib/composer/landing-image-gc")).markLandingDraftsReady();
-    const preferences = await import("@/lib/persist/preference-storage");
     const stash = await import("@/lib/drafts/stash-migration");
-    /** Clear, and wait until this window has applied it. */
-    const clear = async (): Promise<void> => {
-      const { revision } = await main.service.clear({ requestId: "clear" });
-      await vi.waitFor(() => {
-        expect(preferences.appliedClearRevision()).toBe(revision);
-      });
-    };
-    return { main, images, windows, landing, stash, clear };
+    return { main, images, windows, windowsFolder, stash, requests };
   }
 
   function textEntry(id: string, createdAt: number): SeedEntry {
@@ -523,53 +449,107 @@ describe("the stash pass in a desktop window whose clear lands mid-pass", () => 
       await rm(folder, { recursive: true, force: true });
   });
 
-  it("installs nothing when the Clear lands while main answers the entry's last admission", async () => {
-    await seedStashDb([textEntry("stash-before-clear", 100)], []);
-    const flushed = (): Promise<void> => Promise.resolve();
-    const window = await openStashWindow(flushed);
-    let asks = 0;
-    vi.spyOn(window.images.bridge, "legacyImport").mockImplementation(
-      async () => {
-        asks += 1;
-        const plan = await window.images.store.legacyImport();
-        // Decided before the Clear, answered after this window applied it.
-        if (asks === 2) await window.clear();
-        return plan;
-      },
+  it("takes the stash into this window's saved drafts once, and deletes it", async () => {
+    await seedStashDb(
+      [textEntry("stash-newer", 200), textEntry("stash-older", 100)],
+      [],
     );
+    const window = await openStashWindow(null);
 
     await window.stash.migrateLocalStash();
 
-    expect(window.landing.useLandingDraftStore.getState().drafts).toEqual([]);
-    expect(window.windows.get("w1").landingDrafts).toEqual([]);
+    expect(window.windows.get("w1").landingDrafts.map(({ id }) => id)).toEqual([
+      stashDraftId("stash-newer"),
+      stashDraftId("stash-older"),
+    ]);
+    expect(await databaseNames()).not.toContain(STASH_DB_NAME);
+    // Seen again in Chromium: once is once.
+    await seedStashDb([textEntry("stash-again", 300)], []);
+    await window.stash.migrateLocalStash();
+    expect(window.windows.get("w1").landingDrafts).toHaveLength(2);
+    expect(await databaseNames()).not.toContain(STASH_DB_NAME);
   });
 
-  it("stores no image of an entry the pass starts after the Clear", async () => {
+  it("converts no entry an earlier build recorded as converted", async () => {
+    await seedStashDb([textEntry("stash-converted", 100)], []);
+    window.localStorage.setItem(
+      "traycer-gui-app:stash-migration",
+      JSON.stringify({ "stash-converted": "draft-from-before" }),
+    );
+    const desktop = await openStashWindow(null);
+
+    await desktop.stash.migrateLocalStash();
+
+    expect(desktop.windows.get("w1").landingDrafts).toEqual([]);
+    expect(await databaseNames()).not.toContain(STASH_DB_NAME);
+  });
+
+  it("takes nothing in, and stores no image, when a Clear lands during the pass", async () => {
     const bytes = new Uint8Array([5, 6, 7, 8]);
     const hash = await sha256Hex(bytes);
     await seedStashDb(
       [
-        textEntry("stash-newer", 200),
         {
-          id: "stash-older",
+          id: "stash-image",
           createdAt: 100,
-          content: imageDoc("older", hash, bytes.byteLength),
+          content: imageDoc("image", hash, bytes.byteLength),
           blobHashes: [hash],
         },
       ],
       [{ hash, bytes, byteLength: bytes.byteLength, mimeType: "image/png" }],
     );
-    let clearing: (() => Promise<void>) | null = null;
-    const window = await openStashWindow(async () => {
-      // The Clear lands while the first entry's draft is being saved.
-      const clear = clearing;
-      clearing = null;
-      await clear?.();
+    const desktop = await openStashWindow(null);
+    const put = desktop.images.bridge.put.bind(desktop.images.bridge);
+    vi.spyOn(desktop.images.bridge, "put").mockImplementation(
+      async (...args) => {
+        await desktop.main.service.clear({ requestId: "clear" });
+        return put(...args);
+      },
+    );
+
+    await desktop.stash.migrateLocalStash();
+
+    expect(desktop.windows.get("w1").landingDrafts).toEqual([]);
+    expect((await desktop.images.store.get(hash)).bytes).toBeNull();
+    expect(await databaseNames()).not.toContain(STASH_DB_NAME);
+  });
+
+  it("keeps a row removed after the import gone when main stopped before the stage's removal was proven", async () => {
+    await seedStashDb([textEntry("stash-removed", 100)], []);
+    const desktop = await openStashWindow(null);
+    await desktop.stash.migrateLocalStash();
+    await desktop.windows.update("w1", {
+      landingDraftEdits: [
+        {
+          kind: "remove",
+          draftId: stashDraftId("stash-removed"),
+          ownershipEpoch: null,
+        },
+      ],
     });
-    clearing = window.clear;
+    await desktop.main.quit();
+    // The stage the import published, still there after the crash.
+    const staged = desktop.requests.find(
+      (request) =>
+        request.family === "stash" && request.scan.kind === "complete",
+    );
+    const mark = await readLegacyMark(desktop.main.directory, "stash");
+    await writeFile(
+      join(desktop.main.directory, "legacy-stash.staged.json"),
+      JSON.stringify({
+        formatVersion: 1,
+        generation: mark?.generation,
+        body: {
+          batch: staged?.scan.kind === "complete" ? staged.scan.batch : null,
+        },
+      }),
+    );
 
-    await window.stash.migrateLocalStash();
+    const next = await openStashWindow(desktop.windowsFolder);
 
-    expect((await window.images.store.get(hash)).bytes).toBeNull();
+    expect(next.windows.get("w1").landingDrafts).toEqual([]);
+    expect(await readdir(next.main.directory)).not.toContain(
+      "legacy-stash.staged.json",
+    );
   });
 });

@@ -4,7 +4,7 @@ import {
   botBoxDraftOperationSchemas,
 } from "./bot-box-draft-operations";
 import {
-  draftEntryOperationKey,
+  COMPOSER_DRAFTS_KEY,
   draftEntryOperationSchemas,
 } from "./draft-entry-operations";
 
@@ -186,9 +186,8 @@ export function devicePreferenceOperationKey(
     case "bot-box-write":
     case "bot-box-reply":
       return BOT_BOX_DRAFTS_ROUTE_KEY;
-    case "draft-entries-adopt":
     case "draft-fences-move":
-      return draftEntryOperationKey(operation);
+      return COMPOSER_DRAFTS_KEY;
   }
 }
 

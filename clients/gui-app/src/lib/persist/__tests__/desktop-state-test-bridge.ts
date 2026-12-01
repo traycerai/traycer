@@ -1,7 +1,15 @@
 import { LegacyLandingPickMigration } from "../../../../../desktop/src/electron-main/windows/legacy-landing-picks";
 import type { PerWindowState } from "../../../../../desktop/src/electron-main/windows/per-window-state";
 import { landingStagingShownElsewhere } from "../../../../../desktop/src/electron-main/windows/landing-staging-shown";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { z } from "zod";
+import {
+  legacyBatchSchemas,
+  type LegacyFamily,
+  type LegacyImportAnswer,
+  type LegacyImportRequest,
+} from "@traycer-clients/shared/legacy-import";
+import { parseLandingDraft } from "../../../../../desktop/src/ipc-contracts/window-state-parsers";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -170,6 +178,20 @@ export class DesktopStateTestMain {
 
   attachSavedLandingWindows(windows: PerWindowState): void {
     this.landingWindows = windows;
+    // As desktop startup registers it, over the same window state.
+    this.service.registerLegacyFamily("stash", {
+      apply: (batch, generation) => {
+        const { windowId, rows } = legacyBatchSchemas.stash.parse(batch);
+        return windows.takeLegacyStash(
+          windowId,
+          rows.flatMap((row) => {
+            const draft = parseLandingDraft(row);
+            return draft === null ? [] : [{ ...draft, settings: null }];
+          }),
+          generation,
+        );
+      },
+    });
     for (const window of this.windows) window.landingWindows = windows;
     this.bridge.landingMigration?.dispose();
     this.stopLandingLineage?.();
@@ -399,6 +421,18 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
    */
   get noticeFrom(): number {
     return this.service.acceptedClearRevision();
+  }
+
+  /** As the IPC layer answers it: a stash batch names only its own window. */
+  importLegacy(request: LegacyImportRequest): Promise<LegacyImportAnswer> {
+    if (
+      request.family === "stash" &&
+      request.scan.kind === "complete" &&
+      request.scan.batch.windowId !== this.windowId
+    ) {
+      return Promise.reject(new Error("a stash import names another window"));
+    }
+    return this.service.importLegacy(request);
   }
 
   open(request: {
@@ -888,6 +922,23 @@ function preferenceToJson(value: PreferenceJson): JsonValue {
   for (const [key, item] of Object.entries(value))
     record[key] = preferenceToJson(item);
   return record;
+}
+
+const ledgerMarksSchema = z.object({
+  legacyMarks: z
+    .record(z.string(), z.object({ generation: z.number() }))
+    .optional(),
+});
+
+/** A family's legacy import mark as `directory`'s ledger holds it, if any. */
+export async function readLegacyMark(
+  directory: string,
+  family: LegacyFamily,
+): Promise<{ generation: number } | undefined> {
+  const text = await readFile(join(directory, "import.json"), "utf8").catch(
+    () => "{}",
+  );
+  return ledgerMarksSchema.parse(JSON.parse(text)).legacyMarks?.[family];
 }
 
 export async function seedAllAccountRoutes(

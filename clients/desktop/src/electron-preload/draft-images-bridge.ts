@@ -4,7 +4,6 @@ import {
   RunnerHostInvoke,
 } from "../ipc-contracts/ipc-channels";
 import type {
-  DraftImageLegacyImport,
   DraftImageList,
   DraftImagePrepare,
   DraftImageRead,
@@ -32,16 +31,6 @@ export function buildDraftImagesBridge(): DraftImagesBridge {
       ipcRenderer.invoke(
         RunnerHostInvoke.draftImagesList,
       ) as Promise<DraftImageList>,
-    legacyImport: () =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.draftImagesLegacyImport,
-      ) as Promise<DraftImageLegacyImport>,
-    markImported: (partition, clearRevision) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.draftImagesMarkImported,
-        partition,
-        clearRevision,
-      ) as Promise<DraftImageWriteOutcome>,
     clearCompleted: () =>
       ipcRenderer.invoke(
         RunnerHostInvoke.draftImagesClearCompleted,

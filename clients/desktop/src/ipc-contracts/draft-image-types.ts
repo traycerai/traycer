@@ -1,5 +1,4 @@
 export type {
-  DraftImageLegacyImport,
   DraftImageList,
   DraftImageListing,
   DraftImageRead,

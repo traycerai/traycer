@@ -1,23 +1,34 @@
+import { z } from "zod";
 import { BOT_BOX_DRAFTS_ROUTE_KEY } from "@traycer-clients/shared/bot-box-draft-operations";
-import { isRecord } from "@/lib/editor/prosemirror-json";
 import {
   DRAFT_RECORD_KEYS,
-  DRAFT_SOURCES_RETIRED,
   type DraftEntry,
   type DraftRecordKey,
 } from "@traycer-clients/shared/draft-entry-operations";
-import { whenDraftRecordServed } from "@/lib/persist/desktop-drafts";
-import { preferenceStorage } from "@/lib/persist/preference-storage";
+import type {
+  LegacyBatch,
+  LegacyImportAnswer,
+} from "@traycer-clients/shared/legacy-import";
+import { undeliveredSendStoreOf } from "@traycer-clients/shared/undelivered-sends-operations";
+import { isRecord } from "@/lib/editor/prosemirror-json";
+import type { LegacyImportBridge } from "@/lib/persist/legacy-import-bridge";
 import { serializedEntries } from "@/lib/persist/serialized-entries";
 import {
   CURRENT_PERSIST_VERSION,
   composerCanvasAnnotationsKeyPrefix,
   interviewDraftKeyPrefix,
   persistKey,
+  retiredComposerCanvasAnnotationsKeyPrefix,
+  retiredInterviewDraftKeyPrefix,
   STORE_KEYS,
 } from "@/lib/persist";
 import { adoptLegacyComposerDrafts } from "@/stores/composer/composer-draft-legacy-migration";
-import { adoptRetiredInterviewDrafts } from "@/lib/drafts/interview-draft-legacy";
+import {
+  adoptRetiredInterviewDrafts,
+  safeDecode,
+} from "@/lib/drafts/interview-draft-legacy";
+
+export type { LegacyImportBridge } from "@/lib/persist/legacy-import-bridge";
 
 /** The composer drafts' routed key, which their Local Storage record shares. */
 export const COMPOSER_DRAFTS_ROUTE_KEY = persistKey(
@@ -38,195 +49,185 @@ const ACCOUNT_BOT_DRAFTS_PREFIX = `${persistKey(STORE_KEYS.botBoxDrafts)}:`;
 /** The bucket a signed-out window would have written; it holds no account's drafts. */
 const SIGNED_OUT_BUCKET = "anon";
 
+type DraftsBatch = LegacyBatch<"drafts">;
+type FoldedRecord = DraftsBatch["records"][number];
+
 /**
- * What one fold carried into a route key: the Local Storage keys it read,
- * other than the route key, every draft it found, each at its path under the
- * record's `state`, and what it wrote to the route key (`kept`): the
- * adoption removes the route key only while Local Storage holds just that.
+ * Hand main what an earlier desktop build kept in Local Storage, the drafts
+ * and the undelivered sends, before the app loads. Each family is taken in
+ * once: main answers `done` once its mark is on disk (or a clear retired it),
+ * and only then are the family's keys deleted, unread. A family main holds
+ * no mark for is read whole, in memory; a read that fails reports the source
+ * unavailable, and its keys stay for a later launch. Never rejects.
  */
-export interface FoldedDraftSources {
-  readonly routeKey: string;
-  readonly sources: readonly string[];
-  readonly entries: readonly DraftEntry[];
-  readonly kept: string;
+export async function importLegacyLocalStorage(
+  bridge: LegacyImportBridge,
+  local: Storage,
+): Promise<void> {
+  await Promise.all([
+    importFamily(local, isDraftSourceKey, foldDrafts, (scan) =>
+      bridge.importLegacy({ family: "drafts", scan }),
+    ),
+    importFamily(local, isSendSourceKey, readSends, (scan) =>
+      bridge.importLegacy({ family: "sends", scan }),
+    ),
+  ]);
+}
+
+type LegacyScan<B> =
+  | { readonly kind: "status" }
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "complete"; readonly batch: B };
+
+async function importFamily<B>(
+  local: Storage,
+  isSource: (key: string) => boolean,
+  read: (local: Storage) => B,
+  ask: (scan: LegacyScan<B>) => Promise<LegacyImportAnswer>,
+): Promise<void> {
+  try {
+    // After the mark, nothing reads a source except to delete it.
+    if ((await ask({ kind: "status" })).kind === "done") {
+      removeKeys(local, isSource);
+      return;
+    }
+    let batch: B;
+    try {
+      batch = read(local);
+    } catch {
+      await ask({ kind: "unavailable" });
+      return;
+    }
+    if ((await ask({ kind: "complete", batch })).kind === "done") {
+      removeKeys(local, isSource);
+    }
+  } catch {
+    // Main could not be asked: every source stays for the next launch.
+  }
+}
+
+function isSendSourceKey(key: string): boolean {
+  return undeliveredSendStoreOf(key) !== null;
+}
+
+function readSends(local: Storage): LegacyBatch<"sends"> {
+  const entries: Record<string, string> = {};
+  for (const key of storageKeys(local)) {
+    if (!isSendSourceKey(key)) continue;
+    const value = local.getItem(key);
+    if (value !== null) entries[key] = value;
+  }
+  return { entries };
+}
+
+/** Every Local Storage key an earlier build kept a draft under. */
+function isDraftSourceKey(key: string): boolean {
+  return (
+    key === COMPOSER_DRAFTS_ROUTE_KEY ||
+    key === BOT_BOX_DRAFTS_ROUTE_KEY ||
+    key === NEW_CONVERSATION_DRAFTS_ROUTE_KEY ||
+    key === INTERVIEW_DRAFTS_ROUTE_KEY ||
+    key === persistKey(STORE_KEYS.composerDraft) ||
+    [
+      composerCanvasAnnotationsKeyPrefix(),
+      retiredComposerCanvasAnnotationsKeyPrefix(),
+      ACCOUNT_BOT_DRAFTS_PREFIX,
+      interviewDraftKeyPrefix(),
+      retiredInterviewDraftKeyPrefix(),
+    ].some((prefix) => key.startsWith(prefix))
+  );
 }
 
 /**
- * Every fold of one launch, and the retired keys the moves before them took
- * their drafts from (`moved`): those leave Local Storage only once every
- * fold's drafts are the main process's.
- */
-export interface FoldedDrafts {
-  readonly folds: readonly FoldedDraftSources[];
-  readonly moved: readonly string[];
-}
-
-/**
- * Gathers the drafts this device keeps in Local Storage into the records the
- * desktop's open scan imports into the main process:
+ * Every draft this device keeps in Local Storage, as the routed records main
+ * keeps them in, each with its drafts as entries:
  *
  * - The composer's retired chat-id record moves onto its task-keyed record,
  *   as every read of it did before (`adoptLegacyComposerDrafts`).
- * - Every window's canvas annotations (`composerCanvasAnnotationsKey`) join
- *   that record under `canvasByWindow`, by window id.
- * - Every account's bot drafts (`botBoxDraftsKey`) join one record under
- *   `accounts`, by account id. The bucket of no account, and the record every
- *   account shared before theirs were kept apart, are never read.
- * - Every interview draft (`interviewDraftKey`, after the retired ones moved
- *   onto their task's key) joins one record under `drafts`, by the key that
- *   follows the prefix.
- * - Each draft in these records is serialized on its own
- *   (`serializedEntries`), and the new-agent modal's record is too, so the
- *   main process keeps a draft whatever its document's depth.
+ * - Every window's canvas annotations join that record under
+ *   `canvasByWindow`, by window id.
+ * - Every account's bot drafts join one record under `accounts`, by account
+ *   id. The bucket of no account is never read.
+ * - Every interview draft, after the retired ones moved onto their task's
+ *   key, joins one record under `drafts`.
+ * - Each draft is serialized on its own (`serializedEntries`), and the
+ *   new-agent modal's record's are too, so main keeps a draft whatever its
+ *   document's depth.
  *
- * Every route key is written, empty where nothing was found, so the first
- * launch's scan imports each one and the main process marks it taken over:
- * a later scan then never takes a draft record whole, which would replace
- * the drafts the main process holds with whatever Local Storage then has.
- * A route key Local Storage already holds (a launch whose scan left it there
- * served it from Local Storage, and its edits are in it) keeps its drafts: a
- * source's draft joins only where the route key holds none. Only Local
- * Storage changes here; the sources stay until their drafts are the main
- * process's (`adoptFoldedDraftSources`). Two windows opening at once read the
- * same keys, in key order, and write the same records.
- *
- * Nothing a fold reports depends on room in Local Storage: the moves and the
- * folds read what they wrote back from memory (`foldView`), so a write
- * Chromium refuses changes only what is left there for a later launch. One
- * fold's failure leaves the others to run.
+ * Read in memory only: the moves write to a view of Local Storage whose keys
+ * are listed once, so nothing depends on room in Local Storage and the fold
+ * is linear in its keys. Throws when Local Storage cannot be read whole.
  */
-export function foldDraftsForDesktopImport(local: Storage): FoldedDrafts {
-  const view = foldView(local);
-  for (const move of [adoptLegacyComposerDrafts, adoptRetiredInterviewDrafts]) {
-    move(view.storage);
-  }
-  const folds: FoldedDraftSources[] = [];
-  let complete = true;
-  for (const fold of [
-    foldComposerDrafts,
-    foldBotBoxDrafts,
-    foldInterviewDrafts,
-    foldNewConversationDrafts,
-  ]) {
-    try {
-      folds.push(fold(view.storage));
-    } catch {
-      // Storage the window cannot read holds nothing it could import.
-      complete = false;
-    }
-  }
-  return { folds, moved: complete ? [...view.removed] : [] };
+function foldDrafts(local: Storage): DraftsBatch {
+  const view = memoryView(local);
+  adoptLegacyComposerDrafts(view);
+  adoptRetiredInterviewDrafts(view);
+  return {
+    records: [
+      foldComposerDrafts(view),
+      foldBotBoxDrafts(view),
+      foldInterviewDrafts(view),
+      foldNewConversationDrafts(view),
+    ],
+  };
 }
 
 /**
- * Local Storage as the moves and folds see it: a write is kept in memory and
- * tried on Local Storage, and a removal is only recorded (`removed`), for the
- * adoption to make once every draft is the main process's.
+ * Local Storage as the fold sees it: its keys listed once, a write and a
+ * removal kept in memory. Nothing reaches Local Storage.
  */
-function foldView(local: Storage): {
-  readonly storage: Storage;
-  readonly removed: ReadonlySet<string>;
-} {
+function memoryView(local: Storage): Storage {
+  const present = new Set(storageKeys(local));
   const written = new Map<string, string | null>();
-  const removed = new Set<string>();
-  const keys = (): string[] => {
-    const all = new Set<string>();
-    for (let index = 0; index < local.length; index += 1) {
-      const key = local.key(index);
-      if (key !== null) all.add(key);
-    }
-    for (const [key, value] of written) {
-      if (value === null) all.delete(key);
-      else all.add(key);
-    }
-    return [...all];
-  };
-  const storage: Storage = {
+  let listed: readonly string[] | null = null;
+  const keys = (): readonly string[] => (listed ??= [...present]);
+  return {
     get length() {
       return keys().length;
     },
     key: (index) => keys()[index] ?? null,
     getItem: (key) => {
       const value = written.get(key);
-      return value === undefined ? local.getItem(key) : value;
+      if (value !== undefined) return value;
+      return present.has(key) ? local.getItem(key) : null;
     },
     setItem: (key, value) => {
       written.set(key, value);
-      removed.delete(key);
-      try {
-        local.setItem(key, value);
-      } catch {
-        // No room: what was written is read from memory all the same.
+      if (!present.has(key)) {
+        present.add(key);
+        listed = null;
       }
     },
     removeItem: (key) => {
       written.set(key, null);
-      removed.add(key);
+      if (present.delete(key)) listed = null;
     },
     clear: () => {
       throw new Error("a fold never clears Local Storage");
     },
   };
-  return { storage, removed };
 }
 
-/**
- * Makes every folded draft the main process's, then removes its sources. Once
- * a route key's record is known, each draft it carried is put there, only
- * where the record holds nothing at its path: a route key the main process
- * had already taken over is never imported again, so drafts a build that
- * kept them in Local Storage wrote since reach it only this way.
- *
- * The sources, and the route key the fold wrote, are removed only once the
- * main process answers that every draft is in the record on disk, or that a
- * clear retired them (`DRAFT_SOURCES_RETIRED`): its ledger decides, so a clear
- * accepted before the sweep, or while this waits for the record, takes in
- * nothing. Any other answer leaves them for the next launch. The retired keys
- * the moves took drafts from go once every fold's sources have.
- */
-export async function adoptFoldedDraftSources(
-  local: Storage,
-  folded: FoldedDrafts,
-): Promise<void> {
-  const adopted = await Promise.all(
-    folded.folds.map(async ({ routeKey, sources, entries, kept }) => {
-      await whenDraftRecordServed(routeKey);
-      if (entries.length > 0) {
-        const saved = await preferenceStorage.saveOperation(
-          routeKey,
-          CURRENT_PERSIST_VERSION,
-          {
-            kind: "draft-entries-adopt",
-            key: draftRecordKey(routeKey),
-            entries,
-          },
-        );
-        if (!saved.saved && saved.refusal !== DRAFT_SOURCES_RETIRED) {
-          return false;
-        }
-      }
-      removeSources(local, sources);
-      if (
-        !preferenceStorage.servesFromLocalStorage(routeKey) &&
-        local.getItem(routeKey) === kept
-      ) {
-        removeSources(local, [routeKey]);
-      }
-      return true;
-    }),
-  );
-  if (adopted.every(Boolean)) removeSources(local, folded.moved);
+function storageKeys(local: Storage): readonly string[] {
+  const keys: string[] = [];
+  for (let index = 0; index < local.length; index += 1) {
+    const key = local.key(index);
+    if (key !== null) keys.push(key);
+  }
+  return keys;
 }
 
-function removeSources(local: Storage, keys: readonly string[]): void {
+function removeKeys(local: Storage, isSource: (key: string) => boolean): void {
   try {
-    for (const key of keys) local.removeItem(key);
+    for (const key of storageKeys(local)) {
+      if (isSource(key)) local.removeItem(key);
+    }
   } catch {
-    // The sources stay; their drafts are already the record's.
+    // What stays is deleted, unread, at a later launch.
   }
 }
 
-function foldComposerDrafts(local: Storage): FoldedDraftSources {
+function foldComposerDrafts(local: Storage): FoldedRecord {
   const prefix = composerCanvasAnnotationsKeyPrefix();
   const sources = keysStartingWith(local, prefix);
   const record = parsedRecord(local.getItem(COMPOSER_DRAFTS_ROUTE_KEY));
@@ -235,8 +236,10 @@ function foldComposerDrafts(local: Storage): FoldedDraftSources {
   for (const source of sources) {
     const annotations = parsedRecord(local.getItem(source));
     if (annotations === null) continue;
-    canvasByWindow[decodeURIComponent(source.slice(prefix.length))] =
-      serializedEntries(annotations);
+    // A key whose window id is not readable names no window's drafts.
+    const windowId = safeDecode(source.slice(prefix.length));
+    if (windowId === null) continue;
+    canvasByWindow[windowId] = serializedEntries(annotations);
   }
   const held = isRecord(state.canvasByWindow) ? state.canvasByWindow : {};
   for (const [windowId, byChat] of Object.entries(held)) {
@@ -247,18 +250,15 @@ function foldComposerDrafts(local: Storage): FoldedDraftSources {
   }
   const drafts = serializedEntries(state.drafts);
   const fences = fenceEntries(state.pendingSubmittedDraftDeletes);
-  const kept = JSON.stringify({
-    state: { ...state, drafts, canvasByWindow },
-    version:
-      typeof record?.version === "number"
-        ? record.version
-        : CURRENT_PERSIST_VERSION,
-  });
-  local.setItem(COMPOSER_DRAFTS_ROUTE_KEY, kept);
   return {
-    routeKey: COMPOSER_DRAFTS_ROUTE_KEY,
-    sources,
-    kept,
+    key: draftRecordKey(COMPOSER_DRAFTS_ROUTE_KEY),
+    record: jsonRecord({
+      state: { ...state, drafts, canvasByWindow },
+      version:
+        typeof record?.version === "number"
+          ? record.version
+          : CURRENT_PERSIST_VERSION,
+    }),
     entries: [
       ...Object.entries(drafts).map(([key, value]): DraftEntry => ({
         path: ["drafts", key],
@@ -275,7 +275,7 @@ function foldComposerDrafts(local: Storage): FoldedDraftSources {
   };
 }
 
-function foldBotBoxDrafts(local: Storage): FoldedDraftSources {
+function foldBotBoxDrafts(local: Storage): FoldedRecord {
   const sources = keysStartingWith(local, ACCOUNT_BOT_DRAFTS_PREFIX);
   const record = parsedRecord(local.getItem(BOT_BOX_DRAFTS_ROUTE_KEY));
   const boxes: Record<string, Record<string, Record<string, string>>> = {};
@@ -305,15 +305,12 @@ function foldBotBoxDrafts(local: Storage): FoldedDraftSources {
       { threadBoxes },
     ]),
   );
-  const kept = JSON.stringify({
-    state: { accounts },
-    version: CURRENT_PERSIST_VERSION,
-  });
-  local.setItem(BOT_BOX_DRAFTS_ROUTE_KEY, kept);
   return {
-    routeKey: BOT_BOX_DRAFTS_ROUTE_KEY,
-    sources,
-    kept,
+    key: draftRecordKey(BOT_BOX_DRAFTS_ROUTE_KEY),
+    record: jsonRecord({
+      state: { accounts },
+      version: CURRENT_PERSIST_VERSION,
+    }),
     entries: Object.entries(boxes).flatMap(([account, byBot]) =>
       Object.entries(byBot).flatMap(([botId, byKey]) =>
         Object.entries(byKey).map(([key, value]): DraftEntry => ({
@@ -325,7 +322,7 @@ function foldBotBoxDrafts(local: Storage): FoldedDraftSources {
   };
 }
 
-function foldInterviewDrafts(local: Storage): FoldedDraftSources {
+function foldInterviewDrafts(local: Storage): FoldedRecord {
   const prefix = interviewDraftKeyPrefix();
   const sources = keysStartingWith(local, prefix);
   const record = parsedRecord(local.getItem(INTERVIEW_DRAFTS_ROUTE_KEY));
@@ -336,15 +333,12 @@ function foldInterviewDrafts(local: Storage): FoldedDraftSources {
   }
   const state = isRecord(record?.state) ? record.state : {};
   Object.assign(drafts, serializedEntries(state.drafts));
-  const kept = JSON.stringify({
-    state: { drafts },
-    version: CURRENT_PERSIST_VERSION,
-  });
-  local.setItem(INTERVIEW_DRAFTS_ROUTE_KEY, kept);
   return {
-    routeKey: INTERVIEW_DRAFTS_ROUTE_KEY,
-    sources,
-    kept,
+    key: draftRecordKey(INTERVIEW_DRAFTS_ROUTE_KEY),
+    record: jsonRecord({
+      state: { drafts },
+      version: CURRENT_PERSIST_VERSION,
+    }),
     entries: Object.entries(drafts).map(([suffix, value]): DraftEntry => ({
       path: ["drafts", suffix],
       value,
@@ -353,20 +347,17 @@ function foldInterviewDrafts(local: Storage): FoldedDraftSources {
 }
 
 /** The modal's record is its own routed key: only its drafts are serialized. */
-function foldNewConversationDrafts(local: Storage): FoldedDraftSources {
+function foldNewConversationDrafts(local: Storage): FoldedRecord {
   const record = parsedRecord(local.getItem(NEW_CONVERSATION_DRAFTS_ROUTE_KEY));
   const state = isRecord(record?.state) ? record.state : {};
   const draftPatchesByEpicId = serializedEntries(state.draftPatchesByEpicId);
-  const kept = JSON.stringify({
-    version: CURRENT_PERSIST_VERSION,
-    ...record,
-    state: { ...state, draftPatchesByEpicId },
-  });
-  local.setItem(NEW_CONVERSATION_DRAFTS_ROUTE_KEY, kept);
   return {
-    routeKey: NEW_CONVERSATION_DRAFTS_ROUTE_KEY,
-    sources: [],
-    kept,
+    key: draftRecordKey(NEW_CONVERSATION_DRAFTS_ROUTE_KEY),
+    record: jsonRecord({
+      version: CURRENT_PERSIST_VERSION,
+      ...record,
+      state: { ...state, draftPatchesByEpicId },
+    }),
     entries: Object.entries(draftPatchesByEpicId).map(
       ([epicId, value]): DraftEntry => ({
         path: ["draftPatchesByEpicId", epicId],
@@ -393,12 +384,6 @@ function fenceEntries(fences: unknown): DraftEntry[] {
   );
 }
 
-function draftRecordKey(routeKey: string): DraftRecordKey {
-  const key = DRAFT_RECORD_KEYS.find((candidate) => candidate === routeKey);
-  if (key === undefined) throw new Error(`not a draft record: ${routeKey}`);
-  return key;
-}
-
 function keysStartingWith(local: Storage, prefix: string): readonly string[] {
   const keys: string[] = [];
   for (let index = 0; index < local.length; index += 1) {
@@ -406,6 +391,19 @@ function keysStartingWith(local: Storage, prefix: string): readonly string[] {
     if (key?.startsWith(prefix) === true) keys.push(key);
   }
   return keys.toSorted();
+}
+
+function draftRecordKey(routeKey: string): DraftRecordKey {
+  const key = DRAFT_RECORD_KEYS.find((candidate) => candidate === routeKey);
+  if (key === undefined) throw new Error(`not a draft record: ${routeKey}`);
+  return key;
+}
+
+/** `value` as the JSON record a batch carries. */
+function jsonRecord(value: Record<string, unknown>): FoldedRecord["record"] {
+  return z
+    .record(z.string(), z.json())
+    .parse(JSON.parse(JSON.stringify(value)));
 }
 
 function parsedRecord(raw: string | null): Record<string, unknown> | null {

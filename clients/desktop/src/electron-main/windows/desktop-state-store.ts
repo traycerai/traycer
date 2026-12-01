@@ -84,6 +84,12 @@ interface DesktopStatePayload {
    * under; a file from before it has none and reads as generation 0.
    */
   readonly landingClearGeneration?: number;
+  /**
+   * The ledger generation of the legacy prompt stash's import this file
+   * took, written in the same write as its rows: a replay of the stash's
+   * stage then puts nothing back.
+   */
+  readonly legacyStash?: number;
 }
 
 /** What the window file needs from the import ledger's clear state. */
@@ -340,6 +346,16 @@ export class DesktopStateStore {
     return () => {
       this.landingLineageListeners.delete(listener);
     };
+  }
+
+  /** The generation of the stash import the file holds; `null` without one. */
+  getLegacyStash(): number | null {
+    return this.payload.legacyStash ?? null;
+  }
+
+  /** Carried by the next write, with the rows the stash import put. */
+  recordLegacyStash(generation: number): void {
+    this.payload = { ...this.payload, legacyStash: generation };
   }
 
   getLegacyLandingAccount(): string | null {
@@ -893,6 +909,11 @@ function parseDesktopStatePayload(value: unknown): DesktopStatePayload {
       : {}),
     ...(typeof obj.legacyLandingAccount === "string"
       ? { legacyLandingAccount: obj.legacyLandingAccount }
+      : {}),
+    ...(typeof obj.legacyStash === "number" &&
+    Number.isSafeInteger(obj.legacyStash) &&
+    obj.legacyStash >= 0
+      ? { legacyStash: obj.legacyStash }
       : {}),
   };
 }

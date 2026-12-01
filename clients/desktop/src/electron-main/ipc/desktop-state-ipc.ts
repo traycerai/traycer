@@ -6,6 +6,7 @@ import { landingStagingShownElsewhere } from "../windows/landing-staging-shown";
 import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { accountPreferenceOperationSchema } from "@traycer-clients/shared/account-preference-operations";
 import { devicePreferenceOperationSchema } from "@traycer-clients/shared/device-preference-operations";
+import { legacyImportRequestSchema } from "@traycer-clients/shared/legacy-import";
 import { randomUUID } from "node:crypto";
 import type { IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
@@ -409,6 +410,22 @@ export function registerDesktopStateIpc(
   bridge.handleInvoke(
     RunnerHostInvoke.desktopStateAwaitDurable,
     (_event, raw) => service.awaitDurable(awaitDurableSchema.parse(raw)),
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.desktopStateImportLegacy,
+    (event, raw) => {
+      const request = legacyImportRequestSchema.parse(raw);
+      // The stash's rows go to the window whose pass converted them.
+      if (
+        request.family === "stash" &&
+        request.scan.kind === "complete" &&
+        request.scan.batch.windowId !== windowOf(event)
+      ) {
+        throw new Error("a stash import names another window");
+      }
+      return service.importLegacy(request);
+    },
   );
 
   bridge.handleInvoke(

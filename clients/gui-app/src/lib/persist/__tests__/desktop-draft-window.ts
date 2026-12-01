@@ -10,8 +10,8 @@ import type {
 } from "./desktop-state-test-bridge";
 
 /**
- * One desktop window's launch through the desktop entry: fold the Local
- * Storage drafts, open the preferences, retire the folded sources. Each call
+ * One desktop window's launch through the desktop entry: hand main what an
+ * earlier build kept in Local Storage, then open the preferences. Each call
  * is a fresh module graph, so what the caller imports afterwards loads as
  * that window's, over its served draft records, and its draft images in
  * `images` where not `null`.
@@ -28,9 +28,9 @@ export async function launchDesktopDraftWindow(
     installRealDraftImages(images, windowId);
   }
   const entry = await import("../../../../preferences");
-  const folded = entry.foldDraftsForDesktopImport(window.localStorage);
-  await entry.openDesktopPreferences(main.openWindow(windowId));
-  await entry.adoptFoldedDraftSources(window.localStorage, folded);
+  const bridge = main.openWindow(windowId);
+  await entry.importLegacyLocalStorage(bridge, window.localStorage);
+  await entry.openDesktopPreferences(bridge);
 }
 
 /** A window from {@link launchDesktopDraftWindowAttachingLate}. */
@@ -58,8 +58,8 @@ export async function launchDesktopDraftWindowAttachingLate(
   vi.resetModules();
   Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
   const entry = await import("../../../../preferences");
-  const folded = entry.foldDraftsForDesktopImport(window.localStorage);
   const bridge = main.openWindow(windowId);
+  await entry.importLegacyLocalStorage(bridge, window.localStorage);
   prepare(bridge);
   const open = bridge.open.bind(bridge);
   // Every open goes unanswered until `attach`: the retry that attaches is
@@ -70,7 +70,6 @@ export async function launchDesktopDraftWindowAttachingLate(
     return Promise.reject(new Error("main did not answer"));
   };
   await entry.openDesktopPreferences(bridge);
-  void entry.adoptFoldedDraftSources(window.localStorage, folded);
   const { preferenceStorage } =
     await import("@/lib/persist/preference-storage");
   return {

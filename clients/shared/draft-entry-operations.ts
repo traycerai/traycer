@@ -17,7 +17,7 @@ export const DRAFT_RECORD_KEYS = [
 export type DraftRecordKey = (typeof DRAFT_RECORD_KEYS)[number];
 
 /** The composer drafts' record, where submitted drafts' delete fences are kept. */
-const COMPOSER_DRAFTS_KEY = DRAFT_RECORD_KEYS[0];
+export const COMPOSER_DRAFTS_KEY = DRAFT_RECORD_KEYS[0];
 
 const fenceSchema = z.strictObject({
   hostId: z.string(),
@@ -70,29 +70,22 @@ const entrySchemas = {
 
 const entrySchema = z.union(Object.values(entrySchemas).flat());
 
+/** Drafts at their paths under a record's `state`, each of a shape some draft record has. */
+export const draftEntriesSchema = z.array(entrySchema).readonly();
+
+/** One draft at its path under a record's `state`. */
+export type DraftEntry = z.infer<typeof entrySchema>;
+
+/** Whether `entry` has one of the shapes `key`'s drafts have. */
+export function draftEntryFits(
+  key: DraftRecordKey,
+  entry: DraftEntry,
+): boolean {
+  const shapes: readonly z.ZodType[] = entrySchemas[key];
+  return shapes.some((shape) => shape.safeParse(entry).success);
+}
+
 export const draftEntryOperationSchemas = [
-  // Drafts found in Local Storage after the record took over (a build that
-  // kept them there wrote them since), each put at its path under `state`
-  // only where the record holds nothing: a draft the record holds stays.
-  // Each entry has one of the shapes its record's drafts have.
-  z
-    .strictObject({
-      kind: z.literal("draft-entries-adopt"),
-      key: z.enum(DRAFT_RECORD_KEYS),
-      entries: z.array(entrySchema).readonly(),
-    })
-    .superRefine((operation, context) => {
-      const shapes: readonly z.ZodType[] = entrySchemas[operation.key];
-      operation.entries.forEach((entry, index) => {
-        if (!shapes.some((shape) => shape.safeParse(entry).success)) {
-          context.addIssue({
-            code: "custom",
-            path: ["entries", index],
-            message: `not a draft entry of ${operation.key}`,
-          });
-        }
-      });
-    }),
   // Submitted drafts' delete fences moved from a retired draft id to the id
   // the host holds the row under. A fence moves only while it is still at
   // its old id: one a completion removed meanwhile stays removed. A fence
@@ -115,46 +108,30 @@ export type DraftEntryOperation = z.infer<
   (typeof draftEntryOperationSchemas)[number]
 >;
 
-/** One draft at its path under a record's `state`. */
-export type DraftEntry = Extract<
-  DraftEntryOperation,
-  { kind: "draft-entries-adopt" }
->["entries"][number];
-
-/**
- * The main process's refusal of a `draft-entries-adopt` after a clear: the
- * clear retired every draft an earlier build kept in Local Storage, so its
- * sources are to be removed, never adopted.
- */
-export const DRAFT_SOURCES_RETIRED = "draft-sources-retired";
-
-/** The routed record the operation changes. */
-export function draftEntryOperationKey(
-  operation: DraftEntryOperation,
-): DraftRecordKey {
-  return operation.kind === "draft-entries-adopt"
-    ? operation.key
-    : COMPOSER_DRAFTS_KEY;
-}
-
-/**
- * `record` with every entry the operation names put where its state held
- * nothing, or `null` where that changes nothing. Applying it again changes
- * nothing more.
- */
+/** `record` with the operation applied, or `null` where that changes nothing. */
 export function applyDraftEntryOperation(
   record: PreferenceFieldRecord | null,
   operation: DraftEntryOperation,
 ): PreferenceFieldRecord | null {
   const before = isFieldRecord(record?.state) ? record.state : {};
-  const state =
-    operation.kind === "draft-entries-adopt"
-      ? operation.entries.reduce(
-          (current, entry) =>
-            withMissingEntry(current, entry.path, entry.value),
-          before,
-        )
-      : withFencesMoved(before, operation.moves);
+  const state = withFencesMoved(before, operation.moves);
+  if (state === before) return null;
+  return { ...record, state };
+}
+
+/**
+ * `record` with every entry put where its state held nothing, or `null` where
+ * that changes nothing. Applying it again changes nothing more.
+ */
+export function withMissingDraftEntries(
+  record: PreferenceFieldRecord,
+  entries: readonly DraftEntry[],
+): PreferenceFieldRecord | null {
+  const before = isFieldRecord(record.state) ? record.state : {};
+  const state = entries.reduce(
+    (current, entry) => withMissingEntry(current, entry.path, entry.value),
+    before,
+  );
   if (state === before) return null;
   return { ...record, state };
 }

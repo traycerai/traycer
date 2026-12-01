@@ -88,8 +88,15 @@ async function openWindow(
 ): Promise<SendsWindow> {
   vi.resetModules();
   const port = await import("@/lib/persist/undelivered-sends-port");
-  // The desktop entry installs the channel before the app's stores load.
+  // The desktop entry installs the channel, and hands main what an earlier
+  // build kept in Local Storage, before the app's stores load.
   port.installDesktopUndeliveredSends(main.bridgeFor(windowId));
+  const { importLegacyLocalStorage } =
+    await import("@/lib/persist/desktop-draft-import");
+  await importLegacyLocalStorage(
+    { importLegacy: (request) => main.service.importLegacy(request) },
+    window.localStorage,
+  );
   const auth = await import("@/stores/auth/auth-store");
   auth.useAuthStore.setState({
     status: "signed-in",
@@ -594,10 +601,7 @@ describe("undelivered sends on the desktop", () => {
     vi.resetModules();
     const port = await import("@/lib/persist/undelivered-sends-port");
     port.installDesktopUndeliveredSends({
-      call: (request) =>
-        request.kind === "import"
-          ? { kind: "imported" }
-          : { kind: "undecided", reason: "not settled" },
+      call: () => ({ kind: "undecided", reason: "not settled" }),
       onChange: () => ({ dispose: () => undefined }),
     });
     const write = (): unknown =>

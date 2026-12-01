@@ -1,5 +1,9 @@
 import { ipcRenderer } from "electron";
 import type {
+  LegacyImportAnswer,
+  LegacyImportRequest,
+} from "@traycer-clients/shared/legacy-import";
+import type {
   DesktopStateAdmission,
   DesktopStateAwaitDurableRequest,
   DesktopStateAwaitDurableResult,
@@ -55,6 +59,8 @@ export interface DesktopStateBridge {
   awaitDurable(
     request: DesktopStateAwaitDurableRequest,
   ): Promise<DesktopStateAwaitDurableResult>;
+  /** Take in, once, what an earlier build kept in Chromium (`LegacyImportRequest`). */
+  importLegacy(request: LegacyImportRequest): Promise<LegacyImportAnswer>;
   clear(request: DesktopStateClearRequest): Promise<DesktopStateClearResult>;
   admission(): Promise<DesktopStateAdmission>;
   loadAccount(
@@ -107,6 +113,11 @@ export function buildDesktopStateBridge(): DesktopStateBridge {
         RunnerHostInvoke.desktopStateAwaitDurable,
         request,
       ) as Promise<DesktopStateAwaitDurableResult>,
+    importLegacy: (request) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.desktopStateImportLegacy,
+        request,
+      ) as Promise<LegacyImportAnswer>,
     clear: (request) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.desktopStateClear,

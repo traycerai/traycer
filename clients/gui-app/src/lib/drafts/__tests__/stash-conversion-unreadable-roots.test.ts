@@ -14,11 +14,7 @@ import {
   reserveLandingImageBudget,
 } from "@/lib/composer/landing-image-budget";
 import { base64ToBytes } from "@/lib/composer/image-base64";
-import {
-  imageHashKeys,
-  sha256Hex,
-  startImageWrite,
-} from "@/lib/composer/landing-image-store";
+import { imageHashKeys, sha256Hex } from "@/lib/composer/landing-image-store";
 import {
   convertStashEntry,
   resetStashMigrationForTests,
@@ -86,8 +82,6 @@ describe("a legacy stash entry's conversion", () => {
         lastTouchedAt: 1,
         readBlob: () => Promise.resolve({ bytes, mimeType: "image/png" }),
         stillCurrent: () => true,
-        admitted: () => Promise.resolve(true),
-        write: startImageWrite(),
       }),
     ).rejects.toThrow();
 

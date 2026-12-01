@@ -124,18 +124,6 @@ export function registerDraftImagesIpc(
     store.get(hash),
   );
   bridge.handleInvoke(RunnerHostInvoke.draftImagesList, () => store.list());
-  bridge.handleInvoke(RunnerHostInvoke.draftImagesLegacyImport, () =>
-    store.legacyImport(),
-  );
-  bridge.handleInvoke(
-    RunnerHostInvoke.draftImagesMarkImported,
-    (_event, partition, clearRevision) => {
-      if (typeof partition !== "string" || partition.length === 0) {
-        throw new Error("draft image partition must be a non-empty string");
-      }
-      return store.markImported(partition, parseClearRevision(clearRevision));
-    },
-  );
   bridge.handleInvoke(RunnerHostInvoke.draftImagesClearCompleted, () =>
     store.clearCompleted(),
   );

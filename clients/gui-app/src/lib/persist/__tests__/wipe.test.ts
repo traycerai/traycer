@@ -1486,9 +1486,12 @@ describe("clearAllPersistedStores — preference files", () => {
     expect((await restartedImages.store.list()).images).toEqual([
       { hash: afterHash, size: afterPaste.byteLength },
     ]);
-    expect(await restartedImages.store.legacyImport()).toEqual({
-      kind: "retired",
-    });
+    expect(
+      await restarted.importLegacy({
+        family: "images",
+        scan: { kind: "status" },
+      }),
+    ).toEqual({ kind: "done" });
     restartedImages.store.dispose();
     siblingHold.close();
   });

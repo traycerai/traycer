@@ -18,6 +18,10 @@ import {
   FsControl,
   RecordingLogger,
 } from "../../desktop-state/__tests__/desktop-state-test-support";
+import {
+  legacyBatchSchemas,
+  type LegacyImportAnswer,
+} from "@traycer-clients/shared/legacy-import";
 import { DraftImageStore } from "../draft-image-store";
 
 /** The store's own file operations, which a test can hold or fail. */
@@ -83,7 +87,22 @@ async function launch(): Promise<Launch> {
     clock,
   });
   await images.load();
+  service.registerLegacyFamily("images", {
+    apply: (batch) =>
+      images.pinLegacy(legacyBatchSchemas.images.parse(batch).hashes),
+  });
+  await service.recoverLegacy();
   return { service, images };
+}
+
+function importImages(
+  service: DesktopStateService,
+  hashes: readonly string[],
+): Promise<LegacyImportAnswer> {
+  return service.importLegacy({
+    family: "images",
+    scan: { kind: "complete", batch: { hashes: [...hashes] } },
+  });
 }
 
 function revisionOf(service: DesktopStateService): number {
@@ -146,7 +165,9 @@ describe("draft images across a Clear", () => {
     const first = await launch();
     const before = revisionOf(first.service);
     await first.images.put(pasted.hash, pasted.bytes, before);
-    await first.images.markImported("window-1", before);
+    expect(await importImages(first.service, [pasted.hash])).toEqual({
+      kind: "done",
+    });
 
     await first.service.clear({ requestId: "clear-1" });
     await first.images.clearCompleted();
@@ -156,7 +177,8 @@ describe("draft images across a Clear", () => {
     const second = await launch();
     expect((await second.images.get(pasted.hash)).bytes).toBeNull();
     expect((await second.images.list()).images).toEqual([]);
-    expect(await second.images.legacyImport()).toEqual({ kind: "retired" });
+    // The clear retired every legacy family: nothing stays pinned for them.
+    expect(second.service.legacyImageCollection().pinLegacy).toBe(false);
   });
 
   it("refuses a write held before the Clear, and deletes one already writing when it was accepted", async () => {
@@ -391,6 +413,7 @@ describe("draft images across a Clear", () => {
   });
 
   it("keeps the legacy import open across a sign-out's scoped delete, and retires it at a Clear", async () => {
+    const legacy = image("an earlier build's partition");
     const first = await launch();
     await first.service.retireAccount({
       requestId: "retire-1",
@@ -399,24 +422,40 @@ describe("draft images across a Clear", () => {
     });
     await first.service.flush();
 
-    const open = await first.images.legacyImport();
-    expect(open.kind).toBe("importable");
+    const status = await first.service.importLegacy({
+      family: "images",
+      scan: { kind: "status" },
+    });
+    expect(status).toEqual({
+      kind: "kept",
+      revision: revisionOf(first.service),
+    });
 
     await first.service.clear({ requestId: "clear-1" });
-    expect(await first.images.legacyImport()).toEqual({ kind: "retired" });
     expect(
-      await first.images.markImported(
-        "window-1",
-        open.kind === "importable" ? open.revision : -1,
+      await first.images.put(
+        legacy.hash,
+        legacy.bytes,
+        status.kind === "kept" ? status.revision : -1,
       ),
     ).toEqual({ kind: "fenced", revision: revisionOf(first.service) });
+    expect(await importImages(first.service, [legacy.hash])).toEqual({
+      kind: "done",
+    });
     first.images.dispose();
 
     const second = await launch();
-    expect(await second.images.legacyImport()).toEqual({ kind: "retired" });
+    expect(
+      await second.service.importLegacy({
+        family: "images",
+        scan: { kind: "status" },
+      }),
+    ).toEqual({ kind: "done" });
+    expect(await readdir(join(root, "draft-images"))).toEqual(["cleared.json"]);
   });
 
-  it("holds the legacy import while the ledger is unreadable, and answers it once the ledger reads", async () => {
+  it("decides nothing while the ledger is unreadable, and takes the images in once it reads", async () => {
+    const legacy = image("an earlier build's partition");
     const first = await launch();
     await first.service.retireAccount({
       requestId: "retire-1",
@@ -432,21 +471,32 @@ describe("draft images across a Clear", () => {
 
     const second = await launch();
     expect(second.service.clearFence()).toBeNull();
-    const asked = second.images.legacyImport();
-    const answered = settledFlag(asked);
-    await quiet();
-    expect(answered.settled).toBe(false);
+    expect(await importImages(second.service, [legacy.hash])).toEqual({
+      kind: "kept",
+      revision: 0,
+    });
 
     control.readFileError = () => null;
-    for (let step = 0; step < 20 && !answered.settled; step += 1) {
+    for (
+      let step = 0;
+      step < 20 && second.service.clearFence() === null;
+      step += 1
+    ) {
       clock.advance(60_000);
       await quiet();
     }
-
-    expect(await asked).toEqual({
-      kind: "importable",
-      revision: revisionOf(second.service),
-      imported: [],
+    await second.images.put(
+      legacy.hash,
+      legacy.bytes,
+      revisionOf(second.service),
+    );
+    expect(await importImages(second.service, [legacy.hash])).toEqual({
+      kind: "done",
     });
+    expect(
+      JSON.parse(
+        await readFile(join(root, "draft-images", "imported.json"), "utf8"),
+      ),
+    ).toEqual({ legacyPinned: [legacy.hash] });
   });
 });
