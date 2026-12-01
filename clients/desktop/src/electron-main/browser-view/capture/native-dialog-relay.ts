@@ -7,9 +7,11 @@ import { log } from "../../app/logger";
  * installs on every WebContents: `"-run-dialog"` receives
  * `(info, callback(success, userInput))` and shows a message box, and
  * `"-cancel-dialogs"` (emitted when Chromium cancels a page's dialogs, on
- * navigation or destruction) aborts the boxes it opened. Verified against
- * Electron 42.11.12 by `__tests__/native-dialog-relay-electron-shape.test.ts`;
- * an Electron bump that changes either fails that test.
+ * navigation or destruction) aborts the boxes it opened. The relay's crash
+ * safety also rests on `"-ready-to-commit-navigation"`, emitted as a
+ * navigation's commit goes to the page. Verified against Electron 42.11.12 by
+ * `__tests__/native-dialog-relay-electron-shape.test.ts`; an Electron bump
+ * that changes any of them fails that test.
  */
 const RUN_DIALOG_EVENT = "-run-dialog";
 const CANCEL_DIALOGS_EVENT = "-cancel-dialogs";
@@ -19,6 +21,11 @@ const NAVIGATION_STARTED_EVENT = "did-start-navigation";
  * about to commit, and its commit waits for the page's open dialogs.
  */
 const READY_TO_COMMIT_EVENT = "-ready-to-commit-navigation";
+/** Ends of a main-frame commit's wait: committed, failed, stopped, crashed. */
+const COMMITTED_EVENT = "did-navigate";
+const PROVISIONAL_LOAD_FAILED_EVENT = "did-fail-provisional-load";
+const STOPPED_LOADING_EVENT = "did-stop-loading";
+const RENDERER_GONE_EVENT = "render-process-gone";
 
 /** Electron's own is `async`, so what it returns may reject. */
 type RunDialogListener = (...args: unknown[]) => unknown;
@@ -149,8 +156,9 @@ interface HeldDialog {
  *
  * A main-frame navigation dismisses the open dialogs, as a browser does,
  * those Electron's own box shows included: when it starts, and again when it
- * is ready to commit, for one the old page opened meanwhile. A dialog left
- * open with the commit waiting behind it aborts the whole process when a CDP
+ * is ready to commit, for one the old page opened meanwhile; one the old page
+ * opens while the commit waits is dismissed as it opens. A dialog left open
+ * with the commit waiting behind it aborts the whole process when a CDP
  * session leaves the page (Electron 42.11.12).
  *
  * Installing swaps only when exactly one built-in listener is present - the
@@ -174,6 +182,11 @@ export class NativeDialogRelay {
   private closingElectronBox = false;
   /** Every open dialog is being dismissed: none waits to be shown. */
   private dismissingAll = false;
+  /**
+   * A main-frame commit went to the page and waits for it: a dialog the old
+   * page opens now would hold it, so it is dismissed as it opens.
+   */
+  private commitWaiting = false;
   private readonly onRunDialog = (...args: unknown[]): void => {
     this.handleRunDialog(args);
   };
@@ -183,11 +196,33 @@ export class NativeDialogRelay {
     this.passedThrough.clear();
     this.cancelAll();
   };
-  private readonly onNavigation = (...args: unknown[]): void => {
-    const [, , isInPlace, isMainFrame] = args;
-    if (isMainFrame !== true || isInPlace === true) return;
+  private readonly onNavigationStarted = (...args: unknown[]): void => {
+    if (leavesPage(args)) this.dismissForNavigation();
+  };
+  private readonly onReadyToCommit = (...args: unknown[]): void => {
+    if (!leavesPage(args)) return;
+    this.commitWaiting = true;
     this.dismissForNavigation();
   };
+  private readonly onCommitWaitEnded = (): void => {
+    this.commitWaiting = false;
+  };
+  private readonly onProvisionalLoadFailed = (...args: unknown[]): void => {
+    const [, , , , isMainFrame] = args;
+    if (isMainFrame === true) this.commitWaiting = false;
+  };
+  /** Every listener the relay adds besides its `-run-dialog` one. */
+  private readonly pageListeners: ReadonlyArray<
+    readonly [string, RunDialogListener]
+  > = [
+    [CANCEL_DIALOGS_EVENT, this.onCancelDialogs],
+    [NAVIGATION_STARTED_EVENT, this.onNavigationStarted],
+    [READY_TO_COMMIT_EVENT, this.onReadyToCommit],
+    [COMMITTED_EVENT, this.onCommitWaitEnded],
+    [PROVISIONAL_LOAD_FAILED_EVENT, this.onProvisionalLoadFailed],
+    [STOPPED_LOADING_EVENT, this.onCommitWaitEnded],
+    [RENDERER_GONE_EVENT, this.onCommitWaitEnded],
+  ];
 
   constructor(
     source: DialogEventSource,
@@ -218,9 +253,9 @@ export class NativeDialogRelay {
     this.builtin = builtin;
     this.source.removeListener(RUN_DIALOG_EVENT, builtin);
     this.source.on(RUN_DIALOG_EVENT, this.onRunDialog);
-    this.source.on(CANCEL_DIALOGS_EVENT, this.onCancelDialogs);
-    this.source.on(NAVIGATION_STARTED_EVENT, this.onNavigation);
-    this.source.on(READY_TO_COMMIT_EVENT, this.onNavigation);
+    for (const [event, listener] of this.pageListeners) {
+      this.source.on(event, listener);
+    }
     relayedSources.add(this.source);
     return true;
   }
@@ -297,9 +332,9 @@ export class NativeDialogRelay {
     this.builtin = null;
     if (this.source.isDestroyed()) return;
     this.source.removeListener(RUN_DIALOG_EVENT, this.onRunDialog);
-    this.source.removeListener(CANCEL_DIALOGS_EVENT, this.onCancelDialogs);
-    this.source.removeListener(NAVIGATION_STARTED_EVENT, this.onNavigation);
-    this.source.removeListener(READY_TO_COMMIT_EVENT, this.onNavigation);
+    for (const [event, listener] of this.pageListeners) {
+      this.source.removeListener(event, listener);
+    }
     this.source.on(RUN_DIALOG_EVENT, builtin);
   }
 
@@ -310,7 +345,7 @@ export class NativeDialogRelay {
       callback(accepted, userInput);
     };
     const type = readDialogType(info);
-    if (type === null) {
+    if (type === null || this.commitWaiting) {
       answer(false, "");
       return;
     }
@@ -560,6 +595,12 @@ export class NativeDialogRelay {
     if (held.timer !== null) clearTimeout(held.timer);
     held.timer = null;
   }
+}
+
+/** A navigation's arguments name a main-frame, cross-document one. */
+function leavesPage(args: readonly unknown[]): boolean {
+  const [, , isInPlace, isMainFrame] = args;
+  return isMainFrame === true && isInPlace !== true;
 }
 
 function readDialogType(info: unknown): RelayedDialogType | null {

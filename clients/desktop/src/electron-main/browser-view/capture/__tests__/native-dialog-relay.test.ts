@@ -467,6 +467,140 @@ describe("NativeDialogRelay", () => {
     },
   );
 
+  it.each([
+    { path: "passed-through", engaged: false },
+    { path: "held while awaiting an owner", engaged: true },
+  ])(
+    "answers a dialog that opens after navigation is ready to commit without presenting it ($path)",
+    ({ engaged }) => {
+      const h = setup(1);
+      h.relay.install();
+      if (engaged) h.relay.engage();
+
+      h.source.emit(
+        "-ready-to-commit-navigation",
+        {},
+        "https://a.test/",
+        false,
+        true,
+      );
+      const answers = emitDialog(h, "confirm", "Commit is waiting", undefined);
+
+      expect(answers).toEqual([[false, ""]]);
+      expect(h.builtinCalls).toEqual([]);
+      expect(h.presentations).toEqual([]);
+      expect(h.opened).toEqual([]);
+      expect(h.closed).toEqual([]);
+    },
+  );
+
+  it.each([
+    {
+      event: "did-navigate",
+      resolve: (h: DialogHarness) =>
+        h.source.emit("did-navigate", {}, "https://a.test/", 200, "OK"),
+    },
+    {
+      event: "did-fail-provisional-load",
+      resolve: (h: DialogHarness) =>
+        h.source.emit(
+          "did-fail-provisional-load",
+          {},
+          -3,
+          "ERR_ABORTED",
+          "https://a.test/",
+          true,
+          1,
+          2,
+        ),
+    },
+    {
+      event: "did-stop-loading",
+      resolve: (h: DialogHarness) => h.source.emit("did-stop-loading"),
+    },
+    {
+      event: "render-process-gone",
+      resolve: (h: DialogHarness) => h.source.emit("render-process-gone", {}),
+    },
+  ])(
+    "returns passed-through dialogs to Electron after $event resolves the navigation window",
+    ({ resolve }) => {
+      const h = setup(1);
+      h.relay.install();
+      h.source.emit(
+        "-ready-to-commit-navigation",
+        {},
+        "https://a.test/",
+        false,
+        true,
+      );
+
+      resolve(h);
+      const answers = emitDialog(h, "confirm", "After navigation", undefined);
+
+      expect(h.builtinCalls).toHaveLength(1);
+      expect(answers).toEqual([]);
+    },
+  );
+
+  it("keeps the navigation window through a subframe provisional-load failure", () => {
+    const h = setup(1);
+    h.relay.install();
+    h.source.emit(
+      "-ready-to-commit-navigation",
+      {},
+      "https://a.test/",
+      false,
+      true,
+    );
+    h.source.emit(
+      "did-fail-provisional-load",
+      {},
+      -3,
+      "ERR_ABORTED",
+      "https://a.test/frame",
+      false,
+      1,
+      2,
+    );
+
+    const answers = emitDialog(h, "confirm", "Still waiting", undefined);
+
+    expect(answers).toEqual([[false, ""]]);
+    expect(h.builtinCalls).toEqual([]);
+    expect(h.presentations).toEqual([]);
+    expect(h.opened).toEqual([]);
+    expect(h.closed).toEqual([]);
+  });
+
+  it.each([
+    { navigation: "a subframe's", isInPlace: false, isMainFrame: false },
+    { navigation: "an in-page", isInPlace: true, isMainFrame: true },
+  ])(
+    "does not open a navigation window for $navigation ready-to-commit",
+    ({ isInPlace, isMainFrame }) => {
+      const h = setup(1);
+      h.relay.install();
+      h.source.emit(
+        "-ready-to-commit-navigation",
+        {},
+        "https://a.test/#x",
+        isInPlace,
+        isMainFrame,
+      );
+
+      const answers = emitDialog(
+        h,
+        "confirm",
+        "After non-navigation",
+        undefined,
+      );
+
+      expect(h.builtinCalls).toHaveLength(1);
+      expect(answers).toEqual([]);
+    },
+  );
+
   it("reports a dialog and holds it until the desktop owner presents it", () => {
     const h = setup(1);
     h.relay.engage();
