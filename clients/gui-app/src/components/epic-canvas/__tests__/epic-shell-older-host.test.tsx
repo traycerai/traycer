@@ -1166,6 +1166,104 @@ describe("a task tab whose computer falls below the minimum host version", () =>
     }
   });
 
+  it("keeps a mounted pool pane and its draft through a retryable grant pause", async () => {
+    const endpoint = new FakePoolEndpoint("wss://pool.test/grant-renewal", {
+      omittedStreamMethods: [],
+      acknowledgeOpen: true,
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    seams.showDraftPane = true;
+    seams.effectiveHostId = POOL_HOST_ID;
+    installPoolEndpoint(endpoint);
+    renderFollowingTab(queryClient);
+
+    const registry = __getOpenEpicRegistryForTests();
+    const [socket, status, state] = await waitFor(() => {
+      const socket = endpoint.sockets.at(0);
+      assertTestFixture(socket, "expected a pool socket");
+      const status = socket.subscriptions.find(
+        ({ method }) => method === "epic.status.subscribe",
+      );
+      const state = socket.subscriptions.find(
+        ({ method }) => method === "epic.state.subscribe",
+      );
+      assertTestFixture(status, "expected the initial status subscription");
+      assertTestFixture(state, "expected the initial state subscription");
+      return [socket, status, state] as const;
+    });
+    sendPoolTaskSnapshots(socket, "before-pause", "Pool task");
+    await waitForTaskShown();
+    const outgoing = registry.peek(EPIC_ID);
+    assertTestFixture(outgoing, "expected a mounted pool session");
+    const draft = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Pane draft",
+    });
+    fireEvent.change(draft, { target: { value: "keep this draft" } });
+
+    act(() => {
+      for (const { streamId } of [status, state]) {
+        socket.sendFatal(streamId, {
+          code: "TASK_READ_UNAVAILABLE",
+          reason: "Cloud task access could not be confirmed",
+          retryable: true,
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        });
+      }
+    });
+    await waitFor(() => {
+      const state = outgoing.store.getState();
+      expect(state.hostTransportStatus).toBe("reconnecting");
+      expect(state.accessLost).toBe(false);
+      expect(state.snapshotFetchError).toBeNull();
+    });
+    expect(registry.peek(EPIC_ID)).toBe(outgoing);
+    expect(draft.value).toBe("keep this draft");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await waitFor(() => {
+      for (const original of [status, state]) {
+        expect(
+          socket.subscriptions.some(
+            ({ method, streamId }) =>
+              method === original.method && streamId !== original.streamId,
+          ),
+        ).toBe(true);
+      }
+    });
+    const previousSubscriptions = socket.subscriptions.length;
+    sendPoolTaskSnapshots(socket, "after-pause", "Recovered pool task");
+    const replacementSocket = await waitFor(() => {
+      const latest = endpoint.sockets.at(-1);
+      assertTestFixture(latest, "expected a pool socket for recovery");
+      const subscriptions =
+        latest === socket
+          ? latest.subscriptions.slice(previousSubscriptions)
+          : latest.subscriptions;
+      expect(subscriptions.map(({ method }) => method)).toEqual(
+        expect.arrayContaining([
+          "epic.status.subscribe",
+          "epic.state.subscribe",
+        ]),
+      );
+      return latest;
+    });
+    sendPoolTaskSnapshots(
+      replacementSocket,
+      "after-pause",
+      "Recovered pool task",
+    );
+    await waitFor(() => {
+      const recovered = registry.peek(EPIC_ID);
+      assertTestFixture(recovered, "expected the recovered pool session");
+      expect(recovered).not.toBe(outgoing);
+      expect(recovered.store.getState().hostTransportStatus).toBe("open");
+    });
+    expect(screen.getByRole("textbox", { name: "Pane draft" })).toBe(draft);
+    expect(draft.value).toBe("keep this draft");
+  });
+
   it.each(["fresh", "held"] as const)(
     "shows the pool timeout over a mounted pane only when one was already loaded (%s open)",
     async (kind) => {

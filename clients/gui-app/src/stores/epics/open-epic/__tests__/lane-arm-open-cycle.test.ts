@@ -141,6 +141,7 @@ interface LaneRig {
   readonly emitPermissionChanged: (role: PermissionRole | null) => void;
   /** A second/later status SNAPSHOT on an already-open control lane. */
   readonly emitStatusSnapshot: (role: PermissionRole) => void;
+  readonly emitStatusRetry: (details: FatalErrorDetails) => void;
   /** A terminal close reported by the control lane's host transport. */
   readonly emitStatusFatal: (details: FatalErrorDetails) => void;
   /** A terminal close reported by the records lane's host transport. */
@@ -321,6 +322,13 @@ function openLaneRig(options: LaneRigOptions): LaneRig {
     );
   }
 
+  function emitStatusRetry(details: FatalErrorDetails): void {
+    if (statusCallbacks === null) {
+      throw new Error("the status lane factory was not invoked");
+    }
+    statusCallbacks.onConnectionStatus("reconnecting", null, details, null);
+  }
+
   function emitStateFatal(details: FatalErrorDetails): void {
     if (stateCallbacks === null) {
       throw new Error("the records lane factory was not invoked");
@@ -416,6 +424,7 @@ function openLaneRig(options: LaneRigOptions): LaneRig {
     emitMigrationProgress,
     emitPermissionChanged,
     emitStatusSnapshot,
+    emitStatusRetry,
     emitStatusFatal,
     emitStateFatal,
   };
@@ -1065,7 +1074,7 @@ describe("pool status retry followed by confirmed access loss", () => {
     expect(rig.handle.store.getState().snapshotLoaded).toBe(true);
     expect(rig.handle.store.getState().poolTaskStatus).toBe("status-ready");
 
-    rig.emitStatusFatal({
+    rig.emitStatusRetry({
       code: "TASK_READ_UNAVAILABLE",
       reason: "Cloud task access could not be confirmed",
       incompatibleMethods: null,
@@ -1073,15 +1082,12 @@ describe("pool status retry followed by confirmed access loss", () => {
       retryable: true,
     });
     await settle(rig.handle);
-    expect(rig.handle.store.getState().snapshotFetchError?.code).toBe(
-      "TASK_READ_UNAVAILABLE",
+    expect(rig.handle.store.getState().hostTransportStatus).toBe(
+      "reconnecting",
     );
+    expect(rig.handle.store.getState().snapshotFetchError).toBeNull();
     expect(rig.handle.store.getState().accessLost).toBe(false);
     expect(rig.handle.store.getState().permissionRole).toBe("editor");
-    expect(rig.handle.store.getState().poolTaskStatus).toBe("status-ready");
-
-    rig.reconnectControlLane();
-    await settle(rig.handle);
     expect(rig.handle.store.getState().poolTaskStatus).toBe("status-ready");
 
     rig.emitStatusFatal({
