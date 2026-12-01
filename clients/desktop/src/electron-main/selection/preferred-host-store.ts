@@ -62,15 +62,16 @@ export function resolvePreferredHostFilePath(): string {
  * on Activate or a deregister-clear, so the main thread pays a rare small
  * write, never a hot path.
  *
- * A bucket is DELETED on sign-out rather than merely scoped: persistence
- * exists to survive a restart, not a user switch, and a shared machine must
- * not show the previous user their host choice. Scoping alone would already
- * stop account B inheriting account A's id; deleting also honours the
- * "sign-out wipes" half of G1.
+ * The retirement cutoff belongs to the desktop preferences ledger. A saved
+ * entry from an older cutoff is ineligible even when its bytes survive an
+ * interrupted sign-out. Switching accounts keeps both buckets.
  */
 export class DesktopPreferredHostStore implements PreferredHostStore {
   private readonly filePath: string;
   private readonly logger: PreferredHostStoreLogger;
+  private retirementCutoff: (identityKey: string) => number | null = () => 0;
+  private retirementCutoffs = new Map<string, number>();
+
   /** Lazily read once, then authoritative: this process is the only writer. */
   private byIdentity: Map<string, string> | null = null;
   /**
@@ -78,7 +79,7 @@ export class DesktopPreferredHostStore implements PreferredHostStore {
    * serve them and every call re-attempts, so a bucket promised wiped is never
    * handed back even while the disk lags behind the promise.
    */
-  private readonly pendingWipes = new Set<string>();
+  private readonly pendingWipes = new Map<string, number>();
   /**
    * Why the last `read()` answered `null`, for the refusal `save` returns.
    * Two different files produce that answer - one this build cannot READ and
@@ -93,21 +94,24 @@ export class DesktopPreferredHostStore implements PreferredHostStore {
     this.refusalReason = unreadableStateReason(filePath);
   }
 
+  fenceByRetirement(cutoff: (identityKey: string) => number | null): void {
+    this.retirementCutoff = cutoff;
+  }
+
   load(identityKey: string | null): string | null {
     if (identityKey === null) return null;
-    this.drainPendingWipes();
-    if (this.pendingWipes.has(identityKey)) {
-      // Promised wiped, disk still lagging. Serving the stale value would make
-      // the sign-out wipe a lie for exactly as long as the disk stays broken -
-      // and G1's whole point is that the next user never sees the previous
-      // one's choice. `drainPendingWipes` above has already re-attempted the
-      // write; this answer holds whether or not it succeeded.
+    const cutoff = this.retirementCutoff(identityKey);
+    if (cutoff === null) return null;
+    const current = this.read();
+    if (current === null || this.retirementCutoff(identityKey) !== cutoff)
       return null;
-    }
-    // Unreadable reads as "no preference" here - the contract says a failed
-    // READ is genuinely that, and derivation's local default is safe. It is
-    // the WRITE paths that must not build on it.
-    return this.read()?.get(identityKey) ?? null;
+    this.drainPendingWipe(identityKey, cutoff);
+    if (
+      this.pendingWipes.has(identityKey) ||
+      (this.retirementCutoffs.get(identityKey) ?? 0) !== cutoff
+    )
+      return null;
+    return this.byIdentity?.get(identityKey) ?? null;
   }
 
   /**
@@ -131,66 +135,65 @@ export class DesktopPreferredHostStore implements PreferredHostStore {
       // there is nothing to fail at.
       return { ok: true };
     }
-    this.drainPendingWipes();
+    const cutoff = this.retirementCutoff(identityKey);
+    if (cutoff === null) return this.lifetimeChanged();
+    this.drainPendingWipe(identityKey, cutoff);
     const current = this.read();
     if (current === null) {
-      // The file exists and could not be read (or a newer build wrote it), so
-      // the durable set is UNKNOWN.
-      // A wipe cannot be confirmed absent - hold it pending so `load` refuses
-      // the bucket and the next call re-attempts against a real read. An
-      // Activate cannot merge into a set it cannot see: writing would replace
-      // every other identity's preference with this one entry.
-      if (hostId === null) this.pendingWipes.add(identityKey);
+      if (hostId === null) this.pendingWipes.set(identityKey, cutoff);
       return { ok: false, reason: this.refusalReason };
     }
+    if (this.retirementCutoff(identityKey) !== cutoff)
+      return this.lifetimeChanged();
     const next = new Map(current);
+    const cutoffs = new Map(this.retirementCutoffs);
     if (hostId === null) {
       if (!next.delete(identityKey)) return { ok: true };
+      cutoffs.delete(identityKey);
     } else {
-      if (next.get(identityKey) === hostId) return { ok: true };
+      if (
+        next.get(identityKey) === hostId &&
+        (cutoffs.get(identityKey) ?? 0) === cutoff
+      )
+        return { ok: true };
       next.set(identityKey, hostId);
+      if (cutoff > 0) cutoffs.set(identityKey, cutoff);
     }
-    const written = this.write(next);
+    const written = this.write(next, cutoffs, identityKey, cutoff);
     if (!written.ok) {
-      if (hostId === null) {
-        // A wipe that did not reach the disk. Remember it so `load` refuses to
-        // serve the bucket meanwhile and every later call re-attempts.
-        this.pendingWipes.add(identityKey);
-      }
+      if (hostId === null) this.pendingWipes.set(identityKey, cutoff);
       return written;
     }
     this.pendingWipes.delete(identityKey);
-    this.byIdentity = next;
-    return { ok: true };
+    return written;
   }
 
-  /**
-   * Best-effort retry of wipes whose write failed, run at the top of every
-   * store call. No timer and no backoff: the store has no lifecycle of its
-   * own, and the calls that matter (a load during the next transition, the
-   * next Activate) are exactly the moments the answer is about to be used.
-   */
-  private drainPendingWipes(): void {
-    if (this.pendingWipes.size === 0) return;
-    const current = this.read();
-    // Still refused (unreadable, or a newer build's file): "absent from the
-    // durable set" cannot be claimed off a
-    // set we did not read, so the wipes stay pending rather than being cleared
-    // as honoured.
-    if (current === null) return;
-    const next = new Map(current);
-    let changed = false;
-    for (const key of this.pendingWipes) {
-      if (next.delete(key)) changed = true;
-    }
-    if (!changed) {
-      // Already absent from the durable set - the wipe is honoured.
-      this.pendingWipes.clear();
+  /** A queued automatic clear can only finish for its originating account lifetime. */
+  private drainPendingWipe(identityKey: string, cutoff: number): void {
+    const pendingCutoff = this.pendingWipes.get(identityKey);
+    if (pendingCutoff === undefined) return;
+    if (pendingCutoff !== cutoff) {
+      this.pendingWipes.delete(identityKey);
       return;
     }
-    if (!this.write(next).ok) return;
-    this.byIdentity = next;
-    this.pendingWipes.clear();
+    const current = this.read();
+    if (current === null) return;
+    const next = new Map(current);
+    const cutoffs = new Map(this.retirementCutoffs);
+    cutoffs.delete(identityKey);
+    if (
+      next.delete(identityKey) &&
+      !this.write(next, cutoffs, identityKey, cutoff).ok
+    )
+      return;
+    this.pendingWipes.delete(identityKey);
+  }
+
+  private lifetimeChanged(): PreferredHostSaveResult {
+    return {
+      ok: false,
+      reason: "preferred host account lifetime is unavailable or changed",
+    };
   }
 
   /**
@@ -269,6 +272,17 @@ export class DesktopPreferredHostStore implements PreferredHostStore {
       if (version !== PREFERRED_HOST_STATE_VERSION) return entries;
       const byIdentity = record["byIdentity"];
       if (byIdentity === null || typeof byIdentity !== "object") return entries;
+      const rawCutoffs = record["retirementCutoffs"];
+      if (rawCutoffs !== null && typeof rawCutoffs === "object") {
+        for (const [identity, cutoff] of Object.entries({ ...rawCutoffs })) {
+          if (
+            typeof cutoff === "number" &&
+            Number.isSafeInteger(cutoff) &&
+            cutoff >= 0
+          )
+            this.retirementCutoffs.set(identity, cutoff);
+        }
+      }
       for (const [key, value] of Object.entries({ ...byIdentity })) {
         if (typeof value === "string" && value.length > 0) {
           entries.set(key, value);
@@ -293,10 +307,18 @@ export class DesktopPreferredHostStore implements PreferredHostStore {
    * at all (a full or read-only disk, a permissions change) being reported as
    * success - not power loss, whose window the rename already narrows.
    */
-  private write(entries: Map<string, string>): PreferredHostSaveResult {
+  private write(
+    entries: Map<string, string>,
+    cutoffs: Map<string, number>,
+    identityKey: string,
+    cutoff: number,
+  ): PreferredHostSaveResult {
     const payload = JSON.stringify({
       version: PREFERRED_HOST_STATE_VERSION,
       byIdentity: Object.fromEntries(entries),
+      ...(cutoffs.size === 0
+        ? {}
+        : { retirementCutoffs: Object.fromEntries(cutoffs) }),
     });
     try {
       mkdirSync(dirname(this.filePath), { recursive: true });
@@ -304,7 +326,11 @@ export class DesktopPreferredHostStore implements PreferredHostStore {
       // preference" on the next launch.
       const temporaryPath = `${this.filePath}.tmp`;
       writeFileSync(temporaryPath, payload, "utf8");
+      if (this.retirementCutoff(identityKey) !== cutoff)
+        return this.lifetimeChanged();
       renameSync(temporaryPath, this.filePath);
+      this.byIdentity = entries;
+      this.retirementCutoffs = cutoffs;
       return { ok: true };
     } catch (error: unknown) {
       const reason = String(error);

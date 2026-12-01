@@ -333,11 +333,73 @@ function applyWorktreeOperation(
   };
 }
 
+type SurfacePinOperation = Extract<
+  AccountPreferenceOperation,
+  { kind: `pin-${string}` }
+>;
+
+function applySurfacePinOperation(
+  state: PreferenceFieldRecord,
+  operation: SurfacePinOperation,
+): PreferenceFieldRecord {
+  const selections = isFieldRecord(state.selections) ? state.selections : {};
+  switch (operation.kind) {
+    case "pin-set": {
+      if (
+        Object.hasOwn(selections, operation.surfaceKey)
+          ? selections[operation.surfaceKey] === operation.hostId
+          : operation.hostId === null
+      )
+        return state;
+      if (operation.hostId !== null)
+        return {
+          ...state,
+          selections: {
+            ...selections,
+            [operation.surfaceKey]: operation.hostId,
+          },
+        };
+      const next = { ...selections };
+      delete next[operation.surfaceKey];
+      return { ...state, selections: next };
+    }
+    case "pin-latch":
+      if (Object.hasOwn(selections, operation.surfaceKey)) return state;
+      return {
+        ...state,
+        selections: { ...selections, [operation.surfaceKey]: operation.hostId },
+      };
+    case "pin-move": {
+      if (
+        !Object.hasOwn(selections, operation.fromKey) ||
+        selections[operation.fromKey] !== operation.hostId ||
+        Object.hasOwn(selections, operation.toKey)
+      )
+        return state;
+      const next = { ...selections, [operation.toKey]: operation.hostId };
+      delete next[operation.fromKey];
+      return { ...state, selections: next };
+    }
+    case "pin-prune": {
+      const kept = Object.entries(selections).filter(
+        ([, hostId]) => hostId !== operation.hostId,
+      );
+      if (kept.length === Object.keys(selections).length) return state;
+      return { ...state, selections: Object.fromEntries(kept) };
+    }
+  }
+}
+
 function applyOperation(
   state: PreferenceFieldRecord,
   operation: AccountPreferenceOperation,
 ): PreferenceFieldRecord {
   switch (operation.kind) {
+    case "pin-set":
+    case "pin-latch":
+    case "pin-move":
+    case "pin-prune":
+      return applySurfacePinOperation(state, operation);
     case "run-global":
     case "run-epic":
     case "run-clear":
@@ -368,9 +430,12 @@ export function applyAccountPreferenceOperation(
     { from: version, to: edit.version },
     { settings: null, leftPanel: null },
   );
+  const live = isFieldRecord(state) ? state : {};
+  const next = applyOperation(live, operation);
+  if (next === live && operation.kind.startsWith("pin-")) return record;
   return {
     ...record,
     version: edit.version,
-    state: applyOperation(isFieldRecord(state) ? state : {}, operation),
+    state: next,
   };
 }

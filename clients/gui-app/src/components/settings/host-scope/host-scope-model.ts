@@ -210,28 +210,6 @@ export function buildHostScopeOptions(
   const unenrolled = (input.sandboxes ?? [])
     .filter((summary) => !listed.has(summary.hostId))
     .map((summary) => unenrolledSandboxOption(summary, input));
-  const active = input.activeHostId;
-  // The authority can publish a selection before the renderer lists or leases
-  // arrive. Keep the selected row visible while discovery catches up.
-  if (
-    input.authorityAttached &&
-    active !== null &&
-    !listed.has(active) &&
-    !sandboxes?.has(active)
-  ) {
-    options.push({
-      ...unavailableHostOption(active, "Connecting…"),
-      isActive: true,
-      health: {
-        state: "unknown",
-        label: "Connecting…",
-        detail: null,
-        tone: "idle",
-        live: false,
-      },
-    });
-  }
-
   return [...options, ...unenrolled].sort(compareHostOptions);
 }
 

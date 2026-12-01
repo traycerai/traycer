@@ -34,6 +34,7 @@ import {
   type HostRpcRegistry,
 } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useTitleBarDragStore } from "@/stores/layout/title-bar-drag-store";
@@ -42,10 +43,7 @@ import {
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostOptions } from "@/components/settings/host-scope/use-host-options";
-import {
-  buildHostScopeOptions,
-  type HostScopeOption,
-} from "@/components/settings/host-scope/host-scope-model";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   remoteEntry,
@@ -386,25 +384,33 @@ describe("<UserMenu /> host section", () => {
   it("checks the connecting selection while only the local host is listed", async () => {
     const activeHostId = "preferred-remote";
     const localHostId = "local-host";
-    const hosts = buildHostScopeOptions({
-      directory: [{ ...remoteEntry(localHostId, null), label: "This Mac" }],
-      registry: [],
-      localHostId,
-      activeHostId,
-      localService: undefined,
-      localPlatform: null,
-      hasLiveSession: () => false,
-      leases: [],
-      authorityAttached: true,
-      localHostSettingUp: false,
-      localHostTerminalRunNote: null,
-      sandboxes: null,
-      nowMs: 0,
+    hostOptionsRef.value = hostOptionsFixture({
+      hosts: [
+        hostScopeOptionFixture({
+          hostId: localHostId,
+          name: "This Mac",
+          isActive: true,
+        }),
+      ],
+      activeHostId: localHostId,
     });
-    hostOptionsRef.value = hostOptionsFixture({ hosts, activeHostId });
-
     await openMenu();
 
+    act(() => {
+      useSelectionAuthorityStore.getState().applyKernelSnapshot({
+        attached: true,
+        preferredHostId: activeHostId,
+        targetHostId: activeHostId,
+        effectiveHostId: localHostId,
+        fleetMembership: {
+          accountId: "test-user",
+          complete: false,
+          hostIds: [localHostId],
+        },
+        leases: [{ hostId: localHostId, status: "ready", dead: null }],
+        selectionRevision: 10,
+      });
+    });
     const pending = screen.getByRole("menuitemradio", {
       name: /Connecting/,
       checked: true,
@@ -413,6 +419,35 @@ describe("<UserMenu /> host section", () => {
     expect(
       screen.getByRole("menuitemradio", { name: /This Mac/, checked: false }),
     ).toBeTruthy();
+    // B's auth projection can reach this window before B's fleet does.
+    act(() => {
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: "account-b", userName: "B", email: "b@example.com" },
+          { userId: "account-b", username: "B" },
+          [],
+        );
+    });
+    expect(screen.queryByRole("menuitemradio", { checked: true })).toBeNull();
+
+    act(() => {
+      useSelectionAuthorityStore.getState().applyKernelSnapshot({
+        attached: true,
+        preferredHostId: null,
+        targetHostId: null,
+        effectiveHostId: null,
+        fleetMembership: {
+          accountId: "account-b",
+          complete: true,
+          hostIds: [],
+        },
+        leases: [],
+        selectionRevision: 11,
+      });
+      hostOptionsRef.value = hostOptionsFixture({ hosts: [] });
+    });
+    expect(screen.queryByRole("menuitemradio", { checked: true })).toBeNull();
   });
 
   it("bounds the host list while keeping account actions after it", async () => {

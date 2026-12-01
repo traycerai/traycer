@@ -170,6 +170,7 @@ export type PreferenceChange =
 
 interface PreferenceWriteResult {
   readonly requestId: string;
+  readonly outcome?: "applied" | "unchanged" | "refused" | "held";
   readonly record: PreferenceRecord;
 }
 
@@ -1658,7 +1659,12 @@ class DesktopPreferences implements PreferenceBackend {
           ...(edit === undefined ? {} : { edit }),
           clearRevision: this.writeClearRevision(),
         })
-        .then((result) => result.record),
+        .then((result) =>
+          edit?.operation?.kind.startsWith("pin-") === true &&
+          result.outcome === "held"
+            ? null
+            : result.record,
+        ),
     );
   }
 
@@ -1744,7 +1750,7 @@ class DesktopPreferences implements PreferenceBackend {
   private send(
     key: string,
     copy: PreferenceCopy,
-    call: (requestId: string) => Promise<PreferenceRecord>,
+    call: (requestId: string) => Promise<PreferenceRecord | null>,
   ): void {
     const requestId = newRequestId();
     copy.inFlight.add(requestId);
@@ -1776,7 +1782,17 @@ class DesktopPreferences implements PreferenceBackend {
     if (copy.inFlight.size > 0) return;
     const held = copy.held;
     copy.held = null;
-    if (held !== null) this.applyIfNewer(key, copy, held);
+    if (held === null) return;
+    // An adjudicated pin edit can leave the durable revision unchanged.
+    if (
+      record !== null &&
+      held.revision === copy.revision &&
+      storeLabel(key) === "traycer-gui-app:surface-host-selection"
+    ) {
+      this.apply(key, copy, held);
+    } else {
+      this.applyIfNewer(key, copy, held);
+    }
   }
 
   private applyIfNewer(

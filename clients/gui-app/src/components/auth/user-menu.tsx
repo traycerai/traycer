@@ -1,3 +1,4 @@
+import { fleetMembershipMatchesAccount } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { PersonAvatar } from "@/components/bots/bot-avatars";
 import { Button } from "@/components/ui/button";
@@ -13,7 +14,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { HostOptionRow } from "@/components/settings/host-scope/host-option-row";
-import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import {
+  findHostOption,
+  unavailableHostOption,
+  type HostScopeOption,
+} from "@/components/settings/host-scope/host-scope-model";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
   appWideHostOptions,
@@ -300,6 +306,47 @@ function UserMenuHostRow(props: {
   );
 }
 
+function useHostMenuSelection(activeHostId: string | null): {
+  readonly selected: string | null;
+  readonly pending: string | null;
+} {
+  const accountId = useAuthStore((state) => state.profile?.userId ?? null);
+  const membership = useSelectionAuthorityStore(
+    (state) => state.fleetMembership,
+  );
+  const preferred = useSelectionAuthorityStore(
+    (state) => state.preferredHostId,
+  );
+  if (!fleetMembershipMatchesAccount(membership, accountId))
+    return { selected: null, pending: null };
+  const pending =
+    membership?.complete === false &&
+    preferred !== null &&
+    !membership.hostIds.includes(preferred)
+      ? preferred
+      : null;
+  return { selected: pending ?? activeHostId, pending };
+}
+
+function pendingHostRow(
+  hostId: string,
+  listed: HostScopeOption | null,
+): HostScopeOption {
+  return {
+    ...(listed ?? unavailableHostOption(hostId, "Connecting…")),
+    name: listed === null ? "Connecting…" : `${listed.name} · Connecting…`,
+    connectable: false,
+    isActive: true,
+    health: {
+      state: "unknown",
+      label: "Connecting…",
+      detail: null,
+      tone: "idle",
+      live: false,
+    },
+  };
+}
+
 /**
  * The account menu's Host section: every host, the check on the one this
  * window uses, and a click that switches to it. It is Settings' Activate in
@@ -327,7 +374,15 @@ function UserMenuHostSection(props: {
   // A picker of the app-wide host: no team's sandbox (the selection authority
   // refuses one), no burst sandbox, and no sandbox the control plane has not
   // yet confirmed is not one. The active host always keeps its row.
-  const hosts = appWideHostOptions(allHosts, activeHostId);
+  const { pending, selected } = useHostMenuSelection(activeHostId);
+  const options = appWideHostOptions(allHosts, selected);
+  const hosts =
+    pending === null
+      ? options
+      : [
+          pendingHostRow(pending, findHostOption(options, pending)),
+          ...options.filter((host) => host.hostId !== pending),
+        ];
   const { makeActive, activatingHostId } = useMakeActiveHost(hosts);
   // A failed list (a sandbox list included, which hides every sandbox here)
   // is said, with the retry, rather than shown as the whole account.
@@ -340,7 +395,7 @@ function UserMenuHostSection(props: {
     <div className="flex min-h-0 flex-1 flex-col">
       <DropdownMenuLabel className="shrink-0">Host</DropdownMenuLabel>
       <DropdownMenuRadioGroup
-        value={activeHostId ?? ""}
+        value={selected ?? ""}
         className="min-h-0 max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto overscroll-contain"
         data-testid="user-menu-host-section"
       >
@@ -348,7 +403,7 @@ function UserMenuHostSection(props: {
           <UserMenuHostRow
             key={host.hostId}
             host={host}
-            active={host.hostId === activeHostId}
+            active={host.hostId === selected}
             activatingHostId={activatingHostId}
             tooltipSide={props.tooltipSide}
             onPick={(hostId) => {

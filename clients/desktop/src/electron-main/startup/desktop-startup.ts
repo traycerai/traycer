@@ -1057,6 +1057,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
 
   log.debug("[desktop] authn base URL", { authnBaseUrl: config.authnBaseUrl });
   const bridge = new RunnerIpcBridge({
+    desktopState: desktopStateService,
     sandboxArtifacts: state.sandboxArtifacts,
     host,
     hostController,

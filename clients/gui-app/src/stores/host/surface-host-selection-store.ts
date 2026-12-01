@@ -4,7 +4,11 @@ import {
   persist,
   type PersistStorage,
 } from "zustand/middleware";
-import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import {
+  fleetConfirmsHostAbsent,
+  type HostLeaseSnapshot,
+  type SelectionFleetMembership,
+} from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   basePersistOptions,
   CURRENT_PERSIST_VERSION,
@@ -12,6 +16,9 @@ import {
 } from "@/lib/persist";
 import {
   accountPreferenceStorage,
+  desktopPreferencesBridged,
+  withAccountPreferenceOperation,
+  withPreferenceBaseline,
   type PreferencePinChange,
 } from "@/lib/persist/preference-storage";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
@@ -165,6 +172,7 @@ export interface SurfacePinFleetView {
   readonly authorityAttached: boolean;
   /** `useHostLeases()` - one lease per fleet host, empty before attach. */
   readonly leases: readonly HostLeaseSnapshot[];
+  readonly membership?: SelectionFleetMembership | undefined;
 }
 
 /**
@@ -211,10 +219,15 @@ export function isSurfacePinDeposed(
   fleet: SurfacePinFleetView,
 ): boolean {
   if (!fleet.authorityAttached) return false;
-  if (fleet.leases.length === 0) return false;
-  const lease = fleet.leases.find((entry) => entry.hostId === pinnedHostId);
-  if (lease === undefined) return true;
-  return lease.status === "dead";
+  if (surfacePinFleetMissing(fleet, pinnedHostId)) return true;
+  if (
+    fleet.membership !== undefined &&
+    !fleet.membership.hostIds.includes(pinnedHostId)
+  )
+    return false;
+  return fleet.leases.some(
+    (lease) => lease.hostId === pinnedHostId && lease.status === "dead",
+  );
 }
 
 /**
@@ -241,7 +254,20 @@ export function resolvedSurfaceHostId(
  * this, or a pin could resolve away without ever being cleared.
  */
 export function isSurfacePinFleetKnown(fleet: SurfacePinFleetView): boolean {
-  return fleet.authorityAttached && fleet.leases.length > 0;
+  return (
+    fleet.authorityAttached &&
+    (fleet.membership?.complete ?? fleet.leases.length > 0)
+  );
+}
+
+export function surfacePinFleetMissing(
+  fleet: SurfacePinFleetView,
+  hostId: string,
+): boolean {
+  if (!isSurfacePinFleetKnown(fleet)) return false;
+  if (fleet.membership !== undefined)
+    return fleetConfirmsHostAbsent(fleet.membership, hostId);
+  return !fleet.leases.some((lease) => lease.hostId === hostId);
 }
 
 export type FollowingSurfaceResetListener = (input: {
@@ -320,7 +346,7 @@ interface SurfaceHostSelectionStoreState {
    * host left the account for all of them at once.
    *
    * The CALLER owns the "is it really gone" question
-   * ({@link isSurfacePinFleetKnown}); this is the write.
+   * ({@link surfacePinFleetMissing}); this is the write.
    */
   readonly clearPinsForHost: (hostId: string) => void;
   readonly resetForTests: () => void;
@@ -406,6 +432,16 @@ function crossWindowSafeStorage(): PersistStorage<PersistedSurfaceSelections> {
     },
     setItem: (name, value) => {
       const own = value.state.selections;
+      if (desktopPreferencesBridged()) {
+        const before = JSON.stringify({
+          state: { selections: base },
+          version: value.version,
+        });
+        base = { ...own };
+        return withPreferenceBaseline(name, before, () =>
+          inner.setItem(name, value),
+        );
+      }
       // ONLY THE KEYS THIS INSTANCE ACTUALLY CHANGED are written; the rest of
       // `own` is stale hydrated state and must assert nothing.
       //
@@ -458,27 +494,44 @@ export const useSurfaceHostSelectionStore =
             if (existing === undefined) return;
             const next = { ...current };
             delete next[surfaceKey];
-            set({ selections: next });
+            withAccountPreferenceOperation(
+              { kind: "pin-set", surfaceKey, hostId: null },
+              () => set({ selections: next }),
+            );
             return;
           }
           if (existing === selection) return;
-          set({ selections: { ...current, [surfaceKey]: selection } });
+          withAccountPreferenceOperation(
+            { kind: "pin-set", surfaceKey, hostId: selection },
+            () => set({ selections: { ...current, [surfaceKey]: selection } }),
+          );
         },
         migrateSelection: (fromKey, toKey) => {
           if (fromKey === toKey) return;
           const current = get().selections;
           const moving = current[fromKey];
-          if (moving === undefined) return;
+          if (
+            moving === undefined ||
+            (desktopPreferencesBridged() && current[toKey] !== undefined)
+          )
+            return;
           const next = { ...current };
           delete next[fromKey];
           if (current[toKey] === undefined) next[toKey] = moving;
-          set({ selections: next });
+          withAccountPreferenceOperation(
+            { kind: "pin-move", fromKey, toKey, hostId: moving },
+            () => set({ selections: next }),
+          );
         },
         latchOnFirstUse: (surfaceKey, resolvedHostId) => {
           if (resolvedHostId.length === 0) return;
           const current = get().selections;
           if (current[surfaceKey] !== undefined) return;
-          set({ selections: { ...current, [surfaceKey]: resolvedHostId } });
+          withAccountPreferenceOperation(
+            { kind: "pin-latch", surfaceKey, hostId: resolvedHostId },
+            () =>
+              set({ selections: { ...current, [surfaceKey]: resolvedHostId } }),
+          );
         },
         clearPinsForHost: (hostId) => {
           if (hostId.length === 0) return;
@@ -496,7 +549,9 @@ export const useSurfaceHostSelectionStore =
           // No-op writes would notify every subscribed surface on every fleet
           // publish, which is most of them, most of the time.
           if (!removed) return;
-          set({ selections: next });
+          withAccountPreferenceOperation({ kind: "pin-prune", hostId }, () =>
+            set({ selections: next }),
+          );
         },
         resetForTests: () => {
           set({ selections: {} });
