@@ -7,17 +7,11 @@ import {
   type ArtifactSeedCoverage,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import * as Y from "yjs";
-import {
-  readBodyBatchProof,
-  type BodyBatchProof,
-  snapshotContainsSnapshot,
-} from "./body-update-coverage";
+import { snapshotContainsSnapshot } from "./body-update-coverage";
 import type { AcknowledgedBodyCarry } from "./worker/named-body-obligations";
-import type { CapturedRendererBodyCut } from "./worker/renderer-body-cut";
 import { artifactProofSchema } from "./worker/artifact-replay-schema";
 import {
   readArtifactBodyReplayProof,
-  readMarkdownBodyProof,
   type ArtifactBodyReplayProof,
 } from "./worker/stage-artifact-body-replay";
 
@@ -74,11 +68,7 @@ export function compareArtifactSeedCoverage(
 
 export type ArtifactSeedRequirement = NonNullable<
   ArtifactBodyCarryManifest["seedRequirements"]
->[number] & {
-  readonly authored?:
-    | readonly { readonly source: CapturedRendererBodyCut }[]
-    | undefined;
-};
+>[number];
 
 function decodeArchiveAuthority(
   artifactId: string,
@@ -99,12 +89,6 @@ export interface AcknowledgedArchiveProof {
   readonly seedSnapshot: Uint8Array;
   /** Each captured archive cut is identified; true means the seed covers it. */
   readonly cuts: ReadonlyMap<string, boolean>;
-  /**
-   * False when only the seed's receipt proved some cuts covered and nothing
-   * proved where the rest would be placed: a held body places the rest as it
-   * places an unproved archive, and anything else waits for a proof.
-   */
-  readonly complete: boolean;
 }
 
 /**
@@ -181,17 +165,13 @@ export function proveAcknowledgedArchive(
         inSeed || receipted.has(cutId),
       ]),
     );
-    return { seedSnapshot, cuts, complete: true };
+    return { seedSnapshot, cuts };
   }
   if (receipted.size === 0) return null;
   const cuts = new Map(
     archive.map(({ cutId }) => [cutId, receipted.has(cutId)]),
   );
-  return {
-    seedSnapshot,
-    cuts,
-    complete: archive.every(({ cutId }) => receipted.has(cutId)),
-  };
+  return { seedSnapshot, cuts };
 }
 
 function proveArchiveStructure(
@@ -233,21 +213,11 @@ function proveArchiveStructure(
   return allMatchIndependently ? independent : null;
 }
 
-function extendSnapshotClocks(
-  clocks: Map<number, number>,
-  structs: BodyBatchProof["structs"],
-): boolean {
-  for (const [client, ranges] of structs) {
-    let clock = clocks.get(client) ?? 0;
-    for (const range of ranges) {
-      if (range.clock > clock) return false;
-      clock = Math.max(clock, range.end);
-    }
-    clocks.set(client, clock);
-  }
-  return true;
-}
-
+/**
+ * The seed's receipt holds every word the outgoing host confirmed. What the
+ * window offered beyond those the host never acknowledged, so it is owed work,
+ * placed on the seed as such.
+ */
 function coversConfirmedBasis(
   requirement: ArtifactSeedRequirement,
   receipt: ArtifactSeedCoverage | undefined,
@@ -263,56 +233,11 @@ function coversConfirmedBasis(
       confirmed.store.pendingDs !== null
     )
       return false;
-    const clocks = new Map(offered.sv);
-    const deletes = [offered.ds];
-    for (const { source } of requirement.authored ?? []) {
-      const update = readBodyBatchProof(source.rawUpdate);
-      if (!extendSnapshotClocks(clocks, update.structs)) return false;
-      deletes.push(update.deletes);
-    }
-    // The additional intervals are an ability to replay an attributed edit,
-    // independent of whether this successor has acknowledged its placement.
-    return snapshotContainsSnapshot(
-      Y.createSnapshot(Y.mergeDeleteSets(deletes), clocks),
-      Y.snapshot(confirmed),
-    );
+    return snapshotContainsSnapshot(offered, Y.snapshot(confirmed));
   } catch {
     return false;
   } finally {
     confirmed.destroy();
-  }
-}
-
-function matchesAuthoredPredecessor(
-  requirement: ArtifactSeedRequirement,
-  confirmed: Y.Doc,
-  seed: Y.Doc,
-  bodyName: string,
-): boolean {
-  const edits = requirement.authored;
-  const first = edits?.[0];
-  if (edits === undefined || first === undefined) return false;
-  const replay = new Y.Doc();
-  try {
-    Y.applyUpdate(replay, first.source.baseUpdate);
-    const base = readMarkdownBodyProof(replay, bodyName);
-    const current = readMarkdownBodyProof(confirmed, bodyName);
-    const destination = readMarkdownBodyProof(seed, bodyName);
-    if (base === null || current === null || destination === null) return false;
-    if (!base.body.eq(destination.body)) return false;
-
-    // Across document identities, match the body before local edits only
-    // after reconstructing the complete source authority with those edits.
-    // A missing peer clock, deletion or thread anchor still blocks takeover.
-    for (const { source } of edits) Y.applyUpdate(replay, source.rawUpdate);
-    const restored = readMarkdownBodyProof(replay, bodyName);
-    return (
-      restored !== null &&
-      Y.equalSnapshots(restored.snapshot, current.snapshot) &&
-      restored.body.eq(current.body)
-    );
-  } finally {
-    replay.destroy();
   }
 }
 
@@ -354,8 +279,6 @@ export function seedCoversOutgoingBody(
     covered.on("update", noteRepair);
     seed.on("update", noteRepair);
     const name = artifactBodyFragmentName(requirement.artifactId);
-    if (matchesAuthoredPredecessor(requirement, covered, seed, name))
-      return true;
     // Compare with the proof schema: the replay schema's nodes and marks with
     // the attributes the host keeps. A host-written reference then reads as
     // the host wrote it, and an attribute only this app's editor declares,

@@ -77,16 +77,7 @@ function heldRequirementReader({
         cut.sourceAttachment === source.attachment &&
         (cut.receipt !== null || cut.coveredUpdate !== null),
     );
-    if (requirement === undefined) return null;
-    const authored = outgoing
-      .readAcknowledgedBodyCarry?.(artifactId)
-      .filter(
-        (carry) =>
-          carry.binding === binding &&
-          carry.attachment === source.attachment &&
-          carry.source.sourceDocGuid === source.docGuid,
-      );
-    return { ...requirement, authored };
+    return requirement ?? null;
   };
   const initial = requirements.then(select);
   let recovered: Promise<ArtifactSeedRequirement | null> | null = null;

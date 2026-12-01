@@ -155,60 +155,6 @@ describe("outgoing body seed coverage", () => {
     }
   });
 
-  it.each([
-    { receipt: true, peerDeleted: false, expected: true },
-    { receipt: false, peerDeleted: false, expected: true },
-    { receipt: true, peerDeleted: true, expected: false },
-    { receipt: false, peerDeleted: true, expected: false },
-  ])(
-    "admits an authored delete with receipt=$receipt and an independent peer delete=$peerDeleted",
-    ({ receipt, peerDeleted, expected }) => {
-      const source = paragraphDoc("spec", "abcd", 801);
-      const predecessor = paragraphDoc("spec", "abcd", 802);
-      const baseUpdate = Y.encodeStateAsUpdate(source);
-      const baseVector = Y.encodeStateVector(source);
-      const baseReceipt = coverage("source-guid", source);
-      const paragraph = source
-        .getXmlFragment(artifactBodyFragmentName("spec"))
-        .get(0);
-      if (!(paragraph instanceof Y.XmlElement)) {
-        throw new Error("expected the body paragraph");
-      }
-      const text = paragraph.get(0);
-      if (!(text instanceof Y.XmlText)) {
-        throw new Error("expected paragraph text");
-      }
-      try {
-        text.delete(3, 1);
-        const archive = {
-          sourceDocGuid: "source-guid",
-          includedLocalSequence: 1,
-          baseUpdate,
-          localUpdate: Y.encodeStateAsUpdate(source),
-          rawUpdate: Y.encodeStateAsUpdate(source, baseVector),
-        };
-        if (peerDeleted) text.delete(0, 1);
-        const requirement: ArtifactSeedRequirement = {
-          artifactId: "spec",
-          sourceDocGuid: "source-guid",
-          receipt: coverage("source-guid", source),
-          coveredUpdate: Y.encodeStateAsUpdate(source),
-          authored: [{ source: archive }],
-        };
-        expect(
-          seedCoversOutgoingBody(
-            requirement,
-            receipt ? baseReceipt : undefined,
-            receipt ? baseUpdate : Y.encodeStateAsUpdate(predecessor),
-          ),
-        ).toBe(expected);
-      } finally {
-        source.destroy();
-        predecessor.destroy();
-      }
-    },
-  );
-
   it("proves an acknowledged canvas edit from its exact layout boundary", () => {
     const source = new Y.Doc();
     const seed = new Y.Doc();
@@ -340,7 +286,6 @@ describe("outgoing body seed coverage", () => {
         null,
       );
       const proof = proveAcknowledgedArchive("spec", archive, seed, afterBoth);
-      expect(proof?.complete).toBe(true);
       expect(Object.fromEntries(proof?.cuts ?? [])).toEqual({
         "cut-a": true,
         "cut-b": true,
@@ -355,7 +300,6 @@ describe("outgoing body seed coverage", () => {
         seedHolding(["tk1", "other window"]),
         afterFirst,
       );
-      expect(proof?.complete).toBe(false);
       expect(Object.fromEntries(proof?.cuts ?? [])).toEqual({
         "cut-a": true,
         "cut-b": false,
@@ -376,15 +320,14 @@ describe("outgoing body seed coverage", () => {
 
     it("keeps the structural answer and adds what the receipt proves", () => {
       const { archive, afterFirst } = acknowledgedCuts();
-      // The seed is cut-a's local body exactly, so the structure places cut-b
-      // on it; the receipt agrees cut-a is held and adds nothing more.
+      // The seed is cut-a's local body exactly, so the structure finds cut-b
+      // missing from it; the receipt agrees cut-a is held and adds nothing more.
       const proof = proveAcknowledgedArchive(
         "spec",
         archive,
         seedHolding(["tk1"]),
         afterFirst,
       );
-      expect(proof?.complete).toBe(true);
       expect(Object.fromEntries(proof?.cuts ?? [])).toEqual({
         "cut-a": true,
         "cut-b": false,

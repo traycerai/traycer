@@ -2899,20 +2899,20 @@ export function createOpenEpicStore(
         if (!seedCoversOutgoingBody(requirement, seed.receipt, seed.update))
           return { kind: "wait", for: "proof" };
       }
-      if (!proveArchivedSources(archived, seed, held !== null, archives))
+      if (!proveArchivedSources(archived, seed, archives))
         return { kind: "wait", for: "proof" };
       return { kind: "ready", seed, archives, isFresh };
     }
 
     /**
-     * Proves each acknowledged archive against the seed into `archives`. A
-     * held body places what nothing proved, as before; anything else waits
-     * until every cut is proved (false when it must wait).
+     * Proves each acknowledged archive against the seed into `archives`, false
+     * until the seed holds every acknowledged cut. A host keeps the words it
+     * acknowledged, so one is settled when a seed holds it and never replayed
+     * onto another seed: the body waits for that seed.
      */
     function proveArchivedSources(
       archived: readonly AcknowledgedSource[],
       seed: ArtifactBodyTakeoverSeed,
-      heldBody: boolean,
       archives: Map<object, AcknowledgedArchiveProof>,
     ): boolean {
       for (const { origin, archive } of archived) {
@@ -2922,9 +2922,12 @@ export function createOpenEpicStore(
           seed.update,
           seed.receipt,
         );
-        if (proof !== null && (proof.complete || heldBody))
-          archives.set(origin, proof);
-        else if (!heldBody) return false;
+        if (
+          proof === null ||
+          archive.some(({ cutId }) => proof.cuts.get(cutId) !== true)
+        )
+          return false;
+        archives.set(origin, proof);
       }
       return true;
     }
@@ -3209,12 +3212,10 @@ export function createOpenEpicStore(
             if (carry.acknowledged === undefined) continue;
             const { origin, cutId } = carry.acknowledged;
             const proof = archives.get(origin);
-            const inSeed = proof?.cuts.get(cutId);
-            if (proof === undefined || inSeed === undefined) {
-              if (held !== null) continue;
+            // Acknowledged after this seed was proved: prove it again rather
+            // than replay it.
+            if (proof === undefined || proof.cuts.get(cutId) !== true)
               return { settlement: { kind: "wait", for: "capture" } };
-            }
-            if (!inSeed) continue;
             seedSnapshot = proof.seedSnapshot;
             covered.push(carry);
           }

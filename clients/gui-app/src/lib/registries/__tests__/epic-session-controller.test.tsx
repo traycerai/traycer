@@ -1993,6 +1993,32 @@ interface PoolCarrySuccessorRig {
 }
 
 /**
+ * The successor's seed lacks a word the computer acknowledged. The computer
+ * keeps that word, so the window writes nothing to the seed and waits for a
+ * proof, keeping the computer's handle for a seed that holds it.
+ */
+async function expectAcknowledgedWordHeld(
+  rig: DirtyComputerBodyRig,
+  successor: PoolCarrySuccessorRig,
+  guid: string,
+): Promise<void> {
+  const waitingForProof = () =>
+    expect(
+      rig.registry.bodyProgressForTests(rig.epicId, rig.artifactId),
+    ).toMatchObject({ hasDemand: true, placing: false, awaiting: "proof" });
+  for (let pass = 0; pass < 5; pass += 1) {
+    await act(async () => {
+      await successor.worker.flush();
+    });
+  }
+  await waitFor(waitingForProof);
+  expect(
+    successor.firstLane.updates.filter((update) => update.docGuid === guid),
+  ).toHaveLength(0);
+  expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(rig.sourceHandle);
+}
+
+/**
  * A mounted source is held at takeover with its display unchanged; an
  * unmounted one is not held at all.
  */
@@ -9726,16 +9752,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     });
   });
 
-  // Row 1's hard-kill shape. The computer acknowledges the window's word and
-  // is killed before it publishes it, so the pool serves the body without it
-  // and the window places it there. The window then types on the pool, and
-  // the pool acknowledges that word too. The computer returns. Its seed is
-  // its own copy, with or without the pool's word, and names no document the
-  // window held.
-  async function typeThroughKillAndReturn(
-    name: string,
-    computerSeedHoldsPoolWord: boolean,
-  ) {
+  // Row 1's hard kill. The computer acknowledges the window's word, so its
+  // journal holds it, and is killed before it publishes it. The pool serves
+  // the body without the word. The computer folds its journal when it
+  // returns, so the word has one owner: the window writes nothing to the pool
+  // and holds the body it shows until the computer's seed holds the word.
+  it("holds an acknowledged word through a hard kill, writes nothing to the pool, and shows the word once when the computer returns", async () => {
+    const name = "kill-return-acknowledged";
     const rig = await openDirtyComputerBodyRig({
       epicId: `epic-${name}`,
       tabId: `tab-${name}`,
@@ -9745,12 +9768,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceClientId: 981,
       sourceEdit: "tk1",
     });
-    const bodyOf = (doc: Y.Doc) =>
-      doc.getXmlFragment(artifactBodyFragmentName(rig.artifactId));
     const sourceWorker = rig.spy.workers.at(0);
     assertTestFixture(sourceWorker, "expected the computer's worker");
     const typed = rig.sourceLane.updates.at(0);
     assertTestFixture(typed, "expected the window's word on the computer");
+    const shownAtKill = () =>
+      rig.sourceHandle.store.getState().getArtifactFragment(rig.artifactId);
 
     // The computer acknowledges tk1.
     const computerBody = paragraphBodyDoc(
@@ -9778,8 +9801,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       rig.sourceHandle.readAcknowledgedBodyCarry?.(rig.artifactId),
     ).toHaveLength(1);
 
-    // The kill: the pool serves the body the computer last published, which
-    // lacks tk1. The window places its acknowledged word there.
+    // The kill: the pool serves the body the computer last published.
     const poolEpoch = `${name}-pool-epoch`;
     const poolGuid = `${name}-pool-guid`;
     const pool = await openPoolCarrySuccessor(rig, poolEpoch);
@@ -9789,82 +9811,19 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       deliverArtifactDoc(pool.firstLane, poolEpoch, poolGuid, poolBody);
       await pool.worker.flush();
     });
-    await waitFor(() =>
-      expect(
-        pool.firstLane.updates.filter((update) => update.docGuid === poolGuid),
-      ).toHaveLength(1),
-    );
-    for (const write of pool.firstLane.updates)
-      Y.applyUpdate(poolBody, write.update);
-    expect(artifactParagraphTexts(bodyOf(poolBody))).toEqual([
+    await expectAcknowledgedWordHeld(rig, pool, poolGuid);
+    expect(
+      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+    ).toMatchObject({ source: rig.sourceHandle, artifactId: rig.artifactId });
+    const heldShown = shownAtKill();
+    assertTestFixture(heldShown, "expected the held body");
+    expect(artifactParagraphTexts(heldShown)).toEqual([
       "published words",
       "tk1",
     ]);
-    await act(async () => {
-      deliverArtifactDocAck(
-        pool.firstLane,
-        poolEpoch,
-        poolGuid,
-        encodeDocStateVectorBase64(poolBody),
-      );
-      await pool.worker.flush();
-    });
-    await waitFor(() => {
-      expect(
-        rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-      ).toBeNull();
-      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
-      expect(
-        rig.registry.bodyProgressForTests(rig.epicId, rig.artifactId),
-      ).toBeNull();
-    });
 
-    // The tile moves to the pool's body, and the window types tkr1 there.
-    const releasePoolTile = pool.handle.store
-      .getState()
-      .acquireArtifactBodyLease(rig.artifactId);
-    const unmountPoolTile = pool.handle.observeMountedBody?.(rig.artifactId);
-    assertTestFixture(unmountPoolTile, "expected the tile on the pool's body");
-    onTestFinished(() => {
-      unmountPoolTile();
-      releasePoolTile();
-    });
-    const poolShown = pool.handle.store
-      .getState()
-      .getArtifactFragment(rig.artifactId);
-    assertTestFixture(poolShown, "expected the pool's body");
-    expect(artifactParagraphTexts(poolShown)).toEqual([
-      "published words",
-      "tk1",
-    ]);
-    const poolWritesBefore = pool.firstLane.updates.length;
-    appendArtifactParagraph(poolShown, "tkr1");
-    await act(async () => {
-      await pool.worker.flush();
-    });
-    await waitFor(() =>
-      expect(pool.firstLane.updates).toHaveLength(poolWritesBefore + 1),
-    );
-    const typedOnPool = pool.firstLane.updates.at(-1);
-    assertTestFixture(typedOnPool, "expected the window's word on the pool");
-    expect(typedOnPool.docGuid).toBe(poolGuid);
-    Y.applyUpdate(poolBody, typedOnPool.update);
-    await act(async () => {
-      deliverArtifactDocAck(
-        pool.firstLane,
-        poolEpoch,
-        poolGuid,
-        encodeDocStateVectorBase64(poolBody),
-      );
-      await pool.worker.flush();
-    });
-    await waitFor(() => {
-      expect(pool.handle.readOwedBodyCuts?.(rig.artifactId)).toHaveLength(0);
-      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
-    });
-    expect(pool.handle.hasAcknowledgedBodyCarry?.()).toBe(true);
-
-    // The return: the computer comes back with its own copy.
+    // The return: the computer's seed is its published body with its journal
+    // folded in, so it holds tk1.
     setTestEffectiveHost("host-a", true);
     await waitFor(() => expect(rig.spy.sessions).toHaveLength(3));
     const computerSession = rig.spy.sessions.at(2);
@@ -9892,9 +9851,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     });
     const computerHandle = rig.registry.peek(rig.epicId);
     assertTestFixture(computerHandle, "expected the returning computer handle");
-    expect(
-      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-    ).toMatchObject({ source: pool.handle, artifactId: rig.artifactId });
     const liveComputerLane = () =>
       computerSession.bodyLanes.find(
         (lane) =>
@@ -9909,9 +9865,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     assertTestFixture(computerWorker, "expected the returning computer worker");
     const returned = paragraphBodyDoc(
       rig.artifactId,
-      computerSeedHoldsPoolWord
-        ? ["published words", "tk1", "tkr1"]
-        : ["published words", "tk1"],
+      ["published words", "tk1"],
       983,
     );
     onTestFinished(() => returned.destroy());
@@ -9919,77 +9873,26 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       deliverArtifactDoc(computerLane, returnEpoch, returnGuid, returned);
       await computerWorker.flush();
     });
-    return {
-      rig,
-      pool,
-      computerHandle,
-      computerLane,
-      computerWorker,
-      returned,
-      returnEpoch,
-      returnGuid,
-      bodyOf,
-    };
-  }
-
-  it.each([
-    { seed: "lacks", holdsPoolWord: false },
-    { seed: "holds", holdsPoolWord: true },
-  ])(
-    "a typing window ends synced with every word once after a kill and a return whose seed $seed its pool word",
-    async ({ seed, holdsPoolWord }) => {
-      const {
-        rig,
-        computerHandle,
-        computerLane,
-        computerWorker,
-        returned,
-        returnEpoch,
-        returnGuid,
-        bodyOf,
-      } = await typeThroughKillAndReturn(`kill-return-${seed}`, holdsPoolWord);
-      if (!holdsPoolWord) {
-        // The window places its acknowledged pool word on the computer, and
-        // the computer acknowledges it.
-        await waitFor(() =>
-          expect(
-            computerLane.updates.filter(
-              (update) => update.docGuid === returnGuid,
-            ),
-          ).toHaveLength(1),
-        );
-        for (const write of computerLane.updates)
-          Y.applyUpdate(returned, write.update);
-        await act(async () => {
-          deliverArtifactDocAck(
-            computerLane,
-            returnEpoch,
-            returnGuid,
-            encodeDocStateVectorBase64(returned),
-          );
-          await computerWorker.flush();
-        });
-      }
-      await waitFor(() => {
-        expect(
-          rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-        ).toBeNull();
-        expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
-        expect(
-          rig.registry.bodyProgressForTests(rig.epicId, rig.artifactId),
-        ).toBeNull();
-      });
-      const every = ["published words", "tk1", "tkr1"];
-      expect(artifactParagraphTexts(bodyOf(returned))).toEqual(every);
-      const shown = computerHandle.store
-        .getState()
-        .getArtifactFragment(rig.artifactId);
-      assertTestFixture(shown, "expected the returning computer's body");
-      expect(artifactParagraphTexts(shown)).toEqual(every);
-      expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
-      if (holdsPoolWord) expect(computerLane.updates).toHaveLength(0);
-    },
-  );
+    await waitFor(() => {
+      expect(
+        rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+      ).toBeNull();
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+      expect(
+        rig.registry.bodyProgressForTests(rig.epicId, rig.artifactId),
+      ).toBeNull();
+    });
+    const shown = computerHandle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(shown, "expected the returning computer's body");
+    expect(artifactParagraphTexts(shown)).toEqual(["published words", "tk1"]);
+    expect(computerLane.updates).toHaveLength(0);
+    expect(
+      pool.firstLane.updates.filter((update) => update.docGuid === poolGuid),
+    ).toHaveLength(0);
+    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
+  });
 
   it("keeps the held body seed watch after an incomplete scoped capture", async () => {
     const artifactId = "spec-incomplete-mounted-takeover-capture";
@@ -10301,7 +10204,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await replayUnacknowledgedSourceUpdateFromBaseSeed("undeclared");
   });
 
-  async function replaySourceAckedRendererEdit({
+  async function carrySourceAckedRendererEdit({
     mounted,
     comparable,
     shape,
@@ -10434,7 +10337,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const poolBody = poolBase.getXmlFragment(
       artifactBodyFragmentName(ARTIFACT_ID),
     );
-    const poolBaseBytes = Y.encodeStateAsUpdate(poolBase);
     await act(async () => {
       await successor.worker.flush();
     });
@@ -10464,66 +10366,33 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       return;
     }
 
-    await waitFor(() => {
-      expect(
-        successor.firstLane.updates.filter(
-          (update) => update.docGuid === POOL_GUID,
-        ),
-      ).toHaveLength(1);
-    });
-    const poolWrites = successor.firstLane.updates.filter(
-      (update) => update.docGuid === POOL_GUID,
-    );
-    expect(poolWrites).toHaveLength(1);
-    const reconstructedPool = new Y.Doc();
-    Y.applyUpdate(reconstructedPool, poolBaseBytes);
-    for (const write of poolWrites) {
-      Y.applyUpdate(reconstructedPool, write.update);
-    }
-    onTestFinished(() => reconstructedPool.destroy());
-    const poolParagraphs = artifactParagraphTexts(
-      reconstructedPool.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)),
-    );
-    expect(poolParagraphs).toEqual(
-      twoEdits ? [PUBLISHED, W1, W2] : [PUBLISHED, W1],
-    );
-    expect(poolParagraphs.filter((text) => text === W1)).toHaveLength(1);
+    // The pool's seed lacks an acknowledged edit. The computer keeps it, so
+    // the window places nothing on the pool: a mounted body stays held as it
+    // was shown, and the computer's handle keeps the edit for a seed that
+    // holds it.
+    await expectAcknowledgedWordHeld(rig, successor, POOL_GUID);
+    expect(
+      rig.registry.bodyProgressForTests(rig.epicId, ARTIFACT_ID)?.unreadable,
+    ).toBeNull();
+    expectSourceBodyAtTakeover(rig, mounted, displayAtTakeover);
     if (body === "reference") {
-      expectHostReference(
-        reconstructedPool.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)),
-      );
       const successorBody = successor.handle.store
         .getState()
         .getArtifactFragment(ARTIFACT_ID);
       assertTestFixture(successorBody, "expected the successor body");
       expectHostReference(successorBody);
     }
-    expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
-      rig.sourceHandle,
-    );
-    expect(rig.registry.heldArtifactBody(rig.epicId, ARTIFACT_ID)).toBeNull();
-    expectCurrentTakeoverOwner(rig);
-
-    await act(async () => {
-      deliverArtifactDocAck(
-        successor.firstLane,
-        POOL_EPOCH,
-        POOL_GUID,
-        encodeDocStateVectorBase64(reconstructedPool),
-      );
-      await successor.worker.flush();
-    });
-    await waitFor(() => {
-      expect(rig.registry.heldArtifactBody(rig.epicId, ARTIFACT_ID)).toBeNull();
-      expect(rig.registry.bodyCarrySources(rig.epicId)).not.toContain(
-        rig.sourceHandle,
-      );
-      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
-      expect(
-        rig.registry.bodyProgressForTests(rig.epicId, ARTIFACT_ID),
-      ).toBeNull();
-    });
   }
+
+  it.each([
+    { mounted: false, comparable: false, shape: "terminal" },
+    { mounted: true, comparable: false, shape: "terminal" },
+  ])(
+    "settles a source-ACKed renderer edit the original pool base seed holds, sending nothing (mounted: $mounted, comparable receipt: $comparable, $shape)",
+    async (row) => {
+      await carrySourceAckedRendererEdit({ ...row, body: "plain" });
+    },
+  );
 
   it.each([
     { mounted: true, comparable: true, shape: "one" },
@@ -10531,13 +10400,11 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     { mounted: false, comparable: false, shape: "same-generation" },
     { mounted: false, comparable: false, shape: "before-chain" },
     { mounted: false, comparable: false, shape: "prefix" },
-    { mounted: false, comparable: false, shape: "terminal" },
     { mounted: true, comparable: false, shape: "prefix" },
-    { mounted: true, comparable: false, shape: "terminal" },
   ])(
-    "replays a source-ACKed renderer edit from the original pool base seed (mounted: $mounted, comparable receipt: $comparable, $shape)",
+    "holds a source-ACKed renderer edit the original pool base seed lacks, sending nothing (mounted: $mounted, comparable receipt: $comparable, $shape)",
     async (row) => {
-      await replaySourceAckedRendererEdit({ ...row, body: "plain" });
+      await carrySourceAckedRendererEdit({ ...row, body: "plain" });
     },
   );
 
@@ -10546,9 +10413,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     { mounted: true, comparable: false, shape: "one" },
     { mounted: false, comparable: false, shape: "before-chain" },
   ])(
-    "replays a source-ACKed renderer edit beside a host reference from the original pool base seed (mounted: $mounted, comparable receipt: $comparable, $shape)",
+    "holds a source-ACKed renderer edit beside a host reference the original pool base seed lacks, sending nothing (mounted: $mounted, comparable receipt: $comparable, $shape)",
     async (row) => {
-      await replaySourceAckedRendererEdit({ ...row, body: "reference" });
+      await carrySourceAckedRendererEdit({ ...row, body: "reference" });
     },
   );
 
@@ -10560,7 +10427,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
   ])(
     "holds a source-ACKed renderer edit as unreadable beside content no contract declares (mounted: $mounted, comparable receipt: $comparable, $shape)",
     async (row) => {
-      await replaySourceAckedRendererEdit({ ...row, body: "undeclared" });
+      await carrySourceAckedRendererEdit({ ...row, body: "undeclared" });
     },
   );
 

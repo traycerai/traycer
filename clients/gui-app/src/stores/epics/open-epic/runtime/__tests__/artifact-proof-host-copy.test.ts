@@ -23,13 +23,6 @@ function disposable(doc: Y.Doc): Y.Doc {
   return doc;
 }
 
-function appendWords(doc: Y.Doc, text: string): void {
-  const paragraph = new Y.XmlElement("paragraph");
-  paragraph.insert(0, [new Y.XmlText(text)]);
-  const body = doc.getXmlFragment(BODY);
-  body.insert(body.length, [paragraph]);
-}
-
 /** The person's change as a cut the computer acknowledged. */
 function acknowledgedChange(shape: HostCopyShape, clientId: number) {
   const source = disposable(
@@ -96,38 +89,6 @@ describe("the proofs against the host's copy after a stop", () => {
           hostCopy(shape, 831 + shape.index),
           undefined,
         )?.cuts.get("cut-a"),
-      ).toBe(true);
-    },
-  );
-
-  it.each(HOST_COPY_SHAPES)(
-    "matches the host's copy as the base of a word typed after $name",
-    (shape) => {
-      const source = disposable(
-        bodyWrittenInApp(ARTIFACT_ID, 841 + shape.index, shape),
-      );
-      const baseUpdate = Y.encodeStateAsUpdate(source);
-      const baseVector = Y.encodeStateVector(source);
-      appendWords(source, "typed word");
-      const typed = {
-        sourceDocGuid: "source-guid",
-        includedLocalSequence: 1,
-        baseUpdate,
-        localUpdate: Y.encodeStateAsUpdate(source),
-        rawUpdate: Y.encodeStateAsUpdate(source, baseVector),
-      };
-      expect(
-        seedCoversOutgoingBody(
-          {
-            artifactId: ARTIFACT_ID,
-            sourceDocGuid: "source-guid",
-            receipt: null,
-            coveredUpdate: Y.encodeStateAsUpdate(source),
-            authored: [{ source: typed }],
-          },
-          undefined,
-          hostCopy(shape, 851 + shape.index),
-        ),
       ).toBe(true);
     },
   );
