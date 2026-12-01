@@ -32,9 +32,10 @@ import { heldKeyEvents } from "./held-key-events";
 
 /**
  * The curated commands that inject input, and so can move keyboard focus.
- * A remote person's pointer (`cdpDispatchPointerEvent`) is one: a computer's
- * keyboard focus follows only its own input, so a tap from another device
- * reaches the page and leaves the desktop's focus where it was, as an
+ * A remote person's pointer, key and text (`cdpDispatchPointerEvent`,
+ * `cdpDispatchNativeKeyEvent`, `cdpInsertNativeText`) are among them: a
+ * computer's keyboard focus follows only its own input, so a tap from another
+ * device reaches the page and leaves the desktop's focus where it was, as an
  * agent's input does.
  */
 export type BrowserCdpInputCommand = Extract<
@@ -44,7 +45,9 @@ export type BrowserCdpInputCommand = Extract<
       | "cdpDispatchMouseEvent"
       | "cdpDispatchPointerEvent"
       | "cdpDispatchKeyEvent"
-      | "cdpInsertText";
+      | "cdpDispatchNativeKeyEvent"
+      | "cdpInsertText"
+      | "cdpInsertNativeText";
   }
 >;
 
@@ -55,7 +58,9 @@ export function isBrowserCdpInputCommand(
     command.kind === "cdpDispatchMouseEvent" ||
     command.kind === "cdpDispatchPointerEvent" ||
     command.kind === "cdpDispatchKeyEvent" ||
-    command.kind === "cdpInsertText"
+    command.kind === "cdpDispatchNativeKeyEvent" ||
+    command.kind === "cdpInsertText" ||
+    command.kind === "cdpInsertNativeText"
   );
 }
 

@@ -9,6 +9,7 @@ import {
   type LocalHostOutageSignal,
   type SelectionAttachRequest,
   type SelectionChange,
+  type SelectionDialEvidence,
   type SelectionEvidenceReport,
   type SelectionIncompatibility,
 } from "../selection-authority-contract";
@@ -43,6 +44,7 @@ import {
   fleetHost,
   findLease,
   recordEngineEvents,
+  routedHost,
   type FakeAuthorityClock,
   type RecordedAuthorityLog,
   type RecordedEngineEvent,
@@ -80,6 +82,7 @@ function dialOutcome(
     hostId,
     attemptId,
     outcome,
+    absentParkId: null,
     transportKind: "remote-relay",
     at,
   };
@@ -89,12 +92,41 @@ function dialRefusal(
   hostId: string,
   attemptId: string,
   at: number,
-): SelectionEvidenceReport {
+): SelectionDialEvidence {
   return {
     kind: "dial",
     hostId,
     attemptId,
     outcome: "confirmed-refusal",
+    absentParkId: null,
+    transportKind: "remote-relay",
+    at,
+  };
+}
+
+/**
+ * A refusal the relay gave by saying it holds no leg for the host, on the
+ * parked connection `parkId`.
+ */
+function hostAbsentRefusal(
+  hostId: string,
+  attemptId: string,
+  parkId: string,
+  at: number,
+): SelectionEvidenceReport {
+  return { ...dialRefusal(hostId, attemptId, at), absentParkId: parkId };
+}
+
+/** The parked relay connection `parkId` is gone. */
+function absenceEnded(
+  hostId: string,
+  parkId: string,
+  at: number,
+): SelectionEvidenceReport {
+  return {
+    kind: "host-absence-ended",
+    hostId,
+    parkId,
     transportKind: "remote-relay",
     at,
   };
@@ -5821,6 +5853,7 @@ describe("SelectionAuthorityEngineImpl - sandboxes are fleet members the engine 
     hostId,
     kind: "sandbox",
     teamOwned: false,
+    route: "relay",
   });
 
   it("failover skips a sandbox that precedes a healthy remote in fleet order", async () => {
@@ -5927,6 +5960,7 @@ describe("SelectionAuthorityEngineImpl - team hosts", () => {
     hostId,
     kind: "remote",
     teamOwned,
+    route: "relay",
   });
 
   it("refuses to make a team-owned host the app-wide host and persists nothing", async () => {
@@ -6029,5 +6063,793 @@ describe("SelectionAuthorityEngineImpl - team hosts", () => {
     );
 
     authority.dispose();
+  });
+});
+
+describe("SelectionAuthorityEngineImpl - a host the relay says is absent leaves the automatic pick", () => {
+  const DIAL_LATENCY_MS = 2_000;
+  const PARKED_REFUSAL_PERIOD_MS = 15_000;
+  const STEP_MS = 100;
+  const EPSILON_MS = 500;
+  const OFFLINE_COUNT = 19;
+  /** How long the session cache keeps a released remote session parked. */
+  const PARK_LINGER_MS = 60_000;
+
+  /** `offline-00` .. `offline-18`: every one sorts before `online-a`. */
+  const offlineIds = Array.from(
+    { length: OFFLINE_COUNT },
+    (_, index) => `offline-${String(index).padStart(2, "0")}`,
+  );
+  const ONLINE_IDS = new Set(["online-a", "online-b"]);
+
+  interface Walk {
+    readonly effectiveHistory: readonly string[];
+    /** When the online host was effective AND its lease read `ready`. */
+    readonly onlineReadyAt: number | null;
+    /** Relay answers each host received while it was the effective host. */
+    readonly answersWhileEffective: ReadonlyMap<string, number>;
+    /** Hosts whose lease read `dead` before their third refusal was reported. */
+    readonly deadBeforeThirdRefusal: readonly string[];
+    /** Hosts whose parked connection was released and ended its absence. */
+    readonly absenceEnds: readonly string[];
+    readonly finalEffective: string | null;
+  }
+
+  /**
+   * A cold start (no local host, no preference) over `hosts`, with a window
+   * that follows the engine. Each host the engine makes effective is dialled
+   * once, and the dial's answer arrives `latencyOf(hostId)` later. An offline
+   * host's answer is the relay's "no leg attached" on a parked connection:
+   * it is repeated every 15 s for as long as the connection is held, and the
+   * connection stays held for {@link PARK_LINGER_MS} after the selection moves
+   * on (the session cache's linger), when it is released and its absence ends.
+   * An online host's answer is a dial success and a session.
+   */
+  function walk(
+    hosts: readonly HostFleetEntry[],
+    durationMs: number,
+    latencyOf: (hostId: string) => number,
+  ): Walk {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: { identityGeneration: 0, localHostId: null, hosts },
+      initialIdentityKey: "acct-1",
+      clock,
+    });
+    const { engine } = authority;
+    const incarnation = attachReporter(engine, "window");
+    const effectiveHistory: string[] = [];
+    const answersWhileEffective = new Map<string, number>();
+    const reportedRefusals = new Map<string, number>();
+    const deadBeforeThirdRefusal = new Set<string>();
+    const absenceEnds: string[] = [];
+    let onlineReadyAt: number | null = null;
+    let effectiveNow: string | null = null;
+
+    interface Connection {
+      /** Stops the lingering release, when the host is effective again. */
+      cancelRelease: (() => void) | null;
+      release: () => void;
+    }
+    const connections = new Map<string, Connection>();
+
+    const ingest = (report: SelectionEvidenceReport): void => {
+      engine.ingestEvidence("window", incarnation, report);
+    };
+
+    const dial = (hostId: string): void => {
+      const parkId = `${hostId}#park`;
+      let cancelPending: (() => void) | null = null;
+      let held = true;
+      let refusals = 0;
+      const answerOffline = (): void => {
+        refusals += 1;
+        reportedRefusals.set(hostId, refusals);
+        if (engine.snapshot().effectiveHostId === hostId) {
+          answersWhileEffective.set(
+            hostId,
+            (answersWhileEffective.get(hostId) ?? 0) + 1,
+          );
+        }
+        ingest(
+          hostAbsentRefusal(
+            hostId,
+            `${parkId}-no-host-${refusals}`,
+            parkId,
+            clock.now(),
+          ),
+        );
+        if (held) {
+          cancelPending = clock.schedule(
+            PARKED_REFUSAL_PERIOD_MS,
+            answerOffline,
+          );
+        }
+      };
+      const answerOnline = (): void => {
+        ingest(dialOutcome(hostId, `${hostId}#dial`, "success", clock.now()));
+        ingest(
+          sessionEvidence(
+            hostId,
+            `${hostId}#session`,
+            "established",
+            clock.now(),
+          ),
+        );
+        const snapshot = engine.snapshot();
+        if (
+          onlineReadyAt === null &&
+          snapshot.effectiveHostId === hostId &&
+          findLease(snapshot.leases, hostId)?.status === "ready"
+        ) {
+          onlineReadyAt = clock.now();
+        }
+      };
+      cancelPending = clock.schedule(
+        latencyOf(hostId),
+        ONLINE_IDS.has(hostId) ? answerOnline : answerOffline,
+      );
+      const connection: Connection = {
+        cancelRelease: null,
+        release: () => {
+          if (ONLINE_IDS.has(hostId)) return;
+          connection.cancelRelease = clock.schedule(PARK_LINGER_MS, () => {
+            held = false;
+            cancelPending?.();
+            absenceEnds.push(hostId);
+            connections.delete(hostId);
+            ingest(absenceEnded(hostId, parkId, clock.now()));
+          });
+        },
+      };
+      connections.set(hostId, connection);
+    };
+
+    const follow = (): void => {
+      const effective = engine.snapshot().effectiveHostId;
+      if (effective === effectiveNow) return;
+      if (effectiveNow !== null) connections.get(effectiveNow)?.release();
+      effectiveNow = effective;
+      if (effective === null) return;
+      effectiveHistory.push(effective);
+      const held = connections.get(effective);
+      if (held === undefined) {
+        dial(effective);
+      } else {
+        held.cancelRelease?.();
+        held.cancelRelease = null;
+      }
+    };
+    const subscription = engine.onSelectionChanged(follow);
+    follow();
+
+    for (let elapsed = 0; elapsed < durationMs; elapsed += STEP_MS) {
+      clock.advance(STEP_MS);
+      for (const lease of engine.snapshot().leases) {
+        if (
+          lease.status === "dead" &&
+          (reportedRefusals.get(lease.hostId) ?? 0) < 3
+        ) {
+          deadBeforeThirdRefusal.add(lease.hostId);
+        }
+      }
+    }
+    const walked: Walk = {
+      effectiveHistory,
+      onlineReadyAt,
+      answersWhileEffective,
+      deadBeforeThirdRefusal: [...deadBeforeThirdRefusal],
+      absenceEnds,
+      finalEffective: engine.snapshot().effectiveHostId,
+    };
+    subscription.dispose();
+    authority.dispose();
+    return walked;
+  }
+
+  /** The same fleet published forward, reversed, and in a fixed shuffle. */
+  function inEveryOrder(
+    hosts: readonly HostFleetEntry[],
+  ): readonly (readonly HostFleetEntry[])[] {
+    return [
+      hosts,
+      [...hosts].reverse(),
+      [
+        ...hosts.filter((_, index) => index % 2 === 1),
+        ...hosts.filter((_, index) => index % 2 === 0).reverse(),
+      ],
+    ];
+  }
+
+  const everyDialTakesTwoSeconds = (): number => DIAL_LATENCY_MS;
+
+  it("reaches the online computer within one dial when the registry lists every offline computer as refused by the relay", () => {
+    const hosts = [
+      ...offlineIds.map((hostId) => routedHost(hostId, "relay-refused")),
+      routedHost("online-a", "relay"),
+      routedHost("online-b", "relay"),
+    ];
+
+    for (const order of inEveryOrder(hosts)) {
+      const walked = walk(order, 20_000, everyDialTakesTwoSeconds);
+
+      expect(walked.effectiveHistory).toEqual(["online-a"]);
+      expect(walked.onlineReadyAt).toBeLessThanOrEqual(
+        DIAL_LATENCY_MS + EPSILON_MS,
+      );
+      expect(walked.finalEffective).toBe("online-a");
+      expect(walked.answersWhileEffective.size).toBe(0);
+      expect(walked.deadBeforeThirdRefusal).toEqual([]);
+    }
+  });
+
+  it("costs each offline computer one relay answer, not a refusal streak, when the registry still lists them all as reachable, and holds the online pick once their parks end", () => {
+    const hosts = [
+      ...offlineIds.map((hostId) => routedHost(hostId, "relay")),
+      routedHost("online-a", "relay"),
+      routedHost("online-b", "relay"),
+    ];
+
+    for (const order of inEveryOrder(hosts)) {
+      // Long enough for every parked connection to be released and end.
+      const walked = walk(order, 150_000, everyDialTakesTwoSeconds);
+
+      expect(walked.effectiveHistory).toEqual([...offlineIds, "online-a"]);
+      expect(walked.onlineReadyAt).toBeLessThanOrEqual(
+        (OFFLINE_COUNT + 1) * (DIAL_LATENCY_MS + EPSILON_MS),
+      );
+      expect([...walked.answersWhileEffective.entries()]).toEqual(
+        offlineIds.map((hostId) => [hostId, 1]),
+      );
+      expect(walked.absenceEnds).toEqual(offlineIds);
+      expect(walked.finalEffective).toBe("online-a");
+      expect(walked.deadBeforeThirdRefusal).toEqual([]);
+    }
+  });
+
+  it("picks the same online computer when the offline computers answer after different delays", () => {
+    const hosts = [
+      ...offlineIds.map((hostId) => routedHost(hostId, "relay")),
+      routedHost("online-a", "relay"),
+      routedHost("online-b", "relay"),
+    ];
+    const index = (hostId: string): number => offlineIds.indexOf(hostId);
+    const latencyOf = (hostId: string): number => {
+      if (hostId === "offline-05") return 6_000;
+      return index(hostId) < 0
+        ? DIAL_LATENCY_MS
+        : 2_000 + (index(hostId) % 3) * 500;
+    };
+    const totalMs = [...offlineIds, "online-a"].reduce(
+      (sum, hostId) => sum + latencyOf(hostId),
+      0,
+    );
+
+    for (const order of inEveryOrder(hosts)) {
+      const walked = walk(order, 120_000, latencyOf);
+
+      expect(walked.effectiveHistory).toEqual([...offlineIds, "online-a"]);
+      expect(walked.onlineReadyAt).toBeLessThanOrEqual(
+        totalMs + (OFFLINE_COUNT + 1) * EPSILON_MS,
+      );
+      expect(walked.finalEffective).toBe("online-a");
+      expect(walked.deadBeforeThirdRefusal).toEqual([]);
+    }
+  });
+
+  /** A cold start over `hosts` with a reporter attached; the engine reads no local host. */
+  function coldStart(
+    hosts: readonly HostFleetEntry[],
+    seedPreferred: string | null,
+  ) {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: { identityGeneration: 0, localHostId: null, hosts },
+      initialIdentityKey: "acct-1",
+      clock,
+      seedPreferred,
+    });
+    const incarnation = attachReporter(authority.engine, "window");
+    const ingest = (report: SelectionEvidenceReport): void => {
+      authority.engine.ingestEvidence("window", incarnation, report);
+    };
+    const effective = (): string | null =>
+      authority.engine.snapshot().effectiveHostId;
+    const leaseStatus = (hostId: string) =>
+      findLease(authority.engine.snapshot().leases, hostId)?.status;
+    return { authority, clock, ingest, effective, leaseStatus };
+  }
+
+  it("keeps a proved host effective when the park that kept an earlier-ranked host out ends after one refusal", () => {
+    const { authority, clock, ingest, effective, leaseStatus } = coldStart(
+      [routedHost("A", "relay"), routedHost("B", "relay")],
+      null,
+    );
+    expect(effective()).toBe("A");
+    ingest(hostAbsentRefusal("A", "n1", "park-A", clock.now()));
+    expect(effective()).toBe("B");
+    ingest(dialOutcome("B", "ok", "success", clock.now()));
+    ingest(sessionEvidence("B", "s1", "established", clock.now()));
+    const selected: (string | null)[] = [];
+    const subscription = authority.engine.onSelectionChanged((event) => {
+      selected.push(event.change.effectiveHostId);
+    });
+
+    ingest(absenceEnded("A", "park-A", clock.now()));
+    expect(effective()).toBe("B");
+    clock.advance(FAILOVER_CANDIDATE_STABILITY_MS + 1_000);
+
+    expect(leaseStatus("A")).toBe("connecting");
+    expect(effective()).toBe("B");
+    expect(selected).not.toContain("A");
+    subscription.dispose();
+    authority.dispose();
+  });
+
+  it("keeps an incumbent that has served until its lease dies at the third host-absent refusal", () => {
+    const { authority, clock, ingest, effective, leaseStatus } = coldStart(
+      [fleetHost("A", "remote"), fleetHost("B", "remote")],
+      null,
+    );
+    expect(effective()).toBe("A");
+    ingest(dialOutcome("A", "ok", "success", clock.now()));
+    ingest(sessionEvidence("A", "s1", "established", clock.now()));
+    ingest(sessionEvidence("A", "s1", "lost", clock.now()));
+
+    ingest(hostAbsentRefusal("A", "n1", "park-1", clock.now()));
+    ingest(hostAbsentRefusal("A", "n2", "park-1", clock.now()));
+    expect(effective()).toBe("A");
+    expect(leaseStatus("A")).not.toBe("dead");
+
+    ingest(hostAbsentRefusal("A", "n3", "park-1", clock.now()));
+    expect(leaseStatus("A")).toBe("dead");
+    expect(effective()).toBe("B");
+
+    authority.dispose();
+  });
+
+  it("keeps a preferred remote that has never served effective, and its lease connecting, until the third host-absent refusal", () => {
+    const { authority, clock, ingest, effective, leaseStatus } = coldStart(
+      [fleetHost("P", "remote"), fleetHost("Q", "remote")],
+      "P",
+    );
+    expect(effective()).toBe("P");
+
+    ingest(hostAbsentRefusal("P", "n1", "park-1", clock.now()));
+    expect(effective()).toBe("P");
+    expect(leaseStatus("P")).toBe("connecting");
+
+    ingest(hostAbsentRefusal("P", "n2", "park-1", clock.now()));
+    expect(effective()).toBe("P");
+    expect(leaseStatus("P")).toBe("connecting");
+
+    ingest(hostAbsentRefusal("P", "n3", "park-1", clock.now()));
+    expect(leaseStatus("P")).toBe("dead");
+    expect(effective()).toBe("Q");
+
+    authority.dispose();
+  });
+
+  it.each([
+    [
+      "a dial success",
+      (hostId: string, at: number) => dialOutcome(hostId, "ok", "success", at),
+    ],
+    [
+      "a session",
+      (hostId: string, at: number) =>
+        sessionEvidence(hostId, "s1", "established", at),
+    ],
+  ])(
+    "makes a host the relay reported absent a candidate again once %s proves it alive",
+    (_name, proof) => {
+      const { authority, clock, ingest, effective } = coldStart(
+        [fleetHost("A", "remote"), fleetHost("B", "remote")],
+        null,
+      );
+      expect(effective()).toBe("A");
+      ingest(hostAbsentRefusal("A", "n1", "park-1", clock.now()));
+      expect(effective()).toBe("B");
+
+      ingest(proof("A", clock.now()));
+      clock.advance(FAILOVER_CANDIDATE_STABILITY_MS + 1_000);
+
+      expect(effective()).toBe("A");
+      authority.dispose();
+    },
+  );
+
+  it("does not take a never-proved host out of the automatic pick for a plain refusal", () => {
+    const { authority, clock, ingest, effective, leaseStatus } = coldStart(
+      [fleetHost("A", "remote"), fleetHost("B", "remote")],
+      null,
+    );
+    expect(effective()).toBe("A");
+
+    ingest(dialRefusal("A", "r1", clock.now()));
+    ingest(dialRefusal("A", "r2", clock.now()));
+    clock.advance(FAILOVER_CANDIDATE_STABILITY_MS + 1_000);
+
+    expect(effective()).toBe("A");
+    expect(leaseStatus("A")).toBe("connecting");
+    authority.dispose();
+  });
+
+  it("selects no host at once when every candidate has been reported absent, while their leases still read connecting", () => {
+    const { authority, clock, ingest, effective, leaseStatus } = coldStart(
+      [fleetHost("A", "remote"), fleetHost("B", "remote")],
+      null,
+    );
+
+    ingest(hostAbsentRefusal("A", "n1", "park-1", clock.now()));
+    expect(effective()).toBe("B");
+    ingest(hostAbsentRefusal("B", "n2", "park-1", clock.now()));
+
+    expect(effective()).toBeNull();
+    expect(leaseStatus("A")).toBe("connecting");
+    expect(leaseStatus("B")).toBe("connecting");
+    authority.dispose();
+  });
+
+  it("ranks a relay-refused host last without excluding it, and a connectable one ahead of an unconfirmed one", () => {
+    const refusedLast = coldStart(
+      [routedHost("A", "relay-refused"), routedHost("B", "relay")],
+      null,
+    );
+    expect(refusedLast.effective()).toBe("B");
+    refusedLast.ingest(
+      hostAbsentRefusal("B", "n1", "park-1", refusedLast.clock.now()),
+    );
+    expect(refusedLast.effective()).toBe("A");
+    refusedLast.authority.dispose();
+
+    const unconfirmed = coldStart(
+      [routedHost("A", "relay-unconfirmed"), routedHost("B", "relay")],
+      null,
+    );
+    expect(unconfirmed.effective()).toBe("B");
+    unconfirmed.authority.dispose();
+  });
+
+  it("moves off an incumbent that has never proved alive at once when a newer snapshot ranks another host first, and keeps one that has", () => {
+    const unproved = coldStart(
+      [routedHost("A", "relay-unconfirmed"), routedHost("B", "relay")],
+      null,
+    );
+    expect(unproved.effective()).toBe("B");
+    unproved.authority.fleet.publish(0, null, [
+      routedHost("A", "relay"),
+      routedHost("B", "relay"),
+    ]);
+    expect(unproved.effective()).toBe("A");
+    unproved.authority.dispose();
+
+    const proved = coldStart(
+      [routedHost("A", "relay-unconfirmed"), routedHost("B", "relay")],
+      null,
+    );
+    expect(proved.effective()).toBe("B");
+    proved.ingest(
+      sessionEvidence("B", "s1", "established", proved.clock.now()),
+    );
+    proved.authority.fleet.publish(0, null, [
+      routedHost("A", "relay"),
+      routedHost("B", "relay"),
+    ]);
+    proved.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS + 1_000);
+    expect(proved.effective()).toBe("B");
+    proved.authority.dispose();
+  });
+
+  describe("the absent mark belongs to the window that saw the relay's answer", () => {
+    /** One remote A, no preference, cold; reporter `r1` has reported it absent. */
+    function absentOnReporterOne() {
+      const clock = createFakeAuthorityClock(0);
+      const authority = createTestAuthority({
+        initialFleet: {
+          identityGeneration: 0,
+          localHostId: null,
+          hosts: [routedHost("A", "relay")],
+        },
+        initialIdentityKey: "acct-1",
+        clock,
+      });
+      const { engine } = authority;
+      const incarnationOne = attachReporter(engine, "r1");
+      expect(engine.snapshot().effectiveHostId).toBe("A");
+      engine.ingestEvidence(
+        "r1",
+        incarnationOne,
+        hostAbsentRefusal("A", "n1", "park-1", clock.now()),
+      );
+      expect(engine.snapshot().effectiveHostId).toBeNull();
+      /** A is a candidate again, its lease untouched, its streak still 1. */
+      const expectBackInThePick = (
+        reporterId: string,
+        incarnation: string,
+      ): void => {
+        expect(engine.snapshot().effectiveHostId).toBe("A");
+        expect(findLease(engine.snapshot().leases, "A")?.status).toBe(
+          "connecting",
+        );
+        engine.ingestEvidence(
+          reporterId,
+          incarnation,
+          dialRefusal("A", `${reporterId}-r1`, clock.now()),
+        );
+        expect(findLease(engine.snapshot().leases, "A")?.status).toBe(
+          "connecting",
+        );
+        engine.ingestEvidence(
+          reporterId,
+          incarnation,
+          dialRefusal("A", `${reporterId}-r2`, clock.now()),
+        );
+        expect(findLease(engine.snapshot().leases, "A")?.status).toBe("dead");
+      };
+      return { authority, engine, clock, incarnationOne, expectBackInThePick };
+    }
+
+    function remoteMember(
+      hostId: string,
+      teamOwned: boolean,
+      route: HostFleetEntry["route"],
+    ): HostFleetEntry {
+      return { hostId, kind: "remote", teamOwned, route };
+    }
+
+    /** Known park ids retired at a fleet boundary must not re-mark A; a fresh park still can. */
+    function expectKnownParkRetiredAndFreshParkTakesOut(
+      engine: SelectionAuthorityEngineImpl,
+      incarnation: string,
+      clock: FakeAuthorityClock,
+      knownParkId: string,
+    ): void {
+      expect(engine.snapshot().effectiveHostId).toBe("A");
+      engine.ingestEvidence(
+        "r1",
+        incarnation,
+        hostAbsentRefusal("A", "late-known", knownParkId, clock.now()),
+      );
+      expect(engine.snapshot().effectiveHostId).toBe("A");
+      engine.ingestEvidence(
+        "r1",
+        incarnation,
+        hostAbsentRefusal("A", "fresh-park", "park-fresh", clock.now()),
+      );
+      expect(engine.snapshot().effectiveHostId).toBeNull();
+    }
+
+    it("returns the host to the pick when the window that reported it is detached", () => {
+      const { authority, engine, expectBackInThePick } = absentOnReporterOne();
+
+      engine.reporterDetached("r1");
+      const incarnationTwo = attachReporter(engine, "r2");
+
+      expectBackInThePick("r2", incarnationTwo);
+      authority.dispose();
+    });
+
+    it("returns the host to the pick when the attached window reports its parked connection gone, leaving the streak alone", () => {
+      const { authority, engine, clock, incarnationOne, expectBackInThePick } =
+        absentOnReporterOne();
+
+      engine.ingestEvidence(
+        "r1",
+        incarnationOne,
+        absenceEnded("A", "park-1", clock.now()),
+      );
+
+      expectBackInThePick("r1", incarnationOne);
+      authority.dispose();
+    });
+
+    it("keeps the host out until every attached window that reported it absent has reported its connection gone", () => {
+      const { authority, engine, clock, incarnationOne } =
+        absentOnReporterOne();
+      const incarnationTwo = attachReporter(engine, "r2");
+      engine.ingestEvidence(
+        "r2",
+        incarnationTwo,
+        hostAbsentRefusal("A", "n2", "park-1", clock.now()),
+      );
+
+      engine.ingestEvidence(
+        "r1",
+        incarnationOne,
+        absenceEnded("A", "park-1", clock.now()),
+      );
+      expect(engine.snapshot().effectiveHostId).toBeNull();
+
+      engine.ingestEvidence(
+        "r2",
+        incarnationTwo,
+        absenceEnded("A", "park-1", clock.now()),
+      );
+      expect(engine.snapshot().effectiveHostId).toBe("A");
+      authority.dispose();
+    });
+
+    it("keeps the host out until every parked connection of one window that reported it has ended, and ignores an end it never accepted", () => {
+      const { authority, engine, clock, incarnationOne } =
+        absentOnReporterOne();
+      engine.ingestEvidence(
+        "r1",
+        incarnationOne,
+        hostAbsentRefusal("A", "n2", "park-2", clock.now()),
+      );
+
+      engine.ingestEvidence(
+        "r1",
+        incarnationOne,
+        absenceEnded("A", "never-accepted", clock.now()),
+      );
+      expect(engine.snapshot().effectiveHostId).toBeNull();
+
+      engine.ingestEvidence(
+        "r1",
+        incarnationOne,
+        absenceEnded("A", "park-1", clock.now()),
+      );
+      expect(engine.snapshot().effectiveHostId).toBeNull();
+
+      engine.ingestEvidence(
+        "r1",
+        incarnationOne,
+        absenceEnded("A", "park-2", clock.now()),
+      );
+      expect(engine.snapshot().effectiveHostId).toBe("A");
+      authority.dispose();
+    });
+
+    it("never selects a host its connection's loss is about to kill when the ordinary refusal comes before the end of its park", () => {
+      const clock = createFakeAuthorityClock(0);
+      const authority = createTestAuthority({
+        initialFleet: {
+          identityGeneration: 0,
+          localHostId: null,
+          hosts: [routedHost("A", "relay"), routedHost("B", "relay")],
+        },
+        initialIdentityKey: "acct-1",
+        clock,
+      });
+      const { engine } = authority;
+      const incarnation = attachReporter(engine, "r1");
+      const ingest = (report: SelectionEvidenceReport): void => {
+        engine.ingestEvidence("r1", incarnation, report);
+      };
+      ingest(hostAbsentRefusal("A", "n1", "park-1", clock.now()));
+      ingest(hostAbsentRefusal("A", "n2", "park-1", clock.now()));
+      expect(engine.snapshot().effectiveHostId).toBe("B");
+      const selected: (string | null)[] = [];
+      const subscription = engine.onSelectionChanged((event) => {
+        selected.push(event.change.effectiveHostId);
+      });
+
+      // The connection's loss, as the session reports it: an ORDINARY
+      // confirmed refusal first, then the end of the park it had reported.
+      ingest(dialRefusal("A", "n3", clock.now()));
+      ingest(absenceEnded("A", "park-1", clock.now()));
+
+      expect(findLease(engine.snapshot().leases, "A")?.status).toBe("dead");
+      expect(selected).not.toContain("A");
+      expect(engine.snapshot().effectiveHostId).toBe("B");
+      subscription.dispose();
+      authority.dispose();
+    });
+
+    it("returns the host to the pick when the window re-attaches with an empty inventory", () => {
+      const { authority, engine, expectBackInThePick } = absentOnReporterOne();
+
+      const rotated = attachReporter(engine, "r1");
+
+      expectBackInThePick("r1", rotated);
+      authority.dispose();
+    });
+
+    it("keeps the host out while another attached window reported it absent, and returns it once only a window that saw nothing remains", () => {
+      const { authority, engine, clock } = absentOnReporterOne();
+      attachReporter(engine, "r3");
+      const incarnationTwo = attachReporter(engine, "r2");
+      engine.ingestEvidence(
+        "r2",
+        incarnationTwo,
+        hostAbsentRefusal("A", "n2", "park-1", clock.now()),
+      );
+
+      engine.reporterDetached("r1");
+      expect(engine.snapshot().effectiveHostId).toBeNull();
+
+      engine.reporterDetached("r2");
+      expect(engine.snapshot().effectiveHostId).toBe("A");
+      authority.dispose();
+    });
+
+    it("returns the host to the pick after a same-id personal/team/personal fleet change, ignores a later report from the retired park, and lets a fresh park take it out", () => {
+      const { authority, engine, clock, incarnationOne } =
+        absentOnReporterOne();
+
+      authority.fleet.publish(0, null, [remoteMember("A", true, "relay")]);
+      expect(engine.snapshot().effectiveHostId).toBeNull();
+
+      authority.fleet.publish(0, null, [remoteMember("A", false, "relay")]);
+      expectKnownParkRetiredAndFreshParkTakesOut(
+        engine,
+        incarnationOne,
+        clock,
+        "park-1",
+      );
+      authority.dispose();
+    });
+
+    it("returns the host to the pick after a same-id relay/direct/relay fleet change, ignores a later report from the retired park, and lets a fresh park take it out", () => {
+      const { authority, engine, clock, incarnationOne } =
+        absentOnReporterOne();
+
+      authority.fleet.publish(0, null, [remoteMember("A", false, "direct")]);
+      expect(engine.snapshot().effectiveHostId).toBe("A");
+
+      authority.fleet.publish(0, null, [remoteMember("A", false, "relay")]);
+      expectKnownParkRetiredAndFreshParkTakesOut(
+        engine,
+        incarnationOne,
+        clock,
+        "park-1",
+      );
+      authority.dispose();
+    });
+
+    it.each([
+      {
+        title:
+          "an already observed park after the host left the fleet and rejoined under the same id",
+        proveAlive: false,
+        knownParkId: "park-1",
+      },
+      {
+        title:
+          "a park observed while the host was live after the same id left the fleet and rejoined",
+        proveAlive: true,
+        knownParkId: "park-K",
+      },
+    ])(
+      "does not let a later report from $title exclude it",
+      ({ proveAlive, knownParkId }) => {
+        const { authority, engine, clock, incarnationOne } =
+          absentOnReporterOne();
+        if (proveAlive) {
+          engine.ingestEvidence(
+            "r1",
+            incarnationOne,
+            sessionEvidence("A", "s1", "established", clock.now()),
+          );
+          expect(engine.snapshot().effectiveHostId).toBe("A");
+          engine.ingestEvidence(
+            "r1",
+            incarnationOne,
+            hostAbsentRefusal("A", "k-observe", "park-K", clock.now()),
+          );
+          expect(engine.snapshot().effectiveHostId).toBe("A");
+        }
+
+        authority.fleet.publish(0, null, []);
+        authority.fleet.publish(0, null, [routedHost("A", "relay")]);
+        if (proveAlive) {
+          engine.ingestEvidence(
+            "r1",
+            incarnationOne,
+            sessionEvidence("A", "s1", "lost", clock.now()),
+          );
+        }
+
+        expectKnownParkRetiredAndFreshParkTakesOut(
+          engine,
+          incarnationOne,
+          clock,
+          knownParkId,
+        );
+        authority.dispose();
+      },
+    );
   });
 });

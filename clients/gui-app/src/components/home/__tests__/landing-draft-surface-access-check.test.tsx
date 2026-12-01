@@ -1,13 +1,22 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { LandingDraftSurface } from "@/components/home/landing-draft-surface";
+import {
+  markBrowserGuestTile,
+  unmarkBrowserGuestTile,
+} from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   clearHostDoorState,
   noteHostDoorState,
   useHostDoorStateStore,
 } from "@/stores/host/host-door-state-store";
+
+const landingFocusMocks = vi.hoisted(() => ({
+  systemModalOpen: false,
+  shouldYieldAutoFocus: true,
+}));
 
 vi.mock("@/providers/draft-surface-hooks", () => ({
   useDraftSurfaceId: () => null,
@@ -17,13 +26,16 @@ vi.mock("@/components/layout/tab-surface-activity-hooks", () => ({
 }));
 vi.mock("@/components/epic-canvas/pane-activation", () => ({
   usePaneActivationFocusIntent: () => ({
-    shouldYieldAutoFocus: () => true,
+    shouldYieldAutoFocus: () => landingFocusMocks.shouldYieldAutoFocus,
   }),
 }));
 vi.mock("@tanstack/react-router", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@tanstack/react-router")>();
-  return { ...actual, useRouterState: () => false };
+  return {
+    ...actual,
+    useRouterState: () => landingFocusMocks.systemModalOpen,
+  };
 });
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => false,
@@ -85,8 +97,54 @@ function selectWindowHost(): void {
   });
 }
 
+const GUEST_REGISTRATION_ID = "landing-focus-guest";
+
+function LandingGuestFocusHarness(): ReactNode {
+  const guestHostRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const surface = document.querySelector(
+      '[data-testid="landing-draft-surface"]',
+    );
+    const guestHost = guestHostRef.current;
+    if (!(surface instanceof HTMLElement) || guestHost === null) return;
+
+    const tile = document.createElement("div");
+    markBrowserGuestTile(tile, GUEST_REGISTRATION_ID);
+    surface.appendChild(tile);
+
+    guestHost.setAttribute(
+      "data-browser-guest-registration",
+      GUEST_REGISTRATION_ID,
+    );
+    guestHost.setAttribute("data-browser-guest-state", "presented");
+    const webview = document.createElement("webview");
+    webview.tabIndex = 0;
+    // Native guests send focus without focusin; keep jsdom's synthetic bubble out of the document.
+    webview.addEventListener("focusin", (event) => event.stopPropagation());
+    guestHost.appendChild(webview);
+
+    return () => {
+      unmarkBrowserGuestTile(tile, GUEST_REGISTRATION_ID);
+      tile.remove();
+      webview.remove();
+    };
+  }, []);
+
+  return (
+    <>
+      <LandingDraftSurface />
+      <div ref={guestHostRef} />
+      <button type="button" data-testid="system-modal-focus-target">
+        Modal focus target
+      </button>
+    </>
+  );
+}
+
 afterEach(() => {
   cleanup();
+  landingFocusMocks.systemModalOpen = false;
+  landingFocusMocks.shouldYieldAutoFocus = true;
   useSelectionAuthorityStore.getState().reset();
   useHostDoorStateStore.setState({ byHost: new Map() });
 });
@@ -111,5 +169,30 @@ describe("LandingDraftSurface access-check notice", () => {
       clearHostDoorState(HOST_ID);
     });
     expect(within(surface).queryByTestId("access-check-notice")).toBeNull();
+  });
+});
+
+describe("LandingDraftSurface focus after Settings or History", () => {
+  it("returns focus to a presented browser page after the system modal closes", () => {
+    landingFocusMocks.shouldYieldAutoFocus = false;
+    const view = render(<LandingGuestFocusHarness />);
+    const surface = screen.getByTestId("landing-draft-surface");
+    const webview = document.querySelector("webview");
+    if (!(webview instanceof HTMLElement)) {
+      throw new Error("expected landing guest webview");
+    }
+
+    webview.focus();
+    expect(document.activeElement).toBe(webview);
+
+    landingFocusMocks.systemModalOpen = true;
+    view.rerender(<LandingGuestFocusHarness />);
+    screen.getByTestId("system-modal-focus-target").focus();
+
+    landingFocusMocks.systemModalOpen = false;
+    view.rerender(<LandingGuestFocusHarness />);
+
+    expect(surface.contains(webview)).toBe(false);
+    expect(document.activeElement).toBe(webview);
   });
 });

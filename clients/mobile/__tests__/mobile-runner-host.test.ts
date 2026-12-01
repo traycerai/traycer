@@ -13,6 +13,10 @@ import type {
   HostPageViewSupport,
 } from "@traycer-clients/shared/platform/host-page-view";
 import type {
+  HostConnectivity,
+  HostListItem,
+} from "@traycer/protocol/host/host-status";
+import type {
   DeviceFlowResult,
   StoredCredentials,
   SystemSuspendCause,
@@ -1000,6 +1004,106 @@ describe("MobileRunnerHost", () => {
     expect(closed).toBe(1);
   });
 
+  it("keeps the host page open for the same user and closes it when the user changes", async () => {
+    let closed = 0;
+    const hostPageView: HostPageViewBridge = {
+      support: async () => ({ localhostSubdomains: true }),
+      open: async () => "ended",
+      close: async () => {
+        closed += 1;
+      },
+    };
+    const host = runnerWithPage(null, hostPageView);
+
+    await host.tokenStore.signIn(
+      { token: "access-user-1", refreshToken: "refresh-user-1" },
+      { id: "user-1", email: "user-1@example.com", name: "User 1" },
+    );
+    await host.tokenStore.signIn(
+      {
+        token: "rotated-access-user-1",
+        refreshToken: "rotated-refresh-user-1",
+      },
+      { id: "user-1", email: "user-1@example.com", name: "User 1" },
+    );
+    expect(closed).toBe(0);
+
+    await host.tokenStore.signIn(
+      { token: "access-user-2", refreshToken: "refresh-user-2" },
+      { id: "user-2", email: "user-2@example.com", name: "User 2" },
+    );
+    expect(closed).toBe(1);
+  });
+
+  it("keeps the injected host page open when credential rotation succeeds", async () => {
+    let closed = 0;
+    const hostPageView: HostPageViewBridge = {
+      support: async () => ({ localhostSubdomains: true }),
+      open: async () => "ended",
+      close: async () => {
+        closed += 1;
+      },
+    };
+    const host = runnerWithPage(null, hostPageView);
+
+    await host.tokenStore.signIn(
+      {
+        token: "access-before-rotation",
+        refreshToken: "refresh-before-rotation",
+      },
+      { id: "user-1", email: "user-1@example.com", name: "User 1" },
+    );
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        token: "access-after-rotation",
+        refreshToken: "refresh-after-rotation",
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      host.tokenStore.rotate({
+        userId: "user-1",
+        token: "access-before-rotation",
+      }),
+    ).resolves.toMatchObject({
+      outcome: "applied",
+      pair: {
+        token: "access-after-rotation",
+        refreshToken: "refresh-after-rotation",
+      },
+    });
+    await expect(host.tokenStore.get()).resolves.toMatchObject({
+      token: "access-after-rotation",
+      refreshToken: "refresh-after-rotation",
+      user: { id: "user-1" },
+    });
+    expect(closed).toBe(0);
+  });
+
+  it("closes the host page when a write replaces the restored account", async () => {
+    nativeMocks.storage.set(
+      CREDENTIALS_KEY,
+      JSON.stringify(credentialsRecord("restored-user")),
+    );
+    let closed = 0;
+    const hostPageView: HostPageViewBridge = {
+      support: async () => ({ localhostSubdomains: true }),
+      open: async () => "ended",
+      close: async () => {
+        closed += 1;
+      },
+    };
+    const host = runnerWithPage(null, hostPageView);
+
+    await host.tokenStore.signIn(
+      { token: "access-new-user", refreshToken: "refresh-new-user" },
+      { id: "new-user", email: "new-user@example.com", name: "New User" },
+    );
+
+    expect(closed).toBe(1);
+  });
+
   it("keeps the sign-in event's user when the first stored read later resolves signed out", async () => {
     const gate = gateSecondCredentialsRead("{}", "hold");
     const host = runnerWithFleet(() => Promise.resolve([]));
@@ -1042,7 +1146,12 @@ describe("MobileRunnerHost", () => {
   it("refreshHostFleet publishes the fleet it read and reports published", async () => {
     const host = runnerWithFleet(() =>
       Promise.resolve([
-        { hostId: "fleet-host", sandbox: false, teamOwned: true },
+        {
+          hostId: "fleet-host",
+          sandbox: false,
+          teamOwned: true,
+          route: "relay",
+        },
       ]),
     );
 
@@ -1051,8 +1160,259 @@ describe("MobileRunnerHost", () => {
     });
 
     expect(host.selectionFleet.snapshot().hosts).toEqual([
-      { hostId: "fleet-host", kind: "remote", teamOwned: true },
+      {
+        hostId: "fleet-host",
+        kind: "remote",
+        teamOwned: true,
+        route: "relay",
+      },
     ]);
+  });
+
+  /** One registry row as `GET /api/v3/hosts` lists it. */
+  function registryRow(
+    hostId: string,
+    connectivity: HostConnectivity,
+    lastSeenAt: string | null,
+  ): HostListItem {
+    return {
+      hostId,
+      displayName: null,
+      platform: null,
+      kind: "personal",
+      publicKey: "pub-key",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      status: {
+        connectivity,
+        viewerReachability: "ok",
+        clientCloud: "ok",
+        updateState: "current",
+        appVersion: null,
+        lastSeenAt,
+      },
+      updatePolicy: "manual",
+    };
+  }
+
+  /**
+   * A host signed in as `user-1` (bearer `access-token`) whose registry
+   * answers with `rows`, its fleet already read once. After `hold()` every
+   * read parks until the test answers it through `held[n]`, in call order.
+   */
+  async function signedInOverRegistry(rows: readonly HostListItem[]) {
+    const registry = { rows, holding: false };
+    const held: ((answer: readonly HostListItem[]) => void)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(() => {
+        if (!registry.holding) {
+          return Promise.resolve(Response.json({ hosts: registry.rows }));
+        }
+        return new Promise<Response>((resolve) => {
+          held.push((answer) => {
+            resolve(Response.json({ hosts: answer }));
+          });
+        });
+      }),
+    );
+    const host = runner(null);
+    await host.tokenStore.signIn(
+      { token: "access-token", refreshToken: "refresh-token" },
+      { id: "user-1", email: "user@example.com", name: "User" },
+    );
+    await vi.waitFor(() => {
+      expect(host.selectionIdentity.current().identityKey).toBe("user-1");
+    });
+    await expect(host.refreshHostFleet()).resolves.toEqual({
+      kind: "published",
+    });
+    return {
+      host,
+      held,
+      setRegistry: (next: readonly HostListItem[]) => {
+        registry.rows = next;
+      },
+      hold: () => {
+        registry.holding = true;
+      },
+    };
+  }
+
+  const fleetRoutes = (host: MobileRunnerHost) =>
+    host.selectionFleet
+      .snapshot()
+      .hosts.map((entry) => [entry.hostId, entry.route]);
+
+  it("refreshHostFleet routes a registry row by its relay-lease word and how recently it was seen", async () => {
+    const seenJustNow = new Date(Date.now() - 60_000).toISOString();
+    const seenLongAgo = new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString();
+
+    const { host } = await signedInOverRegistry([
+      registryRow("a-connectable", "connectable", null),
+      registryRow("b-unknown", "unknown", null),
+      registryRow("c-recent-offline", "offline", seenJustNow),
+      registryRow("d-old-offline", "offline", seenLongAgo),
+      registryRow("e-never-seen-offline", "offline", null),
+    ]);
+
+    expect(fleetRoutes(host)).toEqual([
+      ["a-connectable", "relay"],
+      ["b-unknown", "relay-unconfirmed"],
+      ["c-recent-offline", "relay-recovery"],
+      ["d-old-offline", "relay-refused"],
+      ["e-never-seen-offline", "relay-refused"],
+    ]);
+  });
+
+  it("listRegisteredHosts publishes the fleet its own response describes", async () => {
+    const { host, setRegistry } = await signedInOverRegistry([
+      registryRow("a-host", "offline", null),
+    ]);
+    expect(fleetRoutes(host)).toEqual([["a-host", "relay-refused"]]);
+
+    setRegistry([
+      registryRow("a-host", "connectable", null),
+      registryRow("b-host", "unknown", null),
+    ]);
+    await host.listRegisteredHosts("access-token");
+
+    expect(fleetRoutes(host)).toEqual([
+      ["a-host", "relay"],
+      ["b-host", "relay-unconfirmed"],
+    ]);
+  });
+
+  it("listRegisteredHosts publishes nothing for a bearer that is not the stored one", async () => {
+    const { host, setRegistry } = await signedInOverRegistry([
+      registryRow("a-host", "offline", null),
+    ]);
+    setRegistry([registryRow("a-host", "connectable", null)]);
+    const published = vi.spyOn(host.selectionFleet, "publish");
+
+    await host.listRegisteredHosts("another-accounts-token");
+
+    expect(published).not.toHaveBeenCalled();
+    expect(fleetRoutes(host)).toEqual([["a-host", "relay-refused"]]);
+  });
+
+  it("listRegisteredHosts publishes nothing while the stored user is not the authority's identity", async () => {
+    const { host, setRegistry } = await signedInOverRegistry([
+      registryRow("a-host", "offline", null),
+    ]);
+    host.selectionIdentity.set("user-2");
+    setRegistry([registryRow("a-host", "connectable", null)]);
+    const published = vi.spyOn(host.selectionFleet, "publish");
+
+    await host.listRegisteredHosts("access-token");
+
+    expect(published).not.toHaveBeenCalled();
+  });
+
+  it("listRegisteredHosts still resolves with its listing, and publishes nothing, when the stored credential cannot be read", async () => {
+    const { host, setRegistry } = await signedInOverRegistry([
+      registryRow("a-host", "offline", null),
+    ]);
+    setRegistry([registryRow("a-host", "connectable", null)]);
+    const revision = host.selectionFleet.snapshot().revision;
+    vi.spyOn(host.tokenStore, "get").mockRejectedValue(new Error("keychain"));
+
+    const listing = await host.listRegisteredHosts("access-token");
+
+    expect(listing).toMatchObject({
+      kind: "ok",
+      response: {
+        hosts: [{ hostId: "a-host", status: { connectivity: "connectable" } }],
+      },
+    });
+    expect(host.selectionFleet.snapshot().revision).toBe(revision);
+    expect(fleetRoutes(host)).toEqual([["a-host", "relay-refused"]]);
+  });
+
+  it("listRegisteredHosts publishes nothing when the identity changes while it reads", async () => {
+    const { host, held, hold } = await signedInOverRegistry([
+      registryRow("a-host", "offline", null),
+    ]);
+    const published = vi.spyOn(host.selectionFleet, "publish");
+    hold();
+
+    const listing = host.listRegisteredHosts("access-token");
+    await vi.waitFor(() => {
+      expect(held).toHaveLength(1);
+    });
+    host.selectionIdentity.set("user-2");
+    held[0]?.([registryRow("a-host", "connectable", null)]);
+    await listing;
+
+    expect(published).not.toHaveBeenCalled();
+  });
+
+  it("an older refreshHostFleet finishing after a newer listing does not overwrite it", async () => {
+    const { host, held, hold } = await signedInOverRegistry([
+      registryRow("a-host", "offline", null),
+    ]);
+    hold();
+
+    const older = host.refreshHostFleet();
+    await vi.waitFor(() => {
+      expect(held).toHaveLength(1);
+    });
+    const newer = host.listRegisteredHosts("access-token");
+    await vi.waitFor(() => {
+      expect(held).toHaveLength(2);
+    });
+    held[1]?.([registryRow("a-host", "connectable", null)]);
+    await newer;
+    held[0]?.([registryRow("a-host", "offline", null)]);
+    await expect(older).resolves.toEqual({ kind: "published" });
+
+    expect(fleetRoutes(host)).toEqual([["a-host", "relay"]]);
+  });
+
+  it("listRegisteredHosts publishes nothing for a listing that matches the fleet", async () => {
+    const { host } = await signedInOverRegistry([
+      registryRow("a-host", "connectable", null),
+    ]);
+    const revision = host.selectionFleet.snapshot().revision;
+
+    await host.listRegisteredHosts("access-token");
+
+    expect(host.selectionFleet.snapshot().revision).toBe(revision);
+  });
+
+  it("refreshHostFleet keeps the newer read's fleet when an older overlapping read finishes last", async () => {
+    // The host's own start-up read settles first, so the next two reads are
+    // the only ones in flight.
+    const reads: ((rows: readonly FleetHostRow[]) => void)[] = [];
+    const host = runnerWithFleet(
+      () =>
+        new Promise<readonly FleetHostRow[]>((resolve) => {
+          reads.push(resolve);
+        }),
+    );
+    const row = (hostId: string): FleetHostRow => ({
+      hostId,
+      sandbox: false,
+      teamOwned: false,
+      route: "relay",
+    });
+    await vi.waitFor(() => {
+      expect(reads).toHaveLength(1);
+    });
+    reads[0]?.([]);
+
+    const older = host.refreshHostFleet();
+    const newer = host.refreshHostFleet();
+    await vi.waitFor(() => {
+      expect(reads).toHaveLength(3);
+    });
+    reads[2]?.([row("newer-host")]);
+    await expect(newer).resolves.toEqual({ kind: "published" });
+    reads[1]?.([row("older-host")]);
+
+    await expect(older).resolves.toEqual({ kind: "published" });
+    expect(
+      host.selectionFleet.snapshot().hosts.map((entry) => entry.hostId),
+    ).toEqual(["newer-host"]);
   });
 
   it("refreshHostFleet reports unavailable, and publishes nothing, when the fleet read fails", async () => {
@@ -1091,7 +1451,14 @@ describe("MobileRunnerHost", () => {
     });
     host.selectionIdentity.set("user-2");
     for (const finishRead of reads) {
-      finishRead([{ hostId: "fleet-host", sandbox: false, teamOwned: false }]);
+      finishRead([
+        {
+          hostId: "fleet-host",
+          sandbox: false,
+          teamOwned: false,
+          route: "relay",
+        },
+      ]);
     }
 
     await expect(refreshed).resolves.toEqual({ kind: "superseded" });

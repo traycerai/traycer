@@ -14,7 +14,11 @@
  *
  * None of them is wire surface: they are constructor inputs to the engine.
  */
-import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  isWithinRelayFuseGrace,
+  relayFleetRoute,
+  type HostListFetchResult,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { FleetRefreshOutcome } from "@traycer-clients/shared/platform/runner-host";
 import type {
   HostListItem,
@@ -23,6 +27,7 @@ import type {
 import type {
   AuthorityIdentitySource,
   HostFleetEntry,
+  HostFleetRoute,
   HostFleetSnapshot,
   HostFleetSource,
   LocalHostEnsurePort,
@@ -854,7 +859,10 @@ export class DesktopHostFleetSource implements HostFleetSource {
       this.publishSnapshot(
         generation,
         localHostId,
-        projectFleetRows([...(scoped.personal ?? []), ...(scoped.team ?? [])]),
+        projectFleetRows(
+          [...(scoped.personal ?? []), ...(scoped.team ?? [])],
+          this.options.now(),
+        ),
       );
       return;
     }
@@ -946,7 +954,10 @@ export class DesktopHostFleetSource implements HostFleetSource {
     this.publishSnapshot(
       generation,
       this.localHostId,
-      projectFleetRows([...this.rows.personal, ...this.rows.team]),
+      projectFleetRows(
+        [...this.rows.personal, ...this.rows.team],
+        this.options.now(),
+      ),
     );
   }
 
@@ -970,20 +981,29 @@ export class DesktopHostFleetSource implements HostFleetSource {
 
 /**
  * One registry row as the fleet needs it: the id, whether the registry calls
- * it a sandbox (a member the engine never auto-selects) and whether a team
- * owns it (never the app-wide host); see `HostFleetEntry`.
+ * it a sandbox (a member the engine never auto-selects), whether a team owns
+ * it (never the app-wide host) and how it is reached (a rank for the engine's
+ * own pick); see `HostFleetEntry`.
  */
 interface FleetRow {
   readonly hostId: string;
   readonly sandbox: boolean;
   readonly teamOwned: boolean;
+  readonly route: HostFleetRoute;
 }
 
-function projectFleetRows(rows: readonly HostListItem[]): readonly FleetRow[] {
+function projectFleetRows(
+  rows: readonly HostListItem[],
+  nowMs: number,
+): readonly FleetRow[] {
   return rows.map((row) => ({
     hostId: row.hostId,
     sandbox: row.kind === "sandbox",
     teamOwned: registryScopeOf(row) === "team",
+    route: relayFleetRoute(
+      row.status.connectivity,
+      isWithinRelayFuseGrace(row.status, nowMs),
+    ),
   }));
 }
 
@@ -1099,9 +1119,17 @@ function composeFleetEntries(
     kind:
       row.hostId === localHostId ? "local" : row.sandbox ? "sandbox" : "remote",
     teamOwned: row.teamOwned,
+    // This machine's own host is reached on its local socket whatever the
+    // registry says about it.
+    route: row.hostId === localHostId ? "direct" : row.route,
   }));
   if (localHostId !== null && !rows.some((row) => row.hostId === localHostId)) {
-    entries.push({ hostId: localHostId, kind: "local", teamOwned: false });
+    entries.push({
+      hostId: localHostId,
+      kind: "local",
+      teamOwned: false,
+      route: "direct",
+    });
   }
   return entries.sort((left, right) =>
     left.hostId < right.hostId ? -1 : left.hostId > right.hostId ? 1 : 0,

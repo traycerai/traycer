@@ -540,6 +540,7 @@ interface UseProviderProfileLoginFlowInput {
    *  branch). Create mode has no profile yet, so it awaits whatever id
    *  `startLogin` mints. */
   readonly existingProfileId: string | null;
+  readonly listedEnvironmentId?: string | null;
   /** Source of the `codePaste` capability gate - see
    *  `ProviderProfileLoginFlowCodePaste.enabled`. */
   readonly loginCapability: ProviderLoginCapability | null;
@@ -662,6 +663,7 @@ export function useProviderDestinationLoginFlow(
     mode,
     providerId,
     existingProfileId,
+    listedEnvironmentId,
     loginCapability,
     startLogin,
     awaitLogin,
@@ -1237,11 +1239,21 @@ export function useProviderDestinationLoginFlow(
       // still coming up, and the same question asked again attaches to that
       // work. `startProviderLoginUntilSettled` keeps asking; what arrives
       // here is the answer that ended it.
+      const witnessedTarget =
+        listedEnvironmentId === undefined ||
+        listedEnvironmentId === null ||
+        existingProfileId === null
+          ? null
+          : {
+              kind: "environment" as const,
+              environmentId: listedEnvironmentId,
+              profileId: existingProfileId,
+            };
       void startProviderLoginUntilSettled({
         request: {
           providerId,
           holderId,
-          target,
+          target: target ?? witnessedTarget,
           profileId: target === null ? existingProfileId : null,
           createProfile:
             mode === "create" && target?.kind !== "leave-to-local"
@@ -1262,7 +1274,7 @@ export function useProviderDestinationLoginFlow(
                 mode,
                 existingProfileId,
                 answer.profileId,
-                target,
+                target ?? witnessedTarget,
               ),
             };
             attemptProfileRef.current = liveLoginRef.current.profileId;
@@ -1280,13 +1292,12 @@ export function useProviderDestinationLoginFlow(
           // A newer attempt asks the same question and attaches to the same
           // login, so whatever this answer holds is that attempt's now.
           if (attemptIdRef.current !== thisAttemptId) return;
-          // Untargeted reauth keeps its existing handle. A destination's
-          // scratch sign-in is addressed by the handle the start returns.
+          // Address a validated destination by the handle the host opened.
           const nextProfileId = loginHandle(
             mode,
             existingProfileId,
             data.profileId,
-            target,
+            target ?? witnessedTarget,
           );
           attemptProfileRef.current = nextProfileId;
           // Ahead of the unmount check: a Cancel pressed while the pack was
@@ -1593,6 +1604,7 @@ export function useProviderDestinationLoginFlow(
       clearRepollTimer,
       ensurePack,
       existingProfileId,
+      listedEnvironmentId,
       fail,
       failureMessages,
       loginCapability,
