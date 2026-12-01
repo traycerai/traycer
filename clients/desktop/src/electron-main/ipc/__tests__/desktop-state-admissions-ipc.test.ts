@@ -873,8 +873,13 @@ describe("desktop state account ipc", () => {
                 requestId: "device-confirm",
                 admissionId: null,
                 id: { key: deviceKey, accountId: null },
-                value: record("device-during-retry"),
-                baseRevision: 0,
+                operation: {
+                  kind: "list-add",
+                  list: "browser-dev-origins",
+                  item: "http://localhost:5173",
+                },
+                version: 1,
+                clearRevision: 0,
               },
             ),
           ).resolves.toMatchObject({ saved: true });
