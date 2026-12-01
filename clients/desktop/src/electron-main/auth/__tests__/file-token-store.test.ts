@@ -29,6 +29,9 @@ import {
 } from "@traycer/protocol/config/credentials";
 import { acquireCredentialsLock } from "@traycer/protocol/config/credentials-lock";
 import type { TokenStoreChange } from "@traycer-clients/shared/platform/runner-host";
+import { DesktopAuthSession } from "../desktop-auth-session";
+import { registerAuthTokenStoreIpc } from "../../ipc/auth-token-store-ipc";
+import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 
 const AUTHN_BASE_URL = "http://authn.file-token-store.test";
 const ENVIRONMENT = "development";
@@ -69,12 +72,17 @@ const RESERVE_PIECE_BYTES = 64 * 1024;
 const diskWriteFault = vi.hoisted(() => ({
   metaTempPrefix: null as string | null,
   armed: false,
+  afterUnlink: null as ((path: string) => Promise<void>) | null,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    unlink: vi.fn(async (path: Parameters<typeof actual.unlink>[0]) => {
+      await actual.unlink(path);
+      await diskWriteFault.afterUnlink?.(String(path));
+    }),
     writeFile: vi.fn((...args: Parameters<typeof actual.writeFile>) => {
       const target = String(args[0]);
       const prefix = diskWriteFault.metaTempPrefix;
@@ -200,6 +208,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     sandboxHome(homeDir);
     diskWriteFault.metaTempPrefix = null;
     diskWriteFault.armed = false;
+    diskWriteFault.afterUnlink = null;
     vi.resetModules();
     ({ FileTokenStore } = await import("../file-token-store"));
     // Default: any refresh mints a deterministic rotated pair.
@@ -529,6 +538,109 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     },
     2 * WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
   );
+
+  it(
+    "a watcher observing the undo unlink before finalization publishes no retirement",
+    async () => {
+      const writer = makeStore();
+      await writer.signIn(
+        { token: "undo-token", refreshToken: "undo-refresh" },
+        IDENTITY,
+      );
+      const watcher = makeStore();
+      expect((await watcher.get())?.token).toBe("undo-token");
+
+      const applied = Promise.withResolvers<void>();
+      const finalize = Promise.withResolvers<void>();
+      const absent = Promise.withResolvers<TokenStoreChange>();
+      const removed: string[] = [];
+      const stopRemoval = watcher.onCredentialRemoved(({ token }) =>
+        removed.push(token),
+      );
+      const stopWatch = watcher.subscribe((change) => {
+        if (!change.present) absent.resolve(change);
+      });
+      diskWriteFault.afterUnlink = async (path) => {
+        if (path !== credentialsPath()) return;
+        applied.resolve();
+        await finalize.promise;
+      };
+
+      const undo = writer.deleteIfToken("undo-token");
+      try {
+        await applied.promise;
+        expect(existsSync(credentialsPath())).toBe(false);
+        await expect(absent.promise).resolves.toMatchObject({ present: false });
+        expect(removed).toEqual([]);
+      } finally {
+        finalize.resolve();
+        await undo;
+        stopWatch();
+        stopRemoval();
+      }
+    },
+    WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
+  );
+
+  it("an undo through auth IPC ends an already adopted credential", async () => {
+    const store = makeStore();
+    await store.signIn(
+      { token: "undo-token", refreshToken: "undo-refresh" },
+      IDENTITY,
+    );
+    const session = new DesktopAuthSession();
+    const adopted = {
+      status: "signed-in",
+      token: "undo-token",
+      profile: {
+        userId: IDENTITY.id,
+        userName: IDENTITY.name,
+        email: IDENTITY.email,
+      },
+      credentialVersion: 0,
+    } as const;
+    expect(
+      session.setVerified(adopted, session.beginCredentialSet(adopted)),
+    ).toBe(true);
+    const handlers = new Map<
+      string,
+      (event: unknown, ...args: unknown[]) => unknown
+    >();
+    const bridge = {
+      authSession: session,
+      authTokenStore: store,
+      handleInvoke: (
+        channel: string,
+        handler: (event: unknown, ...args: unknown[]) => unknown,
+      ): void => {
+        handlers.set(channel, handler);
+      },
+      fanOut: () => undefined,
+      disposeFns: new Array<() => void>(),
+    };
+    registerAuthTokenStoreIpc(bridge);
+    const undo = handlers.get(RunnerHostInvoke.authTokenStoreDeleteIfToken);
+    if (undo === undefined)
+      throw new Error("Credential undo was not registered.");
+    try {
+      const lateSet = session.beginCredentialSet(adopted);
+      expect(await undo(null, "undo-token")).toBe("deleted");
+      expect(session.setVerified(adopted, lateSet)).toBe(false);
+      expect(session.get()).toMatchObject({
+        status: "signed-out",
+        token: null,
+        verified: false,
+      });
+      expect(session.getProjection().credentialEnd).toEqual({
+        accountId: IDENTITY.id,
+        token: "undo-token",
+        committedToken: "undo-token",
+        retired: false,
+      });
+    } finally {
+      for (const dispose of bridge.disposeFns) dispose();
+    }
+  });
 
   it("startup drains a quarantined credential before any read is served", async () => {
     // A previous launch requested this pair's conditional delete but died

@@ -1,4 +1,7 @@
-import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
+import {
+  RunnerHostEvent,
+  RunnerHostInvoke,
+} from "../../ipc-contracts/ipc-channels";
 import type { DesktopAuthSession } from "../auth/desktop-auth-session";
 import type { FileTokenStore } from "../auth/file-token-store";
 import {
@@ -9,7 +12,12 @@ import {
 } from "./ipc-parsers";
 
 interface AuthTokenStoreIpcBridge {
-  readonly authSession: Pick<DesktopAuthSession, "fencePendingToken">;
+  readonly authSession: Pick<
+    DesktopAuthSession,
+    "fencePendingToken" | "get" | "getProjection" | "recordCredentialEnd"
+  >;
+  readonly disposeFns: Array<() => void>;
+  fanOut(channel: string, payload: unknown): void;
   readonly authTokenStore: Pick<
     FileTokenStore,
     | "get"
@@ -21,7 +29,9 @@ interface AuthTokenStoreIpcBridge {
     | "deleteIfAccount"
     | "migrateLegacyCredentials"
   > &
-    Partial<Pick<FileTokenStore, "cancelPendingSignIn">>;
+    Partial<
+      Pick<FileTokenStore, "cancelPendingSignIn" | "onCredentialDiscarded">
+    >;
   handleInvoke(
     channel: string,
     handler: (event: unknown, ...args: unknown[]) => unknown,
@@ -31,6 +41,25 @@ interface AuthTokenStoreIpcBridge {
 export function registerAuthTokenStoreIpc(
   bridge: AuthTokenStoreIpcBridge,
 ): void {
+  const stop = bridge.authTokenStore.onCredentialDiscarded?.(
+    ({ accountId, token }) => {
+      const held = bridge.authSession.get();
+      const ended = bridge.authSession.recordCredentialEnd({
+        accountId,
+        token,
+        committedToken: held.token === token ? token : null,
+        retired: false,
+      });
+      if (!ended) {
+        bridge.fanOut(
+          RunnerHostEvent.authSessionChange,
+          bridge.authSession.getProjection(),
+        );
+      }
+    },
+  );
+  if (stop !== undefined) bridge.disposeFns.push(stop);
+
   // Credentials-file token store (tech plan §3). The renderer's `ITokenStore` is
   // an IPC client of the main `FileTokenStore`; `rotate` performs the refresh
   // spend in main, inside the file lock.

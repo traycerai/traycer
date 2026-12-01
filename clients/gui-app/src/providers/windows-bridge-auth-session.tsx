@@ -276,7 +276,12 @@ export function WindowsBridgeAuthSessionBridge(
       }
       // A window normally restores the local identity from its own startup
       // read. A joiner can use the held main projection if that read failed.
-      if (snapshot.status === "unverified" && !initial) return;
+      if (
+        snapshot.status === "unverified" &&
+        !initial &&
+        snapshot.credentialEnd === undefined
+      )
+        return;
       // A signed-in session from main is one it verified: no local hold left.
       if (snapshot.status === "signed-in") releaseLocalHold();
       const serialized = serializeDesktopSnapshot(snapshot);
@@ -421,7 +426,7 @@ function toDesktopSnapshot(
 }
 
 function fromDesktopSnapshot(
-  snapshot: DesktopAuthSessionSnapshot,
+  snapshot: DesktopAuthProjection,
 ): AuthSessionSnapshot {
   if (snapshot.status === "signed-in" || snapshot.status === "unverified") {
     return {
@@ -430,6 +435,7 @@ function fromDesktopSnapshot(
       profile: snapshot.profile,
       contextMetadata: null,
       signedOutCause: null,
+      credentialEnd: snapshot.credentialEnd,
     };
   }
   if (snapshot.status === "signing-in") {
@@ -448,6 +454,7 @@ function fromDesktopSnapshot(
     profile: null,
     contextMetadata: null,
     signedOutCause: "retired",
+    credentialEnd: snapshot.credentialEnd,
   };
 }
 
@@ -473,12 +480,11 @@ function describeAuthSessionRefusalReason(
   return `Traycer could not verify this sign-in with the auth service (${AUTH_SESSION_REFUSAL_COPY[reason]}). Sign out and back in.`;
 }
 
-function serializeDesktopSnapshot(
-  snapshot: DesktopAuthSessionSnapshot,
-): string {
+function serializeDesktopSnapshot(snapshot: DesktopAuthProjection): string {
   return JSON.stringify({
     status: snapshot.status,
     token: snapshot.token,
     profileUserId: snapshot.profile?.userId ?? null,
+    credentialEnd: snapshot.credentialEnd,
   });
 }

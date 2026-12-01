@@ -277,7 +277,7 @@ export interface CredentialsMutationStore {
 }
 
 export interface CredentialsStoreObservation {
-  readonly kind: "absent" | "present" | "unavailable";
+  readonly kind: "absent" | "undo-absent" | "present" | "unavailable";
   readonly file: StoredCredentials | null;
   readonly served: StoredCredentials | null;
 }
@@ -288,7 +288,11 @@ export interface SignInFileChange {
 }
 
 export interface ObservableCredentialsMutationStore extends CredentialsMutationStore {
-  observe(): Promise<CredentialsStoreObservation>;
+  observe(precedingToken: string | null): Promise<CredentialsStoreObservation>;
+  signOutIfTokenObserved(
+    expectedToken: string,
+    onUndo: (removed: RemovedAccountCredentials) => void,
+  ): Promise<MutationResult>;
   signInObserved(
     credentials: StoredCredentials,
     onSaved: (change: SignInFileChange) => void,
@@ -300,6 +304,7 @@ interface AccountSignOutOptions {
   readonly pendingSignIn: SignInFileChange | null;
   readonly signal: AbortSignal | null;
   readonly onRemoved: (removed: RemovedAccountCredentials) => void;
+  readonly onDiscarded: (removed: RemovedAccountCredentials) => void;
 }
 
 export interface RemovedAccountCredentials {
@@ -998,7 +1003,9 @@ export function createCredentialsMutationStore(
     return result;
   }
 
-  async function observe(): Promise<CredentialsStoreObservation> {
+  async function observe(
+    precedingToken: string | null,
+  ): Promise<CredentialsStoreObservation> {
     const contents = await inspectCredentialsFile(paths.credentialsPath);
     if (contents.kind === "malformed") {
       return { kind: "unavailable", file: null, served: null };
@@ -1011,6 +1018,15 @@ export function createCredentialsMutationStore(
       (served !== null && quarantined.has(digestToken(served.token)))
     ) {
       return { kind: "unavailable", file: null, served: null };
+    }
+    // The conditional undo arms quarantine under the lock before unlinking.
+    // A watcher in the apply/finalize gap can see the absence and its cause.
+    if (
+      contents.kind === "absent" &&
+      precedingToken !== null &&
+      quarantined.has(digestToken(precedingToken))
+    ) {
+      return { kind: "undo-absent", file: null, served };
     }
     return { kind: contents.kind, file, served };
   }
@@ -1272,6 +1288,7 @@ export function createCredentialsMutationStore(
   async function signOutIfToken(
     expectedToken: string,
     signal: AbortSignal | null,
+    onUndo: ((removed: RemovedAccountCredentials) => void) | null,
   ): Promise<MutationResult> {
     return runMutation(
       signal,
@@ -1299,6 +1316,11 @@ export function createCredentialsMutationStore(
           await writeQuarantinedDigests(qPath, quarantined);
           return { outcome: "superseded", credentials: file, rejection: null };
         }
+        onUndo?.({
+          accountId: file.user.id,
+          token: file.token,
+          legacyEmail: file.user.email,
+        });
         const commit = await commitMutation({
           paths: commitPaths,
           op: "signOut",
@@ -1324,7 +1346,8 @@ export function createCredentialsMutationStore(
   async function signOutIfAccount(
     options: AccountSignOutOptions,
   ): Promise<AccountSignOutResult> {
-    const { accountId, pendingSignIn, signal, onRemoved } = options;
+    const { accountId, pendingSignIn, signal, onRemoved, onDiscarded } =
+      options;
     const captured: { decision: AccountSignOutResult | null } = {
       decision: null,
     };
@@ -1372,18 +1395,21 @@ export function createCredentialsMutationStore(
             rejection: null,
           };
         }
-        if (restored !== null) {
-          captured.decision = { kind: "kept", credentials: restored };
-        } else if (file !== null) {
+        if (file === null) {
+          captured.decision = { kind: "absent" };
+        } else {
           const removed: RemovedAccountCredentials = {
             accountId: file.user.id,
             token: file.token,
             legacyEmail: file.user.email,
           };
-          captured.decision = { kind: "deleted", ...removed };
-          onRemoved(removed);
-        } else {
-          captured.decision = { kind: "absent" };
+          if (restored === null) {
+            captured.decision = { kind: "deleted", ...removed };
+            onRemoved(removed);
+          } else {
+            captured.decision = { kind: "kept", credentials: restored };
+            onDiscarded(removed);
+          }
         }
         await clearSpentBaseMarker(paths.credentialsPath);
         return {
@@ -1687,7 +1713,10 @@ export function createCredentialsMutationStore(
     signInObserved: (credentials, onSaved) =>
       writeSignIn(credentials, false, null, onSaved),
     signOut,
-    signOutIfToken,
+    signOutIfToken: (expectedToken, signal) =>
+      signOutIfToken(expectedToken, signal, null),
+    signOutIfTokenObserved: (expectedToken, onUndo) =>
+      signOutIfToken(expectedToken, null, onUndo),
     signOutIfAccount,
     drainQuarantine,
     updateProfile,

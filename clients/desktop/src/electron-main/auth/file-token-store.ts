@@ -72,7 +72,11 @@ export interface FileTokenStoreOptions {
 
 type ChangeListener = (change: TokenStoreChange) => void;
 
-type RemovalListener = (removed: RemovedAccountCredentials) => void;
+type RemovalListener = (
+  removed: RemovedAccountCredentials,
+  cancelledToken: string | null,
+) => void;
+type DiscardListener = (removed: RemovedAccountCredentials) => void;
 
 // Lock hold time includes at most one bounded in-lock refresh (~10s, see
 // `refreshOnceAbortable`); a competing mutation (e.g. a sign-out click) must be
@@ -125,6 +129,7 @@ export class FileTokenStore {
   private readonly credentialsBasename: string;
   private readonly listeners = new Set<ChangeListener>();
   private readonly removalListeners = new Set<RemovalListener>();
+  private readonly discardListeners = new Set<DiscardListener>();
   // In-process serialization of the owning-store mutations. The file lock is the
   // real cross-process guarantee (§3); this just keeps a single main process
   // from racing two of its own mutations onto the same lock.
@@ -139,6 +144,7 @@ export class FileTokenStore {
   private nextObservation = 0;
   private latestObservation = 0;
   private fileIdentity: RemovedAccountCredentials | null = null;
+  private undoneFileToken: string | null = null;
   private lastSignIn: SignInFileChange | null = null;
   private signInStorageLow = false;
   private diskPressureRevision = 0;
@@ -405,7 +411,7 @@ export class FileTokenStore {
     let observation: CredentialsStoreObservation;
     const revision = ++this.nextObservation;
     try {
-      observation = await this.store.observe();
+      observation = await this.store.observe(this.fileIdentity?.token ?? null);
     } catch (error) {
       log.warn("[file-token-store] credentials read after watch event failed", {
         error: describeLogError(error),
@@ -421,12 +427,15 @@ export class FileTokenStore {
       this.catchUpRetryTimer = null;
     }
     const previous = this.fileIdentity;
+    const undoneToken = this.undoneFileToken;
     if (
+      observation.kind !== "unavailable" &&
       this.rememberFile(observation.file, revision) &&
       observation.kind === "absent" &&
-      previous !== null
+      previous !== null &&
+      previous.token !== undoneToken
     ) {
-      this.publishRemoval(previous);
+      this.publishRemoval(previous, null);
     }
     const file = observation.served;
     this.revision += 1;
@@ -459,12 +468,12 @@ export class FileTokenStore {
   get(): Promise<StoredCredentials | null> {
     return this.recoveryGate.then(async () => {
       const revision = ++this.nextObservation;
-      const observation = await this.store.observe();
-      if (observation.kind !== "absent") {
-        this.rememberFile(observation.file, revision);
-      }
+      const observation = await this.store.observe(null);
       if (observation.kind === "unavailable") {
         throw new Error("credentials file is unavailable");
+      }
+      if (observation.kind === "present") {
+        this.rememberFile(observation.file, revision);
       }
       return observation.served;
     });
@@ -591,15 +600,19 @@ export class FileTokenStore {
    */
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept"> {
     return this.enqueue(async () => {
-      const result = await this.store.signOutIfToken(expectedToken, null);
+      const result = await this.store.signOutIfTokenObserved(
+        expectedToken,
+        (removed) => {
+          // The matched undo owns this unlink, including a quarantine retry.
+          // Fence older reads before its unlink can become visible.
+          if (this.fileIdentity?.token === expectedToken) {
+            this.undoneFileToken = expectedToken;
+            this.latestObservation = ++this.nextObservation;
+          }
+          this.publishDiscard(removed);
+        },
+      );
       this.applyDiskPressure(result.diskPressure);
-      if (result.outcome === "deleted" || result.outcome === "commit-failed") {
-        // A failed undo arms quarantine, whose retry can remove this pair.
-        // That removal belongs to the undo as well.
-        if (this.fileIdentity?.token === expectedToken) {
-          this.rememberFile(null, ++this.nextObservation);
-        }
-      }
       if (result.outcome === "deleted") return "deleted";
       if (result.outcome === "superseded") {
         if (result.credentials !== null) {
@@ -639,8 +652,10 @@ export class FileTokenStore {
       signal: null,
       onRemoved: (removed) => {
         this.rememberFile(null, ++this.nextObservation);
-        this.publishRemoval(removed);
+        // A rotation may have replaced the bearer the window is cancelling.
+        this.publishRemoval(removed, pendingToken);
       },
+      onDiscarded: (removed) => this.publishDiscard(removed),
     });
     if (result.kind === "failed") {
       throw new Error("credentials sign-out did not land");
@@ -664,6 +679,13 @@ export class FileTokenStore {
     return result;
   }
 
+  onCredentialDiscarded(listener: DiscardListener): () => void {
+    this.discardListeners.add(listener);
+    return () => {
+      this.discardListeners.delete(listener);
+    };
+  }
+
   onCredentialRemoved(listener: RemovalListener): () => void {
     this.removalListeners.add(listener);
     return () => {
@@ -677,6 +699,7 @@ export class FileTokenStore {
   ): boolean {
     if (revision <= this.latestObservation) return false;
     this.latestObservation = revision;
+    this.undoneFileToken = null;
     this.fileIdentity =
       file === null
         ? null
@@ -688,9 +711,17 @@ export class FileTokenStore {
     return true;
   }
 
-  private publishRemoval(removed: RemovedAccountCredentials): void {
+  private publishDiscard(removed: RemovedAccountCredentials): void {
+    for (const listener of this.discardListeners) listener(removed);
+  }
+
+  private publishRemoval(
+    removed: RemovedAccountCredentials,
+    cancelledToken: string | null,
+  ): void {
     if (removed.accountId.length === 0 || removed.token.length === 0) return;
-    for (const listener of this.removalListeners) listener(removed);
+    for (const listener of this.removalListeners)
+      listener(removed, cancelledToken);
   }
 
   /**
@@ -783,6 +814,7 @@ export class FileTokenStore {
     this.store.dispose();
     this.listeners.clear();
     this.removalListeners.clear();
+    this.discardListeners.clear();
     this.storagePressureListeners.clear();
   }
 }

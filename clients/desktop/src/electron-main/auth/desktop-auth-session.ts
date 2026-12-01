@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import type {
   DesktopAuthAttempt,
   DesktopAuthProjection,
+  DesktopCredentialEnd,
   DesktopAuthSessionSnapshot,
 } from "../../ipc-contracts/window-types";
 import { readBearerExpiryMs } from "./bearer-verifier";
@@ -106,6 +107,7 @@ export class DesktopAuthSession {
   >();
   private readonly cancelledSets = new Set<number>();
   private readonly removedBearers = new Set<string>();
+  private credentialEnd: DesktopCredentialEnd | null = null;
 
   get(): VerifiedDesktopAuthSessionSnapshot {
     return this.snapshotValue;
@@ -131,11 +133,10 @@ export class DesktopAuthSession {
       ...this.snapshotValue,
       established: this.established,
       attempt: this.activeAttempt,
+      ...(this.credentialEnd === null
+        ? {}
+        : { credentialEnd: this.credentialEnd }),
     };
-  }
-
-  noteCredentialRetirement(): void {
-    this.established = true;
   }
 
   /**
@@ -185,6 +186,17 @@ export class DesktopAuthSession {
    */
   fenceRemovedToken(token: string): void {
     this.removedBearers.add(token);
+  }
+
+  /** Records the exact removal for the next projection and ends that session if held. */
+  recordCredentialEnd(end: DesktopCredentialEnd): boolean {
+    this.established = true;
+    this.credentialEnd = end;
+    this.fenceRemovedToken(end.token);
+    return (
+      end.committedToken !== null &&
+      this.endRemovedToken(end.accountId, end.committedToken)
+    );
   }
 
   /** Ends the identified committed credential without fencing other sets. */
@@ -389,6 +401,7 @@ export class DesktopAuthSession {
     generation: number,
   ): void {
     this.established = true;
+    if (snapshot.status !== "signed-out") this.credentialEnd = null;
     this.latestCommittedGeneration = Math.max(
       this.latestCommittedGeneration,
       generation,

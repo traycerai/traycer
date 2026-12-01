@@ -4,12 +4,38 @@ import {
   RunnerHostInvoke,
 } from "../../ipc-contracts/ipc-channels";
 import { assertString } from "./ipc-parsers";
-import type { RunnerIpcBridge } from "./runner-ipc-bridge";
+import type { DesktopAuthSession } from "../auth/desktop-auth-session";
 import {
   DeviceFlowController,
   type DeviceFlowResultPayload,
 } from "../auth/device-flow-controller";
 import { PROTOCOL_SCHEME } from "../auth/deep-link";
+
+export interface DeviceFlowInvokeEvent {
+  readonly sender: {
+    readonly id: number;
+    isDestroyed(): boolean;
+    once(event: "destroyed", listener: () => void): unknown;
+    removeListener(event: "destroyed", listener: () => void): unknown;
+  };
+}
+
+interface DeviceFlowIpcBridge {
+  readonly options: { readonly authnBaseUrl: string };
+  readonly authSession: Pick<DesktopAuthSession, "startAttempt" | "endAttempt">;
+  readonly disposeFns: Array<() => void>;
+  handleInvoke(
+    channel: string,
+    handler: (event: DeviceFlowInvokeEvent, ...args: unknown[]) => unknown,
+  ): void;
+  resolveSenderWindowId(event: DeviceFlowInvokeEvent): string | null;
+  fanOut(channel: string, payload: unknown): void;
+  safeSendToWindow(
+    windowId: string,
+    channel: string,
+    payload: unknown,
+  ): boolean;
+}
 
 /**
  * Wires the renderer-facing device-flow IPC to the main-process
@@ -23,7 +49,7 @@ import { PROTOCOL_SCHEME } from "../auth/deep-link";
  * `webContents` is destroyed we cancel the attempt, so closing a window mid
  * device-flow never leaks a 10-minute poll (Finding 9).
  */
-export function registerDeviceFlowIpc(bridge: RunnerIpcBridge): void {
+export function registerDeviceFlowIpc(bridge: DeviceFlowIpcBridge): void {
   // The registered scheme (environment- and slot-specific) rides the
   // verification URL so the browser's return deep link reopens THIS build,
   // never an installed sibling.

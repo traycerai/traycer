@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import { readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,16 +7,7 @@ import { join } from "node:path";
 import type { IpcMainInvokeEvent } from "electron";
 import { act, cleanup, render } from "@testing-library/react";
 import { createElement } from "react";
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation-types";
@@ -38,6 +30,17 @@ import { sandboxHome } from "../../../../../desktop/src/electron-main/__tests__/
 import { registerDesktopStateIpc } from "../../../../../desktop/src/electron-main/ipc/desktop-state-ipc";
 import type { DesktopStateIpcBridge } from "../../../../../desktop/src/electron-main/ipc/desktop-state-ipc";
 import { registerAuthTokenStoreIpc } from "../../../../../desktop/src/electron-main/ipc/auth-token-store-ipc";
+import { registerAuthSessionIpc } from "../../../../../desktop/src/electron-main/ipc/auth-session-ipc";
+import {
+  registerDeviceFlowIpc,
+  type DeviceFlowInvokeEvent,
+} from "../../../../../desktop/src/electron-main/ipc/device-flow-ipc";
+import {
+  createSigningKey,
+  jwksResponse,
+  type BearerSigningKey,
+  userBearerClaims,
+} from "../../../../../desktop/src/electron-main/auth/__tests__/jws-fixture";
 import { DesktopStateAdmissions } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-admissions";
 import { DESKTOP_STATE_ROUTES } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-routes";
 import {
@@ -49,6 +52,7 @@ import {
 } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { worktreeIntentStagingKey } from "@/lib/persist";
+import type { WorktreeStagingKey } from "@/stores/worktree/worktree-intent-staging-store";
 import {
   ACCOUNT_PREFERENCE_KEYS,
   EMAIL_BUCKETED_ACCOUNT_KEYS,
@@ -60,11 +64,80 @@ import {
 } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import type {
   DesktopAccountRetirement,
+  DesktopAuthPresentation,
   DesktopAuthSessionRefusalReason,
   DesktopAuthSessionSetResult,
   DesktopAuthSessionSnapshot,
 } from "@/lib/windows/types";
 import type { DesktopAuthProjection } from "@/lib/windows/types";
+
+export {
+  createHash,
+  EventEmitter,
+  mkdtempSync,
+  rmSync,
+  unlinkSync,
+  watch,
+  writeFileSync,
+  readFile,
+  rm,
+  unlink,
+  writeFile,
+  tmpdir,
+  join,
+  act,
+  cleanup,
+  render,
+  createElement,
+  MockRunnerHost,
+  createAuthenticatedUserFixture,
+  authenticatedUserResponseRecordV100,
+  cliCredentialsPath,
+  RunnerHostEvent,
+  RunnerHostInvoke,
+  DesktopAuthSession,
+  sandboxHome,
+  registerDesktopStateIpc,
+  registerAuthTokenStoreIpc,
+  registerAuthSessionIpc,
+  registerDeviceFlowIpc,
+  createSigningKey,
+  jwksResponse,
+  userBearerClaims,
+  DesktopStateAdmissions,
+  DESKTOP_STATE_ROUTES,
+  DesktopStateService,
+  nodeDesktopStateFs,
+  systemDesktopStateClock,
+  worktreeIntentStagingKey,
+  ACCOUNT_PREFERENCE_KEYS,
+  EMAIL_BUCKETED_ACCOUNT_KEYS,
+  DesktopStateTestBridge,
+  DesktopStateTestMain,
+  freshAccountRecords,
+};
+
+export type {
+  IpcMainInvokeEvent,
+  AuthIdentityValidationResult,
+  AccountCredentialDeletion,
+  TokenStoreChange,
+  FileTokenStore,
+  WatchImpl,
+  DesktopStateIpcBridge,
+  BearerSigningKey,
+  DesktopStateFs,
+  DesktopStateLogger,
+  AuthService,
+  WorktreeStagingKey,
+  DesktopAccountRetirement,
+  DesktopAuthPresentation,
+  DesktopAuthSessionRefusalReason,
+  DesktopAuthSessionSetResult,
+  DesktopAuthSessionSnapshot,
+  DesktopAuthProjection,
+  DeviceFlowInvokeEvent,
+};
 
 vi.mock("electron", () => ({
   app: {
@@ -88,64 +161,71 @@ vi.mock("electron-log", () => ({
   },
 }));
 
-const VALIDATION_URL = "http://localhost:5005/api/v3/user/negotiated";
-const SURFACE = "traycer-gui-app:surface-host-selection";
-const SNAPSHOT_KEY = "traycer.auth.provisionalSession.v1";
-const TEST_TIMEOUT_MS = 30_000;
+vi.mock("@sentry/electron/main", () => ({
+  addBreadcrumb: vi.fn(),
+  captureException: vi.fn(),
+  captureMessage: vi.fn(),
+  init: vi.fn(),
+}));
 
-const ACCOUNT_A = {
+export const VALIDATION_URL = "http://localhost:5005/api/v3/user/negotiated";
+export const SURFACE = "traycer-gui-app:surface-host-selection";
+export const SNAPSHOT_KEY = "traycer.auth.provisionalSession.v1";
+export const TEST_TIMEOUT_MS = 30_000;
+
+export const ACCOUNT_A = {
   id: "user-1",
   email: "user-1@example.com",
   name: "user-1 display",
 };
 
-const ACCOUNT_B = {
+export const ACCOUNT_B = {
   id: "user-2",
   email: "user-2@example.com",
   name: "user-2 display",
 };
 
-const ACCOUNT_C = {
+export const ACCOUNT_C = {
   id: "user-3",
   email: "user-3@example.com",
   name: "user-3 display",
 };
 
-const PROFILE_A = {
+export const PROFILE_A = {
   userId: "user-1",
   userName: "user-1 display",
   email: "user-1@example.com",
 };
 
-const PROFILE_B = {
+export const PROFILE_B = {
   userId: "user-2",
   userName: "user-2 display",
   email: "user-2@example.com",
 };
 
-const quietLogger: DesktopStateLogger = {
+export const quietLogger: DesktopStateLogger = {
   info: () => undefined,
   warn: () => undefined,
   error: () => undefined,
 };
 
-interface NotifyGate {
+export interface NotifyGate {
   open: boolean;
 }
 
-interface WriteHold {
+export interface WriteHold {
   left: number;
   held: number;
   release: (() => void) | null;
 }
 
-interface HeldVerify {
+export interface HeldVerify {
   readonly token: string;
   readonly userId: string;
   resolve(reason: DesktopAuthSessionRefusalReason | null): void;
 }
 
-interface AuthBus {
+export interface AuthBus {
   readonly sets: DesktopAuthSessionSnapshot[];
   holdTokens: Set<string>;
   heldCount(): number;
@@ -153,15 +233,28 @@ interface AuthBus {
   releaseHolds(): void;
   emitInbound(snapshot: DesktopAuthSessionSnapshot): void;
   emitAccountRetired(retirement: DesktopAccountRetirement): void;
+  useMainTransport(
+    get: () => Promise<DesktopAuthProjection>,
+    set: (
+      snapshot: DesktopAuthSessionSnapshot,
+    ) => Promise<
+      DesktopAuthSessionSetResult | { readonly outcome: "superseded" }
+    >,
+  ): void;
+  publishProjection(projection: DesktopAuthProjection): void;
+  publishPresentation(presentation: DesktopAuthPresentation): void;
   api(): WindowAuthSession;
 }
 
-interface WindowAuthSession {
+export interface WindowAuthSession {
   get(): Promise<DesktopAuthProjection>;
   set(
     snapshot: DesktopAuthSessionSnapshot,
   ): Promise<DesktopAuthSessionSetResult | { readonly outcome: "superseded" }>;
-  onChange(handler: (snapshot: DesktopAuthSessionSnapshot) => void): {
+  onChange(handler: (snapshot: DesktopAuthProjection) => void): {
+    dispose(): void;
+  };
+  onPresentation?(handler: (presentation: DesktopAuthPresentation) => void): {
     dispose(): void;
   };
   onAccountRetired(handler: (retirement: DesktopAccountRetirement) => void): {
@@ -169,15 +262,16 @@ interface WindowAuthSession {
   };
 }
 
-interface OpenedWindow {
+export interface OpenedWindow {
   readonly service: AuthService;
   readonly auth: typeof import("@/stores/auth/auth-store");
   readonly surface: typeof import("@/stores/host/surface-host-selection-store");
+  readonly staging: typeof import("@/stores/worktree/worktree-intent-staging-store");
   readonly unmount: () => void;
   hearRetirement(listener: (accountId: string) => void): () => void;
 }
 
-interface Pair {
+export interface Pair {
   readonly host: MockRunnerHost;
   readonly main: DesktopStateTestMain;
   readonly session: DesktopAuthSession;
@@ -187,31 +281,39 @@ interface Pair {
   readonly file: FileBinding;
 }
 
-interface FileBinding {
+export interface FileBinding {
   readonly environment: string;
   readonly store: FileTokenStore;
   readonly gate: NotifyGate;
 }
 
-interface WindowFace {
+export interface WindowFace {
   readonly status: string;
   readonly userId: string | null;
 }
 
-let homeDir = "";
-let envSeq = 0;
-const pairs: Pair[] = [];
-const stores: FileTokenStore[] = [];
-const directories: string[] = [];
+export let homeDir = "";
+export let envSeq = 0;
+export const pairs: Pair[] = [];
+export const stores: FileTokenStore[] = [];
+export const directories: string[] = [];
 let restoreFetch: () => void = () => undefined;
 let restoreRemove: () => void = () => undefined;
+export const mutableHarness = {
+  get restoreFetch(): () => void {
+    return restoreFetch;
+  },
+  set restoreFetch(value: () => void) {
+    restoreFetch = value;
+  },
+};
 
-function nextEnvironment(): string {
+export function nextEnvironment(): string {
   envSeq += 1;
   return `fixup7-${String(envSeq)}`;
 }
 
-function makeHost(): MockRunnerHost {
+export function makeHost(): MockRunnerHost {
   return new MockRunnerHost({
     signInUrl:
       "https://auth.traycer.ai/sign-in?redirect_uri=traycer%3A%2F%2Fauth",
@@ -224,13 +326,13 @@ function makeHost(): MockRunnerHost {
   });
 }
 
-function requestUrl(input: RequestInfo | URL): string {
+export function requestUrl(input: RequestInfo | URL): string {
   if (typeof input === "string") return input;
   if (input instanceof URL) return input.toString();
   return input.url;
 }
 
-function installFetch(
+export function installFetch(
   handler: (
     input: RequestInfo | URL,
     init: RequestInit | undefined,
@@ -243,7 +345,7 @@ function installFetch(
   };
 }
 
-function profileResponse(userId: string): Response {
+export function profileResponse(userId: string): Response {
   return new Response(JSON.stringify(userPayload(userId)), {
     status: 200,
     headers: {
@@ -253,7 +355,7 @@ function profileResponse(userId: string): Response {
   });
 }
 
-function userPayload(userId: string): {
+export function userPayload(userId: string): {
   readonly user: {
     readonly id: string;
     readonly name: string;
@@ -323,7 +425,7 @@ function userPayload(userId: string): {
   };
 }
 
-function authorizationOf(init: RequestInit | undefined): string | null {
+export function authorizationOf(init: RequestInit | undefined): string | null {
   const headers = init?.headers;
   if (headers === undefined) return null;
   if (headers instanceof Headers) return headers.get("Authorization");
@@ -335,12 +437,12 @@ function authorizationOf(init: RequestInit | undefined): string | null {
   return typeof value === "string" ? value : null;
 }
 
-function userIdForAuthorization(authorization: string | null): string {
+export function userIdForAuthorization(authorization: string | null): string {
   if (authorization === "Bearer account-b-token") return "user-2";
   return "user-1";
 }
 
-function installProfileFetch(): () => void {
+export function installProfileFetch(): () => void {
   return installFetch((_input, init) =>
     Promise.resolve(
       profileResponse(userIdForAuthorization(authorizationOf(init))),
@@ -348,7 +450,46 @@ function installProfileFetch(): () => void {
   );
 }
 
-function installRejectingFetch(token: string): () => void {
+export function installDeviceFlowFetch(): () => void {
+  return installFetch((input) => {
+    const url = requestUrl(input);
+    if (url.endsWith("/api/v3/auth/device/authorize")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            device_code: "round-six-device-code",
+            user_code: "ROUND-SIX",
+            verification_uri: "https://traycer.test/device",
+            verification_uri_complete:
+              "https://traycer.test/device?code=ROUND-SIX",
+            expires_in: 600,
+            interval: 60,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+    }
+    if (url.endsWith("/api/v3/auth/device/token")) {
+      return Promise.resolve(new Response("{}", { status: 428 }));
+    }
+    return Promise.resolve(profileResponse("user-1"));
+  });
+}
+
+export function installMainBearerFetch(
+  signingKey: BearerSigningKey,
+): () => void {
+  return installFetch((input, init) => {
+    if (requestUrl(input) === "http://localhost:5005/api/jwks") {
+      return Promise.resolve(jwksResponse([signingKey.publicJwk]));
+    }
+    return Promise.resolve(
+      profileResponse(userIdForAuthorization(authorizationOf(init))),
+    );
+  });
+}
+
+export function installRejectingFetch(token: string): () => void {
   return installFetch((input, init) => {
     const authorization = authorizationOf(init);
     if (
@@ -363,7 +504,7 @@ function installRejectingFetch(token: string): () => void {
   });
 }
 
-function signedInSnapshot(
+export function signedInSnapshot(
   token: string,
   profile: DesktopAuthSessionSnapshot["profile"],
 ): DesktopAuthSessionSnapshot {
@@ -375,7 +516,7 @@ function signedInSnapshot(
   };
 }
 
-function refusalFor(
+export function refusalFor(
   token: string,
   userId: string,
   holds: HeldVerify[],
@@ -390,7 +531,7 @@ function refusalFor(
   });
 }
 
-async function acceptCredentialSet(
+export async function acceptCredentialSet(
   session: DesktopAuthSession,
   snapshot: DesktopAuthSessionSnapshot,
   holds: HeldVerify[],
@@ -416,9 +557,10 @@ async function acceptCredentialSet(
   };
 }
 
-function createBus(session: DesktopAuthSession): AuthBus {
-  const changeHandlers = new Set<
-    (snapshot: DesktopAuthSessionSnapshot) => void
+export function createBus(session: DesktopAuthSession): AuthBus {
+  const changeHandlers = new Set<(snapshot: DesktopAuthProjection) => void>();
+  const presentationHandlers = new Set<
+    (presentation: DesktopAuthPresentation) => void
   >();
   const accountRetiredHandlers = new Set<
     (retirement: DesktopAccountRetirement) => void
@@ -427,23 +569,39 @@ function createBus(session: DesktopAuthSession): AuthBus {
   const sets: DesktopAuthSessionSnapshot[] = [];
   const holdTokens = new Set<string>();
   let pendingSets = 0;
-  session.on("change", (snapshot) => {
-    for (const handler of changeHandlers) handler(snapshot);
+  let listenToMainSession = true;
+  let mainGet: (() => Promise<DesktopAuthProjection>) | null = null;
+  let mainSet:
+    | ((
+        snapshot: DesktopAuthSessionSnapshot,
+      ) => Promise<
+        DesktopAuthSessionSetResult | { readonly outcome: "superseded" }
+      >)
+    | null = null;
+  session.on("change", () => {
+    if (!listenToMainSession) return;
+    const projection = session.getProjection();
+    for (const handler of changeHandlers) handler(projection);
   });
   const api = (): WindowAuthSession => ({
-    get: () => Promise.resolve(session.get()),
+    get: () => mainGet?.() ?? Promise.resolve(session.getProjection()),
     set: (snapshot) => {
       sets.push(snapshot);
       pendingSets += 1;
-      return acceptCredentialSet(session, snapshot, holds, holdTokens).finally(
-        () => {
-          pendingSets -= 1;
-        },
-      );
+      const pending =
+        mainSet?.(snapshot) ??
+        acceptCredentialSet(session, snapshot, holds, holdTokens);
+      return pending.finally(() => {
+        pendingSets -= 1;
+      });
     },
     onChange: (handler) => {
       changeHandlers.add(handler);
       return { dispose: () => changeHandlers.delete(handler) };
+    },
+    onPresentation: (handler) => {
+      presentationHandlers.add(handler);
+      return { dispose: () => presentationHandlers.delete(handler) };
     },
     onAccountRetired: (handler) => {
       accountRetiredHandlers.add(handler);
@@ -460,20 +618,36 @@ function createBus(session: DesktopAuthSession): AuthBus {
       for (const hold of pending) hold.resolve(null);
     },
     emitInbound: (snapshot) => {
-      for (const handler of changeHandlers) handler(snapshot);
+      for (const handler of changeHandlers) {
+        handler({
+          ...session.getProjection(),
+          ...snapshot,
+        });
+      }
     },
     emitAccountRetired: (retirement) => {
       for (const handler of accountRetiredHandlers) handler(retirement);
+    },
+    useMainTransport: (get, set) => {
+      listenToMainSession = false;
+      mainGet = get;
+      mainSet = set;
+    },
+    publishProjection: (projection) => {
+      for (const handler of changeHandlers) handler(projection);
+    },
+    publishPresentation: (presentation) => {
+      for (const handler of presentationHandlers) handler(presentation);
     },
     api,
   };
 }
 
-function recordingWatch(): WatchImpl {
+export function recordingWatch(): WatchImpl {
   return (dir) => watch(dir, () => undefined);
 }
 
-async function openFileStore(
+export async function openFileStore(
   environment: string,
   realWatcher: boolean,
 ): Promise<FileTokenStore> {
@@ -488,7 +662,7 @@ async function openFileStore(
   return store;
 }
 
-function attachFileStore(
+export function attachFileStore(
   host: MockRunnerHost,
   store: FileTokenStore,
   gate: NotifyGate,
@@ -514,7 +688,7 @@ function attachFileStore(
   };
 }
 
-async function bindFile(
+export async function bindFile(
   host: MockRunnerHost,
   realWatcher: boolean,
 ): Promise<FileBinding> {
@@ -525,11 +699,11 @@ async function bindFile(
   return { environment, store, gate };
 }
 
-function nextCredentialChange(store: FileTokenStore): Promise<void> {
+export function nextCredentialChange(store: FileTokenStore): Promise<void> {
   return nextCredentialStoreChange(store).then(() => undefined);
 }
 
-function nextCredentialStoreChange(
+export function nextCredentialStoreChange(
   store: FileTokenStore,
 ): Promise<TokenStoreChange> {
   return new Promise((resolve) => {
@@ -541,7 +715,7 @@ function nextCredentialStoreChange(
   });
 }
 
-async function removeOutside(pair: Pair): Promise<void> {
+export async function removeOutside(pair: Pair): Promise<void> {
   const changed = nextCredentialChange(pair.file.store);
   await unlink(cliCredentialsPath(pair.file.environment));
   await changed;
@@ -550,7 +724,7 @@ async function removeOutside(pair: Pair): Promise<void> {
   });
 }
 
-function windowFace(window: OpenedWindow): WindowFace {
+export function windowFace(window: OpenedWindow): WindowFace {
   const state = window.auth.useAuthStore.getState();
   return {
     status: state.status,
@@ -558,26 +732,28 @@ function windowFace(window: OpenedWindow): WindowFace {
   };
 }
 
-function browserPrincipal(session: DesktopAuthSession): string | null {
+export function browserPrincipal(session: DesktopAuthSession): string | null {
   const current = session.get();
   if (!current.verified || current.token === null) return null;
   return current.profile?.userId ?? null;
 }
 
-function trayUserId(session: DesktopAuthSession): string | null {
+export function trayUserId(session: DesktopAuthSession): string | null {
   const current = session.get();
   if (current.status !== "signed-in") return null;
   return current.profile?.userId ?? null;
 }
 
-function objectField(value: unknown, key: string): unknown {
+export function objectField(value: unknown, key: string): unknown {
   if (typeof value !== "object" || value === null) return null;
   if (!Object.hasOwn(value, key)) return null;
   const descriptor = Object.getOwnPropertyDescriptor(value, key);
   return descriptor === undefined ? null : descriptor.value;
 }
 
-function authSnapshot(value: unknown): DesktopAuthSessionSnapshot | null {
+export function authSnapshot(
+  value: unknown,
+): DesktopAuthSessionSnapshot | null {
   const status = objectField(value, "status");
   const token = objectField(value, "token");
   const profile = objectField(value, "profile");
@@ -613,7 +789,18 @@ function authSnapshot(value: unknown): DesktopAuthSessionSnapshot | null {
   };
 }
 
-async function credentialsUser(environment: string): Promise<string | null> {
+export function authProjection(
+  value: unknown,
+  fallback: DesktopAuthProjection,
+): DesktopAuthProjection | null {
+  const snapshot = authSnapshot(value);
+  if (snapshot === null) return null;
+  return { ...fallback, ...snapshot };
+}
+
+export async function credentialsUser(
+  environment: string,
+): Promise<string | null> {
   try {
     const text = await readFile(cliCredentialsPath(environment), "utf8");
     const id = objectField(objectField(JSON.parse(text), "user"), "id");
@@ -623,7 +810,7 @@ async function credentialsUser(environment: string): Promise<string | null> {
   }
 }
 
-async function seedDistinct(
+export async function seedDistinct(
   main: DesktopStateTestMain,
   accountId: string,
   label: string,
@@ -643,7 +830,7 @@ async function seedDistinct(
   }
 }
 
-async function openWindow(
+export async function openWindow(
   host: MockRunnerHost,
   preferenceBridge: DesktopStateTestBridge,
   authSession: WindowAuthSession,
@@ -662,7 +849,9 @@ async function openWindow(
   return mountWindow(host, preferenceBridge, slot, true);
 }
 
-async function openWebWindow(host: MockRunnerHost): Promise<OpenedWindow> {
+export async function openWebWindow(
+  host: MockRunnerHost,
+): Promise<OpenedWindow> {
   vi.resetModules();
   const slot: { service: AuthService | null } = { service: null };
   vi.doMock("@/lib/host", () => ({
@@ -674,7 +863,7 @@ async function openWebWindow(host: MockRunnerHost): Promise<OpenedWindow> {
   return mountWindow(host, null, slot, false);
 }
 
-async function mountWindow(
+export async function mountWindow(
   host: MockRunnerHost,
   preferenceBridge: DesktopStateTestBridge | null,
   slot: { service: AuthService | null },
@@ -685,6 +874,8 @@ async function mountWindow(
   const storage = await import("@/lib/persist/preference-storage");
   const edge = await import("@/providers/account-preference-edge");
   const surface = await import("@/stores/host/surface-host-selection-store");
+  const staging =
+    await import("@/stores/worktree/worktree-intent-staging-store");
   const retirement = await import("@/lib/persist/named-account-retirement");
   const stagingBridge =
     await import("@/providers/worktree-intent-staging-persist-lifecycle-bridge");
@@ -721,6 +912,7 @@ async function mountWindow(
     service,
     auth,
     surface,
+    staging,
     unmount: () => {
       stopEdge();
       view?.unmount();
@@ -731,7 +923,7 @@ async function mountWindow(
   };
 }
 
-async function bootPair(
+export async function bootPair(
   token: string | null,
   identity: {
     readonly id: string;
@@ -739,13 +931,13 @@ async function bootPair(
     readonly name: string;
   } | null,
   profile: DesktopAuthSessionSnapshot["profile"],
-  realWatcher: boolean,
+  options: { realWatcher: boolean; serviceFs?: DesktopStateFs },
 ): Promise<Pair> {
   if ((token === null) !== (identity === null)) {
     throw new Error("a boot credential needs both its token and identity");
   }
   const host = makeHost();
-  const file = await bindFile(host, realWatcher);
+  const file = await bindFile(host, options.realWatcher);
   if (token !== null && identity !== null) {
     await host.tokenStore.signIn(
       { token, refreshToken: `${token}-refresh` },
@@ -754,7 +946,10 @@ async function bootPair(
   }
   const session = new DesktopAuthSession();
   if (token !== null) session.set(signedInSnapshot(token, profile));
-  const main = await DesktopStateTestMain.createWithSession(session);
+  const main = await DesktopStateTestMain.createWithSessionAndFs(
+    session,
+    options.serviceFs ?? nodeDesktopStateFs,
+  );
   await seedDistinct(main, "user-1", "saved-a");
   await seedDistinct(main, "user-2", "saved-b");
   const bus = createBus(session);
@@ -782,15 +977,19 @@ async function bootPair(
   return pair;
 }
 
-async function bootOnA(): Promise<Pair> {
-  return bootPair("account-a-token", ACCOUNT_A, PROFILE_A, false);
+export async function bootOnA(): Promise<Pair> {
+  return bootPair("account-a-token", ACCOUNT_A, PROFILE_A, {
+    realWatcher: false,
+  });
 }
 
-async function bootOnB(): Promise<Pair> {
-  return bootPair("account-b-token", ACCOUNT_B, PROFILE_B, false);
+export async function bootOnB(): Promise<Pair> {
+  return bootPair("account-b-token", ACCOUNT_B, PROFILE_B, {
+    realWatcher: false,
+  });
 }
 
-async function waitUntilHeld(
+export async function waitUntilHeld(
   bus: AuthBus,
   window: OpenedWindow,
   token: string,
@@ -801,13 +1000,13 @@ async function waitUntilHeld(
   });
 }
 
-async function waitInflight(bus: AuthBus): Promise<void> {
+export async function waitInflight(bus: AuthBus): Promise<void> {
   await vi.waitFor(() => {
     expect(bus.inflight()).toBe(0);
   });
 }
 
-async function beginSignIn(
+export async function beginSignIn(
   window: OpenedWindow,
   host: MockRunnerHost,
   token: string,
@@ -820,7 +1019,7 @@ async function beginSignIn(
   });
 }
 
-async function signInAs(
+export async function signInAs(
   window: OpenedWindow,
   host: MockRunnerHost,
   token: string,
@@ -831,20 +1030,44 @@ async function signInAs(
   });
 }
 
-function stage(accountId: string, label: string): string {
+export function stage(accountId: string, label: string): string {
   const key = worktreeIntentStagingKey(accountId);
   localStorage.setItem(key, label);
   return key;
 }
 
-function surfacePick(label: string): {
+export const MOUNTED_STAGING_SLOT: WorktreeStagingKey = {
+  surface: "landing",
+  hostId: "round-six-host",
+  draftId: "account-retirement",
+};
+
+export function stageMounted(
+  window: OpenedWindow,
+  workspacePath: string,
+): void {
+  window.staging.useWorktreeIntentStagingStore
+    .getState()
+    .stageEntry(MOUNTED_STAGING_SLOT, {
+      kind: "local",
+      workspacePath,
+      repoIdentifier: null,
+      isPrimary: true,
+    });
+}
+
+export function mountedStaging(window: OpenedWindow): unknown {
+  return window.staging.readStagedWorktreeIntent(MOUNTED_STAGING_SLOT);
+}
+
+export function surfacePick(label: string): {
   readonly version: number;
   readonly state: { readonly selections: { readonly surface: string } };
 } {
   return { version: 1, state: { selections: { surface: label } } };
 }
 
-async function accountPresent(
+export async function accountPresent(
   main: DesktopStateTestMain,
   accountId: string,
 ): Promise<boolean> {
@@ -857,7 +1080,7 @@ async function accountPresent(
   return true;
 }
 
-async function replaceFileWithB(
+export async function replaceFileWithB(
   pair: Pair,
   suppressChange: boolean,
 ): Promise<void> {
@@ -869,7 +1092,7 @@ async function replaceFileWithB(
   pair.file.gate.open = true;
 }
 
-function throwOnRemove(key: string): () => void {
+export function throwOnRemove(key: string): () => void {
   const storage = globalThis.localStorage;
   const original = storage.removeItem.bind(storage);
   Object.defineProperty(storage, "removeItem", {
@@ -887,7 +1110,7 @@ function throwOnRemove(key: string): () => void {
   };
 }
 
-function seedProvisional(host: MockRunnerHost, userId: string): void {
+export function seedProvisional(host: MockRunnerHost, userId: string): void {
   const user = authenticatedUserResponseRecordV100.schema.parse(
     userPayload(userId),
   );
@@ -901,7 +1124,7 @@ function seedProvisional(host: MockRunnerHost, userId: string): void {
   );
 }
 
-function holdingFs(hold: WriteHold): DesktopStateFs {
+export function holdingFs(hold: WriteHold): DesktopStateFs {
   return {
     mkdir: (path) => nodeDesktopStateFs.mkdir(path),
     readdir: (path) => nodeDesktopStateFs.readdir(path),
@@ -913,7 +1136,7 @@ function holdingFs(hold: WriteHold): DesktopStateFs {
   };
 }
 
-async function heldWrite(
+export async function heldWrite(
   hold: WriteHold,
   path: string,
   data: string,
@@ -929,14 +1152,14 @@ async function heldWrite(
   await nodeDesktopStateFs.writeFile(path, data);
 }
 
-function releaseHold(hold: WriteHold): void {
+export function releaseHold(hold: WriteHold): void {
   const release = hold.release;
   if (release === null) throw new Error("desktop-state write was not held");
   hold.release = null;
   release();
 }
 
-async function readDirectorySurface(
+export async function readDirectorySurface(
   directory: string,
   accountId: string,
 ): Promise<unknown> {
@@ -961,7 +1184,7 @@ async function readDirectorySurface(
   return value;
 }
 
-describe("main owns retirement", () => {
+export function setupMainRetirementSuite(): void {
   beforeAll(() => {
     homeDir = mkdtempSync(join(tmpdir(), "traycer-fixup7-home-"));
     sandboxHome(homeDir);
@@ -1002,892 +1225,9 @@ describe("main owns retirement", () => {
   afterAll(() => {
     if (homeDir.length > 0) rmSync(homeDir, { recursive: true, force: true });
   });
+}
 
-  it(
-    "1. a held A set then a sign-out of B retires B, and a sign-out of A leaves B's file",
-    async () => {
-      await heldSetSignOutOfB();
-      await signOutOfAWhileFileHoldsB();
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "1b. main retires A after the last renderer closes before delete reply",
-    async () => {
-      const pair = await bootOnA();
-      const dispose = registerDesktopStateRemovalIpc(pair);
-      const disposeAuthInvoke = registerAuthTokenStoreInvokes(pair);
-      const deleteA = pair.host.tokenStore.deleteIfAccount.bind(
-        pair.host.tokenStore,
-      );
-      const deleteReply = Promise.withResolvers<void>();
-      const deleteCommitted =
-        Promise.withResolvers<AccountCredentialDeletion>();
-      pair.host.tokenStore.deleteIfAccount = async (accountId) => {
-        const result = await deleteA(accountId);
-        deleteCommitted.resolve(result);
-        await deleteReply.promise;
-        return result;
-      };
-      let signOut: Promise<boolean> | null = null;
-      try {
-        pair.file.gate.open = false;
-        pair.second.unmount();
-        const pendingSignOut = pair.first.service.signOut();
-        signOut = pendingSignOut;
-        await expect(deleteCommitted.promise).resolves.toEqual({
-          kind: "deleted",
-          accountId: "user-1",
-          token: "account-a-token",
-        });
-        pair.first.unmount();
-
-        await vi.waitFor(async () => {
-          expect(pair.session.get().status).toBe("signed-out");
-          expect(browserPrincipal(pair.session)).toBeNull();
-          expect(trayUserId(pair.session)).toBeNull();
-          expect(await credentialsUser(pair.file.environment)).toBeNull();
-          expect(await accountPresent(pair.main, "user-1")).toBe(false);
-        });
-        expect(await accountPresent(pair.main, "user-2")).toBe(true);
-        deleteReply.resolve();
-        await expect(pendingSignOut).resolves.toBe(false);
-      } finally {
-        deleteReply.resolve();
-        if (signOut !== null) await signOut.catch(() => false);
-        disposeAuthInvoke();
-        dispose();
-      }
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "1c. an empty-file rotate after B was observed leaves A's records intact",
-    async () => {
-      const pair = await bootPair(
-        "account-a-token",
-        ACCOUNT_A,
-        PROFILE_A,
-        true,
-      );
-      const dispose = registerDesktopStateRemovalIpc(pair);
-      const stagedA = stage("user-1", "staged-a");
-      pair.file.gate.open = false;
-      try {
-        const observedB = nextCredentialChange(pair.file.store);
-        await pair.file.store.signIn(
-          { token: "account-b-token", refreshToken: "account-b-refresh" },
-          ACCOUNT_B,
-        );
-        await observedB;
-        expect(await credentialsUser(pair.file.environment)).toBe("user-2");
-        expect(windowFace(pair.first).userId).toBe("user-1");
-
-        const observedRemoval = nextCredentialChange(pair.file.store);
-        await unlink(cliCredentialsPath(pair.file.environment));
-        await observedRemoval;
-        await vi.waitFor(async () => {
-          expect(await accountPresent(pair.main, "user-2")).toBe(false);
-        });
-
-        restoreFetch();
-        restoreFetch = installRejectingFetch("account-a-token");
-        const rotateCompleted = Promise.withResolvers<string>();
-        const rotate = pair.host.tokenStore.rotate.bind(pair.host.tokenStore);
-        pair.host.tokenStore.rotate = async (expected) => {
-          const result = await rotate(expected);
-          if (expected.token === "account-a-token") {
-            rotateCompleted.resolve(result.outcome);
-          }
-          return result;
-        };
-        await pair.first.service.fetchAuthenticatedUser().catch(() => null);
-        await expect(rotateCompleted.promise).resolves.toBe("deleted");
-        await pair.main.flush();
-
-        expect(await accountPresent(pair.main, "user-1")).toBe(true);
-        expect(
-          await readDirectorySurface(pair.main.directory, "user-1"),
-        ).toEqual(surfacePick("saved-a"));
-        expect(localStorage.getItem(stagedA)).toBe("staged-a");
-        expect(pair.session.get().token).toBe("account-a-token");
-        expect(browserPrincipal(pair.session)).toBe("user-1");
-        expect(trayUserId(pair.session)).toBe("user-1");
-        expect(windowFace(pair.first).userId).toBe("user-1");
-        expect(windowFace(pair.second).userId).toBe("user-1");
-      } finally {
-        dispose();
-      }
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "preservation. deleteIfToken undo leaves A records and staging intact",
-    async () => {
-      const pair = await bootPair(
-        "account-a-token",
-        ACCOUNT_A,
-        PROFILE_A,
-        true,
-      );
-      const dispose = registerDesktopStateRemovalIpc(pair);
-      const stagedA = stage("user-1", "staged-a");
-      const savedA2 = nextCredentialStoreChange(pair.file.store);
-      const saveLanded = Promise.withResolvers<void>();
-      const releaseSave = Promise.withResolvers<void>();
-      const undoCompleted = Promise.withResolvers<"deleted" | "kept">();
-      const signIn = pair.host.tokenStore.signIn.bind(pair.host.tokenStore);
-      const deleteIfToken = pair.host.tokenStore.deleteIfToken.bind(
-        pair.host.tokenStore,
-      );
-      pair.host.tokenStore.signIn = async (tokens, identity) => {
-        const result = await signIn(tokens, identity);
-        if (tokens.token === "superseded-a2-token") {
-          saveLanded.resolve();
-          await releaseSave.promise;
-        }
-        return result;
-      };
-      pair.host.tokenStore.deleteIfToken = async (token) => {
-        const result = await deleteIfToken(token);
-        if (token === "superseded-a2-token") undoCompleted.resolve(result);
-        return result;
-      };
-      try {
-        await beginSignIn(pair.first, pair.host, "superseded-a2-token");
-        await saveLanded.promise;
-        await expect(savedA2).resolves.toMatchObject({
-          present: true,
-          userId: "user-1",
-        });
-        pair.host.deviceFlow.nextAuthorization = null;
-        await pair.first.service.signIn();
-        const absentA2 = nextCredentialStoreChange(pair.file.store);
-
-        releaseSave.resolve();
-        await expect(undoCompleted.promise).resolves.toBe("deleted");
-        await expect(absentA2).resolves.toMatchObject({ present: false });
-        await pair.main.flush();
-
-        expect(await accountPresent(pair.main, "user-1")).toBe(true);
-        expect(
-          await readDirectorySurface(pair.main.directory, "user-1"),
-        ).toEqual(surfacePick("saved-a"));
-        expect(localStorage.getItem(stagedA)).toBe("staged-a");
-        expect(await credentialsUser(pair.file.environment)).toBeNull();
-      } finally {
-        releaseSave.resolve();
-        dispose();
-      }
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "preservation. a coalesced CLI logout and A re-entry do not retire A",
-    async () => {
-      const pair = await bootPair(
-        "account-a-token",
-        ACCOUNT_A,
-        PROFILE_A,
-        true,
-      );
-      const dispose = registerDesktopStateRemovalIpc(pair);
-      const stagedA = stage("user-1", "staged-a");
-      try {
-        const saved = await pair.file.store.get();
-        if (saved === null) throw new Error("A credentials were not saved");
-        const changed = nextCredentialStoreChange(pair.file.store);
-        const credentialPath = cliCredentialsPath(pair.file.environment);
-        unlinkSync(credentialPath);
-        writeFileSync(
-          credentialPath,
-          JSON.stringify({
-            ...saved,
-            token: "account-a2-token",
-            refreshToken: "account-a2-refresh",
-            savedAt: new Date().toISOString(),
-          }),
-          { encoding: "utf8" },
-        );
-        await expect(changed).resolves.toMatchObject({
-          present: true,
-          userId: "user-1",
-        });
-        await vi.waitFor(() => {
-          expect(pair.session.get().token).toBe("account-a2-token");
-          expect(windowFace(pair.first).userId).toBe("user-1");
-          expect(windowFace(pair.second).userId).toBe("user-1");
-        });
-        await pair.main.flush();
-
-        expect(await accountPresent(pair.main, "user-1")).toBe(true);
-        expect(
-          await readDirectorySurface(pair.main.directory, "user-1"),
-        ).toEqual(surfacePick("saved-a"));
-        expect(localStorage.getItem(stagedA)).toBe("staged-a");
-      } finally {
-        dispose();
-      }
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "2. removing held A at the store fences it while committed B stays live",
-    async () => {
-      const pair = await bootOnB();
-      const dispose = registerDesktopStateRemovalIpc(pair);
-      try {
-        pair.bus.holdTokens.add("fresh-a-token");
-        await beginSignIn(pair.first, pair.host, "fresh-a-token");
-        await waitUntilHeld(pair.bus, pair.first, "fresh-a-token");
-        await pair.file.store.deleteIfAccount("user-1");
-        pair.bus.releaseHolds();
-        await waitInflight(pair.bus);
-        expect(pair.session.get().token).toBe("account-b-token");
-        expect(browserPrincipal(pair.session)).toBe("user-2");
-        expect(trayUserId(pair.session)).toBe("user-2");
-        expect(windowFace(pair.first).userId).toBe("user-2");
-        expect(windowFace(pair.second).userId).toBe("user-2");
-        expect(await credentialsUser(pair.file.environment)).toBeNull();
-        expect(await accountPresent(pair.main, "user-2")).toBe(true);
-        expect(await accountPresent(pair.main, "user-1")).toBe(false);
-      } finally {
-        dispose();
-      }
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "2b. removing A1 while B verification is pending preserves B",
-    async () => {
-      const built = await openHeldLane();
-      try {
-        const blocking = built.bridge.saveConfirmed({
-          requestId: "hold-before-pending-b",
-          id: { key: SURFACE, accountId: "user-1" },
-          value: surfacePick("held-a1-write"),
-          admissionId: built.admissions.current().admissionId,
-          baseRevision: built.revision,
-        });
-        await vi.waitFor(() => {
-          expect(built.hold.held).toBe(1);
-        });
-        await built.file.store.deleteIfAccount("user-1");
-        await built.file.store.signIn(
-          { token: "account-b-token", refreshToken: "account-b-refresh" },
-          ACCOUNT_B,
-        );
-        built.bus.holdTokens.add("account-b-token");
-        const pendingB = built.bus
-          .api()
-          .set(signedInSnapshot("account-b-token", PROFILE_B));
-        await vi.waitFor(() => {
-          expect(built.bus.heldCount()).toBeGreaterThan(0);
-        });
-        releaseHold(built.hold);
-        await blocking;
-        await built.service.flush();
-        built.bus.releaseHolds();
-        const result = await pendingB;
-        await built.service.flush();
-
-        expect(result).toMatchObject({ outcome: "accepted" });
-        expect(built.session.get().token).toBe("account-b-token");
-        expect(built.session.get().profile?.userId).toBe("user-2");
-        expect(await credentialsUser(built.file.environment)).toBe("user-2");
-        expect(
-          await readDirectorySurface(built.directory, "user-1"),
-        ).toBeNull();
-        expect(await readDirectorySurface(built.directory, "user-2")).toEqual(
-          surfacePick("saved-b"),
-        );
-      } finally {
-        built.disposeRemovalIpc();
-      }
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "3. sign-out removes a pending first device credential",
-    async () => {
-      const pair = await bootPair(null, null, null, false);
-      const dispose = registerDesktopStateRemovalIpc(pair);
-      pair.bus.holdTokens.add("first-a-token");
-      try {
-        await beginSignIn(pair.first, pair.host, "first-a-token");
-        await waitUntilHeld(pair.bus, pair.first, "first-a-token");
-        expect(pair.session.get().status).toBe("signed-out");
-        expect(await credentialsUser(pair.file.environment)).toBe("user-1");
-
-        expect(await pair.first.service.signOut()).toBe(true);
-        expect(await credentialsUser(pair.file.environment)).toBeNull();
-        pair.bus.releaseHolds();
-        await waitInflight(pair.bus);
-
-        expect(pair.session.get().status).toBe("signed-out");
-        expect(pair.session.get().token).toBeNull();
-        expect(windowFace(pair.first).status).toBe("signed-out");
-        expect(windowFace(pair.second).status).toBe("signed-out");
-        expect(await accountPresent(pair.main, "user-1")).toBe(false);
-        expect(
-          localStorage.getItem(worktreeIntentStagingKey("user-1")),
-        ).toBeNull();
-      } finally {
-        pair.bus.releaseHolds();
-        dispose();
-      }
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "3b. cancelling a pending B sign-in does not restore displaced A over C",
-    async () => {
-      const pair = await bootOnA();
-      const disposeAuthInvoke = registerAuthTokenStoreInvokes(pair);
-      pair.bus.holdTokens.add("account-b-token");
-      try {
-        await beginSignIn(pair.first, pair.host, "account-b-token");
-        await waitUntilHeld(pair.bus, pair.first, "account-b-token");
-        await pair.file.store.signIn(
-          { token: "account-c-token", refreshToken: "account-c-refresh" },
-          ACCOUNT_C,
-        );
-
-        await pair.first.service.signOut();
-        pair.bus.releaseHolds();
-        await waitInflight(pair.bus);
-        expect(await pair.file.store.get()).toMatchObject({
-          token: "account-c-token",
-          refreshToken: "account-c-refresh",
-          user: ACCOUNT_C,
-        });
-        expect(pair.session.get().token).toBe("account-c-token");
-      } finally {
-        pair.bus.releaseHolds();
-        disposeAuthInvoke();
-      }
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "3c. signing out pending A1 removes the current same-account A2 pair",
-    async () => {
-      const pair = await bootOnA();
-      const dispose = registerDesktopStateRemovalIpc(pair);
-      const disposeAuthInvoke = registerAuthTokenStoreInvokes(pair);
-      pair.file.gate.open = false;
-      pair.bus.holdTokens.add("account-a1-token");
-      try {
-        await beginSignIn(pair.first, pair.host, "account-a1-token");
-        await waitUntilHeld(pair.bus, pair.first, "account-a1-token");
-        expect(await credentialsUser(pair.file.environment)).toBe("user-1");
-
-        await pair.file.store.signIn(
-          { token: "account-a2-token", refreshToken: "account-a2-refresh" },
-          ACCOUNT_A,
-        );
-        expect(await pair.file.store.get()).toMatchObject({
-          token: "account-a2-token",
-          refreshToken: "account-a2-refresh",
-          user: ACCOUNT_A,
-        });
-
-        await expect(pair.first.service.signOut()).resolves.toBe(true);
-        expect(await credentialsUser(pair.file.environment)).toBeNull();
-        pair.bus.releaseHolds();
-        await waitInflight(pair.bus);
-        await vi.waitFor(async () => {
-          expect(pair.session.get().status).toBe("signed-out");
-          expect(windowFace(pair.first).status).toBe("signed-out");
-          expect(await accountPresent(pair.main, "user-1")).toBe(false);
-        });
-        expect(pair.session.get().token).toBeNull();
-        expect(await pair.file.store.get()).toBeNull();
-        expect(await accountPresent(pair.main, "user-2")).toBe(true);
-      } finally {
-        pair.bus.releaseHolds();
-        disposeAuthInvoke();
-        dispose();
-      }
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "3d. cancelling B restores the latest displaced A refresh pair",
-    async () => {
-      const pair = await bootOnA();
-      const dispose = registerDesktopStateRemovalIpc(pair);
-      const disposeAuthInvoke = registerAuthTokenStoreInvokes(pair);
-      pair.file.gate.open = false;
-      pair.bus.holdTokens.add("account-b-token");
-      try {
-        await pair.file.store.signIn(
-          { token: "account-a2-token", refreshToken: "account-a2-refresh" },
-          ACCOUNT_A,
-        );
-        await beginSignIn(pair.first, pair.host, "account-b-token");
-        await waitUntilHeld(pair.bus, pair.first, "account-b-token");
-
-        await pair.first.service.signOut();
-        pair.bus.releaseHolds();
-        await waitInflight(pair.bus);
-
-        expect(await pair.file.store.get()).toMatchObject({
-          token: "account-a2-token",
-          refreshToken: "account-a2-refresh",
-          user: ACCOUNT_A,
-        });
-        expect(await credentialsUser(pair.file.environment)).toBe("user-1");
-        expect(pair.session.get().token).not.toBe("account-a-token");
-      } finally {
-        pair.bus.releaseHolds();
-        disposeAuthInvoke();
-        dispose();
-      }
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "3. a queued A1 removal renews committed A2 and rejects the old admission",
-    async () => {
-      const observed = await runQueuedRetirement();
-      expect(observed.surface).toBeNull();
-      expect(observed.reloadedSurface).toBeNull();
-      expect(observed.admissionId).toBeGreaterThan(observed.admittedId);
-      expect(observed.sessionStatus).toBe("signed-in");
-      expect(observed.sessionUserId).toBe("user-1");
-      expect(observed.sessionToken).toBe("account-a2-token");
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "4. an outside delete after a provisional A boot retires A without a window predecessor",
-    async () => {
-      const pair = await bootProvisionalA();
-      const dispose = registerDesktopStateRemovalIpc(pair);
-      try {
-        const changed = nextCredentialChange(pair.file.store);
-        await unlink(cliCredentialsPath(pair.file.environment));
-        await changed;
-        await vi.waitFor(() => {
-          expect(windowFace(pair.first).status).toBe("signed-out");
-        });
-        expect(pair.session.get().status).toBe("signed-out");
-        expect(pair.session.get().profile).toBeNull();
-        expect(browserPrincipal(pair.session)).toBeNull();
-        expect(trayUserId(pair.session)).toBeNull();
-        expect(await accountPresent(pair.main, "user-1")).toBe(false);
-        expect(await credentialsUser(pair.file.environment)).toBeNull();
-      } finally {
-        dispose();
-      }
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "4b. malformed credentials are unavailable, then an outside removal retires A",
-    async () => {
-      const pair = await bootPair(
-        "account-a-token",
-        ACCOUNT_A,
-        PROFILE_A,
-        true,
-      );
-      const dispose = registerDesktopStateRemovalIpc(pair);
-      try {
-        pair.file.gate.open = false;
-        const malformedRead = nextCredentialChange(pair.file.store);
-        await writeFile(cliCredentialsPath(pair.file.environment), "{", "utf8");
-        await malformedRead;
-        expect(pair.session.get().status).toBe("signed-in");
-        expect(pair.session.get().profile?.userId).toBe("user-1");
-        expect(await accountPresent(pair.main, "user-1")).toBe(true);
-
-        await pair.file.store.signIn(
-          { token: "repaired-a-token", refreshToken: "repaired-a-refresh" },
-          ACCOUNT_A,
-        );
-        const missingRead = nextCredentialChange(pair.file.store);
-        await unlink(cliCredentialsPath(pair.file.environment));
-        await missingRead;
-        await vi.waitFor(() => {
-          expect(pair.session.get().status).toBe("signed-out");
-        });
-        expect(pair.session.get().profile).toBeNull();
-        expect(browserPrincipal(pair.session)).toBeNull();
-        expect(trayUserId(pair.session)).toBeNull();
-        expect(await accountPresent(pair.main, "user-1")).toBe(false);
-        expect(await credentialsUser(pair.file.environment)).toBeNull();
-      } finally {
-        dispose();
-      }
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "4c. a quarantined A credential is unavailable but does not retire A",
-    async () => {
-      const pair = await bootPair(
-        "account-a-token",
-        ACCOUNT_A,
-        PROFILE_A,
-        true,
-      );
-      const dispose = registerDesktopStateRemovalIpc(pair);
-      try {
-        const credentialPath = cliCredentialsPath(pair.file.environment);
-        const bytes = await readFile(credentialPath, "utf8");
-        await writeFile(
-          `${credentialPath}.quarantine.json`,
-          JSON.stringify({
-            tokenDigests: [
-              createHash("sha256")
-                .update("account-a-token", "utf8")
-                .digest("hex"),
-            ],
-          }),
-          "utf8",
-        );
-        const observed = nextCredentialChange(pair.file.store);
-        await writeFile(credentialPath, bytes, "utf8");
-        await observed;
-
-        await expect(pair.file.store.get()).rejects.toThrow(
-          "credentials file is unavailable",
-        );
-        await pair.main.flush();
-        expect(await credentialsUser(pair.file.environment)).toBe("user-1");
-        expect(pair.session.get().status).toBe("signed-in");
-        expect(pair.session.get().token).toBe("account-a-token");
-        expect(browserPrincipal(pair.session)).toBe("user-1");
-        expect(await accountPresent(pair.main, "user-1")).toBe(true);
-        expect(await accountPresent(pair.main, "user-2")).toBe(true);
-      } finally {
-        dispose();
-      }
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "5. a late B validation cannot replace C after the file adopts C",
-    async () => {
-      const observed = await lateBValidationCannotReplaceC();
-      expect(observed.fileUserId).toBe("user-3");
-      expect(observed.sessionToken).toBe("account-c-token");
-      expect(observed.firstUserId).toBe("user-3");
-      expect(observed.secondUserId).toBe("user-3");
-      expect(observed.principal).toBe("user-3");
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "5c. a rotate-first B reconciliation cannot replace C",
-    async () => {
-      const observed = await rotateFirstBValidationCannotReplaceC();
-      expect(observed.fileUserId).toBe("user-3");
-      expect(observed.sessionToken).toBe("account-c-token");
-      expect(observed.firstUserId).toBe("user-3");
-      expect(observed.secondUserId).toBe("user-3");
-      expect(observed.principal).toBe("user-3");
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "5b. a failed B validation keeps A signed in and retries the stored B pair",
-    async () => {
-      const observed = await failedBValidationRetriesFromStore();
-      expect(observed.firstUserId).toBe("user-2");
-      expect(observed.secondUserId).toBe("user-2");
-      expect(observed.sessionToken).toBe("account-b-token");
-      expect(observed.fileUserId).toBe("user-2");
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "6. a late window adopts main's committed session after its local read fails",
-    async () => {
-      const pair = await lateJoinerReadsMainSessionAfterEio();
-      expect(windowFace(pair.first)).toEqual({
-        status: "signed-in",
-        userId: "user-1",
-      });
-      expect(windowFace(pair.second)).toEqual({
-        status: "signed-in",
-        userId: "user-1",
-      });
-      expect(pair.session.get().token).toBe("account-a-token");
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "6b. a held main get cannot replace a newer auth-session change",
-    async () => {
-      const pair = await lateHeldBridgeGetCannotOverwriteNewerSession();
-      expect(windowFace(pair.first)).toEqual({
-        status: "signed-in",
-        userId: "user-2",
-      });
-      expect(windowFace(pair.second)).toEqual({
-        status: "signed-in",
-        userId: "user-2",
-      });
-      expect(pair.session.get().token).toBe("account-b-token");
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "4c. each outside removal retires the current A or B session",
-    async () => {
-      for (const next of [
-        { token: "account-a2-token", accountId: "user-1" },
-        { token: "account-b-token", accountId: "user-2" },
-      ]) {
-        const pair = await bootPair(
-          "account-a-token",
-          ACCOUNT_A,
-          PROFILE_A,
-          true,
-        );
-        const dispose = registerDesktopStateRemovalIpc(pair);
-        pair.file.gate.open = false;
-        try {
-          await removeOutside(pair);
-          await signInAs(pair.first, pair.host, next.token);
-          await vi.waitFor(async () => {
-            expect(await credentialsUser(pair.file.environment)).toBe(
-              next.accountId,
-            );
-          });
-          stage(next.accountId, "staged-before-outside-delete");
-          await removeOutside(pair);
-
-          expect(pair.session.get().status).toBe("signed-out");
-          expect(browserPrincipal(pair.session)).toBeNull();
-          expect(await credentialsUser(pair.file.environment)).toBeNull();
-          expect(await accountPresent(pair.main, "user-1")).toBe(false);
-          expect(await accountPresent(pair.main, "user-2")).toBe(
-            next.accountId === "user-1",
-          );
-          expect(
-            localStorage.getItem(worktreeIntentStagingKey(next.accountId)),
-          ).toBeNull();
-        } finally {
-          dispose();
-        }
-      }
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "5. a throwing removeItem cannot keep sign-out from publishing",
-    async () => {
-      const desktop = await throwingSignOut(true);
-      const web = await throwingSignOut(false);
-      expect(desktop.status).toBe("signed-out");
-      expect(desktop.heard).toBe(true);
-      expect(desktop.credentialPresent).toBe(false);
-      expect(web.status).toBe("signed-out");
-      expect(web.heard).toBe(true);
-      expect(web.credentialPresent).toBe(false);
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "6. retiring B after a file-backed switch clears B's bucket and keeps A's",
-    async () => {
-      const pair = await bootOnA();
-      const keyA = stage("user-1", "staged-a");
-      const keyB = stage("user-2", "staged-b");
-      const dispose = registerDesktopStateRemovalIpc(pair);
-      try {
-        await beginSignIn(pair.second, pair.host, "account-b-token");
-        await vi.waitFor(async () => {
-          expect(await credentialsUser(pair.file.environment)).toBe("user-2");
-        });
-        await pair.file.store.deleteIfAccount("user-2");
-        await vi.waitFor(() => {
-          expect(pair.session.get().status).toBe("signed-out");
-        });
-
-        expect(localStorage.getItem(keyA)).toBe("staged-a");
-        expect(localStorage.getItem(keyB)).toBeNull();
-        expect(await accountPresent(pair.main, "user-1")).toBe(true);
-        expect(await accountPresent(pair.main, "user-2")).toBe(false);
-        expect(browserPrincipal(pair.session)).toBeNull();
-      } finally {
-        dispose();
-      }
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "6b. deleting unadmitted B clears all five B records and leaves A live",
-    async () => {
-      const pair = await bootOnA();
-      const keyA = stage("user-1", "staged-a");
-      const keyB = stage("user-2", "staged-b");
-      const legacyEmailStaging = stage(ACCOUNT_B.email, "legacy-b-staging");
-      const legacyEmailB = `${EMAIL_BUCKETED_ACCOUNT_KEYS[0]}:${ACCOUNT_B.email}`;
-      localStorage.setItem(legacyEmailB, "legacy-b-settings");
-      const dispose = registerDesktopStateRemovalIpc(pair);
-      pair.file.gate.open = false;
-      try {
-        await pair.file.store.signIn(
-          { token: "account-b-token", refreshToken: "account-b-refresh" },
-          ACCOUNT_B,
-        );
-        await pair.file.store.deleteIfAccount("user-2");
-        await pair.main.flush();
-
-        expect(pair.session.get().profile?.userId).toBe("user-1");
-        expect(browserPrincipal(pair.session)).toBe("user-1");
-        expect(windowFace(pair.first).userId).toBe("user-1");
-        expect(windowFace(pair.second).userId).toBe("user-1");
-        expect(localStorage.getItem(keyA)).toBe("staged-a");
-        expect(localStorage.getItem(legacyEmailStaging)).toBeNull();
-        expect(localStorage.getItem(legacyEmailB)).toBeNull();
-        expect(localStorage.getItem(keyB)).toBeNull();
-        expect(await accountPresent(pair.main, "user-1")).toBe(true);
-        expect(await accountPresent(pair.main, "user-2")).toBe(false);
-        expect(await credentialsUser(pair.file.environment)).toBeNull();
-      } finally {
-        dispose();
-      }
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "7. a user-mismatch rotate during a CLI switch keeps A and adopts B",
-    async () => {
-      const watcher = await switchByWatcher();
-      const rotated = await switchByRotate();
-      expect(rotated.windowStatus).toBe("signed-in");
-      expect(rotated.windowUserId).toBe("user-2");
-      expect(rotated.principal).toBe("user-2");
-      expect(rotated.tray).toBe("user-2");
-      expect(rotated.fileUserId).toBe("user-2");
-      expect(rotated.accountA).toBe(true);
-      expect(rotated.stagingA).toBe("staged-a");
-      expect(watcher.windowUserId).toBe(rotated.windowUserId);
-      expect(watcher.accountA).toBe(rotated.accountA);
-      expect(watcher.principal).toBe(rotated.principal);
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "7b. a later A-to-B-to-A switch keeps staging written after A was retired",
-    async () => {
-      const pair = await bootOnA();
-      const keyA = stage("user-1", "old-a-staging");
-      const dispose = registerDesktopStateRemovalIpc(pair);
-      try {
-        await pair.file.store.deleteIfAccount("user-1");
-        await vi.waitFor(async () => {
-          expect(pair.session.get().status).toBe("signed-out");
-          expect(windowFace(pair.first).status).toBe("signed-out");
-          expect(windowFace(pair.second).status).toBe("signed-out");
-          expect(await accountPresent(pair.main, "user-1")).toBe(false);
-          expect(localStorage.getItem(keyA)).toBeNull();
-        });
-        await signInAs(pair.first, pair.host, "account-a2-token");
-        stage("user-1", "new-a-staging");
-        await signInAs(pair.second, pair.host, "account-b-token");
-        await signInAs(pair.first, pair.host, "account-a3-token");
-
-        expect(await accountPresent(pair.main, "user-1")).toBe(false);
-        expect(localStorage.getItem(keyA)).toBe("new-a-staging");
-        expect(windowFace(pair.first).userId).toBe("user-1");
-        expect(windowFace(pair.second).userId).toBe("user-1");
-      } finally {
-        dispose();
-      }
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "9. the late window's sign-out ends the offline A session",
-    async () => {
-      const ended = await lateWindowSignsOutOfflineA();
-      expect(ended.sessionStatus).toBe("signed-out");
-      expect(ended.profileUserId).toBeNull();
-      expect(ended.recordsA).toBe(false);
-      expect(ended.fileUserId).toBeNull();
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "12. a CLI switch has one outcome whether the watcher or the rotate is noticed first",
-    async () => {
-      const watcher = await switchByWatcher();
-      const rotated = await switchByRotate();
-      expect(rotated).toEqual(watcher);
-      expect(rotated.accountA).toBe(true);
-      expect(rotated.stagingA).toBe("staged-a");
-      expect(rotated.principal).toBe("user-2");
-      expect(rotated.fileUserId).toBe("user-2");
-      expect(rotated.windowStatus).toBe("signed-in");
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "A1. a pending A2 survives A1's real removal and writes under the renewed admission",
-    async () => {
-      const observed = await pendingA2AfterRemoval();
-      expect(observed.sessionToken).toBe("account-a2-token");
-      expect(observed.firstUserId).toBe("user-1");
-      expect(observed.secondUserId).toBe("user-1");
-      expect(observed.admissionId).toBeGreaterThan(
-        observed.previousAdmissionId,
-      );
-      expect(observed.surfaceA2).toEqual(surfacePick("fresh-a2-pick"));
-      expect(observed.surfaceB).toEqual(surfacePick("saved-b"));
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "A3b. an A credential replacement then explicit sign-out retires A through main",
-    async () => {
-      const ended = await rotatedBearerSignOut();
-      expect(ended.status).toBe("signed-out");
-      expect(ended.fileUserId).toBeNull();
-      expect(ended.recordsA).toBe(false);
-      expect(ended.windowStatus).toBe("signed-out");
-      expect(ended.principal).toBeNull();
-    },
-    TEST_TIMEOUT_MS,
-  );
-});
-
-async function heldSetSignOutOfB(): Promise<void> {
+export async function heldSetSignOutOfB(): Promise<void> {
   const pair = await bootOnA();
   const dispose = registerDesktopStateRemovalIpc(pair);
   try {
@@ -1918,7 +1258,7 @@ async function heldSetSignOutOfB(): Promise<void> {
   }
 }
 
-async function signOutOfAWhileFileHoldsB(): Promise<void> {
+export async function signOutOfAWhileFileHoldsB(): Promise<void> {
   const pair = await bootOnA();
   const dispose = registerDesktopStateRemovalIpc(pair);
   try {
@@ -1942,7 +1282,7 @@ async function signOutOfAWhileFileHoldsB(): Promise<void> {
   }
 }
 
-function registerDesktopStateRemovalIpc(pair: Pair): () => void {
+export function registerDesktopStateRemovalIpc(pair: Pair): () => void {
   return registerDesktopStateRemovalIpcFor({
     session: pair.session,
     fileStore: pair.file.store,
@@ -1953,7 +1293,7 @@ function registerDesktopStateRemovalIpc(pair: Pair): () => void {
   });
 }
 
-interface DesktopStateRemovalRegistration {
+export interface DesktopStateRemovalRegistration {
   readonly session: DesktopAuthSession;
   readonly fileStore: FileTokenStore;
   readonly service: DesktopStateService;
@@ -1962,7 +1302,7 @@ interface DesktopStateRemovalRegistration {
   onAccountRetired(retirement: DesktopAccountRetirement): void;
 }
 
-function registerDesktopStateRemovalIpcFor(
+export function registerDesktopStateRemovalIpcFor(
   args: DesktopStateRemovalRegistration,
 ): () => void {
   const disposeFns: Array<() => void> = [];
@@ -2007,19 +1347,15 @@ function registerDesktopStateRemovalIpcFor(
         return;
       }
       if (channel === RunnerHostEvent.authSessionChange) {
-        const snapshot = authSnapshot(payload);
-        if (snapshot !== null) args.bus?.emitInbound(snapshot);
+        const projection = authProjection(
+          payload,
+          args.session.getProjection(),
+        );
+        if (projection !== null) args.bus?.publishProjection(projection);
       }
     },
     safeSendToWindow: () => false,
   };
-  if (args.bus !== null) {
-    const onSessionChange = (snapshot: DesktopAuthSessionSnapshot): void => {
-      args.bus?.emitInbound(snapshot);
-    };
-    args.session.on("change", onSessionChange);
-    disposeFns.push(() => args.session.off("change", onSessionChange));
-  }
   registerDesktopStateIpc(bridge, args.service, args.admissions);
   return () => {
     while (disposeFns.length > 0) {
@@ -2029,7 +1365,8 @@ function registerDesktopStateRemovalIpcFor(
   };
 }
 
-function registerAuthTokenStoreInvokes(pair: Pair): () => void {
+export function registerAuthTokenStoreInvokes(pair: Pair): () => void {
+  const disposeFns: Array<() => void> = [];
   const handlers = new Map<
     string,
     (event: unknown, ...args: unknown[]) => unknown
@@ -2037,6 +1374,12 @@ function registerAuthTokenStoreInvokes(pair: Pair): () => void {
   registerAuthTokenStoreIpc({
     authSession: pair.session,
     authTokenStore: pair.file.store,
+    disposeFns,
+    fanOut: (channel, payload) => {
+      if (channel !== RunnerHostEvent.authSessionChange) return;
+      const projection = authProjection(payload, pair.session.getProjection());
+      if (projection !== null) pair.bus.publishProjection(projection);
+    },
     handleInvoke: (channel, handler) => handlers.set(channel, handler),
   });
   const invoke = async (
@@ -2066,12 +1409,185 @@ function registerAuthTokenStoreInvokes(pair: Pair): () => void {
       pendingToken,
     );
   return () => {
+    while (disposeFns.length > 0) {
+      const disposeFn = disposeFns.pop();
+      disposeFn?.();
+    }
     pair.host.tokenStore.deleteIfAccount = deleteIfAccount;
     pair.host.tokenStore.cancelPendingSignIn = cancelPendingSignIn;
   };
 }
 
-function accountCredentialDeletion(value: unknown): AccountCredentialDeletion {
+export interface MainAuthIpc {
+  invoke(channel: string, ...args: unknown[]): Promise<unknown>;
+  dispose(): void;
+}
+
+export function registerMainAuthIpc(
+  pair: Pair,
+  withDeviceFlow: boolean,
+): MainAuthIpc {
+  const disposeFns: Array<() => void> = [];
+  const handlers = new Map<
+    string,
+    (event: DeviceFlowInvokeEvent, ...args: unknown[]) => unknown
+  >();
+  const bridge = {
+    options: { authnBaseUrl: "http://localhost:5005" },
+    authSession: pair.session,
+    authTokenStore: pair.file.store,
+    disposeFns,
+    handleInvoke(
+      channel: string,
+      handler: (event: DeviceFlowInvokeEvent, ...args: unknown[]) => unknown,
+    ): void {
+      handlers.set(channel, handler);
+    },
+    fanOut(channel: string, payload: unknown): void {
+      if (channel === RunnerHostEvent.authSessionChange) {
+        const projection = authProjection(
+          payload,
+          pair.session.getProjection(),
+        );
+        if (projection !== null) pair.bus.publishProjection(projection);
+        return;
+      }
+      if (channel === RunnerHostEvent.authPresentation) {
+        const presentation = authPresentation(payload);
+        if (presentation !== null) pair.bus.publishPresentation(presentation);
+        return;
+      }
+      if (channel === RunnerHostEvent.authAccountRetired) {
+        const accountId = objectField(payload, "accountId");
+        const legacyEmail = objectField(payload, "legacyEmail");
+        if (
+          typeof accountId === "string" &&
+          (legacyEmail === null || typeof legacyEmail === "string")
+        ) {
+          pair.bus.emitAccountRetired({ accountId, legacyEmail });
+        }
+      }
+    },
+    resolveSenderWindowId: () => "window-1",
+    safeSendToWindow: () => false,
+  };
+  registerAuthSessionIpc(bridge, () => undefined);
+  registerAuthTokenStoreIpc(bridge);
+  if (withDeviceFlow) registerDeviceFlowIpc(bridge);
+
+  pair.bus.useMainTransport(
+    async () => {
+      const projection = authProjection(
+        await invoke(RunnerHostInvoke.authSessionGet),
+        pair.session.getProjection(),
+      );
+      if (projection === null) {
+        throw new Error("authSessionGet returned an invalid projection");
+      }
+      return projection;
+    },
+    async (snapshot) =>
+      authSessionSetResult(
+        await invoke(RunnerHostInvoke.authSessionSet, snapshot),
+      ),
+  );
+
+  const previousDeleteIfAccount = pair.host.tokenStore.deleteIfAccount.bind(
+    pair.host.tokenStore,
+  );
+  const previousCancelPendingSignIn =
+    pair.host.tokenStore.cancelPendingSignIn?.bind(pair.host.tokenStore);
+  pair.host.tokenStore.deleteIfAccount = async (accountId) =>
+    accountCredentialDeletion(
+      await invoke(RunnerHostInvoke.authTokenStoreDeleteIfAccount, accountId),
+    );
+  pair.host.tokenStore.cancelPendingSignIn = async (accountId, pendingToken) =>
+    accountCredentialDeletion(
+      await invoke(
+        RunnerHostInvoke.authTokenStoreCancelPendingSignIn,
+        accountId,
+        pendingToken,
+      ),
+    );
+
+  const invoke = (channel: string, ...args: unknown[]): Promise<unknown> =>
+    Promise.resolve().then(() => {
+      const handler = handlers.get(channel);
+      if (handler === undefined) {
+        throw new Error(`main auth IPC handler missing for ${channel}`);
+      }
+      return handler(mainInvokeEvent(), ...args);
+    });
+  const dispose = (): void => {
+    while (disposeFns.length > 0) {
+      const disposeFn = disposeFns.pop();
+      disposeFn?.();
+    }
+    pair.host.tokenStore.deleteIfAccount = previousDeleteIfAccount;
+    pair.host.tokenStore.cancelPendingSignIn = previousCancelPendingSignIn;
+  };
+  return { invoke, dispose };
+}
+
+export function mainInvokeEvent(): DeviceFlowInvokeEvent {
+  const sender = Object.assign(new EventEmitter(), {
+    id: 101,
+    isDestroyed: () => false,
+  });
+  return { sender };
+}
+
+export function authPresentation(
+  value: unknown,
+): DesktopAuthPresentation | null {
+  const kind = objectField(value, "kind");
+  const ownerWindowId = objectField(value, "ownerWindowId");
+  const attemptId = objectField(value, "attemptId");
+  if (
+    (kind !== "signing-in" && kind !== "idle") ||
+    (ownerWindowId !== null && typeof ownerWindowId !== "string") ||
+    typeof attemptId !== "string"
+  ) {
+    return null;
+  }
+  return { kind, ownerWindowId, attemptId };
+}
+
+export function authSessionSetResult(
+  value: unknown,
+): DesktopAuthSessionSetResult | { readonly outcome: "superseded" } {
+  const outcome = objectField(value, "outcome");
+  if (outcome === "superseded") return { outcome };
+  if (outcome === "accepted") {
+    const credentialVersion = objectField(value, "credentialVersion");
+    if (typeof credentialVersion === "number") {
+      return { outcome, credentialVersion };
+    }
+  }
+  const reason = objectField(value, "reason");
+  if (
+    outcome === "refused" &&
+    typeof reason === "string" &&
+    [
+      "malformed-token",
+      "unsupported-algorithm",
+      "unknown-signing-key",
+      "key-source-unavailable",
+      "bad-signature",
+      "expired",
+      "issuer-mismatch",
+      "audience-mismatch",
+      "subject-mismatch",
+    ].includes(reason)
+  ) {
+    return { outcome, reason: reason as DesktopAuthSessionRefusalReason };
+  }
+  throw new Error("authSessionSet returned an invalid result");
+}
+
+export function accountCredentialDeletion(
+  value: unknown,
+): AccountCredentialDeletion {
   const kind = objectField(value, "kind");
   if (kind === "absent") return { kind };
   if (kind === "deleted") {
@@ -2114,7 +1630,7 @@ function accountCredentialDeletion(value: unknown): AccountCredentialDeletion {
   );
 }
 
-interface LaneObservation {
+export interface LaneObservation {
   readonly surface: unknown;
   readonly admissionId: number;
   readonly admittedId: number;
@@ -2124,7 +1640,7 @@ interface LaneObservation {
   readonly reloadedSurface: unknown;
 }
 
-async function runQueuedRetirement(): Promise<LaneObservation> {
+export async function runQueuedRetirement(): Promise<LaneObservation> {
   const built = await openHeldLane();
   try {
     const oldAdmissionId = built.admissions.current().admissionId;
@@ -2185,7 +1701,7 @@ async function runQueuedRetirement(): Promise<LaneObservation> {
   }
 }
 
-interface HeldLane {
+export interface HeldLane {
   readonly directory: string;
   readonly host: MockRunnerHost;
   readonly file: FileBinding;
@@ -2200,7 +1716,7 @@ interface HeldLane {
   readonly disposeRemovalIpc: () => void;
 }
 
-function accountLoad(
+export function accountLoad(
   requestId: string,
   admissionId: number,
 ): {
@@ -2223,7 +1739,7 @@ function accountLoad(
   };
 }
 
-async function openHeldLane(): Promise<HeldLane> {
+export async function openHeldLane(): Promise<HeldLane> {
   const directory = mkdtempSync(join(tmpdir(), "traycer-fixup7-lane-"));
   directories.push(directory);
   const host = makeHost();
@@ -2305,7 +1821,7 @@ async function openHeldLane(): Promise<HeldLane> {
   };
 }
 
-async function bootProvisionalA(): Promise<Pair> {
+export async function bootProvisionalA(): Promise<Pair> {
   const host = makeHost();
   const file = await bindFile(host, true);
   seedProvisional(host, "user-1");
@@ -2340,13 +1856,13 @@ async function bootProvisionalA(): Promise<Pair> {
   return pair;
 }
 
-interface ThrowOutcome {
+export interface ThrowOutcome {
   readonly status: string;
   readonly heard: boolean;
   readonly credentialPresent: boolean;
 }
 
-async function throwingSignOut(desktop: boolean): Promise<ThrowOutcome> {
+export async function throwingSignOut(desktop: boolean): Promise<ThrowOutcome> {
   const host = makeHost();
   const file = desktop ? await bindFile(host, false) : null;
   await host.tokenStore.signIn(
@@ -2396,7 +1912,7 @@ async function throwingSignOut(desktop: boolean): Promise<ThrowOutcome> {
   };
 }
 
-async function openThrowingWindow(
+export async function openThrowingWindow(
   host: MockRunnerHost,
   file: FileBinding | null,
   onPair: ((pair: Pair) => void) | undefined,
@@ -2428,7 +1944,7 @@ async function openThrowingWindow(
   return first;
 }
 
-interface SwitchSnapshot {
+export interface SwitchSnapshot {
   readonly windowStatus: string;
   readonly windowUserId: string | null;
   readonly firstUserId: string | null;
@@ -2442,8 +1958,10 @@ interface SwitchSnapshot {
   readonly stagingA: string | null;
 }
 
-async function switchByWatcher(): Promise<SwitchSnapshot> {
-  const pair = await bootPair("account-a-token", ACCOUNT_A, PROFILE_A, true);
+export async function switchByWatcher(): Promise<SwitchSnapshot> {
+  const pair = await bootPair("account-a-token", ACCOUNT_A, PROFILE_A, {
+    realWatcher: true,
+  });
   const dispose = registerDesktopStateRemovalIpc(pair);
   stage("user-1", "staged-a");
   try {
@@ -2457,7 +1975,7 @@ async function switchByWatcher(): Promise<SwitchSnapshot> {
   }
 }
 
-async function switchByRotate(): Promise<SwitchSnapshot> {
+export async function switchByRotate(): Promise<SwitchSnapshot> {
   const pair = await bootOnA();
   const dispose = registerDesktopStateRemovalIpc(pair);
   stage("user-1", "staged-a");
@@ -2475,7 +1993,7 @@ async function switchByRotate(): Promise<SwitchSnapshot> {
   }
 }
 
-interface LateValidationOutcome {
+export interface LateValidationOutcome {
   readonly fileUserId: string | null;
   readonly sessionToken: string | null;
   readonly firstUserId: string | null;
@@ -2483,8 +2001,10 @@ interface LateValidationOutcome {
   readonly principal: string | null;
 }
 
-async function lateBValidationCannotReplaceC(): Promise<LateValidationOutcome> {
-  const pair = await bootPair("account-a-token", ACCOUNT_A, PROFILE_A, true);
+export async function lateBValidationCannotReplaceC(): Promise<LateValidationOutcome> {
+  const pair = await bootPair("account-a-token", ACCOUNT_A, PROFILE_A, {
+    realWatcher: true,
+  });
   restoreFetch();
 
   let heldBValidations = 0;
@@ -2537,8 +2057,10 @@ async function lateBValidationCannotReplaceC(): Promise<LateValidationOutcome> {
   };
 }
 
-async function rotateFirstBValidationCannotReplaceC(): Promise<LateValidationOutcome> {
-  const pair = await bootPair("account-a-token", ACCOUNT_A, PROFILE_A, true);
+export async function rotateFirstBValidationCannotReplaceC(): Promise<LateValidationOutcome> {
+  const pair = await bootPair("account-a-token", ACCOUNT_A, PROFILE_A, {
+    realWatcher: true,
+  });
   pair.file.gate.open = false;
   restoreFetch();
 
@@ -2601,8 +2123,10 @@ async function rotateFirstBValidationCannotReplaceC(): Promise<LateValidationOut
   };
 }
 
-async function failedBValidationRetriesFromStore(): Promise<SwitchSnapshot> {
-  const pair = await bootPair("account-a-token", ACCOUNT_A, PROFILE_A, true);
+export async function failedBValidationRetriesFromStore(): Promise<SwitchSnapshot> {
+  const pair = await bootPair("account-a-token", ACCOUNT_A, PROFILE_A, {
+    realWatcher: true,
+  });
   pair.file.gate.open = false;
   const validate = pair.host.validateAuthTokenIdentity.bind(pair.host);
   let bValidations = 0;
@@ -2662,7 +2186,7 @@ async function failedBValidationRetriesFromStore(): Promise<SwitchSnapshot> {
   return snapshotOf(pair);
 }
 
-async function lateJoinerReadsMainSessionAfterEio(): Promise<Pair> {
+export async function lateJoinerReadsMainSessionAfterEio(): Promise<Pair> {
   const host = makeHost();
   const file = await bindFile(host, true);
   const eio = new Error("credentials file is temporarily unavailable");
@@ -2699,7 +2223,7 @@ async function lateJoinerReadsMainSessionAfterEio(): Promise<Pair> {
   return pair;
 }
 
-async function lateHeldBridgeGetCannotOverwriteNewerSession(): Promise<Pair> {
+export async function lateHeldBridgeGetCannotOverwriteNewerSession(): Promise<Pair> {
   const host = makeHost();
   const file = await bindFile(host, true);
   const eio = new Error("credentials file is temporarily unavailable");
@@ -2763,7 +2287,7 @@ async function lateHeldBridgeGetCannotOverwriteNewerSession(): Promise<Pair> {
   return pair;
 }
 
-async function snapshotOf(pair: Pair): Promise<SwitchSnapshot> {
+export async function snapshotOf(pair: Pair): Promise<SwitchSnapshot> {
   const face = windowFace(pair.first);
   return {
     windowStatus: face.status,
@@ -2780,14 +2304,14 @@ async function snapshotOf(pair: Pair): Promise<SwitchSnapshot> {
   };
 }
 
-interface OfflineEnd {
+export interface OfflineEnd {
   readonly sessionStatus: string;
   readonly profileUserId: string | null;
   readonly recordsA: boolean;
   readonly fileUserId: string | null;
 }
 
-async function lateWindowSignsOutOfflineA(): Promise<OfflineEnd> {
+export async function lateWindowSignsOutOfflineA(): Promise<OfflineEnd> {
   restoreFetch();
   restoreFetch = installFetch(() => Promise.reject(new Error("offline")));
   const host = makeHost();
@@ -2847,7 +2371,7 @@ async function lateWindowSignsOutOfflineA(): Promise<OfflineEnd> {
   }
 }
 
-interface PendingA2RemovalOutcome {
+export interface PendingA2RemovalOutcome {
   readonly sessionToken: string | null;
   readonly firstUserId: string | null;
   readonly secondUserId: string | null;
@@ -2857,7 +2381,7 @@ interface PendingA2RemovalOutcome {
   readonly surfaceB: unknown;
 }
 
-async function pendingA2AfterRemoval(): Promise<PendingA2RemovalOutcome> {
+export async function pendingA2AfterRemoval(): Promise<PendingA2RemovalOutcome> {
   const built = await openHeldLane();
   built.hold.left = 0;
   const first = await openWindow(built.host, built.bridge, built.bus.api());
@@ -2923,7 +2447,7 @@ async function pendingA2AfterRemoval(): Promise<PendingA2RemovalOutcome> {
   }
 }
 
-interface RotationEnd {
+export interface RotationEnd {
   readonly status: string;
   readonly fileUserId: string | null;
   readonly recordsA: boolean;
@@ -2931,8 +2455,10 @@ interface RotationEnd {
   readonly principal: string | null;
 }
 
-async function rotatedBearerSignOut(): Promise<RotationEnd> {
-  const pair = await bootPair("account-a-token", ACCOUNT_A, PROFILE_A, true);
+export async function rotatedBearerSignOut(): Promise<RotationEnd> {
+  const pair = await bootPair("account-a-token", ACCOUNT_A, PROFILE_A, {
+    realWatcher: true,
+  });
   const dispose = registerDesktopStateRemovalIpc(pair);
   await pair.file.store.signIn(
     { token: "account-a2-token", refreshToken: "account-a2-refresh" },

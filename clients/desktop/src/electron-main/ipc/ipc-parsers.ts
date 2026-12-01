@@ -2,7 +2,6 @@ import {
   ARTIFACT_OBJECT_SPAN_BYTES,
   type SandboxArtifactReply,
 } from "../../ipc-contracts/sandbox-artifact-types";
-import type { IpcMainEvent, IpcMainInvokeEvent } from "electron";
 import { log } from "../app/logger";
 import type {
   DesktopTrayEpic,
@@ -843,11 +842,10 @@ export function parseSandboxVerbGesture(
   );
 }
 
-export function readSenderWebContentsId(
-  event: IpcMainInvokeEvent | IpcMainEvent,
-): number | null {
-  const sender = (event as { readonly sender?: { readonly id?: unknown } })
-    .sender;
+export function readSenderWebContentsId(event: {
+  readonly sender?: { readonly id?: unknown };
+}): number | null {
+  const { sender } = event;
   if (sender === undefined || typeof sender.id !== "number") {
     return null;
   }

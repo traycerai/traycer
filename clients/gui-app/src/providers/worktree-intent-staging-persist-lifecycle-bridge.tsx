@@ -80,19 +80,19 @@ export function WorktreeIntentStagingPersistLifecycleBridge(
     () =>
       subscribeNamedAccountRetirement((accountId) => {
         const key = worktreeIntentStagingKey(accountId);
+        const store = useWorktreeIntentStagingStore;
+        // The mounted bucket stays bound while a relayed attempt is showing.
+        if (store.persist.getOptions().name === key) {
+          store.setState(store.getInitialState());
+          return;
+        }
         const state = useAuthStore.getState();
         if (
-          state.profile?.userId !== accountId ||
-          !admitsLocalPlane(state.status)
+          state.profile?.userId === accountId &&
+          admitsLocalPlane(state.status)
         ) {
-          return;
-        }
-        const store = useWorktreeIntentStagingStore;
-        if (store.persist.getOptions().name !== key) {
           pendingRetargetReset.current = key;
-          return;
         }
-        store.setState(store.getInitialState());
       }),
     [],
   );

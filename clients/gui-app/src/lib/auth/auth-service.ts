@@ -205,12 +205,10 @@ import type {
   DesktopAccountRetirement,
   DesktopAuthAttempt,
   DesktopAuthPresentation,
+  DesktopCredentialEnd,
 } from "@/lib/windows/types";
 import { type AccountPreferenceTarget } from "@/lib/persist/preference-storage";
-import {
-  accountWasNamedRetired,
-  releaseRetiredAccountLocally,
-} from "@/providers/account-preference-edge";
+import { releaseRetiredAccountLocally } from "@/providers/account-preference-edge";
 import {
   readVerifiedProfile,
   useVerifiedProfileCacheStore,
@@ -387,6 +385,7 @@ export interface AuthSessionSnapshot {
    * and for a signed-out no window has caused.
    */
   readonly signedOutCause: SignedOutCause | null;
+  readonly credentialEnd?: DesktopCredentialEnd;
 }
 
 /**
@@ -450,14 +449,7 @@ export type AuthSessionSnapshotListener = (
   snapshot: AuthSessionSnapshot,
 ) => void;
 
-/**
- * Externally-delivered session snapshot accepted by `applyExternalSession`.
- *
- * Used by cross-window projection (desktop windows bridge): when window A
- * signs in, window B reads the persisted snapshot and pushes it through
- * `applyExternalSession` so window B's `AuthService` mints a context for
- * the same identity without re-running OAuth.
- */
+/** Sign-in fixture accepted by `applyExternalSession`. */
 export interface ExternalSignedInSession {
   readonly status: "signed-in";
   readonly token: string;
@@ -467,8 +459,7 @@ export interface ExternalSignedInSession {
 
 export type ExternalSession =
   | ExternalSignedInSession
-  | { readonly status: "signing-in" }
-  | { readonly status: "signed-out" };
+  | { readonly status: "signing-in" };
 
 /**
  * Stable error identifier emitted when the device-authorization request itself
@@ -1187,6 +1178,34 @@ export class AuthService
       return;
     }
     const generation = this.identityGeneration;
+    const end = snapshot.credentialEnd;
+    const heldToken = this.currentBearer ?? this.pendingSignIn?.token ?? null;
+    const holdsEndedToken =
+      heldToken !== null &&
+      end !== undefined &&
+      (heldToken === end.token ||
+        heldToken === end.committedToken ||
+        (heldToken === end.cancelledToken &&
+          (this.currentProfile?.userId ?? this.pendingSignIn?.accountId) ===
+            end.accountId));
+    const holdsDiscardedToken = end?.retired === false && holdsEndedToken;
+    if (
+      snapshot.status === "signed-out" &&
+      snapshot.signedOutCause === "retired" &&
+      heldToken !== null &&
+      !holdsEndedToken
+    ) {
+      return;
+    }
+    if (end !== undefined) this.clearPendingSignIn(end.token);
+    if (snapshot.status === "signed-out" && end?.retired === false) {
+      if (holdsDiscardedToken) {
+        this.inboundSnapshotGeneration += 1;
+        this.reconcileGeneration += 1;
+        this.clearUiSession();
+      }
+      return;
+    }
     // A signed-out no window classified - main's launch baseline, or a
     // sibling whose credentials store could not be read - says nothing about
     // the identity: it changes nothing here, not even a validation in flight.
@@ -1215,23 +1234,13 @@ export class AuthService
         this.endRelayedAttempt();
         return;
       }
-      // A committed end is display. It deletes nothing. When the named
-      // command has already retired the account this window holds, ending
-      // the session here is what runs the identity transition.
-      const state = useAuthStore.getState();
-      const heldAccount =
-        state.profile?.userId ?? state.namedRetirementAccountId;
-      if (
-        heldAccount !== null &&
-        accountWasNamedRetired(heldAccount) &&
-        (state.status !== "signed-out" ||
-          state.namedRetirementAccountId === null)
-      ) {
-        this.applySignedOut("retired", true);
-        return;
-      }
-      if (state.status !== "signed-out") {
-        this.applySignedOut("retired", false);
+      // Local cleanup was authorized by the named retirement. Only an end
+      // for the exact held credential can finish leaving that account.
+      if (useAuthStore.getState().status !== "signed-out") {
+        this.applySignedOut(
+          "retired",
+          end?.retired === true && holdsEndedToken,
+        );
       }
       return;
     }
@@ -1239,6 +1248,7 @@ export class AuthService
       return;
     }
     if (snapshot.status === "unverified") {
+      if (holdsDiscardedToken) this.clearUiSession();
       if (this.currentBearer === null && this.activeAttempt === null) {
         const { userId, userName, email } = snapshot.profile;
         this.applyUnverifiedSession({
@@ -1281,6 +1291,7 @@ export class AuthService
     }
 
     if (outcome.kind !== "valid") {
+      if (holdsDiscardedToken) this.clearUiSession();
       return;
     }
 
@@ -2812,12 +2823,8 @@ export class AuthService
   }
 
   /**
-   * Cross-window projection inbound entry point. Called by the desktop
-   * windows bridge when another window's `AuthService` projects a session
-   * change through the desktop session bridge. Skips re-validation because
-   * the source window already validated the bearer end-to-end through the
-   * AuthnV3 boundary; we only re-mint the local context so this window's
-   * host-runtime, providers, and store land on the same identity.
+   * Re-mints a local auth context for a fixture that already has a validated
+   * identity.
    *
    * If the inbound session matches the current local identity (same userId)
    * AND the bearer differs, the call rotates the existing context's
@@ -2831,10 +2838,6 @@ export class AuthService
     if (session.status === "signing-in") {
       // As above: an external session's attempt kind is not carried.
       useAuthStore.getState().setSigningIn("device");
-      return;
-    }
-    if (session.status === "signed-out") {
-      this.applySignedOut("retired", true);
       return;
     }
     const liveContext = this.contextProvider.current();

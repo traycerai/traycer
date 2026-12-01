@@ -159,8 +159,17 @@ export type DesktopAuthPresentation = DesktopAuthAttempt & {
   readonly kind: "signing-in" | "idle";
 };
 
+export interface DesktopCredentialEnd {
+  readonly accountId: string;
+  readonly token: string;
+  readonly committedToken: string | null;
+  readonly cancelledToken?: string;
+  readonly retired: boolean;
+}
+
 /** Main's committed session and the attempt showing when a window joins. */
 export interface DesktopAuthProjection extends DesktopAuthSessionSnapshot {
+  readonly credentialEnd?: DesktopCredentialEnd;
   readonly established?: boolean;
   readonly attempt?: DesktopAuthAttempt | null;
 }

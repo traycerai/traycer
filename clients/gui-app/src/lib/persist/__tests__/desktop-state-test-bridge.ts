@@ -5,6 +5,7 @@ import {
   DesktopStateService,
   nodeDesktopStateFs,
   type DesktopStateClock,
+  type DesktopStateFs,
   type DesktopStateLogger,
 } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import { DESKTOP_STATE_ROUTES } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-routes";
@@ -173,6 +174,16 @@ export class DesktopStateTestMain {
   static async createWithSession(
     session: DesktopStateTestableAuthSession,
   ): Promise<DesktopStateTestMain> {
+    return DesktopStateTestMain.createWithSessionAndFs(
+      session,
+      nodeDesktopStateFs,
+    );
+  }
+
+  static async createWithSessionAndFs(
+    session: DesktopStateTestableAuthSession,
+    fs: DesktopStateFs,
+  ): Promise<DesktopStateTestMain> {
     const directory = await mkdtemp(
       join(tmpdir(), "traycer-desktop-state-test-"),
     );
@@ -181,7 +192,7 @@ export class DesktopStateTestMain {
     const service = new DesktopStateService({
       directory,
       routes: DESKTOP_STATE_ROUTES,
-      fs: nodeDesktopStateFs,
+      fs,
       clock,
       logger: quietLogger,
     });

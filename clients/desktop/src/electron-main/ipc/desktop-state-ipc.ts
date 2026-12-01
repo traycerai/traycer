@@ -28,11 +28,7 @@ import type { FileTokenStore } from "../auth/file-token-store";
 export interface DesktopStateIpcBridge {
   readonly authSession: Pick<
     DesktopAuthSession,
-    | "get"
-    | "getProjection"
-    | "noteCredentialRetirement"
-    | "fenceRemovedToken"
-    | "endRemovedToken"
+    "get" | "getProjection" | "fenceRemovedToken" | "recordCredentialEnd"
   >;
   readonly authTokenStore?: Partial<
     Pick<FileTokenStore, "onCredentialRemoved">
@@ -276,11 +272,10 @@ export function registerDesktopStateIpc(
     },
   );
 
-  const retireRemovedCredential = ({
-    accountId,
-    token,
-    legacyEmail,
-  }: RemovedAccountCredentials): Promise<void> => {
+  const retireRemovedCredential = (
+    { accountId, token, legacyEmail }: RemovedAccountCredentials,
+    cancelledToken: string | null,
+  ): Promise<void> => {
     bridge.authSession.fenceRemovedToken(token);
     const live = bridge.authSession.get();
     const endingToken = live.profile?.userId === accountId ? live.token : null;
@@ -288,16 +283,21 @@ export function registerDesktopStateIpc(
       requestId: randomUUID(),
       accountId,
       accepted: () => {
-        bridge.authSession.noteCredentialRetirement();
         bridge.fanOut(RunnerHostEvent.authAccountRetired, {
           accountId,
           legacyEmail,
         });
-        const ended =
-          endingToken !== null &&
-          bridge.authSession.get().credentialVersion ===
-            live.credentialVersion &&
-          bridge.authSession.endRemovedToken(accountId, endingToken);
+        const committedToken =
+          bridge.authSession.get().credentialVersion === live.credentialVersion
+            ? endingToken
+            : null;
+        const ended = bridge.authSession.recordCredentialEnd({
+          accountId,
+          token,
+          committedToken,
+          ...(cancelledToken === null ? {} : { cancelledToken }),
+          retired: true,
+        });
         if (ended) return;
         accounts.retire(accountId);
         // A window may have displayed the removed pair before verification.
@@ -311,12 +311,14 @@ export function registerDesktopStateIpc(
   };
 
   const unsubscribeRemoval = bridge.authTokenStore?.onCredentialRemoved?.(
-    (removed) => {
-      void retireRemovedCredential(removed).catch((error: unknown) => {
-        log.error("[desktop-state] could not retire the removed credential", {
-          error: describeLogError(error),
-        });
-      });
+    (removed, cancelledToken) => {
+      void retireRemovedCredential(removed, cancelledToken).catch(
+        (error: unknown) => {
+          log.error("[desktop-state] could not retire the removed credential", {
+            error: describeLogError(error),
+          });
+        },
+      );
     },
   );
   if (unsubscribeRemoval !== undefined) {

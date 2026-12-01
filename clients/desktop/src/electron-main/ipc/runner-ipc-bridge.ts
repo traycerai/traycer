@@ -45,6 +45,7 @@ import { registerHostQuitIpc } from "./host-quit-ipc";
 import type {
   DesktopAuthAttempt,
   DesktopAuthProjection,
+  DesktopCredentialEnd,
   DesktopAuthSessionSnapshot,
   MenuCommandId,
   MenuCommandPayload,
@@ -284,7 +285,7 @@ export interface IpcDesktopAuthSession {
   endAttempt(attempt: DesktopAuthAttempt): boolean;
   get(): VerifiedDesktopAuthSessionSnapshot;
   getProjection(): DesktopAuthProjection;
-  noteCredentialRetirement(): void;
+  recordCredentialEnd(end: DesktopCredentialEnd): boolean;
   set(snapshot: DesktopAuthSessionSnapshot): void;
   setLocal(snapshot: DesktopAuthSessionSnapshot, generation: number): boolean;
   /**
@@ -302,8 +303,6 @@ export interface IpcDesktopAuthSession {
   /** Fences one pending bearer. See `DesktopAuthSession.fencePendingToken`. */
   fencePendingToken(token: string): void;
   fenceRemovedToken(token: string): void;
-  /** Ends the session of an account the lock removed. See `DesktopAuthSession.endRemovedToken`. */
-  endRemovedToken(accountId: string, token: string): boolean;
   /** Drops a set verification refused. See `DesktopAuthSession.discardCredentialSet`. */
   discardCredentialSet(generation: number): void;
   /**
@@ -350,8 +349,14 @@ export interface IpcAuthTokenStore {
     accountId: string,
     pendingToken: string,
   ): Promise<AccountCredentialDeletion>;
-  onCredentialRemoved?(
+  onCredentialDiscarded?(
     listener: (removed: RemovedAccountCredentials) => void,
+  ): () => void;
+  onCredentialRemoved?(
+    listener: (
+      removed: RemovedAccountCredentials,
+      cancelledToken: string | null,
+    ) => void,
   ): () => void;
   subscribe(listener: (change: TokenStoreChange) => void): () => void;
   migrateLegacyCredentials(
@@ -1363,9 +1368,9 @@ export class RunnerIpcBridge {
     this.syncListeners.push({ channel, listener });
   }
 
-  resolveSenderWindowId(
-    event: IpcMainInvokeEvent | IpcMainEvent,
-  ): string | null {
+  resolveSenderWindowId(event: {
+    readonly sender?: { readonly id?: unknown };
+  }): string | null {
     const senderId = readSenderWebContentsId(event);
     if (senderId !== null) {
       return (

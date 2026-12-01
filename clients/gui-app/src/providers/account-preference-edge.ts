@@ -157,38 +157,6 @@ function projectAccount(state: AuthState): AccountProjection {
   };
 }
 
-/**
- * Accounts a named retirement has already deleted in this window. A later
- * display of signed-out finishes leaving that account. A signed-out that
- * never named one (a failed attempt, an unreadable store) is not in here,
- * so it leaves the binding where it was.
- */
-const locallyRetiredAccounts = new Set<string>();
-
-/** Whether a named retirement of `accountId` has already run in this window. */
-export function accountWasNamedRetired(accountId: string): boolean {
-  return locallyRetiredAccounts.has(accountId);
-}
-
-function leaveNamedAccount(
-  bound: AccountPreferenceTarget,
-  started: boolean,
-  onLaterEdge: () => void,
-): void {
-  if (accountPreferencesServedByMainProcess()) {
-    forgetDepartingBuckets(bound);
-  }
-  bindAccountPreferences(null);
-  if (!accountPreferencesServedByMainProcess()) {
-    for (const store of ACCOUNT_STORES) store.leave();
-    removeLegacyAccountBuckets(bound);
-  } else {
-    for (const store of ACCOUNT_STORES) store.retarget(null);
-  }
-  useAuthStore.getState().noteNamedRetirement(bound.accountId);
-  if (started) onLaterEdge();
-}
-
 function rebindAccount(
   state: AuthState,
   bound: AccountPreferenceTarget | null,
@@ -245,20 +213,7 @@ export function startAccountPreferenceEdge(input: {
   };
   let started = false;
   const hear = (state: AuthState): void => {
-    const bound = boundAccountPreferences();
-    // Main retired this account while the window was still on it. The
-    // committed sign-out finishes leaving its local preferences.
-    if (
-      state.status === "signed-out" &&
-      state.signedOutCause === "retired" &&
-      state.namedRetirementAccountId === null &&
-      bound !== null &&
-      locallyRetiredAccounts.delete(bound.accountId)
-    ) {
-      leaveNamedAccount(bound, started, input.onLaterEdge);
-      return;
-    }
-    rebindAccount(state, bound, started, input.onLaterEdge);
+    rebindAccount(state, boundAccountPreferences(), started, input.onLaterEdge);
   };
   const stopInstall = subscribeAccountPreferences(() => {
     if (!accountPreferencesServedByMainProcess()) return;
@@ -292,7 +247,6 @@ export function releaseRetiredAccountLocally(
   const legacyEmail =
     target.legacyEmail ?? (sameAccount ? bound.legacyEmail : null);
   forgetDepartingBuckets({ accountId, legacyEmail });
-  locallyRetiredAccounts.add(accountId);
   emitNamedAccountRetirement(accountId);
   const stagingKeys = [worktreeIntentStagingKey(accountId)];
   if (legacyEmail !== null && legacyEmail !== accountId) {
