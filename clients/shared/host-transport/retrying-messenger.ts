@@ -106,16 +106,24 @@ export function createDoorAwareRetryingMessenger<
     // committed - including one whose own immediate predecessor happened to
     // fail pre-dispatch. Recomputing it per attempt would forget that.
     let replayMustBeKeyed = false;
+    let earlierRefusal: HostRpcError | null = null;
     for (let attempt = 0; attempt < policy.maxRetries; attempt += 1) {
       throwIfAuthorityAborted(authority, method, replayMustBeKeyed);
       try {
         return await attemptCall(replayMustBeKeyed);
       } catch (cause) {
+        earlierRefusal ??= earlierRefusalOf(cause);
         if (!(cause instanceof RetryableTransportError)) {
-          throw withEpisodeDispatch(cause, method, replayMustBeKeyed);
+          throw withEarlierRefusal(
+            withEpisodeDispatch(cause, method, replayMustBeKeyed),
+            earlierRefusal,
+          );
         }
         if (refusesForGood(authority.endpoint.hostId)) {
-          throw withEarlierAttemptDispatch(cause, method, replayMustBeKeyed);
+          throw withEarlierRefusal(
+            withEarlierAttemptDispatch(cause, method, replayMustBeKeyed),
+            earlierRefusal,
+          );
         }
         replayMustBeKeyed = replayMustBeKeyed || cause.replaySafetyFromKey;
         await waitForRetryDelay(
@@ -141,7 +149,10 @@ export function createDoorAwareRetryingMessenger<
     try {
       return await attemptCall(replayMustBeKeyed);
     } catch (cause) {
-      throw withEarlierAttemptDispatch(cause, method, replayMustBeKeyed);
+      throw withEarlierRefusal(
+        withEarlierAttemptDispatch(cause, method, replayMustBeKeyed),
+        earlierRefusal ?? earlierRefusalOf(cause),
+      );
     }
   };
 
@@ -213,6 +224,33 @@ export function finalRefusalOf(error: unknown): unknown {
   return error instanceof RetryEpisodeOutcomeUnknownError
     ? error.finalRefusal
     : error;
+}
+
+/** Evidence for diagnostics. The ending retains its transport and dispatch classification. */
+const earlierRefusals = new WeakMap<HostTransportFailureError, HostRpcError>();
+
+export function earlierRefusalOf(error: unknown): HostRpcError | null {
+  return error instanceof HostTransportFailureError
+    ? (earlierRefusals.get(error) ?? null)
+    : null;
+}
+
+/** Keeps a host refusal when a later attempt ended without a host verdict. */
+export function withEarlierRefusal(
+  failure: unknown,
+  refusal: HostRpcError | null,
+): unknown {
+  if (
+    refusal !== null &&
+    failure instanceof HostTransportFailureError &&
+    !(failure instanceof HostRequestAbortedError) &&
+    !(failure instanceof RetryEpisodeOutcomeUnknownError) &&
+    failure.fatalDetails === null &&
+    failure.doorRefusal === null
+  ) {
+    earlierRefusals.set(failure, refusal);
+  }
+  return failure;
 }
 
 /**
