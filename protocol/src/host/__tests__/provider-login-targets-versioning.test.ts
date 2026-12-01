@@ -1103,6 +1103,30 @@ describe("provider login targets and outcomes", () => {
     ).toEqual(testCase.expected);
   });
 
+  it("carries the profile outcome environment on 2.6 and leaves it absent on 2.5", () => {
+    const current = { major: 2, minor: 6 };
+    const outcome = { kind: "signed-in", profileId: "destination-profile" };
+    const body = {
+      state: null,
+      profileOutcome: outcome,
+      profileOutcomeEnvironmentId: signInRequestFixture.environmentId,
+    };
+    const line = awaitRegistry[2].versions;
+    expect(line[6].contract.responseSchema.parse(body)).toMatchObject(body);
+    const older = line[5].contract.responseSchema.parse(body);
+    expect(older).not.toHaveProperty("profileOutcomeEnvironmentId");
+    const upgraded = decodeResponsePayload<ProvidersAwaitLoginResponse>(
+      awaitRegistry,
+      current,
+      awaitV25,
+      older,
+      "response-fixture",
+      "providers.awaitLogin",
+    );
+    expect(upgraded.profileOutcome).toEqual(outcome);
+    expect(upgraded).not.toHaveProperty("profileOutcomeEnvironmentId");
+  });
+
   it("parses a valid providers.awaitLogin@2.5 sign-in request unchanged", () => {
     expect(
       awaitRegistry[2].versions[5].contract.responseSchema.parse({

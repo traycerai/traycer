@@ -98,6 +98,21 @@ export async function readSignInEnvironments(
   };
 }
 
+export async function readSignInEnvironmentLabel(
+  auth: HostAuth,
+  environmentId: string,
+): Promise<string | null> {
+  const { user } = await storedSignInAsAuthnTakesIt(
+    auth,
+    storedCredentialRejectedCliError,
+  );
+  return (
+    describeSignInEnvironments(user).find(
+      (environment) => environment.environmentId === environmentId,
+    )?.label ?? null
+  );
+}
+
 /** An answer refusing the sign-in it was sent. */
 interface SignInRefused {
   readonly kind: "unauthorized";

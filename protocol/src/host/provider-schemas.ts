@@ -2820,11 +2820,8 @@ export const providersListResponseSchemaV1012Preimage = lazySchema(() =>
     offersSignIns: z.boolean().optional(),
   }),
 );
-/**
- * Canonical `providers.list` response. Classic callers receive `native: null`;
- * a native query carries its list/discover result or typed error there.
- */
-export const providersListResponseSchema = lazySchema(() =>
+/** Frozen 10.13 list before the mirror environment witness. */
+export const providersListResponseSchemaV1013Preimage = lazySchema(() =>
   providersListResponseSchemaV1012Preimage.extend({
     providers: z.array(
       providerCliStateSchema.extend({
@@ -2832,6 +2829,12 @@ export const providersListResponseSchema = lazySchema(() =>
         profiles: z.array(providerProfileProjectionSchema).catch([]),
       }),
     ),
+  }),
+);
+/** Carries the list’s mirror environment even if the mirror has no records. */
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1013Preimage.extend({
+    profileRecordsEnvironmentId: z.string().min(1).optional(),
   }),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;
@@ -4617,7 +4620,7 @@ export type ProviderLoginSignInRequest = z.infer<
   typeof providerLoginSignInRequestSchema
 >;
 
-export const providersAwaitLoginResponseSchema = lazySchema(() =>
+export const providersAwaitLoginResponseSchemaV25 = lazySchema(() =>
   providersAwaitLoginResponseSchemaV24.extend({
     // Absent stays absent and unreadable parses as null, as `profileOutcome`
     // does; a reader takes either as null (`?? null`).
@@ -4625,6 +4628,12 @@ export const providersAwaitLoginResponseSchema = lazySchema(() =>
       .nullable()
       .optional()
       .catch(null),
+  }),
+);
+export const providersAwaitLoginResponseSchema = lazySchema(() =>
+  providersAwaitLoginResponseSchemaV25.extend({
+    // The environment of the original recorded or recovered sign-in.
+    profileOutcomeEnvironmentId: z.string().min(1).optional(),
   }),
 );
 export const providersAwaitLoginResponseSchemaV20 = lazySchema(() =>
