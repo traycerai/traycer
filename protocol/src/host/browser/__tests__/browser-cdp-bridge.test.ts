@@ -92,6 +92,34 @@ const COMMANDS: readonly BrowserCdpCommand[] = [
     commands: [],
   },
   {
+    kind: "cdpDispatchNativeKeyEvent",
+    type: "keyDown",
+    key: "a",
+    code: "KeyA",
+    text: "a",
+    modifiers: 0,
+    unmodifiedText: "a",
+    windowsVirtualKeyCode: 65,
+    location: 0,
+    isKeypad: false,
+    autoRepeat: false,
+    commands: null,
+    frameDocument: {
+      captureGeneration: 3,
+      navigationGeneration: 5,
+      viewGeneration: null,
+    },
+  },
+  {
+    kind: "cdpInsertNativeText",
+    text: "hello",
+    frameDocument: {
+      captureGeneration: 3,
+      navigationGeneration: 5,
+      viewGeneration: null,
+    },
+  },
+  {
     kind: "cdpSetDeviceMetricsOverride",
     width: 800,
     height: 600,
@@ -343,6 +371,30 @@ describe("browser.sessions@2.3 CDP additions", () => {
         viewGeneration: 9,
       },
     });
+    const nativeKey = await dispatchCuratedCdp(send, {
+      kind: "cdpDispatchNativeKeyEvent",
+      type: "keyDown",
+      key: "Enter",
+      code: null,
+      text: null,
+      modifiers: null,
+      unmodifiedText: null,
+      windowsVirtualKeyCode: null,
+      location: null,
+      isKeypad: null,
+      autoRepeat: null,
+      commands: null,
+      frameDocument: null,
+    });
+    const nativeText = await dispatchCuratedCdp(send, {
+      kind: "cdpInsertNativeText",
+      text: "hello",
+      frameDocument: {
+        captureGeneration: 3,
+        navigationGeneration: 5,
+        viewGeneration: null,
+      },
+    });
     const history = await dispatchCuratedCdp(send, {
       kind: "cdpGetNavigationHistory",
     });
@@ -367,12 +419,21 @@ describe("browser.sessions@2.3 CDP additions", () => {
           clickCount: 1,
         },
       },
+      {
+        method: "Input.dispatchKeyEvent",
+        params: { type: "keyDown", key: "Enter" },
+      },
+      { method: "Input.insertText", params: { text: "hello" } },
       { method: "Page.getNavigationHistory", params: {} },
       { method: "Page.navigateToHistoryEntry", params: { entryId: 7 } },
       { method: "Page.reload", params: { ignoreCache: false } },
     ]);
-    expect([pointer, history, navigate, reload]).toEqual([
+    expect(
+      [pointer, nativeKey, nativeText, history, navigate, reload],
+    ).toEqual([
       { kind: "cdpDispatchPointerEvent", ok: true },
+      { kind: "cdpDispatchNativeKeyEvent", ok: true },
+      { kind: "cdpInsertNativeText", ok: true },
       {
         kind: "cdpGetNavigationHistory",
         ok: true,
@@ -461,6 +522,20 @@ describe("browser.sessions@2.3 CDP additions", () => {
         browserCdpCommandSchema.safeParse({ ...pointer, frameDocument })
           .success,
       ).toBe(false);
+    }
+    const nativeCommands = commands.filter(
+      (command) =>
+        command.kind === "cdpDispatchNativeKeyEvent" ||
+        command.kind === "cdpInsertNativeText",
+    );
+    expect(nativeCommands).toHaveLength(2);
+    for (const command of nativeCommands) {
+      const { frameDocument: _named, ...unnamed } = command;
+      expect(browserCdpCommandSchema.safeParse(unnamed).success).toBe(false);
+      expect(
+        browserCdpCommandSchema.safeParse({ ...command, frameDocument: null })
+          .success,
+      ).toBe(true);
     }
   });
 });
