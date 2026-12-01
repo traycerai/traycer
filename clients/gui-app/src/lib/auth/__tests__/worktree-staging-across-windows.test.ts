@@ -628,6 +628,67 @@ describe("worktree staging across windows on main's record", () => {
   );
 
   it(
+    "moves a pick out of the record into a transient slot: the record drops it and the window keeps it",
+    async () => {
+      const pair = await bootOnAAlone();
+      const second = await openOnMain(pair, "move-out-w2", ready);
+      const first = await openOnMain(pair, "move-out-w1", ready);
+      try {
+        stage(first, LANDING, "/moved-out");
+        await vi.waitFor(async () => {
+          expect(await onDisk(pair)).toContain("/moved-out");
+        });
+        first.opened.staging.useWorktreeIntentStagingStore
+          .getState()
+          .migrateKeyForAllHosts(LANDING, NEW_CONVERSATION);
+        expect(shown(first, NEW_CONVERSATION)).toContain("/moved-out");
+        expect(shown(first, LANDING)).toBe("null");
+        await vi.waitFor(async () => {
+          expect(await onDisk(pair)).not.toContain("/moved-out");
+          expect(shown(second, LANDING)).toBe("null");
+        });
+        expect(shown(first, NEW_CONVERSATION)).toContain("/moved-out");
+        expect(shown(second, NEW_CONVERSATION)).toBe("null");
+        const reopened = await openOnMain(pair, "move-out-reopen", ready);
+        expect(shown(reopened, LANDING)).toBe("null");
+        expect(shown(reopened, NEW_CONVERSATION)).toBe("null");
+      } finally {
+        await closeWindows();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "moves a transient pick into the record: the record gains it and a reopen shows it",
+    async () => {
+      const pair = await bootOnAAlone();
+      const window = await openOnMain(pair, "move-in", ready);
+      const destination = landingDraft("moved-in");
+      try {
+        stage(window, NEW_CONVERSATION, "/moved-in");
+        window.opened.staging.useWorktreeIntentStagingStore
+          .getState()
+          .migrateKeyForAllHosts(NEW_CONVERSATION, destination);
+        expect(shown(window, destination)).toContain("/moved-in");
+        expect(shown(window, NEW_CONVERSATION)).toBe("null");
+        await vi.waitFor(async () => {
+          expect(await onDisk(pair)).toContain("/moved-in");
+        });
+        expect(shown(window, destination)).toContain("/moved-in");
+        const reopened = await openOnMain(pair, "move-in-reopen", ready);
+        await vi.waitFor(() => {
+          expect(shown(reopened, destination)).toContain("/moved-in");
+        });
+        expect(shown(reopened, NEW_CONVERSATION)).toBe("null");
+      } finally {
+        await closeWindows();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
     "evicts the same slots at the cap in the window and on disk",
     async () => {
       const pair = await bootOnAAlone();

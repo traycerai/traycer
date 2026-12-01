@@ -1231,6 +1231,73 @@ function stageOperation(
   return true;
 }
 
+/** The unpersisted fields of slots that moved, carried to their new slots. */
+function movedSlotMetadata(
+  state: WorktreeIntentStagingStore,
+  moves: readonly (readonly [string, string])[],
+): Pick<
+  WorktreeIntentStagingStore,
+  "suspendedWorkspacePathsByKey" | "revisionByKey"
+> {
+  const suspendedWorkspacePathsByKey = {
+    ...state.suspendedWorkspacePathsByKey,
+  };
+  let revisionByKey = state.revisionByKey;
+  for (const [fromId, toId] of moves) {
+    const suspended = suspendedWorkspacePathsByKey[fromId];
+    if (suspended !== undefined) {
+      delete suspendedWorkspacePathsByKey[fromId];
+      suspendedWorkspacePathsByKey[toId] = suspended;
+    }
+    revisionByKey = incrementStagingRevision(revisionByKey, fromId);
+    revisionByKey = incrementStagingRevision(revisionByKey, toId);
+  }
+  return { suspendedWorkspacePathsByKey, revisionByKey };
+}
+
+/**
+ * Move every host's copy of `from` to `to` when exactly one of them is
+ * persistable. Out of the record: the record drops the slot and this window
+ * keeps the pick in its transient slot. Into the record: the pick is merged
+ * into the slot without displacing what the record already holds there, and
+ * the transient slot goes. A destination this window already shows is left
+ * as it is, as for a move between slots of the same kind.
+ */
+function moveAcrossPersistence(from: string, to: string): void {
+  const store = useWorktreeIntentStagingStore;
+  const intoRecord = isPersistableStagingKey(to);
+  for (const [fromId, intent] of Object.entries(store.getState().intentByKey)) {
+    if (intent === undefined || hostAgnosticStagingId(fromId) !== from)
+      continue;
+    const toId = withStagingHostOf(to, fromId);
+    if (store.getState().intentByKey[toId] !== undefined) continue;
+    const moved = (
+      state: WorktreeIntentStagingStore,
+      contents: StagingContents,
+    ): Partial<WorktreeIntentStagingStore> => ({
+      intentByKey: intoRecord
+        ? withoutKey(contents.intentByKey, fromId)
+        : { ...contents.intentByKey, [toId]: intent },
+      ...movedSlotMetadata(state, [[fromId, toId]]),
+    });
+    const changed = stageOperation(
+      intoRecord
+        ? {
+            kind: "staging-merge",
+            slot: toId,
+            entries: intent.entries,
+            onlyMissing: true,
+          }
+        : { kind: "staging-set", slot: fromId, intent: null },
+      moved,
+      null,
+    );
+    if (!changed) {
+      store.setState((state) => moved(state, stagingContentsOf(state)));
+    }
+  }
+}
+
 function guardedStagingSet(
   state: WorktreeIntentStagingStore,
   slot: string,
@@ -1621,30 +1688,23 @@ export const useWorktreeIntentStagingStore =
             );
             const to = worktreeStagingKeyString(toKey);
             if (from === hostAgnosticStagingId(to)) return;
+            if (isPersistableStagingKey(from) !== isPersistableStagingKey(to)) {
+              moveAcrossPersistence(from, to);
+              return;
+            }
             stageOperation(
               { kind: "staging-move-hosts", from, to },
-              (state, contents) => {
-                const suspendedWorkspacePathsByKey = {
-                  ...state.suspendedWorkspacePathsByKey,
-                };
-                let revisionByKey = state.revisionByKey;
-                for (const fromId of Object.keys(state.intentByKey)) {
-                  if (hostAgnosticStagingId(fromId) !== from) continue;
-                  if (contents.intentByKey[fromId] !== undefined) continue;
-                  const toId = withStagingHostOf(to, fromId);
-                  const suspended = suspendedWorkspacePathsByKey[fromId];
-                  if (suspended !== undefined) {
-                    delete suspendedWorkspacePathsByKey[fromId];
-                    suspendedWorkspacePathsByKey[toId] = suspended;
-                  }
-                  revisionByKey = incrementStagingRevision(
-                    revisionByKey,
-                    fromId,
-                  );
-                  revisionByKey = incrementStagingRevision(revisionByKey, toId);
-                }
-                return { suspendedWorkspacePathsByKey, revisionByKey };
-              },
+              (state, contents) =>
+                movedSlotMetadata(
+                  state,
+                  Object.keys(state.intentByKey)
+                    .filter(
+                      (fromId) =>
+                        hostAgnosticStagingId(fromId) === from &&
+                        contents.intentByKey[fromId] === undefined,
+                    )
+                    .map((fromId) => [fromId, withStagingHostOf(to, fromId)]),
+                ),
               null,
             );
           },

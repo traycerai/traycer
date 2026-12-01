@@ -273,8 +273,12 @@ function applySelection(
       else if (entries.length !== intent.entries.length)
         next[slot] = { entries };
     } else if (hostAgnosticStagingId(slot) === operation.from) {
-      // Never clobber a pick the destination already holds.
+      // Never clobber a pick the destination already holds. A move between a
+      // persistable and a transient slot is two operations, never this one,
+      // so the account record never holds a transient slot.
       const to = withStagingHostOf(operation.to, slot);
+      if (isPersistableStagingKey(slot) !== isPersistableStagingKey(to))
+        continue;
       if (intentByKey[to] !== undefined) continue;
       delete next[slot];
       next[to] = intent;
