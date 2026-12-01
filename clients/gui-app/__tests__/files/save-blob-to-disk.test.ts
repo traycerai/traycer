@@ -119,6 +119,8 @@ describe("saveBlobToDisk", () => {
         downloadUrl: null,
 
         saveRoute: "download",
+
+        localPathSave: null,
       }),
     ).resolves.toEqual({
       name: "diagram.png",
@@ -159,6 +161,7 @@ describe("downloadBlobToDevice", () => {
         downloadFile,
         downloadUrl: null,
         saveRoute: "share",
+        localPathSave: null,
       }),
     ).resolves.toEqual({
       name: "usage.png",
@@ -189,6 +192,7 @@ describe("downloadBlobToDevice", () => {
           downloadFile: null,
           downloadUrl: null,
           saveRoute: "download",
+          localPathSave: null,
         },
       ),
     ).resolves.toEqual({ name: "usage.png", path: "/tmp/usage.png" });
@@ -228,6 +232,7 @@ describe("canDownloadToDevice", () => {
     downloadFile: null,
     downloadUrl: null,
     saveRoute: "share" as const,
+    localPathSave: null,
   });
 
   it("is false ONLY where the shell has a chooser and no direct write", () => {
@@ -279,6 +284,7 @@ describe("hasSeparateDownloadRoute", () => {
         downloadFile: null,
         downloadUrl: null,
         saveRoute: "download",
+        localPathSave: null,
       }),
     ).toBe(false);
   });
@@ -294,6 +300,7 @@ describe("hasSeparateDownloadRoute", () => {
         downloadFile: () => Promise.resolve({ name: "u.png", path: null }),
         downloadUrl: null,
         saveRoute: "share",
+        localPathSave: null,
       }),
     ).toBe(true);
   });

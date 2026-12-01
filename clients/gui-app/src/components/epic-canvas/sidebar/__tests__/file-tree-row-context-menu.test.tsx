@@ -12,6 +12,8 @@
  * - Finder and the editors are independently gated (Finder's own availability
  *   probe; the editors on the host directory entry being local) while the two
  *   Copy items are unconditional.
+ * - The any-host actions sit between the open group and the Copy items, and
+ *   are handed the row's absolute path and the tree's own answer for the row.
  */
 import {
   afterEach,
@@ -33,6 +35,11 @@ import type { ReactElement } from "react";
 import type { EditorEntry, EditorId } from "@traycer/protocol/host";
 import { toast } from "sonner";
 import { FileTreeRowContextMenu } from "../file-tree-row-context-menu";
+import type { FileTreeRowActionItemsProps } from "../file-tree-row-action-items";
+import {
+  WORKSPACE_FOLDER_DND_TYPE,
+  type EpicCanvasDragSourceData,
+} from "@/components/epic-canvas/dnd/dnd";
 import { PIERRE_ITEM_PATH_ATTR } from "@/components/epic-canvas/pierre-tree-adapter";
 
 const EDITOR_CATALOG: ReadonlyArray<EditorEntry> = vi.hoisted(
@@ -125,6 +132,18 @@ vi.mock("@/hooks/ui/use-clipboard-copy", () => ({
   }),
 }));
 
+// The any-host actions have their own suite; here they are one marker, so
+// this suite pins where they sit and what the menu hands them.
+vi.mock("../file-tree-row-action-items", () => ({
+  FileTreeRowActionItems: (props: FileTreeRowActionItemsProps) => (
+    <div
+      data-testid="row-actions"
+      data-absolute-path={props.absolutePath}
+      data-source-kind={props.source?.kind ?? "none"}
+    />
+  ),
+}));
+
 vi.mock("sonner", () => ({
   toast: {
     success: vi.fn(),
@@ -138,9 +157,32 @@ const FILE_ROW_PATH = "src/index.ts";
 const DIR_ROW_TRAILING_SLASH_PATH = "src/lib/";
 const DIR_ROW_PLAIN_PATH = "src/assets";
 
+// The tree's answer for a row: only the trailing-slash folder is known here,
+// which is enough to show the menu passes the answer through untouched.
+function resolveRowSource(treePath: string): EpicCanvasDragSourceData | null {
+  if (treePath !== DIR_ROW_TRAILING_SLASH_PATH) return null;
+  return {
+    kind: WORKSPACE_FOLDER_DND_TYPE,
+    epicId: "epic-1",
+    viewTabId: "tab-1",
+    hostId: "host-1",
+    workspacePath: "/repo",
+    folderPath: treePath,
+    name: "lib",
+  };
+}
+
+const MENU_PROPS = {
+  epicId: "epic-1",
+  tabId: "tab-1",
+  workspacePath: "/repo",
+  resolveRowSource,
+  onLatchHost: () => undefined,
+};
+
 function renderTree(hostId: string | null) {
   return render(
-    <FileTreeRowContextMenu hostId={hostId} workspacePath="/repo">
+    <FileTreeRowContextMenu {...MENU_PROPS} hostId={hostId}>
       <div data-testid="tree">
         <div
           data-testid="row-file"
@@ -167,7 +209,7 @@ function renderTree(hostId: string | null) {
 
 function renderTreeWithChildren(hostId: string | null, children: ReactElement) {
   return render(
-    <FileTreeRowContextMenu hostId={hostId} workspacePath="/repo">
+    <FileTreeRowContextMenu {...MENU_PROPS} hostId={hostId}>
       {children}
     </FileTreeRowContextMenu>,
   );
@@ -214,6 +256,26 @@ describe("<FileTreeRowContextMenu />", () => {
       "Copy Path",
       "Copy Relative Path",
     ]);
+  });
+
+  it("places the any-host actions between the open group and the Copy items", () => {
+    renderTree("host-1");
+
+    fireEvent.contextMenu(screen.getByTestId("row-dir-trailing"));
+
+    const actions = screen.getByTestId("row-actions");
+    expect(actions.dataset.absolutePath).toBe("/repo/src/lib");
+    expect(actions.dataset.sourceKind).toBe(WORKSPACE_FOLDER_DND_TYPE);
+    const finder = screen.getByRole("menuitem", { name: "Finder" });
+    const copyPath = screen.getByRole("menuitem", { name: "Copy Path" });
+    expect(
+      finder.compareDocumentPosition(actions) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    expect(
+      actions.compareDocumentPosition(copyPath) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
   });
 
   it("labels Finder identically for a directory row", () => {

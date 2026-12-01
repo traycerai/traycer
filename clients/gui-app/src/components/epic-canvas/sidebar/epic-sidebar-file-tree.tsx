@@ -712,15 +712,13 @@ function FileTreeBodyForResolvedHost(
     [isMobileViewport],
   );
 
-  // Bridge Pierre's shadow-DOM rows into the root dnd-kit drag flow. Files keep
-  // their canvas-openable source; directory rows carry a composer-only mention
-  // source instead of masquerading as file tabs.
   const epicId = props.epicId;
   const viewTabId = props.tabId;
-  const resolveDragSourceData = useCallback(
-    (event: PointerEvent): EpicCanvasDragSourceData | null => {
-      const treePath = extractPierreItemPathFromEvent({ nativeEvent: event });
-      if (treePath === null) return null;
+  // What a row IS, for the drag flow and the row menu alike. Files keep their
+  // canvas-openable source; directory rows carry a composer-only mention
+  // source instead of masquerading as file tabs.
+  const sourceDataForTreePath = useCallback(
+    (treePath: string): EpicCanvasDragSourceData | null => {
       const ref = workspaceFileRefForTreePath(treePath);
       if (ref !== null) {
         return { kind: WORKSPACE_FILE_DND_TYPE, epicId, viewTabId, ref };
@@ -746,6 +744,14 @@ function FileTreeBodyForResolvedHost(
       viewTabId,
       workspaceFileRefForTreePath,
     ],
+  );
+  // Bridge Pierre's shadow-DOM rows into the root dnd-kit drag flow.
+  const resolveDragSourceData = useCallback(
+    (event: PointerEvent): EpicCanvasDragSourceData | null => {
+      const treePath = extractPierreItemPathFromEvent({ nativeEvent: event });
+      return treePath === null ? null : sourceDataForTreePath(treePath);
+    },
+    [sourceDataForTreePath],
   );
   const bridge = usePierreCanvasDragBridge({
     // Pane-scoped: the same workspace file tree can be open in both sides of a
@@ -801,8 +807,12 @@ function FileTreeBodyForResolvedHost(
           in a shadow root, so the row a right-click landed on is recovered
           from the event rather than from a per-row handler. */}
       <FileTreeRowContextMenu
+        epicId={epicId}
+        tabId={viewTabId}
         hostId={hostId}
         workspacePath={props.workspacePath}
+        resolveRowSource={sourceDataForTreePath}
+        onLatchHost={onLatchHost}
       >
         <div
           {...bridge.wrapperProps}
