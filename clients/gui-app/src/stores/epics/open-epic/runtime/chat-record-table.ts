@@ -34,6 +34,7 @@ import {
 import {
   createRecordTable,
   ownerScopedRowKey,
+  type RecordAdmissionRule,
   type RecordTable,
 } from "./record-table";
 import type { RetainedValueSize } from "@/stores/replica-memory/retained-value-size";
@@ -233,26 +234,25 @@ function fillsMissingKind(
 }
 
 /**
- * `candidate` as it lands on `held`: itself where it replaces the held row,
- * and otherwise the held row with only the missing kind filled
- * ({@link fillsMissingKind}), so no other held field moves.
+ * An admitted `candidate` as it lands on `held`. A chat's kind is written
+ * once, so a held kind survives every replacement. A row admitted only to
+ * state a missing kind at the held revision ({@link fillsMissingKind}) fills
+ * it and moves no other held field.
  */
-function withMissingKindFilled(
+function landedChatRow(
   candidate: HeldChatRecordRow,
-  held: HeldChatRecordRow | null,
-  replacesHeld: (
-    candidate: HeldChatRecordRow,
-    held: HeldChatRecordRow,
-  ) => boolean,
+  held: HeldChatRecordRow | undefined,
+  rule: RecordAdmissionRule,
 ): HeldChatRecordRow {
-  if (
-    held === null ||
-    replacesHeld(candidate, held) ||
-    !fillsMissingKind(candidate, held)
-  ) {
-    return candidate;
-  }
-  return { ...held, chatKind: candidate.chatKind };
+  if (held === undefined) return candidate;
+  const replacesHeld =
+    rule === "snapshot"
+      ? snapshotReplacesHeld(candidate, held)
+      : upsertReplacesHeld(candidate, held);
+  if (!replacesHeld) return { ...held, chatKind: candidate.chatKind };
+  return held.chatKind === undefined || held.chatKind === candidate.chatKind
+    ? candidate
+    : { ...candidate, chatKind: held.chatKind };
 }
 
 /** {@link snapshotReplacesHeld}, or a same-revision row filling a missing kind. */
@@ -438,6 +438,7 @@ export function createChatRecordTable(
       supersedesOnUpsert: (candidate, held) =>
         upsertReplacesHeld(candidate, held) ||
         fillsMissingKind(candidate, held),
+      landedRow: landedChatRow,
       recency: {
         // The patch addresses the same owner-scoped identity the rows are
         // keyed by - `id` on the wire is this plane's `chatId`.
@@ -523,11 +524,7 @@ export function createChatRecordTable(
             const held = table.retainedRow(
               recordKey(record.ownerUserId, record.chatId),
             );
-            if (!confirmedDeletions.has(identityKey(record))) {
-              return [
-                withMissingKindFilled(record, held, snapshotReplacesHeld),
-              ];
-            }
+            if (!confirmedDeletions.has(identityKey(record))) return [record];
             // A stale deleted-host row says nothing about a same-id peer's omission.
             return held !== null && held.originHostId !== record.originHostId
               ? [held]
@@ -557,11 +554,7 @@ export function createChatRecordTable(
             return published(table.republish());
           }
         }
-        return published(
-          table.applyPointRead(
-            withMissingKindFilled(mutation.record, held, snapshotReplacesHeld),
-          ),
-        );
+        return published(table.applyPointRead(mutation.record));
       }
       confirmedDeletions.add(identityKey(mutation));
       const key = recordKey(mutation.ownerUserId, mutation.chatId);
@@ -611,11 +604,7 @@ export function createChatRecordTable(
       const heldHome = held === null ? null : held.docResident;
       return published(
         table.applyUpsert(
-          withMissingKindFilled(
-            { ...delta.record, docResident: heldHome },
-            held,
-            upsertReplacesHeld,
-          ),
+          { ...delta.record, docResident: heldHome },
           // A chat this table has never held, and the stream row cannot state
           // a home. So this apply INTRODUCES a row whose home is unknown, and
           // `routeChatWrite` reads that as "unavailable" - rename, archive,

@@ -255,6 +255,7 @@ export function createTuiAgentRecordTable(
          */
         supersedesOnSnapshot: tuiAgentRowSupersedes,
         supersedesOnUpsert: tuiAgentRowSupersedes,
+        landedRow: (candidate) => candidate,
         recency: {
           // The patch addresses the same owner-scoped identity the rows are
           // keyed by - `id` on the wire is this plane's `tuiAgentId`.
