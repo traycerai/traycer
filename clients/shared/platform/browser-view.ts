@@ -67,6 +67,30 @@ export interface BrowserViewGuestDrawHoldReleased {
   readonly registrationId: string;
 }
 
+/** A page's `prompt()` for its tile to show while it is open. */
+export interface BrowserViewPagePrompt {
+  readonly promptId: string;
+  readonly message: string;
+  readonly defaultValue: string;
+}
+
+export type BrowserViewPagePromptChange =
+  | (BrowserViewPagePrompt & {
+      readonly kind: "opened";
+      readonly registrationId: string;
+    })
+  | {
+      readonly kind: "closed";
+      readonly registrationId: string;
+      readonly promptId: string;
+    };
+
+export interface BrowserViewPagePromptAnswer {
+  readonly promptId: string;
+  readonly accepted: boolean;
+  readonly text: string;
+}
+
 /**
  * Whether this guest gets no keys or scrolls because a remote device holds
  * its page's dialog. While it does, the renderer takes the person's input
@@ -1099,6 +1123,10 @@ export interface BrowserViewBridge {
   reportGuestDrawHoldApplied(
     input: BrowserViewGuestDrawHoldApplied,
   ): Promise<void>;
+  onPagePromptChange(handler: (change: BrowserViewPagePromptChange) => void): {
+    dispose: () => void;
+  };
+  answerPagePrompt(input: BrowserViewPagePromptAnswer): Promise<void>;
   onGuestInputHeld(handler: (change: BrowserViewGuestInputHeld) => void): {
     dispose: () => void;
   };

@@ -1,0 +1,159 @@
+import "../../../../__tests__/test-browser-apis";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BrowserPromptCard } from "@/components/browser-tile/browser-prompt-card";
+import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
+import { startPagePrompts } from "@/lib/browser-view/guest/page-prompts";
+import { startPersistentBrowserGuestHost } from "@/lib/browser-view/guest/persistent-browser-guest-host";
+
+const REGISTRATION = "reg-a";
+
+describe("BrowserPromptCard", () => {
+  let bridge: FakeBrowserViewBridge;
+  let stop: () => void;
+  const focusPage = vi.fn(() => Promise.resolve());
+
+  beforeEach(() => {
+    focusPage.mockClear();
+    bridge = new FakeBrowserViewBridge({});
+    const stopHost = startPersistentBrowserGuestHost(bridge, {
+      pointerDown: () => undefined,
+      focus: () => undefined,
+    });
+    const stopPrompts = startPagePrompts(bridge);
+    stop = () => {
+      stopPrompts();
+      stopHost();
+    };
+    bridge.emitGuestMountRequested({
+      registrationId: REGISTRATION,
+      partition: "persist:guest",
+    });
+    render(
+      <BrowserPromptCard
+        shown
+        registrationId={REGISTRATION}
+        focusPage={focusPage}
+      />,
+    );
+  });
+
+  afterEach(() => {
+    cleanup();
+    stop();
+  });
+
+  function open(promptId: string, registrationId: string): void {
+    act(() => {
+      bridge.emitPagePromptChange({
+        kind: "opened",
+        registrationId,
+        promptId,
+        message: `Name for ${promptId}?`,
+        defaultValue: "Ada",
+      });
+    });
+  }
+
+  function close(promptId: string): void {
+    act(() => {
+      bridge.emitPagePromptChange({
+        kind: "closed",
+        registrationId: REGISTRATION,
+        promptId,
+      });
+    });
+  }
+
+  function input(): HTMLInputElement {
+    const field = screen.getByLabelText("Prompt response");
+    if (!(field instanceof HTMLInputElement)) throw new Error("no field");
+    return field;
+  }
+
+  /** Focus in the guest's page, as its webview holds it. */
+  function focusGuest(): void {
+    const webview = document.querySelector<HTMLElement>("webview");
+    if (webview === null) throw new Error("no webview");
+    webview.tabIndex = 0;
+    webview.focus();
+  }
+
+  it("shows the page's message and default text, and answers with what was typed", async () => {
+    open("p1", REGISTRATION);
+    expect(screen.getByText("Name for p1?")).toBeTruthy();
+    expect(input().value).toBe("Ada");
+
+    await userEvent.clear(input());
+    await userEvent.type(input(), "Grace");
+    await userEvent.click(screen.getByRole("button", { name: "OK" }));
+
+    expect(bridge.pagePromptAnswers).toEqual([
+      { promptId: "p1", accepted: true, text: "Grace" },
+    ]);
+  });
+
+  it.each([
+    { key: "{Enter}", answer: { accepted: true, text: "Ada" } },
+    { key: "{Escape}", answer: { accepted: false, text: "" } },
+  ])("answers on $key", async ({ key, answer }) => {
+    open("p1", REGISTRATION);
+    input().focus();
+
+    await userEvent.keyboard(key);
+
+    expect(bridge.pagePromptAnswers).toEqual([{ promptId: "p1", ...answer }]);
+  });
+
+  it("cancels on Cancel", async () => {
+    open("p1", REGISTRATION);
+
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(bridge.pagePromptAnswers).toEqual([
+      { promptId: "p1", accepted: false, text: "" },
+    ]);
+  });
+
+  it("takes the focus of someone at the page, and gives it back before answering", async () => {
+    focusGuest();
+    open("p1", REGISTRATION);
+    expect(document.activeElement).toBe(input());
+    const answer = vi.spyOn(bridge, "answerPagePrompt");
+
+    await userEvent.keyboard("Grace{Enter}");
+
+    expect(bridge.pagePromptAnswers).toEqual([
+      { promptId: "p1", accepted: true, text: "Grace" },
+    ]);
+    expect(focusPage.mock.invocationCallOrder[0]).toBeLessThan(
+      answer.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("leaves focus elsewhere alone", () => {
+    const notes = document.createElement("input");
+    document.body.append(notes);
+    notes.focus();
+
+    open("p1", REGISTRATION);
+
+    expect(document.activeElement).toBe(notes);
+    notes.remove();
+  });
+
+  it("shows only this guest's prompts, the oldest first, until each is closed", () => {
+    open("other", "reg-b");
+    expect(screen.queryByLabelText("Prompt response")).toBeNull();
+
+    open("p1", REGISTRATION);
+    open("p2", REGISTRATION);
+    expect(screen.getByText("Name for p1?")).toBeTruthy();
+
+    close("p1");
+    expect(screen.getByText("Name for p2?")).toBeTruthy();
+    close("p2");
+    expect(screen.queryByLabelText("Prompt response")).toBeNull();
+  });
+});

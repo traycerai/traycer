@@ -19,7 +19,6 @@ type RunDialogListener = (...args: unknown[]) => unknown;
 
 /** The emitter half of a WebContents the relay drives. */
 export interface DialogEventSource {
-  listenerCount(event: string): number;
   listeners(event: string): RunDialogListener[];
   on(event: string, listener: RunDialogListener): unknown;
   removeListener(event: string, listener: RunDialogListener): unknown;
@@ -29,8 +28,6 @@ export interface DialogEventSource {
 
 export function isDialogEventSource(value: object): value is DialogEventSource {
   return (
-    "listenerCount" in value &&
-    typeof value.listenerCount === "function" &&
     "listeners" in value &&
     typeof value.listeners === "function" &&
     "on" in value &&
@@ -44,13 +41,21 @@ export function isDialogEventSource(value: object): value is DialogEventSource {
   );
 }
 
-export type RelayedDialogType = "alert" | "confirm";
+export type RelayedDialogType = "alert" | "confirm" | "prompt";
 
 export interface RelayedDialog {
   readonly dialogId: string;
   readonly type: RelayedDialogType;
   readonly message: string;
+  /** A prompt's default text; empty for the others. */
+  readonly defaultPrompt: string;
   readonly url: string;
+}
+
+/** What a person answered; only a prompt's carries text. */
+export interface DialogAnswer {
+  readonly accepted: boolean;
+  readonly userInput: string;
 }
 
 export interface NativeDialogRelayPort {
@@ -61,11 +66,11 @@ export interface NativeDialogRelayPort {
     accepted: boolean,
     answeredBy: BrowserDialogAnsweredBy,
   ) => void;
-  /** Shows the desktop's own box; resolves true for OK. */
+  /** Shows the dialog on the desktop and resolves with the answer. */
   readonly present: (
     dialog: RelayedDialog,
     signal: AbortSignal,
-  ) => Promise<boolean>;
+  ) => Promise<DialogAnswer>;
   /** A remote owner holds a dialog, or no longer holds any. */
   readonly remoteHeldChanged: (held: boolean) => void;
 }
@@ -110,27 +115,30 @@ interface HeldDialog {
 }
 
 /**
- * One guest's JS dialogs while a remote device may own their answer.
+ * One guest's JS dialogs, in place of Electron's own `-run-dialog` listener.
  *
- * Engaged, it stands in for Electron's own `-run-dialog` listener: a dialog is
- * reported to the host and held undrawn until the host names its owner. A
- * remote owner answers through the host; the desktop owner (by verdict, by
- * timeout, or when the remote owner goes) gets the desktop's own box. A box
- * on screen is closed when a remote answer lands first. Nothing is ever
- * auto-dismissed: when the desktop's box cannot be shown, Electron's own
- * listener presents the dialog instead, and a remote answer closes that box
- * too. Disengaged, Electron's listener is put back once no relayed dialog is
- * open, and an open one moves to the desktop presentation.
+ * Engaged, while a remote device may own their answer, a dialog is reported
+ * to the host and held undrawn until the host names its owner. A remote owner
+ * answers through the host; the desktop owner (by verdict, by timeout, or when
+ * the remote owner goes) gets the desktop's own presentation, which is closed
+ * when a remote answer lands first. Nothing is ever auto-dismissed: when the
+ * desktop cannot show an alert or confirm, Electron's own listener presents it
+ * instead, and a remote answer closes that box too. Disengaged, an open dialog
+ * moves to the desktop presentation, and a later alert or confirm goes
+ * straight to Electron's listener.
  *
- * Engaging swaps only when exactly one built-in listener is present - the
- * shape verified for this Electron. Otherwise the relay stays off and the
- * guest keeps Electron's own dialogs.
+ * Electron's listener refuses every `prompt`, so a prompt is always presented
+ * here, engaged or not, and one that cannot be shown yet is tried again.
+ *
+ * Installing swaps only when exactly one built-in listener is present - the
+ * shape verified for this Electron. Otherwise the guest keeps Electron's own
+ * dialogs.
  */
 export class NativeDialogRelay {
   private readonly source: DialogEventSource;
   private readonly port: NativeDialogRelayPort;
   private readonly pageUrl: () => string;
-  private builtin: RunDialogListener[] | null = null;
+  private builtin: RunDialogListener | null = null;
   private engaged = false;
   private readonly held = new Map<string, HeldDialog>();
   private remoteHeld = false;
@@ -158,26 +166,29 @@ export class NativeDialogRelay {
     return this.engaged;
   }
 
-  /** Answers whether the relay now owns this guest's dialogs. */
-  engage(): boolean {
-    if (this.engaged) return true;
+  /** Answers whether the relay stands in for Electron's listener. */
+  install(): boolean {
+    if (this.builtin !== null) return true;
     if (this.source.isDestroyed()) return false;
-    if (this.builtin === null) {
-      if (this.source.listenerCount(RUN_DIALOG_EVENT) !== 1) {
-        log.warn("[native-capture] dialog relay unavailable", {
-          listeners: this.source.listenerCount(RUN_DIALOG_EVENT),
-        });
-        return false;
-      }
-      this.builtin = this.source.listeners(RUN_DIALOG_EVENT);
-      for (const listener of this.builtin) {
-        this.source.removeListener(RUN_DIALOG_EVENT, listener);
-      }
-      this.source.on(RUN_DIALOG_EVENT, this.onRunDialog);
-      this.source.on(CANCEL_DIALOGS_EVENT, this.onCancelDialogs);
+    const listeners = this.source.listeners(RUN_DIALOG_EVENT);
+    const [builtin] = listeners;
+    if (builtin === undefined || listeners.length !== 1) {
+      log.warn("[native-capture] dialog relay unavailable", {
+        listeners: listeners.length,
+      });
+      return false;
     }
-    this.engaged = true;
+    this.builtin = builtin;
+    this.source.removeListener(RUN_DIALOG_EVENT, builtin);
+    this.source.on(RUN_DIALOG_EVENT, this.onRunDialog);
+    this.source.on(CANCEL_DIALOGS_EVENT, this.onCancelDialogs);
     return true;
+  }
+
+  /** Answers whether the host now names the owner of this guest's dialogs. */
+  engage(): boolean {
+    if (!this.engaged) this.engaged = this.install();
+    return this.engaged;
   }
 
   /** No remote viewer is left: open dialogs come to the desktop. */
@@ -186,7 +197,6 @@ export class NativeDialogRelay {
     this.engaged = false;
     for (const held of Array.from(this.held.values()))
       this.presentOnDesktop(held);
-    this.restoreIfIdle();
   }
 
   /** The host named the dialog's owner. */
@@ -223,7 +233,6 @@ export class NativeDialogRelay {
   dispose(): void {
     this.cancelAll();
     this.engaged = false;
-    this.builtin = null;
   }
 
   private handleRunDialog(args: readonly unknown[]): void {
@@ -233,15 +242,20 @@ export class NativeDialogRelay {
       callback(accepted, userInput);
     };
     const type = readDialogType(info);
-    // Electron answers `prompt` with a refusal and draws nothing; so does this.
     if (type === null) {
       answer(false, "");
+      return;
+    }
+    if (!this.engaged && type !== "prompt") {
+      void this.builtin?.(...args);
       return;
     }
     const dialog: RelayedDialog = {
       dialogId: randomUUID(),
       type,
-      message: readMessage(info),
+      message: readText(info, "messageText"),
+      defaultPrompt:
+        type === "prompt" ? readText(info, "defaultPromptText") : "",
       url: this.pageUrl(),
     };
     const held: HeldDialog = {
@@ -277,9 +291,9 @@ export class NativeDialogRelay {
     held.presentation = presentation;
     void this.port
       .present(held.dialog, presentation.signal)
-      .then((accepted) => {
+      .then(({ accepted, userInput }) => {
         if (presentation.signal.aborted) return;
-        this.settle(held, accepted, "", "desktop");
+        this.settle(held, accepted, userInput, "desktop");
       })
       .catch((error: unknown) => {
         if (presentation.signal.aborted) return;
@@ -310,8 +324,12 @@ export class NativeDialogRelay {
     if (this.held.get(held.dialog.dialogId) !== held) return;
     held.presentation = null;
     held.stage = "unpresented";
-    const builtin = this.builtin?.[0];
-    if (builtin === undefined || this.source.isDestroyed()) {
+    const { builtin } = this;
+    if (
+      builtin === null ||
+      held.dialog.type === "prompt" ||
+      this.source.isDestroyed()
+    ) {
       this.retryLater(held);
       return;
     }
@@ -391,7 +409,6 @@ export class NativeDialogRelay {
     // emits after this, and a waiter reaches Electron's box only once its own
     // fails, later, so waking the waiters here cannot put one in its way.
     this.presentWaiting();
-    this.restoreIfIdle();
   }
 
   /**
@@ -418,7 +435,6 @@ export class NativeDialogRelay {
       this.port.closed(held.dialog.dialogId, false, "page");
     }
     this.syncRemoteHeld();
-    this.restoreIfIdle();
   }
 
   private syncRemoteHeld(): void {
@@ -428,16 +444,6 @@ export class NativeDialogRelay {
     if (held === this.remoteHeld) return;
     this.remoteHeld = held;
     this.port.remoteHeldChanged(held);
-  }
-
-  private restoreIfIdle(): void {
-    if (this.engaged || this.held.size > 0 || this.builtin === null) return;
-    const builtin = this.builtin;
-    this.builtin = null;
-    if (this.source.isDestroyed()) return;
-    this.source.removeListener(RUN_DIALOG_EVENT, this.onRunDialog);
-    this.source.removeListener(CANCEL_DIALOGS_EVENT, this.onCancelDialogs);
-    for (const listener of builtin) this.source.on(RUN_DIALOG_EVENT, listener);
   }
 
   private clearTimer(held: HeldDialog): void {
@@ -451,14 +457,15 @@ function readDialogType(info: unknown): RelayedDialogType | null {
     return null;
   }
   const type = info.dialogType;
-  return type === "alert" || type === "confirm" ? type : null;
+  return type === "alert" || type === "confirm" || type === "prompt"
+    ? type
+    : null;
 }
 
-function readMessage(info: unknown): string {
-  if (typeof info !== "object" || info === null || !("messageText" in info)) {
-    return "";
-  }
-  return typeof info.messageText === "string" ? info.messageText : "";
+function readText(info: unknown, field: string): string {
+  if (typeof info !== "object" || info === null) return "";
+  const text: unknown = Reflect.get(info, field);
+  return typeof text === "string" ? text : "";
 }
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {

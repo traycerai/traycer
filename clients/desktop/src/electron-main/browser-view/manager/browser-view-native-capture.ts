@@ -15,6 +15,7 @@ import type {
 import {
   NativeDialogRelay,
   isDialogEventSource,
+  type DialogAnswer,
   type RelayedDialog,
 } from "../capture/native-dialog-relay";
 import type { BrowserViewDebugSessions } from "./debug-session-for";
@@ -66,7 +67,7 @@ export interface BrowserViewNativeCaptureOptions {
     entry: BrowserViewEntry,
     dialog: RelayedDialog,
     signal: AbortSignal,
-  ) => Promise<boolean>;
+  ) => Promise<DialogAnswer>;
   /**
    * A remote device holds one of the guest's dialogs, or none is held any
    * more. While one is, Chromium drops every key and scroll at the guest.
@@ -314,6 +315,11 @@ export class BrowserViewNativeCapture {
     }
     if (event === "stop") state.outstanding = 0;
     for (const listener of Array.from(state.listeners)) listener(event);
+  }
+
+  /** A guest's dialogs are the relay's from its first document on. */
+  adopt(entry: BrowserViewEntry): void {
+    this.relayFor(entry)?.install();
   }
 
   /** The guest is gone. */

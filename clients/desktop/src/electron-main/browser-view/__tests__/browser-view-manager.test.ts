@@ -6,7 +6,10 @@ import type { Mock } from "vitest";
 import { isHeldGuestFocused } from "../../app/held-guest-focus";
 import { log } from "../../app/logger";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
-import { NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE } from "@traycer/protocol/host/browser/contracts";
+import {
+  BROWSER_DIALOG_MESSAGE_MAX_CHARS,
+  NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+} from "@traycer/protocol/host/browser/contracts";
 import type { MainConfirmation } from "../../app/confirm-destructive";
 import {
   BrowserViewDownloads,
@@ -37,6 +40,7 @@ import type {
   BrowserViewGuestHeldInputReport,
   BrowserViewGuestHeldKey,
   BrowserViewGuestInputHeld,
+  BrowserViewPagePromptChange,
   BrowserViewNativeTabCapability,
   BrowserViewOpenTileRequest,
   BrowserViewNativeTabStatusChange,
@@ -457,6 +461,8 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
     requireLoadedTargetForPageCommands: boolean,
   ) {
     super();
+    // Electron's own presenter, which every WebContents is born with.
+    this.on("-run-dialog", () => undefined);
     this.debuggerImpl = new FakeDebugger(
       this.lifecycle,
       requireLoadedTargetForPageCommands,
@@ -786,6 +792,9 @@ interface Harness {
   readonly focusedTiles: BrowserViewTileKey[];
   readonly interactedTiles: BrowserViewTileKey[];
   readonly interactionWindowIds: string[];
+  readonly pagePrompts: Array<
+    BrowserViewPagePromptChange & { readonly windowId: string }
+  >;
   readonly guestInputHeld: Array<
     BrowserViewGuestInputHeld & { readonly windowId: string }
   >;
@@ -884,6 +893,7 @@ function createHarnessWithOptions(
   const interactedTiles: BrowserViewTileKey[] = [];
   const interactionWindowIds: string[] = [];
   const guestInputHeld: Harness["guestInputHeld"] = [];
+  const pagePrompts: Harness["pagePrompts"] = [];
   const heldDrawingWindowIds: string[] = [];
   const finds: BrowserViewFindChange[] = [];
   const downloads: BrowserViewDownloadChange[] = [];
@@ -1096,6 +1106,12 @@ function createHarnessWithOptions(
           }
           return true;
         }
+        case RunnerHostEvent.browserViewPagePromptChange:
+          pagePrompts.push({
+            windowId,
+            ...asPayload<BrowserViewPagePromptChange>(payload),
+          });
+          return true;
         case RunnerHostEvent.browserViewGuestInputHeld:
           guestInputHeld.push({
             windowId,
@@ -1142,6 +1158,7 @@ function createHarnessWithOptions(
     interactedTiles,
     interactionWindowIds,
     guestInputHeld,
+    pagePrompts,
     heldDrawingWindowIds,
     finds,
     downloads,
@@ -1576,7 +1593,6 @@ describe("BrowserViewManager native tab lifecycle", () => {
       BASE_KEY,
       "https://example.com/",
     );
-    view.on("-run-dialog", () => undefined);
     const takeovers: unknown[] = [];
     const dialogs: BrowserViewNativeDialogEvent[] = [];
     harness.manager.onNativeTabTakeover((takeover) => takeovers.push(takeover));
@@ -1670,6 +1686,67 @@ describe("BrowserViewManager native tab lifecycle", () => {
     expect(takeovers).toHaveLength(3);
     source.stop();
     clock.mockRestore();
+  });
+
+  it("shows a page's prompt in its window until answered there, or closed", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const { registrationId } = capability;
+    const ask = (): unknown[][] => {
+      const answers: unknown[][] = [];
+      view.emit(
+        "-run-dialog",
+        {
+          dialogType: "prompt",
+          messageText: "m".repeat(BROWSER_DIALOG_MESSAGE_MAX_CHARS + 1),
+          defaultPromptText: "Ada",
+        },
+        (...answer: unknown[]) => answers.push(answer),
+      );
+      return answers;
+    };
+    const answers = ask();
+    const opened = harness.pagePrompts[0];
+    expect(opened).toMatchObject({
+      windowId: "window-1",
+      kind: "opened",
+      registrationId,
+      message: "m".repeat(BROWSER_DIALOG_MESSAGE_MAX_CHARS),
+      defaultValue: "Ada",
+    });
+    const { promptId } = opened;
+
+    for (const windowId of ["window-2", "window-1", "window-1"]) {
+      harness.manager.answerPagePrompt(windowId, {
+        promptId,
+        accepted: true,
+        text: windowId,
+      });
+    }
+    await vi.waitFor(() => expect(answers).toEqual([[true, "window-1"]]));
+    expect(harness.pagePrompts.at(-1)).toEqual({
+      windowId: "window-1",
+      kind: "closed",
+      registrationId,
+      promptId,
+    });
+
+    const cancelled = ask();
+    harness.manager.answerPagePrompt("window-1", {
+      promptId: harness.pagePrompts.at(-1)?.promptId ?? "",
+      accepted: false,
+      text: "typed",
+    });
+    await vi.waitFor(() => expect(cancelled).toEqual([[false, ""]]));
+
+    ask();
+    view.emit("-cancel-dialogs");
+    expect(harness.pagePrompts.at(-1)?.kind).toBe("closed");
   });
 
   it("reads a press on a guest whose injected press is still unanswered as a takeover", async () => {

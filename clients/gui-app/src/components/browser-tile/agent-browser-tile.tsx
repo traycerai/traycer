@@ -23,6 +23,7 @@ import {
 import { BrowserTileFindAdapterBridge } from "@/components/epic-canvas/renderers/browser-tile-find-adapter";
 import { BrowserTileCertificateInterstitial } from "@/components/epic-canvas/renderers/browser-tile-status-panels";
 import { BrowserTileToolbar } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
+import { BrowserPromptCard } from "./browser-prompt-card";
 import { BrowserStartPage } from "./browser-start-page";
 import { useBrowserAddressShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
 import {
@@ -42,7 +43,6 @@ import { useBrowserAnnotationSession } from "@/hooks/browser/use-browser-annotat
 import { useElectronTabChrome } from "@/components/epic-canvas/renderers/use-electron-tile-chrome";
 import { isSameBrowserViewTile } from "@/lib/browser-view/tiles/browser-view-keys";
 import { focusBrowserGuest } from "@/lib/browser-view/guest/persistent-browser-guest-host";
-import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { resolveTileOverlay } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
 import type { TileOverlaySurface } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
 import type {
@@ -500,9 +500,24 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     const next: AttemptedNavigation = { url, echoSeen: false };
     attemptedNavigationRef.current = next;
   }, []);
+  const { control } = props.binding;
+  // Main records the hand-off as the person's before focus moves, so its
+  // agent-focus guard does not read the move as stray. Focus moves only if it
+  // is still where they were: someone who went elsewhere while main answered
+  // keeps their choice.
+  const focusPage = useCallback(async (): Promise<void> => {
+    const handedFrom = document.activeElement;
+    try {
+      await control({ kind: "personFocusesPage" });
+    } catch {
+      return;
+    }
+    if (document.activeElement !== handedFrom) return;
+    focusBrowserGuest(registrationId);
+  }, [control, registrationId]);
   const chrome = useElectronTabChrome({
     profile: sessionProfile,
-    control: props.binding.control,
+    control,
     surfaceServices: attachedBrowserView,
     tileKey,
     initialUrl: props.node.url,
@@ -514,19 +529,8 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     canGoForward,
     zoomPercent,
     onAttemptedUrl: latchAttemptedUrl,
-    // Main records the hand-off as the person's before focus moves, so its
-    // agent-focus guard does not read the move as stray. Focus moves only if
-    // it is still where Enter was pressed: someone who went elsewhere while
-    // main answered keeps their choice.
     focusPage: () => {
-      const control = props.binding.control;
-      const handedFrom = document.activeElement;
-      void control({ kind: "personFocusesPage" })
-        .then(() => {
-          if (document.activeElement !== handedFrom) return;
-          focusBrowserGuest(registrationId);
-        })
-        .catch(ignoreError);
+      void focusPage();
     },
   });
 
@@ -726,6 +730,11 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
             onRetry={retryNavigation}
           />
         </div>
+        <BrowserPromptCard
+          shown={shouldAttachSurface(visible, showStartPage)}
+          registrationId={registrationId}
+          focusPage={focusPage}
+        />
         <BrowserTileCertificateInterstitial
           certificateError={certificateError}
           proceeding={certificateProceeding}

@@ -1,0 +1,88 @@
+import { useLayoutEffect, useRef, type KeyboardEvent } from "react";
+import type { BrowserViewPagePrompt } from "@traycer-clients/shared/platform/browser-view";
+import { isBrowserGuestFocused } from "@/lib/browser-view/guest/persistent-browser-guest-host";
+import {
+  answerPagePrompt,
+  usePagePrompt,
+} from "@/lib/browser-view/guest/page-prompts";
+import { BrowserDialogOverlay } from "./browser-dialog-overlay";
+
+/** The card for a local guest whose page waits on `prompt()`. */
+export function BrowserPromptCard(props: {
+  /** Whether the guest's page is on screen. */
+  readonly shown: boolean;
+  readonly registrationId: string;
+  /** Hands keyboard focus to the page, if it is still where it was. */
+  readonly focusPage: () => Promise<void>;
+}) {
+  const prompt = usePagePrompt(props.registrationId);
+  if (!props.shown || prompt === null) return null;
+  return (
+    <PromptCard
+      key={prompt.promptId}
+      prompt={prompt}
+      registrationId={props.registrationId}
+      focusPage={props.focusPage}
+    />
+  );
+}
+
+function PromptCard(props: {
+  readonly prompt: BrowserViewPagePrompt;
+  readonly registrationId: string;
+  readonly focusPage: () => Promise<void>;
+}) {
+  const { prompt, registrationId, focusPage } = props;
+  const cardRef = useRef<HTMLDivElement>(null);
+
+  // Someone at the page types their answer; someone elsewhere is left there.
+  useLayoutEffect(() => {
+    if (!isBrowserGuestFocused(registrationId)) return;
+    const input = cardRef.current?.querySelector("input");
+    input?.focus({ preventScroll: true });
+    input?.select();
+  }, [registrationId]);
+
+  const respond = async (accepted: boolean, text: string): Promise<void> => {
+    // Before the answer takes the card, and the focus in it, away.
+    if (cardRef.current?.contains(document.activeElement) === true) {
+      await focusPage();
+    }
+    answerPagePrompt({ promptId: prompt.promptId, accepted, text });
+  };
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      void respond(false, "");
+      return;
+    }
+    if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
+      event.preventDefault();
+      void respond(true, event.target.value);
+    }
+  };
+
+  return (
+    <div
+      ref={cardRef}
+      role="presentation"
+      className="contents"
+      onKeyDown={onKeyDown}
+    >
+      <BrowserDialogOverlay
+        dialog={{
+          generation: 0,
+          type: "prompt",
+          message: prompt.message,
+          defaultValue: prompt.defaultValue,
+        }}
+        sheet={false}
+        promptAnswerMaxChars={null}
+        onRespond={(_generation, accept, text) => {
+          void respond(accept, text ?? "");
+        }}
+      />
+    </div>
+  );
+}

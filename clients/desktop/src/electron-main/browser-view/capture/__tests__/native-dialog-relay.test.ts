@@ -8,6 +8,7 @@ import {
   DIALOG_PRESENT_RETRY_MS,
   DIALOG_OWNER_VERDICT_TIMEOUT_MS,
   NativeDialogRelay,
+  type DialogAnswer,
   type DialogEventSource,
   type NativeDialogRelayPort,
 } from "../native-dialog-relay";
@@ -70,8 +71,9 @@ interface DialogHarness {
   readonly presentations: Array<{
     dialogId: string;
     signal: AbortSignal;
-    promise: Promise<boolean>;
-    resolve: (answer: boolean) => void;
+    promise: Promise<DialogAnswer>;
+    resolve: (accepted: boolean) => void;
+    answer: (answer: DialogAnswer) => void;
     reject: (cause: unknown) => void;
   }>;
   readonly remoteHeld: boolean[];
@@ -117,8 +119,9 @@ function setup(listenerCount: number): DialogHarness {
   const presentations: Array<{
     dialogId: string;
     signal: AbortSignal;
-    promise: Promise<boolean>;
-    resolve: (answer: boolean) => void;
+    promise: Promise<DialogAnswer>;
+    resolve: (accepted: boolean) => void;
+    answer: (answer: DialogAnswer) => void;
     reject: (cause: unknown) => void;
   }> = [];
   const remoteHeld: boolean[] = [];
@@ -128,23 +131,15 @@ function setup(listenerCount: number): DialogHarness {
     closed: (dialogId, accepted, owner) =>
       closed.push({ dialogId, accepted, owner }),
     present: (dialog, signal) => {
-      const pending: {
-        resolve: (answer: boolean) => void;
-        reject: (cause: unknown) => void;
-      } = {
-        resolve: () => undefined,
-        reject: () => undefined,
-      };
-      const promise = new Promise<boolean>((resolve, reject) => {
-        pending.resolve = resolve;
-        pending.reject = reject;
-      });
+      const { promise, resolve, reject } =
+        Promise.withResolvers<DialogAnswer>();
       presentations.push({
         dialogId: dialog.dialogId,
         signal,
         promise,
-        resolve: pending.resolve,
-        reject: pending.reject,
+        resolve: (accepted) => resolve({ accepted, userInput: "" }),
+        answer: resolve,
+        reject,
       });
       return promise;
     },
@@ -231,12 +226,65 @@ describe("NativeDialogRelay", () => {
     expect(setup(2).relay.engage()).toBe(false);
   });
 
-  it("answers unsupported prompt dialogs immediately without reporting them", () => {
+  const PROMPT = {
+    dialogType: "prompt",
+    messageText: "Name?",
+    defaultPromptText: "Ada",
+  };
+
+  it("reports a prompt with its default text and gives the page the remote answer", () => {
     const h = setup(1);
-    expect(h.relay.engage()).toBe(true);
-    const answers = emitDialog(h, "prompt", "prompt", undefined);
-    expect(answers).toEqual([[false, ""]]);
+    h.relay.engage();
+    const answers = emitDialog(h, "prompt", "Name?", PROMPT);
+    expect(h.opened).toMatchObject([
+      { type: "prompt", message: "Name?", defaultPrompt: "Ada" },
+    ]);
+
+    h.relay.setOwner(h.opened[0]?.dialogId ?? "", "remote");
+    h.relay.answer(h.opened[0]?.dialogId ?? "", true, "Grace");
+
+    expect(answers).toEqual([[true, "Grace"]]);
+    expect(h.presentations).toEqual([]);
+  });
+
+  it("shows a prompt on the desktop and gives the page the person's text, engaged or not", async () => {
+    const h = setup(1);
+    h.relay.install();
+    const answers = emitDialog(h, "prompt", "Name?", PROMPT);
     expect(h.opened).toEqual([]);
+
+    h.presentations[0]?.answer({ accepted: true, userInput: "Grace" });
+    await vi.waitFor(() => expect(answers).toEqual([[true, "Grace"]]));
+    expect(h.builtinCalls).toEqual([]);
+  });
+
+  it("tries a prompt again that could not be shown, and never hands it to Electron", async () => {
+    vi.useFakeTimers();
+    const h = setup(1);
+    h.relay.install();
+    const answers = emitDialog(h, "prompt", "Name?", PROMPT);
+
+    await rejectDesktopPresentation(h, 0);
+    await vi.advanceTimersByTimeAsync(DIALOG_PRESENT_RETRY_MS);
+
+    expect(h.builtinCalls).toEqual([]);
+    expect(answers).toEqual([]);
+    expect(h.presentations).toHaveLength(2);
+  });
+
+  it("leaves alerts and confirms to Electron until a remote device may answer them", () => {
+    const h = setup(1);
+    h.relay.install();
+
+    const answers = emitDialog(h, "confirm", "Sure?", undefined);
+    expect(h.builtinCalls).toHaveLength(1);
+    h.builtinCalls[0]?.answer(true, "");
+    expect(answers).toEqual([[true, ""]]);
+
+    h.relay.engage();
+    emitDialog(h, "confirm", "Sure?", undefined);
+    expect(h.builtinCalls).toHaveLength(1);
+    expect(h.opened).toHaveLength(1);
   });
 
   it("reports a dialog and holds it until the desktop owner presents it", () => {
@@ -389,16 +437,16 @@ describe("NativeDialogRelay", () => {
     expect(h.presentations[0]?.signal.aborted).toBe(false);
   });
 
-  it("restores the original built-in listener after disengaged dialogs close", async () => {
+  it("gives later dialogs back to Electron once disengaged, while one is still open", () => {
     const h = setup(1);
     h.relay.engage();
     emitDialog(h, "alert", "hello", undefined);
     h.relay.disengage();
-    expect(h.source.listeners("-run-dialog")).not.toEqual([h.builtin]);
-    h.presentations[0]?.resolve(true);
-    await Promise.resolve();
-    expect(h.source.listeners("-run-dialog")).toEqual([h.builtin]);
-    expect(h.source.listenerCount("-cancel-dialogs")).toBe(0);
+
+    emitDialog(h, "alert", "later", undefined);
+
+    expect(h.presentations).toHaveLength(1);
+    expect(h.builtinCalls).toHaveLength(1);
   });
 
   it("hands a failed desktop presentation to Electron with its original info and waits for the callback", async () => {

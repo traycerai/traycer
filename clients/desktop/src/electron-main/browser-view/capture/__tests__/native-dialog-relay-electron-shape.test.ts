@@ -45,6 +45,11 @@ describe("installed Electron dialog listener shape", () => {
       binary.indexOf('"prompt"===e.dialogType)return t(!1,"")'),
       ELECTRON_CHANGED,
     ).toBeGreaterThanOrEqual(0);
+    // What `guest-prompt-preload.ts` undoes in a guest's page.
+    expect(
+      binary.indexOf("prompt() is not supported."),
+      ELECTRON_CHANGED,
+    ).toBeGreaterThanOrEqual(0);
     expect(
       binary.indexOf(
         'this.on("-cancel-dialogs",()=>{for(const e of l)e.abort()',

@@ -23,6 +23,7 @@ import { getDefaultBindings } from "@/lib/keybindings/actions";
 import { isMac } from "@/lib/keybindings/platform";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import type { BrowserTilePlacement } from "@/components/browser-tile/browser-tile-placement";
+import { startPagePrompts } from "@/lib/browser-view/guest/page-prompts";
 import { startPersistentBrowserGuestHost } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
 import type {
@@ -741,6 +742,35 @@ describe("ElectronTabSurface", () => {
     await waitFor(() => {
       expect(detach).toHaveBeenCalledOnce();
     });
+  });
+
+  it("shows its page's prompt only while the tile is on screen", () => {
+    const bridge = new FakeBrowserViewBridge({});
+    const stopPrompts = startPagePrompts(bridge);
+    const binding = createRecordingBinding();
+    const view = renderTile(binding);
+    const show = (visible: boolean): void => {
+      state.visible = visible;
+      view.rerender(surfaceElement(NODE, binding));
+    };
+
+    act(() => {
+      bridge.emitPagePromptChange({
+        kind: "opened",
+        registrationId: "registration-1",
+        promptId: "prompt-1",
+        message: "Your name?",
+        defaultValue: "",
+      });
+    });
+    expect(screen.queryByText("Your name?")).not.toBeNull();
+
+    show(false);
+    expect(screen.queryByText("Your name?")).toBeNull();
+    show(true);
+    expect(screen.queryByText("Your name?")).not.toBeNull();
+    view.unmount();
+    stopPrompts();
   });
 
   it("re-attaches when a hidden tile comes back", async () => {

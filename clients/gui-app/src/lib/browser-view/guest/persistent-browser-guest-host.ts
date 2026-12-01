@@ -84,6 +84,14 @@ export function focusBrowserGuest(registrationId: string): void {
   guests.get(registrationId)?.webview.focus();
 }
 
+/** Whether keyboard focus is in a guest, or held for it. */
+export function isBrowserGuestFocused(registrationId: string): boolean {
+  return (
+    guests.get(registrationId)?.wrapper.contains(document.activeElement) ??
+    false
+  );
+}
+
 export function browserGuestCssSheetAnchorName(viewTabId: string): string {
   return `--traycer-sheet-${viewTabId}`;
 }
