@@ -3189,7 +3189,7 @@ describe("<HomeFocusView /> a split task with a prompt on one host", () => {
 /** 64 characters, which is what a GCE internal DNS name actually looks like -
  * and the label that ran off the edge of the reported screenshot. */
 const LONG_HOST_LABEL =
-  "pranshu-remote-host-1.asia-south1-b.c.vivid-spot-418405.internal";
+  "the dev VM used as a neutral label for home focus layout testing";
 
 /** 40 characters - long enough that the single-line row truncated it to four. */
 const LONG_TASK_TITLE = "Configure the release status bar presets";
