@@ -844,8 +844,9 @@ export async function openWindow(
       return slot.service;
     },
   }));
+  const windowsBridge = { authSession };
   vi.doMock("@/providers/windows-bridge-context", () => ({
-    useWindowsBridge: () => ({ authSession }),
+    useWindowsBridge: () => windowsBridge,
   }));
   return mountWindow(host, preferenceBridge, slot, true);
 }
@@ -1300,6 +1301,9 @@ export interface DesktopStateRemovalRegistration {
   readonly service: DesktopStateService;
   readonly admissions: DesktopStateAdmissions;
   readonly bus: AuthBus | null;
+  readonly captureInvoke?: (
+    invoke: (channel: string, ...args: unknown[]) => Promise<unknown>,
+  ) => void;
   onAccountRetired(retirement: DesktopAccountRetirement): void;
 }
 
@@ -1310,9 +1314,14 @@ function accountRetirementEvent(
   if (typeof accountHash === "string") return { accountHash };
   const accountId = objectField(payload, "accountId");
   const legacyEmail = objectField(payload, "legacyEmail");
+  const retirementId = objectField(payload, "retirementId");
   return typeof accountId === "string" &&
     (legacyEmail === null || typeof legacyEmail === "string")
-    ? { accountId, legacyEmail }
+    ? {
+        accountId,
+        legacyEmail,
+        ...(typeof retirementId === "string" ? { retirementId } : {}),
+      }
     : null;
 }
 
@@ -1357,6 +1366,14 @@ export function registerDesktopStateRemovalIpcFor(
     safeSendToWindow: () => false,
   };
   registerDesktopStateIpc(bridge, args.service, args.admissions);
+  args.captureInvoke?.((channel, ...payload) =>
+    Promise.resolve().then(() =>
+      invokeHandlers.get(channel)?.(
+        { sender: { id: 1 } } as IpcMainInvokeEvent,
+        ...payload,
+      ),
+    ),
+  );
   return () => {
     while (disposeFns.length > 0) {
       const disposeFn = disposeFns.pop();

@@ -2,6 +2,10 @@ import {
   credentialAccountHash as accountHash,
   type CredentialAccountRetirement,
 } from "@traycer/protocol/config/credentials-wal";
+import type {
+  RendererAccountRetirement,
+  RendererAccountRetirementStatus,
+} from "@traycer-clients/shared/auth/account-retirement";
 import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type {
@@ -82,6 +86,7 @@ export interface DesktopStateWrites {
 export interface DesktopStateAccountLoad {
   readonly requestId: string;
   readonly accountId: string;
+  readonly legacyEmail?: string | null | undefined;
   readonly importReport: DesktopStateImportReport;
   /** As the request's: the old email-named buckets, left in place. */
   readonly emailImport: DesktopStateEmailImport | null;
@@ -102,6 +107,7 @@ export interface DesktopStateAccountRetirement {
   readonly requestId: string;
   readonly accountId: string;
   readonly retirementId?: string | undefined;
+  readonly legacyEmail?: string | null | undefined;
   /** The in-memory fence is live. The first notice also clears renderer buckets. */
   readonly accepted: (firstNotice: boolean) => void;
 }
@@ -403,6 +409,8 @@ export class DesktopStateService {
   private readonly scopedDeletes: ScopedDelete[] = [];
   private heldAccountScans: DesktopStateAccountLoad[] = [];
   private readonly accountFences = new Map<string, string>();
+  private readonly rendererReceipts = new Map<string, string>();
+  private accountEvidenceRead = false;
   private accountEvidenceUnavailable = false;
   private accountObservation = 0;
   private accountRead: {
@@ -563,12 +571,18 @@ export class DesktopStateService {
         discovered.resolve();
         return;
       }
+      const email = request.legacyEmail;
+      if (email !== undefined && email !== null && email.length > 0) {
+        this.retireInMemory([
+          accountEmailKey(accountHash(request.accountId), accountHash(email)),
+        ]);
+      }
       const retiredByName = await this.readUndiscoveredRecords(
         request.accountId,
       );
       discovered.resolve();
       // The ledger and the scan stay inside the open import budget.
-      if (retiredByName) await this.flushLedger();
+      if (retiredByName || this.ledgerOwed()) await this.flushLedger();
       await this.applyAccountScan(request, false);
     });
     applied.catch((error: unknown) => {
@@ -1007,6 +1021,55 @@ export class DesktopStateService {
     };
   }
 
+  async rendererAccountRetirements(): Promise<
+    readonly RendererAccountRetirementStatus[] | null
+  > {
+    await this.load();
+    if (
+      this.ledger.blocked ||
+      this.accountEvidenceUnavailable ||
+      (this.options.readAccountRetirements !== undefined &&
+        !this.accountEvidenceRead)
+    )
+      return null;
+    const receipts = new Map(this.ledger.cutoffs.accountRetirements);
+    for (const [hash, id] of this.rendererReceipts) receipts.set(hash, id);
+    return Array.from(receipts, ([accountHash, id]) => ({
+      accountHash,
+      id,
+      emailHashes: this.accountEmailHashes(accountHash),
+      pending: !this.ledger.retired.has(
+        rendererReceiptKey({ accountHash, id }),
+      ),
+    }));
+  }
+
+  acknowledgeRendererRetirements(
+    receipts: readonly RendererAccountRetirement[],
+  ): void {
+    for (const receipt of receipts) {
+      const latest =
+        this.rendererReceipts.get(receipt.accountHash) ??
+        this.ledger.cutoffs.accountRetirements.get(receipt.accountHash);
+      if (latest !== receipt.id) continue;
+      const key = rendererReceiptKey(receipt);
+      const prefix = rendererReceiptPrefix(receipt.accountHash);
+      for (const saved of this.ledger.retired) {
+        if (saved !== key && saved.startsWith(prefix))
+          this.ledger.retired.delete(saved);
+      }
+      this.retireInMemory([key]);
+    }
+    if (this.ledgerOwed()) this.runTurn(() => this.flushLedger());
+  }
+
+  private accountEmailHashes(hash: string): readonly string[] {
+    const prefix = `account-email.${hash}.`;
+    return [...this.ledger.retired]
+      .filter((key) => key.startsWith(prefix))
+      .map((key) => key.slice(prefix.length));
+  }
+
   /**
    * Apply a coherent watcher snapshot before clients can adopt the credential
    * that followed it. The synchronous fences cover an already-bound window.
@@ -1080,10 +1143,12 @@ export class DesktopStateService {
     receipts: readonly CredentialAccountRetirement[],
   ): Promise<void> {
     const observation = this.accountObservation;
+    this.accountEvidenceRead = true;
     this.accountReadRetry?.cancel();
     this.accountReadRetry = null;
     const pending = receipts.filter(({ accountHash: hash, id }) => {
       if (this.knownReceipt(hash, id)) return false;
+      this.rendererReceipts.set(hash, id);
       this.accountFences.set(hash, id);
       for (const listener of this.accountFenceListeners) {
         listener({ kind: "retirement", accountHash: hash });
@@ -1163,6 +1228,17 @@ export class DesktopStateService {
       request.accepted(false);
       return Promise.resolve();
     }
+    if (
+      request.legacyEmail !== undefined &&
+      request.legacyEmail !== null &&
+      request.legacyEmail.length > 0
+    ) {
+      this.retireInMemory([
+        accountEmailKey(hash, accountHash(request.legacyEmail)),
+      ]);
+    }
+    if (request.retirementId !== undefined)
+      this.rendererReceipts.set(hash, request.retirementId);
     this.accountFences.set(hash, request.requestId);
     const loaded = this.load();
     const retired = this.turn(async () => {
@@ -1237,6 +1313,12 @@ export class DesktopStateService {
       for (const unit of deletion.units) {
         recordCutoffs.set(unit.retireKey, generation);
         keys.push(unit.retireKey, ...emailSourceKeys(unit));
+      }
+      if (deletion.account !== null) {
+        for (const hash of this.accountEmailHashes(deletion.account.hash)) {
+          for (const { route } of deletion.units)
+            keys.push(emailRetireKey(route, hash));
+        }
       }
       const outcome = await this.commitCutoff(
         keys,
@@ -1753,6 +1835,11 @@ export class DesktopStateService {
     const hash = accountHash(emailImport.email);
     const retireKey = emailRetireKey(unit.route, hash);
     if (this.isKeyRetired(unit.route, retireKey)) return null;
+    // A source already associated with a departing account stays fenced while
+    // its cutoff is waiting for the ledger.
+    for (const account of this.accountFences.keys()) {
+      if (this.ledger.retired.has(accountEmailKey(account, hash))) return null;
+    }
     for (const other of this.records.values()) {
       if (other.route.key === unit.route.key && other.emailSource === hash) {
         return null;
@@ -2603,6 +2690,18 @@ function newRecordUnit(
 /** The retired-list entry of an account key's old bucket named by the email with `hash`. */
 function emailRetireKey(route: DesktopStateRoute, hash: string): string {
   return `${route.key}@email.${hash}`;
+}
+
+function accountEmailKey(account: string, email: string): string {
+  return `account-email.${account}.${email}`;
+}
+
+function rendererReceiptKey(receipt: RendererAccountRetirement): string {
+  return `${rendererReceiptPrefix(receipt.accountHash)}${receipt.id}`;
+}
+
+function rendererReceiptPrefix(hash: string): string {
+  return `renderer-receipt.${hash}.`;
 }
 
 /** The retired-list entry of the email-named bucket `unit` imported, if any. */

@@ -237,6 +237,10 @@ export const RunnerHostInvoke = {
   perWindowStateUpdate: "runnerHost:windows:perWindowState:update",
   perWindowStateClear: "runnerHost:windows:perWindowState:clear",
   authSessionGet: "runnerHost:windows:authSession:get",
+  authSessionReadAccountRetirements:
+    "runnerHost:authSession:readAccountRetirements",
+  authSessionAcknowledgeAccountRetirements:
+    "runnerHost:authSession:acknowledgeAccountRetirements",
   authSessionSet: "runnerHost:windows:authSession:set",
   authSessionRestoreLocal: "runnerHost:windows:authSession:restoreLocal",
   authSessionRevoke: "runnerHost:windows:authSession:revoke",

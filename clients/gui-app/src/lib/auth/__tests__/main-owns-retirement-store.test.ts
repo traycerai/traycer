@@ -157,7 +157,7 @@ describe("main owns retirement: store ownership", () => {
           accountId: "user-2",
           token: "account-b-token",
         });
-        expect(pair.session.get().token).toBe("account-b-token");
+        expect(pair.session.get().token).toBeNull();
 
         shared.mutableHarness.restoreFetch();
         shared.mutableHarness.restoreFetch = shared.installFetch(
@@ -179,7 +179,7 @@ describe("main owns retirement: store ownership", () => {
         await vi.waitFor(
           () => {
             expect(jwksRequests).toBeGreaterThan(0);
-            expect(pair.session.get().token).toBe("account-b-token");
+            expect(pair.session.get().token).toBeNull();
             expect(shared.windowFace(pair.first).userId).toBe("user-1");
           },
           { timeout: 1_000 },

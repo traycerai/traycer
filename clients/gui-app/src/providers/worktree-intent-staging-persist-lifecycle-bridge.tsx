@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, type ReactNode } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  type ReactNode,
+} from "react";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { worktreeIntentStagingKey } from "@/lib/persist";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
@@ -7,6 +13,7 @@ import {
   type AuthIdentityTransition,
 } from "@/hooks/auth/use-auth-identity-transition";
 import { subscribeNamedAccountRetirement } from "@/lib/persist/named-account-retirement";
+import { DesktopStagingReadyContext } from "@/providers/desktop-account-retirement";
 import {
   deleteNamedPersistedBucket,
   retargetPersistedStore,
@@ -29,6 +36,7 @@ export function WorktreeIntentStagingPersistLifecycleBridge(
   props: WorktreeIntentStagingPersistLifecycleBridgeProps,
 ): ReactNode {
   const status = useAuthStore((state) => state.status);
+  const stagingReady = useContext(DesktopStagingReadyContext);
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
   // Only to name the pre-userId key for one-time adoption; NOT an identity.
   const legacyEmail = useAuthStore((state) => state.profile?.email ?? null);
@@ -74,7 +82,11 @@ export function WorktreeIntentStagingPersistLifecycleBridge(
     [legacyEmail],
   );
 
-  useAuthIdentityTransition(status, userId, onTransition);
+  useAuthIdentityTransition(
+    stagingReady ? status : "signing-in",
+    userId,
+    onTransition,
+  );
 
   useEffect(
     () =>

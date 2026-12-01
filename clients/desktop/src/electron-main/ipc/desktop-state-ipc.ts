@@ -137,6 +137,12 @@ const markSeenSchema = z.strictObject({
   seenAt: timeSchema,
 });
 const clearSchema = z.strictObject({ requestId: requestIdSchema });
+const rendererReceiptsSchema = z.array(
+  z.strictObject({
+    accountHash: z.string().regex(/^[0-9a-f]{16}$/),
+    id: z.uuid(),
+  }),
+);
 export function registerDesktopStateIpc(
   bridge: DesktopStateIpcBridge,
   service: DesktopStateService,
@@ -174,6 +180,14 @@ export function registerDesktopStateIpc(
   bridge.handleInvoke(RunnerHostInvoke.desktopStateAdmission, () =>
     accounts.current(),
   );
+  bridge.handleInvoke(RunnerHostInvoke.authSessionReadAccountRetirements, () =>
+    service.rendererAccountRetirements(),
+  );
+  bridge.handleInvoke(
+    RunnerHostInvoke.authSessionAcknowledgeAccountRetirements,
+    (_event, raw) =>
+      service.acknowledgeRendererRetirements(rendererReceiptsSchema.parse(raw)),
+  );
 
   bridge.handleInvoke(
     RunnerHostInvoke.desktopStateLoadAccount,
@@ -181,12 +195,15 @@ export function registerDesktopStateIpc(
       const request = loadAccountSchema.parse(raw);
       const windowId = windowOf(event);
       const importReport: DesktopStateImportReport = request.importReport;
+      const profile = bridge.authSession.get().profile;
       const loaded =
         windowId === null
           ? null
           : await service.loadAccount({
               requestId: request.requestId,
               accountId: request.accountId,
+              legacyEmail:
+                profile?.userId === request.accountId ? profile.email : null,
               importReport,
               emailImport: request.emailImport,
               // A window that closed while the load was queued is not bound again.
@@ -322,11 +339,13 @@ export function registerDesktopStateIpc(
           requestId: receipt?.id ?? randomUUID(),
           accountId: removed.accountId,
           retirementId: receipt?.id,
+          legacyEmail: removed.legacyEmail,
           accepted: (firstNotice) => {
             if (firstNotice)
               bridge.fanOut(RunnerHostEvent.authAccountRetired, {
                 accountId: removed.accountId,
                 legacyEmail: removed.legacyEmail,
+                ...(receipt === undefined ? {} : { retirementId: receipt.id }),
               });
             endRemovedCredential(removed, cancelledToken, true);
           },

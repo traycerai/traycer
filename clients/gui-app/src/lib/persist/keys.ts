@@ -71,6 +71,9 @@ export const worktreeIntentStagingKeyPrefix = (): string =>
 export const worktreeIntentStagingKey = (identity: string | null): string =>
   `${worktreeIntentStagingKeyPrefix()}${scopeBucket(identity)}`;
 
+export const rendererAccountRetirementKey = (accountHash: string): string =>
+  scopedPersistKey("account-staging-retirement", accountHash);
+
 export const epicCanvasKey = (identity: string | null): string =>
   scopedPersistKey("epic-canvas", scopeBucket(identity));
 

@@ -242,8 +242,11 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   async function registerAccountRetirement(
     store: InstanceType<typeof FileTokenStore>,
     adoptedToken: string | null,
-    fs: DesktopStateFs | undefined,
+    options:
+      | { readonly fs?: DesktopStateFs; readonly seedPicks?: false }
+      | undefined,
   ) {
+    const fs = options?.fs;
     const state = new DesktopStateService({
       directory: join(homeDir, "desktop-state"),
       routes: DESKTOP_STATE_ROUTES,
@@ -255,11 +258,13 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     await state.load();
     const key = "traycer-gui-app:composer-run-settings";
     const picks = { version: 1, state: { harness: "saved-a-pick" } };
-    await state.setItem({
-      requestId: "seed-a-picks",
-      id: { key, accountId: IDENTITY.id },
-      value: picks,
-    });
+    if (options?.seedPicks !== false) {
+      await state.setItem({
+        requestId: "seed-a-picks",
+        id: { key, accountId: IDENTITY.id },
+        value: picks,
+      });
+    }
     await state.flush();
 
     const session = new DesktopAuthSession();
@@ -397,14 +402,16 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
 
       let failCutoff = false;
       const fixture = await registerAccountRetirement(store, token, {
-        ...nodeDesktopStateFs,
-        writeFile: (path, data) => {
-          if (failCutoff && isStoreTemp(path, "import")) {
-            return Promise.reject(
-              Object.assign(new Error("cutoff EIO"), { code: "EIO" }),
-            );
-          }
-          return nodeDesktopStateFs.writeFile(path, data);
+        fs: {
+          ...nodeDesktopStateFs,
+          writeFile: (path, data) => {
+            if (failCutoff && isStoreTemp(path, "import")) {
+              return Promise.reject(
+                Object.assign(new Error("cutoff EIO"), { code: "EIO" }),
+              );
+            }
+            return nodeDesktopStateFs.writeFile(path, data);
+          },
         },
       });
       failCutoff = true;
@@ -421,7 +428,11 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         expect(fixture.session.get().status).toBe("signed-out");
         expect(fixture.fanOuts).toContainEqual({
           channel: RunnerHostEvent.authAccountRetired,
-          payload: { accountId: IDENTITY.id, legacyEmail: IDENTITY.email },
+          payload: {
+            accountId: IDENTITY.id,
+            legacyEmail: IDENTITY.email,
+            retirementId: expect.any(String),
+          },
         });
         expect(fixture.fanOuts).toContainEqual({
           channel: RunnerHostEvent.desktopStateAdmission,
@@ -474,6 +485,80 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       );
     },
   );
+
+  it("retires an unimported email bucket for a signed-out account while another account is mounted", async () => {
+    const writer = makeStore();
+    const token = "legacy-owner";
+    await writer.signIn({ token, refreshToken: "fixture-refresh" }, IDENTITY);
+    const observer = makeStore();
+    const fixture = await registerAccountRetirement(observer, token, {
+      seedPicks: false,
+    });
+    const key = fixture.key;
+    const other = {
+      id: "new-email-owner",
+      name: "Other",
+      email: IDENTITY.email,
+    };
+    const load = (
+      accountId: string,
+      emailImport: { email: string; values: Record<string, string> } | null,
+    ) =>
+      fixture.invoke(RunnerHostInvoke.desktopStateLoadAccount, {
+        requestId: `admit-${accountId}`,
+        accountId,
+        admissionId: fixture.admissions.current().admissionId,
+        importReport:
+          emailImport === null
+            ? { kind: "failed" }
+            : { kind: "complete", values: {} },
+        emailImport,
+      });
+    try {
+      expect(await load(IDENTITY.id, null)).toMatchObject({
+        kind: "loaded",
+        records: { [key]: { value: null } },
+      });
+      await fixture.state.flush();
+      fixture.session.set({
+        status: "signed-in",
+        token: "other-session",
+        profile: { userId: other.id, userName: other.name, email: other.email },
+        credentialVersion: 0,
+      });
+      expect(await load(other.id, null)).toMatchObject({ kind: "loaded" });
+      await writer.delete();
+      await writer.signIn(
+        { token: "other-session", refreshToken: "other-refresh" },
+        other,
+      );
+      await observer.reconcileAccountRetirements();
+      await fixture.state.flush();
+      expect(fixture.session.get().profile?.userId).toBe(other.id);
+      expect(
+        await load(other.id, {
+          email: other.email,
+          values: {
+            [key]: JSON.stringify({
+              version: 1,
+              state: { label: "A's abandoned bucket" },
+            }),
+          },
+        }),
+      ).toMatchObject({
+        kind: "loaded",
+        records: { [key]: { value: null } },
+        retiredEmailKeys: expect.arrayContaining([key]),
+      });
+      const ledger = readFileSync(
+        join(homeDir, "desktop-state", "import.json"),
+        "utf8",
+      );
+      expect(ledger).not.toContain(IDENTITY.email);
+    } finally {
+      await fixture.dispose();
+    }
+  });
 
   it.each([
     "switch and logout",

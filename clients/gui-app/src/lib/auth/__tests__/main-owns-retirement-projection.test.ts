@@ -413,7 +413,7 @@ describe("main owns retirement: cross-window projection", () => {
           userId: null,
         });
         expect(retirement).toHaveBeenCalledOnce();
-        expect(pair.session.get().token).toBe(tokenA);
+        expect(pair.session.get().token).toBeNull();
 
         const external = await shared.openFileStore(
           pair.file.environment,

@@ -192,7 +192,11 @@ export interface DesktopAuthProjection extends DesktopAuthSessionSnapshot {
 
 /** Local buckets to remove after main retires a credential. */
 export type DesktopAccountRetirement =
-  | { readonly accountId: string; readonly legacyEmail: string | null }
+  | {
+      readonly accountId: string;
+      readonly legacyEmail: string | null;
+      readonly retirementId?: string | undefined;
+    }
   | { readonly accountHash: string };
 
 /**

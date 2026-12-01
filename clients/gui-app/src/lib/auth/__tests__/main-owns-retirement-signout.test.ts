@@ -4,15 +4,186 @@ import { createHash } from "node:crypto";
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import { RunnerHostInvoke } from "../../../../../desktop/src/ipc-contracts/ipc-channels";
+import { DesktopAuthSession } from "../../../../../desktop/src/electron-main/auth/desktop-auth-session";
+import { DesktopStateAdmissions } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-admissions";
+import { DESKTOP_STATE_ROUTES } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-routes";
+import {
+  DesktopStateService,
+  nodeDesktopStateFs,
+  systemDesktopStateClock,
+} from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import { DesktopStateTestBridge } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import {
   createSigningKey,
   jwksResponse,
   userBearerClaims,
 } from "../../../../../desktop/src/electron-main/auth/__tests__/jws-fixture";
 import { worktreeIntentStagingKey } from "@/lib/persist";
+import type {
+  RendererAccountRetirement,
+  RendererAccountRetirementStatus,
+} from "@traycer-clients/shared/auth/account-retirement";
 
 describe("main owns retirement: sign-out lifecycle", () => {
   shared.setupMainRetirementSuite();
+
+  it.each([true, false])(
+    "replays a startup receipt before staging can rehydrate and preserves new staging on another mount (acknowledged: %s)",
+    async (acknowledged) => {
+      const pair = await shared.bootPair(
+        "before-closed-signout",
+        shared.ACCOUNT_A,
+        shared.PROFILE_A,
+        { realWatcher: false },
+      );
+      const key = worktreeIntentStagingKey(shared.ACCOUNT_A.id);
+      shared.stageMounted(pair.first, "/before-closed-signout");
+      await vi.waitFor(() =>
+        expect(localStorage.getItem(key)).toContain("/before-closed-signout"),
+      );
+      pair.first.unmount();
+      pair.second.unmount();
+      const writer = await shared.openFileStore(pair.file.environment, false);
+      await writer.delete();
+      const reopened = new DesktopStateService({
+        directory: pair.main.directory,
+        routes: DESKTOP_STATE_ROUTES,
+        fs: nodeDesktopStateFs,
+        clock: systemDesktopStateClock,
+        logger: shared.quietLogger,
+        readAccountRetirements: () => writer.readAccountRetirements(),
+      });
+      await reopened.load();
+      await reopened.loadAccount({
+        requestId: "finish-startup-reconciliation",
+        accountId: shared.ACCOUNT_A.id,
+        importReport: { kind: "failed" },
+        emailImport: null,
+        admit: () => false,
+        stillAdmitted: () => false,
+      });
+      await reopened.flush();
+      expect(localStorage.getItem(key)).toContain("/before-closed-signout");
+
+      const session = new DesktopAuthSession();
+      const bus = shared.createBus(session);
+      const admissions = new DesktopStateAdmissions(session);
+      const handler =
+        Promise.withResolvers<
+          (channel: string, ...args: unknown[]) => Promise<unknown>
+        >();
+      const dispose = shared.registerDesktopStateRemovalIpcFor({
+        session,
+        service: reopened,
+        admissions,
+        fileStore: pair.file.store,
+        bus,
+        onAccountRetired: (retirement) => bus.emitAccountRetired(retirement),
+        captureInvoke: handler.resolve,
+      });
+      const invoke = await handler.promise;
+      const readReply = Promise.withResolvers<void>();
+      const auth = {
+        ...bus.api(),
+        readAccountRetirements: async () => {
+          await readReply.promise;
+          return (await invoke(
+            RunnerHostInvoke.authSessionReadAccountRetirements,
+          )) as readonly RendererAccountRetirementStatus[] | null;
+        },
+        acknowledgeAccountRetirements: async (
+          receipts: readonly RendererAccountRetirement[],
+        ) => {
+          if (acknowledged)
+            await invoke(
+              RunnerHostInvoke.authSessionAcknowledgeAccountRetirements,
+              receipts,
+            );
+        },
+      };
+      const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+      let lockQueue = Promise.resolve();
+      Object.defineProperty(navigator, "locks", {
+        configurable: true,
+        value: {
+          request: (_name: string, run: () => Promise<boolean>) => {
+            const result = lockQueue.then(run);
+            lockQueue = result.then(
+              () => undefined,
+              () => undefined,
+            );
+            return result;
+          },
+        },
+      });
+      const first = await shared.openWindow(
+        pair.host,
+        new DesktopStateTestBridge(
+          reopened,
+          admissions,
+          "reopened-window",
+          true,
+        ),
+        auth,
+      );
+      try {
+        await shared.signInAs(first, pair.host, "after-closed-signout");
+        expect(localStorage.getItem(key)).toContain("/before-closed-signout");
+        expect(shared.mountedStaging(first)).toBeNull();
+        readReply.resolve();
+        await vi.waitFor(
+          () => {
+            expect(localStorage.getItem(key) ?? "").not.toContain(
+              "/before-closed-signout",
+            );
+            expect(
+              first.staging.useWorktreeIntentStagingStore.persist.getOptions()
+                .name,
+            ).toBe(key);
+          },
+          { timeout: 2_000 },
+        );
+        expect(shared.mountedStaging(first)).toBeNull();
+        shared.stageMounted(first, "/fresh-after-signout");
+        await vi.waitFor(() =>
+          expect(localStorage.getItem(key)).toContain("/fresh-after-signout"),
+        );
+        const another = await shared.openWindow(
+          pair.host,
+          new DesktopStateTestBridge(
+            reopened,
+            admissions,
+            "later-window",
+            true,
+          ),
+          auth,
+        );
+        try {
+          await vi.waitFor(() => {
+            expect(shared.mountedStaging(another)).toMatchObject({
+              entries: [{ workspacePath: "/fresh-after-signout" }],
+            });
+          });
+        } finally {
+          another.unmount();
+        }
+        await reopened.flush();
+        const afterAck = await pair.main.reopen();
+        expect(await afterAck.rendererAccountRetirements()).toEqual([
+          expect.objectContaining({ pending: !acknowledged }),
+        ]);
+      } finally {
+        readReply.resolve();
+        first.unmount();
+        if (originalLocks === undefined)
+          Reflect.deleteProperty(navigator, "locks");
+        else Object.defineProperty(navigator, "locks", originalLocks);
+        dispose();
+        admissions.dispose();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
 
   it(
     "clears A's mounted staging on a receipt-only retirement and keeps B's staging",

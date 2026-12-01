@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { accountBucketHash } from "@traycer-clients/shared/auth/account-bucket-hash";
 import { createJSONStorage, persist } from "zustand/middleware";
 import {
   type WorktreeBindingOwnerKind,
@@ -13,6 +14,7 @@ import {
   setWorktreeIntentEntryScripts,
 } from "@/components/home/host-workspace-selector/worktree-intent-merge";
 import { basePersistOptions, worktreeIntentStagingKey } from "@/lib/persist";
+import { worktreeIntentStagingKeyPrefix } from "@/lib/persist/keys";
 import {
   worktreeFolderIntentReferencesRemoved,
   type RemovedBranchRepo,
@@ -1072,6 +1074,28 @@ function incrementStagingRevision(
   };
 }
 
+const heldStagingAccounts = new Set<string>();
+let reloadingStaging = false;
+
+export function holdStagingAccount(hash: string): void {
+  heldStagingAccounts.add(hash);
+}
+
+export function releaseStagingAccounts(): void {
+  heldStagingAccounts.clear();
+}
+
+/** Refresh a mounted copy after another renderer may already have written fresh staging. */
+export function reloadMountedStaging(reset: () => void): void {
+  reloadingStaging = true;
+  try {
+    reset();
+    void useWorktreeIntentStagingStore.persist.rehydrate();
+  } finally {
+    reloadingStaging = false;
+  }
+}
+
 export const useWorktreeIntentStagingStore =
   create<WorktreeIntentStagingStore>()(
     persist(
@@ -1565,7 +1589,23 @@ export const useWorktreeIntentStagingStore =
       {
         ...basePersistOptions(worktreeIntentStagingKey(null)),
         version: 2,
-        storage: createJSONStorage(() => window.localStorage),
+        storage: createJSONStorage(() => ({
+          getItem: (name) => window.localStorage.getItem(name),
+          removeItem: (name) => window.localStorage.removeItem(name),
+          setItem: (name, value) => {
+            if (reloadingStaging) return;
+            if (
+              heldStagingAccounts.size > 0 &&
+              heldStagingAccounts.has(
+                accountBucketHash(
+                  name.slice(worktreeIntentStagingKeyPrefix().length),
+                ),
+              )
+            )
+              return;
+            window.localStorage.setItem(name, value);
+          },
+        })),
         partialize: (state) => ({
           intentByKey: persistableStagingEntries(state.intentByKey),
         }),
