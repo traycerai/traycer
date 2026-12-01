@@ -377,6 +377,20 @@ describe("NativeDialogRelay", () => {
     expect(h.builtinCalls).toHaveLength(1);
   });
 
+  it("gives the page an answer Electron's listener makes before it returns", () => {
+    const h = setup(1);
+    h.source.removeListener("-run-dialog", h.builtin);
+    h.source.on("-run-dialog", async (_info, callback) => {
+      if (typeof callback === "function") callback(false, "");
+    });
+    h.relay.install();
+
+    const answers = emitDialog(h, "alert", "Dialogs are off", undefined);
+
+    expect(answers).toEqual([[false, ""]]);
+    expect(h.relay.ownsOpenDialogs).toBe(true);
+  });
+
   it("dismisses a pass-through alert whose box Electron fails to show", async () => {
     const h = setup(1);
     h.relay.install();
