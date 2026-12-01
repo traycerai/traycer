@@ -19,7 +19,6 @@ import {
   setDesktopEpicOwnershipBridge,
 } from "@/lib/windows/desktop-epic-ownership";
 import {
-  DESKTOP_PER_WINDOW_PROJECTION_DEBOUNCE_MS,
   flushActiveDesktopPerWindowProjection,
   setActiveDesktopPerWindowProjectionBridge,
 } from "@/lib/windows/per-window-projection-debounce";
@@ -144,7 +143,10 @@ function createDesktopWindowsBridge(): FakeWindowsBridgeHandle {
           }),
         update: (patch) => {
           perWindowUpdates.push(patch);
-          return Promise.resolve();
+          return Promise.resolve({
+            capabilities: { schemaVersion: 0, features: [] },
+            revision: perWindowUpdates.length,
+          });
         },
         onChange: (handler) => {
           perWindowHandlers.add(handler);
@@ -942,9 +944,7 @@ describe("<WindowsBridgeProvider />", () => {
     expect(fake.perWindowUpdates).toEqual([]);
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(
-        DESKTOP_PER_WINDOW_PROJECTION_DEBOUNCE_MS,
-      );
+      await Promise.resolve();
     });
 
     expect(fake.perWindowUpdates).toEqual([]);
@@ -1063,9 +1063,7 @@ describe("<WindowsBridgeProvider />", () => {
 
     expect(fake.perWindowUpdates).toEqual([]);
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(
-        DESKTOP_PER_WINDOW_PROJECTION_DEBOUNCE_MS,
-      );
+      await Promise.resolve();
     });
 
     expect(fake.perWindowUpdates).toHaveLength(1);
@@ -1109,9 +1107,7 @@ describe("<WindowsBridgeProvider />", () => {
       expect(draftId.length).toBeGreaterThan(0);
     });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(
-        DESKTOP_PER_WINDOW_PROJECTION_DEBOUNCE_MS,
-      );
+      await Promise.resolve();
     });
 
     expect(fake.perWindowUpdates).toHaveLength(1);
@@ -1196,9 +1192,7 @@ describe("<WindowsBridgeProvider />", () => {
     expect(typeof flushedDrafts?.[0].lastTouchedAt).toBe("number");
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(
-        DESKTOP_PER_WINDOW_PROJECTION_DEBOUNCE_MS,
-      );
+      await Promise.resolve();
     });
     expect(fake.perWindowUpdates).toHaveLength(1);
   });

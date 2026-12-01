@@ -27,8 +27,7 @@ import { installCrossWindowEpicVisibility } from "@/lib/epics/cross-window-epic-
 import { installDesktopWindowVisibility } from "@/lib/epics/desktop-window-visibility";
 import { installDesktopBackgroundRendering } from "@/lib/browser-view/tiles/desktop-background-rendering";
 import {
-  createDebouncedDesktopPerWindowProjectionBridge,
-  DESKTOP_PER_WINDOW_PROJECTION_DEBOUNCE_MS,
+  createDesktopPerWindowProjectionBridge,
   setActiveDesktopPerWindowProjectionBridge,
 } from "@/lib/windows/per-window-projection-debounce";
 import {
@@ -229,22 +228,14 @@ function installDesktopWindowsBridge(
   bindTracySurfaceToWindow(bridge.windowId);
   const lifecycle = { cancelled: false };
   let tabsCompatible = false;
-  const projectionBridge = createDebouncedDesktopPerWindowProjectionBridge(
+  const projectionBridge = createDesktopPerWindowProjectionBridge(
     bridge.perWindowState,
-    DESKTOP_PER_WINDOW_PROJECTION_DEBOUNCE_MS,
   );
-  // Best-effort flush on document teardown (reload / navigation / a window close
-  // that does NOT route through the quit intercept). Unlike the `before-quit`
-  // fresh-snapshot path - which AWAITS this same flush before answering main -
-  // unload handlers cannot await a promise, so we can only kick the flush and
-  // return. `flush()` enqueues the pending patch's `perWindowState.update` IPC
-  // send on the microtask queue, which the browser drains before it proceeds
-  // with the unload, so the send does leave the renderer. Residual gap: if a
-  // prior projection `update` is still in flight when this fires, the new patch
-  // is chained behind it and may not send before teardown; and main is not
-  // guaranteed to finish processing an in-flight send before the renderer dies.
-  // The deliberate quit path (Cmd+Q / "Quit Traycer") does not rely on this - it
-  // uses the awaited fresh-snapshot flush - so this remains a fallback only.
+  // On document teardown (reload / navigation / a window close that does NOT
+  // route through the quit intercept). Every projected change already left
+  // the renderer at the end of the task that made it; an unload handler
+  // cannot await, so this only sends this task's patch and resends what main
+  // has not acknowledged. The quit path awaits the same flush.
   const flushProjection = (): void => {
     void projectionBridge.flush().catch(() => undefined);
     void drainDesktopTabsPersistence().catch(() => undefined);

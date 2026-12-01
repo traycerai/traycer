@@ -1,57 +1,79 @@
 import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
 
-export const DESKTOP_PER_WINDOW_PROJECTION_DEBOUNCE_MS = 100;
-
 export interface DesktopPerWindowProjectionBridge {
+  /** Resolves once main has this patch on disk; rejects when it does not. */
   update(patch: DesktopPerWindowStatePatch): Promise<void>;
+  /** Resolves once everything this window projected is on disk. */
   flush(): Promise<void>;
   dispose(): void;
 }
 
 interface DesktopPerWindowProjectionTarget {
+  /** Main's acknowledgement; anything falsy means main applied nothing. */
   update(patch: DesktopPerWindowStatePatch): Promise<unknown>;
 }
 
 let activeProjectionBridge: DesktopPerWindowProjectionBridge | null = null;
 
-export function createDebouncedDesktopPerWindowProjectionBridge(
+/** One projected value: a whole key, or one tab's canvas. */
+type ProjectedValue =
+  | { readonly key: ScalarPatchKey; readonly value: unknown }
+  | {
+      readonly key: "canvasByTabId";
+      readonly tabId: string;
+      readonly value: unknown;
+    };
+
+/**
+ * Projects a window's state to main. Patches made in one task are sent
+ * together as soon as the task ends, so nothing the window shows waits in the
+ * renderer. Each value stays owed until main acknowledges a send that carried
+ * its latest version: a failed send or one main did not apply is sent again,
+ * latest values only, by the next `flush`, so a value another send or main
+ * has replaced since is never put back.
+ */
+export function createDesktopPerWindowProjectionBridge(
   target: DesktopPerWindowProjectionTarget,
-  debounceMs: number,
 ): DesktopPerWindowProjectionBridge {
   let pendingPatch: DesktopPerWindowStatePatch | null = null;
-  let timer: Parameters<typeof clearTimeout>[0] | null = null;
+  let pendingSend: PromiseWithResolvers<void> | null = null;
   let disposed = false;
-  let writeChain: Promise<void> = Promise.resolve();
+  let sendCount = 0;
+  /** The latest value of each projected key, and the send that carried it. */
+  const owed = new Map<string, { value: ProjectedValue; send: number }>();
+  let lastSend: Promise<void> = Promise.resolve();
 
-  const clearTimer = (): void => {
-    if (timer === null) return;
-    clearTimeout(timer);
-    timer = null;
-  };
-
-  const flush = (): Promise<void> => {
-    clearTimer();
-    const patch = pendingPatch;
-    pendingPatch = null;
-    if (patch === null) return writeChain;
-    const attempt = writeChain
-      .then(() => target.update(patch))
-      .then(() => undefined);
-    // Ordering has to survive a failed projection. A rejected `writeChain` has
-    // no handler, so every later patch would chain off it and be skipped for
-    // the rest of the session. Sequence on a recovered chain and hand the
-    // caller the real attempt so a flush still reports its own failure.
-    writeChain = attempt.catch(() => undefined);
+  const send = (patch: DesktopPerWindowStatePatch): Promise<void> => {
+    sendCount += 1;
+    const sent = sendCount;
+    for (const value of projectedValues(patch)) {
+      owed.set(projectedId(value), { value, send: sent });
+    }
+    const attempt = target.update(patch).then((acknowledgement) => {
+      if (!acknowledgement)
+        throw new Error("main did not apply the projection");
+      for (const [id, entry] of owed) {
+        if (entry.send === sent) owed.delete(id);
+      }
+    });
+    lastSend = attempt.catch(() => undefined);
     return attempt;
   };
 
-  const schedule = (): void => {
-    clearTimer();
-    timer = setTimeout(() => {
-      // A timer-driven flush has no caller to observe the rejection; the
-      // recovered `writeChain` above keeps the queue alive either way.
-      void flush().catch(() => undefined);
-    }, debounceMs);
+  const sendPending = (): void => {
+    const patch = pendingPatch;
+    const waiter = pendingSend;
+    pendingPatch = null;
+    pendingSend = null;
+    if (patch === null || waiter === null) return;
+    send(patch).then(waiter.resolve, waiter.reject);
+  };
+
+  const flush = async (): Promise<void> => {
+    sendPending();
+    await lastSend;
+    if (owed.size === 0) return;
+    await send(patchOf([...owed.values()].map((entry) => entry.value)));
   };
 
   return {
@@ -61,15 +83,54 @@ export function createDebouncedDesktopPerWindowProjectionBridge(
         pendingPatch === null
           ? patch
           : mergePerWindowPatches(pendingPatch, patch);
-      schedule();
-      return Promise.resolve();
+      if (pendingSend === null) {
+        pendingSend = Promise.withResolvers<void>();
+        // The stores project and move on; whoever needs the outcome awaits
+        // this promise or `flush`, so an unawaited rejection is not unhandled.
+        pendingSend.promise.catch(() => undefined);
+        queueMicrotask(sendPending);
+      }
+      return pendingSend.promise;
     },
     flush,
     dispose: () => {
       disposed = true;
-      clearTimer();
     },
   };
+}
+
+function projectedId(value: ProjectedValue): string {
+  return value.key === "canvasByTabId" ? `canvas:${value.tabId}` : value.key;
+}
+
+function projectedValues(
+  patch: DesktopPerWindowStatePatch,
+): readonly ProjectedValue[] {
+  const values: ProjectedValue[] = SCALAR_PATCH_KEYS.flatMap((key) =>
+    key in patch ? [{ key, value: patch[key] }] : [],
+  );
+  for (const [tabId, canvas] of Object.entries(patch.canvasByTabId ?? {})) {
+    values.push({ key: "canvasByTabId", tabId, value: canvas });
+  }
+  return values;
+}
+
+function patchOf(
+  values: readonly ProjectedValue[],
+): DesktopPerWindowStatePatch {
+  const patch: DesktopPerWindowStatePatch = {};
+  const canvasByTabId: Record<string, unknown> = {};
+  for (const value of values) {
+    if (value.key === "canvasByTabId") {
+      canvasByTabId[value.tabId] = value.value;
+    } else {
+      Object.assign(patch, { [value.key]: value.value });
+    }
+  }
+  if (Object.keys(canvasByTabId).length > 0) {
+    Object.assign(patch, { canvasByTabId });
+  }
+  return patch;
 }
 
 export function setActiveDesktopPerWindowProjectionBridge(
@@ -88,6 +149,8 @@ const SCALAR_PATCH_KEYS = [
   "landingDrafts",
   "activeLandingDraftId",
 ] as const satisfies ReadonlyArray<keyof DesktopPerWindowStatePatch>;
+
+type ScalarPatchKey = (typeof SCALAR_PATCH_KEYS)[number];
 
 function mergeScalarKey<K extends keyof DesktopPerWindowStatePatch>(
   merged: DesktopPerWindowStatePatch,

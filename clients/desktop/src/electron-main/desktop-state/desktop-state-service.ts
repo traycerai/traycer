@@ -17,8 +17,12 @@ import { applyAccountPreferenceOperation } from "@/lib/persist/apply-account-pre
 import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type {
+  DesktopStateAwaitDurableRequest,
+  DesktopStateAwaitDurableResult,
   DesktopStateChange,
   DesktopStateClearRequest,
+  DesktopStateDurableResult,
+  DesktopStateEditOutcome,
   DesktopStateEmailImport,
   DesktopStateImportReport,
   DesktopStateMarkSeenRequest,
@@ -61,10 +65,7 @@ const CLEAR_STORE = "clear";
  * own turn, before anything changes, so it judges the state the operation
  * meets rather than the state when it arrived.
  */
-export type DesktopStateAdmit = (
-  id: DesktopStateRecordId,
-  operation: "write" | "remove",
-) => void;
+export type DesktopStateAdmit = (id: DesktopStateRecordId) => void;
 
 const ADMIT_ALL: DesktopStateAdmit = () => undefined;
 
@@ -229,18 +230,44 @@ interface WriteStreak {
   failing: boolean;
 }
 
-type RecordEdit = (
-  value: DesktopStateRecordValue | null,
-) => DesktopStateRecordValue | null;
+/** What an edit makes of the live record. */
+type RecordEditResult =
+  | { readonly kind: "set"; readonly value: DesktopStateRecordValue }
+  | { readonly kind: "unchanged" }
+  | { readonly kind: "refused"; readonly refusal: string };
+
+type RecordEdit = (value: DesktopStateRecordValue | null) => RecordEditResult;
+
+/** A held edit refused because its lifetime ended before it could apply. */
+const LIFETIME_REFUSAL = "lifetime";
+/** A held edit that met a record a newer build wrote. */
+const NEWER_FORMAT_REFUSAL = "newer-format";
+/** Settled durability answers kept for a late `awaitDurable`. */
+const SETTLED_REQUESTS_KEPT = 512;
 
 interface HeldEdit {
   readonly edit: RecordEdit;
-  readonly requestId: string;
+  /** `null`: owed edits a refused confirmed save put back, not a request of its own. */
+  readonly requestId: string | null;
   readonly admit: () => void;
+}
+
+/**
+ * One accepted write, from its answer until a caller has read whether it is
+ * on disk. `seq` is `null` while the edit is held.
+ */
+interface OwedRequest {
+  readonly unit: RecordUnit;
+  seq: number | null;
+  settled: DesktopStateDurableResult | null;
+  readonly waiters: Array<PromiseWithResolvers<DesktopStateAwaitDurableResult>>;
 }
 
 interface RecordUnit extends WriteStreak {
   readonly heldEdits: HeldEdit[];
+  /** Counts the edits applied to `current`; `durableSeq` is the last one on disk. */
+  editSeq: number;
+  durableSeq: number;
   batch: DesktopStateTimer | null;
   readonly stem: string;
   readonly route: DesktopStateRoute;
@@ -258,6 +285,11 @@ interface RecordUnit extends WriteStreak {
   dirty: boolean;
   /** Never written this launch: a newer build's file, a read error, or an undiscoverable bucket. */
   blocked: boolean;
+  /**
+   * Its file could not be read or set aside. Defaults are served and edits
+   * held until a retried read decides it; `blocked` stays set meanwhile.
+   */
+  rereadOwed: boolean;
   /** An accepted scoped cutoff still has a file to unlink. */
   unlinkOwed: boolean;
   /** A startup read fault hid the envelope to compare before cleanup. */
@@ -417,6 +449,10 @@ export class DesktopStateService {
   private loadDone = false;
   private tmpCounter = 0;
   private readonly scopedDeletes: ScopedDelete[] = [];
+  /** Accepted writes by request, until a caller can learn how each ended. */
+  private readonly owed = new Map<string, OwedRequest>();
+  /** Settled entries of `owed`, oldest first, kept up to a bound. */
+  private readonly settledRequests: string[] = [];
   private heldAccountScans: DesktopStateAccountLoad[] = [];
   private readonly accountFences = new Map<string, string>();
   private readonly rendererReceipts = new Map<string, string>();
@@ -432,6 +468,14 @@ export class DesktopStateService {
     (fence: AccountPreferenceFence) => void
   >();
   private heldDeviceScan: {
+    readonly values: Readonly<Record<string, string>>;
+    readonly requestId: string;
+  } | null = null;
+  /**
+   * The latest complete device scan applied, for a record whose file a
+   * reread finds gone or sets aside: its key was never decided.
+   */
+  private lastDeviceScan: {
     readonly values: Readonly<Record<string, string>>;
     readonly requestId: string;
   } | null = null;
@@ -646,27 +690,45 @@ export class DesktopStateService {
     admit: DesktopStateAdmit,
   ): Promise<DesktopStateWriteResult> {
     return this.turn(async () => {
-      admit(request.id, "write");
+      admit(request.id);
       const unit = this.writableRecord(request.id);
       requireRouteRecord(unit.route, request.value);
       if (
         request.clearRevision !== undefined &&
         request.clearRevision < this.clearRevision
       ) {
-        return { requestId: request.requestId, record: unit.current };
+        return this.refuseStale(unit, request.requestId);
       }
       const { edit } = request;
-      this.editRecord(
+      return this.editRecord(
         unit,
         (record) =>
           edit === undefined
-            ? request.value
-            : this.patchPersistRecord(unit, record, edit),
+            ? { kind: "set", value: request.value }
+            : editResult(this.patchPersistRecord(unit, record, edit)),
         request.requestId,
-        () => admit(request.id, "write"),
+        () => admit(request.id),
       );
-      return { requestId: request.requestId, record: unit.current };
     });
+  }
+
+  /** A write made before the latest clear: refused, and nothing changes. */
+  private refuseStale(
+    unit: RecordUnit,
+    requestId: string,
+  ): DesktopStateWriteResult {
+    this.owe(unit, requestId, null);
+    this.settleRefused(requestId, unit);
+    this.publishRecord(requestId, unit, {
+      outcome: "refused",
+      refusal: LIFETIME_REFUSAL,
+    });
+    return {
+      requestId,
+      record: unit.current,
+      outcome: "refused",
+      refusal: LIFETIME_REFUSAL,
+    };
   }
 
   private patchPersistRecord(
@@ -715,25 +777,28 @@ export class DesktopStateService {
     admit: DesktopStateAdmit,
   ): Promise<DesktopStateWriteResult> {
     return this.turn(async () => {
-      admit(request.id, "write");
+      admit(request.id);
       const unit = this.writableRecord(request.id);
       requireMembers(unit, "surface-host-selection");
-      this.editRecord(
+      if (request.clearRevision < this.clearRevision)
+        return this.refuseStale(unit, request.requestId);
+      return this.editRecord(
         unit,
         (value) =>
-          updateStateMap(value, request.version, "selections", (map) => {
-            for (const change of request.changes) {
-              if (change.hostId === null) {
-                delete map[change.surfaceKey];
-              } else {
-                map[change.surfaceKey] = change.hostId;
+          editResult(
+            updateStateMap(value, request.version, "selections", (map) => {
+              for (const change of request.changes) {
+                if (change.hostId === null) {
+                  delete map[change.surfaceKey];
+                } else {
+                  map[change.surfaceKey] = change.hostId;
+                }
               }
-            }
-          }),
+            }),
+          ),
         request.requestId,
-        () => admit(request.id, "write"),
+        () => admit(request.id),
       );
-      return { requestId: request.requestId, record: unit.current };
     });
   }
 
@@ -748,19 +813,27 @@ export class DesktopStateService {
     admit: DesktopStateAdmit,
   ): Promise<DesktopStateWriteResult> {
     return this.turn(async () => {
-      admit(request.id, "write");
+      admit(request.id);
       const unit = this.writableRecord(request.id);
       requireMembers(unit, "local-snapshot-clears");
-      this.editRecord(
+      if (request.clearRevision < this.clearRevision)
+        return this.refuseStale(unit, request.requestId);
+      return this.editRecord(
         unit,
         (value) =>
-          updateStateMap(value, request.version, "clearedAtByScope", (map) => {
-            map[request.scopeKey] = request.clearedAt;
-          }),
+          editResult(
+            updateStateMap(
+              value,
+              request.version,
+              "clearedAtByScope",
+              (map) => {
+                map[request.scopeKey] = request.clearedAt;
+              },
+            ),
+          ),
         request.requestId,
-        () => admit(request.id, "write"),
+        () => admit(request.id),
       );
-      return { requestId: request.requestId, record: unit.current };
     });
   }
 
@@ -775,41 +848,44 @@ export class DesktopStateService {
     admit: DesktopStateAdmit,
   ): Promise<DesktopStateWriteResult> {
     return this.turn(async () => {
-      admit(request.id, "write");
+      admit(request.id);
       const unit = this.writableRecord(request.id);
       const members = unit.route.members;
       if (members?.kind !== "seen") {
         throw new Error(`${unit.route.key} does not take seen marks`);
       }
-      this.editRecord(
+      if (request.clearRevision < this.clearRevision)
+        return this.refuseStale(unit, request.requestId);
+      return this.editRecord(
         unit,
         (value) =>
-          updateStateMap(value, request.version, "seen", (map) => {
-            if (Object.hasOwn(map, request.markKey)) return;
-            const marks: Array<[string, number]> = [
-              [request.markKey, request.seenAt],
-            ];
-            for (const [key, at] of Object.entries(map)) {
-              if (typeof at === "number") marks.push([key, at]);
-            }
-            // Equal timestamps keep the new mark. A stable sort would leave it
-            // first, and the tail slice would drop it when the map is at cap.
-            const fresh = request.markKey;
-            const kept = marks
-              .toSorted((left, right) => {
-                if (left[1] !== right[1]) return left[1] - right[1];
-                if (left[0] === fresh) return 1;
-                if (right[0] === fresh) return -1;
-                return 0;
-              })
-              .slice(Math.max(0, marks.length - members.cap));
-            for (const key of Object.keys(map)) delete map[key];
-            for (const [key, at] of kept) map[key] = at;
-          }),
+          editResult(
+            updateStateMap(value, request.version, "seen", (map) => {
+              if (Object.hasOwn(map, request.markKey)) return;
+              const marks: Array<[string, number]> = [
+                [request.markKey, request.seenAt],
+              ];
+              for (const [key, at] of Object.entries(map)) {
+                if (typeof at === "number") marks.push([key, at]);
+              }
+              // Equal timestamps keep the new mark. A stable sort would leave it
+              // first, and the tail slice would drop it when the map is at cap.
+              const fresh = request.markKey;
+              const kept = marks
+                .toSorted((left, right) => {
+                  if (left[1] !== right[1]) return left[1] - right[1];
+                  if (left[0] === fresh) return 1;
+                  if (right[0] === fresh) return -1;
+                  return 0;
+                })
+                .slice(Math.max(0, marks.length - members.cap));
+              for (const key of Object.keys(map)) delete map[key];
+              for (const [key, at] of kept) map[key] = at;
+            }),
+          ),
         request.requestId,
-        () => admit(request.id, "write"),
+        () => admit(request.id),
       );
-      return { requestId: request.requestId, record: unit.current };
     });
   }
 
@@ -825,7 +901,7 @@ export class DesktopStateService {
     admit: DesktopStateAdmit,
   ): Promise<DesktopStateSaveConfirmedResult> {
     return this.turn(async () => {
-      admit(request.id, "write");
+      admit(request.id);
       const unit = this.writableRecord(request.id);
       requireRouteRecord(unit.route, request.value);
       if (this.recordHeld(unit) || unit.blocked) {
@@ -893,12 +969,14 @@ export class DesktopStateService {
             old?.kind === "ok" && old.generation >= this.cutoffFor(unit)
               ? asRouteRecord(unit.route, old.body)
               : null;
+          // The owed edits go back to disk as one held restore; their
+          // requests stay owed until that write lands.
           if (unit.dirty && unit.current.value !== null) {
             const held = unit.current.value;
             unit.heldEdits.push({
-              edit: () => held,
-              requestId: request.requestId,
-              admit: () => admit(request.id, "write"),
+              edit: () => ({ kind: "set", value: held }),
+              requestId: null,
+              admit: () => admit(request.id),
             });
           }
           const changed =
@@ -930,7 +1008,9 @@ export class DesktopStateService {
       unit.durable = unit.current;
       unit.dirty = false;
       unit.unlinkOwed = false;
-      unit.heldEdits.length = 0;
+      this.dropHeldEdits(unit);
+      unit.editSeq += 1;
+      this.settleDurable(unit, unit.editSeq);
       cancelTimers(unit);
       await this.retireAfterCommit(unit, marked);
       this.emitRecord(request.requestId, unit);
@@ -957,8 +1037,18 @@ export class DesktopStateService {
     admit: DesktopStateAdmit,
   ): Promise<DesktopStateRemoveResult> {
     return this.turn(async () => {
-      admit(request.id, "remove");
+      admit(request.id);
       const unit = this.loadedRecord(request.id);
+      // A delete from before a clear has nothing left to delete; what the
+      // record holds now was written after that clear.
+      if (request.clearRevision < this.clearRevision) {
+        return {
+          requestId: request.requestId,
+          record: unit.current,
+          removeLocalStorage: true,
+          refused: "lifetime",
+        };
+      }
       const deletion: ScopedDelete = {
         units: [unit],
         requestId: request.requestId,
@@ -1059,7 +1149,7 @@ export class DesktopStateService {
     for (const unit of this.records.values()) {
       // Until a by-name read, an unlisted bucket still owns no file.
       if (!unit.undiscovered) unit.blocked = false;
-      unit.heldEdits.length = 0;
+      this.dropHeldEdits(unit);
       this.acceptDelete(unit, revision);
       unit.unlinkOwed = false;
       unit.checkUnlink = false;
@@ -1362,7 +1452,7 @@ export class DesktopStateService {
   }
 
   private queueDelete(deletion: ScopedDelete): void {
-    for (const unit of deletion.units) unit.heldEdits.length = 0;
+    for (const unit of deletion.units) this.dropHeldEdits(unit);
     const hash = deletion.account?.hash;
     if (hash !== undefined) {
       this.heldAccountScans = this.heldAccountScans.filter(
@@ -1460,6 +1550,8 @@ export class DesktopStateService {
       }
       cancelRetry(this.clearWork);
       await this.finishClear();
+      // A held edit, or one whose write still fails, is not on disk at quit.
+      for (const unit of this.records.values()) this.answerOwed(unit, null);
       const unsaved = this.unsavedStores();
       if (unsaved.length > 0) {
         this.options.logger.error("[desktop-state] quit flush failed", {
@@ -1571,6 +1663,7 @@ export class DesktopStateService {
     for (const unit of this.records.values()) {
       unit.blocked = false;
       unit.undiscovered = false;
+      unit.rereadOwed = false;
       await this.loadRecord(unit);
       if (unit.marked) {
         this.retireInMemory([unit.retireKey, ...emailSourceKeys(unit)]);
@@ -1603,7 +1696,7 @@ export class DesktopStateService {
     this.heldDeviceScan = null;
     if (scan !== null) await this.applyScan(scan.values, scan.requestId);
     for (const unit of this.records.values()) {
-      if (unit.unlinkOwed || unit.heldEdits.length > 0) {
+      if (unit.unlinkOwed || unit.heldEdits.length > 0 || unit.rereadOwed) {
         const hadEdits = unit.heldEdits.length > 0;
         const revision = unit.current.revision;
         await this.writeRecord(unit);
@@ -1701,9 +1794,51 @@ export class DesktopStateService {
         ) {
           unit.unlinkOwed = true;
           unit.checkUnlink = true;
+        } else if (result.kind === "error") {
+          this.oweReread(unit);
         }
         this.warnBlocked(unit.route.key, result);
     }
+  }
+
+  /** Hold the record's edits and read its file again after the next delay. */
+  private oweReread(unit: RecordUnit): void {
+    unit.rereadOwed = true;
+    this.scheduleRetry(unit, () => this.writeRecord(unit));
+  }
+
+  /**
+   * Read a record whose file could not be read or set aside, then serve what
+   * it holds. Answers `false` while the read still fails, retrying it.
+   */
+  private async rereadRecord(unit: RecordUnit): Promise<boolean> {
+    unit.blocked = false;
+    unit.rereadOwed = false;
+    await this.loadRecord(unit);
+    if (unit.rereadOwed) return false;
+    if (unit.current.value !== null) {
+      unit.current = {
+        value: unit.current.value,
+        revision: this.nextRevision(),
+      };
+      unit.durable = unit.current;
+      this.emitRecord(null, unit);
+    }
+    this.settleDurable(unit, unit.editSeq);
+    if (unit.marked) await this.retireAfterCommit(unit, true);
+    // No file decided the key after all: the scan the launch skipped for it
+    // imports it now, before its held edits apply over it.
+    const scan = this.lastDeviceScan;
+    if (
+      scan !== null &&
+      unit.route.scope === "device" &&
+      unit.current.value === null &&
+      !unit.blocked &&
+      !unit.unlinkOwed
+    ) {
+      await this.applyScan(scan.values, scan.requestId);
+    }
+    return true;
   }
 
   private warnBlocked(
@@ -1729,6 +1864,7 @@ export class DesktopStateService {
   ): Promise<void> {
     if (!(await this.setAside(unit.stem, unit.route.key, reason))) {
       unit.blocked = true;
+      this.oweReread(unit);
       return;
     }
     // A device file's mark cannot be read once it is set aside, so only the
@@ -1790,6 +1926,7 @@ export class DesktopStateService {
       this.heldDeviceScan ??= { values, requestId };
       return;
     }
+    this.lastDeviceScan = { values, requestId };
     const imported: RecordUnit[] = [];
     for (const unit of this.deviceRecords()) {
       if (
@@ -1837,7 +1974,8 @@ export class DesktopStateService {
       unit.blocked = false;
       await this.loadRecord(unit);
       if (unit.marked) marked.push(unit);
-      if (unit.unlinkOwed) await this.writeRecord(unit);
+      if (unit.unlinkOwed || unit.heldEdits.length > 0)
+        await this.writeRecord(unit);
     }
     if (marked.length === 0) return false;
     // As `loadFiles` does for a listed file: its mark retires its key and
@@ -2039,6 +2177,9 @@ export class DesktopStateService {
   /** Write the latest edit, or finish an accepted unlink. */
   private async writeRecord(unit: RecordUnit): Promise<void> {
     if (this.recordHeld(unit)) return;
+    if (unit.rereadOwed) {
+      if (!(await this.rereadRecord(unit)) || this.recordHeld(unit)) return;
+    }
     if (unit.checkUnlink) {
       if (!(await this.checkScopedUnlink(unit)) || this.recordHeld(unit))
         return;
@@ -2046,6 +2187,7 @@ export class DesktopStateService {
     this.applyHeldEdits(unit);
     if (!unit.dirty && !unit.unlinkOwed) return;
     const write = unit.current;
+    const seq = unit.editSeq;
     const marked = this.marks(unit);
     let outcome: WriteOutcome;
     if (unit.dirty && write.value !== null && !unit.blocked) {
@@ -2069,6 +2211,7 @@ export class DesktopStateService {
     }
     this.noteOutcome(unit, unit.route.key, outcome, "retry");
     if (outcome.kind !== "committed") {
+      this.answerOwed(unit, seq);
       this.scheduleRetry(unit, () => this.writeRecord(unit));
       return;
     }
@@ -2079,6 +2222,7 @@ export class DesktopStateService {
     unit.dirty = false;
     unit.unlinkOwed = false;
     unit.checkUnlink = false;
+    this.settleDurable(unit, seq);
     if (write.value !== null && !unit.blocked)
       await this.retireAfterCommit(unit, marked);
   }
@@ -2363,54 +2507,257 @@ export class DesktopStateService {
     });
   }
 
+  /**
+   * Apply `edit` now, or hold it until the record can be judged. Answers in
+   * this turn; whether the edit reaches the disk is `awaitDurable`'s answer.
+   */
   private editRecord(
     unit: RecordUnit,
     edit: RecordEdit,
     requestId: string,
     admit: () => void,
-  ): void {
-    if (this.recordHeld(unit) || unit.checkUnlink) {
+  ): DesktopStateWriteResult {
+    if (this.holdsEdits(unit)) {
       unit.heldEdits.push({ edit, requestId, admit });
-      return;
+      this.owe(unit, requestId, null);
+      return { requestId, record: unit.current, outcome: "held" };
+    }
+    // A newer build's file is never written this launch: nothing is applied
+    // or served, as a confirmed save is refused.
+    if (unit.blocked) {
+      throw new Error(`${unit.route.key} cannot be saved this launch`);
     }
     this.applyHeldEdits(unit);
-    const value = edit(unit.current.value);
-    if (value !== null) this.applyOrdinary(unit, value, requestId);
+    const applied = this.applyEdit(unit, edit, requestId);
+    return { requestId, record: unit.current, ...applied };
+  }
+
+  /** Edits wait: the ledger, the account evidence, a delete, or the record's own read. */
+  private holdsEdits(unit: RecordUnit): boolean {
+    return (
+      this.recordHeld(unit) ||
+      unit.checkUnlink ||
+      unit.rereadOwed ||
+      unit.undiscovered
+    );
+  }
+
+  /** Apply one edit to the live record and tell its window what became of it. */
+  private applyEdit(
+    unit: RecordUnit,
+    edit: RecordEdit,
+    requestId: string,
+  ): DesktopStateEditOutcome {
+    const result: RecordEditResult = unit.blocked
+      ? { kind: "refused", refusal: NEWER_FORMAT_REFUSAL }
+      : edit(unit.current.value);
+    let applied: DesktopStateEditOutcome;
+    switch (result.kind) {
+      case "set":
+        this.applyOrdinary(unit, result.value);
+        this.owe(unit, requestId, unit.editSeq);
+        applied = { outcome: "applied" };
+        break;
+      case "unchanged":
+        this.owe(unit, requestId, unit.editSeq);
+        applied = { outcome: "unchanged" };
+        break;
+      case "refused":
+        this.owe(unit, requestId, null);
+        this.settleRefused(requestId, unit);
+        applied = { outcome: "refused", refusal: result.refusal };
+        break;
+    }
+    this.publishRecord(requestId, unit, applied);
+    return applied;
   }
 
   private applyHeldEdits(unit: RecordUnit): void {
     for (const { edit, requestId, admit } of unit.heldEdits.splice(0)) {
-      try {
-        admit();
-      } catch {
+      if (requestId === null) {
+        const restored = edit(unit.current.value);
+        if (this.admits(admit) && restored.kind === "set" && !unit.blocked) {
+          this.applyOrdinary(unit, restored.value);
+          this.emitRecord(null, unit);
+        } else {
+          this.refuseOwed(unit);
+        }
         continue;
       }
-      const value = edit(unit.current.value);
-      if (value !== null) this.applyOrdinary(unit, value, requestId);
+      if (this.admits(admit)) {
+        this.applyEdit(unit, edit, requestId);
+      } else {
+        this.refuseHeld(unit, requestId);
+      }
     }
   }
 
-  /** An ordinary change: served and broadcast at once, written after the batch. */
+  private admits(admit: () => void): boolean {
+    try {
+      admit();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Refuse every request still owed on `unit`'s applied edits. */
+  private refuseOwed(unit: RecordUnit): void {
+    for (const [requestId, entry] of this.owed) {
+      if (entry.unit === unit && entry.seq !== null) {
+        this.settleRefused(requestId, unit);
+      }
+    }
+  }
+
+  /** Held edits a delete, a clear or a confirmed save ended before they applied. */
+  private dropHeldEdits(unit: RecordUnit): void {
+    for (const { requestId } of unit.heldEdits.splice(0)) {
+      if (requestId !== null) this.refuseHeld(unit, requestId);
+    }
+  }
+
+  private refuseHeld(unit: RecordUnit, requestId: string): void {
+    this.settleRefused(requestId, unit);
+    this.publishRecord(requestId, unit, {
+      outcome: "refused",
+      refusal: LIFETIME_REFUSAL,
+    });
+  }
+
+  /**
+   * Track an accepted request until a caller learns whether it is on disk:
+   * `seq` is the edit count that holds it, or `null` while it is held.
+   */
+  private owe(unit: RecordUnit, requestId: string, seq: number | null): void {
+    const entry = this.owed.get(requestId);
+    if (entry === undefined) {
+      this.owed.set(requestId, { unit, seq, settled: null, waiters: [] });
+    } else {
+      entry.seq = seq;
+    }
+    if (seq !== null && seq <= unit.durableSeq) {
+      this.settleOwed(requestId, {
+        requestId,
+        outcome: "durable",
+        record: unit.durable,
+      });
+    }
+  }
+
+  /**
+   * Whether the edit of an accepted `requestId` is on disk, once that is
+   * known: `owed` answers at once while its write is failing (it stays owed
+   * and is retried), and `unknown` names a request this process has no
+   * answer for.
+   */
+  awaitDurable(
+    request: DesktopStateAwaitDurableRequest,
+  ): Promise<DesktopStateAwaitDurableResult> {
+    const { requestId } = request;
+    const entry = this.owed.get(requestId);
+    if (entry === undefined) {
+      return Promise.resolve({ requestId, outcome: "unknown" });
+    }
+    if (entry.settled !== null) return Promise.resolve(entry.settled);
+    if (entry.unit.failing) {
+      return Promise.resolve({
+        requestId,
+        outcome: "owed",
+        record: entry.unit.current,
+      });
+    }
+    const answer = Promise.withResolvers<DesktopStateAwaitDurableResult>();
+    entry.waiters.push(answer);
+    return answer.promise;
+  }
+
+  private settleOwed(
+    requestId: string,
+    result: DesktopStateDurableResult,
+  ): void {
+    const entry = this.owed.get(requestId);
+    if (entry === undefined || entry.settled !== null) return;
+    entry.settled = result;
+    for (const waiter of entry.waiters.splice(0)) waiter.resolve(result);
+    this.settledRequests.push(requestId);
+    while (this.settledRequests.length > SETTLED_REQUESTS_KEPT) {
+      const oldest = this.settledRequests.shift();
+      if (oldest !== undefined) this.owed.delete(oldest);
+    }
+  }
+
+  private settleRefused(requestId: string, unit: RecordUnit): void {
+    this.settleOwed(requestId, {
+      requestId,
+      outcome: "refused",
+      record: unit.current,
+    });
+  }
+
+  /** Every edit up to `seq` is on disk: settle the requests it holds. */
+  private settleDurable(unit: RecordUnit, seq: number): void {
+    unit.durableSeq = Math.max(unit.durableSeq, seq);
+    for (const [requestId, entry] of this.owed) {
+      if (
+        entry.unit === unit &&
+        entry.settled === null &&
+        entry.seq !== null &&
+        entry.seq <= unit.durableSeq
+      ) {
+        this.settleOwed(requestId, {
+          requestId,
+          outcome: "durable",
+          record: unit.durable,
+        });
+      }
+    }
+  }
+
+  /**
+   * Answer `owed` to everyone waiting on `unit`'s edits up to `seq` (or on
+   * any of its edits, with `null`). The edits stay owed.
+   */
+  private answerOwed(unit: RecordUnit, seq: number | null): void {
+    for (const [requestId, entry] of this.owed) {
+      if (entry.unit !== unit || entry.settled !== null) continue;
+      if (seq !== null && (entry.seq === null || entry.seq > seq)) continue;
+      for (const waiter of entry.waiters.splice(0)) {
+        waiter.resolve({ requestId, outcome: "owed", record: unit.current });
+      }
+    }
+  }
+
+  /** An ordinary change: served at once, written after the batch. */
   private applyOrdinary(
     unit: RecordUnit,
     value: DesktopStateRecordValue,
-    requestId: string,
   ): void {
     unit.current = { value, revision: this.nextRevision() };
-    unit.dirty = !unit.blocked;
-    this.emitRecord(requestId, unit);
-    if (unit.blocked || unit.batch !== null || unit.retry !== null) return;
+    unit.editSeq += 1;
+    unit.dirty = true;
+    if (unit.batch !== null || unit.retry !== null) return;
     unit.batch = this.options.clock.schedule(BATCH_MS, () => {
       unit.batch = null;
       this.runTurn(() => this.writeRecord(unit));
     });
   }
 
-  /** Serve the defaults at `revision`, owe the unlink, and retire the key. */
+  /**
+   * Serve the defaults at `revision`, owe the unlink, and retire the key.
+   * A request still owed on the record is refused: the delete ended it.
+   */
   private acceptDelete(unit: RecordUnit, revision: number): void {
     unit.current = { value: null, revision };
     unit.durable = unit.current;
     unit.dirty = false;
+    unit.durableSeq = unit.editSeq;
+    this.refuseOwed(unit);
+    // The cutoff makes an unread file's contents moot: it is unlinked.
+    if (unit.rereadOwed) {
+      unit.rereadOwed = false;
+      unit.blocked = false;
+    }
     cancelTimers(unit);
     unit.scanned = true;
     unit.servedLocally = false;
@@ -2626,6 +2973,15 @@ export class DesktopStateService {
   }
 
   private emitRecord(requestId: string | null, unit: RecordUnit): void {
+    this.publishRecord(requestId, unit, null);
+  }
+
+  /** The record notice, carrying what became of `requestId`'s edit when `applied` says. */
+  private publishRecord(
+    requestId: string | null,
+    unit: RecordUnit,
+    applied: DesktopStateEditOutcome | null,
+  ): void {
     if (unit.route.scope === "account" && unit.accountId === null) return;
     this.emit({
       kind: "record",
@@ -2635,6 +2991,7 @@ export class DesktopStateService {
         accountId: unit.route.scope === "account" ? unit.accountId : null,
       },
       record: unit.current,
+      ...(applied === null ? {} : { applied }),
     });
   }
 
@@ -2778,8 +3135,11 @@ function newRecordUnit(
     current: DEFAULT_RECORD,
     durable: DEFAULT_RECORD,
     heldEdits: [],
+    editSeq: 0,
+    durableSeq: 0,
     dirty: false,
     blocked: false,
+    rereadOwed: false,
     unlinkOwed: false,
     checkUnlink: false,
     batch: null,
@@ -2822,6 +3182,11 @@ function emailSourceKeys(unit: RecordUnit): readonly string[] {
 /** The retired-list entry a clear writes for every account's bucket of `route`. */
 function everyAccountRetireKey(route: DesktopStateRoute): string {
   return `${route.key}@*`;
+}
+
+/** A record edit as what it makes of the record: a value, or no change. */
+function editResult(value: DesktopStateRecordValue | null): RecordEditResult {
+  return value === null ? { kind: "unchanged" } : { kind: "set", value };
 }
 
 function settlePending(pending: PendingImport): void {

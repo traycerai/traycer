@@ -143,4 +143,48 @@ describe("main owns retirement: desktop local restore", () => {
       mainIpc.dispose();
     }
   });
+
+  it("an open window follows main's local restore of an outside switch to B, and A's data stays", async () => {
+    const pair = await shared.bootOnA();
+    const mainIpc = shared.registerMainAuthIpc(pair, false);
+    pair.file.gate.open = false;
+    const validate = pair.host.validateAuthTokenIdentity.bind(pair.host);
+    pair.host.validateAuthTokenIdentity = (token) =>
+      token === "account-b-token"
+        ? Promise.resolve({ kind: "network-error" })
+        : validate(token);
+    try {
+      await pair.file.store.signIn(
+        { token: "account-b-token", refreshToken: "account-b-refresh" },
+        shared.ACCOUNT_B,
+      );
+      await act(async () => {
+        expect(
+          await mainIpc.restoreLocal({
+            userId: "user-2",
+            token: "account-b-token",
+          }),
+        ).toBe("restored");
+      });
+
+      await vi.waitFor(() => {
+        for (const window of [pair.first, pair.second]) {
+          expect(shared.windowFace(window)).toEqual({
+            status: "unverified",
+            userId: "user-2",
+          });
+          expect(
+            window.surface.useSurfaceHostSelectionStore.getState().selections
+              .surface,
+          ).toBe("saved-b");
+        }
+      });
+      expect(await shared.accountPresent(pair.main, "user-1")).toBe(true);
+      expect(await shared.credentialsUser(pair.file.environment)).toBe(
+        "user-2",
+      );
+    } finally {
+      mainIpc.dispose();
+    }
+  });
 });
