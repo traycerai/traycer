@@ -136,4 +136,40 @@ describe("screencast owed input releases", () => {
       },
     ]);
   });
+
+  it("releases a pointer with the modifiers held at the release, not at the press", () => {
+    const mounted = mountController(undefined);
+    mounted.controller.notePresentedFrame({ sequence: 9, run: 0 });
+    armViaGesture(mounted, 1);
+    const press = {
+      pointerType: "mouse",
+      clientX: 200,
+      clientY: 300,
+      button: 0,
+      buttons: 1,
+      detail: 1,
+      shiftKey: true,
+    };
+    fireEvent.pointerDown(mounted.overlay, { ...press, pointerId: 1 });
+    fireEvent.pointerCancel(mounted.overlay, {
+      ...press,
+      pointerId: 1,
+      shiftKey: false,
+    });
+
+    fireEvent.pointerDown(mounted.overlay, { ...press, pointerId: 2 });
+    mounted.controller.setFrameSize({ width: 0, height: 0 });
+    fireEvent.pointerUp(mounted.overlay, {
+      ...press,
+      pointerId: 2,
+      buttons: 0,
+      shiftKey: false,
+    });
+
+    expect(
+      pointerFrames(mounted.sent)
+        .filter((frame) => frame.type === "up")
+        .map((frame) => frame.modifiers),
+    ).toEqual([0, 0]);
+  });
 });

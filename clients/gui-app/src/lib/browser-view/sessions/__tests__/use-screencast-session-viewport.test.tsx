@@ -340,6 +340,42 @@ describe("useScreencastSession viewport bridge", () => {
     ]);
   });
 
+  it("releases a key forwarded before the armed render commits", () => {
+    vi.useFakeTimers();
+    const harness = createScreencastClientHarness("release-before-arm-effect");
+    const view = render(<Harness client={harness.client} />);
+    const input = view.getByTestId("ime-input");
+
+    act(() => {
+      harness.setStatus("open");
+    });
+    act(() => {
+      fireEvent.focus(input);
+    });
+    // One batch: the grant, a forwarded key and its release outside the
+    // tab's input all run before the armed render's effects.
+    act(() => {
+      harness.emitServerFrame({
+        kind: "armed",
+        hasBinaryPayload: false,
+        armEpoch: 1,
+      });
+      fireEvent.keyDown(input, { code: "Enter", key: "Enter" });
+      fireEvent.keyUp(document.body, { code: "Enter", key: "Enter" });
+      fireEvent.keyDown(input, { code: "Tab", key: "Tab" });
+      fireEvent.blur(window);
+    });
+
+    expect(
+      harness.sentClientFrames.filter(
+        (frame) => frame.kind === "keyboard" && frame.type === "keyUp",
+      ),
+    ).toMatchObject([
+      { type: "keyUp", code: "Enter" },
+      { type: "keyUp", code: "Tab" },
+    ]);
+  });
+
   it("restates the measured viewport when the same stream reconnects", () => {
     vi.useFakeTimers();
     const harnessA = createScreencastClientHarness("a");

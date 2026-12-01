@@ -1002,6 +1002,22 @@ export function useScreencastSession(
     const onKeyUp = (event: KeyboardEvent): void => {
       controller.handleTileKeyUp(event);
     };
+    tile.addEventListener("keydown", onKeyDown, true);
+    tile.addEventListener("keyup", onKeyUp, true);
+    return () => {
+      tile.removeEventListener("keydown", onKeyDown, true);
+      tile.removeEventListener("keyup", onKeyUp, true);
+    };
+  }, [armedEpoch, controller]);
+
+  // For the controller's whole life, not only while the render shows it
+  // armed: a granted pre-arm, or a grant whose render has not yet committed,
+  // already holds keys. The controller acts only on its own IME input, and
+  // releases only keys it forwarded.
+  useEffect(() => {
+    const onBeforeInput = (event: InputEvent): void => {
+      controller.handleBeforeInput(event);
+    };
     const onDocumentKeyUp = (event: KeyboardEvent): void => {
       controller.handleDocumentKeyUp(event);
     };
@@ -1011,28 +1027,13 @@ export function useScreencastSession(
       // was told is down would stay down there until the arm ends.
       controller.releaseForwardedPageKeys();
     };
-    tile.addEventListener("keydown", onKeyDown, true);
-    tile.addEventListener("keyup", onKeyUp, true);
+    document.addEventListener("beforeinput", onBeforeInput, true);
     document.addEventListener("keyup", onDocumentKeyUp, true);
     window.addEventListener("blur", onWindowBlur);
     return () => {
-      tile.removeEventListener("keydown", onKeyDown, true);
-      tile.removeEventListener("keyup", onKeyUp, true);
+      document.removeEventListener("beforeinput", onBeforeInput, true);
       document.removeEventListener("keyup", onDocumentKeyUp, true);
       window.removeEventListener("blur", onWindowBlur);
-    };
-  }, [armedEpoch, controller]);
-
-  // For the controller's whole life, not only while the render shows it
-  // armed: a granted pre-arm, or a grant whose render has not yet committed,
-  // already holds keys. The controller acts only on its own IME input.
-  useEffect(() => {
-    const onBeforeInput = (event: InputEvent): void => {
-      controller.handleBeforeInput(event);
-    };
-    document.addEventListener("beforeinput", onBeforeInput, true);
-    return () => {
-      document.removeEventListener("beforeinput", onBeforeInput, true);
     };
   }, [controller]);
 

@@ -1183,18 +1183,30 @@ export function createScreencastController(options: {
       });
       // The release of a press the page took is owed even with nothing on
       // screen to aim it at: it goes against the press's own frame, and the
-      // host lets go where the press went.
+      // host lets go where the press went, with the keys held now.
       sendDiscretePointer(
-        frame ?? { ...accepted, type: "up", buttons: event.buttons },
+        frame ?? {
+          ...accepted,
+          type: "up",
+          buttons: event.buttons,
+          modifiers: inputModifiers(event),
+        },
       );
     }
     releaseCapturedPointer();
   };
 
-  const onPointerCancel = (): void => {
+  const onPointerCancel = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): void => {
     if (activeArmEpoch !== null) {
       for (const accepted of acceptedPointerDowns.values()) {
-        sendDiscretePointer({ ...accepted, type: "up", buttons: 0 });
+        sendDiscretePointer({
+          ...accepted,
+          type: "up",
+          buttons: 0,
+          modifiers: inputModifiers(event),
+        });
       }
     }
     armBuffer.drop();
@@ -1847,7 +1859,7 @@ export function createScreencastController(options: {
           onTouchPointerCancel(event);
           return;
         }
-        onPointerCancel();
+        onPointerCancel(event);
       },
       onContextMenu: (event) => {
         if (activeArmEpoch === null) return;
