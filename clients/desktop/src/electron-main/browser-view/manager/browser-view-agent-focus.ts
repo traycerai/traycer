@@ -597,7 +597,22 @@ export class BrowserViewAgentFocus {
           this.handleAppFocused(window, report.reclaimId);
         }
         return;
+      case "appFocusesTile": {
+        if (window === undefined) return;
+        const entry = this.windowEntry(window, report.registrationId);
+        if (entry !== undefined) this.takeForPerson(window, entry);
+        return;
+      }
     }
+  }
+
+  private windowEntry(
+    window: WindowFocus,
+    registrationId: string,
+  ): BrowserViewEntry | undefined {
+    return Array.from(this.windowEntries(window)).find(
+      (candidate) => candidate.identity.registrationId === registrationId,
+    );
   }
 
   /**
@@ -609,9 +624,7 @@ export class BrowserViewAgentFocus {
     window: WindowFocus,
     registrationId: string,
   ): void {
-    const entry = Array.from(this.windowEntries(window)).find(
-      (candidate) => candidate.identity.registrationId === registrationId,
-    );
+    const entry = this.windowEntry(window, registrationId);
     if (entry === undefined) return;
     const tab = this.tabs.get(entry);
     if (tab === undefined || tab.inFlight === 0) return;

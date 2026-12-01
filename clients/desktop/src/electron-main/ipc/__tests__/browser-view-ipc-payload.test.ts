@@ -184,6 +184,24 @@ describe("browserViewIpcPayload.guestDrawHoldApplied", () => {
 });
 
 describe("browserViewIpcPayload.agentFocusReport", () => {
+  it("accepts app focus into a registered tile and rejects a missing or empty registration", () => {
+    const report = { kind: "appFocusesTile", registrationId: "registration-1" };
+    expect(browserViewIpcPayload.agentFocusReport.parse(report)).toEqual(
+      report,
+    );
+    expect(
+      browserViewIpcPayload.agentFocusReport.safeParse({
+        kind: "appFocusesTile",
+      }).success,
+    ).toBe(false);
+    expect(
+      browserViewIpcPayload.agentFocusReport.safeParse({
+        ...report,
+        registrationId: "",
+      }).success,
+    ).toBe(false);
+  });
+
   it("accepts a tile focus report and rejects extra fields", () => {
     const report = {
       kind: "tileTookFocus",

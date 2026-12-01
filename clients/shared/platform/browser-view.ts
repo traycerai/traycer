@@ -130,8 +130,8 @@ export interface BrowserViewGuestDrawHoldApplied {
  *   the person's element back and keep the move from app code. `end` follows
  *   once that move has been handed back, not the agent page's answer.
  * - `personPress` arrives before a focus move of the person's own into that
- *   guest (their press, or Enter in its address bar), so the page leaves that
- *   move alone.
+ *   guest (their press, Enter in its address bar, or app code focusing it), so
+ *   the page leaves that move alone.
  * - `reclaim` asks the page to take focus back into its own frame now, and
  *   answer `reclaimed`. Chromium moves the window's focus back for a frame the
  *   page reports focused, even while the guest holding it has no focused frame
@@ -180,6 +180,9 @@ export type BrowserViewAgentFocusSignal =
  * back for, when this move came after it with no loss of focus between; null
  * otherwise. Focus a take-back left on the page is main's until it moves on,
  * so only a move made after it overrides it.
+ * `appFocusesTile`: app code is about to focus that tile's page, a menu or
+ * dialog putting focus back included. Sent ahead of the move, on its channel:
+ * the move is the person's, as their press there is.
  */
 export type BrowserViewAgentFocusReport =
   | { readonly kind: "guardStarted" }
@@ -193,7 +196,8 @@ export type BrowserViewAgentFocusReport =
       readonly reclaimId: string;
       readonly appFocused: boolean;
     }
-  | { readonly kind: "appFocused"; readonly reclaimId: string | null };
+  | { readonly kind: "appFocused"; readonly reclaimId: string | null }
+  | { readonly kind: "appFocusesTile"; readonly registrationId: string };
 
 /** Logical guest sizing only; placement remains the renderer's CSS anchor. */
 export interface BrowserViewGuestViewportRequested {

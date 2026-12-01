@@ -2247,6 +2247,37 @@ describe("BrowserViewAgentFocus", () => {
     await ownerPending;
   });
 
+  it("keeps app-restored focus on the agent tile during its in-flight press", async () => {
+    const h = new FocusHarness();
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(PRESS);
+    await untilQueued(h, "app");
+    const agentKeys = h.keyCommands("agent").length;
+    const appKeys = h.keyCommands("app").length;
+    const hands = h.buttonlessCount();
+
+    h.focus.report(WINDOW_ID, {
+      kind: "appFocusesTile",
+      registrationId: "agent",
+    });
+    h.focusTile("agent");
+    h.focus.report(WINDOW_ID, {
+      kind: "tileTookFocus",
+      registrationId: "agent",
+    });
+
+    expect(h.focus.redirectStrayKey(h.entry, personKey("b", "KeyB"))).toBe(
+      false,
+    );
+    h.flush();
+    h.releaseMouseAnswers();
+    await pending;
+    expect(h.buttonlessCount()).toBe(hands);
+    expect(h.keyCommands("agent")).toHaveLength(agentKeys);
+    expect(h.keyCommands("app")).toHaveLength(appKeys);
+  });
+
   it("sends app keys before the hand-on press and tile keys after it lands", async () => {
     const h = new FocusHarness();
     h.holdDeliveries = true;

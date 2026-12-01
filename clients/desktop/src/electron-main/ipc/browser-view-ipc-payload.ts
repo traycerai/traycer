@@ -173,6 +173,12 @@ const agentFocusReportSchema: z.ZodType<BrowserViewAgentFocusReport> =
         reclaimId: nonEmptyStringSchema.nullable(),
       })
       .strict(),
+    z
+      .object({
+        kind: z.literal("appFocusesTile"),
+        registrationId: nonEmptyStringSchema,
+      })
+      .strict(),
   ]);
 const findRequestSchema: z.ZodType<BrowserViewFindRequest> =
   tileKeySchema.extend({
