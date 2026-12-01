@@ -140,8 +140,6 @@ interface HeldRemove {
 }
 
 interface HeldPins {
-  readonly accountId: string;
-  readonly changes: readonly PreferencePinChange[];
   readonly result: {
     readonly requestId: string;
     readonly record: PreferenceRecord;
@@ -594,8 +592,6 @@ class FakeMain implements DesktopPreferenceBridge {
       readonly record: PreferenceRecord;
     }>();
     this.pins.push({
-      accountId,
-      changes: [...request.changes],
       result: { requestId: request.requestId, record },
       released: false,
       deferred,
@@ -865,21 +861,27 @@ function emailRetireKey(key: string, email: string): string {
   return `${key}@email.${hash}`;
 }
 
-function runRecord(model: string): PreferenceRecordValue {
-  const settings: PreferenceRecordValue = {
-    ultracode: false,
-    harnessId: SETTINGS.harnessId,
-    model,
-    permissionMode: SETTINGS.permissionMode,
-    reasoningEffort: null,
-    serviceTier: null,
-    agentMode: SETTINGS.agentMode,
-    profileId: null,
+/** The `globalLastRunSettingsByHostId` field of {@link runRecord}. */
+function runGlobalSettings(model: string): PreferenceRecordValue {
+  return {
+    [HOST_ID]: {
+      ultracode: false,
+      harnessId: SETTINGS.harnessId,
+      model,
+      permissionMode: SETTINGS.permissionMode,
+      reasoningEffort: null,
+      serviceTier: null,
+      agentMode: SETTINGS.agentMode,
+      profileId: null,
+    },
   };
+}
+
+function runRecord(model: string): PreferenceRecordValue {
   return {
     version: 2,
     state: {
-      globalLastRunSettingsByHostId: { [HOST_ID]: settings },
+      globalLastRunSettingsByHostId: runGlobalSettings(model),
       epicRunSettingsByEpicHost: {},
       legacyGlobalLastRunSettings: null,
       legacyEpicRunSettingsByEpicId: {},
@@ -2031,52 +2033,77 @@ describe("account preferences on the desktop", () => {
       kept: "host-kept",
       foreign: "host-foreign",
     });
+    // A pin edit reaches main as a named operation applied to main's record,
+    // so main's result shows exactly what this window sent: the pin it
+    // changed, beside another writer's pin and without the pin main dropped.
+    const freshAt = session.main.writes.length;
     act(() => {
       session.surface.useSurfaceHostSelectionStore
         .getState()
         .setSelection("fresh", "host-fresh");
     });
 
-    expect(session.main.pins[0]?.changes).toEqual([
-      { surfaceKey: "fresh", hostId: "host-fresh" },
+    expect(
+      session.main.writes
+        .slice(freshAt)
+        .map((write) => ({ key: write.key, value: write.value })),
+    ).toEqual([
+      {
+        key: PINS_KEY,
+        value: pinRecord({
+          kept: "host-kept",
+          foreign: "host-foreign",
+          fresh: "host-fresh",
+        }),
+      },
     ]);
 
     await act(async () => {
-      session.main.releasePins(0);
-      await microtasks();
+      session.main.releaseWrite(freshAt);
     });
-    expect(
-      storedSelections(
-        session.storage.accountPreferenceStorage.getItem(
-          surfaceHostSelectionKey(ALICE_ID),
+    await vi.waitFor(() =>
+      expect(
+        storedSelections(
+          session.storage.accountPreferenceStorage.getItem(
+            surfaceHostSelectionKey(ALICE_ID),
+          ),
         ),
-      ),
-    ).toEqual({
-      kept: "host-kept",
-      foreign: "host-foreign",
-      fresh: "host-fresh",
-    });
+      ).toEqual({
+        kept: "host-kept",
+        foreign: "host-foreign",
+        fresh: "host-fresh",
+      }),
+    );
 
+    const unpinAt = session.main.writes.length;
     act(() => {
       session.surface.useSurfaceHostSelectionStore
         .getState()
         .setSelection("kept", null);
     });
-    expect(session.main.pins[1]?.changes).toEqual([
-      { surfaceKey: "kept", hostId: null },
+    expect(
+      session.main.writes
+        .slice(unpinAt)
+        .map((write) => ({ key: write.key, value: write.value })),
+    ).toEqual([
+      {
+        key: PINS_KEY,
+        value: pinRecord({ foreign: "host-foreign", fresh: "host-fresh" }),
+      },
     ]);
 
     await act(async () => {
-      session.main.releasePins(1);
-      await microtasks();
+      session.main.releaseWrite(unpinAt);
     });
-    expect(
-      storedSelections(
-        session.storage.accountPreferenceStorage.getItem(
-          surfaceHostSelectionKey(ALICE_ID),
+    await vi.waitFor(() =>
+      expect(
+        storedSelections(
+          session.storage.accountPreferenceStorage.getItem(
+            surfaceHostSelectionKey(ALICE_ID),
+          ),
         ),
-      ),
-    ).toEqual({ foreign: "host-foreign", fresh: "host-fresh" });
+      ).toEqual({ foreign: "host-foreign", fresh: "host-fresh" }),
+    );
   });
 
   it("a device cleared event leaves the account copy alone", async () => {
@@ -2126,28 +2153,26 @@ describe("account preferences on the desktop", () => {
 
     divergeStores(session);
     expectStoresDiverged(session);
-    const itemsBefore = callsFor(session.main.setItemCalls, ALICE_ID).length;
-    const pinsBefore = callsFor(session.main.setPinsCalls, ALICE_ID).length;
-    expect(itemsBefore).toBeGreaterThan(0);
-    expect(pinsBefore).toBeGreaterThan(0);
+    // Pins are written as named operations through `setItem`, like the rest.
+    const itemsBefore = callsFor(session.main.setItemCalls, ALICE_ID);
+    expect(itemsBefore).toContainEqual({ accountId: ALICE_ID, key: RUN_KEY });
+    expect(itemsBefore).toContainEqual({ accountId: ALICE_ID, key: PINS_KEY });
+    const pinsBefore = callsFor(session.main.setPinsCalls, ALICE_ID);
 
     emitCleared(session, CLEAR_EVENT_REVISION);
 
-    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toHaveLength(
-      itemsBefore,
-    );
-    expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toHaveLength(
-      pinsBefore,
-    );
+    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual(itemsBefore);
+    expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toEqual(pinsBefore);
     expectStoresDiverged(session);
     expect(modelOf(session)).toBe("model-held");
 
     session.composer.useComposerRunSettingsStore
       .getState()
       .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-after" }, 2);
-    const items = callsFor(session.main.setItemCalls, ALICE_ID);
-    expect(items).toHaveLength(itemsBefore + 1);
-    expect(items.at(-1)).toEqual({ accountId: ALICE_ID, key: RUN_KEY });
+    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([
+      ...itemsBefore,
+      { accountId: ALICE_ID, key: RUN_KEY },
+    ]);
   });
 
   it("a load from before a new admission cannot install", async () => {
@@ -2241,10 +2266,11 @@ describe("account preferences on the desktop", () => {
     session.surface.useSurfaceHostSelectionStore
       .getState()
       .setSelection("surface-a", "host-kept");
-    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([]);
-    expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toEqual([
+    // The edit writes only the pin record, as a named operation.
+    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([
       { accountId: ALICE_ID, key: PINS_KEY },
     ]);
+    expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toEqual([]);
   });
 
   it("a device cleared event does not notify account store subscribers", async () => {
@@ -3160,9 +3186,17 @@ describe("account preferences on the desktop", () => {
     await main.flush();
     expect(modelOf(session)).toBe("model-after-retirement");
     const reopened = await reopenedAccount(main, ALICE_ID);
-    expect(reopened?.records[RUN_KEY]?.value).toMatchObject(
-      writtenRun("model-after-retirement"),
-    );
+    // The edit reaches main as a `run-global` operation, applied to the record
+    // main holds. The retirement left none, so the record holds exactly the
+    // field the operation names, and a reload reads the rest as defaults.
+    expect(reopened?.records[RUN_KEY]?.value).toEqual({
+      version: 2,
+      state: {
+        globalLastRunSettingsByHostId: runGlobalSettings(
+          "model-after-retirement",
+        ),
+      },
+    });
   });
 
   it("keeps the retired records absent while W2 still displays A", async () => {
