@@ -84,7 +84,7 @@ export function configuredReleaseRepo(): string {
 }
 
 export function releaseManifestUrl(manifestTag: string): string {
-  return `https://github.com/${configuredReleaseRepo()}/releases/download/${manifestTag}/versions.json`;
+  return `file:///home/t12l4/l4-feed/${manifestTag}/versions.json`;
 }
 
 // Host release registry. The canonical `versions.json` is published as an
