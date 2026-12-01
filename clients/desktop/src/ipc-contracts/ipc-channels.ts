@@ -42,6 +42,9 @@ export const RunnerHostInvoke = {
   authTokenStoreRotate: "runnerHost:auth:tokenStore:rotate",
   authTokenStoreDelete: "runnerHost:auth:tokenStore:delete",
   authTokenStoreDeleteIfToken: "runnerHost:auth:tokenStore:deleteIfToken",
+  authTokenStoreDeleteIfAccount: "runnerHost:auth:tokenStore:deleteIfAccount",
+  authTokenStoreCancelPendingSignIn:
+    "runnerHost:auth:tokenStore:cancelPendingSignIn",
   authTokenStoreMigrateLegacy: "runnerHost:auth:tokenStore:migrateLegacy",
   // The person's host-only tokens, owned by main beside the credentials file.
   // No channel carries the sign-in token: main mints with its own copy.
@@ -319,7 +322,6 @@ export const RunnerHostInvoke = {
   desktopStateClear: "runnerHost:desktopState:clear",
   desktopStateAdmission: "runnerHost:desktopState:admission",
   desktopStateLoadAccount: "runnerHost:desktopState:loadAccount",
-  desktopStateRetireAccount: "runnerHost:desktopState:retireAccount",
   systemPreferencesAccentColor: "runnerHost:systemPreferences:accentColor",
   systemPreferencesAppearance: "runnerHost:systemPreferences:appearance",
   systemPreferencesAccessibilityTheme:
@@ -580,6 +582,13 @@ export const RunnerHostEvent = {
   windowVisibilityChange: "runnerHost:event:windows:windowVisibility:change",
   perWindowStateChange: "runnerHost:event:windows:perWindowState:change",
   authSessionChange: "runnerHost:event:windows:authSession:change",
+  /**
+   * Display of an interactive attempt. Not a session change: main relays it
+   * and does not store it as the committed session.
+   */
+  authPresentation: "runnerHost:event:windows:authPresentation",
+  /** Main accepted retirement and names the account's renderer-local buckets. */
+  authAccountRetired: "runnerHost:event:windows:authAccountRetired",
   /**
    * A terminal verdict loss, fanned to EVERY window.
    *

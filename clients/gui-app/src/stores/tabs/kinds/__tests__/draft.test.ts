@@ -135,8 +135,14 @@ function buildInertBridge(): DesktopWindowsBridge {
     },
     authSession: {
       get: () =>
-        Promise.resolve({ status: "signed-out", token: null, profile: null }),
-      set: () => Promise.resolve({ outcome: "accepted" as const }),
+        Promise.resolve({
+          status: "signed-out",
+          token: null,
+          profile: null,
+          credentialVersion: 0,
+        }),
+      set: () =>
+        Promise.resolve({ outcome: "accepted" as const, credentialVersion: 0 }),
       onChange: () => ({ dispose: () => undefined }),
     },
   };

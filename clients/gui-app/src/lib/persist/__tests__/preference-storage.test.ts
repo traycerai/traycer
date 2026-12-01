@@ -161,9 +161,6 @@ class ScriptedBridge implements DesktopPreferenceBridge {
   loadAccount: DesktopPreferenceBridge["loadAccount"] = () =>
     Promise.reject(new Error("no account is admitted in this test"));
 
-  retireAccount: DesktopPreferenceBridge["retireAccount"] = () =>
-    Promise.resolve();
-
   onAdmission: DesktopPreferenceBridge["onAdmission"] = () => ({
     dispose: () => undefined,
   });

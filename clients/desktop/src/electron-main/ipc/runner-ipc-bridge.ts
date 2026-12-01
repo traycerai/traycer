@@ -1,3 +1,4 @@
+import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
 import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
 import {
   createHostTokenSource,
@@ -42,6 +43,9 @@ import {
 } from "./renderer-decision-requests";
 import { registerHostQuitIpc } from "./host-quit-ipc";
 import type {
+  DesktopAuthAttempt,
+  DesktopAuthProjection,
+  DesktopCredentialEnd,
   DesktopAuthSessionSnapshot,
   MenuCommandId,
   MenuCommandPayload,
@@ -69,6 +73,7 @@ import type {
 } from "../../ipc-contracts/window-types";
 import type { DesktopNotificationForegroundDisplay } from "../../ipc-contracts/notification-types";
 import type {
+  AccountCredentialDeletion,
   CredentialsMigrationOutcome,
   StoredAuthTokens,
   StoredCredentials,
@@ -276,7 +281,11 @@ type IpcAuthSessionChangeListener = (
 ) => void;
 
 export interface IpcDesktopAuthSession {
+  startAttempt(attempt: DesktopAuthAttempt): void;
+  endAttempt(attempt: DesktopAuthAttempt): boolean;
   get(): VerifiedDesktopAuthSessionSnapshot;
+  getProjection(): DesktopAuthProjection;
+  recordCredentialEnd(end: DesktopCredentialEnd): boolean;
   set(snapshot: DesktopAuthSessionSnapshot): void;
   setLocal(snapshot: DesktopAuthSessionSnapshot, generation: number): boolean;
   /**
@@ -285,6 +294,15 @@ export interface IpcDesktopAuthSession {
    * `DesktopAuthSession.beginSet`.
    */
   beginSet(): number;
+  /**
+   * Like `beginSet`, and records the credential version of this set so a
+   * retirement can fence it before it commits. See
+   * `DesktopAuthSession.beginCredentialSet`.
+   */
+  beginCredentialSet(snapshot: DesktopAuthSessionSnapshot): number;
+  fenceRemovedToken(token: string): void;
+  /** Drops a set verification refused. See `DesktopAuthSession.discardCredentialSet`. */
+  discardCredentialSet(generation: number): void;
   /**
    * Adopts a session whose bearer main verified itself. Only the auth IPC,
    * which runs the verification, calls it, with the generation it took from
@@ -324,6 +342,20 @@ export interface IpcAuthTokenStore {
   }): Promise<TokenRotateResult>;
   delete(): Promise<void>;
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept">;
+  deleteIfAccount(accountId: string): Promise<AccountCredentialDeletion>;
+  cancelPendingSignIn?(
+    accountId: string,
+    pendingToken: string,
+  ): Promise<AccountCredentialDeletion>;
+  onCredentialDiscarded?(
+    listener: (removed: RemovedAccountCredentials) => void,
+  ): () => void;
+  onCredentialRemoved?(
+    listener: (
+      removed: RemovedAccountCredentials,
+      cancelledToken: string | null,
+    ) => void,
+  ): () => void;
   subscribe(listener: (change: TokenStoreChange) => void): () => void;
   migrateLegacyCredentials(
     legacy: StoredAuthTokens,
@@ -1334,9 +1366,9 @@ export class RunnerIpcBridge {
     this.syncListeners.push({ channel, listener });
   }
 
-  resolveSenderWindowId(
-    event: IpcMainInvokeEvent | IpcMainEvent,
-  ): string | null {
+  resolveSenderWindowId(event: {
+    readonly sender?: { readonly id?: unknown };
+  }): string | null {
     const senderId = readSenderWebContentsId(event);
     if (senderId !== null) {
       return (
@@ -1521,7 +1553,7 @@ export class RunnerIpcBridge {
     this.safeSendToWindow(
       windowId,
       RunnerHostEvent.authSessionChange,
-      this.authSession.get(),
+      this.authSession.getProjection(),
     );
     this.safeSendToWindow(
       windowId,
@@ -1782,6 +1814,10 @@ class NullAuthTokenStore implements IpcAuthTokenStore {
 
   deleteIfToken(): Promise<"deleted" | "kept"> {
     return Promise.resolve("kept");
+  }
+
+  deleteIfAccount(): Promise<AccountCredentialDeletion> {
+    return Promise.resolve({ kind: "absent" });
   }
 
   subscribe(): () => void {

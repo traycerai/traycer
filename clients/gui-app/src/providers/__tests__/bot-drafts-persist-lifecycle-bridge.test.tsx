@@ -186,6 +186,7 @@ afterEach(() => {
     running.rtl.cleanup();
     running.auth.useAuthStore.setState({
       status: "signed-out",
+      signedOutCause: "retired",
       profile: null,
       contextMetadata: null,
     });
@@ -301,6 +302,7 @@ describe("<BotDraftsPersistLifecycleBridge /> a read the account signing out ove
     run.rtl.act(() => {
       run.auth.useAuthStore.setState({
         status: "signed-out",
+        signedOutCause: "retired",
         profile: null,
         contextMetadata: null,
       });
@@ -330,6 +332,7 @@ describe("<BotDraftsPersistLifecycleBridge /> signed out", () => {
     run.rtl.act(() => {
       run.auth.useAuthStore.setState({
         status: "signed-out",
+        signedOutCause: "retired",
         profile: null,
         contextMetadata: null,
       });
@@ -361,6 +364,7 @@ describe("<BotDraftsPersistLifecycleBridge /> signed out", () => {
     run.rtl.act(() => {
       run.auth.useAuthStore.setState({
         status: "signed-out",
+        signedOutCause: "retired",
         profile: null,
         contextMetadata: null,
       });

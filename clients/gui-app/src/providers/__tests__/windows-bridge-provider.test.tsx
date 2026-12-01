@@ -161,10 +161,14 @@ function createDesktopWindowsBridge(): FakeWindowsBridgeHandle {
             status: "signed-out" as const,
             token: null,
             profile: null,
+            credentialVersion: 0,
           }),
         set: (snapshot) => {
           authSessionSets.push(snapshot);
-          return Promise.resolve({ outcome: "accepted" as const });
+          return Promise.resolve({
+            outcome: "accepted" as const,
+            credentialVersion: 0,
+          });
         },
         onChange: (handler) => {
           authSessionHandlers.add(handler);

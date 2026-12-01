@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
 import type {
@@ -18,18 +19,38 @@ import {
   type DesktopStateService,
   type DesktopStateWrites,
 } from "../desktop-state/desktop-state-service";
-import type { IpcWindowRegistry, RunnerIpcBridge } from "./runner-ipc-bridge";
+import { describeLogError, log } from "../app/logger";
+import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
+import type { DesktopAuthSession } from "../auth/desktop-auth-session";
+import type { FileTokenStore } from "../auth/file-token-store";
 
-/** The part of the runner bridge the desktop state surface uses. */
-export type DesktopStateIpcBridge = Pick<
-  RunnerIpcBridge,
-  "handleInvoke" | "fanOut" | "safeSendToWindow" | "disposeFns"
-> & {
-  readonly windowRegistry: Pick<
-    IpcWindowRegistry,
-    "getRecordByWebContentsId" | "getRecordById" | "on" | "off"
+/** The main-process services used by the desktop state invokes. */
+export interface DesktopStateIpcBridge {
+  readonly authSession: Pick<
+    DesktopAuthSession,
+    "get" | "getProjection" | "fenceRemovedToken" | "recordCredentialEnd"
   >;
-};
+  readonly authTokenStore?: Partial<
+    Pick<FileTokenStore, "onCredentialRemoved">
+  >;
+  readonly disposeFns: Array<() => void>;
+  readonly windowRegistry: {
+    getRecordById(windowId: string): { readonly windowId: string } | null;
+    getRecordByWebContentsId(id: number): { readonly windowId: string } | null;
+    on(event: "change", listener: () => void): void;
+    off(event: "change", listener: () => void): void;
+  };
+  handleInvoke(
+    channel: string,
+    handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown,
+  ): void;
+  fanOut(channel: string, payload: unknown): void;
+  safeSendToWindow(
+    windowId: string,
+    channel: string,
+    payload: unknown,
+  ): boolean;
+}
 
 const MAX_ID_LENGTH = 512;
 
@@ -112,11 +133,6 @@ const markSeenSchema = z.strictObject({
   seenAt: timeSchema,
 });
 const clearSchema = z.strictObject({ requestId: requestIdSchema });
-const retireAccountSchema = z.strictObject({
-  requestId: requestIdSchema,
-  accountId: z.string().min(1).max(MAX_ID_LENGTH),
-});
-
 export function registerDesktopStateIpc(
   bridge: DesktopStateIpcBridge,
   service: DesktopStateService,
@@ -256,23 +272,60 @@ export function registerDesktopStateIpc(
     },
   );
 
-  // A window leaving an account retires it, as each window deletes the
-  // account it leaves. Only the named account's records are deleted: a late
-  // retirement from a window that lagged behind a switch leaves the account
-  // now admitted alone.
-  bridge.handleInvoke(
-    RunnerHostInvoke.desktopStateRetireAccount,
-    async (_event, raw): Promise<void> => {
-      const request = retireAccountSchema.parse(raw);
-      await service.retireAccount({
-        requestId: request.requestId,
-        accountId: request.accountId,
-        accepted: () => {
-          accounts.retire(request.accountId);
+  const retireRemovedCredential = (
+    { accountId, token, legacyEmail }: RemovedAccountCredentials,
+    cancelledToken: string | null,
+  ): Promise<void> => {
+    bridge.authSession.fenceRemovedToken(token);
+    if (cancelledToken !== null)
+      bridge.authSession.fenceRemovedToken(cancelledToken);
+    const live = bridge.authSession.get();
+    const endingToken = live.profile?.userId === accountId ? live.token : null;
+    return service.retireAccount({
+      requestId: randomUUID(),
+      accountId,
+      accepted: () => {
+        bridge.fanOut(RunnerHostEvent.authAccountRetired, {
+          accountId,
+          legacyEmail,
+        });
+        const committedToken =
+          bridge.authSession.get().credentialVersion === live.credentialVersion
+            ? endingToken
+            : null;
+        const ended = bridge.authSession.recordCredentialEnd({
+          accountId,
+          token,
+          committedToken,
+          ...(cancelledToken === null ? {} : { cancelledToken }),
+          retired: true,
+        });
+        if (ended) return;
+        accounts.retire(accountId);
+        // A window may have displayed the removed pair before verification.
+        // Re-send the committed identity even when it did not change in main.
+        bridge.fanOut(
+          RunnerHostEvent.authSessionChange,
+          bridge.authSession.getProjection(),
+        );
+      },
+    });
+  };
+
+  const unsubscribeRemoval = bridge.authTokenStore?.onCredentialRemoved?.(
+    (removed, cancelledToken) => {
+      void retireRemovedCredential(removed, cancelledToken).catch(
+        (error: unknown) => {
+          log.error("[desktop-state] could not retire the removed credential", {
+            error: describeLogError(error),
+          });
         },
-      });
+      );
     },
   );
+  if (unsubscribeRemoval !== undefined) {
+    bridge.disposeFns.push(unsubscribeRemoval);
+  }
 
   // A closed window's binding goes with it.
   const forgetClosedWindows = (): void => {

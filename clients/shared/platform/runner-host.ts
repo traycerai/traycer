@@ -2284,6 +2284,20 @@ export function shouldWipeLegacyCredentials(
 export type SignInSaveResult = "saved" | "disk-full";
 
 /**
+ * What an explicit sign-out found under the file lock.
+ * `deleted` carries the pair the lock removed. `kept` is a different
+ * account still on disk. `absent` is an empty file.
+ */
+export type AccountCredentialDeletion =
+  | {
+      readonly kind: "deleted";
+      readonly accountId: string;
+      readonly token: string;
+    }
+  | { readonly kind: "kept"; readonly credentials: StoredCredentials }
+  | { readonly kind: "absent" };
+
+/**
  * Typed credential store owned by the shell, backed by the single machine-local
  * `~/.traycer/cli/<env>/credentials` file (tech plan §3). It carries the FULL
  * identity now (the host reads `user.id` from the same file to pin its owner
@@ -2306,6 +2320,8 @@ export type SignInSaveResult = "saved" | "disk-full";
  * slot and a no-op `subscribe`.
  */
 export interface ITokenStore {
+  /** The shell publishes the retirement after it removes the credentials. */
+  readonly retiresAccountsInMain?: true;
   get(): Promise<StoredCredentials | null>;
   getSignInStorageLow(): Promise<boolean>;
   subscribeSignInStorageLow(listener: (low: boolean) => void): Disposable;
@@ -2327,6 +2343,18 @@ export interface ITokenStore {
    * Rejects when the store cannot decide or the delete cannot land.
    */
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept">;
+  /**
+   * Explicit sign-out. Removes the file only when it holds `accountId`,
+   * whatever bearer is in it. `kept` is another account's pair, still on
+   * disk. `absent` is no pair. The removed token is the one the locked
+   * delete actually took.
+   */
+  deleteIfAccount(accountId: string): Promise<AccountCredentialDeletion>;
+  /** Cancels an uncommitted sign-in using the shell's locked save provenance. */
+  cancelPendingSignIn?(
+    accountId: string,
+    pendingToken: string,
+  ): Promise<AccountCredentialDeletion>;
   subscribe(listener: (change: TokenStoreChange) => void): Disposable;
   /**
    * One-time migration of the legacy per-window localStorage token pair onto the

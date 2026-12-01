@@ -1,0 +1,671 @@
+import { describe, expect, it, vi } from "vitest";
+import * as shared from "./main-owns-retirement.fixture";
+import { createHash } from "node:crypto";
+import { readFile, unlink, writeFile } from "node:fs/promises";
+import { cliCredentialsPath } from "@traycer/protocol/config/paths";
+import { RunnerHostInvoke } from "../../../../../desktop/src/ipc-contracts/ipc-channels";
+import {
+  createSigningKey,
+  jwksResponse,
+  userBearerClaims,
+} from "../../../../../desktop/src/electron-main/auth/__tests__/jws-fixture";
+import { worktreeIntentStagingKey } from "@/lib/persist";
+
+describe("main owns retirement: sign-out lifecycle", () => {
+  shared.setupMainRetirementSuite();
+
+  it(
+    "3. sign-out removes a pending first device credential",
+    async () => {
+      const pair = await shared.bootPair(null, null, null, {
+        realWatcher: false,
+      });
+      const dispose = shared.registerDesktopStateRemovalIpc(pair);
+      pair.bus.holdTokens.add("first-a-token");
+      try {
+        await shared.beginSignIn(pair.first, pair.host, "first-a-token");
+        await shared.waitUntilHeld(pair.bus, pair.first, "first-a-token");
+        expect(pair.session.get().status).toBe("signed-out");
+        expect(await shared.credentialsUser(pair.file.environment)).toBe(
+          "user-1",
+        );
+
+        expect(await pair.first.service.signOut()).toBe(true);
+        expect(await shared.credentialsUser(pair.file.environment)).toBeNull();
+        pair.bus.releaseHolds();
+        await shared.waitInflight(pair.bus);
+
+        expect(pair.session.get().status).toBe("signed-out");
+        expect(pair.session.get().token).toBeNull();
+        expect(shared.windowFace(pair.first).status).toBe("signed-out");
+        expect(shared.windowFace(pair.second).status).toBe("signed-out");
+        expect(await shared.accountPresent(pair.main, "user-1")).toBe(false);
+        expect(
+          localStorage.getItem(worktreeIntentStagingKey("user-1")),
+        ).toBeNull();
+      } finally {
+        pair.bus.releaseHolds();
+        dispose();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "3b. cancelling a pending B sign-in does not restore displaced A over C",
+    async () => {
+      const pair = await shared.bootOnA();
+      const disposeAuthInvoke = shared.registerAuthTokenStoreInvokes(pair);
+      pair.bus.holdTokens.add("account-b-token");
+      try {
+        await shared.beginSignIn(pair.first, pair.host, "account-b-token");
+        await shared.waitUntilHeld(pair.bus, pair.first, "account-b-token");
+        await pair.file.store.signIn(
+          { token: "account-c-token", refreshToken: "account-c-refresh" },
+          shared.ACCOUNT_C,
+        );
+
+        await pair.first.service.signOut();
+        pair.bus.releaseHolds();
+        await shared.waitInflight(pair.bus);
+        expect(await pair.file.store.get()).toMatchObject({
+          token: "account-c-token",
+          refreshToken: "account-c-refresh",
+          user: shared.ACCOUNT_C,
+        });
+        expect(pair.session.get().token).toBe("account-c-token");
+      } finally {
+        pair.bus.releaseHolds();
+        disposeAuthInvoke();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "3c. signing out pending A1 removes the current same-account A2 pair",
+    async () => {
+      const pair = await shared.bootOnA();
+      const dispose = shared.registerDesktopStateRemovalIpc(pair);
+      const disposeAuthInvoke = shared.registerAuthTokenStoreInvokes(pair);
+      pair.file.gate.open = false;
+      pair.bus.holdTokens.add("account-a1-token");
+      try {
+        await shared.beginSignIn(pair.first, pair.host, "account-a1-token");
+        await shared.waitUntilHeld(pair.bus, pair.first, "account-a1-token");
+        expect(await shared.credentialsUser(pair.file.environment)).toBe(
+          "user-1",
+        );
+
+        await pair.file.store.signIn(
+          { token: "account-a2-token", refreshToken: "account-a2-refresh" },
+          shared.ACCOUNT_A,
+        );
+        expect(await pair.file.store.get()).toMatchObject({
+          token: "account-a2-token",
+          refreshToken: "account-a2-refresh",
+          user: shared.ACCOUNT_A,
+        });
+
+        await expect(pair.first.service.signOut()).resolves.toBe(true);
+        expect(await shared.credentialsUser(pair.file.environment)).toBeNull();
+        pair.bus.releaseHolds();
+        await shared.waitInflight(pair.bus);
+        await vi.waitFor(async () => {
+          expect(pair.session.get().status).toBe("signed-out");
+          expect(shared.windowFace(pair.first).status).toBe("signed-out");
+          expect(await shared.accountPresent(pair.main, "user-1")).toBe(false);
+        });
+        expect(pair.session.get().token).toBeNull();
+        expect(await pair.file.store.get()).toBeNull();
+        expect(await shared.accountPresent(pair.main, "user-2")).toBe(true);
+      } finally {
+        pair.bus.releaseHolds();
+        disposeAuthInvoke();
+        dispose();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it.each(["the same store", "another store"] as const)(
+    "a set that starts after pending A1 cancellation cannot restore the principal after %s saves A2",
+    async (writer) => {
+      const key = createSigningKey("cancelled-pending-a1", "bearer");
+      const a1 = key.sign(
+        userBearerClaims("user-1", Date.now() + 60 * 60 * 1_000),
+      );
+      const pair = await shared.bootPair(null, null, null, {
+        realWatcher: false,
+      });
+      shared.mutableHarness.restoreFetch();
+      shared.mutableHarness.restoreFetch = shared.installMainBearerFetch(key);
+      const disposeRemoval = shared.registerDesktopStateRemovalIpc(pair);
+      const mainIpc = shared.registerMainAuthIpc(pair, false);
+      pair.file.gate.open = false;
+      try {
+        await expect(
+          mainIpc.invoke(
+            RunnerHostInvoke.authTokenStoreSignIn,
+            { token: a1, refreshToken: "pending-a1-refresh" },
+            shared.ACCOUNT_A,
+          ),
+        ).resolves.toBe("saved");
+
+        const replacement =
+          writer === "the same store"
+            ? pair.file.store
+            : await shared.openFileStore(pair.file.environment, false);
+        const a2 = {
+          token: "account-a2-token",
+          refreshToken: "account-a2-refresh",
+        };
+        await expect(replacement.signIn(a2, shared.ACCOUNT_A)).resolves.toBe(
+          "saved",
+        );
+        await expect(
+          mainIpc.invoke(
+            RunnerHostInvoke.authTokenStoreCancelPendingSignIn,
+            "user-1",
+            a1,
+          ),
+        ).resolves.toEqual({
+          kind: "deleted",
+          accountId: "user-1",
+          token: a2.token,
+        });
+        await pair.main.flush();
+        expect(await pair.file.store.get()).toBeNull();
+
+        await expect(
+          mainIpc.invoke(
+            RunnerHostInvoke.authSessionSet,
+            shared.signedInSnapshot(a1, shared.PROFILE_A),
+          ),
+        ).resolves.toEqual({ outcome: "superseded" });
+        expect(shared.browserPrincipal(pair.session)).toBeNull();
+        expect(await shared.accountPresent(pair.main, "user-1")).toBe(false);
+        expect(await shared.accountPresent(pair.main, "user-2")).toBe(true);
+      } finally {
+        mainIpc.dispose();
+        disposeRemoval();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "3d. cancelling B restores the latest displaced A refresh pair",
+    async () => {
+      const pair = await shared.bootOnA();
+      const dispose = shared.registerDesktopStateRemovalIpc(pair);
+      const disposeAuthInvoke = shared.registerAuthTokenStoreInvokes(pair);
+      pair.file.gate.open = false;
+      pair.bus.holdTokens.add("account-b-token");
+      try {
+        await pair.file.store.signIn(
+          { token: "account-a2-token", refreshToken: "account-a2-refresh" },
+          shared.ACCOUNT_A,
+        );
+        await shared.beginSignIn(pair.first, pair.host, "account-b-token");
+        await shared.waitUntilHeld(pair.bus, pair.first, "account-b-token");
+
+        await pair.first.service.signOut();
+        pair.bus.releaseHolds();
+        await shared.waitInflight(pair.bus);
+
+        expect(await pair.file.store.get()).toMatchObject({
+          token: "account-a2-token",
+          refreshToken: "account-a2-refresh",
+          user: shared.ACCOUNT_A,
+        });
+        expect(await shared.credentialsUser(pair.file.environment)).toBe(
+          "user-1",
+        );
+        expect(pair.session.get().token).not.toBe("account-a-token");
+      } finally {
+        pair.bus.releaseHolds();
+        disposeAuthInvoke();
+        dispose();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "3e. cancel restore to B fences a sibling A verification before its reply",
+    async () => {
+      const signingKey = createSigningKey("account-scope-fixture", "bearer");
+      const accountAToken = signingKey.sign(
+        userBearerClaims("user-1", Date.now() + 60 * 60 * 1_000),
+      );
+      let jwksRequests = 0;
+      const jwksReply = Promise.withResolvers<Response>();
+      shared.mutableHarness.restoreFetch();
+      shared.mutableHarness.restoreFetch = shared.installFetch(
+        (input, init) => {
+          if (shared.requestUrl(input) === "http://localhost:5005/api/jwks") {
+            jwksRequests += 1;
+            return jwksReply.promise;
+          }
+          return Promise.resolve(
+            shared.profileResponse(
+              shared.userIdForAuthorization(shared.authorizationOf(init)),
+            ),
+          );
+        },
+      );
+
+      const pair = await shared.bootOnB();
+      const bProjection = shared.signedInSnapshot(
+        "account-b-token",
+        shared.PROFILE_B,
+      );
+      const bGeneration = pair.session.beginCredentialSet(bProjection);
+      if (!pair.session.setVerified(bProjection, bGeneration)) {
+        throw new Error("main did not accept the committed B fixture");
+      }
+      const disposeRemoval = shared.registerDesktopStateRemovalIpc(pair);
+      const mainIpc = shared.registerMainAuthIpc(pair, false);
+      const cancelStarted = Promise.withResolvers<void>();
+      const restoreCommitted =
+        Promise.withResolvers<shared.AccountCredentialDeletion>();
+      const releaseCancelReply = Promise.withResolvers<void>();
+      const cancelPending = pair.host.tokenStore.cancelPendingSignIn?.bind(
+        pair.host.tokenStore,
+      );
+      if (cancelPending === undefined) {
+        throw new Error("the token store has no pending-sign-in cancel path");
+      }
+      pair.file.gate.open = false;
+      const restoreFile = pair.file.store.cancelPendingSignIn.bind(
+        pair.file.store,
+      );
+      const releaseRestore = Promise.withResolvers<void>();
+      pair.file.store.cancelPendingSignIn = async (accountId, pendingToken) => {
+        cancelStarted.resolve();
+        await releaseRestore.promise;
+        const result = await restoreFile(accountId, pendingToken);
+        restoreCommitted.resolve(result);
+        return result;
+      };
+      pair.host.tokenStore.cancelPendingSignIn = async (
+        accountId,
+        pendingToken,
+      ) => {
+        const result = await cancelPending(accountId, pendingToken);
+        await releaseCancelReply.promise;
+        return result;
+      };
+
+      let pendingSignOut: Promise<boolean> | null = null;
+      try {
+        await shared.beginSignIn(pair.first, pair.host, accountAToken);
+        await vi.waitFor(() => {
+          expect(jwksRequests).toBeGreaterThan(0);
+        });
+
+        pendingSignOut = pair.first.service.signOut();
+        await cancelStarted.promise;
+
+        const siblingSet = pair.bus
+          .api()
+          .set(shared.signedInSnapshot(accountAToken, shared.PROFILE_A));
+        expect(pair.bus.sets.at(-1)?.token).toBe(accountAToken);
+        releaseRestore.resolve();
+        await expect(restoreCommitted.promise).resolves.toMatchObject({
+          kind: "kept",
+          credentials: {
+            token: "account-b-token",
+            refreshToken: "account-b-token-refresh",
+            user: shared.ACCOUNT_B,
+          },
+        });
+        expect(await pair.file.store.get()).toMatchObject({
+          token: "account-b-token",
+          refreshToken: "account-b-token-refresh",
+          user: shared.ACCOUNT_B,
+        });
+
+        jwksReply.resolve(jwksResponse([signingKey.publicJwk]));
+        await expect(siblingSet).resolves.toMatchObject({
+          outcome: "superseded",
+        });
+        await shared.waitInflight(pair.bus);
+        await vi.waitFor(() => {
+          expect(pair.session.get().token).toBe("account-b-token");
+          expect(shared.windowFace(pair.first).userId).toBe("user-2");
+          expect(shared.windowFace(pair.second).userId).toBe("user-2");
+        });
+        releaseCancelReply.resolve();
+        await expect(pendingSignOut).resolves.toBe(false);
+
+        expect(await pair.file.store.get()).toMatchObject({
+          token: "account-b-token",
+          refreshToken: "account-b-token-refresh",
+          user: shared.ACCOUNT_B,
+        });
+        expect(pair.session.get().token).toBe("account-b-token");
+        expect(shared.browserPrincipal(pair.session)).toBe("user-2");
+        expect(shared.trayUserId(pair.session)).toBe("user-2");
+        expect(shared.windowFace(pair.first).userId).toBe("user-2");
+        expect(shared.windowFace(pair.second).userId).toBe("user-2");
+        expect(
+          await shared.readDirectorySurface(pair.main.directory, "user-1"),
+        ).toEqual(shared.surfacePick("saved-a"));
+        expect(
+          await shared.readDirectorySurface(pair.main.directory, "user-2"),
+        ).toEqual(shared.surfacePick("saved-b"));
+      } finally {
+        jwksReply.resolve(jwksResponse([signingKey.publicJwk]));
+        releaseCancelReply.resolve();
+        if (pendingSignOut !== null) await pendingSignOut.catch(() => false);
+        mainIpc.dispose();
+        disposeRemoval();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "3. a queued A1 removal renews committed A2 and rejects the old admission",
+    async () => {
+      const observed = await shared.runQueuedRetirement();
+      expect(observed.surface).toBeNull();
+      expect(observed.reloadedSurface).toBeNull();
+      expect(observed.admissionId).toBeGreaterThan(observed.admittedId);
+      expect(observed.sessionStatus).toBe("signed-in");
+      expect(observed.sessionUserId).toBe("user-1");
+      expect(observed.sessionToken).toBe("account-a2-token");
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "4. an outside delete after a provisional A boot retires A without a window predecessor",
+    async () => {
+      const pair = await shared.bootProvisionalA();
+      const dispose = shared.registerDesktopStateRemovalIpc(pair);
+      try {
+        const changed = shared.nextCredentialChange(pair.file.store);
+        await unlink(cliCredentialsPath(pair.file.environment));
+        await changed;
+        await vi.waitFor(() => {
+          expect(shared.windowFace(pair.first).status).toBe("signed-out");
+        });
+        expect(pair.session.get().status).toBe("signed-out");
+        expect(pair.session.get().profile).toBeNull();
+        expect(shared.browserPrincipal(pair.session)).toBeNull();
+        expect(shared.trayUserId(pair.session)).toBeNull();
+        expect(await shared.accountPresent(pair.main, "user-1")).toBe(false);
+        expect(await shared.credentialsUser(pair.file.environment)).toBeNull();
+      } finally {
+        dispose();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it.each([
+    ["watch", false],
+    ["watch followed by an explicit read", true],
+  ] as const)(
+    "retires A when malformed credentials seen by %s are then removed",
+    async (_observation, readAgain) => {
+      const pair = await shared.bootPair(
+        "account-a-token",
+        shared.ACCOUNT_A,
+        shared.PROFILE_A,
+        { realWatcher: true },
+      );
+      const dispose = shared.registerDesktopStateRemovalIpc(pair);
+      const credentialPath = cliCredentialsPath(pair.file.environment);
+      try {
+        pair.file.gate.open = false;
+        const malformedRead = shared.nextCredentialStoreChange(pair.file.store);
+        await writeFile(credentialPath, "{", "utf8");
+        await expect(malformedRead).resolves.toMatchObject({ present: false });
+        if (readAgain) {
+          await expect(pair.file.store.get()).rejects.toThrow(
+            "credentials file is unavailable",
+          );
+        }
+        expect(pair.session.get().token).toBe("account-a-token");
+        expect(await shared.accountPresent(pair.main, "user-1")).toBe(true);
+
+        const missingRead = shared.nextCredentialStoreChange(pair.file.store);
+        await unlink(credentialPath);
+        await expect(missingRead).resolves.toMatchObject({ present: false });
+        await vi.waitFor(
+          () => {
+            expect(pair.session.get().status).toBe("signed-out");
+          },
+          { timeout: 1_000 },
+        );
+        expect(shared.windowFace(pair.first).status).toBe("signed-out");
+        expect(shared.windowFace(pair.second).status).toBe("signed-out");
+        expect(shared.browserPrincipal(pair.session)).toBeNull();
+        expect(shared.trayUserId(pair.session)).toBeNull();
+        expect(await shared.accountPresent(pair.main, "user-1")).toBe(false);
+        expect(await shared.accountPresent(pair.main, "user-2")).toBe(true);
+      } finally {
+        dispose();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "preserves A when valid credentials are restored after a malformed read",
+    async () => {
+      const pair = await shared.bootPair(
+        "account-a-token",
+        shared.ACCOUNT_A,
+        shared.PROFILE_A,
+        { realWatcher: true },
+      );
+      const dispose = shared.registerDesktopStateRemovalIpc(pair);
+      const credentialPath = cliCredentialsPath(pair.file.environment);
+      const stagingKey = shared.stage("user-1", "staged-a");
+      try {
+        pair.file.gate.open = false;
+        const validBytes = await readFile(credentialPath);
+        const malformedRead = shared.nextCredentialStoreChange(pair.file.store);
+        await writeFile(credentialPath, "{", "utf8");
+        await expect(malformedRead).resolves.toMatchObject({ present: false });
+        expect(pair.session.get().token).toBe("account-a-token");
+        expect(await shared.accountPresent(pair.main, "user-1")).toBe(true);
+
+        const restoredRead = shared.nextCredentialStoreChange(pair.file.store);
+        await writeFile(credentialPath, validBytes);
+        await expect(restoredRead).resolves.toMatchObject({
+          present: true,
+          userId: "user-1",
+        });
+        expect(pair.session.get().token).toBe("account-a-token");
+        expect(shared.windowFace(pair.first).userId).toBe("user-1");
+        expect(shared.windowFace(pair.second).userId).toBe("user-1");
+        expect(shared.browserPrincipal(pair.session)).toBe("user-1");
+        expect(await shared.accountPresent(pair.main, "user-1")).toBe(true);
+        expect(localStorage.getItem(stagingKey)).toBe("staged-a");
+      } finally {
+        dispose();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "4c. a quarantined A credential is unavailable but does not retire A",
+    async () => {
+      const pair = await shared.bootPair(
+        "account-a-token",
+        shared.ACCOUNT_A,
+        shared.PROFILE_A,
+        { realWatcher: true },
+      );
+      const dispose = shared.registerDesktopStateRemovalIpc(pair);
+      try {
+        const credentialPath = cliCredentialsPath(pair.file.environment);
+        const bytes = await readFile(credentialPath, "utf8");
+        await writeFile(
+          `${credentialPath}.quarantine.json`,
+          JSON.stringify({
+            tokenDigests: [
+              createHash("sha256")
+                .update("account-a-token", "utf8")
+                .digest("hex"),
+            ],
+          }),
+          "utf8",
+        );
+        const observed = shared.nextCredentialChange(pair.file.store);
+        await writeFile(credentialPath, bytes, "utf8");
+        await observed;
+
+        await expect(pair.file.store.get()).rejects.toThrow(
+          "credentials file is unavailable",
+        );
+        await pair.main.flush();
+        expect(await shared.credentialsUser(pair.file.environment)).toBe(
+          "user-1",
+        );
+        expect(pair.session.get().status).toBe("signed-in");
+        expect(pair.session.get().token).toBe("account-a-token");
+        expect(shared.browserPrincipal(pair.session)).toBe("user-1");
+        expect(await shared.accountPresent(pair.main, "user-1")).toBe(true);
+        expect(await shared.accountPresent(pair.main, "user-2")).toBe(true);
+      } finally {
+        dispose();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "4d. a queued A1 retirement cannot restore staging after A2's relayed attempt ends",
+    async () => {
+      const hold: shared.WriteHold = { left: 0, held: 0, release: null };
+      const pair = await shared.bootPair(
+        "account-a1-token",
+        shared.ACCOUNT_A,
+        shared.PROFILE_A,
+        { realWatcher: false, serviceFs: shared.holdingFs(hold) },
+      );
+      const initial = shared.signedInSnapshot(
+        "account-a1-token",
+        shared.PROFILE_A,
+      );
+      const initialGeneration = pair.session.beginCredentialSet(initial);
+      if (!pair.session.setVerified(initial, initialGeneration)) {
+        throw new Error("main did not accept the committed A1 fixture");
+      }
+      const stagingKey = worktreeIntentStagingKey("user-1");
+      shared.stageMounted(pair.first, "/old-a1-staging");
+      shared.stageMounted(pair.second, "/old-a1-staging");
+      await vi.waitFor(() => {
+        expect(shared.mountedStaging(pair.first)).not.toBeNull();
+        expect(shared.mountedStaging(pair.second)).not.toBeNull();
+        expect(localStorage.getItem(stagingKey)).not.toBeNull();
+      });
+      const disposeRemoval = shared.registerDesktopStateRemovalIpc(pair);
+      const mainIpc = shared.registerMainAuthIpc(pair, true);
+      let blockingWrite: Promise<unknown> | null = null;
+      try {
+        pair.file.gate.open = false;
+        hold.left = 1;
+        await pair.main.service.setItem({
+          requestId: "hold-a1-retirement-lane",
+          id: { key: shared.SURFACE, accountId: "user-1" },
+          value: {
+            version: 1,
+            state: { selections: { surface: "held-a1-write" } },
+          },
+        });
+        blockingWrite = pair.main.service.flush();
+        await vi.waitFor(() => {
+          expect(hold.held).toBe(1);
+        });
+
+        await expect(
+          mainIpc.invoke(
+            RunnerHostInvoke.authTokenStoreDeleteIfAccount,
+            "user-1",
+          ),
+        ).resolves.toMatchObject({
+          kind: "deleted",
+          accountId: "user-1",
+          token: "account-a1-token",
+        });
+
+        const signingKey = createSigningKey("round-six-a2", "bearer");
+        const accountA2Token = signingKey.sign(
+          userBearerClaims("user-1", Date.now() + 60 * 60 * 1_000),
+        );
+        shared.mutableHarness.restoreFetch();
+        shared.mutableHarness.restoreFetch =
+          shared.installMainBearerFetch(signingKey);
+        await shared.signInAs(pair.first, pair.host, accountA2Token);
+        await vi.waitFor(() => {
+          expect(pair.session.get().token).toBe(accountA2Token);
+          expect(shared.browserPrincipal(pair.session)).toBe("user-1");
+          expect(shared.windowFace(pair.first).userId).toBe("user-1");
+          expect(shared.windowFace(pair.second).userId).toBe("user-1");
+        });
+
+        shared.mutableHarness.restoreFetch();
+        shared.mutableHarness.restoreFetch = shared.installDeviceFlowFetch();
+        const started = await mainIpc.invoke(RunnerHostInvoke.deviceFlowStart);
+        const attemptId = shared.objectField(started, "attemptId");
+        if (typeof attemptId !== "string") {
+          throw new Error("deviceFlowStart did not return its attempt id");
+        }
+        expect(pair.session.getProjection().attempt).toEqual({
+          ownerWindowId: "window-1",
+          attemptId,
+        });
+        await vi.waitFor(() => {
+          expect(shared.windowFace(pair.first).status).toBe("signing-in");
+          expect(shared.windowFace(pair.second).status).toBe("signing-in");
+        });
+        expect(shared.mountedStaging(pair.first)).not.toBeNull();
+        expect(shared.mountedStaging(pair.second)).not.toBeNull();
+
+        shared.releaseHold(hold);
+        await blockingWrite;
+        await pair.main.flush();
+        await vi.waitFor(async () => {
+          expect(await shared.accountPresent(pair.main, "user-1")).toBe(false);
+          expect(localStorage.getItem(stagingKey)).toBeNull();
+          expect(shared.mountedStaging(pair.first)).toBeNull();
+          expect(shared.mountedStaging(pair.second)).toBeNull();
+        });
+        expect(pair.session.get().token).toBe(accountA2Token);
+        expect(shared.windowFace(pair.first).status).toBe("signing-in");
+        expect(shared.windowFace(pair.second).status).toBe("signing-in");
+
+        await mainIpc.invoke(RunnerHostInvoke.deviceFlowCancel, attemptId);
+        await vi.waitFor(() => {
+          expect(shared.windowFace(pair.first)).toEqual({
+            status: "signed-in",
+            userId: "user-1",
+          });
+          expect(shared.windowFace(pair.second)).toEqual({
+            status: "signed-in",
+            userId: "user-1",
+          });
+        });
+        expect(pair.session.get().token).toBe(accountA2Token);
+        expect(localStorage.getItem(stagingKey)).toBeNull();
+        expect(shared.mountedStaging(pair.first)).toBeNull();
+        expect(shared.mountedStaging(pair.second)).toBeNull();
+      } finally {
+        if (hold.held > 0) shared.releaseHold(hold);
+        await blockingWrite?.catch(() => undefined);
+        mainIpc.dispose();
+        disposeRemoval();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+});

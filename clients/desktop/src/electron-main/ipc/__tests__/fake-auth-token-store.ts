@@ -1,4 +1,5 @@
 import type {
+  AccountCredentialDeletion,
   CredentialsMigrationOutcome,
   StoredAuthTokens,
   StoredCredentials,
@@ -52,6 +53,10 @@ export class FakeAuthTokenStore implements IpcAuthTokenStore {
 
   async deleteIfToken(_expectedToken: string): Promise<"deleted" | "kept"> {
     return "kept";
+  }
+
+  deleteIfAccount(): Promise<AccountCredentialDeletion> {
+    return Promise.resolve({ kind: "absent" });
   }
 
   subscribe(listener: (change: TokenStoreChange) => void): () => void {

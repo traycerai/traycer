@@ -1516,6 +1516,7 @@ describe("AuthService cloudAuthorized verdict propagation on in-place transition
       token: null,
       profile: null,
       contextMetadata: null,
+      signedOutCause: null,
     });
     expect(useAuthStore.getState().status).toBe("signing-in");
 

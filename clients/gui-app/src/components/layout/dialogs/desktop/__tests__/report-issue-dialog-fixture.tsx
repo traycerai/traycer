@@ -341,6 +341,7 @@ function createBaseRunnerHost(): IRunnerHost {
         }),
       delete: () => Promise.resolve(),
       deleteIfToken: () => Promise.resolve("kept" as const),
+      deleteIfAccount: () => Promise.resolve({ kind: "absent" as const }),
       subscribe: () => ({ dispose: () => undefined }),
       migrateLegacyCredentials: () =>
         Promise.resolve("identity-unknown" as const),

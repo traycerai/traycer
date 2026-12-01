@@ -175,10 +175,6 @@ export interface DesktopPreferenceBridge {
     /** The admission current once the clear was accepted. */
     readonly admission: PreferenceAdmission;
   }>;
-  retireAccount(request: {
-    readonly requestId: string;
-    readonly accountId: string;
-  }): Promise<void>;
   onChange(handler: (change: PreferenceChange) => void): {
     dispose(): void;
   };
@@ -568,44 +564,14 @@ export function bindAccountPreferences(
   accountBackend.bind(target);
 }
 
-/**
- * This window left `target` at a sign-out, its own or one heard from another
- * window or the shared credentials, never a failed attempt, a demotion or a
- * switch. On the desktop the main process deletes the account's records and
- * starts them again under a new admission, and the account's Local Storage
- * buckets go, its old email-named ones included, best effort; the request is
- * sent whether or not they could be removed. Nothing here can throw into the
- * sign-out. On the web and the phone the stores' own sign-out deletes their
- * buckets.
- */
-export function retireAccountPreferences(
+/** Drop this window's Local Storage copies of `target`. Does not ask main. */
+export function forgetAccountPreferenceBuckets(
   target: AccountPreferenceTarget,
 ): void {
-  const bridge = desktopBridge;
-  if (bridge === null) return;
-  try {
-    for (const key of ACCOUNT_PREFERENCE_KEYS) {
-      removeFromLocalStorage(accountNameOf(key, target.accountId).name);
-    }
-    removeLegacyAccountBuckets(target);
-  } catch (error) {
-    console.error("[preferences] could not remove the account's buckets", {
-      error,
-    });
+  for (const key of ACCOUNT_PREFERENCE_KEYS) {
+    removeFromLocalStorage(accountNameOf(key, target.accountId).name);
   }
-  try {
-    bridge
-      .retireAccount({ requestId: newRequestId(), accountId: target.accountId })
-      .catch((error: unknown) => {
-        console.error("[preferences] could not retire the account's records", {
-          error,
-        });
-      });
-  } catch (error) {
-    console.error("[preferences] could not retire the account's records", {
-      error,
-    });
-  }
+  removeLegacyAccountBuckets(target);
 }
 
 /**

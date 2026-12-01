@@ -68,6 +68,11 @@ export function adoptLegacyPersistedKey(
   window.localStorage.removeItem(legacyName);
 }
 
+/** Remove one named bucket. The mounted store is left as it is. */
+export function deleteNamedPersistedBucket(name: string): void {
+  window.localStorage.removeItem(name);
+}
+
 export function clearAndResetPersistedStore<State>(input: {
   readonly store: PersistLifecycleStore<State>;
   readonly anonymousName: string;

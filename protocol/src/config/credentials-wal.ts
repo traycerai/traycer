@@ -38,6 +38,7 @@ export interface PendingRecord {
   // Digest of the credentials bytes the apply intends to land; `null` for a
   // sign-out (a delete has no target content).
   readonly targetDigest: string | null;
+  readonly undoTokenDigest?: string;
   // `max(prior floor, F mtime)` captured before any F mutation, carried so a
   // delete->recreate keeps the host owner cache strictly advancing.
   readonly floorCandidate: number;
@@ -49,6 +50,8 @@ export interface SidecarState {
   readonly lastMutation: MutationKind | null;
   readonly mtimeFloorMs: number;
   readonly pending: PendingRecord | null;
+  // Identifies a conditional undo without retaining the bearer.
+  readonly undoTokenDigest?: string;
 }
 
 export type SidecarReadResult =
@@ -63,7 +66,7 @@ export interface CommitPaths {
 
 export type WalTarget =
   | { readonly kind: "write"; readonly credentials: StoredCredentials }
-  | { readonly kind: "delete" };
+  | { readonly kind: "delete"; readonly undoTokenDigest?: string };
 
 export type CommitOutcome =
   | {
@@ -167,11 +170,15 @@ export async function commitMutation(args: {
     return { kind: "commit-failed", error: err };
   }
   const nextEpoch = nextEpochFor(op, currentState.epoch);
+  const undoTokenDigest =
+    target.kind === "delete" ? target.undoTokenDigest : undefined;
+  const undo = undoTokenDigest === undefined ? {} : { undoTokenDigest };
   const pending: PendingRecord = {
     op,
     nextEpoch,
     targetDigest,
     floorCandidate,
+    ...undo,
   };
 
   let lastError: unknown = null;
@@ -203,6 +210,7 @@ export async function commitMutation(args: {
         mtimeFloorMs:
           mtimeMs !== null ? Math.max(floorCandidate, mtimeMs) : floorCandidate,
         pending: null,
+        ...undo,
       };
       await writeSidecarState(paths.metaPath, finalState);
       if (target.kind === "write") recordCredentialsSave();
@@ -247,6 +255,9 @@ export async function recoverPending(args: {
       lastMutation: "signOut",
       mtimeFloorMs: pending.floorCandidate,
       pending: null,
+      ...(pending.undoTokenDigest === undefined
+        ? {}
+        : { undoTokenDigest: pending.undoTokenDigest }),
     });
   }
 
@@ -371,6 +382,10 @@ function parseSidecar(raw: string): SidecarState | null {
     lastMutation: obj.lastMutation,
     mtimeFloorMs: obj.mtimeFloorMs,
     pending,
+    ...(typeof obj.undoTokenDigest === "string" &&
+    obj.lastMutation === "signOut"
+      ? { undoTokenDigest: obj.undoTokenDigest }
+      : {}),
   };
 }
 
@@ -402,6 +417,9 @@ function parsePending(value: unknown): PendingRecord | null | "invalid" {
     nextEpoch: obj.nextEpoch,
     targetDigest,
     floorCandidate: obj.floorCandidate,
+    ...(typeof obj.undoTokenDigest === "string" && obj.op === "signOut"
+      ? { undoTokenDigest: obj.undoTokenDigest }
+      : {}),
   };
 }
 

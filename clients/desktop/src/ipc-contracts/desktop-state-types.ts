@@ -277,16 +277,6 @@ export interface DesktopStateClearResult {
 }
 
 /**
- * This window retired `accountId`: an explicit sign-out or a dead credential,
- * never a failed attempt. The main process deletes the account's records and
- * ends its admission if it is current.
- */
-export interface DesktopStateRetireAccountRequest {
-  readonly requestId: string;
-  readonly accountId: string;
-}
-
-/**
  * Pushed to windows after every applied change. `requestId` is the request
  * that caused it, or `null` for a change the main process made itself.
  * `record` and `cleared` for a delete or a clear are sent when it is

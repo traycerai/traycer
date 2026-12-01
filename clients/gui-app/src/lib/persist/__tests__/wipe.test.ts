@@ -1449,9 +1449,10 @@ describe("clearAllPersistedStores — preference files", () => {
     windowA.preferenceStorage.setItem(SETTINGS_KEY, edit);
     expect(localStorageMock.getItem(SETTINGS_KEY)).toBe(edit);
 
-    await bridgeA.retireAccount({
+    await service.retireAccount({
       requestId: "retire-account-while-ledger-blocked",
       accountId: "account-a",
+      accepted: () => undefined,
     });
     fs.recoverLedgerReads();
     await service.flush();

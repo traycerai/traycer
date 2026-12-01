@@ -157,6 +157,43 @@ export interface DesktopAuthSessionSnapshot {
   readonly status: DesktopAuthSessionStatus;
   readonly token: string | null;
   readonly profile: DesktopAuthSessionProfile | null;
+  /**
+   * The credential session this snapshot commits, assigned by main when the
+   * set begins. `0` is no committed credential. A retirement names the version
+   * it captured, so a later session of the same account is a different one.
+   */
+  readonly credentialVersion: number;
+}
+
+/** One device-flow presentation owned by the window that started it. */
+export interface DesktopAuthAttempt {
+  readonly ownerWindowId: string | null;
+  readonly attemptId: string;
+}
+
+export type DesktopAuthPresentation = DesktopAuthAttempt & {
+  readonly kind: "signing-in" | "idle";
+};
+
+export interface DesktopCredentialEnd {
+  readonly accountId: string;
+  readonly token: string;
+  readonly committedToken: string | null;
+  readonly cancelledToken?: string;
+  readonly retired: boolean;
+}
+
+/** Main's committed session and the attempt showing when a window joins. */
+export interface DesktopAuthProjection extends DesktopAuthSessionSnapshot {
+  readonly credentialEnd?: DesktopCredentialEnd;
+  readonly established: boolean;
+  readonly attempt: DesktopAuthAttempt | null;
+}
+
+/** Local buckets to remove after main retires a credential. */
+export interface DesktopAccountRetirement {
+  readonly accountId: string;
+  readonly legacyEmail: string | null;
 }
 
 /**
@@ -188,7 +225,7 @@ export type DesktopAuthSessionRefusalReason =
   | "subject-mismatch";
 
 export type DesktopAuthSessionSetResult =
-  | { readonly outcome: "accepted" }
+  | { readonly outcome: "accepted"; readonly credentialVersion: number }
   /**
    * Verified, but not installed: a set begun after this one had already
    * committed by the time this one's verification came back, so this one is

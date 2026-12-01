@@ -297,6 +297,19 @@ function buildFakeBridge(
           stored = null;
           return "deleted" as const;
         },
+        deleteIfAccount: async (accountId: string) => {
+          if (stored === null) return { kind: "absent" as const };
+          if (stored.user.id !== accountId) {
+            return { kind: "kept" as const, credentials: stored };
+          }
+          const removed = stored;
+          stored = null;
+          return {
+            kind: "deleted" as const,
+            accountId: removed.user.id,
+            token: removed.token,
+          };
+        },
         subscribe: () => ({ dispose: () => undefined }),
         migrateLegacyCredentials: async () => "identity-unknown" as const,
       };
@@ -585,9 +598,6 @@ function buildFakeBridge(
       loadAccount: async () => {
         throw new Error("not used by the runner host");
       },
-      retireAccount: async () => {
-        throw new Error("not used by the runner host");
-      },
       onChange: (_handler) => ({ dispose: () => undefined }),
       onAdmission: (_handler) => ({ dispose: () => undefined }),
     },
@@ -667,8 +677,12 @@ function buildFakeBridge(
           status: "signed-out",
           token: null,
           profile: null,
+          credentialVersion: 0,
         }),
-        set: async () => ({ outcome: "accepted" as const }),
+        set: async () => ({
+          outcome: "accepted" as const,
+          credentialVersion: 0,
+        }),
         revoke: async () => undefined,
         onChange: (_handler) => ({ dispose: () => undefined }),
       },

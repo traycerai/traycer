@@ -731,11 +731,25 @@ function sender(webContentsId: number): {
   // this double has to support `.on`/`.removeListener` too, not just carry
   // an `id`. Every existing call site still gets exactly the `{id}` shape
   // it type-checked against before - this only adds capability.
-  readonly sender: EventEmitter & { readonly id: number };
+  readonly sender: EventEmitter & {
+    readonly id: number;
+    isDestroyed(): boolean;
+    destroy(): void;
+  };
   readonly senderFrame: { readonly parent: null };
 } {
+  let destroyed = false;
+  const emitter = new EventEmitter();
+  const eventSender = Object.assign(emitter, {
+    id: webContentsId,
+    isDestroyed: () => destroyed,
+    destroy: (): void => {
+      destroyed = true;
+      emitter.emit("destroyed");
+    },
+  });
   return {
-    sender: Object.assign(new EventEmitter(), { id: webContentsId }),
+    sender: eventSender,
     // The bridge's IPC trust check rejects requests without a top-frame
     // `senderFrame`. Real Electron events always populate this; tests
     // must too so the same code path runs unmodified across dev / prod
@@ -945,6 +959,8 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.authTokenStoreRotate,
           RunnerHostInvoke.authTokenStoreDelete,
           RunnerHostInvoke.authTokenStoreDeleteIfToken,
+          RunnerHostInvoke.authTokenStoreDeleteIfAccount,
+          RunnerHostInvoke.authTokenStoreCancelPendingSignIn,
           RunnerHostInvoke.authTokenStoreMigrateLegacy,
           // Remote Host Support: host-registry read (§7) and version-policy
           // write (§13, T16) run in main for the renderer-origin CORS reason.
@@ -1256,6 +1272,230 @@ describe("RunnerIpcBridge", () => {
     },
   );
 
+  it("device-flow presentation follows the active attempt owner", async () => {
+    let authorizationCount = 0;
+    let holdAuthorize = false;
+    const delayedAuthorization = Promise.withResolvers<Response>();
+    let pollAuthorized = false;
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL): Promise<Response> => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        if (url.endsWith("/api/v3/auth/device/authorize")) {
+          authorizationCount += 1;
+          const response = jsonResponse(200, {
+            device_code: `device-code-${String(authorizationCount)}`,
+            user_code: `USER-${String(authorizationCount)}`,
+            verification_uri: "https://traycer.test/device",
+            verification_uri_complete:
+              "https://traycer.test/device?user_code=USER",
+            expires_in: 600,
+            interval: 60,
+          });
+          return holdAuthorize ? delayedAuthorization.promise : response;
+        }
+        if (url.endsWith("/api/v3/auth/device/token")) {
+          return pollAuthorized
+            ? jsonResponse(200, {
+                token: "device-access-token",
+                refreshToken: "device-refresh-token",
+              })
+            : jsonResponse(428, { error: "authorization_pending" });
+        }
+        throw new Error(`unexpected device-flow request: ${url}`);
+      },
+    );
+
+    const mod = await import("../register-runner-ipc");
+    const registry = new FakeWindowRegistry();
+    const windowA = buildWindow();
+    const windowB = buildWindow();
+    registry.add("window-a", 101, windowA);
+    registry.add("window-b", 202, windowB);
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      windowRegistry: registry,
+      ownership: new EpicWindowOwnership(null),
+      perWindowState: new PerWindowState(null),
+      authSession: new DesktopAuthSession(),
+      quitState: undefined,
+    });
+    bridge.install();
+
+    const start = ipcMainState.handlers.get(RunnerHostInvoke.deviceFlowStart);
+    const cancel = ipcMainState.handlers.get(RunnerHostInvoke.deviceFlowCancel);
+    const pollNow = ipcMainState.handlers.get(
+      RunnerHostInvoke.deviceFlowPollNow,
+    );
+    if (start === undefined || cancel === undefined || pollNow === undefined) {
+      bridge.dispose();
+      throw new Error("device-flow handlers were not registered");
+    }
+    const presentationPayloads = (window: CapturingWindow): unknown[] =>
+      window.sentMessages
+        .filter(
+          (message) => message.channel === RunnerHostEvent.authPresentation,
+        )
+        .map((message) => message.payload);
+    const latestPresentation = (window: CapturingWindow): unknown =>
+      presentationPayloads(window).at(-1);
+    const field = (value: unknown, key: string): unknown => {
+      if (typeof value !== "object" || value === null) return null;
+      return Object.getOwnPropertyDescriptor(value, key)?.value ?? null;
+    };
+    const attemptIdOf = (outcome: unknown): string => {
+      const ok = field(outcome, "ok");
+      const attemptId = field(outcome, "attemptId");
+      if (ok !== true || typeof attemptId !== "string") {
+        throw new Error("device-flow start did not return an attempt id");
+      }
+      return attemptId;
+    };
+    const attemptIdFromPresentation = (presentation: unknown): string => {
+      const attemptId = field(presentation, "attemptId");
+      if (typeof attemptId !== "string") {
+        throw new Error("main presentation did not name its attempt");
+      }
+      return attemptId;
+    };
+
+    try {
+      const eventA = sender(101);
+      const startedA = await start(eventA);
+      const attemptA = attemptIdOf(startedA);
+      expect(latestPresentation(windowA)).toMatchObject({
+        kind: "signing-in",
+        ownerWindowId: "window-a",
+        attemptId: attemptA,
+      });
+      expect(latestPresentation(windowB)).toMatchObject({
+        kind: "signing-in",
+        ownerWindowId: "window-a",
+        attemptId: attemptA,
+      });
+
+      windowB.setDestroyed(true);
+      sender(202).sender.destroy();
+      expect(latestPresentation(windowA)).toMatchObject({
+        kind: "signing-in",
+        ownerWindowId: "window-a",
+        attemptId: attemptA,
+      });
+      windowB.setDestroyed(false);
+
+      const eventB = sender(202);
+      const startedB = await start(eventB);
+      const attemptB = attemptIdOf(startedB);
+      expect(latestPresentation(windowA)).toMatchObject({
+        kind: "signing-in",
+        ownerWindowId: "window-b",
+        attemptId: attemptB,
+      });
+      const beforeStaleEnd = presentationPayloads(windowA).length;
+
+      windowA.setDestroyed(true);
+      eventA.sender.destroy();
+      await cancel(eventA, attemptA);
+      expect(presentationPayloads(windowA)).toHaveLength(beforeStaleEnd);
+      expect(latestPresentation(windowB)).toMatchObject({
+        kind: "signing-in",
+        ownerWindowId: "window-b",
+        attemptId: attemptB,
+      });
+
+      await cancel(eventB, attemptB);
+      await vi.waitFor(() => {
+        expect(latestPresentation(windowB)).toMatchObject({
+          kind: "idle",
+          ownerWindowId: "window-b",
+          attemptId: attemptB,
+        });
+      });
+
+      windowA.setDestroyed(false);
+      pollAuthorized = false;
+      const eventC = sender(101);
+      const startedC = await start(eventC);
+      const attemptC = attemptIdOf(startedC);
+      pollAuthorized = true;
+      await pollNow(eventC, attemptC);
+      await vi.waitFor(() => {
+        expect(
+          windowA.sentMessages.some(
+            (message) => message.channel === RunnerHostEvent.deviceFlowResult,
+          ),
+        ).toBe(true);
+        expect(latestPresentation(windowA)).toMatchObject({
+          kind: "idle",
+          ownerWindowId: "window-a",
+          attemptId: attemptC,
+        });
+      });
+
+      pollAuthorized = false;
+      const eventD = sender(101);
+      const attemptD = attemptIdOf(await start(eventD));
+      windowA.setDestroyed(true);
+      eventD.sender.destroy();
+      await vi.waitFor(() => {
+        expect(latestPresentation(windowB)).toMatchObject({
+          kind: "idle",
+          ownerWindowId: "window-a",
+          attemptId: attemptD,
+        });
+      });
+
+      windowA.setDestroyed(false);
+      holdAuthorize = true;
+      const eventE = sender(101);
+      const startedDuringAuthorize = start(eventE);
+      await vi.waitFor(() => {
+        expect(authorizationCount).toBe(5);
+        expect(latestPresentation(windowB)).toMatchObject({
+          kind: "signing-in",
+          ownerWindowId: "window-a",
+        });
+      });
+      const attemptE = attemptIdFromPresentation(latestPresentation(windowB));
+      windowA.setDestroyed(true);
+      eventE.sender.destroy();
+      const outcomeE = await startedDuringAuthorize;
+      expect(field(outcomeE, "ok")).toBe(false);
+      holdAuthorize = false;
+      delayedAuthorization.resolve(
+        jsonResponse(200, {
+          device_code: "device-code-5",
+          user_code: "USER-5",
+          verification_uri: "https://traycer.test/device",
+          verification_uri_complete:
+            "https://traycer.test/device?user_code=USER-5",
+          expires_in: 600,
+          interval: 60,
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(latestPresentation(windowB)).toMatchObject({
+          kind: "idle",
+          ownerWindowId: "window-a",
+          attemptId: attemptE,
+        });
+      });
+    } finally {
+      bridge.dispose();
+    }
+  });
+
   it("runs sandbox setup build calls through the registered IPC handlers", async () => {
     const mod = await import("../register-runner-ipc");
     const bridge = new mod.RunnerIpcBridge({
@@ -1278,6 +1518,7 @@ describe("RunnerIpcBridge", () => {
           userName: "test",
           email: "test@example.invalid",
         },
+        credentialVersion: 0,
       },
       bridge.authSession.beginSet(),
     );
@@ -1489,6 +1730,7 @@ describe("RunnerIpcBridge", () => {
         userName: "User A",
         email: "a@example.invalid",
       },
+      credentialVersion: 0,
     });
 
     await expect(pending).resolves.toEqual({
@@ -1695,6 +1937,7 @@ describe("RunnerIpcBridge", () => {
           userName: "test",
           email: "test@example.invalid",
         },
+        credentialVersion: 0,
       },
       bridge.authSession.beginSet(),
     );
@@ -4756,15 +4999,22 @@ describe("RunnerIpcBridge", () => {
         userName: "Test User",
         email: "test@example.com",
       },
+      credentialVersion: 0,
     };
     await expect(setHandler(sender(101), signedIn)).resolves.toEqual({
       outcome: "accepted",
+      credentialVersion: 1,
     });
 
     // `verified` is main's own finding about the bearer, not a field the
     // renderer sent - it is what a consumer speaking for the account asserts.
-    const adopted = { ...signedIn, verified: true };
-    expect(await getHandler(sender(202))).toEqual(adopted);
+    // Main assigns the credential version; the renderer's 0 is not stored.
+    const adopted = { ...signedIn, credentialVersion: 1, verified: true };
+    expect(await getHandler(sender(202))).toEqual({
+      ...adopted,
+      established: true,
+      attempt: null,
+    });
     expect(authSession.get()).toEqual(adopted);
     // Signing in is an IDENTITY TRANSITION for the selection authority (null
     // -> userId), so every window is also told to re-attach: the transition
@@ -4828,6 +5078,7 @@ describe("RunnerIpcBridge", () => {
         userName: "Owner",
         email: "owner@example.com",
       },
+      credentialVersion: 0,
     };
     await setHandler(sender(101), owner);
     window.sentMessages.length = 0;
@@ -4842,6 +5093,7 @@ describe("RunnerIpcBridge", () => {
         userName: "Attacker",
         email: "attacker@example.com",
       },
+      credentialVersion: 0,
     };
     await expect(setHandler(sender(101), forged)).resolves.toEqual({
       outcome: "refused",
@@ -4857,13 +5109,18 @@ describe("RunnerIpcBridge", () => {
         userName: "Attacker",
         email: "attacker@example.com",
       },
+      credentialVersion: 0,
     };
     await expect(setHandler(sender(101), otherAccount)).resolves.toEqual({
       outcome: "refused",
       reason: "subject-mismatch",
     });
 
-    expect(authSession.get()).toEqual({ ...owner, verified: true });
+    expect(authSession.get()).toEqual({
+      ...owner,
+      credentialVersion: 1,
+      verified: true,
+    });
     expect(window.sentMessages).toEqual([]);
     bridge.dispose();
   });
@@ -6267,6 +6524,7 @@ describe("RunnerIpcBridge", () => {
         userName: "Test User",
         email: "test@example.com",
       },
+      credentialVersion: 0,
     });
     const bridge = new mod.RunnerIpcBridge({
       host: new FakeHost(),
@@ -6335,8 +6593,11 @@ describe("RunnerIpcBridge", () => {
             userName: "Test User",
             email: "test@example.com",
           },
-          // Seeded directly onto the store, not through the verifying IPC.
+          credentialVersion: 1,
+          // Seeded through `set`, which assigns the version and stays unverified.
           verified: false,
+          established: true,
+          attempt: null,
         },
       },
       {

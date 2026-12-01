@@ -191,6 +191,8 @@ const capturedAuthSessions = vi.hoisted(() => {
     set(snapshot: StartupAuthSnapshot): void;
     setVerified(snapshot: StartupAuthSnapshot, generation: number): boolean;
     beginSet(): number;
+    get(): { readonly token: string | null };
+    endRemovedToken(accountId: string, token: string): boolean;
   }> = [];
   return { sessions };
 });
@@ -870,7 +872,9 @@ describe("released host memory across a desktop sign-out", () => {
         email: "person@example.com",
       },
     });
-    session.set({ status: "signed-out", token: null, profile: null });
+    const token = session.get().token;
+    if (token === null) throw new Error("missing committed bearer");
+    session.endRemovedToken(RELEASED_USER_ID, token);
     expect(await firstStartupOpenToken()).toBe(RELEASED_HOST_TOKEN);
   });
 
@@ -910,7 +914,9 @@ describe("released host memory across a desktop sign-out", () => {
         email: "person@example.com",
       },
     });
-    session.set({ status: "signed-out", token: null, profile: null });
+    const token = session.get().token;
+    if (token === null) throw new Error("missing committed bearer");
+    session.endRemovedToken(RELEASED_USER_ID, token);
     expect(
       processReleasedHosts.probeDeclined(
         RELEASED_USER_ID,

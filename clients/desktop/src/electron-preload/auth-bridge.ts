@@ -81,6 +81,7 @@ import type {
   VoiceSessionMintRequest,
 } from "../ipc-contracts/host-types";
 import type {
+  AccountCredentialDeletion,
   CredentialsMigrationOutcome,
   StoredAuthTokens,
   StoredCredentials,
@@ -91,6 +92,9 @@ import type {
 } from "../ipc-contracts/auth-types";
 import type {
   DesktopAuthSessionSetResult,
+  DesktopAccountRetirement,
+  DesktopAuthPresentation,
+  DesktopAuthProjection,
   DesktopAuthSessionSnapshot,
   DesktopAuthVerificationRevoked,
   DesktopLocalAuthSessionRestoreResult,
@@ -748,6 +752,7 @@ export function buildAuthBridge(): AuthBridgeSurface {
  * §4). The renderer wraps this exactly as its `ITokenStore` implementation.
  */
 export interface AuthTokenStoreBridgeSurface {
+  readonly retiresAccountsInMain?: true;
   get(): Promise<StoredCredentials | null>;
   getSignInStorageLow(): Promise<boolean>;
   subscribeSignInStorageLow(handler: Listener<boolean>): Disposable;
@@ -761,6 +766,11 @@ export interface AuthTokenStoreBridgeSurface {
   }): Promise<TokenRotateResult>;
   delete(): Promise<void>;
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept">;
+  deleteIfAccount(accountId: string): Promise<AccountCredentialDeletion>;
+  cancelPendingSignIn?(
+    accountId: string,
+    pendingToken: string,
+  ): Promise<AccountCredentialDeletion>;
   subscribe(handler: Listener<TokenStoreChange>): Disposable;
   migrateLegacyCredentials(
     legacy: StoredAuthTokens,
@@ -769,6 +779,7 @@ export interface AuthTokenStoreBridgeSurface {
 
 export function buildAuthTokenStoreBridge(): AuthTokenStoreBridgeSurface {
   return {
+    retiresAccountsInMain: true,
     subscribeSignInStorageLow: (handler) =>
       subscribe<{ readonly low: boolean }>(
         RunnerHostEvent.authSignInStorageLowChanged,
@@ -802,6 +813,17 @@ export function buildAuthTokenStoreBridge(): AuthTokenStoreBridgeSurface {
         RunnerHostInvoke.authTokenStoreDeleteIfToken,
         expectedToken,
       ) as Promise<"deleted" | "kept">,
+    deleteIfAccount: (accountId) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.authTokenStoreDeleteIfAccount,
+        accountId,
+      ) as Promise<AccountCredentialDeletion>,
+    cancelPendingSignIn: (accountId, pendingToken) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.authTokenStoreCancelPendingSignIn,
+        accountId,
+        pendingToken,
+      ) as Promise<AccountCredentialDeletion>,
     subscribe: (handler) =>
       subscribe<TokenStoreChange>(
         RunnerHostEvent.authTokenStoreChange,
@@ -868,7 +890,7 @@ export function buildHostTokensBridge(): HostTokensBridgeSurface {
 }
 
 export interface AuthSessionBridgeSurface {
-  get(): Promise<DesktopAuthSessionSnapshot>;
+  get(): Promise<DesktopAuthProjection>;
   restoreLocal(expected: {
     readonly userId: string;
     readonly token: string;
@@ -900,6 +922,8 @@ export interface AuthSessionBridgeSurface {
   onVerificationRevoked(
     handler: (rejectedToken: string, revocation: "user-epoch" | null) => void,
   ): Disposable;
+  onPresentation(handler: Listener<DesktopAuthPresentation>): Disposable;
+  onAccountRetired(handler: Listener<DesktopAccountRetirement>): Disposable;
 }
 
 export function buildAuthSessionBridge(): AuthSessionBridgeSurface {
@@ -912,7 +936,7 @@ export function buildAuthSessionBridge(): AuthSessionBridgeSurface {
     get: () =>
       ipcRenderer.invoke(
         RunnerHostInvoke.authSessionGet,
-      ) as Promise<DesktopAuthSessionSnapshot>,
+      ) as Promise<DesktopAuthProjection>,
     set: (snapshot) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.authSessionSet,
@@ -935,6 +959,16 @@ export function buildAuthSessionBridge(): AuthSessionBridgeSurface {
         (revoked) => {
           handler(revoked.token, revoked.revocation);
         },
+      ),
+    onPresentation: (handler) =>
+      subscribe<DesktopAuthPresentation>(
+        RunnerHostEvent.authPresentation,
+        handler,
+      ),
+    onAccountRetired: (handler) =>
+      subscribe<DesktopAccountRetirement>(
+        RunnerHostEvent.authAccountRetired,
+        handler,
       ),
   };
 }

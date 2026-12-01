@@ -4,22 +4,25 @@ import {
   githubMentionFiltersKey,
   surfaceHostSelectionKey,
   worktreeIntentMemoryKey,
+  worktreeIntentStagingKey,
 } from "@/lib/persist";
 import { retargetAccountPreferenceStore } from "@/lib/persist/account-preference-lifecycle";
 import {
   accountPreferencesServedByMainProcess,
   bindAccountPreferences,
   boundAccountPreferences,
+  forgetAccountPreferenceBuckets,
   installedAccountPreferences,
   removeLegacyAccountBuckets,
   resetAccountPreferenceStores,
-  retireAccountPreferences,
   type AccountPreferenceTarget,
   subscribeAccountPreferences,
   subscribeAccountPreferencesReset,
 } from "@/lib/persist/preference-storage";
+import { emitNamedAccountRetirement } from "@/lib/persist/named-account-retirement";
 import {
   clearAndResetPersistedStore,
+  deleteNamedPersistedBucket,
   type PersistLifecycleStore,
 } from "@/lib/persist/zustand-persist-lifecycle";
 import {
@@ -103,10 +106,11 @@ const ACCOUNT_STORES: readonly AccountStore[] = [
 
 /**
  * What one auth projection asks of the binding. `held`: keep it, because an
- * interactive attempt is in flight or has failed and the identity it would
- * replace is still on disk. Otherwise the account to bind (`null` for none),
- * and whether the identity left (`retired`), which deletes the account's
- * records. An `unverified` identity is the same account, still bound.
+ * interactive attempt is in flight, or the window signed out without naming
+ * an account. Otherwise the account to bind (`null` for none). `retired` is
+ * the display of a session that already ended: it rebinds, and on the web
+ * and the phone it deletes that account's buckets. Desktop main owns the
+ * durable deletion and publishes its completed retirement.
  */
 type AccountProjection =
   | { readonly kind: "held" }
@@ -116,16 +120,30 @@ type AccountProjection =
       readonly retired: boolean;
     };
 
+function forgetDepartingBuckets(target: AccountPreferenceTarget): void {
+  try {
+    forgetAccountPreferenceBuckets(target);
+  } catch (error) {
+    console.error("[preferences] could not remove the account's buckets", {
+      error,
+    });
+  }
+}
+
 function projectAccount(state: AuthState): AccountProjection {
   if (state.status === "signing-in") return { kind: "held" };
   if (
     state.status === "signed-out" &&
-    state.signedOutCause === "attempt-failed"
+    state.namedRetirementAccountId === null
   ) {
     return { kind: "held" };
   }
   if (!admitsLocalPlane(state.status)) {
-    return { kind: "bind", target: null, retired: true };
+    return {
+      kind: "bind",
+      target: null,
+      retired: state.namedRetirementAccountId !== null,
+    };
   }
   const accountId = state.profile?.userId ?? null;
   return {
@@ -139,6 +157,32 @@ function projectAccount(state: AuthState): AccountProjection {
   };
 }
 
+function rebindAccount(
+  state: AuthState,
+  bound: AccountPreferenceTarget | null,
+  started: boolean,
+  onLaterEdge: () => void,
+): void {
+  const projection = projectAccount(state);
+  if (projection.kind === "held") return;
+  const next = projection.target;
+  if ((bound?.accountId ?? null) === (next?.accountId ?? null)) return;
+  const servedByMainProcess = accountPreferencesServedByMainProcess();
+  // Before the rebind, so a load this window starts next cannot adopt the
+  // departing account's Local Storage buckets.
+  if (projection.retired && bound !== null && servedByMainProcess) {
+    forgetDepartingBuckets(bound);
+  }
+  bindAccountPreferences(next);
+  if (projection.retired && bound !== null && !servedByMainProcess) {
+    for (const store of ACCOUNT_STORES) store.leave();
+    removeLegacyAccountBuckets(bound);
+  } else {
+    for (const store of ACCOUNT_STORES) store.retarget(next);
+  }
+  if (started) onLaterEdge();
+}
+
 /**
  * The one edge that binds the per-account stores to the account the auth
  * store holds. It runs inside each auth store update, so every projection is
@@ -148,16 +192,13 @@ function projectAccount(state: AuthState): AccountProjection {
  * It compares against the account the preference backend holds, never a copy
  * of its own. Every rebinding is heard whole before the next projection: the
  * stores go back to their defaults at once and move to the new account's
- * bucket, or the signed-out one. A sign-out deletes the account this window
- * is leaving, as every window always has, whoever signed out: on the desktop
- * through `retireAccountPreferences`, which asks the main process and cannot
- * throw into the auth update; on the web and the phone through the stores'
- * own buckets, the old email-named ones included. On the desktop the stores
- * run in memory until the main process's admission and this window's account
- * agree and that admission's records install. An install replaces what the
- * stores held in memory, and a reset (the two stopped agreeing, a clear, or a
- * retirement of the account) puts them back to their defaults; neither
- * writes anything.
+ * bucket, or the signed-out one. A sign-out's records are deleted by the
+ * credential owner. This edge rebinds the stores and handles local buckets,
+ * including the old email-named ones. On the desktop the stores run in memory
+ * until the main process's admission and this window's account agree and that admission's records
+ * install. An install replaces what the stores held in memory, and a reset
+ * (the two stopped agreeing, a clear, or a retirement of the account) puts
+ * them back to their defaults; neither writes anything.
  *
  * `onLaterEdge` hears every rebinding after the one at start. Answers the
  * stop.
@@ -172,25 +213,7 @@ export function startAccountPreferenceEdge(input: {
   };
   let started = false;
   const hear = (state: AuthState): void => {
-    const projection = projectAccount(state);
-    if (projection.kind === "held") return;
-    const bound = boundAccountPreferences();
-    const next = projection.target;
-    if ((bound?.accountId ?? null) === (next?.accountId ?? null)) return;
-    const servedByMainProcess = accountPreferencesServedByMainProcess();
-    // Before the rebind, so a load this window starts next cannot adopt the
-    // departing account's Local Storage buckets.
-    if (projection.retired && bound !== null && servedByMainProcess) {
-      retireAccountPreferences(bound);
-    }
-    bindAccountPreferences(next);
-    if (projection.retired && bound !== null && !servedByMainProcess) {
-      for (const store of ACCOUNT_STORES) store.leave();
-      removeLegacyAccountBuckets(bound);
-    } else {
-      for (const store of ACCOUNT_STORES) store.retarget(next);
-    }
-    if (started) input.onLaterEdge();
+    rebindAccount(state, boundAccountPreferences(), started, input.onLaterEdge);
   };
   const stopInstall = subscribeAccountPreferences(() => {
     if (!accountPreferencesServedByMainProcess()) return;
@@ -207,4 +230,52 @@ export function startAccountPreferenceEdge(input: {
     stopReset();
     stopInstall();
   };
+}
+
+/**
+ * Local half of a named retirement. Deletes that account's staging bucket
+ * whether or not it is the mounted one. When this window is still on the
+ * account, the stores go back to defaults and stay on its key. When it is
+ * not, they leave the account. Desktop main owns the durable record deletion.
+ */
+export function releaseRetiredAccountLocally(
+  target: AccountPreferenceTarget,
+): void {
+  const { accountId } = target;
+  const bound = boundAccountPreferences();
+  const sameAccount = bound?.accountId === accountId;
+  const legacyEmail =
+    target.legacyEmail ?? (sameAccount ? bound.legacyEmail : null);
+  forgetDepartingBuckets({ accountId, legacyEmail });
+  emitNamedAccountRetirement(accountId);
+  const stagingKeys = [worktreeIntentStagingKey(accountId)];
+  if (legacyEmail !== null && legacyEmail !== accountId) {
+    stagingKeys.push(worktreeIntentStagingKey(legacyEmail));
+  }
+  for (const key of stagingKeys) {
+    try {
+      deleteNamedPersistedBucket(key);
+    } catch (error) {
+      console.error("could not delete the retired staging bucket", error);
+    }
+  }
+  if (!sameAccount) return;
+  const state = useAuthStore.getState();
+  const still =
+    state.profile?.userId === accountId && admitsLocalPlane(state.status);
+  if (still) {
+    resetAccountPreferenceStores(() => {
+      for (const store of ACCOUNT_STORES) store.reset();
+    });
+    return;
+  }
+  if (accountPreferencesServedByMainProcess()) {
+    bindAccountPreferences(null);
+    for (const store of ACCOUNT_STORES) store.retarget(null);
+  } else {
+    for (const store of ACCOUNT_STORES) store.leave();
+    removeLegacyAccountBuckets(bound);
+    bindAccountPreferences(null);
+  }
+  useAuthStore.getState().noteNamedRetirement(accountId);
 }

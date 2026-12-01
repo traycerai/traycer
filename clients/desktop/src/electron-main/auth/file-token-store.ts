@@ -1,6 +1,7 @@
 import { mkdirSync, watch, type FSWatcher } from "node:fs";
 import { basename, dirname } from "node:path";
 import type {
+  AccountCredentialDeletion,
   CredentialsMigrationOutcome,
   StoredAuthTokens,
   StoredCredentials,
@@ -17,8 +18,11 @@ import type { Environment } from "@traycer/protocol/config/paths";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import {
   createCredentialsMutationStore,
-  type CredentialsMutationStore,
+  type CredentialsStoreObservation,
   type DiskPressure,
+  type ObservableCredentialsMutationStore,
+  type RemovedAccountCredentials,
+  type SignInFileChange,
 } from "@traycer/protocol/config/credentials-mutation";
 import { isDiskFullSignInError } from "@traycer-clients/shared/auth/sign-in-storage";
 import { runInitGate } from "@traycer/protocol/config/credentials-wal";
@@ -68,6 +72,12 @@ export interface FileTokenStoreOptions {
 
 type ChangeListener = (change: TokenStoreChange) => void;
 
+type RemovalListener = (
+  removed: RemovedAccountCredentials,
+  cancelledToken: string | null,
+) => void;
+type DiscardListener = (removed: RemovedAccountCredentials) => void;
+
 // Lock hold time includes at most one bounded in-lock refresh (~10s, see
 // `refreshOnceAbortable`); a competing mutation (e.g. a sign-out click) must be
 // able to wait that out rather than fail, so the wait budget sits just above it.
@@ -93,14 +103,10 @@ const WATCHER_REINSTALL_MAX_MS = 30_000;
 // install-ok/error-later FSEvents loop at the initial delay forever.)
 const WATCHER_STABILITY_MS = 30_000;
 
-// The reinstall's catch-up read is the ONLY delivery of everything written
-// while the watch was down - unlike an ordinary watch event, no further
-// filesystem event is coming to try again. A transient read fault (EIO,
-// EACCES, a briefly unavailable mount) would otherwise strand this process on
-// a stale session forever, so the catch-up alone retries on backoff until it
-// gets a snapshot or a real event supersedes it.
-const CATCH_UP_RETRY_INITIAL_MS = 1_000;
-const CATCH_UP_RETRY_MAX_MS = 30_000;
+// A watch event can be the last notice of a logout. Retry an unresolved
+// read on backoff, including the catch-up after a watcher reinstall.
+const WATCH_READ_RETRY_INITIAL_MS = 1_000;
+const WATCH_READ_RETRY_MAX_MS = 30_000;
 // §6 migration: overall abort deadline threaded through the probes, lock waits,
 // and the in-lock refresh. Set above one healthy probe + one refresh timeout
 // (~10s each is the inner bound) so a slow-but-alive rotate finishes on its own
@@ -112,12 +118,14 @@ const MIGRATION_DEADLINE_MS = 15_000;
 const MIGRATION_MAX_ATTEMPTS = 3;
 
 export class FileTokenStore {
-  private readonly store: CredentialsMutationStore;
+  private readonly store: ObservableCredentialsMutationStore;
   private readonly authnBaseUrl: string;
   private readonly credentialsPath: string;
   private readonly credentialsDir: string;
   private readonly credentialsBasename: string;
   private readonly listeners = new Set<ChangeListener>();
+  private readonly removalListeners = new Set<RemovalListener>();
+  private readonly discardListeners = new Set<DiscardListener>();
   // In-process serialization of the owning-store mutations. The file lock is the
   // real cross-process guarantee (§3); this just keeps a single main process
   // from racing two of its own mutations onto the same lock.
@@ -129,6 +137,13 @@ export class FileTokenStore {
   private readonly recoveryGate: Promise<void>;
   // Monotonic emit counter for TokenStoreChange (dedup / WindowsBridge fence).
   private revision = 0;
+  private nextObservation = 0;
+  private latestObservation = 0;
+  private fileIdentity: RemovedAccountCredentials | null = null;
+  // Another save can supersede the rollback pair while the original window
+  // still has an outstanding cancellation for its own saved bearer.
+  private readonly signInOwners = new Map<string, StoredCredentialsIdentity>();
+  private lastSignIn: SignInFileChange | null = null;
   private signInStorageLow = false;
   private diskPressureRevision = 0;
   private readonly storagePressureListeners = new Set<(low: boolean) => void>();
@@ -139,9 +154,9 @@ export class FileTokenStore {
   private watcherReinstallDelayMs: number = WATCHER_REINSTALL_INITIAL_MS;
   private watcherWasInterrupted = false;
   private watcherInstalledAtMs = 0;
-  private catchUpPending = false;
-  private catchUpRetryTimer: NodeJS.Timeout | null = null;
-  private catchUpRetryDelayMs: number = CATCH_UP_RETRY_INITIAL_MS;
+  private watchReadPending = false;
+  private watchReadRetryTimer: NodeJS.Timeout | null = null;
+  private watchReadRetryDelayMs: number = WATCH_READ_RETRY_INITIAL_MS;
   // §6 single-flight: every window reads the same shared localStorage pair, so
   // the first migration call drives it and all concurrent/later calls adopt the
   // same result (retained for the process lifetime; a `retryable` outcome
@@ -312,13 +327,10 @@ export class FileTokenStore {
       if (this.watcherWasInterrupted) {
         this.watcherWasInterrupted = false;
         log.info("[file-token-store] credentials watcher reinstalled");
-        // Catch up on anything written while the watch was down - a change
-        // event is a hint and the reconcile re-reads the store, so a spurious
-        // one is harmless while a missed one is a stale-session hazard. Marked
-        // as the catch-up so a failed read retries: nothing else will redeliver
-        // it.
-        this.catchUpPending = true;
-        this.catchUpRetryDelayMs = CATCH_UP_RETRY_INITIAL_MS;
+        // Changes while the watch was down have no event to redeliver.
+        // Keep the catch-up pending until the file can be observed.
+        this.watchReadPending = true;
+        this.watchReadRetryDelayMs = WATCH_READ_RETRY_INITIAL_MS;
         this.scheduleWatchUpdate(true);
       }
     } catch (error) {
@@ -345,17 +357,15 @@ export class FileTokenStore {
     }, delayMs);
   }
 
-  private scheduleCatchUpRetry(): void {
-    if (this.disposed || this.catchUpRetryTimer !== null) {
-      return;
-    }
-    const delayMs = this.catchUpRetryDelayMs;
-    this.catchUpRetryDelayMs = Math.min(delayMs * 2, CATCH_UP_RETRY_MAX_MS);
-    this.catchUpRetryTimer = setTimeout(() => {
-      this.catchUpRetryTimer = null;
-      if (this.catchUpPending) {
-        this.scheduleWatchUpdate(true);
-      }
+  private scheduleWatchReadRetry(): void {
+    if (this.disposed) return;
+    this.watchReadPending = true;
+    if (this.watchReadRetryTimer !== null) return;
+    const delayMs = this.watchReadRetryDelayMs;
+    this.watchReadRetryDelayMs = Math.min(delayMs * 2, WATCH_READ_RETRY_MAX_MS);
+    this.watchReadRetryTimer = setTimeout(() => {
+      this.watchReadRetryTimer = null;
+      this.scheduleWatchUpdate(true);
     }, delayMs);
   }
 
@@ -371,7 +381,7 @@ export class FileTokenStore {
       this.debounceTimer = null;
       const emitCredentials = this.credentialsChangePending;
       this.credentialsChangePending = false;
-      void this.emitWatchUpdate(emitCredentials);
+      void this.enqueue(() => this.emitWatchUpdate(emitCredentials));
     }, WATCHER_DEBOUNCE_MS);
   }
 
@@ -391,34 +401,41 @@ export class FileTokenStore {
       }
     }
     if (!emitCredentials || this.disposed) return;
-    let file: StoredCredentials | null;
+    let observation: CredentialsStoreObservation;
+    const revision = ++this.nextObservation;
     try {
-      // Through the store, not a raw file read: the change fan-out must be
-      // quarantine-aware — a pair whose conditional delete is pending is
-      // never advertised as present to any window.
-      file = await this.store.read();
+      observation = await this.store.observe(this.fileIdentity?.token ?? null);
     } catch (error) {
       log.warn("[file-token-store] credentials read after watch event failed", {
         error: describeLogError(error),
       });
-      // An ordinary watch event can be dropped - the next one re-reads. An
-      // outstanding reinstall catch-up cannot: it is standing in for events
-      // that already happened and will never be re-delivered.
-      if (this.catchUpPending) {
-        this.scheduleCatchUpRetry();
-      }
+      this.scheduleWatchReadRetry();
       return;
     }
-    if (this.disposed) {
+    if (this.disposed) return;
+    if (
+      observation.kind === "unresolved-absence" ||
+      (observation.kind === "unavailable" && this.watchReadPending)
+    ) {
+      this.scheduleWatchReadRetry();
       return;
     }
-    // Any successful read satisfies the catch-up, whoever triggered it.
-    this.catchUpPending = false;
-    this.catchUpRetryDelayMs = CATCH_UP_RETRY_INITIAL_MS;
-    if (this.catchUpRetryTimer !== null) {
-      clearTimeout(this.catchUpRetryTimer);
-      this.catchUpRetryTimer = null;
+    this.watchReadPending = false;
+    this.watchReadRetryDelayMs = WATCH_READ_RETRY_INITIAL_MS;
+    if (this.watchReadRetryTimer !== null) {
+      clearTimeout(this.watchReadRetryTimer);
+      this.watchReadRetryTimer = null;
     }
+    const previous = this.fileIdentity;
+    if (
+      observation.kind !== "unavailable" &&
+      this.rememberFile(observation.file, revision) &&
+      observation.kind === "absent" &&
+      previous !== null
+    ) {
+      this.publishRemoval(previous, null);
+    }
+    const file = observation.served;
     this.revision += 1;
     const change: TokenStoreChange = {
       present: file !== null,
@@ -447,7 +464,20 @@ export class FileTokenStore {
    * the renderer maps that to a UI-only signed-out state and never a write.
    */
   get(): Promise<StoredCredentials | null> {
-    return this.recoveryGate.then(() => this.store.read());
+    return this.recoveryGate.then(async () => {
+      const revision = ++this.nextObservation;
+      const observation = await this.store.observe(null);
+      if (
+        observation.kind === "unavailable" ||
+        observation.kind === "unresolved-absence"
+      ) {
+        throw new Error("credentials file is unavailable");
+      }
+      if (observation.kind === "present") {
+        this.rememberFile(observation.file, revision);
+      }
+      return observation.served;
+    });
   }
 
   getSignInStorageLow(): boolean {
@@ -488,7 +518,14 @@ export class FileTokenStore {
         user: identity,
       };
       try {
-        const result = await this.store.signIn(credentials, false, null);
+        const result = await this.store.signInObserved(
+          credentials,
+          (change) => {
+            this.signInOwners.set(change.saved.token, change.saved.user);
+            this.lastSignIn = change;
+            this.rememberFile(change.saved, ++this.nextObservation);
+          },
+        );
         this.applyDiskPressure(result.diskPressure);
         if (result.outcome === "disk-full") {
           this.applyDiskPressure("low");
@@ -527,6 +564,13 @@ export class FileTokenStore {
       this.applyDiskPressure(
         result.outcome === "disk-full" ? "low" : result.diskPressure,
       );
+      if (
+        result.outcome === "applied" ||
+        result.outcome === "superseded" ||
+        result.outcome === "user-mismatch"
+      ) {
+        this.rememberFile(result.credentials, ++this.nextObservation);
+      }
       return {
         diskPressure: result.diskPressure,
         outcome: result.outcome,
@@ -542,14 +586,8 @@ export class FileTokenStore {
    * shared file). Rejects if the delete cannot land, so a failed sign-out stays
    * signed in rather than falsely reporting success.
    */
-  delete(): Promise<void> {
-    return this.enqueue(async () => {
-      const result = await this.store.signOut(null);
-      this.applyDiskPressure(result.diskPressure);
-      if (result.outcome !== "deleted") {
-        throw new Error(`credentials sign-out did not land: ${result.outcome}`);
-      }
-    });
+  async delete(): Promise<void> {
+    await this.enqueue(() => this.removeAccount(null, null));
   }
 
   /**
@@ -564,18 +602,135 @@ export class FileTokenStore {
    */
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept"> {
     return this.enqueue(async () => {
-      const result = await this.store.signOutIfToken(expectedToken, null);
+      const result = await this.store.signOutIfTokenObserved(
+        expectedToken,
+        (removed) => {
+          // Fence older file reads before the matched unlink can become visible.
+          this.latestObservation = ++this.nextObservation;
+          this.publishDiscard(removed);
+        },
+      );
       this.applyDiskPressure(result.diskPressure);
-      if (result.outcome === "deleted") {
-        return "deleted";
-      }
+      if (result.outcome === "deleted") return "deleted";
       if (result.outcome === "superseded") {
+        if (result.credentials !== null) {
+          this.rememberFile(result.credentials, ++this.nextObservation);
+        }
         return "kept";
       }
       throw new Error(
         `conditional credentials delete did not land: ${result.outcome}`,
       );
     });
+  }
+
+  /**
+   * Explicit sign-out of one account. The removed identity is the pair the
+   * lock deleted, not the watcher's counter and not `read()`.
+   */
+  deleteIfAccount(accountId: string): Promise<AccountCredentialDeletion> {
+    return this.enqueue(() => this.removeAccount(accountId, null));
+  }
+
+  cancelPendingSignIn(
+    accountId: string,
+    pendingToken: string,
+  ): Promise<AccountCredentialDeletion> {
+    return this.enqueue(() => this.removeAccount(accountId, pendingToken));
+  }
+
+  private async removeAccount(
+    accountId: string | null,
+    pendingToken: string | null,
+  ): Promise<AccountCredentialDeletion> {
+    const owner =
+      pendingToken === null ? undefined : this.signInOwners.get(pendingToken);
+    const cancellation =
+      pendingToken !== null && owner !== undefined && owner.id === accountId
+        ? { accountId: owner.id, token: pendingToken, legacyEmail: owner.email }
+        : null;
+    const change = this.lastSignIn;
+    const pendingSave =
+      cancellation !== null && change?.saved.token === cancellation.token
+        ? change
+        : null;
+    const result = await this.store.signOutIfAccount({
+      accountId,
+      pendingSignIn: pendingSave,
+      cancellation,
+      signal: null,
+      onRemoved: (removed) => {
+        this.rememberFile(null, ++this.nextObservation);
+        // A rotation may have replaced the bearer the window is cancelling.
+        this.publishRemoval(removed, cancellation?.token ?? null);
+      },
+      onDiscarded: (removed) => this.publishDiscard(removed),
+    });
+    if (result.kind === "failed") {
+      throw new Error("credentials sign-out did not land");
+    }
+    if (result.kind === "deleted") {
+      return {
+        kind: "deleted",
+        accountId: result.accountId,
+        token: result.token,
+      };
+    }
+    if (result.kind === "kept") {
+      this.rememberFile(result.credentials, ++this.nextObservation);
+    }
+    return result;
+  }
+
+  onCredentialDiscarded(listener: DiscardListener): () => void {
+    this.discardListeners.add(listener);
+    return () => {
+      this.discardListeners.delete(listener);
+    };
+  }
+
+  onCredentialRemoved(listener: RemovalListener): () => void {
+    this.removalListeners.add(listener);
+    return () => {
+      this.removalListeners.delete(listener);
+    };
+  }
+
+  private rememberFile(
+    file: StoredCredentials | null,
+    revision: number,
+  ): boolean {
+    if (revision <= this.latestObservation) return false;
+    this.latestObservation = revision;
+    this.fileIdentity =
+      file === null
+        ? null
+        : {
+            accountId: file.user.id,
+            token: file.token,
+            legacyEmail: file.user.email,
+          };
+    return true;
+  }
+
+  private publishDiscard(removed: RemovedAccountCredentials): void {
+    this.signInOwners.delete(removed.token);
+    if (this.lastSignIn?.saved.token === removed.token) this.lastSignIn = null;
+    for (const listener of this.discardListeners) listener(removed);
+  }
+
+  private publishRemoval(
+    removed: RemovedAccountCredentials,
+    cancelledToken: string | null,
+  ): void {
+    if (removed.accountId.length === 0 || removed.token.length === 0) return;
+    if (this.lastSignIn?.saved.user.id === removed.accountId)
+      this.lastSignIn = null;
+    for (const [token, owner] of this.signInOwners) {
+      if (owner.id === removed.accountId) this.signInOwners.delete(token);
+    }
+    for (const listener of this.removalListeners)
+      listener(removed, cancelledToken);
   }
 
   /**
@@ -657,9 +812,9 @@ export class FileTokenStore {
       clearTimeout(this.watcherReinstallTimer);
       this.watcherReinstallTimer = null;
     }
-    if (this.catchUpRetryTimer !== null) {
-      clearTimeout(this.catchUpRetryTimer);
-      this.catchUpRetryTimer = null;
+    if (this.watchReadRetryTimer !== null) {
+      clearTimeout(this.watchReadRetryTimer);
+      this.watchReadRetryTimer = null;
     }
     if (this.watcher !== null) {
       this.watcher.close();
@@ -667,6 +822,10 @@ export class FileTokenStore {
     }
     this.store.dispose();
     this.listeners.clear();
+    this.removalListeners.clear();
+    this.discardListeners.clear();
+    this.signInOwners.clear();
+    this.lastSignIn = null;
     this.storagePressureListeners.clear();
   }
 }

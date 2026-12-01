@@ -1,4 +1,5 @@
 import type {
+  AccountCredentialDeletion,
   CredentialsMigrationOutcome,
   ITokenStore,
   StoredAuthTokens,
@@ -94,6 +95,24 @@ export class AuthTokenStore {
    */
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept"> {
     return this.enqueue(() => this.tokenStore.deleteIfToken(expectedToken));
+  }
+
+  /** Explicit sign-out of one account. One backing operation, under the lock. */
+  deleteIfAccount(
+    accountId: string,
+    pendingToken: string | null,
+  ): Promise<AccountCredentialDeletion> {
+    return this.enqueue(
+      () =>
+        (pendingToken === null
+          ? undefined
+          : this.tokenStore.cancelPendingSignIn?.(accountId, pendingToken)) ??
+        this.tokenStore.deleteIfAccount(accountId),
+    );
+  }
+
+  get retiresAccountsInMain(): boolean {
+    return this.tokenStore.retiresAccountsInMain === true;
   }
 
   /** Owned-watcher change subscription. */

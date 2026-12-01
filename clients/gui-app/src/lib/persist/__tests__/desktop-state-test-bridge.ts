@@ -5,6 +5,7 @@ import {
   DesktopStateService,
   nodeDesktopStateFs,
   type DesktopStateClock,
+  type DesktopStateFs,
   type DesktopStateLogger,
 } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import { DESKTOP_STATE_ROUTES } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-routes";
@@ -58,6 +59,7 @@ export class DesktopStateTestAuthSession implements DesktopStateAdmissionSession
     status: "signed-out",
     token: null,
     profile: null,
+    credentialVersion: 0,
   };
   private readonly listeners = new Set<
     (snapshot: DesktopAuthSessionSnapshot) => void
@@ -87,6 +89,10 @@ export class DesktopStateTestAuthSession implements DesktopStateAdmissionSession
     this.snapshot = snapshot;
     for (const listener of [...this.listeners]) listener(snapshot);
   }
+}
+
+interface DesktopStateTestableAuthSession extends DesktopStateAdmissionSession {
+  set(snapshot: DesktopAuthSessionSnapshot): void;
 }
 
 interface DeferredLoad {
@@ -123,15 +129,16 @@ export class DesktopStateTestMain {
   readonly service: DesktopStateService;
   readonly admissions: DesktopStateAdmissions;
   readonly bridge: DesktopStateTestBridge;
-  private readonly session: DesktopStateTestAuthSession;
+  private readonly session: DesktopStateTestableAuthSession;
   private readonly clock: ManualClock;
   private readonly stopChanges: () => void;
   private readonly windows = new Set<DesktopStateTestBridge>();
+  private readonly retirementFanOut = new Set<(accountId: string) => void>();
 
   private constructor(args: {
     readonly directory: string;
     readonly service: DesktopStateService;
-    readonly session: DesktopStateTestAuthSession;
+    readonly session: DesktopStateTestableAuthSession;
     readonly admissions: DesktopStateAdmissions;
     readonly clock: ManualClock;
   }) {
@@ -147,17 +154,45 @@ export class DesktopStateTestMain {
     this.bridge = this.openWindow("window-1");
   }
 
+  onAccountRetired(handler: (accountId: string) => void): () => void {
+    this.retirementFanOut.add(handler);
+    return () => {
+      this.retirementFanOut.delete(handler);
+    };
+  }
+
+  deliverAccountRetired(accountId: string): void {
+    for (const handler of this.retirementFanOut) handler(accountId);
+  }
+
   static async create(): Promise<DesktopStateTestMain> {
+    return DesktopStateTestMain.createWithSession(
+      new DesktopStateTestAuthSession(),
+    );
+  }
+
+  static async createWithSession(
+    session: DesktopStateTestableAuthSession,
+  ): Promise<DesktopStateTestMain> {
+    return DesktopStateTestMain.createWithSessionAndFs(
+      session,
+      nodeDesktopStateFs,
+    );
+  }
+
+  static async createWithSessionAndFs(
+    session: DesktopStateTestableAuthSession,
+    fs: DesktopStateFs,
+  ): Promise<DesktopStateTestMain> {
     const directory = await mkdtemp(
       join(tmpdir(), "traycer-desktop-state-test-"),
     );
-    const session = new DesktopStateTestAuthSession();
     const admissions = new DesktopStateAdmissions(session);
     const clock = new ManualClock();
     const service = new DesktopStateService({
       directory,
       routes: DESKTOP_STATE_ROUTES,
-      fs: nodeDesktopStateFs,
+      fs,
       clock,
       logger: quietLogger,
     });
@@ -187,6 +222,7 @@ export class DesktopStateTestMain {
       status: "signed-in",
       token: "test-token",
       profile: { userId: accountId, userName: email, email },
+      credentialVersion: 0,
     });
   }
 
@@ -195,15 +231,26 @@ export class DesktopStateTestMain {
       status: "unverified",
       token: null,
       profile: { userId: accountId, userName: email, email },
+      credentialVersion: 0,
     });
   }
 
   setSigningIn(): void {
-    this.session.set({ status: "signing-in", token: null, profile: null });
+    this.session.set({
+      status: "signing-in",
+      token: null,
+      profile: null,
+      credentialVersion: 0,
+    });
   }
 
   setSignedOut(): void {
-    this.session.set({ status: "signed-out", token: null, profile: null });
+    this.session.set({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      credentialVersion: 0,
+    });
   }
 
   async writeRecord(
@@ -252,7 +299,6 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
   clearedEventRevision = 0;
   readonly confirmedSaves: ConfirmedSaveAnswer[] = [];
   readonly heldLoads: DeferredLoad[] = [];
-  readonly retireCalls: string[] = [];
   private readonly parkedReplies: Array<() => void> = [];
   private readonly parkedReplyWaiters: Array<() => void> = [];
   private readonly heldCleared: PreferenceChange[] = [];
@@ -581,19 +627,6 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
         admission: preferenceAdmission(this.admissions.current()),
       })),
     );
-  }
-
-  async retireAccount(request: {
-    readonly requestId: string;
-    readonly accountId: string;
-  }): Promise<void> {
-    this.retireCalls.push(request.accountId);
-    await this.service.retireAccount({
-      ...request,
-      accepted: () => {
-        if (this.enforceAdmissions) this.admissions.retire(request.accountId);
-      },
-    });
   }
 
   onChange(handler: (change: PreferenceChange) => void): { dispose(): void } {

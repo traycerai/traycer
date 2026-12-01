@@ -1,18 +1,28 @@
-import { useCallback, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { worktreeIntentStagingKey } from "@/lib/persist";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import {
   useAuthIdentityTransition,
   type AuthIdentityTransition,
 } from "@/hooks/auth/use-auth-identity-transition";
+import { subscribeNamedAccountRetirement } from "@/lib/persist/named-account-retirement";
 import {
-  clearAndResetPersistedStore,
+  deleteNamedPersistedBucket,
   retargetPersistedStore,
 } from "@/lib/persist/zustand-persist-lifecycle";
 
 export interface WorktreeIntentStagingPersistLifecycleBridgeProps {
   readonly children: ReactNode;
+}
+
+function dropRetiredStaging(key: string): void {
+  try {
+    deleteNamedPersistedBucket(key);
+  } catch (error) {
+    // The retirement fan-out still has to reach the other subscribers.
+    console.error("could not delete the retired staging bucket", error);
+  }
 }
 
 export function WorktreeIntentStagingPersistLifecycleBridge(
@@ -23,33 +33,69 @@ export function WorktreeIntentStagingPersistLifecycleBridge(
   // Only to name the pre-userId key for one-time adoption; NOT an identity.
   const legacyEmail = useAuthStore((state) => state.profile?.email ?? null);
 
+  const pendingRetargetReset = useRef<string | null>(null);
+
   const onTransition = useCallback(
     (transition: AuthIdentityTransition) => {
+      const pendingReset = pendingRetargetReset.current;
+      pendingRetargetReset.current = null;
       if (
         transition.kind === "signedIn" ||
         transition.kind === "userSwitched"
       ) {
+        const name = worktreeIntentStagingKey(transition.userId);
+        const retiredDuringRetarget = pendingReset === name;
+        // A retirement can arrive after the account changed but before this
+        // effect. Only remove the empty document this retarget may produce.
+        const startsEmpty =
+          retiredDuringRetarget && window.localStorage.getItem(name) === null;
         retargetPersistedStore({
           store: useWorktreeIntentStagingStore,
-          name: worktreeIntentStagingKey(transition.userId),
-          // Never the anonymous bucket: a null email must not adopt shared state into an account.
+          name,
+          // A pending retirement already discarded this account's staging.
           legacyName:
-            legacyEmail === null ? null : worktreeIntentStagingKey(legacyEmail),
+            retiredDuringRetarget || legacyEmail === null
+              ? null
+              : worktreeIntentStagingKey(legacyEmail),
         });
+        if (startsEmpty) dropRetiredStaging(name);
         return;
       }
-      // signedOut: wipe the current user's bucket and reset to anonymous. Staged
-      // intent carries local paths, so it must not survive a user switch on a
-      // shared install.
-      clearAndResetPersistedStore({
-        store: useWorktreeIntentStagingStore,
-        anonymousName: worktreeIntentStagingKey(null),
-      });
+      // The named retirement clears its own bucket. The mounted key can
+      // still belong to a different account if React batched the switch.
+      const store = useWorktreeIntentStagingStore;
+      store.persist.setOptions({ name: worktreeIntentStagingKey(null) });
+      try {
+        store.setState(store.getInitialState());
+      } catch (error) {
+        console.error("could not reset the signed-out staging bucket", error);
+      }
     },
     [legacyEmail],
   );
 
   useAuthIdentityTransition(status, userId, onTransition);
+
+  useEffect(
+    () =>
+      subscribeNamedAccountRetirement((accountId) => {
+        const key = worktreeIntentStagingKey(accountId);
+        const store = useWorktreeIntentStagingStore;
+        // The mounted bucket stays bound while a relayed attempt is showing.
+        if (store.persist.getOptions().name === key) {
+          store.setState(store.getInitialState());
+          return;
+        }
+        const state = useAuthStore.getState();
+        if (
+          state.profile?.userId === accountId &&
+          admitsLocalPlane(state.status)
+        ) {
+          pendingRetargetReset.current = key;
+        }
+      }),
+    [],
+  );
 
   return <>{props.children}</>;
 }

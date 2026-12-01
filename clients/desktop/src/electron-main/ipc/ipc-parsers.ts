@@ -2,7 +2,6 @@ import {
   ARTIFACT_OBJECT_SPAN_BYTES,
   type SandboxArtifactReply,
 } from "../../ipc-contracts/sandbox-artifact-types";
-import type { IpcMainEvent, IpcMainInvokeEvent } from "electron";
 import { log } from "../app/logger";
 import type {
   DesktopTrayEpic,
@@ -462,6 +461,7 @@ export function parseDesktopAuthSession(
       status: "signed-out",
       token: null,
       profile: null,
+      credentialVersion: 0,
     });
   }
   const obj = value as Record<string, unknown>;
@@ -488,6 +488,12 @@ export function parseDesktopAuthSession(
             email: profile.email,
           }
         : null,
+    credentialVersion:
+      typeof obj.credentialVersion === "number" &&
+      Number.isInteger(obj.credentialVersion) &&
+      obj.credentialVersion > 0
+        ? obj.credentialVersion
+        : 0,
   });
 }
 
@@ -836,11 +842,10 @@ export function parseSandboxVerbGesture(
   );
 }
 
-export function readSenderWebContentsId(
-  event: IpcMainInvokeEvent | IpcMainEvent,
-): number | null {
-  const sender = (event as { readonly sender?: { readonly id?: unknown } })
-    .sender;
+export function readSenderWebContentsId(event: {
+  readonly sender?: { readonly id?: unknown };
+}): number | null {
+  const { sender } = event;
   if (sender === undefined || typeof sender.id !== "number") {
     return null;
   }
