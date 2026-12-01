@@ -40,6 +40,7 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
         host: hosts.find((host) => host.hostId === hostId) ?? null,
       });
     },
+    usePersonalHostScope: () => hostScopeFixture({}),
   };
 });
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({

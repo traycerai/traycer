@@ -26,6 +26,7 @@ import { TeamRows } from "@/components/settings/environment/team-rows";
 import { useEnvironmentStatusModel } from "@/components/settings/environment/use-environment-status-model";
 import {
   useHostScopeFor,
+  usePersonalHostScope,
   WINDOW_HOST_SELECTION,
   type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
@@ -140,10 +141,21 @@ function awayPickerRows(input: {
  * replaces the rail's list. Without it a Local pick whose computer has since
  * moved, or turned out to be a team's, would keep its page offering the move.
  * Mounted with every Settings page (`SettingsPanelForSection`); with the
- * dropdown on screen too, both write the same answer.
+ * dropdown on screen too, both write the same answer. A Local pick whose
+ * computer the account's host lists, both read, no longer name is Personal on
+ * the same page; an offline computer, or a list that failed, keeps it.
  */
 export function EnvironmentPickUpkeep(): ReactNode {
   useEnvironmentPickerModel(useHostScopeFor(WINDOW_HOST_SELECTION));
+  const removedHostId = usePersonalHostScope().vanishedHostId;
+  useEffect(() => {
+    if (removedHostId === null) return;
+    const { pick, setPickUnprompted } =
+      useSettingsEnvironmentPickStore.getState();
+    if (pick?.kind === "local" && pick.hostId === removedHostId) {
+      setPickUnprompted(PERSONAL_PICK);
+    }
+  }, [removedHostId]);
   return null;
 }
 

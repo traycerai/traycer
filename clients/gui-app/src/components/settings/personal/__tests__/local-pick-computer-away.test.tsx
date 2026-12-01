@@ -63,6 +63,8 @@ const world = vi.hoisted(() => ({
   localHostId: null as string | null,
   clients: new Map<string, HostClient<HostRpcRegistry>>(),
   options: null as HostOptions | null,
+  /** A host list answered with an error. */
+  listsFailed: false,
   /** The app version G's registry row reports. */
   awayAppVersion: "1.4.2",
   /** The host version floor; the shipped one admits every host. */
@@ -111,6 +113,7 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
         world.options = hostOptionsFixture({
           hosts,
           activeHostId: world.activeHostId,
+          listsFailed: world.listsFailed,
         });
       }
       return world.options;
@@ -245,6 +248,7 @@ afterEach(() => {
   useSelectionAuthorityStore.getState().reset();
   world.clients.clear();
   world.options = null;
+  world.listsFailed = false;
   world.awayAppVersion = "1.4.2";
   world.minimumHostVersion = "0.0.0";
 });
@@ -1302,28 +1306,45 @@ describe("Local pick of a computer that is not the window's: Machine setup", () 
 });
 
 describe("Local pick of a computer that left the account: Machine setup", () => {
-  it("says the computer is no longer registered and offers no way back that does nothing", async () => {
-    recordRegionManifests();
-    localPick();
-    // G is in neither list; the window's own computer is the only one left.
-    const windowItem = listItem(WINDOW_HOST_ID, "connectable");
-    world.registry = [windowItem];
+  /** G is in neither list; the window's own computer is the only one left. */
+  function removeAwayComputer(listsFailed: boolean): void {
+    world.registry = [listItem(WINDOW_HOST_ID, "connectable")];
     world.directory = [mockLocalHostEntry];
     world.activeHostId = WINDOW_HOST_ID;
     world.options = null;
+    world.listsFailed = listsFailed;
+  }
+
+  it("shows the same page on Personal, and asks the removed computer nothing", async () => {
+    recordRegionManifests();
+    localPick();
+    removeAwayComputer(false);
     const away = awayClient();
     world.clients.set(AWAY_HOST_ID, away.client);
     const harness = mountWindowHost(setupHandlers());
     render(settingsPage(harness, "machine-setup"));
 
-    const card = await screen.findByTestId("host-scope-vanished");
-    expect(
-      within(card).getByText("The host is no longer registered"),
-    ).not.toBeNull();
-    expect(screen.queryByTestId("host-scope-return-to-active")).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Back to/ })).toBeNull();
-    expect(screen.queryByTestId("setup-scripts")).toBeNull();
+    await waitFor(() => {
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        PERSONAL_PICK,
+      );
+    });
+    expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
     expect(sentTo(away.messenger, "environment.setup")).toEqual([]);
-    expect(sentTo(harness.messenger, "environment.setup")).toEqual([]);
+  });
+
+  it("keeps the pick while the account's host list could not be read", async () => {
+    recordRegionManifests();
+    localPick();
+    removeAwayComputer(true);
+    const harness = mountWindowHost(setupHandlers());
+    render(settingsPage(harness, "machine-setup"));
+
+    await screen.findByTestId("host-scope-lists-failed");
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "local",
+      hostId: AWAY_HOST_ID,
+      hostName: AWAY_HOST_NAME,
+    });
   });
 });
