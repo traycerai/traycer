@@ -3028,6 +3028,9 @@ export class DesktopStateService {
     const newlyRetired = keys.filter(
       (key) => !this.ledger.retiredOnDisk.has(key),
     );
+    // A certain write replaces the file, so the keys it wrote are all it
+    // proves; a superseded sign-out receipt leaves with it.
+    this.ledger.retiredOnDisk.clear();
     for (const key of keys) this.ledger.retiredOnDisk.add(key);
     this.settleImports();
     const deviceKeys = newlyRetired.filter(

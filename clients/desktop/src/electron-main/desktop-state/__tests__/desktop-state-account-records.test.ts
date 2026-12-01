@@ -222,6 +222,23 @@ async function retiredList(directory: string): Promise<readonly string[]> {
   return keys;
 }
 
+/** The service's private record of the keys its last certain ledger write holds. */
+function retiredOnDisk(service: DesktopStateService): readonly string[] {
+  const ledger: unknown = Reflect.get(service, "ledger");
+  if (typeof ledger !== "object" || ledger === null) {
+    throw new Error("service has no ledger");
+  }
+  const keys: unknown = Reflect.get(ledger, "retiredOnDisk");
+  if (!(keys instanceof Set)) throw new Error("ledger has no retiredOnDisk");
+  const list: string[] = [];
+  for (const key of keys) {
+    if (typeof key !== "string")
+      throw new Error("retiredOnDisk holds a non-key");
+    list.push(key);
+  }
+  return list.toSorted();
+}
+
 async function directoryHasText(
   directory: string,
   needle: string,
@@ -359,6 +376,38 @@ describe("account records", () => {
     );
     expect(valueOf(loaded, RUN_KEY)).toBeNull();
     expect(valueOf(loaded, PINS_KEY)).toBeNull();
+  });
+
+  it("holds no superseded sign-out receipt in memory across repeated sign-out and sign-in", async () => {
+    const dir = requireDirectory();
+    const { clock, fs, service } = start(dir, new FsControl());
+    await service.load();
+    for (let round = 1; round <= 6; round += 1) {
+      await service.setItem({
+        requestId: `signed-in-${round}`,
+        id: { key: RUN_KEY, accountId: ACCOUNT_A },
+        value: record(`signed-in-${round}`),
+      });
+      await clockAdvance(clock, fs);
+      await service.retireAccount({
+        requestId: `sign-out-${round}`,
+        accountId: ACCOUNT_A,
+        retirementId: `receipt-${round}`,
+        accepted: () => undefined,
+      });
+      await clockAdvance(clock, fs);
+      service.acknowledgeRendererRetirements([
+        { accountHash: accountHash(ACCOUNT_A), id: `receipt-${round}` },
+      ]);
+      await clockAdvance(clock, fs);
+    }
+    const onDisk = await retiredList(dir);
+    expect(onDisk.filter((key) => key.startsWith("renderer-receipt."))).toEqual(
+      [`renderer-receipt.${accountHash(ACCOUNT_A)}.receipt-6`],
+    );
+    // What main believes is on disk is what import.json proves, not every
+    // receipt it ever wrote.
+    expect(retiredOnDisk(service)).toEqual(onDisk);
   });
 
   it("unlinks a transient read-error account file on retirement, and a later write starts a new record", async () => {
