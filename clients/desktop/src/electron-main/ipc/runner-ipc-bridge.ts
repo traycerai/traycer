@@ -727,6 +727,7 @@ export class RunnerIpcBridge {
   private browserSessions: BrowserSessionsRegistry | null = null;
   private browserPreparation: BrowserDesktopControl | null = null;
   private finishRecordings: FinishSoundtrackRecordings | null = null;
+  private readonly systemResumedListeners = new Set<() => void>();
 
   readonly sandboxArtifacts: SandboxArtifactServer;
 
@@ -1113,6 +1114,15 @@ export class RunnerIpcBridge {
   notifySystemResumed(): void {
     this.browserSessions?.notifySystemResumed();
     this.browserPreparation?.notifySystemResumed();
+    for (const listener of Array.from(this.systemResumedListeners)) listener();
+  }
+
+  /** Main's own wake pulse, the one {@link notifySystemResumed} carries. */
+  onSystemResumed(listener: () => void): () => void {
+    this.systemResumedListeners.add(listener);
+    return () => {
+      this.systemResumedListeners.delete(listener);
+    };
   }
 
   /** The native-teardown gate: this window owns guests that are about to die. */

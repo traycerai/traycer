@@ -186,6 +186,7 @@ export function createDesktopHostTokenSource(
         fresh,
         era,
         owner === null ? null : { observed: owner.observed },
+        replaces,
       );
       learn(userId, reply.era);
       if (!stillIn(userId, era, reply.era)) return { kind: "superseded" };

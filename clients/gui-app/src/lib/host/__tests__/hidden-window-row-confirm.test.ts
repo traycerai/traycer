@@ -231,6 +231,7 @@ function callThroughMessenger(input: {
       signIn: null,
       now: () => Date.now(),
     }),
+    credentialRenewal: null,
     requestId: () => "req-1",
     onRemoteAvailabilityRecovered: () => undefined,
     onRemoteSessionTerminal: () => undefined,

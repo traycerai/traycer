@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { RevalidateOutcome } from "@traycer-clients/shared/auth/bearer-revalidator";
-import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
+import {
+  MutableBearerLease,
+  type OpenFrameBearerSource,
+} from "@traycer-clients/shared/auth/bearer-source";
 import {
   createHostTokenSource,
   createMemoryHostTokenPersistence,
@@ -19,6 +22,7 @@ import {
   sentTokens,
   signIn,
   USER_A,
+  USER_B,
 } from "@traycer-clients/shared/test-fixtures/dial-gate-harness";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
 import {
@@ -27,12 +31,19 @@ import {
   UNARY_CAPABILITY_PERSISTENT_SESSION,
 } from "@traycer/protocol/framework/index";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
+import {
+  hostRpcRegistry,
+  type HostRpcRegistry,
+} from "@traycer/protocol/host/registry";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { lastLocalHostIdKey } from "@/lib/persist";
 import { buildHostStreamClient } from "@/hooks/host/use-host-stream-client-for";
-import { buildRuntimeHostMessenger } from "@/lib/host/host-messenger";
+import {
+  buildRuntimeHostMessenger,
+  HOST_STATUS_CREDENTIAL_RENEWAL_PROBE,
+} from "@/lib/host/host-messenger";
 import {
   clearHostDoorState,
   hostDoorStateFor,
@@ -158,6 +169,7 @@ function startCall(
     auth: recovery,
     authnBaseUrl: "https://authn.test",
     hostTokens,
+    credentialRenewal: null,
     requestId: () => {
       issued += 1;
       return `req-${issued}`;
@@ -278,6 +290,83 @@ function echoReply(socket: FakeNativeWebSocket): void {
   );
 }
 
+async function openPersistentStatusSession(
+  hostId: string,
+  tokens: HostTokenSource,
+  initialSignIn: OpenFrameBearerSource,
+  signIn: () => OpenFrameBearerSource | null,
+): Promise<{
+  readonly dispose: () => void;
+  readonly socket: FakeNativeWebSocket;
+}> {
+  const entry = entryFor(hostId, { kind: "user", id: USER_A });
+  let requestSequence = 0;
+  const binding = buildRuntimeHostMessenger<HostRpcRegistry>({
+    confirmRowBeforeSignIn: () => Promise.resolve(true),
+    registry: hostRpcRegistry,
+    resolveTarget: (requestedHostId) =>
+      requestedHostId === hostId ? entry : null,
+    auth: null,
+    authnBaseUrl: "https://authn.test",
+    hostTokens: tokens,
+    credentialRenewal: {
+      probe: HOST_STATUS_CREDENTIAL_RENEWAL_PROBE,
+      signIn,
+    },
+    requestId: () => `credential-renewal-${++requestSequence}`,
+    onRemoteAvailabilityRecovered: () => undefined,
+    onRemoteSessionTerminal: () => undefined,
+  });
+  const initialCall = binding.messenger.request(
+    "host.status",
+    {},
+    {
+      idempotencyKey: null,
+      replayMustBeKeyed: false,
+      requiredHostMethodVersion: null,
+      authority: {
+        endpoint: { hostId, websocketUrl: entry.websocketUrl ?? "" },
+        bearer: initialSignIn,
+        abortSignal: new AbortController().signal,
+      },
+    },
+  );
+
+  await vi.waitFor(() => expect(FakeNativeWebSocket.instances).toHaveLength(1));
+  const socket = FakeNativeWebSocket.instances[0];
+  socket.fireOpen();
+  await vi.waitFor(() => expect(socket.sent).toHaveLength(1));
+  const open = frameOf(socket.sent[0]);
+  socket.fireMessage(
+    JSON.stringify({
+      kind: "openAck",
+      manifest: fieldOf(open, "manifest"),
+      optionalManifest: fieldOf(open, "optionalManifest"),
+      capabilities: [UNARY_CAPABILITY_PERSISTENT_SESSION],
+    }),
+  );
+  await vi.waitFor(() => expect(socket.sent).toHaveLength(2));
+  const request = frameOf(socket.sent[1]);
+  expect(fieldOf(request, "method")).toBe("host.status");
+  expect(fieldOf(request, "token")).toBe(HOST_TOKEN);
+  socket.fireMessage(
+    JSON.stringify({
+      kind: "response",
+      requestId: fieldOf(request, "requestId"),
+      method: fieldOf(request, "method"),
+      schemaVersion: fieldOf(request, "schemaVersion"),
+      result: {
+        ready: true,
+        hostVersion: "1.0.0",
+        protocolVersion: { major: 1, minor: 0 },
+      },
+      error: null,
+    }),
+  );
+  await expect(initialCall).resolves.toMatchObject({ ready: true });
+  return { dispose: binding.dispose, socket };
+}
+
 describe("a unary call's reports to the app's door", () => {
   const disposers: Array<() => void> = [];
   const hostIds = new Set<string>();
@@ -316,6 +405,89 @@ describe("a unary call's reports to the app's door", () => {
     entryFor(hostId, { kind: "user", id: USER_A });
   const team = (hostId: string): HostDirectoryEntry =>
     entryFor(hostId, { kind: "team", id: "team-a", name: "Alpha" });
+
+  it("moves an open persistent RPC session onto a renewed host token on one request", async () => {
+    const hostId = "unary-credential-renewal";
+    hostIds.add(hostId);
+    const tokens = await heldTokenSource(hostId);
+    const initialSignIn = new MutableBearerLease(SIGN_IN_TOKEN, USER_A);
+    const activeSignIn: OpenFrameBearerSource | null = initialSignIn;
+    const session = await openPersistentStatusSession(
+      hostId,
+      tokens,
+      initialSignIn,
+      () => activeSignIn,
+    );
+    disposers.push(session.dispose);
+
+    await tokens.adopt(
+      USER_A,
+      hostId,
+      {
+        token: "renewed-host-token",
+        expiresAtMs: Date.now() + 3_600_000,
+      },
+      tokens.era(USER_A),
+      () => true,
+    );
+    await vi.waitFor(() => expect(session.socket.sent).toHaveLength(3));
+    const renewedRequest = frameOf(session.socket.sent[2]);
+    expect(fieldOf(renewedRequest, "kind")).toBe("request");
+    expect(fieldOf(renewedRequest, "method")).toBe("host.status");
+    expect(fieldOf(renewedRequest, "token")).toBe("renewed-host-token");
+    expect(FakeNativeWebSocket.instances).toHaveLength(1);
+    expect(session.socket.closed).toBeNull();
+    expect(
+      session.socket.sent
+        .map(frameOf)
+        .filter((frame) => fieldOf(frame, "kind") === "open"),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    { account: "another signed-in person", userId: USER_B },
+    { account: "signed out", userId: null },
+  ])(
+    "does not send the previous person's renewal probe after switching to $account",
+    async ({ userId }) => {
+      const hostId = `unary-credential-renewal-after-switch-${userId ?? "signed-out"}`;
+      hostIds.add(hostId);
+      const tokens = await heldTokenSource(hostId);
+      const initialSignIn = new MutableBearerLease(SIGN_IN_TOKEN, USER_A);
+      let activeSignIn: OpenFrameBearerSource | null = initialSignIn;
+      let signInReads = 0;
+      const session = await openPersistentStatusSession(
+        hostId,
+        tokens,
+        initialSignIn,
+        () => {
+          signInReads += 1;
+          return activeSignIn;
+        },
+      );
+      disposers.push(session.dispose);
+
+      activeSignIn =
+        userId === null
+          ? null
+          : new MutableBearerLease("next-sign-in-token", userId);
+      await tokens.adopt(
+        USER_A,
+        hostId,
+        {
+          token: "renewed-host-token-after-switch",
+          expiresAtMs: Date.now() + 3_600_000,
+        },
+        tokens.era(USER_A),
+        () => true,
+      );
+      expect(signInReads).toBe(1);
+
+      expect(session.socket.sent).toHaveLength(2);
+      expect(FakeNativeWebSocket.instances).toHaveLength(1);
+      expect(session.socket.closed).toBeNull();
+    },
+  );
 
   describe("with a released personal host that refuses the sign-in too", () => {
     it("raises no 'Host update needed' state when the resend after a refresh that changed nothing is refused bare again", async () => {
