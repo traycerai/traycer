@@ -1337,6 +1337,125 @@ describe("BrowserPeekTile video plane", () => {
     ).toHaveLength(1);
   });
 
+  it("replays a late candidate from an answered restart after held signaling continues", async () => {
+    renderTile();
+    const stream = liveStream();
+    const deliver = stream.sendClientFrame.bind(stream);
+    let held = false;
+    let droppedCandidates = 0;
+    vi.spyOn(stream, "sendClientFrame").mockImplementation((frame, payload) => {
+      if (held && frame.kind === "iceCandidate") {
+        droppedCandidates += 1;
+        return;
+      }
+      deliver(frame, payload);
+    });
+
+    await offer(1, "video");
+    const peer = peers.at(0);
+    if (peer === undefined) throw new Error("expected the video peer");
+
+    await act(async () => {
+      stream.emit(
+        {
+          kind: "sdpOffer",
+          hasBinaryPayload: false,
+          negotiationId: 1,
+          sdp: "restart-offer-1",
+          iceServers: [],
+        },
+        null,
+      );
+      await Promise.resolve();
+    });
+    expect(
+      stream.sentFrames.filter((frame) => frame.kind === "sdpAnswer"),
+    ).toHaveLength(2);
+
+    act(() => {
+      held = true;
+      stream.emitContinuityStatus("reconnecting", "held");
+      peer.handlers.onLocalIceCandidate({
+        candidate: "candidate:viable-after-restart",
+        sdpMid: "0",
+        sdpMLineIndex: 0,
+      });
+    });
+    expect(droppedCandidates).toBe(0);
+    expect(
+      stream.sentFrames.filter((frame) => frame.kind === "iceCandidate"),
+    ).toEqual([]);
+
+    act(() => {
+      held = false;
+      stream.emitContinuityStatus("open", "continued");
+    });
+
+    expect(
+      stream.sentFrames.filter((frame) => frame.kind === "iceCandidate"),
+    ).toEqual([
+      {
+        kind: "iceCandidate",
+        hasBinaryPayload: false,
+        negotiationId: 1,
+        candidate: "candidate:viable-after-restart",
+        sdpMid: "0",
+        sdpMLineIndex: 0,
+      },
+    ]);
+  });
+
+  it("delivers a terminal video failure after held signaling continues without reviving the peer", async () => {
+    renderTile();
+    const stream = liveStream();
+    const deliver = stream.sendClientFrame.bind(stream);
+    let held = false;
+    vi.spyOn(stream, "sendClientFrame").mockImplementation((frame, payload) => {
+      if (
+        held &&
+        frame.kind === "videoPlaneState" &&
+        frame.state === "failed"
+      ) {
+        return;
+      }
+      deliver(frame, payload);
+    });
+
+    await offer(1, "video");
+    const video = attachTrack(0);
+    decodeFrame(video);
+    expect(planeStates(stream)).toHaveLength(1);
+    const peer = peers.at(0);
+    if (peer === undefined) throw new Error("expected the video peer");
+
+    act(() => {
+      held = true;
+      stream.emitContinuityStatus("reconnecting", "held");
+      peer.handlers.onFailure("track-ended");
+    });
+    expect(peer.closed).toBe(true);
+    expect(planeStates(stream)).toHaveLength(1);
+
+    act(() => {
+      held = false;
+      stream.emitContinuityStatus("open", "continued");
+    });
+
+    expect(planeStates(stream).at(-1)).toEqual({
+      kind: "videoPlaneState",
+      hasBinaryPayload: false,
+      negotiationId: 1,
+      state: "failed",
+      reason: "track-ended",
+      detail: null,
+    });
+    expect(peer.closed).toBe(true);
+    expect(peers).toHaveLength(1);
+    expect(
+      stream.sentFrames.filter((frame) => frame.kind === "sdpAnswer"),
+    ).toHaveLength(1);
+  });
+
   it("clears a held reconnect marker on a fresh video frame before continuation", async () => {
     const callbacks = installQueuedVideoFrameCallbacks();
     renderTile();
@@ -1546,6 +1665,62 @@ describe("BrowserPeekTile video plane", () => {
     expect(freshImage.hidden).toBe(false);
     expect(loaderShown()).toBe(false);
     expect(screen.getByText("Live")).toBeTruthy();
+  });
+
+  it("keeps JPEG stale when decoded video and JPEG fallback coalesce before paint", async () => {
+    vi.useFakeTimers();
+    const callbacks = installQueuedVideoFrameCallbacks();
+    renderTile();
+    paintJpeg(1, [1, 2, 3]);
+    const cover = screencastImage();
+    if (cover === null) throw new Error("expected the JPEG cover");
+    markImageComplete(cover);
+    fireEvent.load(cover);
+
+    await offer(1, "video");
+    const video = attachTrack(0);
+    presentQueuedVideoFrame(callbacks, video, 40);
+    expect(screen.getByText("Live")).toBeTruthy();
+
+    emitRttProbe(1);
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(screen.getByText("Stale")).toBeTruthy();
+    emitRttProbe(2);
+    expect(screen.getByText("Stale")).toBeTruthy();
+
+    const decoded = callbacks.findLast(
+      (queued) => queued.source === video.srcObject,
+    );
+    if (decoded === undefined)
+      throw new Error("expected a queued decoded frame");
+    act(() => {
+      liveStream().emitContinuityStatus("reconnecting", "held");
+      liveStream().emit(
+        { kind: "captureMode", hasBinaryPayload: false, mode: "video" },
+        null,
+      );
+      decoded.callback(15_100, TEST_VIDEO_FRAME_METADATA);
+      liveStream().emit(
+        { kind: "captureMode", hasBinaryPayload: false, mode: "jpeg" },
+        null,
+      );
+      liveStream().emitContinuityStatus("open", "continued");
+    });
+
+    expect(screen.getByText("Stale")).toBeTruthy();
+    expect(screen.queryByText("Live")).toBeNull();
+    expect(screencastImage()?.hidden).toBe(false);
+
+    paintJpeg(2, [4, 5, 6]);
+    const renewedImage = screencastImage();
+    if (renewedImage === null) throw new Error("expected the renewed JPEG");
+    markImageComplete(renewedImage);
+    fireEvent.load(renewedImage);
+
+    expect(screen.getByText("Live")).toBeTruthy();
+    expect(screen.queryByText("Stale")).toBeNull();
   });
 
   it("does not restore JPEG Live after capture switches to video while held", () => {

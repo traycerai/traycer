@@ -352,6 +352,7 @@ export function useScreencastSession(
   // state and the current callback at cleanup time without re-running - the
   // effect's own dependency array intentionally does not include either.
   const videoActiveRef = useRef(false);
+  const videoModeAwaitingCommitRef = useRef(false);
   /**
    * The committed client, for the controller's `onControlEngaged` - which
    * fires from a DOM event, outside the subscription effect that owns the
@@ -606,10 +607,17 @@ export function useScreencastSession(
     });
     videoPlaneRef.current = videoPlane;
     const hostSilence = watchHostSilence(
-      () =>
-        controller.captureMode() === "video"
-          ? media.entry.getSnapshot().stream
-          : presentedImageRef.current,
+      () => {
+        if (controller.captureMode() === "jpeg") {
+          return videoActiveRef.current ? null : presentedImageRef.current;
+        }
+        const source = media.entry.getSnapshot().stream;
+        return videoActiveRef.current &&
+          !videoModeAwaitingCommitRef.current &&
+          videoRef.current?.srcObject === source
+          ? source
+          : null;
+      },
       (silent) => {
         if (silent) {
           videoRecovery.current = { owner: videoPlane, frame: null };
@@ -733,6 +741,8 @@ export function useScreencastSession(
 
     const onCaptureMode = (mode: BrowserScreencastCaptureMode): void => {
       controller.setCaptureMode(mode);
+      // A mode announcement can share a batch with a fallback before paint.
+      videoModeAwaitingCommitRef.current = mode === "video";
       const pending = videoRecovery.current;
       if (mode === "jpeg") {
         if (pending?.owner === videoPlane) pending.frame = null;
@@ -966,6 +976,13 @@ export function useScreencastSession(
     captureDormantSnapshotRef.current = options.captureDormantSnapshot;
     requestNewTabRef.current = options.onRequestNewTab;
     requestCloseTabRef.current = options.onRequestCloseTab;
+    const watchdog = hostSilenceRef.current;
+    if (videoView.active) {
+      videoModeAwaitingCommitRef.current = false;
+      if (watchdog?.isSilent() === true) {
+        queueMicrotask(watchdog.presentationCommitted);
+      }
+    }
   });
 
   /**
@@ -1255,6 +1272,7 @@ interface HostSilenceWatch {
   readonly noteJpegReceived: (image: ScreencastImage) => void;
   readonly noteJpegPresented: (image: ScreencastImage) => void;
   readonly noteVideoPresented: (source: MediaStream) => void;
+  readonly presentationCommitted: () => void;
   readonly isSilent: () => boolean;
   readonly stop: () => void;
 }
@@ -1314,6 +1332,7 @@ function watchHostSilence(
       if (image === renewedJpeg) noteNewPicture(image);
     },
     noteVideoPresented: noteNewPicture,
+    presentationCommitted: recoverIfReady,
     isSilent: () => silentAtProbeId !== null,
     stop: () => {
       if (deadline !== null) window.clearTimeout(deadline);
