@@ -2,7 +2,6 @@ import type {
   BodyTarget,
   WriteBinding,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
-import { appLogger } from "@/lib/logger";
 import type { BodyProgressResult } from "../../artifact-body-convergence";
 import type {
   OpenEpicBodyCarryPlacement,
@@ -96,7 +95,6 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
   const placements: OpenEpicBodyCarryPlacement[] = [];
   const pins: (() => boolean)[] = [];
   const coveredRefs = new Set<RendererBodyCutRef>();
-  const coveredSources = new Set<Origin>();
   const isAborted = () => signal.aborted;
 
   async function captureGroup(
@@ -128,7 +126,6 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
         covered: () => {
           if (!pin.isBindingCurrent()) return;
           markBodyCarryCovered(origin, pin.binding, capture);
-          coveredSources.add(origin);
           for (const cut of attributed ?? []) coveredRefs.add(cut);
         },
       });
@@ -146,30 +143,7 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
 
   const isCurrent = () => pins.every((read) => read());
   const covered = () => {
-    for (const source of retainedSources) {
-      if (!coveredSources.delete(source)) continue;
-      const pin = source.pinBodyCarry?.(signal, undefined);
-      void pin?.manifest
-        .then((manifest) => {
-          if (
-            !signal.aborted &&
-            manifest.complete &&
-            pin.isCurrent() &&
-            !manifest.bodies.some((item) =>
-              isUncoveredBodyCarry(source, pin.binding, item),
-            )
-          ) {
-            retireCoveredSource(source);
-          }
-        })
-        .catch((cause: unknown) => {
-          appLogger.error(
-            "[open-epic] could not retire the covered body",
-            { artifactId },
-            cause,
-          );
-        });
-    }
+    for (const source of retainedSources) retireCoveredSource(source);
     if (coveredRefs.size > 0) onCovered([...coveredRefs]);
   };
   return { kind: "captured", placements, isCurrent, covered };

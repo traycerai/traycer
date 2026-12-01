@@ -233,6 +233,7 @@ export function createMainThreadBodyDocStore(
     let reusableSeed = initialSeed;
     let history: RendererBodyBasis | null = null;
     let historyFrames = 0;
+    let authority = {};
     let firstBasis: RendererBodyBasis | undefined;
     const beforeTransaction = (transaction: Y.Transaction): void => {
       if (transaction.origin === MAIN_BODY_REMOTE_ORIGIN) {
@@ -247,6 +248,7 @@ export function createMainThreadBodyDocStore(
         return;
       // Capture before Yjs mutates or garbage-collects deleted content.
       firstBasis = {
+        authority,
         update: reusableSeed ?? Y.encodeStateAsUpdate(doc),
         previous: null,
       };
@@ -265,8 +267,9 @@ export function createMainThreadBodyDocStore(
     const docHandler = (update: Uint8Array, origin: unknown): void => {
       reusableSeed = undefined;
       const basis = history ?? firstBasis;
+      if (origin === MAIN_BODY_REMOTE_ORIGIN) authority = {};
       if (basis !== undefined) {
-        history = { update, previous: basis };
+        history = { update, previous: basis, authority };
         historyFrames += 1;
       }
       // Remote frames advance an outstanding cut's authorship basis. Only

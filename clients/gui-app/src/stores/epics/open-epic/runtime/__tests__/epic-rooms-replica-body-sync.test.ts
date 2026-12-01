@@ -41,7 +41,9 @@ const session: EpicSessionFacts = {
   degradedReason: () => null,
 };
 
-function snapshotEvent(roomId: string): EpicRoomEvent {
+function snapshotEvent(
+  roomId: string,
+): Extract<EpicRoomEvent, { kind: "room-snapshot" }> {
   const doc = new Y.Doc();
   doc.getText("body").insert(0, "hello");
   const update = Y.encodeStateAsUpdate(doc);
@@ -111,6 +113,32 @@ function readyRoom() {
 function bodySync(state: "syncing" | "synced", roomId: string): EpicRoomEvent {
   return { kind: "room-body-sync", artifactRoomId: roomId, state };
 }
+
+it("serves a late takeover watch from current authority and fences it on reset", async () => {
+  const { replica, dispose } = makeReplica();
+  disposers.push(dispose);
+  replica.acquireLease(ROOM);
+  const frame = { ...snapshotEvent(ROOM), docGuid: "named-authority" };
+  replica.apply(frame);
+
+  const first = await replica.readTakeoverSeed(ROOM, null);
+  expect(first).toMatchObject({ generation: 1, docGuid: frame.docGuid });
+  expect(first?.update).toEqual(frame.update);
+  await replica.readTakeoverSeed(ROOM, "release");
+  replica.apply({
+    kind: "room-body-attachment",
+    artifactRoomId: ROOM,
+    state: "reset",
+  });
+  const awaitingFresh = replica.readTakeoverSeed(ROOM, null);
+  const fresh = { ...snapshotEvent(ROOM), docGuid: "replacement-authority" };
+  replica.apply(fresh);
+  await expect(awaitingFresh).resolves.toMatchObject({
+    generation: 2,
+    docGuid: fresh.docGuid,
+    update: fresh.update,
+  });
+});
 
 describe("rooms replica bodySyncingByArtifactId", () => {
   it("syncing on a ready room marks every artifact of the room; synced removes them", () => {

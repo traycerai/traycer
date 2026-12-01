@@ -10,25 +10,21 @@ import type {
   EpicStatusSnapshotFrame,
   EpicStatusStreamCallbacks,
 } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
+import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { artifactSubscribeServerFrameSchemaV10 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicStatusSubscribeServerFrameSchemaV12 } from "@traycer/protocol/host/epic/status-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
+import { waitFor } from "@testing-library/react";
 import { __setAgentActivityPlaneAnsweringForTests } from "@/stores/agent-activity-store";
 import { resetAgentActivity } from "@/__tests__/agent-activity-harness";
 import { OpenEpicSessionRegistry } from "@/stores/epics/open-epic/session-registry";
-import type {
-  ArtifactBodyResidentLease,
-  OpenEpicBodyCarryPlacement,
-} from "@/stores/epics/open-epic/store";
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
-import { stageArtifactBodyReplay } from "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay";
 import {
   openStoreForTest,
   openStoreForTestAtHost,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { reserveEpicSessionBodyCarry } from "../epic-session-body-carry";
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
 import type { ArtifactBodyReplaySource } from "@/stores/epics/open-epic/runtime/artifact-room-tier";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
@@ -70,17 +66,6 @@ const AUTHORITY_EPOCH = "carry-retry-authority";
 const SUCCESSOR_DOC_GUID = "carry-retry-successor-guid";
 const openedHandles: OpenedStoreForTest[] = [];
 const registries: OpenEpicSessionRegistry[] = [];
-
-function deferred<T>(): {
-  readonly promise: Promise<T>;
-  readonly resolve: (value: T) => void;
-} {
-  let resolvePromise!: (value: T) => void;
-  const promise = new Promise<T>((resolve) => {
-    resolvePromise = resolve;
-  });
-  return { promise, resolve: (value) => resolvePromise(value) };
-}
 
 beforeEach(() => {
   __setAgentActivityPlaneAnsweringForTests();
@@ -161,7 +146,7 @@ function createHandle(
       : {
           pinBodyCarry: (_signal: AbortSignal) => ({
             binding: "fixture-binding",
-            manifest: Promise.resolve(manifest),
+            manifest: Promise.resolve({ ...manifest, bodyComplete: true }),
             isBindingCurrent: () => true,
             isCurrent: () => true,
           }),
@@ -221,19 +206,17 @@ interface RecordedBodyUpdate {
 interface CarrySuccessorRig {
   readonly handle: OpenedStoreForTest;
   readonly updates: RecordedBodyUpdate[];
-  placements(): Promise<readonly OpenEpicBodyCarryPlacement[]>;
   open(): Promise<void>;
   seed(doc: Y.Doc): Promise<void>;
   acknowledge(index: number, hostDoc: Y.Doc): Promise<void>;
   subscribeCount(): number;
 }
 
-function createCarrySuccessorRig(): CarrySuccessorRig {
+function createCarrySuccessorRig(hostId: string): CarrySuccessorRig {
   let stateCallbacks: EpicStateStreamCallbacks | null = null;
   let statusCallbacks: EpicStatusStreamCallbacks | null = null;
   let bodyCallbacks: ArtifactStreamCallbacks | null = null;
   let subscribes = 0;
-  let placements: Promise<readonly OpenEpicBodyCarryPlacement[]> | null = null;
   const updates: RecordedBodyUpdate[] = [];
   const stateStreamClientFactory: EpicStateStreamClientFactory = (
     _epicId,
@@ -263,7 +246,7 @@ function createCarrySuccessorRig(): CarrySuccessorRig {
       };
     },
   };
-  const baseHandle = openStoreForTestAtHost(
+  const handle = openStoreForTestAtHost(
     {
       epicId: EPIC_ID,
       userId: USER_ID,
@@ -275,15 +258,8 @@ function createCarrySuccessorRig(): CarrySuccessorRig {
       },
       writeCommand: null,
     },
-    "host-b",
+    hostId,
   );
-  const handle: OpenedStoreForTest = {
-    ...baseHandle,
-    reserveBodyCarry: (incoming) => {
-      placements = incoming;
-      baseHandle.reserveBodyCarry?.(incoming);
-    },
-  };
   openedHandles.push(handle);
 
   async function settle(): Promise<void> {
@@ -299,12 +275,6 @@ function createCarrySuccessorRig(): CarrySuccessorRig {
   return {
     handle,
     updates,
-    placements(): Promise<readonly OpenEpicBodyCarryPlacement[]> {
-      if (placements === null) {
-        throw new Error("no retained body placements were reserved");
-      }
-      return placements;
-    },
     async open(): Promise<void> {
       if (statusCallbacks === null) throw new Error("no status client");
       if (stateCallbacks === null) throw new Error("no state client");
@@ -350,8 +320,52 @@ function createCarrySuccessorRig(): CarrySuccessorRig {
   };
 }
 
-describe("reserveEpicSessionBodyCarry", () => {
-  it("keeps one artifact lease while another same-artifact source remains unplaced", async () => {
+interface LegacyParkingRig {
+  readonly handle: OpenedStoreForTest;
+  readonly roomWrites: Uint8Array[];
+  open(): Promise<void>;
+}
+
+function createLegacyParkingRig(): LegacyParkingRig {
+  let callbacks: EpicStreamCallbacks | null = null;
+  const roomWrites: Uint8Array[] = [];
+  const handle = openStoreForTest({
+    epicId: EPIC_ID,
+    userId: USER_ID,
+    factories: {
+      streamClientFactory: (_epicId, nextCallbacks) => {
+        callbacks = nextCallbacks;
+        return {
+          applyUpdate: () => undefined,
+          awareness: () => undefined,
+          applyArtifactRoomUpdate: (_roomId, update) => {
+            roomWrites.push(update.slice());
+          },
+          artifactRoomAwareness: () => undefined,
+          retryMigration: () => undefined,
+          close: () => undefined,
+        };
+      },
+      laneSelection: null,
+    },
+    writeCommand: null,
+  });
+  openedHandles.push(handle);
+
+  return {
+    handle,
+    roomWrites,
+    async open(): Promise<void> {
+      if (callbacks === null) throw new Error("no legacy stream client");
+      callbacks.onConnectionStatus("open", null, false, null);
+      await handle.flush();
+      await handle.flush();
+    },
+  };
+}
+
+describe("registry body carry discovery", () => {
+  it("keeps registry ownership while another same-artifact source remains unplaced", async () => {
     const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
     registries.push(registry);
     const firstSource = createHandle("host-a", {
@@ -398,101 +412,46 @@ describe("reserveEpicSessionBodyCarry", () => {
       retainedUnsyncedEdits: { liveIsDirty: true },
     });
 
-    const placementsDeferred =
-      deferred<readonly OpenEpicBodyCarryPlacement[]>();
-    const successorBase = createHandle("host-b", undefined);
-    const successor: OpenedStoreForTest = {
-      ...successorBase,
-      reserveBodyCarry: (incoming) => {
-        void incoming.then(placementsDeferred.resolve);
-      },
-    };
-    let leaseReleaseCount = 0;
-    let resolveLeaseAcquired: (() => void) | null = null;
-    const leaseAcquired = new Promise<void>((resolve) => {
-      resolveLeaseAcquired = resolve;
-    });
-    const residentLease: ArtifactBodyResidentLease = {
-      resident: Promise.resolve(),
-      release: () => {
-        leaseReleaseCount += 1;
-      },
-    };
-    successor.store.setState({
-      acquireResidentArtifactBodyLease: (artifactId, retention) => {
-        expect(artifactId).toBe(ARTIFACT_ID);
-        expect(retention).toBe("immediate");
-        resolveLeaseAcquired?.();
-        return residentLease;
-      },
-    });
-    const reservation = reserveEpicSessionBodyCarry(
-      registry,
-      secondSource,
-      successor,
-    );
-    if (reservation === null) throw new Error("expected a carry reservation");
-    expect(reservation.keepsOutgoing).toBe(true);
+    const successor = createCarrySuccessorRig("host-b");
     expect(
-      registry.replaceMounted(EPIC_ID, secondSource, successor, {
+      registry.replaceMounted(EPIC_ID, secondSource, successor.handle, {
         ...identity,
         hostStamp: POOL_HOST_ID,
       }),
     ).toBe(true);
-    reservation.start();
-    const placements = await placementsDeferred.promise;
-    await leaseAcquired;
-    expect(placements).toHaveLength(2);
-    expect(placements.map(({ artifactId }) => artifactId)).toEqual([
-      ARTIFACT_ID,
-      ARTIFACT_ID,
+    expect(registry.bodyCarrySources(EPIC_ID)).toEqual([
+      firstSource,
+      secondSource,
     ]);
-    expect(placements[0]?.source.sourceDocGuid).toBe("guid-first-source");
-    expect(placements[1]?.source.sourceDocGuid).toBe("guid-second-source");
-
-    const target = bodyDoc("published words", 901);
-    const first = placements[0];
-    const second = placements[1];
-    assertTestFixture(first, "expected the first retained body placement");
-    assertTestFixture(second, "expected the second retained body placement");
-    const firstPlacement = stageArtifactBodyReplay(
-      ARTIFACT_ID,
-      target,
-      first.source,
-      [],
+    await successor.open();
+    const authorityDoc = bodyDoc("published words", 901);
+    await successor.seed(authorityDoc);
+    await waitFor(() => expect(successor.updates).toHaveLength(1));
+    const firstWrite = successor.updates.at(0);
+    assertTestFixture(firstWrite, "expected the first registry-driven write");
+    expect(firstWrite.docGuid).toBe(SUCCESSOR_DOC_GUID);
+    await successor.acknowledge(0, authorityDoc);
+    const authorityBody = authorityDoc.getXmlFragment(
+      artifactBodyFragmentName(ARTIFACT_ID),
     );
-    expect(firstPlacement.kind).toBe("placed");
-    if (firstPlacement.kind !== "placed" || firstPlacement.update === null) {
-      throw new Error("expected the first edit to place on the target seed");
-    }
-    Y.applyUpdate(target, firstPlacement.update);
-    expect(
-      target.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)).toJSON(),
-    ).toContain("first retained edit");
-
-    const secondPlacement = stageArtifactBodyReplay(
-      ARTIFACT_ID,
-      target,
-      second.source,
-      [],
+    expect(authorityBody.toJSON()).toContain("first retained edit");
+    expect(authorityBody.toJSON()).not.toContain("second retained edit");
+    await waitFor(() =>
+      expect(registry.bodyCarrySources(EPIC_ID)).toEqual([secondSource]),
     );
-    expect(secondPlacement.kind).toBe("unplaced");
-    first.covered();
-    expect(registry.bodyCarrySources(EPIC_ID)).toEqual([secondSource]);
-    expect(leaseReleaseCount).toBe(0);
+    expect(successor.updates).toHaveLength(1);
+    expect(registry.hasBodyProgress(EPIC_ID, ARTIFACT_ID)).toBe(true);
 
     const next = createHandle("host-c", undefined);
     expect(
-      registry.replaceMounted(EPIC_ID, successor, next, {
+      registry.replaceMounted(EPIC_ID, successor.handle, next, {
         hostStamp: "host-b",
         ownerIdentityKey: "owner-b",
         editsTransferredToReplacement: true,
       }),
     ).toBe(true);
-    expect(leaseReleaseCount).toBe(1);
     expect(registry.bodyCarrySources(EPIC_ID)).toEqual([secondSource]);
-
-    target.destroy();
+    authorityDoc.destroy();
   });
 
   it("retries the remaining source on a same-GUID authority seed after the first carry is ACKed", async () => {
@@ -542,14 +501,7 @@ describe("reserveEpicSessionBodyCarry", () => {
       retainedUnsyncedEdits: { liveIsDirty: true },
     });
 
-    const successor = createCarrySuccessorRig();
-    const reservation = reserveEpicSessionBodyCarry(
-      registry,
-      secondSource,
-      successor.handle,
-    );
-    if (reservation === null) throw new Error("expected a carry reservation");
-    expect(reservation.keepsOutgoing).toBe(true);
+    const successor = createCarrySuccessorRig("host-b");
     expect(
       registry.replaceMounted(EPIC_ID, secondSource, successor.handle, {
         ...identity,
@@ -557,9 +509,10 @@ describe("reserveEpicSessionBodyCarry", () => {
         keepsBodyCarrySource: true,
       }),
     ).toBe(true);
-    reservation.start();
-
-    await expect(successor.placements()).resolves.toHaveLength(2);
+    expect(registry.bodyCarrySources(EPIC_ID)).toEqual([
+      firstSource,
+      secondSource,
+    ]);
     await successor.open();
     const authorityDoc = bodyDoc("published words", 901);
     await successor.seed(authorityDoc);
@@ -582,7 +535,7 @@ describe("reserveEpicSessionBodyCarry", () => {
       throw new Error("expected the resident body generation");
     }
     expect(generation).toBeGreaterThan(0);
-    expect(successor.updates).toHaveLength(1);
+    await waitFor(() => expect(successor.updates).toHaveLength(1));
     expect(successor.updates[0]?.docGuid).toBe(SUCCESSOR_DOC_GUID);
 
     await successor.acknowledge(0, authorityDoc);
@@ -609,6 +562,120 @@ describe("reserveEpicSessionBodyCarry", () => {
     expect(body.toJSON().match(/first retained edit/g)).toHaveLength(1);
     expect(body.toJSON().match(/second retained edit/g)).toHaveLength(1);
 
+    authorityDoc.destroy();
+  });
+
+  it("parks retained carry on the legacy arm, then places and ACKs it on the pool lane", async () => {
+    const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
+    registries.push(registry);
+    const source = createHandle("host-a", {
+      complete: true,
+      bodies: [
+        {
+          artifactId: ARTIFACT_ID,
+          source: replaySource(
+            "guid-legacy-parking-source",
+            "legacy parking retained edit",
+            501,
+            false,
+          ),
+        },
+      ],
+    });
+    source.store.setState({ isDirty: true });
+    registry.acquireMounted(EPIC_ID, () => source);
+    expect(registry.peek(EPIC_ID)).toBe(source);
+    expect(registry.bodyCarrySources(EPIC_ID)).toEqual([]);
+    expect(registry.bodyProgressForTests(EPIC_ID, ARTIFACT_ID)).toBeNull();
+
+    const legacy = createLegacyParkingRig();
+    await legacy.open();
+    expect(legacy.handle.store.getState().installedArm).toBe("legacy");
+    expect(
+      registry.replaceMounted(EPIC_ID, source, legacy.handle, {
+        hostStamp: "host-a",
+        ownerIdentityKey: "owner-a",
+        editsTransferredToReplacement: false,
+        keepsBodyCarrySource: true,
+      }),
+    ).toBe(true);
+    expect(registry.peek(EPIC_ID)).toBe(legacy.handle);
+    expect(registry.bodyCarrySources(EPIC_ID)).toEqual([source]);
+    await waitFor(() =>
+      expect(registry.bodyProgressForTests(EPIC_ID, ARTIFACT_ID)).toMatchObject(
+        {
+          hasDemand: false,
+          placing: false,
+          awaiting: "demand",
+          observing: true,
+        },
+      ),
+    );
+    expect(legacy.handle.getBodyTarget?.(ARTIFACT_ID) ?? null).toBeNull();
+    expect(legacy.roomWrites).toEqual([]);
+
+    const successor = createCarrySuccessorRig(POOL_HOST_ID);
+    expect(successor.handle.hostId).toBe(POOL_HOST_ID);
+    expect(
+      registry.replaceMounted(EPIC_ID, legacy.handle, successor.handle, {
+        hostStamp: "legacy",
+        ownerIdentityKey: "legacy-owner",
+        editsTransferredToReplacement: true,
+      }),
+    ).toBe(true);
+    expect(registry.peek(EPIC_ID)).toBe(successor.handle);
+    expect(registry.bodyCarrySources(EPIC_ID)).toEqual([source]);
+    expect(successor.subscribeCount()).toBe(0);
+    expect(legacy.roomWrites).toEqual([]);
+    // The lane arm can reserve demand before its transport becomes ready.
+    expect(registry.bodyProgressForTests(EPIC_ID, ARTIFACT_ID)).toMatchObject({
+      hasDemand: true,
+      awaiting: "proof",
+      observing: true,
+    });
+
+    await successor.open();
+    await waitFor(() =>
+      expect(registry.bodyProgressForTests(EPIC_ID, ARTIFACT_ID)).toMatchObject(
+        { hasDemand: true, observing: true },
+      ),
+    );
+    expect(successor.subscribeCount()).toBe(1);
+    expect(legacy.roomWrites).toEqual([]);
+
+    const authorityDoc = bodyDoc("published words", 901);
+    await successor.seed(authorityDoc);
+    expect(successor.handle.getBodyTarget?.(ARTIFACT_ID)).not.toBeNull();
+    await waitFor(() => expect(successor.updates).toHaveLength(1));
+    const placed = successor.updates[0];
+    assertTestFixture(placed, "expected one pool-lane carry write");
+    expect(placed.docGuid).toBe(SUCCESSOR_DOC_GUID);
+    const placedDoc = bodyDoc("published words", 901);
+    Y.applyUpdate(placedDoc, placed.update);
+    expect(
+      placedDoc
+        .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
+        .toJSON()
+        .match(/legacy parking retained edit/g),
+    ).toHaveLength(1);
+    placedDoc.destroy();
+    expect(registry.bodyCarrySources(EPIC_ID)).toEqual([source]);
+    expect(registry.retainedCountForTests(EPIC_ID)).toBe(1);
+
+    await successor.acknowledge(0, authorityDoc);
+    await waitFor(() => {
+      expect(registry.bodyCarrySources(EPIC_ID)).toEqual([]);
+      expect(registry.retainedCountForTests(EPIC_ID)).toBe(0);
+      expect(registry.bodyProgressForTests(EPIC_ID, ARTIFACT_ID)).toBeNull();
+    });
+    expect(successor.updates).toHaveLength(1);
+    expect(
+      authorityDoc
+        .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
+        .toJSON()
+        .match(/legacy parking retained edit/g),
+    ).toHaveLength(1);
+    expect(legacy.roomWrites).toEqual([]);
     authorityDoc.destroy();
   });
 });

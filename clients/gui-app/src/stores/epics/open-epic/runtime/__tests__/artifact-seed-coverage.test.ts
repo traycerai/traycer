@@ -148,4 +148,58 @@ describe("outgoing body seed coverage", () => {
       candidateSeed.destroy();
     }
   });
+
+  it.each([
+    { receipt: true, peerDeleted: false, expected: true },
+    { receipt: false, peerDeleted: false, expected: true },
+    { receipt: true, peerDeleted: true, expected: false },
+    { receipt: false, peerDeleted: true, expected: false },
+  ])(
+    "admits an authored delete with receipt=$receipt and an independent peer delete=$peerDeleted",
+    ({ receipt, peerDeleted, expected }) => {
+      const source = paragraphDoc("spec", "abcd", 801);
+      const predecessor = paragraphDoc("spec", "abcd", 802);
+      const baseUpdate = Y.encodeStateAsUpdate(source);
+      const baseVector = Y.encodeStateVector(source);
+      const baseReceipt = coverage("source-guid", source);
+      const paragraph = source
+        .getXmlFragment(artifactBodyFragmentName("spec"))
+        .get(0);
+      if (!(paragraph instanceof Y.XmlElement)) {
+        throw new Error("expected the body paragraph");
+      }
+      const text = paragraph.get(0);
+      if (!(text instanceof Y.XmlText)) {
+        throw new Error("expected paragraph text");
+      }
+      try {
+        text.delete(3, 1);
+        const archive = {
+          sourceDocGuid: "source-guid",
+          includedLocalSequence: 1,
+          baseUpdate,
+          localUpdate: Y.encodeStateAsUpdate(source),
+          rawUpdate: Y.encodeStateAsUpdate(source, baseVector),
+        };
+        if (peerDeleted) text.delete(0, 1);
+        const requirement: ArtifactSeedRequirement = {
+          artifactId: "spec",
+          sourceDocGuid: "source-guid",
+          receipt: coverage("source-guid", source),
+          coveredUpdate: Y.encodeStateAsUpdate(source),
+          authored: [{ source: archive }],
+        };
+        expect(
+          seedCoversOutgoingBody(
+            requirement,
+            receipt ? baseReceipt : undefined,
+            receipt ? baseUpdate : Y.encodeStateAsUpdate(predecessor),
+          ),
+        ).toBe(expected);
+      } finally {
+        source.destroy();
+        predecessor.destroy();
+      }
+    },
+  );
 });

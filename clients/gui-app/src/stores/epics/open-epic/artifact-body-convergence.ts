@@ -53,12 +53,21 @@ interface BodyProgressScope<Cut, Proof, Origin> {
 
 export interface ArtifactBodyConvergence<Cut, Proof, Origin> {
   add(cut: Cut): void;
+  setTakeoverPending(pending: boolean): void;
   repoint(
     destination: BodyProgressDestination<Cut, Proof, Origin> | null,
   ): void;
   cuts(): readonly Cut[];
   notify(producer: BodyProgressProducer): void;
   retire(cuts: readonly Cut[]): void;
+  progressForTests(): BodyProgressStatus | null;
+}
+
+export interface BodyProgressStatus {
+  readonly hasDemand: boolean;
+  readonly placing: boolean;
+  readonly awaiting: BodyProgressProducer | "blocked" | null;
+  readonly observing: boolean;
 }
 
 export function createArtifactBodyConvergence<
@@ -72,6 +81,7 @@ export function createArtifactBodyConvergence<
   readonly getOrigin?: (cut: Cut) => Origin | undefined;
 }): ArtifactBodyConvergence<Cut, Proof, Origin> {
   const owed = new Set<Cut>();
+  let takeoverPending = false;
   type Scope = BodyProgressScope<Cut, Proof, Origin>;
   type Destination = BodyProgressDestination<Cut, Proof, Origin>;
   let destination: Destination | null = null;
@@ -192,7 +202,9 @@ export function createArtifactBodyConvergence<
     }
     if (
       scope.awaiting === "blocked" ||
-      (scope.awaiting !== null && !scope.wakes.has(scope.awaiting))
+      (scope.awaiting !== null &&
+        !scope.wakes.has(scope.awaiting) &&
+        !scope.wakes.has("proof"))
     ) {
       return;
     }
@@ -219,7 +231,8 @@ export function createArtifactBodyConvergence<
   }
 
   function updateScope(): void {
-    const next = owed.size > 0 ? destination : null;
+    const hasWork = () => takeoverPending || owed.size > 0;
+    const next = hasWork() ? destination : null;
     if ((current?.destination ?? null) === next) return;
     const previous = current;
     const revision = ++scopeRevision;
@@ -232,7 +245,7 @@ export function createArtifactBodyConvergence<
       if (
         next === null ||
         next !== destination ||
-        owed.size === 0 ||
+        !hasWork() ||
         revision !== scopeRevision
       ) {
         return;
@@ -289,6 +302,12 @@ export function createArtifactBodyConvergence<
       updateScope();
       notify("capture");
     },
+    setTakeoverPending(pending: boolean): void {
+      if (takeoverPending === pending) return;
+      takeoverPending = pending;
+      updateScope();
+      if (pending) notify("capture");
+    },
     repoint(next: Destination | null): void {
       destination = next;
       updateScope();
@@ -296,5 +315,14 @@ export function createArtifactBodyConvergence<
     cuts: (): readonly Cut[] => Array.from(owed),
     notify,
     retire,
+    progressForTests: () =>
+      current === null
+        ? null
+        : {
+            hasDemand: current.demand !== null,
+            placing: current.attempt !== null,
+            awaiting: current.awaiting,
+            observing: current.unsubscribe !== null,
+          },
   };
 }

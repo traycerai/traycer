@@ -11,11 +11,12 @@ import { snapshotContainsBodyUpdate } from "../body-update-coverage";
 
 /** One ordered chain of immutable Yjs frames, shared by successive cuts. */
 export interface RendererBodyBasis {
+  readonly authority?: object | undefined;
   readonly update: Uint8Array;
   readonly previous: RendererBodyBasis | null;
 }
 
-interface CapturedRendererBodyCut extends ArtifactBodyReplaySource {
+export interface CapturedRendererBodyCut extends ArtifactBodyReplaySource {
   readonly rawUpdate: Uint8Array;
 }
 
@@ -72,7 +73,11 @@ export function compactRendererBodyBasis(
       scratch.store.pendingDs !== null
     )
       return basis;
-    return { update: Y.encodeStateAsUpdate(scratch), previous: null };
+    return {
+      authority: basis.authority,
+      update: Y.encodeStateAsUpdate(scratch),
+      previous: null,
+    };
   } finally {
     scratch.destroy();
   }

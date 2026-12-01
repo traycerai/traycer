@@ -21,9 +21,11 @@ import type {
 } from "./artifact-body-lease-bridge";
 import { bodyOwesWork, type BodyWorkHolders } from "../body-work-custody";
 import type { MainThreadBodyDocStore } from "./main-thread-body-docs";
+import * as Y from "yjs";
 import {
   captureRendererBodyCut,
   readArchivedRendererSequences,
+  type CapturedRendererBodyCut,
   type RendererBodyBasis,
   type RendererBodyCutEvent,
   type RendererBodyCutRef,
@@ -64,7 +66,6 @@ interface Attempt {
   readonly cursor: number;
   readonly frames: Frame[];
   completionIds: readonly CompletionId[];
-  deferredSeed: Materialize | null;
 }
 
 interface RendererPlacement {
@@ -83,10 +84,30 @@ interface PendingSettlement extends RendererPlacement {
 
 interface RendererEdit extends OwedRendererEdit {
   readonly cut: RendererBodyCutRef | undefined;
+  readonly basis: RendererBodyBasis | undefined;
+  readonly previousSequence: number | null;
   readonly releaseCut: (() => void) | undefined;
   inFlight: boolean;
   workerAttachment: AttachmentId | null;
   dirtyRevision: number | null;
+}
+
+interface AcknowledgedEdit {
+  readonly binding: WriteBinding;
+  readonly attachment: AttachmentId;
+  readonly docGuid: string;
+  readonly basis: RendererBodyBasis;
+  readonly updates: Uint8Array[];
+  cutId: string;
+  sequence: number;
+}
+
+export interface AcknowledgedBodyCarry {
+  readonly artifactId: string;
+  readonly binding: WriteBinding;
+  readonly attachment: AttachmentId;
+  readonly cutId: string;
+  readonly source: CapturedRendererBodyCut;
 }
 
 type BindingEnd = "replace" | "revoke" | "dispose";
@@ -100,6 +121,7 @@ interface Room {
     (grant: "granted" | "awaiting-seed" | "unavailable") => void
   >;
   desired: BodyProof | null;
+  lastEditSequence: number | null;
   displayed: BodyTarget | null;
   hold: HoldId | null;
   adoptedHold: HoldId | null;
@@ -126,9 +148,7 @@ interface Options {
   readonly readCarryWork: (
     key: string,
   ) => Pick<BodyWorkHolders, "incomingCarry" | "outgoingCarry">;
-  readonly needsCarryInstall?: (key: string) => boolean;
   readonly retainsProgressDemand?: (key: string) => boolean;
-  readonly beforeInstall: () => Promise<void> | null;
   readonly readProof: (key: string) => BodyProof | null;
   readonly isRoomUnavailable: (key: string) => boolean;
   readonly materialize: (input: {
@@ -196,6 +216,9 @@ function hasUnadmittedEdits(room: Room): boolean {
 /** Custody and grant lifetime for named bodies, keyed by canonical artifact ID. */
 export function createNamedBodyObligations(options: Options) {
   const rooms = new Map<string, Room>();
+  const acknowledgedEdits = new Map<string, AcknowledgedEdit[]>();
+  const acknowledgedRevisions = new Map<string, number>();
+  let acknowledgedRevision = 0;
   const cutObservers = new Set<(event: RendererBodyCutEvent) => void>();
   const progressListeners = new Map<string, Set<() => void>>();
   const bindingListeners = new Set<() => void>();
@@ -322,19 +345,9 @@ export function createNamedBodyObligations(options: Options) {
   }
 
   function afterLastHolder(room: Room, retention: ArtifactBodyRetention): void {
-    const deferred = room.attempt?.deferredSeed ?? null;
-    if (
-      deferred !== null &&
-      room.holders.size === 0 &&
-      !hasOwedWork(room, deferred) &&
-      options.retainsProgressDemand?.(room.key) !== true
-    ) {
-      abandonMaterialize(room)?.();
-    }
     removeEmpty(room);
     if (!canEnd(room)) return;
-    // A probe can acquire and release during hand-back. Keep the existing
-    // linger for the adopted grant while the successor editor rebinds.
+    // Keep the adopted grant resident while the successor editor rebinds.
     const adopted = room.adoptedHold === room.hold;
     if (!canEvict(room) || (retention === "immediate" && !adopted)) {
       endGrant(room);
@@ -440,6 +453,8 @@ export function createNamedBodyObligations(options: Options) {
     room.edits.set(edit.sequence, {
       ...edit,
       cut,
+      basis,
+      previousSequence: room.lastEditSequence,
       releaseCut:
         cut === undefined
           ? undefined
@@ -450,7 +465,41 @@ export function createNamedBodyObligations(options: Options) {
       workerAttachment: null,
       dirtyRevision: null,
     });
+    room.lastEditSequence = sequence;
     if (cut !== undefined) publishCut({ kind: "owed", cut });
+  }
+
+  function acknowledgeEdit(room: Room, edit: RendererEdit): void {
+    const { basis, cut, sequence, source, update } = edit;
+    if (basis === undefined || cut === undefined) return;
+    const retained = acknowledgedEdits.get(room.key) ?? [];
+    const last = retained.at(-1);
+    if (
+      last !== undefined &&
+      last.binding === cut.binding &&
+      last.docGuid === source.docGuid &&
+      last.attachment === source.attachment &&
+      last.sequence === edit.previousSequence &&
+      basis.authority !== undefined &&
+      last.basis.authority === basis.authority
+    ) {
+      last.updates.push(update);
+      last.cutId = cut.cutId;
+      last.sequence = sequence;
+    } else {
+      retained.push({
+        binding: cut.binding,
+        attachment: source.attachment,
+        docGuid: source.docGuid,
+        cutId: cut.cutId,
+        sequence,
+        basis,
+        updates: [update],
+      });
+      acknowledgedEdits.set(room.key, retained);
+    }
+    acknowledgedRevision += 1;
+    acknowledgedRevisions.set(room.key, acknowledgedRevision);
   }
 
   function retireEdit(room: Room, sequence: number): boolean {
@@ -621,15 +670,6 @@ export function createNamedBodyObligations(options: Options) {
       });
   }
 
-  function abandonMaterialize(room: Room): (() => void) | undefined {
-    const attempt = room.attempt;
-    room.attempt = null;
-    if (attempt === null || attempt.deferredSeed === null) return undefined;
-    const { hold } = attempt.deferredSeed;
-    attempt.deferredSeed = null;
-    return () => releaseOrphan(hold, room, attempt);
-  }
-
   function installGrant(
     room: Room,
     attempt: Attempt,
@@ -762,7 +802,7 @@ export function createNamedBodyObligations(options: Options) {
   function discardRoom(
     room: Room,
     { continuing, terminal }: { continuing: boolean; terminal: boolean },
-  ): (() => void) | undefined {
+  ): void {
     cancelLinger(room);
     // Handle disposal drops its live replica. The registry may still own
     // the exact cut references for recovery onto its successor.
@@ -775,14 +815,13 @@ export function createNamedBodyObligations(options: Options) {
     room.transferRevision = null;
     if (!continuing) room.hold = null;
     room.ending = null;
-    const release = abandonMaterialize(room);
+    room.attempt = null;
     room.desired = null;
     room.cursor += 1;
     settleAcquires(room, terminal ? "unavailable" : "awaiting-seed");
     dropDisplay(room);
     if (terminal || (!continuing && room.holders.size === 0))
       rooms.delete(room.key);
-    return release;
   }
 
   function finishMaterialize(
@@ -826,11 +865,7 @@ export function createNamedBodyObligations(options: Options) {
           submitSettlement(room, pending);
         return;
       }
-      if (
-        !hasUnadmittedEdits(room) &&
-        options.needsCarryInstall?.(room.key) !== true
-      )
-        return;
+      if (!hasUnadmittedEdits(room)) return;
     }
     const attempt: Attempt = {
       binding,
@@ -839,7 +874,6 @@ export function createNamedBodyObligations(options: Options) {
       cursor: room.cursor,
       frames: [],
       completionIds: [],
-      deferredSeed: null,
     };
     room.attempt = attempt;
     room.attempted = attempt.cursor;
@@ -860,38 +894,11 @@ export function createNamedBodyObligations(options: Options) {
         options.reportFailure(room.key, error);
       finishMaterialize(room, attempt, null);
     };
-    function finishWhenDiscovered(seed: Materialize | null): void {
-      const barrier =
-        seed !== null &&
-        seed.update !== null &&
-        roomIsCurrent(room, attempt.binding) &&
-        room.attempt === attempt
-          ? options.beforeInstall()
-          : null;
-      if (barrier === null || seed === null) {
-        finishMaterialize(room, attempt, seed);
-        return;
-      }
-      attempt.deferredSeed = seed;
-      void barrier.then(
-        () => {
-          if (attempt.deferredSeed !== seed) return;
-          attempt.deferredSeed = null;
-          finishWhenDiscovered(seed);
-        },
-        (error: unknown) => {
-          if (attempt.deferredSeed !== seed) return;
-          attempt.deferredSeed = null;
-          releaseOrphan(seed.hold, room, attempt);
-          reportFailure(error);
-        },
-      );
-      if (room.holders.size === 0) afterLastHolder(room, "immediate");
-    }
-    // A cold grant starts the lane even when legacy carry discovery is still
-    // reading another body. Only a resident seed can require carry staging.
     try {
-      void Promise.resolve(request()).then(finishWhenDiscovered, reportFailure);
+      void Promise.resolve(request()).then(
+        (seed) => finishMaterialize(room, attempt, seed),
+        reportFailure,
+      );
     } catch (error: unknown) {
       reportFailure(error);
     }
@@ -911,13 +918,10 @@ export function createNamedBodyObligations(options: Options) {
     room.desired = proof;
     room.cursor += 1;
     const pendingProof = room.attempt?.proof ?? previous;
-    const releaseDeferred =
-      pendingProof !== null && !sameProof(pendingProof, proof)
-        ? abandonMaterialize(room)
-        : undefined;
+    if (pendingProof !== null && !sameProof(pendingProof, proof))
+      room.attempt = null;
     if (proof !== null) drive(room);
     else if (room.holders.size === 0) afterLastHolder(room, "immediate");
-    releaseDeferred?.();
     publishRoomProgress(room.key);
   }
 
@@ -954,6 +958,7 @@ export function createNamedBodyObligations(options: Options) {
         submissions: new Map(),
         acquires: new Set(),
         desired: options.readProof(key),
+        lastEditSequence: null,
         displayed: null,
         hold: null,
         adoptedHold: null,
@@ -1097,11 +1102,51 @@ export function createNamedBodyObligations(options: Options) {
       if (room === undefined) return;
       let retired = false;
       for (const sequence of coverage.sequences) {
+        const edit = room.edits.get(sequence);
+        // An ACK certifies the serving peer. Its last save can still be
+        // absent at the next authority.
+        if (edit !== undefined) acknowledgeEdit(room, edit);
         retired = retireEdit(room, sequence) || retired;
       }
       if (!retired) return;
       options.onDirtyChange();
+      wakeCapture(room);
       if (room.holders.size === 0) afterLastHolder(room, "linger");
+    },
+    hasAcknowledgedCarry: () => acknowledgedEdits.size > 0,
+    acknowledgedCarryRevision: (artifactId: string | undefined) =>
+      artifactId === undefined
+        ? acknowledgedRevision
+        : (acknowledgedRevisions.get(artifactId) ?? 0),
+    readAcknowledgedCarry(
+      includes: (artifactId: string) => boolean,
+    ): readonly AcknowledgedBodyCarry[] {
+      return [...acknowledgedEdits].flatMap(([artifactId, edits]) =>
+        includes(artifactId)
+          ? edits.map(
+              ({
+                binding,
+                attachment,
+                cutId,
+                docGuid,
+                sequence,
+                basis,
+                updates,
+              }) => ({
+                binding,
+                attachment,
+                cutId,
+                artifactId,
+                source: captureRendererBodyCut(
+                  docGuid,
+                  sequence,
+                  basis,
+                  Y.mergeUpdates(updates),
+                ),
+              }),
+            )
+          : [],
+      );
     },
     binding: () => binding,
     demandBinding: () => (active && attached && workerAlive ? binding : null),
@@ -1164,7 +1209,7 @@ export function createNamedBodyObligations(options: Options) {
       attached = false;
       for (const room of rooms.values()) {
         cancelLinger(room);
-        abandonMaterialize(room)?.();
+        room.attempt = null;
         settleAcquires(room, "unavailable");
       }
       publishBindingProgress();
@@ -1212,7 +1257,7 @@ export function createNamedBodyObligations(options: Options) {
       let unreflectedOwnership = false;
       for (const room of rooms.values()) {
         cancelLinger(room);
-        abandonMaterialize(room);
+        room.attempt = null;
         room.hold = null;
         room.ending = null;
         room.desired = null;
@@ -1246,18 +1291,17 @@ export function createNamedBodyObligations(options: Options) {
     ): void {
       const previousBinding = binding;
       binding = crypto.randomUUID();
+      acknowledgedEdits.clear();
+      acknowledgedRevisions.clear();
+      acknowledgedRevision += 1;
       active = false;
       const continuing = reason === "replace";
       if (!continuing) demandContinuity = {};
       const terminal = reason === "dispose";
-      const releases: (() => void)[] = [];
-      for (const room of rooms.values()) {
-        const release = discardRoom(room, { continuing, terminal });
-        if (release !== undefined) releases.push(release);
-      }
+      for (const room of rooms.values())
+        discardRoom(room, { continuing, terminal });
       fence?.({ previousBinding, nextBinding: binding });
       if (!terminal) publishCut({ kind: "fenced", binding: previousBinding });
-      for (const release of releases) release();
       if (continuing) {
         active = true;
         for (const room of rooms.values()) {
