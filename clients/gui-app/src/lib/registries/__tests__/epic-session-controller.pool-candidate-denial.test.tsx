@@ -4,17 +4,9 @@
  * access coordinator are the real ones; only the lane transport is driven.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, waitFor } from "@testing-library/react";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
-import { EpicAccessCoordinator } from "@/providers/epic-access-coordinator";
-import {
-  getEpicSessionController,
-  type EpicSessionController,
-} from "@/lib/registries/epic-session-controller";
-import {
-  __getOpenEpicRegistryForTests,
-  type EpicSessionPresentation,
-} from "@/lib/registries/epic-session-registry";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   __setEpicRuntimeWorkerFactoryForTests,
   getEpicRuntimeWorkerFactoryOverride,
@@ -22,29 +14,29 @@ import {
 import {
   defaultTestEpicSessionEnvironment,
   installTestEpicSessionEnvironment,
-  openTestEpicTab,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import {
   assertPoolTaskLanes,
   assertTestFixture,
-  COMPLETE_TEST_LANE_MANIFEST,
-  installPoolTaskTransportSpy,
   poolStateLaneSnapshot,
   poolStatusLaneSnapshot,
   type CapturedPoolTaskSession,
-  type PoolTaskTransportSpy,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
+import {
+  openPoolTab,
+  recordPresentations,
+} from "@/lib/registries/test-support/pool-task-tab-fixture";
 
 const EPIC_ID = "epic-pool-candidate-denial";
 const TAB_ID = "tab-pool-candidate-denial";
 const TAB_NAME = "Synthetic task";
+const TAB = { epicId: EPIC_ID, tabId: TAB_ID, tabName: TAB_NAME };
 const FIRST_EPOCH = "candidate-denial-epoch-1";
 const NEXT_EPOCH = "candidate-denial-epoch-2";
 
@@ -124,43 +116,6 @@ function reportLoss(
   });
 }
 
-/** Every presentation the tab was given while it was open. */
-function recordPresentations(
-  controller: EpicSessionController,
-): EpicSessionPresentation["kind"][] {
-  const kinds: EpicSessionPresentation["kind"][] = [];
-  stopObserving.push(
-    controller.subscribe(() => {
-      if (!useEpicCanvasStore.getState().openTabOrder.includes(TAB_ID)) return;
-      kinds.push(controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind);
-    }),
-  );
-  return kinds;
-}
-
-function openPoolTab(): {
-  readonly controller: EpicSessionController;
-  readonly spy: PoolTaskTransportSpy;
-} {
-  const controller = getEpicSessionController();
-  const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
-  // No computer is listed, so the pool serves the task.
-  mountTestSelectionAuthority({ hosts: [] });
-  openTestEpicTab(TAB_ID, EPIC_ID, TAB_NAME);
-  // The access coordinator closes what the strip layout holds.
-  const ref = { kind: "epic" as const, id: TAB_ID };
-  useTabsStore.setState({
-    version: 2,
-    items: [{ kind: "tab", id: `tab:epic:${TAB_ID}`, ref }],
-    activeItemId: `tab:epic:${TAB_ID}`,
-    stripOrder: [ref],
-    systemTabs: { history: null, settings: null },
-  });
-  render(<EpicAccessCoordinator />);
-  controller.attachSurface(EPIC_ID, TAB_ID);
-  return { controller, spy };
-}
-
 describe("a pool task loss reported to a session still being built", () => {
   let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
 
@@ -195,7 +150,7 @@ describe("a pool task loss reported to a session still being built", () => {
     "closes the tab with its toast when a replacement is $loss",
     async ({ loss, message }) => {
       const registry = __getOpenEpicRegistryForTests();
-      const { controller, spy } = openPoolTab();
+      const { controller, spy } = openPoolTab(TAB);
       await waitFor(() => expect(spy.sessions).toHaveLength(1));
       const outgoing = spy.sessions.at(0);
       assertPoolTaskLanes(outgoing, "expected the outgoing pool lanes");
@@ -208,7 +163,7 @@ describe("a pool task loss reported to a session still being built", () => {
       await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
       const outgoingHandle = registry.peek(EPIC_ID);
       assertTestFixture(outgoingHandle, "expected the mounted pool handle");
-      const presented = recordPresentations(controller);
+      const presented = recordPresentations(controller, TAB, stopObserving);
       const mountedReplacements = new Set<OpenEpicStoreHandle>();
       stopObserving.push(
         registry.subscribe(() => {
@@ -279,8 +234,8 @@ describe("a pool task loss reported to a session still being built", () => {
           if (handle !== null) mounted.push(handle);
         }),
       );
-      const { controller, spy } = openPoolTab();
-      const presented = recordPresentations(controller);
+      const { controller, spy } = openPoolTab(TAB);
+      const presented = recordPresentations(controller, TAB, stopObserving);
 
       await waitFor(() => {
         expect(spy.sessions).toHaveLength(1);
