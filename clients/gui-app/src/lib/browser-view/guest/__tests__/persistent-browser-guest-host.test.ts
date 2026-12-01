@@ -22,6 +22,10 @@ import {
   startPersistentBrowserGuestHost,
 } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
+import {
+  __resetDocumentVisibilitySubscribersForTests,
+  setDesktopWindowOnScreen,
+} from "@/lib/dom/document-visibility";
 import type { BrowserViewGuestMountRequested } from "@traycer-clients/shared/platform/browser-view";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 
@@ -228,6 +232,7 @@ afterEach(() => {
   guestResizeObservers.length = 0;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  __resetDocumentVisibilitySubscribersForTests();
 });
 
 /**
@@ -1388,6 +1393,15 @@ describe("persistent browser guest host", () => {
       expect(wrapper.getAttribute("data-browser-guest-state")).toBe(
         "presented",
       );
+    });
+
+    it("re-hides a presented guest whose window the shell reports off screen while its document still reads visible", () => {
+      setDocumentVisibility("visible");
+      setDesktopWindowOnScreen(false);
+
+      const { seen } = releaseHeldPresentedGuest();
+
+      expect(seen).toEqual(["hidden"]);
     });
 
     it("re-hides a presented guest whose window is hidden when its hold is released", () => {
