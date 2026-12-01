@@ -2266,8 +2266,9 @@ describe("HostOverviewPanel — a manual activate open during the held gate spen
  *   today's toast. An unkeyed `RetryableTransportError`, a transport failure
  *   carrying a verdict, an unmarked host error, an abort before the send,
  *   which stays silent, and a session its caller closed before the request
- *   left. That last one is the same class as an unattested drop, so today's
- *   toast is still the "No reply came back…" notice, and not the watching line.
+ *   left. That last one shares the class of an unattested drop; the never-sent
+ *   mark is what puts it on this side, so its toast is the pre-send line
+ *   under `host-transport-notice`.
  *
  * THE BARRIER is the mutation cache. `onMutate` arms the latch before the
  * request goes out, so "still armed" is true until `onError` has run —
@@ -2784,17 +2785,17 @@ describe("update dispatch onError — mayHaveReachedHost decides the latch and t
       await expectUnknownDispatch(call, dispatchedAbort(call.method));
     });
 
-    it(`${call.method} — session closed before the request left: latch released, no refresh, no-reply notice`, async () => {
+    it(`${call.method} — session closed before the request left: latch released, no refresh, never-received toast`, async () => {
       const thrown = closedBeforeSend(call.method);
       const result = await dispatchAndSettle(call, thrown);
       expectDeliveredClass(result.settledError, thrown);
       expect(mayHaveReachedHost(result.settledError)).toBe(false);
       expect(latch()).toBeNull();
-      expect(toast).toHaveBeenCalledWith(UNKNOWN_OUTCOME_NOTICE, {
-        id: "host-transport-notice-unknown",
-        description: undefined,
+      expect(toast).toHaveBeenCalledWith(PRE_SEND_TOAST, {
+        id: "host-transport-notice",
       });
       expect(raisedToastMessages()).not.toContain(WATCHING_TOAST);
+      expect(raisedToastMessages()).not.toContain(UNKNOWN_OUTCOME_NOTICE);
       expect(result.hostStatusInvalidatedAfterDispatch).toBe(false);
       expect(result.statusCalls()).toBe(result.statusCallsBeforeDispatch);
     });

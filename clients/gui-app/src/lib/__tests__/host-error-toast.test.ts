@@ -44,6 +44,7 @@ import {
   toastSendRefusal,
   toastFromHostErrorWithDetail,
   toastUnknownOutcomeAfterRefusedRetry,
+  isUnknownOutcomeTransportFailure,
   HOST_UNSUPPORTED_MESSAGE,
 } from "@/lib/host-error-toast";
 import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
@@ -58,6 +59,10 @@ import {
   RetryableTransportError,
   mayHaveReachedHost,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  markMayHaveReachedHost,
+  markNeverSent,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   fatalDoorRefusal,
   POOL_DOOR_HOST_ID,
@@ -877,6 +882,102 @@ describe("transport-class causes never reach a reportable toast", () => {
     expect(state.byId[state.orderedIds[0]]).toMatchObject({
       detail: "Host access was revoked",
     });
+  });
+
+  const NEVER_RECEIVED =
+    "That didn't go through — the Traycer host never received it.";
+  const NO_REPLY =
+    "No reply came back from the Traycer host, so this may or may not have gone through.";
+
+  function closedBeforeSend(): HostTransportFailureError {
+    const error = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "Remote session is closed",
+      requestId: "req-closed-before-send",
+      method: "epic.deleteChat",
+      fatalDetails: null,
+    });
+    markNeverSent(error);
+    return error;
+  }
+
+  it("says a session closed before the request left never received it", () => {
+    toastFromHostError(closedBeforeSend(), "Couldn't delete.");
+
+    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe(NEVER_RECEIVED);
+    expect(vi.mocked(toast).mock.calls[0]?.[1]).toEqual({
+      id: "host-transport-notice",
+    });
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("keeps the no-reply line for an unmarked post-send drop", () => {
+    toastFromHostError(transportFailure("epic.deleteChat"), "Couldn't delete.");
+
+    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe(NO_REPLY);
+    expect(vi.mocked(toast).mock.calls[0]?.[1]).toEqual({
+      id: "host-transport-notice-unknown",
+      description: undefined,
+    });
+  });
+
+  it("keeps the verdict when a never-sent transport failure carries one", () => {
+    useAppLocalNotificationsStore.getState().activateIdentity("user-1");
+    const error = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "Remote session is closed",
+      requestId: "req-closed-verdict",
+      method: "epic.list",
+      fatalDetails: {
+        code: "UNAUTHORIZED",
+        reason: "The protocol no longer matches",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+    });
+    markNeverSent(error);
+
+    toastFromHostError(error, "Couldn't load epics.");
+
+    expect(toast).not.toHaveBeenCalled();
+    expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe(
+      "The protocol no longer matches",
+    );
+  });
+
+  it("isUnknownOutcomeTransportFailure reads a session closed before send as known", () => {
+    expect(isUnknownOutcomeTransportFailure(closedBeforeSend())).toBe(false);
+  });
+
+  it("isUnknownOutcomeTransportFailure reads an unmarked post-send drop as unknown", () => {
+    expect(
+      isUnknownOutcomeTransportFailure(transportFailure("epic.list")),
+    ).toBe(true);
+  });
+
+  it("isUnknownOutcomeTransportFailure reads a plain error marked sent as unknown", () => {
+    const error = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "the session ended with the request pending",
+      requestId: "req-sent-plain",
+      method: "epic.deleteChat",
+      fatalDetails: null,
+    });
+    markMayHaveReachedHost(error);
+    expect(isUnknownOutcomeTransportFailure(error)).toBe(true);
+  });
+
+  it("isUnknownOutcomeTransportFailure reads an abort after dispatch as known", () => {
+    expect(
+      isUnknownOutcomeTransportFailure(
+        new HostRequestAbortedError({
+          message: "aborted after send",
+          requestId: "req-abort-dispatched",
+          method: "epic.list",
+          mayHaveDispatched: true,
+        }),
+      ),
+    ).toBe(false);
   });
 
   it("stays completely silent for an aborted request", () => {

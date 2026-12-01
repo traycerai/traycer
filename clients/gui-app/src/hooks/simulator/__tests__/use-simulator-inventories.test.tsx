@@ -54,7 +54,31 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostClient: () => hostBindingMock.current?.hostClient ?? null,
 }));
 
-import { useSimulatorInstanceOpen } from "@/hooks/simulator/use-simulator-instance-open";
+vi.mock("sonner", () => {
+  const base = vi.fn();
+  return {
+    toast: Object.assign(base, {
+      error: vi.fn(),
+      success: vi.fn(),
+    }),
+  };
+});
+
+import { toast } from "sonner";
+import {
+  HostRpcError,
+  HostTransportFailureError,
+  RetryableTransportError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import { markNeverSent } from "@traycer/protocol/host-transport/remote/rpc-types";
+import {
+  useSimulatorInstanceOpen,
+  type SimulatorInstanceOpenArgs,
+} from "@/hooks/simulator/use-simulator-instance-open";
+import {
+  resetSimulatorPendingOpensForTests,
+  useSimulatorPendingOpensStore,
+} from "@/stores/epics/simulator-pending-opens-store";
 import { useSimulatorInventories } from "@/hooks/simulator/use-simulator-inventories";
 import { useSimulatorCatalogActions } from "@/hooks/simulator/use-simulator-catalog-actions";
 import {
@@ -86,6 +110,9 @@ const LIST: SimulatorListResponse = {
 
 /** Whether an agent still holds the instance; a close is what ends that. */
 const agentHolds = { on: true };
+
+/** When set, `simulator.open` rejects with this error instead of answering. */
+const openFailure = { current: null as HostRpcError | null };
 
 /**
  * Whether the device powered off between the fetcher's two round trips - its
@@ -163,7 +190,12 @@ function buildSpine(args: { readonly reachable: () => boolean }): {
         agentHolds.on = false;
         return record("simulator.close", { closed: 1 });
       },
-      "simulator.open": () => record("simulator.open", OPENED),
+      "simulator.open": () => {
+        record("simulator.open", null);
+        const failure = openFailure.current;
+        if (failure !== null) throw failure;
+        return OPENED;
+      },
       "config.simulator.set": () =>
         record("config.simulator.set", { enabled: false, idleMinutes: 15 }),
       "simulator.shutdown": (params) =>
@@ -314,6 +346,8 @@ afterEach(() => {
   hostBindingMock.current = null;
   agentHolds.on = true;
   poweredOff.on = false;
+  openFailure.current = null;
+  resetSimulatorPendingOpensForTests();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   vi.clearAllMocks();
 });
@@ -648,5 +682,115 @@ describe("useSimulatorInventories", () => {
     await waitFor(() => {
       expect(reads()).toBe(2);
     });
+  });
+});
+
+const NEVER_RECEIVED =
+  "That didn't go through — the Traycer host never received it.";
+
+const OPEN_TARGET = {
+  simulatorId: "udid-1",
+  platform: "ios",
+  name: "iPhone 17",
+  version: "26.0",
+} as const;
+
+function markedOpenFailure(): HostTransportFailureError {
+  const error = new HostTransportFailureError({
+    code: "RPC_ERROR",
+    message: "Remote session is closed",
+    requestId: "req-open",
+    method: "simulator.open",
+    fatalDetails: null,
+  });
+  markNeverSent(error);
+  return error;
+}
+
+function droppedOpenFailure(): HostTransportFailureError {
+  return new HostTransportFailureError({
+    code: "RPC_ERROR",
+    message: "socket closed",
+    requestId: "req-open",
+    method: "simulator.open",
+    fatalDetails: null,
+  });
+}
+
+function preSendOpenFailure(): RetryableTransportError {
+  return new RetryableTransportError({
+    code: "RPC_ERROR",
+    message: "Remote session is not ready",
+    requestId: "req-open",
+    method: "simulator.open",
+    fatalDetails: null,
+    replaySafetyFromKey: false,
+  });
+}
+
+describe("useSimulatorInstanceOpen when the open fails", () => {
+  function renderOpen() {
+    return renderHook(() => useSimulatorInstanceOpen(EPIC_ID), {
+      wrapper: wrapper(),
+    });
+  }
+
+  function boot(failure: HostRpcError) {
+    negotiateV11();
+    const { spine } = buildSpine({ reachable: () => true });
+    hostBindingMock.current = { hostClient: spine };
+    openFailure.current = failure;
+    return renderOpen();
+  }
+
+  function ask(open: (args: SimulatorInstanceOpenArgs) => void): void {
+    open({
+      hostId: HOST_ID,
+      target: OPEN_TARGET,
+      instance: "auto",
+      place: () => undefined,
+    });
+  }
+
+  it("removes the pending open and toasts when the session was closed before the open left", async () => {
+    const { result } = boot(markedOpenFailure());
+    act(() => {
+      ask(result.current.open);
+    });
+    await waitFor(() => {
+      expect(useSimulatorPendingOpensStore.getState().byRequestId).toEqual({});
+    });
+    expect(toast).toHaveBeenCalledWith(NEVER_RECEIVED, {
+      id: "host-transport-notice",
+    });
+  });
+
+  it("removes the pending open and toasts when the open never became ready", async () => {
+    const { result } = boot(preSendOpenFailure());
+    act(() => {
+      ask(result.current.open);
+    });
+    await waitFor(() => {
+      expect(useSimulatorPendingOpensStore.getState().byRequestId).toEqual({});
+    });
+    expect(toast).toHaveBeenCalledWith(NEVER_RECEIVED, {
+      id: "host-transport-notice",
+    });
+  });
+
+  it("keeps the pending open with answerLost when the answer was dropped", async () => {
+    const { result } = boot(droppedOpenFailure());
+    act(() => {
+      ask(result.current.open);
+    });
+    await waitFor(() => {
+      const rows = Object.values(
+        useSimulatorPendingOpensStore.getState().byRequestId,
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.answerLost).toBe(true);
+    });
+    expect(toast).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });

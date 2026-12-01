@@ -26,6 +26,10 @@ import {
   RetryableTransportError,
 } from "../../../../shared/host-transport/host-messenger";
 import { RetryEpisodeOutcomeUnknownError } from "../../../../shared/host-transport/retrying-messenger";
+import {
+  markMayHaveReachedHost,
+  markNeverSent,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import { createCliCredentialsStore } from "../../store/credentials-store";
 import type {
   CredentialsMutationStore,
@@ -1630,12 +1634,33 @@ describe("callHostRpc", () => {
     });
   });
 
-  // RetryableTransportError is a subclass of HostTransportFailureError, and it
-  // is the transport's own statement that sending again is safe - either
-  // nothing was dispatched or the host is deduplicating a negotiated key. That
-  // is precisely what HOST_UNREACHABLE means, so it stays there and must not
-  // follow its parent class to the unknown-outcome code.
-  it("keeps a RetryableTransportError on HOST_UNREACHABLE, where a retry is safe", async () => {
+  // `replaySafetyFromKey: false` is the transport's statement that nothing was
+  // dispatched, which is what HOST_UNREACHABLE means. `true` is a keyed request
+  // that was already sent: a rerun of the command mints a new key, so the host
+  // deduplicates nothing and the outcome stays unknown.
+  it("keeps an unkeyed RetryableTransportError on HOST_UNREACHABLE", async () => {
+    await expect(
+      toAgentCliError(
+        Promise.reject(
+          new RetryableTransportError({
+            code: "RPC_ERROR",
+            message: "WebSocket frame timed out after 15000ms",
+            requestId: "r1",
+            method: METHOD,
+            fatalDetails: null,
+            replaySafetyFromKey: false,
+          }),
+        ),
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UNREACHABLE,
+      message: "WebSocket frame timed out after 15000ms",
+      details: null,
+      exitCode: 1,
+    });
+  });
+
+  it("maps a keyed RetryableTransportError to HOST_REQUEST_OUTCOME_UNKNOWN, because a rerun mints a new key", async () => {
     await expect(
       toAgentCliError(
         Promise.reject(
@@ -1650,8 +1675,44 @@ describe("callHostRpc", () => {
         ),
       ),
     ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+      message:
+        "traycer: WebSocket frame timed out after 15000ms - the request was sent and the host may have carried it out; check before sending it again.",
+      details: null,
+      exitCode: 1,
+    });
+  });
+
+  it("maps a session closed before the request left to HOST_UNREACHABLE", async () => {
+    const error = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "Remote session is closed",
+      requestId: "r1",
+      method: METHOD,
+      fatalDetails: null,
+    });
+    markNeverSent(error);
+    await expect(toAgentCliError(Promise.reject(error))).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_UNREACHABLE,
-      message: "WebSocket frame timed out after 15000ms",
+      message: "Remote session is closed",
+      details: null,
+      exitCode: 1,
+    });
+  });
+
+  it("maps a plain error marked as sent to HOST_REQUEST_OUTCOME_UNKNOWN", async () => {
+    const error = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "the session ended with the request pending",
+      requestId: "r1",
+      method: METHOD,
+      fatalDetails: null,
+    });
+    markMayHaveReachedHost(error);
+    await expect(toAgentCliError(Promise.reject(error))).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+      message:
+        "traycer: the session ended with the request pending - the request was sent and the host may have carried it out; check before sending it again.",
       details: null,
       exitCode: 1,
     });
