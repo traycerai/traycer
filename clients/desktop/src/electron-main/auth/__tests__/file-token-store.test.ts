@@ -19,6 +19,7 @@ import {
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import type { IpcMainInvokeEvent } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sandboxHome } from "../../__tests__/sandbox-home";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
@@ -274,18 +275,23 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     const admissions = new DesktopStateAdmissions(session);
     const disposeFns: Array<() => void> = [];
     const fanOuts: Array<{ channel: string; payload: unknown }> = [];
+    const invokes = new Map<
+      string,
+      (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown
+    >();
+    const window = { windowId: "watch-window" };
     registerDesktopStateIpc(
       {
         authSession: session,
         authTokenStore: store,
         disposeFns,
         windowRegistry: {
-          getRecordById: () => null,
-          getRecordByWebContentsId: () => null,
+          getRecordById: () => window,
+          getRecordByWebContentsId: () => window,
           on: () => undefined,
           off: () => undefined,
         },
-        handleInvoke: () => undefined,
+        handleInvoke: (channel, handler) => invokes.set(channel, handler),
         fanOut: (channel, payload) => fanOuts.push({ channel, payload }),
         safeSendToWindow: () => false,
       },
@@ -299,6 +305,13 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       session,
       state,
       fanOuts,
+      admissions,
+      invoke(channel: string, payload: unknown) {
+        const handle = invokes.get(channel);
+        if (handle === undefined) throw new Error(`missing handler ${channel}`);
+        const event = { sender: { id: 1 } } as IpcMainInvokeEvent;
+        return handle(event, payload);
+      },
       readAccount() {
         return state.loadAccount({
           requestId: "read-a-picks",
@@ -448,6 +461,192 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       expect((await read(reopened()))?.records[fixture.key]?.value).toEqual(
         nextPick,
       );
+    },
+  );
+
+  it.each([
+    "switch and logout",
+    "replacement observed",
+    "replacement load first",
+  ] as const)(
+    "reconciles a coalesced credential history (%s)",
+    async (scenario) => {
+      const writer = makeStore();
+      const a1 = "watch-history-original";
+      const b = {
+        id: "other-user",
+        email: "other@example.test",
+        name: "Other",
+      };
+      await writer.signIn(
+        { token: a1, refreshToken: "fixture-refresh" },
+        IDENTITY,
+      );
+      const captured =
+        Promise.withResolvers<(event: string, filename: string) => void>();
+      const watcher = new FileTokenStore({
+        environment: ENVIRONMENT,
+        authnBaseUrl: AUTHN_BASE_URL,
+        watchImpl: (directory, listener) => {
+          captured.resolve(listener);
+          return watch(directory, () => undefined);
+        },
+      });
+      stores.push(watcher);
+      expect((await watcher.get())?.token).toBe(a1);
+      const fixture = await registerAccountRetirement(watcher, a1, undefined);
+      try {
+        const oldAdmission = fixture.admissions.current().admissionId;
+        const initialLoad = await fixture.invoke(
+          RunnerHostInvoke.desktopStateLoadAccount,
+          {
+            requestId: "old-view",
+            admissionId: oldAdmission,
+            accountId: IDENTITY.id,
+            importReport: { kind: "complete", values: {} },
+            emailImport: null,
+          },
+        );
+        expect(initialLoad).toMatchObject({
+          kind: "loaded",
+          records: { [fixture.key]: { value: fixture.picks } },
+        });
+        const path = (id: string) =>
+          join(
+            homeDir,
+            "desktop-state",
+            `composer-run-settings.${createHash("sha256").update(id).digest("hex").slice(0, 16)}.json`,
+          );
+        const bPick = { version: 1, state: { harness: "saved-b-pick" } };
+        await fixture.state.setItem({
+          requestId: "seed-other-account",
+          id: { key: fixture.key, accountId: b.id },
+          value: bPick,
+        });
+        await fixture.state.flush();
+        expect(existsSync(path(b.id))).toBe(true);
+        if (scenario === "switch and logout") {
+          await writer.signIn(
+            { token: "watch-history-b", refreshToken: "new-refresh" },
+            b,
+          );
+          await writer.delete();
+        } else {
+          await writer.delete();
+          await writer.signIn(
+            { token: "watch-history-a2", refreshToken: "new-refresh" },
+            IDENTITY,
+          );
+        }
+        if (scenario !== "replacement load first") {
+          const next = Promise.withResolvers<TokenStoreChange>();
+          const stop = watcher.subscribe(next.resolve);
+          try {
+            const deliver = await captured.promise;
+            deliver("change", basename(credentialsPath()));
+            expect((await next.promise).present).toBe(
+              scenario !== "switch and logout",
+            );
+            await fixture.state.flush();
+          } finally {
+            stop();
+          }
+        }
+
+        if (scenario === "switch and logout") {
+          expect(fixture.session.get().status).toBe("signed-out");
+          expect(existsSync(path(IDENTITY.id))).toBe(true);
+          expect(existsSync(path(b.id))).toBe(false);
+          expect(
+            fixture.fanOuts.some(
+              (event) => event.channel === RunnerHostEvent.authAccountRetired,
+            ),
+          ).toBe(false);
+          expect(
+            (await fixture.readAccount())?.records[fixture.key]?.value,
+          ).toEqual(fixture.picks);
+          return;
+        }
+        if (scenario === "replacement observed") {
+          expect(existsSync(path(IDENTITY.id))).toBe(false);
+        }
+        const replacement = {
+          status: "signed-in",
+          token: "watch-history-a2",
+          profile: {
+            userId: IDENTITY.id,
+            userName: IDENTITY.name,
+            email: IDENTITY.email,
+          },
+          credentialVersion: 0,
+        } as const;
+        expect(
+          fixture.session.setVerified(
+            replacement,
+            fixture.session.beginCredentialSet(replacement),
+          ),
+        ).toBe(true);
+        const load = async (): Promise<unknown> =>
+          await fixture.invoke(RunnerHostInvoke.desktopStateLoadAccount, {
+            requestId: "replacement-load",
+            admissionId: fixture.admissions.current().admissionId,
+            accountId: IDENTITY.id,
+            importReport: { kind: "complete", values: {} },
+            emailImport: null,
+          });
+        const first = await load();
+        const current =
+          typeof first === "object" &&
+          first !== null &&
+          "kind" in first &&
+          first.kind === "stale"
+            ? await load()
+            : first;
+        expect(current).toMatchObject({
+          kind: "loaded",
+          records: { [fixture.key]: { value: null } },
+        });
+        expect(fixture.admissions.current().admissionId).toBeGreaterThan(
+          oldAdmission,
+        );
+        await expect(
+          fixture.invoke(RunnerHostInvoke.desktopStateSetItem, {
+            requestId: "departed-view-edit",
+            admissionId: oldAdmission,
+            id: { key: fixture.key, accountId: IDENTITY.id },
+            value: fixture.picks,
+          }),
+        ).rejects.toThrow(/not bound under this admission/);
+        const newPick = { version: 1, state: { harness: "replacement-pick" } };
+        await fixture.invoke(RunnerHostInvoke.desktopStateSetItem, {
+          requestId: "replacement-edit",
+          admissionId: fixture.admissions.current().admissionId,
+          id: { key: fixture.key, accountId: IDENTITY.id },
+          value: newPick,
+        });
+        await fixture.state.flush();
+
+        const fresh = new DesktopStateService({
+          directory: join(homeDir, "desktop-state"),
+          routes: DESKTOP_STATE_ROUTES,
+          fs: nodeDesktopStateFs,
+          clock: new FakeClock(0),
+          logger: new RecordingLogger(),
+          readAccountRetirements: () => watcher.readAccountRetirements(),
+        });
+        const read = await fresh.loadAccount({
+          requestId: "replacement-after-restart",
+          accountId: IDENTITY.id,
+          importReport: { kind: "complete", values: {} },
+          emailImport: null,
+          admit: () => true,
+          stillAdmitted: () => true,
+        });
+        expect(read?.records[fixture.key]?.value).toEqual(newPick);
+        expect(existsSync(path(b.id))).toBe(true);
+      } finally {
+        await fixture.dispose();
+      }
     },
   );
 
@@ -1476,7 +1675,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           };
           deliver();
           await vi.waitFor(() => expect(attempts).toHaveLength(1));
-          expect(readOrder).toEqual(["wal", "absence", "wal"]);
+          expect(readOrder.slice(0, 3)).toEqual(["wal", "absence", "wal"]);
           expect(changes).toEqual([]);
           expect(fixture.session.get().token).toBe(token);
 
@@ -1492,9 +1691,12 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
               status: "signed-in",
               token,
             });
-            const saved = await fixture.readAccount();
-            expect(saved?.records[fixture.key]?.value).toEqual(fixture.picks);
-            expect(saved?.retiredKeys).not.toContain(fixture.key);
+            // The watcher still can't classify the absence. A separate
+            // account admission can read the committed receipt and clear its files.
+            const retired = await fixture.readAccount();
+            expect(retired?.records[fixture.key]?.value).toBeNull();
+            expect(retired?.retiredKeys).toContain(fixture.key);
+            expect(fixture.session.get().token).toBe(token);
           } else {
             await vi.waitFor(() => {
               expect(fixture.session.get()).toMatchObject({

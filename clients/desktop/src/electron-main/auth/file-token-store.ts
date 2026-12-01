@@ -130,6 +130,10 @@ export class FileTokenStore {
   private readonly credentialsBasename: string;
   private readonly listeners = new Set<ChangeListener>();
   private readonly removalListeners = new Set<RemovalListener>();
+  private readonly absenceListeners = new Set<DiscardListener>();
+  private readonly retirementListeners = new Set<
+    (receipts: readonly CredentialAccountRetirement[] | null) => void
+  >();
   private readonly discardListeners = new Set<DiscardListener>();
   // In-process serialization of the owning-store mutations. The file lock is the
   // real cross-process guarantee (§3); this just keeps a single main process
@@ -434,17 +438,26 @@ export class FileTokenStore {
     const previous = this.fileIdentity;
     if (
       observation.kind !== "unavailable" &&
-      this.rememberFile(observation.file, revision) &&
-      observation.kind === "absent" &&
-      previous !== null
+      this.rememberFile(observation.file, revision)
     ) {
-      const receipt = observation.accountRetirement;
-      this.publishRemoval(
-        receipt?.accountHash === credentialAccountHash(previous.accountId)
-          ? { ...previous, accountRetirement: receipt }
-          : previous,
-        null,
-      );
+      this.publishAccountRetirements(observation.accountRetirements);
+      if (observation.kind === "absent" && previous !== null) {
+        const receipt = observation.accountRetirement;
+        if (receipt === undefined) {
+          this.publishRemoval(previous, null);
+        } else if (
+          receipt.accountHash === credentialAccountHash(previous.accountId)
+        ) {
+          this.publishRemoval(
+            { ...previous, accountRetirement: receipt },
+            null,
+          );
+        } else {
+          // The empty file ends our auth view. The WAL names a different
+          // retirement, which was delivered separately by hash.
+          for (const listener of this.absenceListeners) listener(previous);
+        }
+      }
     }
     const file = observation.served;
     this.revision += 1;
@@ -484,8 +497,11 @@ export class FileTokenStore {
       ) {
         throw new Error("credentials file is unavailable");
       }
-      if (observation.kind === "present") {
-        this.rememberFile(observation.file, revision);
+      if (
+        observation.kind === "present" &&
+        this.rememberFile(observation.file, revision)
+      ) {
+        this.publishAccountRetirements(observation.accountRetirements);
       }
       return observation.served;
     });
@@ -746,6 +762,28 @@ export class FileTokenStore {
     };
   }
 
+  private publishAccountRetirements(
+    receipts: readonly CredentialAccountRetirement[] | undefined,
+  ): void {
+    for (const listener of this.retirementListeners) listener(receipts ?? null);
+  }
+
+  onCredentialAbsent(listener: DiscardListener): () => void {
+    this.absenceListeners.add(listener);
+    return () => {
+      this.absenceListeners.delete(listener);
+    };
+  }
+
+  onAccountRetirements(
+    listener: (receipts: readonly CredentialAccountRetirement[] | null) => void,
+  ): () => void {
+    this.retirementListeners.add(listener);
+    return () => {
+      this.retirementListeners.delete(listener);
+    };
+  }
+
   private rememberFile(
     file: StoredCredentials | null,
     revision: number,
@@ -873,6 +911,8 @@ export class FileTokenStore {
     this.store.dispose();
     this.listeners.clear();
     this.removalListeners.clear();
+    this.absenceListeners.clear();
+    this.retirementListeners.clear();
     this.discardListeners.clear();
     this.signInOwners.clear();
     this.lastSignIn = null;

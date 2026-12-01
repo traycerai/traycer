@@ -399,8 +399,11 @@ export class DesktopStateService {
   private readonly scopedDeletes: ScopedDelete[] = [];
   private heldAccountScans: DesktopStateAccountLoad[] = [];
   private readonly accountFences = new Map<string, string>();
-  private startupRetirements: readonly CredentialAccountRetirement[] | null =
-    null;
+  private accountEvidenceUnavailable = false;
+  private accountObservation = 0;
+  private accountRead: Promise<void> | null = null;
+  private accountReadRetry: DesktopStateTimer | null = null;
+  private readonly retirementListeners = new Set<(hash: string) => void>();
   private heldDeviceScan: {
     readonly values: Readonly<Record<string, string>>;
     readonly requestId: string;
@@ -448,10 +451,18 @@ export class DesktopStateService {
 
   /** Read every file. Runs once, as the first turn, before any window exists. */
   load(): Promise<void> {
-    this.loaded ??= this.turn(async () => {
-      await this.loadFiles();
-      this.loadDone = true;
-    });
+    if (this.loaded === null) {
+      this.loaded = this.turn(async () => {
+        await this.loadFiles();
+        this.loadDone = true;
+      });
+      void this.refreshAccountRetirements().catch((error: unknown) => {
+        this.options.logger.warn(
+          "[desktop-state] could not reconcile account retirements",
+          { error },
+        );
+      });
+    }
     return this.loaded;
   }
 
@@ -532,6 +543,7 @@ export class DesktopStateService {
   ): Promise<DesktopStateAccountRecords | null> {
     const arrivedAt = this.options.clock.now();
     await this.load();
+    await this.refreshAccountRetirements();
     const decided = Promise.withResolvers<boolean>();
     const discovered = Promise.withResolvers<void>();
     discovered.promise.catch(() => undefined);
@@ -917,9 +929,6 @@ export class DesktopStateService {
       }
       const previous = recovered?.cutoffs ?? this.ledger.cutoffs;
       const accountRetirements = new Map(previous.accountRetirements);
-      for (const receipt of this.startupRetirements ?? []) {
-        accountRetirements.set(receipt.accountHash, receipt.id);
-      }
       for (const { account } of this.scopedDeletes) {
         if (account?.receipt !== undefined)
           accountRetirements.set(account.hash, account.receipt);
@@ -964,7 +973,6 @@ export class DesktopStateService {
     this.ledger.blocked = false;
     this.startupNames = [];
     this.heldAccountScans.length = 0;
-    this.startupRetirements = [];
     this.heldDeviceScan = null;
     for (const unit of this.records.values()) {
       // Until a by-name read, an unlisted bucket still owns no file.
@@ -980,9 +988,158 @@ export class DesktopStateService {
       this.releaseAccountFence(deletion);
   }
 
+  /** A newly observed receipt invalidates any admission that could predate it. */
+  onAccountRetirement(listener: (hash: string) => void): () => void {
+    this.retirementListeners.add(listener);
+    return () => {
+      this.retirementListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Apply a coherent watcher snapshot before clients can adopt the credential
+   * that followed it. The synchronous fences cover an already-bound window.
+   */
+  observeAccountRetirements(
+    receipts: readonly CredentialAccountRetirement[] | null,
+  ): Promise<void> {
+    this.accountObservation += 1;
+    if (receipts === null) {
+      this.holdAccountEvidence();
+      return Promise.resolve();
+    }
+    return this.reconcileAccountRetirements(receipts);
+  }
+
+  /** Admission also checks the WAL when the watcher has not delivered yet. */
+  private refreshAccountRetirements(): Promise<void> {
+    const read = this.options.readAccountRetirements;
+    if (read === undefined) return Promise.resolve();
+    if (this.accountRead !== null) return this.accountRead;
+    const observation = this.accountObservation;
+    this.accountRead = Promise.resolve()
+      .then(read)
+      .then(
+        async (receipts) => {
+          if (observation === this.accountObservation) {
+            await this.reconcileAccountRetirements(receipts);
+          }
+        },
+        () => {
+          if (observation !== this.accountObservation) return;
+          this.accountObservation += 1;
+          this.holdAccountEvidence();
+        },
+      )
+      .finally(() => {
+        this.accountRead = null;
+      });
+    return this.accountRead;
+  }
+
+  private holdAccountEvidence(): void {
+    if (!this.accountEvidenceUnavailable) {
+      this.options.logger.warn(
+        "[desktop-state] could not read account retirements; using account defaults",
+        null,
+      );
+    }
+    this.accountEvidenceUnavailable = true;
+    this.accountReadRetry ??= this.options.clock.schedule(
+      RETRY_DELAYS_MS[0] ?? 1_000,
+      () => {
+        this.accountReadRetry = null;
+        void this.refreshAccountRetirements().catch((error: unknown) => {
+          this.options.logger.warn(
+            "[desktop-state] could not reconcile account retirements",
+            { error },
+          );
+        });
+      },
+    );
+  }
+
+  private async reconcileAccountRetirements(
+    receipts: readonly CredentialAccountRetirement[],
+  ): Promise<void> {
+    const observation = this.accountObservation;
+    this.accountReadRetry?.cancel();
+    this.accountReadRetry = null;
+    const pending = receipts.filter(({ accountHash: hash, id }) => {
+      if (this.knownReceipt(hash, id)) return false;
+      this.accountFences.set(hash, id);
+      for (const listener of this.retirementListeners) listener(hash);
+      return true;
+    });
+    if (pending.length === 0 && !this.accountEvidenceUnavailable) return;
+    const loaded = this.load();
+    await this.turn(async () => {
+      await loaded;
+      for (const { accountHash: hash, id } of pending) {
+        if (this.accountFences.get(hash) !== id) continue;
+        const deletion: ScopedDelete = {
+          units: this.hashedAccountRecords(hash),
+          requestId: id,
+          account: { hash, receipt: id },
+        };
+        if (this.ledger.cutoffs.accountRetirements.get(hash) === id) {
+          this.releaseAccountFence(deletion);
+          continue;
+        }
+        if (!this.ledger.blocked) {
+          for (const unit of deletion.units) {
+            if (!unit.undiscovered) continue;
+            unit.undiscovered = false;
+            unit.blocked = false;
+            await this.loadRecord(unit);
+          }
+        }
+        this.queueDelete(deletion);
+      }
+      await this.flushLedger();
+      if (
+        observation !== this.accountObservation ||
+        !this.accountEvidenceUnavailable
+      )
+        return;
+      this.accountEvidenceUnavailable = false;
+      if (!this.ledger.blocked) {
+        await this.publishRecoveredAccounts();
+      }
+    });
+  }
+
+  private knownReceipt(hash: string, id: string): boolean {
+    return (
+      this.ledger.cutoffs.accountRetirements.get(hash) === id ||
+      this.accountFences.get(hash) === id
+    );
+  }
+
+  private async publishRecoveredAccounts(): Promise<void> {
+    await this.replayAccountScans();
+    for (const unit of this.records.values()) {
+      if (unit.route.scope !== "account" || this.recordHeld(unit)) continue;
+      unit.current = {
+        value: unit.current.value,
+        revision: this.nextRevision(),
+      };
+      this.emitRecord(null, unit);
+      if (unit.heldEdits.length > 0 || unit.unlinkOwed)
+        await this.writeRecord(unit);
+    }
+  }
+
   /** Fence the departing account synchronously and persist its cutoff in the lane. */
   retireAccount(request: DesktopStateAccountRetirement): Promise<void> {
     const hash = accountHash(request.accountId);
+    if (
+      request.retirementId !== undefined &&
+      this.knownReceipt(hash, request.retirementId)
+    ) {
+      request.accepted();
+      return Promise.resolve();
+    }
     this.accountFences.set(hash, request.requestId);
     const loaded = this.load();
     const retired = this.turn(async () => {
@@ -1038,7 +1195,8 @@ export class DesktopStateService {
       this.ledger.blocked ||
       this.hasPendingDelete(unit) ||
       (unit.route.scope === "account" &&
-        this.accountFences.has(unit.stem.slice(unit.route.file.length + 1)))
+        (this.accountEvidenceUnavailable ||
+          this.accountFences.has(unit.stem.slice(unit.route.file.length + 1))))
     );
   }
 
@@ -1214,23 +1372,6 @@ export class DesktopStateService {
     }
     this.startupNames = [];
 
-    for (const receipt of this.startupRetirements ?? []) {
-      if (
-        read.cutoffs.accountRetirements.get(receipt.accountHash) ===
-          receipt.id ||
-        this.accountFences.has(receipt.accountHash)
-      )
-        continue;
-      const requestId = receipt.id;
-      this.accountFences.set(receipt.accountHash, requestId);
-      this.queueDelete({
-        units: this.hashedAccountRecords(receipt.accountHash),
-        requestId,
-        account: { hash: receipt.accountHash, receipt: receipt.id },
-      });
-    }
-    this.startupRetirements = [];
-
     for (const unit of this.records.values()) {
       unit.blocked = false;
       unit.undiscovered = false;
@@ -1253,10 +1394,7 @@ export class DesktopStateService {
 
   /** Publish the reconciled files, then drain deferred edits and cleanup. */
   private async finishLedgerRecovery(): Promise<void> {
-    for (const request of this.heldAccountScans.splice(0)) {
-      await this.applyAccountScan(request, true);
-    }
-
+    await this.replayAccountScans();
     for (const unit of this.records.values()) {
       if (this.recordHeld(unit)) continue;
       unit.current = {
@@ -1276,21 +1414,15 @@ export class DesktopStateService {
     await this.finishClear();
   }
 
+  private async replayAccountScans(): Promise<void> {
+    if (this.accountEvidenceUnavailable || this.ledger.blocked) return;
+    for (const request of this.heldAccountScans.splice(0)) {
+      await this.applyAccountScan(request, true);
+    }
+  }
+
   /** Read older ledgers without cutoffs as generation zero. */
   private async readLedger(): Promise<LedgerRead | null> {
-    if (this.startupRetirements === null) {
-      try {
-        this.startupRetirements =
-          (await this.options.readAccountRetirements?.()) ?? [];
-      } catch {
-        this.options.logger.warn(
-          "[desktop-state] could not read account retirements; using defaults",
-          null,
-        );
-        return null;
-      }
-    }
-
     const result = await this.readEnvelope(this.pathOf(IMPORT_STEM));
     if (result.kind === "missing") return { keys: [], cutoffs: EMPTY_CUTOFFS };
     if (result.kind === "ok") {
@@ -1352,8 +1484,10 @@ export class DesktopStateService {
       case "error":
         unit.blocked = true;
         if (
-          result.kind === "error" &&
-          this.ledger.cutoffs.recordCutoffs.has(unit.retireKey)
+          this.ledger.cutoffs.recordCutoffs.has(unit.retireKey) &&
+          (result.kind === "error" ||
+            (unit.route.scope === "account" &&
+              result.generation < this.cutoffFor(unit)))
         ) {
           unit.unlinkOwed = true;
           unit.checkUnlink = true;
@@ -1517,7 +1651,7 @@ export class DesktopStateService {
       this.accountFences.has(accountHash(request.accountId))
     )
       return;
-    if (this.ledger.blocked) {
+    if (this.ledger.blocked || this.accountEvidenceUnavailable) {
       this.heldAccountScans.push(request);
       return;
     }
@@ -1741,10 +1875,10 @@ export class DesktopStateService {
       this.scheduleRetry(unit, () => this.writeRecord(unit));
       return false;
     }
-    unit.blocked = result.kind === "newer";
     const later =
       (result.kind === "ok" || result.kind === "newer") &&
       result.generation >= this.cutoffFor(unit);
+    unit.blocked = later && result.kind === "newer";
     if (later || result.kind === "missing") {
       unit.checkUnlink = false;
       unit.unlinkOwed = false;
@@ -2170,7 +2304,9 @@ export class DesktopStateService {
     const retiredKeys: string[] = [];
     const retiredEmailKeys: string[] = [];
     const held =
-      this.ledger.blocked || this.accountFences.has(accountHash(accountId));
+      this.ledger.blocked ||
+      this.accountEvidenceUnavailable ||
+      this.accountFences.has(accountHash(accountId));
     for (const unit of this.accountRecords(accountId)) {
       if (held) {
         records[unit.route.key] = DEFAULT_RECORD;
@@ -2312,6 +2448,7 @@ export class DesktopStateService {
         const existing = this.records.get(stem);
         if (existing !== undefined) return existing;
         const unit = newRecordUnit(route, null, stem);
+        unit.undiscovered = this.accountsUndiscovered;
         this.records.set(stem, unit);
         return unit;
       });

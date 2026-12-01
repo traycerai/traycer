@@ -21,6 +21,7 @@ import {
 } from "../desktop-state/desktop-state-service";
 import { describeLogError, log } from "../app/logger";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import type { DesktopAuthSession } from "../auth/desktop-auth-session";
 import type { FileTokenStore } from "../auth/file-token-store";
 
@@ -31,7 +32,10 @@ export interface DesktopStateIpcBridge {
     "get" | "getProjection" | "fenceRemovedToken" | "recordCredentialEnd"
   >;
   readonly authTokenStore?: Partial<
-    Pick<FileTokenStore, "onCredentialRemoved">
+    Pick<
+      FileTokenStore,
+      "onCredentialRemoved" | "onCredentialAbsent" | "onAccountRetirements"
+    >
   >;
   readonly disposeFns: Array<() => void>;
   readonly windowRegistry: {
@@ -276,66 +280,83 @@ export function registerDesktopStateIpc(
     },
   );
 
-  const retireRemovedCredential = (
-    {
-      accountId,
-      token,
-      legacyEmail,
-      accountRetirement,
-    }: RemovedAccountCredentials,
+  const endRemovedCredential = (
+    { accountId, token, legacyEmail }: RemovedAccountCredentials,
     cancelledToken: string | null,
-  ): Promise<void> => {
+    retired: boolean,
+  ): void => {
     bridge.authSession.fenceRemovedToken(token);
     if (cancelledToken !== null)
       bridge.authSession.fenceRemovedToken(cancelledToken);
     const live = bridge.authSession.get();
-    const endingToken = live.profile?.userId === accountId ? live.token : null;
-    return service.retireAccount({
-      requestId: randomUUID(),
+    if (retired) {
+      bridge.fanOut(RunnerHostEvent.authAccountRetired, {
+        accountId,
+        legacyEmail,
+      });
+    }
+    const committedToken =
+      live.profile?.userId === accountId &&
+      bridge.authSession.get().credentialVersion === live.credentialVersion
+        ? live.token
+        : null;
+    const ended = bridge.authSession.recordCredentialEnd({
       accountId,
-      retirementId: accountRetirement?.id,
-      accepted: () => {
-        bridge.fanOut(RunnerHostEvent.authAccountRetired, {
-          accountId,
-          legacyEmail,
-        });
-        const committedToken =
-          bridge.authSession.get().credentialVersion === live.credentialVersion
-            ? endingToken
-            : null;
-        const ended = bridge.authSession.recordCredentialEnd({
-          accountId,
-          token,
-          committedToken,
-          ...(cancelledToken === null ? {} : { cancelledToken }),
-          retired: true,
-        });
-        if (ended) return;
-        accounts.retire(accountId);
-        // A window may have displayed the removed pair before verification.
-        // Re-send the committed identity even when it did not change in main.
-        bridge.fanOut(
-          RunnerHostEvent.authSessionChange,
-          bridge.authSession.getProjection(),
-        );
-      },
+      token,
+      committedToken,
+      ...(cancelledToken === null ? {} : { cancelledToken }),
+      retired,
     });
+    if (ended) return;
+    accounts.retire(accountId);
+    bridge.fanOut(
+      RunnerHostEvent.authSessionChange,
+      bridge.authSession.getProjection(),
+    );
   };
 
+  const logRetirementFailure = (error: unknown): void => {
+    log.error("[desktop-state] could not retire the removed credential", {
+      error: describeLogError(error),
+    });
+  };
   const unsubscribeRemoval = bridge.authTokenStore?.onCredentialRemoved?.(
     (removed, cancelledToken) => {
-      void retireRemovedCredential(removed, cancelledToken).catch(
-        (error: unknown) => {
-          log.error("[desktop-state] could not retire the removed credential", {
-            error: describeLogError(error),
-          });
-        },
-      );
+      const receipt = removed.accountRetirement;
+      void service
+        .retireAccount({
+          requestId: receipt?.id ?? randomUUID(),
+          accountId: removed.accountId,
+          retirementId: receipt?.id,
+          accepted: () => endRemovedCredential(removed, cancelledToken, true),
+        })
+        .catch(logRetirementFailure);
     },
   );
-  if (unsubscribeRemoval !== undefined) {
-    bridge.disposeFns.push(unsubscribeRemoval);
+  const unsubscribeAbsence = bridge.authTokenStore?.onCredentialAbsent?.(
+    (previous) => endRemovedCredential(previous, null, false),
+  );
+  const unsubscribeReceipts = bridge.authTokenStore?.onAccountRetirements?.(
+    (receipts) => {
+      void service
+        .observeAccountRetirements(receipts)
+        .catch(logRetirementFailure);
+    },
+  );
+  for (const unsubscribe of [
+    unsubscribeRemoval,
+    unsubscribeAbsence,
+    unsubscribeReceipts,
+  ]) {
+    if (unsubscribe !== undefined) bridge.disposeFns.push(unsubscribe);
   }
+  bridge.disposeFns.push(
+    service.onAccountRetirement((hash) => {
+      const accountId = accounts.current().accountId;
+      if (accountId !== null && credentialAccountHash(accountId) === hash)
+        accounts.renew();
+    }),
+  );
 
   // A closed window's binding goes with it.
   const forgetClosedWindows = (): void => {

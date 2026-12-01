@@ -561,6 +561,14 @@ describe("main owns retirement: sign-out lifecycle", () => {
         throw new Error("main did not accept the committed A1 fixture");
       }
       const stagingKey = worktreeIntentStagingKey("user-1");
+      const expectNoStagedIntents = (): void => {
+        const raw = localStorage.getItem(stagingKey);
+        if (raw === null) return;
+        const saved: unknown = JSON.parse(raw);
+        expect(
+          shared.objectField(shared.objectField(saved, "state"), "intentByKey"),
+        ).toEqual({});
+      };
       shared.stageMounted(pair.first, "/old-a1-staging");
       shared.stageMounted(pair.second, "/old-a1-staging");
       await vi.waitFor(() => {
@@ -598,6 +606,12 @@ describe("main owns retirement: sign-out lifecycle", () => {
           token: "account-a1-token",
         });
 
+        await vi.waitFor(() => {
+          expect(localStorage.getItem(stagingKey)).toBeNull();
+          expect(shared.mountedStaging(pair.first)).toBeNull();
+          expect(shared.mountedStaging(pair.second)).toBeNull();
+        });
+
         const signingKey = createSigningKey("round-six-a2", "bearer");
         const accountA2Token = signingKey.sign(
           userBearerClaims("user-1", Date.now() + 60 * 60 * 1_000),
@@ -628,15 +642,15 @@ describe("main owns retirement: sign-out lifecycle", () => {
           expect(shared.windowFace(pair.first).status).toBe("signing-in");
           expect(shared.windowFace(pair.second).status).toBe("signing-in");
         });
-        expect(shared.mountedStaging(pair.first)).not.toBeNull();
-        expect(shared.mountedStaging(pair.second)).not.toBeNull();
+        expect(shared.mountedStaging(pair.first)).toBeNull();
+        expect(shared.mountedStaging(pair.second)).toBeNull();
 
         shared.releaseHold(hold);
         await blockingWrite;
         await pair.main.flush();
         await vi.waitFor(async () => {
           expect(await shared.accountPresent(pair.main, "user-1")).toBe(false);
-          expect(localStorage.getItem(stagingKey)).toBeNull();
+          expectNoStagedIntents();
           expect(shared.mountedStaging(pair.first)).toBeNull();
           expect(shared.mountedStaging(pair.second)).toBeNull();
         });
@@ -656,7 +670,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
           });
         });
         expect(pair.session.get().token).toBe(accountA2Token);
-        expect(localStorage.getItem(stagingKey)).toBeNull();
+        expectNoStagedIntents();
         expect(shared.mountedStaging(pair.first)).toBeNull();
         expect(shared.mountedStaging(pair.second)).toBeNull();
       } finally {

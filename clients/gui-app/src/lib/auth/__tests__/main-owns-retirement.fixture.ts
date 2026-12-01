@@ -1657,7 +1657,6 @@ export async function runQueuedRetirement(): Promise<LaneObservation> {
     });
     await built.file.store.deleteIfAccount("user-1");
     built.session.set(signedInSnapshot("account-a2-token", PROFILE_A));
-    const admittedId = built.admissions.current().admissionId;
     releaseHold(built.hold);
     await blocking;
     await built.service.flush();
@@ -1668,30 +1667,19 @@ export async function runQueuedRetirement(): Promise<LaneObservation> {
       a2Load.kind === "loaded"
         ? (a2Load.records[SURFACE]?.value ?? null)
         : a2Load.admission.accountId;
-    await built.bridge
-      .setItem({
+    await expect(
+      built.bridge.setItem({
         requestId: "old-admission",
         id: { key: SURFACE, accountId: "user-1" },
         value: surfacePick("old-admission"),
-        admissionId: admittedId,
-      })
-      .then(
-        () => undefined,
-        (error: unknown) => {
-          if (
-            error instanceof Error &&
-            error.message === "window cannot write this admission"
-          ) {
-            return;
-          }
-          throw error;
-        },
-      );
+        admissionId: oldAdmissionId,
+      }),
+    ).rejects.toThrow("window cannot write this admission");
     await built.service.flush();
     return {
       surface: await readDirectorySurface(built.directory, "user-1"),
       admissionId: built.admissions.current().admissionId,
-      admittedId,
+      admittedId: oldAdmissionId,
       sessionStatus: built.session.get().status,
       sessionUserId: built.session.get().profile?.userId ?? null,
       sessionToken: built.session.get().token,

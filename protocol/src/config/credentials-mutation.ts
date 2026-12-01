@@ -292,6 +292,7 @@ export interface CredentialsStoreObservation {
   readonly file: StoredCredentials | null;
   readonly served: StoredCredentials | null;
   readonly accountRetirement?: CredentialAccountRetirement;
+  readonly accountRetirements?: readonly CredentialAccountRetirement[];
 }
 
 export interface SignInFileChange {
@@ -1020,29 +1021,46 @@ export function createCredentialsMutationStore(
   async function observe(
     precedingToken: string | null,
   ): Promise<CredentialsStoreObservation> {
-    if (precedingToken === null) return observeFile(null, null);
-    // A present pair can still be observed when its WAL is unreadable.
     let before = await readSidecar(paths.metaPath).catch(() => null);
     for (let attempt = 0; attempt < WATCH_OBSERVATION_ATTEMPTS; attempt += 1) {
       const observed = await observeFile(precedingToken, before);
-      if (observed.kind !== "absent" && observed.kind !== "undo-absent") {
-        return observed;
-      }
-      // A save can replace an undo tombstone while the credentials read still
-      // reports the old unlink. Only classify absence within one WAL revision.
-      const after = await readSidecar(paths.metaPath);
+      if (observed.kind === "unavailable") return observed;
+      const absence =
+        observed.kind === "absent" || observed.kind === "undo-absent";
+      // Classify an unlink and attach its account evidence within one WAL revision.
+      // A present pair is still usable for auth when its WAL can't be read.
+      const after =
+        absence && precedingToken !== null
+          ? await readSidecar(paths.metaPath)
+          : await readSidecar(paths.metaPath).catch(() => null);
       if (isDeepStrictEqual(before, after)) {
-        if (after.kind !== "malformed") {
+        if (after?.kind === "present") {
+          const state = after.state;
+          const history = state.accountRetirements ?? [];
           const receipt =
-            observed.kind === "absent" && after.kind === "present"
-              ? currentAccountRetirement(after.state)
+            observed.kind === "absent"
+              ? currentAccountRetirement(state)
               : undefined;
           return receipt === undefined
-            ? observed
-            : { ...observed, accountRetirement: receipt };
+            ? { ...observed, accountRetirements: history }
+            : {
+                ...observed,
+                accountRetirement: receipt,
+                accountRetirements: [
+                  ...history.filter(
+                    (item) => item.accountHash !== receipt.accountHash,
+                  ),
+                  receipt,
+                ],
+              };
         }
+        if (after?.kind === "missing")
+          return { ...observed, accountRetirements: [] };
+        if (!absence || precedingToken === null) return observed;
         break;
       }
+      if (attempt === WATCH_OBSERVATION_ATTEMPTS - 1 && !absence)
+        return observed;
       before = after;
     }
     return { kind: "unresolved-absence", file: null, served: null };

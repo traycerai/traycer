@@ -2174,6 +2174,116 @@ describe("DesktopStateService", () => {
     },
   );
 
+  it.each(["credentials", "preferences"] as const)(
+    "keeps the credentials WAL hold separate from the device ledger (%s EIO)",
+    async (fault) => {
+      const dir = requireDirectory();
+      const first = start(dir, new FsControl());
+      await first.service.load();
+      await scanEmpty(first.service);
+      const before = themeRecord("saved-device-theme");
+      await first.service.setItem({
+        requestId: "seed-device",
+        id: layoutId,
+        value: before,
+      });
+      const accountId = "account-a";
+      await first.service.setItem({
+        requestId: "seed-account",
+        id: { key: PINS_KEY, accountId },
+        value: pinRecord("saved-account"),
+      });
+      await first.service.flush();
+
+      const control = new FsControl();
+      control.readFileError = (path) =>
+        fault === "preferences" && basename(path) === "import.json"
+          ? errno("EIO")
+          : null;
+      const blocked = new DesktopStateService({
+        directory: dir,
+        routes,
+        fs: createTrackedFs(control),
+        clock: new FakeClock(START_MS),
+        logger: new RecordingLogger(),
+        readAccountRetirements: async () => {
+          if (fault === "credentials") throw errno("EIO");
+          return [];
+        },
+      });
+      const current = await blocked.open({
+        requestId: "device-during-read-fault",
+        importReport: { kind: "complete", values: {} },
+      });
+      const device = current.records[LAYOUT_KEY];
+      expect(device.value).toEqual(fault === "credentials" ? before : null);
+      expect(await shownPins(blocked, "hold-account", accountId)).toBeNull();
+      const edited = themeRecord("picked-during-wal-fault");
+      const saved = await blocked.saveConfirmed({
+        requestId: "change-device-only",
+        id: layoutId,
+        baseRevision: device.revision,
+        value: edited,
+      });
+      expect(saved.saved).toBe(fault === "credentials");
+
+      const fresh = start(dir, new FsControl());
+      expect(
+        (
+          await fresh.service.open({
+            requestId: "device-reopen",
+            importReport: { kind: "failed" },
+          })
+        ).records[LAYOUT_KEY].value,
+      ).toEqual(fault === "credentials" ? edited : before);
+    },
+  );
+
+  it("finishes a scoped cutoff against a newer-format leftover and leaves B alone", async () => {
+    const dir = requireDirectory();
+    const control = new FsControl();
+    const first = start(dir, control);
+    await first.service.load();
+    const a = "account-a";
+    const b = "account-b";
+    const aStem = `surface-host-selection.${accountHash(a)}`;
+    const aFile = join(dir, `${aStem}.json`);
+    const pinsB = pinRecord("keep-b");
+    const writeFile = first.fs.writeFile;
+    first.fs.writeFile = async (path, data) => {
+      await writeFile(
+        path,
+        isStoreTemp(path, aStem)
+          ? data.replace('"formatVersion": 1', '"formatVersion": 2')
+          : data,
+      );
+    };
+    for (const [accountId, value] of [
+      [a, pinRecord("clear-a")],
+      [b, pinsB],
+    ] as const) {
+      await first.service.setItem({
+        requestId: "seed-scoped-newer",
+        id: { key: PINS_KEY, accountId },
+        value,
+      });
+    }
+    await first.service.flush();
+    expect((await readEnvelope(aFile)).formatVersion).toBe(2);
+    control.unlinkError = (path) => (path === aFile ? errno("EIO") : null);
+    await first.service.retireAccount({
+      requestId: "sign-out-a",
+      accountId: a,
+      accepted: () => undefined,
+    });
+    await first.service.flush();
+
+    const fresh = start(dir, new FsControl());
+    expect(await shownPins(fresh.service, "reopen-a", a)).toBeNull();
+    expect(await fileExists(aFile)).toBe(false);
+    expect(await shownPins(fresh.service, "reopen-b", b)).toEqual(pinsB);
+  });
+
   it("holds reads and member edits until the ledger cutoff can be reconciled", async () => {
     const dir = requireDirectory();
     const control = new FsControl();
