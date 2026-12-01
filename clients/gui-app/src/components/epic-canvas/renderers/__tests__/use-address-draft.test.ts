@@ -13,7 +13,7 @@ afterEach(() => {
 describe("useAddressDraft", () => {
   it("shows the live url until the field is touched", () => {
     const { result, rerender } = renderHook(
-      (liveUrl: string) => useAddressDraft(liveUrl),
+      (liveUrl: string) => useAddressDraft(liveUrl, 0),
       { initialProps: URL_A },
     );
     expect(result.current.addressValue).toBe(URL_A);
@@ -23,7 +23,7 @@ describe("useAddressDraft", () => {
 
   it("keeps a focused draft across a navigation and after the field is left", () => {
     const { result, rerender } = renderHook(
-      (liveUrl: string) => useAddressDraft(liveUrl),
+      (liveUrl: string) => useAddressDraft(liveUrl, 0),
       { initialProps: URL_A },
     );
 
@@ -44,10 +44,11 @@ describe("useAddressDraft", () => {
     expect(result.current.addressValue).toBe(TYPED);
   });
 
-  it("holds a submitted draft until the next navigation lands", () => {
+  it("holds a submitted address across a url change until that navigation ends", () => {
     const { result, rerender } = renderHook(
-      (liveUrl: string) => useAddressDraft(liveUrl),
-      { initialProps: URL_A },
+      (props: { readonly url: string; readonly ended: number }) =>
+        useAddressDraft(props.url, props.ended),
+      { initialProps: { url: URL_A, ended: 0 } },
     );
 
     act(() => {
@@ -55,26 +56,32 @@ describe("useAddressDraft", () => {
     });
     expect(result.current.addressValue).toBe(TYPED);
 
-    // The redirect the submit landed on wins, not what was typed.
-    rerender(URL_B);
+    rerender({ url: URL_B, ended: 0 });
+    expect(result.current.addressValue).toBe(TYPED);
+
+    rerender({ url: URL_B, ended: 1 });
     expect(result.current.addressValue).toBe(URL_B);
   });
 
-  it("shows the live url when a submitted address is left", () => {
-    const { result } = renderHook(
-      (liveUrl: string) => useAddressDraft(liveUrl),
-      { initialProps: URL_A },
+  it("keeps a submitted address when the field is left, until the navigation ends where it started", () => {
+    const { result, rerender } = renderHook(
+      (props: { readonly url: string; readonly ended: number }) =>
+        useAddressDraft(props.url, props.ended),
+      { initialProps: { url: URL_A, ended: 0 } },
     );
 
     act(() => {
       result.current.onAddressSubmitted(TYPED);
       result.current.onAddressFocusChange(false);
     });
+    expect(result.current.addressValue).toBe(TYPED);
+
+    rerender({ url: URL_A, ended: 1 });
     expect(result.current.addressValue).toBe(URL_A);
   });
 
   it("focuses and selects the registered field on demand (Cmd+L)", () => {
-    const { result } = renderHook(() => useAddressDraft(URL_A));
+    const { result } = renderHook(() => useAddressDraft(URL_A, 0));
     const input = document.createElement("input");
     input.value = URL_A;
     document.body.appendChild(input);
