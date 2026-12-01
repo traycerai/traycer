@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { prosemirrorJSONToYXmlFragment } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
 import { serializeArtifactMarkdown } from "@/lib/artifacts/artifact-export";
@@ -22,6 +22,38 @@ function createBody(markdown: string): string {
   );
   return serializeArtifactMarkdown(fragment);
 }
+
+describe("serializeArtifactMarkdown", () => {
+  it("rejects an unsupported block without changing the live document", () => {
+    const doc = new Y.Doc();
+    onTestFinished(() => doc.destroy());
+    const fragment = doc.getXmlFragment("artifact-body");
+    const good = new Y.XmlElement("paragraph");
+    good.insert(0, [new Y.XmlText("Keep this text")]);
+    const unsupported = new Y.XmlElement("unknownExportBlock");
+    unsupported.insert(0, [new Y.XmlText("Keep this block too")]);
+    fragment.insert(0, [good, unsupported]);
+    const before = Y.encodeStateAsUpdate(doc);
+
+    expect
+      .soft(() => serializeArtifactMarkdown(fragment))
+      .toThrow("Artifact document could not be serialized.");
+    expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
+  });
+
+  it("exports adjacent text without normalizing the live Yjs nodes", () => {
+    const doc = new Y.Doc();
+    onTestFinished(() => doc.destroy());
+    const fragment = doc.getXmlFragment("artifact-body");
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.insert(0, [new Y.XmlText("First"), new Y.XmlText(" second")]);
+    fragment.insert(0, [paragraph]);
+    const before = Y.encodeStateAsUpdate(doc);
+
+    expect(serializeArtifactMarkdown(fragment)).toBe("First second");
+    expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
+  });
+});
 
 describe("createArtifactExport", () => {
   it("requires at least one artifact", async () => {
