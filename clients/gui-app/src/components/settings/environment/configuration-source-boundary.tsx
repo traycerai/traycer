@@ -288,6 +288,35 @@ function labelToRemember(
 }
 
 /**
+ * The gone-team rule for a team pick on a page that mounts no configuration
+ * boundary (outside the Environment group): the same removal, invitation and
+ * toast, so a pick restored onto a team the person has left does not wait
+ * for an Environment page to turn into Personal.
+ */
+export function GoneTeamPickUpkeep(props: {
+  readonly environmentId: string;
+}): ReactNode {
+  const { environmentId } = props;
+  const list = useEnvironmentListQuery(true);
+  const descriptor = list.data?.environments.find(
+    (entry) =>
+      entry.environmentId === environmentId &&
+      entry.ownerKind === "organization",
+  );
+  const target = useMemo<CloudConfigurationTarget>(
+    () => ({ kind: "team", environmentId }),
+    [environmentId],
+  );
+  useGoneConfiguration({
+    target,
+    listed: descriptor?.label ?? null,
+    settled: !list.isPending && !list.isError,
+    listedAt: list.dataUpdatedAt,
+  });
+  return null;
+}
+
+/**
  * The team the page was showing, once the list no longer carries it. A removal
  * moves the selection to Personal, because a dead team leaves every page and
  * the picker's trigger reading an id nothing can name — and that move unmounts
