@@ -29,6 +29,7 @@ import {
 } from "@/stores/epics/canvas/store";
 import { TILE_KIND_BROWSER_SESSION } from "@/stores/epics/canvas/tile-kinds";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
+import { displayTitle } from "@/lib/display-title";
 import {
   browserSessionTileId,
   makeBrowserSessionTileRef,
@@ -1097,12 +1098,7 @@ function routeEpicChatNotification(
   }
   if (
     context.requiresTargetHost &&
-    routeOtherHostChatNotification(
-      navigate,
-      payload,
-      receivedAt,
-      context.targetHostId,
-    )
+    routeChatOnTargetHost(navigate, payload, receivedAt, context.targetHostId)
   ) {
     parkChatTranscriptJump(payload, context);
     return true;
@@ -1144,14 +1140,16 @@ function isChatArtifactTileType(type: string | undefined): boolean {
 }
 
 /**
- * A row for a chat on its own host, while this task shows a chat of that id
- * only through ANOTHER host: the record auto-open would find that tile already
- * active and change nothing, and it is not the row's chat. Opens the chat
- * bound to the row's host beside it through the tile-open seam, under the name
- * and kind the other tile already shows. `false` when no such tile is open,
- * which leaves the record auto-open below to place the chat itself.
+ * A row whose chat host is authoritative, with no tile of the chat bound to
+ * that host on this device: opens the chat bound to it through the tile-open
+ * seam, so the prompt lands on the host that can answer it whatever host the
+ * window addresses. The record auto-open would resolve through the effective
+ * host instead, and a same-id tile of another host would swallow it. That
+ * tile, when one is open, lends the tab, kind and name; otherwise the chat
+ * opens in its task under the untitled fallback its live title replaces.
+ * `false` only without a chat id or a target host.
  */
-function routeOtherHostChatNotification(
+function routeChatOnTargetHost(
   navigate: NotificationNavigate,
   payload: ChatNotificationPayload,
   receivedAt: number,
@@ -1159,44 +1157,57 @@ function routeOtherHostChatNotification(
 ): boolean {
   const chatId = payload.chatId;
   if (chatId === undefined || targetHostId === null) return false;
+  const bystander = findOtherHostChatTile(payload.epicId, chatId);
+  navigateToTabIntent(
+    navigate,
+    resourceEpicTabIntent({
+      epicId: payload.epicId,
+      tabId: bystander?.tabId ?? null,
+      name: undefined,
+      focus: {
+        focusedAt: receivedAt,
+        focusArtifactId: chatId,
+        focusThreadId: undefined,
+        migrationSource: undefined,
+      },
+      preparation: {
+        kind: "open-tile",
+        node: makeOpenableNodeRef({
+          id: chatId,
+          instanceId: uuidv4(),
+          type: bystander?.type ?? "chat",
+          name: bystander?.name ?? displayTitle("", "agent"),
+          hostId: targetHostId,
+        }),
+        gesture: "explicit",
+      },
+      includeNestedFocus: true,
+    }),
+    undefined,
+  );
+  return true;
+}
+
+/** An open chat or agent tile of `chatId` in this task, on any host. */
+function findOtherHostChatTile(
+  epicId: string,
+  chatId: string,
+): {
+  readonly tabId: string;
+  readonly type: "chat" | "terminal-agent";
+  readonly name: string;
+} | null {
   const state = useEpicCanvasStore.getState();
   for (const tabId of state.openTabOrder) {
-    if (state.tabsById[tabId]?.epicId !== payload.epicId) continue;
+    if (state.tabsById[tabId]?.epicId !== epicId) continue;
     const found = findOpenArtifactInTab(tabId, chatId);
     if (found === null) continue;
     const tile =
       state.canvasByTabId[tabId]?.tilesByInstanceId[found.instanceId];
     if (tile?.type !== "chat" && tile?.type !== "terminal-agent") continue;
-    navigateToTabIntent(
-      navigate,
-      resourceEpicTabIntent({
-        epicId: payload.epicId,
-        tabId,
-        name: undefined,
-        focus: {
-          focusedAt: receivedAt,
-          focusArtifactId: chatId,
-          focusThreadId: undefined,
-          migrationSource: undefined,
-        },
-        preparation: {
-          kind: "open-tile",
-          node: makeOpenableNodeRef({
-            id: chatId,
-            instanceId: uuidv4(),
-            type: tile.type,
-            name: tile.name,
-            hostId: targetHostId,
-          }),
-          gesture: "explicit",
-        },
-        includeNestedFocus: true,
-      }),
-      undefined,
-    );
-    return true;
+    return { tabId, type: tile.type, name: tile.name };
   }
-  return false;
+  return null;
 }
 
 function routeOpenChatNotification(

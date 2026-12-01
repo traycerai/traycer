@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { routeNotificationForHost } from "@/lib/notifications/payload";
+import { displayTitle } from "@/lib/display-title";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
   __resetTabSyncCoordinatorForTesting,
@@ -425,7 +426,73 @@ describe("prompt notifications for a chat already open on another host", () => {
     },
   );
 
-  it("keeps the hostless record auto-open when no same-id chat tile exists", () => {
+  it.each([
+    { effectiveHostId: "host-A", label: "another host" },
+    { effectiveHostId: "host-B", label: "the target host" },
+  ])(
+    "opens a missing approval chat on host B when $label is effective",
+    ({ effectiveHostId }) => {
+      const store = useEpicCanvasStore.getState();
+      const tabId = store.openEpicTab("epic-E", "Epic E");
+      const bystander = makeOpenableNodeRef({
+        id: "other-chat",
+        instanceId: "other-chat-host-A",
+        type: "chat",
+        name: "Other chat",
+        hostId: "host-A",
+      });
+      store.openTileInTab(tabId, bystander);
+      const navigate = vi.fn();
+      const jumpTarget = {
+        kind: "approval" as const,
+        approvalId: "approval-C",
+      };
+
+      const routed = routeNotificationForHost(
+        navigate,
+        {
+          kind: "approval",
+          epicId: "epic-E",
+          chatId: "chat-C",
+          approvalId: "approval-C",
+          sessionId: undefined,
+          artifactId: undefined,
+        },
+        1_000,
+        { originHostId: "host-B", effectiveHostId },
+      );
+
+      expect(routed).toBe(true);
+      const after = useEpicCanvasStore.getState();
+      expect(after.activeTabId).toBe(tabId);
+      const canvas = after.canvasByTabId[tabId];
+      if (canvas === undefined) throw new Error("expected Epic E canvas");
+      const activeTileId = requirePane(tabId).activeTabId;
+      if (activeTileId === null) throw new Error("expected active chat tile");
+      expect(canvas.tilesByInstanceId[activeTileId]).toMatchObject({
+        id: "chat-C",
+        type: "chat",
+        name: displayTitle("", "agent"),
+        hostId: "host-B",
+      });
+      const intent: unknown = navigate.mock.calls.at(-1)?.[0];
+      expect(intent).toMatchObject({
+        params: { epicId: "epic-E", tabId },
+        search: {
+          focusArtifactId: "chat-C",
+          focusPaneId: requirePane(tabId).id,
+          focusTileInstanceId: activeTileId,
+        },
+      });
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[
+          chatTranscriptJumpKey("host-B", "chat-C")
+        ]?.target,
+      ).toEqual(jumpTarget);
+    },
+  );
+
+  it("keeps a plain chat without host identity on the hostless record auto-open", () => {
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab("epic-E", "Epic E");
     const bystander = makeOpenableNodeRef({
@@ -440,20 +507,13 @@ describe("prompt notifications for a chat already open on another host", () => {
 
     const routed = routeNotificationForHost(
       navigate,
-      {
-        kind: "approval",
-        epicId: "epic-E",
-        chatId: "chat-C",
-        approvalId: "approval-C",
-        sessionId: undefined,
-        artifactId: undefined,
-      },
+      { kind: "chat", epicId: "epic-E", chatId: "chat-C" },
       1_000,
-      { originHostId: "host-B", effectiveHostId: "host-A" },
+      { originHostId: null, effectiveHostId: "host-A" },
     );
 
     expect(routed).toBe(false);
-    const intent: unknown = navigate.mock.calls[0]?.[0];
+    const intent: unknown = navigate.mock.calls.at(-1)?.[0];
     expect(intent).toMatchObject({
       params: { epicId: "epic-E" },
       search: { focusArtifactId: "chat-C" },
@@ -461,7 +521,7 @@ describe("prompt notifications for a chat already open on another host", () => {
     expect(requirePane(tabId).activeTabId).toBe(bystander.instanceId);
     expect(
       useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-B", "chat-C")
+        chatTranscriptJumpKey("host-A", "chat-C")
       ],
     ).toBeUndefined();
   });

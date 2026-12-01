@@ -15,6 +15,9 @@ const activate = vi.hoisted(() =>
   vi.fn<(input: NotificationActivationInput) => void>(),
 );
 const markAsRead = vi.hoisted(() => vi.fn<(feedId: string) => void>());
+const markCloudEntryRead = vi.hoisted(() =>
+  vi.fn<(entryId: string, accountId: string | null) => void>(),
+);
 const activeHostIdRef = vi.hoisted(() => ({
   value: null as string | null,
 }));
@@ -53,6 +56,7 @@ vi.mock("@/stores/notifications/merged-notifications", async (importActual) => {
     ...actual,
     useMergedNotificationsActions: () => ({
       markAsRead,
+      markCloudEntryRead,
       markAllAsRead: vi.fn(),
       loadMoreHost: vi.fn(),
       canLoadMoreHost: false,
@@ -217,6 +221,7 @@ describe("NotificationFocusBridge", () => {
     navigateSpy.mockReset();
     activate.mockReset();
     markAsRead.mockReset();
+    markCloudEntryRead.mockReset();
     notificationFeedModeRef.value = "local";
     discoveryRef.value = false;
     activeHostIdRef.value = mockLocalHostEntry.hostId;
@@ -241,6 +246,7 @@ describe("NotificationFocusBridge", () => {
       mostRecentTabIdByEpicId: {},
     });
     useNotificationEventsStore.getState().clear();
+    markCloudEntryRead.mockReset();
     useNotificationsPopoverStore.getState().setOpen(false);
     __resetHostNotificationsStoreForTests();
     useCloudNotificationsStore.getState().reset();
@@ -274,6 +280,7 @@ describe("NotificationFocusBridge", () => {
 
   it("routes a cloud envelope whose exact row was already pruned", () => {
     notificationFeedModeRef.value = "cloud";
+    setSignedInUser("user-a");
     renderBridge();
 
     act(() => {
@@ -293,6 +300,8 @@ describe("NotificationFocusBridge", () => {
       throw new Error("expected cloud activation input");
     }
     input.onResult?.("success");
+    expect(markCloudEntryRead).toHaveBeenCalledTimes(1);
+    expect(markCloudEntryRead).toHaveBeenCalledWith("removed-row", "user-a");
     expect(markAsRead).not.toHaveBeenCalled();
   });
 
@@ -405,6 +414,78 @@ describe("NotificationFocusBridge", () => {
       );
     });
     expect(activate).not.toHaveBeenCalled();
+    expect(useNotificationsPopoverStore.getState().open).toBe(false);
+  });
+
+  it("drops a held click when the origin appears in the same render as an account switch", () => {
+    setSignedInUser("user-a");
+    const view = renderBridge();
+    const route = {
+      kind: "browserSession" as const,
+      epicId: "epic-1",
+      sessionId: "session-9",
+      tabId: "browser-tab-3",
+    };
+
+    act(() => {
+      useNotificationEventsStore
+        .getState()
+        .recordClick(exactEnvelope(route, "host-h"));
+    });
+    expect(
+      useNotificationEventsStore.getState().notificationEvent,
+    ).not.toBeNull();
+
+    act(() => {
+      setSignedInUser("user-b");
+      includeDirectoryEntry({
+        ...mockLocalHostEntry,
+        hostId: "host-h",
+        label: "Browser Host",
+      });
+      view.rerender(
+        <QueryClientProvider client={createTestQueryClient()}>
+          <NotificationFocusBridge />
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(activate).not.toHaveBeenCalled();
+    expect(useNotificationsPopoverStore.getState().open).toBe(false);
+    expect(useNotificationEventsStore.getState().notificationEvent).toBeNull();
+  });
+
+  it("consumes an account-A held click when the bridge remounts as account B", () => {
+    setSignedInUser("user-a");
+    const view = renderBridge();
+    const route = {
+      kind: "browserSession" as const,
+      epicId: "epic-1",
+      sessionId: "session-9",
+      tabId: "browser-tab-3",
+    };
+
+    act(() => {
+      useNotificationEventsStore
+        .getState()
+        .recordClick(exactEnvelope(route, "host-h"));
+    });
+    expect(
+      useNotificationEventsStore.getState().notificationEvent,
+    ).not.toBeNull();
+    expect(activate).not.toHaveBeenCalled();
+
+    view.unmount();
+    includeDirectoryEntry({
+      ...mockLocalHostEntry,
+      hostId: "host-h",
+      label: "Browser Host",
+    });
+    setSignedInUser("user-b");
+    renderBridge();
+
+    expect(activate).not.toHaveBeenCalled();
+    expect(useNotificationEventsStore.getState().notificationEvent).toBeNull();
     expect(useNotificationsPopoverStore.getState().open).toBe(false);
   });
 

@@ -1853,6 +1853,67 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     expect(hostRequestMock).not.toHaveBeenCalled();
   });
 
+  it("marks an absent cloud entry by occurrence id for its signed-in account", async () => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    act(() => {
+      result.current.markCloudEntryRead("push-entry", "user-actions");
+    });
+
+    await waitFor(() => {
+      const calls = hostRequestMock.mock.calls.filter(
+        (call) => call[0] === "host.notifications.cloudFeed.markRead",
+      );
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.[1]).toEqual({ entryId: "push-entry" });
+    });
+  });
+
+  it("does not mark an absent cloud entry for a different account", () => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    act(() => {
+      result.current.markCloudEntryRead("push-entry", "user-other");
+    });
+
+    expect(hostRequestMock).not.toHaveBeenCalled();
+  });
+
+  it("does not mark an absent cloud entry when the feed is not cloud", () => {
+    bindHostClient();
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    act(() => {
+      result.current.markCloudEntryRead("push-entry", "user-actions");
+    });
+
+    expect(hostRequestMock).not.toHaveBeenCalled();
+  });
+
+  it("does not mark a cloud entry from a feed-id string without its row", () => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    act(() => {
+      result.current.markAsRead(cloudNotificationFeedId("push-entry"));
+    });
+
+    expect(hostRequestMock).not.toHaveBeenCalled();
+  });
+
   it("uses one observed-version mark-all for renderable and summary-only unread entries", async () => {
     bindHostClient();
     notificationFeedMode.value = "cloud";

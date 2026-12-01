@@ -187,6 +187,17 @@ function isHostUnsupportedError(error: unknown): boolean {
 
 export interface MergedNotificationsActions {
   readonly markAsRead: (row: MergedNotificationRow | string) => void;
+  /**
+   * Marks one cloud entry read by its id, for an activation made before this
+   * window holds the row (a push tapped while its row is still in flight). An
+   * entry id names one occurrence, so the mark cannot reach another. Goes out
+   * only while `originatingAccountId` is the live account and the feed is
+   * cloud; the row, once it arrives, carries the server's marker.
+   */
+  readonly markCloudEntryRead: (
+    entryId: string,
+    originatingAccountId: string | null,
+  ) => void;
   readonly clear: (row: MergedNotificationRow) => void;
   readonly clearAll: () => void;
   readonly markAllAsRead: () => void;
@@ -330,6 +341,12 @@ function captureOtherOriginContext(hostId: string): OtherOriginMutationContext {
 interface CloudMarkReadVariables extends CloudFeedEntryVariables {
   /** Null for a single-entry gesture; expansions retain the feed they began on. */
   readonly bulkFeed: NotificationFeedDispatchContext | null;
+  /**
+   * The entry is named by its occurrence id rather than by a row this window
+   * holds (`markCloudEntryRead`): it goes out without the row, on the same
+   * live-account gate.
+   */
+  readonly byOccurrence: boolean;
 }
 
 /** A queued gesture lost its feed before the request could leave. This is
@@ -1515,11 +1532,12 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           "host.notifications.cloudFeed.markRead",
         );
       }
+      const accountId = variables.mutationContext.originatingAccountId;
       if (
-        !canMutateCloudEntry(
-          variables.entryId,
-          variables.mutationContext.originatingAccountId,
-        )
+        variables.byOccurrence
+          ? liveFeedMode.current !== "cloud" ||
+            !cloudFeedAuthorizedNow(accountId)
+          : !canMutateCloudEntry(variables.entryId, accountId)
       ) {
         throw new NotificationFeedChangedError(
           "host.notifications.cloudFeed.markRead",
@@ -2273,6 +2291,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           cloudMarkRead.mutate({
             entryId: target.sourceId,
             bulkFeed: null,
+            byOccurrence: false,
             mutationContext: { originatingAccountId, current: null },
           });
           return;
@@ -2294,6 +2313,25 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         // dispatch-time read.
         if (!cloudAuthorizedNow()) return;
         globalMarkAsRead(parsed.sourceId);
+      },
+      markCloudEntryRead: (entryId, clickAccountId) => {
+        if (
+          liveFeedMode.current !== "cloud" ||
+          !cloudFeedAuthorizedNow(clickAccountId)
+        )
+          return;
+        useCloudNotificationsStore
+          .getState()
+          .markReadLocally(entryId, Date.now());
+        cloudMarkRead.mutate({
+          entryId,
+          bulkFeed: null,
+          byOccurrence: true,
+          mutationContext: {
+            originatingAccountId: clickAccountId,
+            current: null,
+          },
+        });
       },
       markAllAsRead: () => {
         if (!isCurrentFeed(renderedFeed)) return;
@@ -2360,6 +2398,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
                 await cloudMarkRead.mutateAsync({
                   entryId,
                   bulkFeed: renderedFeed,
+                  byOccurrence: false,
                   mutationContext: { originatingAccountId, current: null },
                 });
               } catch {
@@ -2441,6 +2480,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
             const result = await cloudMarkRead.mutateAsync({
               entryId,
               bulkFeed: consumptionFeed,
+              byOccurrence: false,
               mutationContext: { originatingAccountId, current: null },
             });
             // `unavailable` is a refusal, not a transport failure - the

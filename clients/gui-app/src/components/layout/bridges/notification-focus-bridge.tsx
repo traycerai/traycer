@@ -7,6 +7,7 @@ import {
 import {
   feedIdFromEnvelopeFeed,
   parseNotificationActivationPayload,
+  type NotificationActivationEnvelopeFeed,
   type NotificationActivationEnvelopeFeedSource,
 } from "@/lib/notifications/notification-activation-envelope";
 import {
@@ -20,6 +21,7 @@ import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import {
   useMergedNotificationRow,
   useMergedNotificationsActions,
+  type MergedNotificationsActions,
 } from "@/stores/notifications/merged-notifications";
 import {
   useNotificationEventsStore,
@@ -54,8 +56,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
  * A host-bound route whose origin this window's directory has not listed yet
  * waits for the directory's first read to conclude rather than refusing: a
  * push tap can start the app before it has heard of any host. A read that
- * concludes without the origin refuses as above. A click held for one account
- * is dropped once another is signed in.
+ * concludes without the origin refuses as above. A click made in one account
+ * is dropped once another is signed in, whether it was waiting or not.
  */
 export function NotificationFocusBridge(): null {
   const notificationEvent = useNotificationEventsStore(
@@ -105,19 +107,14 @@ export function NotificationFocusBridge(): null {
     if (notificationEvent === null || parsed === null) return;
     if (processedEventRef.current === notificationEvent) return;
     const { consume } = useNotificationEventsStore.getState();
-    if (awaitingOrigin) {
-      if (
-        notificationEvent.userId !== null &&
-        signedInUserId !== null &&
-        notificationEvent.userId !== signedInUserId
-      ) {
-        processedEventRef.current = notificationEvent;
-        consume(notificationEvent);
-      }
-      return;
-    }
+    const otherAccount = madeInAnotherAccount(
+      notificationEvent,
+      signedInUserId,
+    );
+    if (awaitingOrigin && !otherAccount) return;
     processedEventRef.current = notificationEvent;
     consume(notificationEvent);
+    if (otherAccount) return;
 
     if (parsed.kind === "unknown") {
       useNotificationsPopoverStore.getState().setOpen(true);
@@ -177,7 +174,12 @@ export function NotificationFocusBridge(): null {
         feedId,
         surface: "native",
         markAsRead: actions.markAsRead,
-        onSuccess: null,
+        onSuccess: unheldRowAcknowledgement({
+          rowHeld: candidateRow !== null,
+          feed: envelope.feed,
+          accountId: notificationEvent.userId ?? signedInUserId,
+          markCloudEntryRead: actions.markCloudEntryRead,
+        }),
       }),
     });
   }, [
@@ -193,6 +195,35 @@ export function NotificationFocusBridge(): null {
   ]);
 
   return null;
+}
+
+/** A click stamped with one account while another is signed in now. */
+function madeInAnotherAccount(
+  event: NotificationClickEvent,
+  signedInUserId: string | null,
+): boolean {
+  return (
+    event.userId !== null &&
+    signedInUserId !== null &&
+    event.userId !== signedInUserId
+  );
+}
+
+/**
+ * A push can be tapped before its row reaches this window. Its cloud entry id
+ * still names the occurrence, so a successful activation acknowledges it by
+ * id for the account the click was made in. `null` when the row is held (the
+ * shared handler acknowledges it) or the click names no cloud entry.
+ */
+function unheldRowAcknowledgement(input: {
+  readonly rowHeld: boolean;
+  readonly feed: NotificationActivationEnvelopeFeed;
+  readonly accountId: string | null;
+  readonly markCloudEntryRead: MergedNotificationsActions["markCloudEntryRead"];
+}): (() => void) | null {
+  const { feed } = input;
+  if (input.rowHeld || feed.source !== "cloud") return null;
+  return () => input.markCloudEntryRead(feed.id, input.accountId);
 }
 
 /**
