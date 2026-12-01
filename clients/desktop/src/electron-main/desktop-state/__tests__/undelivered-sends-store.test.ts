@@ -52,6 +52,7 @@ class FailingFs implements UndeliveredSendsFs {
   failWrites = 0;
   failSyncs = 0;
   failUnlinks = false;
+  failRenames = false;
 
   readFile(path: string): string {
     if (this.failRead !== null) throw this.failRead;
@@ -67,6 +68,7 @@ class FailingFs implements UndeliveredSendsFs {
   }
 
   rename(from: string, to: string): void {
+    if (this.failRenames) throw ioError("EIO");
     nodeUndeliveredSendsFs.rename(from, to);
   }
 
@@ -89,6 +91,10 @@ class FailingFs implements UndeliveredSendsFs {
 
   readdir(path: string): readonly string[] {
     return nodeUndeliveredSendsFs.readdir(path);
+  }
+
+  link(existing: string, path: string): void {
+    nodeUndeliveredSendsFs.link(existing, path);
   }
 }
 
@@ -789,43 +795,68 @@ describe("UndeliveredSendsStore", () => {
       expect(read(await launch(), sendKey("held"))).toBe(stopped);
     });
 
-    it("refuses a held change it cannot prove saved, holds until the journal it last answered is back on disk, and keeps that across power loss", async () => {
+    it("refuses a held change it cannot prove saved by putting the answered journal back, so a restart keeps the answer", async () => {
       await launch();
       const ledger = unreadableLedger();
       const second = await launch();
       const key = sendKey("held");
       const held = send("held", {});
-      const stopped = send("held", { stopRequested: true });
       expect(put(second, key, held, null)).toMatchObject({ kind: "written" });
-      const [name] = await heldJournals();
-      if (name === undefined) throw new Error("no journal");
-      const journalPath = join(directory, name);
-      const synced = await readFile(journalPath, "utf8");
-
-      // Renamed into place, never proven, and the rollback fails too.
+      // The rename lands; nothing can be synced, and no new bytes written.
       fs.failSyncs = Number.MAX_SAFE_INTEGER;
-      const writeFileOnce = fs.writeFile.bind(fs);
+      const writeOnce = fs.writeFile.bind(fs);
       let writes = 0;
       fs.writeFile = (path, data) => {
         writes += 1;
         if (writes > 1) throw ioError("EIO");
-        writeFileOnce(path, data);
+        writeOnce(path, data);
       };
-      expect(put(second, key, stopped, held)).toMatchObject({
-        kind: "unavailable",
-      });
+      expect(
+        put(second, key, send("held", { stopRequested: true }), held),
+      ).toMatchObject({ kind: "unavailable" });
+      expect(read(second, key)).toBe(held);
+      // Only the app stops; the folder stays as it is.
+      second.store.dispose();
+
+      fs = new FailingFs();
+      ledger.recover();
+      expect(read(await launch(), key)).toBe(held);
+    });
+
+    it("answers undecided when the change can be neither proven nor put back, and holds every call until it settles", async () => {
+      await launch();
+      const ledger = unreadableLedger();
+      const second = await launch();
+      const key = sendKey("held");
+      const held = send("held", {});
+      put(second, key, held, null);
+      fs.failSyncs = Number.MAX_SAFE_INTEGER;
+      const writeOnce = fs.writeFile.bind(fs);
+      let writes = 0;
+      fs.writeFile = (path, data) => {
+        writes += 1;
+        if (writes > 1) throw ioError("EIO");
+        writeOnce(path, data);
+      };
+      const rename = fs.rename.bind(fs);
+      let renames = 0;
+      fs.rename = (from, to) => {
+        renames += 1;
+        if (renames > 1) throw ioError("EIO");
+        rename(from, to);
+      };
+      expect(
+        put(second, key, send("held", { stopRequested: true }), held),
+      ).toMatchObject({ kind: "undecided" });
       expect(second.call({ kind: "get", key })).toMatchObject({
-        kind: "unavailable",
+        kind: "undecided",
       });
 
       fs.failSyncs = 0;
-      fs.writeFile = writeFileOnce;
+      fs.writeFile = writeOnce;
+      fs.rename = rename;
       expect(read(second, key)).toBe(held);
       second.store.dispose();
-
-      // Power loss keeps the folder as it was last synced.
-      await writeFile(journalPath, synced);
-      fs = new FailingFs();
       ledger.recover();
       expect(read(await launch(), key)).toBe(held);
     });
@@ -849,6 +880,23 @@ describe("UndeliveredSendsStore", () => {
 
       ledger.recover();
       expect(read(await launch(), handoff)).toBe(later);
+    });
+
+    it("retries removing a replayed journal until it is gone, without a restart", async () => {
+      await launch();
+      const ledger = unreadableLedger();
+      const second = await launch();
+      const held = send("held", {});
+      put(second, sendKey("held"), held, null);
+      fs.failUnlinks = true;
+      ledger.recover();
+      await second.service.flush();
+      expect(read(second, sendKey("held"))).toBe(held);
+      expect(await heldJournals()).toHaveLength(1);
+
+      fs.failUnlinks = false;
+      second.clock.advance(60_000);
+      expect(await heldJournals()).toEqual([]);
     });
 
     it("keeps the journals while the replayed file is not proven saved", async () => {

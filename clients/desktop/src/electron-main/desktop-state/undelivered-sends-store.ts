@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   closeSync,
   fsyncSync,
+  linkSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -68,6 +69,8 @@ export interface UndeliveredSendsFs {
   mkdir(path: string): string | undefined;
   /** Throws `ENOENT` when there is no directory. */
   readdir(path: string): readonly string[];
+  /** A second name for the file at `existing`. */
+  link(existing: string, path: string): void;
 }
 
 export const nodeUndeliveredSendsFs: UndeliveredSendsFs = {
@@ -95,6 +98,7 @@ export const nodeUndeliveredSendsFs: UndeliveredSendsFs = {
   unlink: (path) => unlinkSync(path),
   mkdir: (path) => mkdirSync(path, { recursive: true, mode: 0o700 }),
   readdir: (path) => readdirSync(path),
+  link: (existing, path) => linkSync(existing, path),
 };
 
 /**
@@ -234,6 +238,9 @@ export class UndeliveredSendsStore {
    * until the journal it was told of is proven on disk again.
    */
   private undecidedJournal: HeldJournal | null = null;
+  /** Journals the file holds whose removal is retried. */
+  private cleanup: DesktopStateTimer | null = null;
+  private cleanupAttempt = 0;
 
   constructor(
     private readonly options: {
@@ -249,6 +256,7 @@ export class UndeliveredSendsStore {
     this.journalName = this.newJournalName();
     this.stopClearNames = options.ledger.removeOnClear(() => [
       this.journalName,
+      `${this.journalName}.prev`,
     ]);
     this.stopLedger = options.ledger.onChange((change) => {
       if (change.kind === "cleared") this.acceptClear();
@@ -317,6 +325,8 @@ export class UndeliveredSendsStore {
   dispose(): void {
     this.stopLedger();
     this.stopClearNames();
+    cancelTimer(this.cleanup);
+    this.cleanup = null;
     cancelTimer(this.retry);
     this.retry = null;
     this.settleRewrite();
@@ -434,7 +444,7 @@ export class UndeliveredSendsStore {
     request: UndeliveredSendsRequest,
   ): UndeliveredSendsAnswer {
     if (!this.settleUndecidedJournal())
-      return unavailable("held sends are not proven saved yet");
+      return undecided("an earlier held change is not settled yet");
     const revision = this.options.ledger.liveClearRevision();
     switch (request.kind) {
       case "list": {
@@ -471,7 +481,7 @@ export class UndeliveredSendsStore {
         if (seq === null) return unavailable("could not order the held sends");
         const journal = { ...held.journal, seq, imported: offered };
         const failure = this.writeJournal(held.journal, journal);
-        if (failure !== null) return unavailable(failure);
+        if (failure !== null) return failure;
         this.state = { ...held, journal };
         return { response: { kind: "imported" }, changedKeys: [] };
       }
@@ -503,7 +513,7 @@ export class UndeliveredSendsStore {
         if (seq === null) return unavailable("could not order the held sends");
         const journal = { ...held.journal, seq, writes, caps };
         const failure = this.writeJournal(held.journal, journal);
-        if (failure !== null) return unavailable(failure);
+        if (failure !== null) return failure;
         this.state = { ...held, entries: applied.entries, journal };
         return written;
       }
@@ -631,18 +641,32 @@ export class UndeliveredSendsStore {
 
   /** Remove journals the proven file holds. One that comes back is not replayed: the file names it. */
   private removeJournals(names: readonly string[]): void {
+    cancelTimer(this.cleanup);
+    this.cleanup = null;
     try {
       for (const name of names) {
         this.unlinkIfPresent(join(this.options.directory, name));
+        this.unlinkIfPresent(join(this.options.directory, `${name}.prev`));
         this.unprovenUnlinks.add(name);
       }
       this.options.fs.syncDirectory(this.options.directory);
       this.unprovenUnlinks.clear();
+      this.cleanupAttempt = 0;
     } catch (error) {
-      this.options.logger.warn(
-        "[desktop-state] could not prove the replayed held sends removed",
-        { error },
+      if (this.cleanupAttempt === 0)
+        this.options.logger.warn(
+          "[desktop-state] could not prove the replayed held sends removed; will retry",
+          { error },
+        );
+      const delay = Math.min(
+        RETRY_MAX_MS,
+        RETRY_BASE_MS * 2 ** Math.min(this.cleanupAttempt, 5),
       );
+      this.cleanupAttempt += 1;
+      this.cleanup = this.options.clock.schedule(delay, () => {
+        this.cleanup = null;
+        this.removeJournals(names);
+      });
     }
   }
 
@@ -715,28 +739,57 @@ export class UndeliveredSendsStore {
   }
 
   /**
-   * Put `next` on disk in place of `previous`. Answers why not, or `null`
-   * once its folder is proven synced. A journal renamed into place unproven
-   * is refused, and `previous` must then be proven on disk before anything
-   * else is served.
+   * Put `next` on disk in place of `previous`, answering `null` once its
+   * folder is proven synced. Otherwise the journal windows were last told of
+   * is put back by a rename of its kept name, which needs no new bytes, and
+   * the change is refused. Only when that fails too is the answer
+   * `undecided`, and every call waits until the journal is settled.
    */
   private writeJournal(
     previous: HeldJournal,
     next: HeldJournal,
-  ): string | null {
+  ): UndeliveredSendsAnswer | null {
     const path = join(this.options.directory, next.name);
+    const kept = `${path}.prev`;
+    const existed = !isEmptyJournal(previous);
+    try {
+      this.unlinkIfPresent(kept);
+      if (existed) this.options.fs.link(path, kept);
+    } catch (error) {
+      this.options.logger.warn(
+        "[desktop-state] could not keep the held sends before a change; refused",
+        { error },
+      );
+      return unavailable("the change could not be saved");
+    }
     const outcome = this.writeTextAt(path, journalText(next));
-    if (outcome.kind === "committed") return null;
-    if (outcome.kind === "uncertain" && this.syncFolder()) return null;
+    if (
+      outcome.kind === "committed" ||
+      (outcome.kind === "uncertain" && this.syncFolder())
+    ) {
+      this.unlinkQuietly(kept);
+      return null;
+    }
     this.options.logger.warn(
       "[desktop-state] could not save a held undelivered send; refused",
       { error: outcome.error },
     );
-    if (outcome.kind === "uncertain") {
-      this.undecidedJournal = previous;
-      this.settleUndecidedJournal();
+    if (outcome.kind === "failed") {
+      this.unlinkQuietly(kept);
+      return unavailable("the change could not be saved");
     }
-    return "the change could not be saved";
+    try {
+      if (existed) this.options.fs.rename(kept, path);
+      else this.unlinkIfPresent(path);
+    } catch (error) {
+      this.options.logger.warn(
+        "[desktop-state] could not put the held sends back; waiting to settle",
+        { error },
+      );
+      this.undecidedJournal = previous;
+      return undecided("the change could be neither saved nor put back");
+    }
+    return unavailable("the change could not be saved");
   }
 
   /** Put back the journal windows were last told of. Answers whether it is on disk. */
@@ -744,11 +797,7 @@ export class UndeliveredSendsStore {
     const previous = this.undecidedJournal;
     if (previous === null) return true;
     const path = join(this.options.directory, previous.name);
-    const empty =
-      previous.writes.size === 0 &&
-      previous.imported === null &&
-      previous.caps.size === 0;
-    const outcome = empty
+    const outcome = isEmptyJournal(previous)
       ? this.unlinkAt(path)
       : this.writeTextAt(path, journalText(previous));
     if (outcome.kind !== "committed") return false;
@@ -1175,6 +1224,19 @@ function withoutTombstones(
 
 function unavailable(reason: string): UndeliveredSendsAnswer {
   return { response: { kind: "unavailable", reason }, changedKeys: [] };
+}
+
+function undecided(reason: string): UndeliveredSendsAnswer {
+  return { response: { kind: "undecided", reason }, changedKeys: [] };
+}
+
+/** Nothing written yet: there is no file to put back. */
+function isEmptyJournal(journal: HeldJournal): boolean {
+  return (
+    journal.writes.size === 0 &&
+    journal.imported === null &&
+    journal.caps.size === 0
+  );
 }
 
 function cancelTimer(timer: DesktopStateTimer | null): void {
