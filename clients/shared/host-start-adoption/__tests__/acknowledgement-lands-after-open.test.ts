@@ -67,55 +67,60 @@ afterEach(async () => {
 
 const serviceLabel = "com.example.host";
 
+// The gap is the descriptor-flag open's; on Windows the reader's first lstat
+// returns absent before any open, so the step would never run.
 describe("host-start acknowledgement written between the open and the check", () => {
-  it("reports the started host as started", async () => {
-    const home = await freshHome();
+  it.skipIf(process.platform === "win32")(
+    "reports the started host as started",
+    async () => {
+      const home = await freshHome();
 
-    const outcome = await withUpdateContender(
-      {
-        hostHomeDir: home,
-        reason: "ack-lands-after-open-test",
-        waitMs: 0,
-        pollIntervalMs: 10,
-        admission: "recovery-maintenance",
-      },
-      async (capability) => {
-        const lease = await publishHostStartAdoption(
-          capability,
-          home,
-          serviceLabel,
-          "terminal",
-        );
-        const { nonce } = JSON.parse(
-          await readFile(join(home, ".host-start-adoption.json"), "utf8"),
-        ) as { readonly nonce: string };
-        const consumed = await consumeHostStartAdoption(
-          home,
-          serviceLabel,
-          nonce,
-        );
-        if (consumed.kind !== "grant") {
-          throw new Error(`expected a grant, got ${consumed.kind}`);
-        }
-        let acknowledged = false;
-        // The host's own acknowledgement - its write and rename - lands
-        // after the installer's open found nothing.
-        gap.current = {
-          path: join(home, `.host-start-adoption.${nonce}.ack`),
-          step: async () => {
-            acknowledged = await consumed.grant.acknowledgeSpawn();
-          },
-        };
-        await lease.waitForSpawn();
-        return { acknowledged, stepRan: gap.current === null };
-      },
-    );
+      const outcome = await withUpdateContender(
+        {
+          hostHomeDir: home,
+          reason: "ack-lands-after-open-test",
+          waitMs: 0,
+          pollIntervalMs: 10,
+          admission: "recovery-maintenance",
+        },
+        async (capability) => {
+          const lease = await publishHostStartAdoption(
+            capability,
+            home,
+            serviceLabel,
+            "terminal",
+          );
+          const { nonce } = JSON.parse(
+            await readFile(join(home, ".host-start-adoption.json"), "utf8"),
+          ) as { readonly nonce: string };
+          const consumed = await consumeHostStartAdoption(
+            home,
+            serviceLabel,
+            nonce,
+          );
+          if (consumed.kind !== "grant") {
+            throw new Error(`expected a grant, got ${consumed.kind}`);
+          }
+          let acknowledged = false;
+          // The host's own acknowledgement - its write and rename - lands
+          // after the installer's open found nothing.
+          gap.current = {
+            path: join(home, `.host-start-adoption.${nonce}.ack`),
+            step: async () => {
+              acknowledged = await consumed.grant.acknowledgeSpawn();
+            },
+          };
+          await lease.waitForSpawn();
+          return { acknowledged, stepRan: gap.current === null };
+        },
+      );
 
-    expect(outcome).toEqual({
-      kind: "ran",
-      result: { acknowledged: true, stepRan: true },
-    });
-  });
+      expect(outcome).toEqual({
+        kind: "ran",
+        result: { acknowledged: true, stepRan: true },
+      });
+    },
+  );
 });
 
 describe("readRegularFileNoFollow when an entry appears after the open", () => {
