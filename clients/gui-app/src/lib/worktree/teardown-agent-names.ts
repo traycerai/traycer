@@ -1,6 +1,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import type { WorktreeBusyHolder } from "@traycer/protocol/framework/worktree-busy-holders";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import {
   decodeStringMapSnapshot,
   encodeStringMapSnapshot,
@@ -35,23 +36,11 @@ function subscribeTeardownAgentNames(
   holders: readonly WorktreeBusyHolder[],
   listener: () => void,
 ): () => void {
-  const registry = getOpenEpicRegistry();
-  const unsubs: Array<() => void> = [registry.subscribe(listener)];
-  const seen = new Set<string>();
-  for (const holder of holders) {
-    const epicId = holder.ownerRef.epicId;
-    if (seen.has(epicId)) continue;
-    seen.add(epicId);
-    const handle = registry.peek(epicId);
-    if (handle === null) continue;
-    const subscribe = handle.store.subscribe;
-    if (typeof subscribe === "function") {
-      unsubs.push(subscribe.call(handle.store, listener));
-    }
-  }
-  return () => {
-    for (const unsub of unsubs) unsub();
-  };
+  return subscribeToRegisteredEpics(
+    getOpenEpicRegistry(),
+    holders.map((holder) => holder.ownerRef.epicId),
+    listener,
+  );
 }
 
 function teardownAgentNamesSnapshot(

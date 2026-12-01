@@ -2,6 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openProjectedSidebarNodeInTabWhenAvailable } from "../open-projected-sidebar-node";
 import type { ProjectedSidebarNodeOpenArgs } from "../open-projected-sidebar-node";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  chatListRow,
+  mountEpicSession,
+  openLoadedEpicSession,
+  replaceMountedEpicSession,
+} from "@/lib/registries/test-support/epic-session-swap-test-support";
 
 const NODE_ID = "artifact-1";
 const FALLBACK_HOST_ID = "host-fallback";
@@ -73,6 +80,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  __getOpenEpicRegistryForTests().disposeAll();
   vi.useRealTimers();
 });
 
@@ -152,4 +160,46 @@ describe("openProjectedSidebarNodeInTabWhenAvailable", () => {
     vi.advanceTimersByTime(30_000);
     expect(onUnavailable).not.toHaveBeenCalled();
   });
+
+  it.each(["after", "before"] as const)(
+    "opens a node that lands only in the session swapped in for the one it was given, %s the swap",
+    (landed) => {
+      const outgoing = openLoadedEpicSession("epic-sidebar-swap");
+      mountEpicSession(outgoing);
+      const openNode = vi.fn();
+      const onOpened = vi.fn();
+      const onUnavailable = vi.fn();
+      openProjectedSidebarNodeInTabWhenAvailable({
+        epicHandle: outgoing,
+        nodeId: NODE_ID,
+        fallbackHostId: FALLBACK_HOST_ID,
+        openNode,
+        onBeforeOpen: null,
+        onOpened,
+        onUnavailable,
+        onCleanup: null,
+      });
+      const successor = openLoadedEpicSession("epic-sidebar-swap");
+      const landInSuccessor = (): void => {
+        successor.store
+          .getState()
+          .applyChatRecords([chatListRow(NODE_ID, "A chat", 1)], null);
+        expect(successor.store.getState().chats.allIds).toEqual([NODE_ID]);
+      };
+      expect(openNode).not.toHaveBeenCalled();
+
+      if (landed === "before") landInSuccessor();
+      replaceMountedEpicSession(outgoing, successor);
+      if (landed === "after") landInSuccessor();
+      const openedOnArrival = openNode.mock.calls.length;
+      vi.advanceTimersByTime(30_000);
+
+      expect({
+        openedOnArrival,
+        opens: openNode.mock.calls.length,
+        opened: onOpened.mock.calls.length,
+        unavailable: onUnavailable.mock.calls.length,
+      }).toEqual({ openedOnArrival: 1, opens: 1, opened: 1, unavailable: 0 });
+    },
+  );
 });

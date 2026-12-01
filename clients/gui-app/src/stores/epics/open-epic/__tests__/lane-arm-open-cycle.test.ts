@@ -1113,6 +1113,30 @@ describe("pool status retry followed by confirmed access loss", () => {
     rig.handle.dispose();
   });
 
+  it("publishes access loss when the status lane is denied before its first snapshot", async () => {
+    const rig = openLaneRig({
+      unaries: absentLaneUnaries(),
+      migration: null,
+      hostId: POOL_HOST_ID,
+    });
+
+    rig.emitStatusFatal({
+      code: "EPIC_ACCESS_DENIED",
+      reason: "The task is no longer available to this viewer",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+      retryable: false,
+    });
+    await settle(rig.handle);
+
+    // Still the fence of a task that never became ready.
+    expect(rig.handle.store.getState().poolTaskStatus).toBe("failed");
+    expect(rig.handle.store.getState().accessLost).toBe(true);
+    expect(rig.handle.store.getState().permissionRole).toBeNull();
+
+    rig.handle.dispose();
+  });
+
   it("does not infer access loss from a records-lane fatal close", async () => {
     const rig = openLaneRig({
       unaries: absentLaneUnaries(),

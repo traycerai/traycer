@@ -395,24 +395,37 @@ describe("EpicAccessCoordinator", () => {
 
   it("keeps the tab open on a revoke published by a session that was replaced", async () => {
     const opened = registerSession("epic-1");
-    seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
+    const bystander = registerSession("epic-2");
+    seedTabs(
+      [
+        { tabId: "tab-1", epicId: "epic-1", name: "Epic One" },
+        { tabId: "tab-2", epicId: "epic-2", name: "Epic Two" },
+      ],
+      "tab-1",
+    );
     const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
     await waitFor(() =>
       expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
     );
     replaceSession("epic-1", opened);
 
+    // Deferred closes run in the order their signals asked for them, so once
+    // the later revoke has closed its tab, a close for the retired session's
+    // signal would have run too.
     act(() => {
       opened.store.setState({ accessLost: true });
-    });
-    // The close is deferred by a microtask from the signal that asks for it.
-    await act(async () => {
-      await Promise.resolve();
+      bystander.store.setState({ accessLost: true });
     });
 
+    await waitFor(() =>
+      expect(useEpicCanvasStore.getState().openTabOrder).not.toContain("tab-2"),
+    );
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual(["tab-1"]);
     expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
-    expect(toastInfo).not.toHaveBeenCalled();
+    expect(toastInfo).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("no longer have access"),
+      { id: "epic-access:epic-2", cancel: null },
+    );
   });
 
   it("has the title lookups that named a task whose session lost access read it again, settling nothing", async () => {

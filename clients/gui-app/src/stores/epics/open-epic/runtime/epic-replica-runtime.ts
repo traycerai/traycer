@@ -1481,15 +1481,15 @@ export function createEpicReplicaRuntime(
               ) {
                 if (event.reason.details.code === "EPIC_ACCESS_DENIED") {
                   if (!event.ownsControlCycle) return;
-                  // A retry can prove revocation before its status snapshot.
-                  if (poolTaskReady) {
-                    if (!control.sink.read().accessLost)
-                      applyControlEvent({
-                        kind: "permission-changed",
-                        role: null,
-                      });
-                    return;
-                  }
+                  // The control lane's denial proves the viewer lost the task
+                  // even before a status snapshot: a retry, or a session
+                  // replacing a mounted one, can be refused before its first.
+                  if (!control.sink.read().accessLost)
+                    applyControlEvent({
+                      kind: "permission-changed",
+                      role: null,
+                    });
+                  if (poolTaskReady) return;
                 }
                 fencePoolTask("failed");
               }
