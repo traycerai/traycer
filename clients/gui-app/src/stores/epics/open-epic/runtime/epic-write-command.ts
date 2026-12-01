@@ -30,6 +30,7 @@ const COMMAND_DIAL_RETRY_BASE_MS = 2_000;
 import {
   HostRpcError,
   HostTransportFailureError,
+  mayHaveReachedHost,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { StaleHostBindingAuthorityError } from "@traycer-clients/shared/host-client/host-binding-authority-error";
@@ -197,14 +198,22 @@ export function classifyEpicWriteCommandFailure(
   // function on the other thread. Re-classifying it would reduce a precise
   // `rejected` with its host code to the catch-all `RPC_ERROR` below.
   if (error instanceof RelayedWriteCommandFailureError) return error.failure;
+  // Read off the helper, not the class: a session closed before the request
+  // left ends it in the class an unattested post-send drop has. The retry
+  // messenger wraps a later attempt's failure when an earlier attempt of the
+  // same send went out, so a bare one speaks for the whole send; an earlier
+  // send of this command keeps the bounded deadline it armed.
+  const neverSent =
+    error instanceof HostTransportFailureError && !mayHaveReachedHost(error);
   if (
+    neverSent ||
     error instanceof RetryableTransportError ||
     error instanceof StaleHostBindingAuthorityError ||
     error instanceof EpicWriteCommandTransportUnavailableError
   ) {
     // Whether the DIAL is what ran out, which is the only member of this
     // branch that is owed no wake-up. See `retryAfterMs` below.
-    const dialExhausted = error instanceof RetryableTransportError;
+    const dialExhausted = neverSent || error instanceof RetryableTransportError;
     return {
       kind: "queued",
       reason: error instanceof Error ? error.message : String(error),
@@ -223,7 +232,7 @@ export function classifyEpicWriteCommandFailure(
       // state an open lane transport should not be in; it is not the case the
       // `null` is chosen for, and a timer would be no worse there.)
       //
-      // A `RetryableTransportError` is the opposite, and that same gate is the
+      // A transport failure is the opposite, and that same gate is the
       // proof rather than an assumption: it can only be raised AFTER the gate
       // passed, so the lane transport is open and its snapshot is fresh -
       // nothing about the lane moved, and neither drain is owed. Unaries dial
@@ -243,10 +252,13 @@ export function classifyEpicWriteCommandFailure(
       retryAfterMs: dialExhausted ? COMMAND_DIAL_RETRY_BASE_MS : null,
     };
   }
-  if (error instanceof HostTransportFailureError) {
-    return { kind: "unknown-outcome", reason: error.message };
-  }
   if (error instanceof HostRpcError) {
+    // Sent, with no answer read: not only a transport-class failure, since a
+    // session that ends with the request pending rejects it with the class a
+    // refusal has.
+    if (mayHaveReachedHost(error)) {
+      return { kind: "unknown-outcome", reason: error.message };
+    }
     if (error.code === "E_IDEMPOTENCY_CACHE_SATURATED") {
       // The host emitted this only before resolver dispatch. Keep the command
       // queued with its stable key: a retry is safe and may succeed once

@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { createEpicRequestSchemaV13 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   markMayHaveReachedHost,
+  markNeverSent,
   mayHaveReachedHost,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { IWebSocketFactory } from "../../../../shared/host-transport/ws-factory";
@@ -692,6 +693,22 @@ describe("task create --idempotency-key", () => {
     expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
     expect(endpointMock).toHaveBeenCalledTimes(1);
     expect(rpcMock.mock.calls[0][2]).toEqual(ENDPOINT);
+    expect(await recordFiles()).toEqual([]);
+  });
+
+  it("reports a session closed before the frame left as not created, with no may-have-been-created note", async () => {
+    const error = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "Remote session is closed",
+      requestId: "req-1",
+      method: "epic.create",
+      fatalDetails: null,
+    });
+    markNeverSent(error);
+    failFirstCreate(error);
+    const rejected = await rejection(run({ idempotencyKey: "slot-1" }));
+    expect(rejected.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+    expect(rejected.message).not.toContain("may have been created");
     expect(await recordFiles()).toEqual([]);
   });
 

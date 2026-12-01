@@ -10,8 +10,8 @@ import { soleSignedInProfileForSignedOutTerminal } from "../../../shared/provide
 import { providerIdFromHarnessOrProviderName } from "../../../shared/providers/provider-harness-ids";
 import {
   HostMethodVersionUnsatisfiedError,
-  HostRequestAbortedError,
-  RetryableTransportError,
+  HostTransportFailureError,
+  mayHaveReachedHost,
   type HostTransportEndpoint,
   type RequestOfMethod,
 } from "../../../shared/host-transport/host-messenger";
@@ -511,7 +511,7 @@ async function sendCreate(
 
 /**
  * True only for a failure that proves the request frame was never written,
- * read off the transport's class and flags. A host error response, a lost
+ * read off the transport's own statements. A host error response, a lost
  * answer, or a retry episode whose earlier attempt went out are not on this
  * list: the host commits a create before it answers, and can still fail
  * after that (a response that fails validation, a downgrade), so each of
@@ -522,10 +522,8 @@ function requestFrameNeverWritten(error: unknown): boolean {
   if (error instanceof RetryEpisodeOutcomeUnknownError) return false;
   // Refused against this connection's manifest, before the request frame.
   if (error instanceof HostMethodVersionUnsatisfiedError) return true;
-  if (error instanceof HostRequestAbortedError) return !error.mayHaveDispatched;
-  // Retryable without a key's say-so is the provably pre-dispatch kind.
-  if (error instanceof RetryableTransportError) {
-    return !error.replaySafetyFromKey;
+  if (error instanceof HostTransportFailureError) {
+    return !mayHaveReachedHost(error);
   }
   // Request projection fails while the request is being prepared.
   return isRequestVersionProjectionError(error);

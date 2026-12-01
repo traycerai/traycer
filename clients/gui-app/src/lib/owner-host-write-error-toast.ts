@@ -1,13 +1,13 @@
 import {
   HostRequestAbortedError,
-  RetryableTransportError,
+  HostTransportFailureError,
+  mayHaveReachedHost,
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { toast } from "sonner";
 import {
   isHostTransportFailure,
   isSilentHostError,
-  isUnknownOutcomeTransportFailure,
   toastFromHostError,
   toastFromHostRefusalsInBatch,
   toastHostUnknownOutcome,
@@ -31,23 +31,21 @@ const OWNER_HOST_UNREACHABLE_BATCH_HOSTS_NOTICE =
 /**
  * Whether this failure proves the request never reached the host.
  *
- * A `RetryableTransportError` with no `fatalDetails` and
- * `replaySafetyFromKey: false` is the pre-send class - the session was not
- * ready, the host was detached from the relay, the dial failed - which is the
+ * A transport failure with no `fatalDetails` that {@link mayHaveReachedHost}
+ * answers false for never left the app - the session was not ready or was
+ * closed, the host was detached from the relay, the dial failed - which is the
  * guarantee that makes "nothing on it was changed" true. It says nothing about
  * WHY the host could not be reached (it may be off, or this machine's network
- * or the relay may be what is down), so the notice names only the symptom. It
- * is deliberately not the broader transport class: a post-send drop may have
- * been executed (the ordinary notice says so), a retryable error carrying
- * `fatalDetails` is the host's own attestation that it WAS reached, and one
- * with `replaySafetyFromKey: true` is the timeout or drop of a keyed request
- * that was already sent, which the host may have run.
+ * or the relay may be what is down), so the notice names only the symptom. A
+ * failure carrying `fatalDetails` is a verdict or the host's own attestation
+ * that it WAS reached, and an abort is the caller's own cancellation.
  */
 export function isOwnerHostUnreachableFailure(error: HostRpcError): boolean {
   return (
-    error instanceof RetryableTransportError &&
+    error instanceof HostTransportFailureError &&
+    !(error instanceof HostRequestAbortedError) &&
     error.fatalDetails === null &&
-    !error.replaySafetyFromKey
+    !mayHaveReachedHost(error)
   );
 }
 
@@ -68,25 +66,6 @@ function nextBatchResultToastId(): string {
 }
 
 /**
- * An abort after the request may have reached its host: the caller stopped
- * waiting, but the host may still have run the write.
- */
-function isDispatchedAbort(error: HostRpcError): boolean {
-  return error instanceof HostRequestAbortedError && error.mayHaveDispatched;
-}
-
-/**
- * Whether a failed write may still have applied: it was sent and its answer
- * was lost, unkeyed (`isUnknownOutcomeTransportFailure`) or keyed
- * (`replaySafetyFromKey`), or it was aborted after it was sent.
- */
-function writeMayHaveApplied(error: HostRpcError): boolean {
-  // `isUnknownOutcomeTransportFailure` covers the keyed sent-and-dropped
-  // `RetryableTransportError` too, attested or not.
-  return isUnknownOutcomeTransportFailure(error) || isDispatchedAbort(error);
-}
-
-/**
  * The error toast for a write that has to run on the host that owns the record
  * (archive or delete an agent, delete a Task): when the request never reached
  * that host, say so and say nothing on it changed.
@@ -103,7 +82,7 @@ export function toastFromOwnerHostWriteError(
   error: HostRpcError,
   fallback: string,
 ): void {
-  if (writeMayHaveApplied(error)) {
+  if (mayHaveReachedHost(error)) {
     toastHostUnknownOutcome(nextBatchResultToastId());
     return;
   }
@@ -151,7 +130,7 @@ export interface OwnerHostBatchWriteCopy {
  * after the send is NOT left out - the host may have run it.
  */
 function isLeftOutOfBatch(error: HostRpcError): boolean {
-  return isSilentHostError(error) && !isDispatchedAbort(error);
+  return isSilentHostError(error) && !mayHaveReachedHost(error);
 }
 
 function selectedRowsOf(
@@ -207,7 +186,7 @@ export function toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
   if (failures.length === 0) return;
   const toastId = nextBatchResultToastId();
   if (counted.length === 1 && unconfirmedRows === 0) {
-    if (writeMayHaveApplied(failures[0])) {
+    if (mayHaveReachedHost(failures[0])) {
       toastHostUnknownOutcome(toastId);
       return;
     }
@@ -218,7 +197,7 @@ export function toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
   const refusals = failures.filter(
     (failure) => !isHostTransportFailure(failure),
   );
-  if (unconfirmedRows > 0 || failures.some(writeMayHaveApplied)) {
+  if (unconfirmedRows > 0 || failures.some(mayHaveReachedHost)) {
     // The unconfirmed rows changed nothing, so the reachability line the
     // counted rows would carry on their own stays true beside them.
     const unreachable =

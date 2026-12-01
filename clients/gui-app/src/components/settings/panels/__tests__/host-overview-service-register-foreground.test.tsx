@@ -39,16 +39,21 @@ vi.mock("@/lib/host", async (importOriginal) => {
   return { ...actual, useHostBinding: () => hostBindingMock.current };
 });
 
-vi.mock("sonner", () => ({
-  toast: {
-    success: vi.fn(),
-    error: vi.fn(),
-    info: vi.fn(),
-    message: vi.fn(),
-  },
-}));
+vi.mock("sonner", () => {
+  // `toast` is callable: a request that never left uses plain `toast(...)`.
+  const base = vi.fn();
+  return {
+    toast: Object.assign(base, {
+      success: vi.fn(),
+      error: vi.fn(),
+      info: vi.fn(),
+      message: vi.fn(),
+    }),
+  };
+});
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import {
   act,
   cleanup,
@@ -77,7 +82,19 @@ import type {
 } from "@traycer/protocol/host/maintenance/index";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
-import { resetHostServiceWriteLatchesForTest } from "@/components/settings/panels/host-service-write-latch-store";
+import {
+  resetHostServiceWriteLatchesForTest,
+  useHostServiceWriteLatchStore,
+} from "@/components/settings/panels/host-service-write-latch-store";
+import {
+  HostRpcError,
+  HostTransportFailureError,
+  RetryableTransportError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  markMayHaveReachedHost,
+  markNeverSent,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import {
@@ -586,4 +603,287 @@ describe("the RPC Doctor sheet's Register service fix during a foreground run", 
     expect(button.disabled).toBe(false);
     expect(describedReasonText(button)).toBeNull();
   });
+});
+
+const PRE_SEND_LINE =
+  "That didn't go through — the Traycer host never received it.";
+const REGISTER_LOST =
+  "Lost contact with host-local while re-registering — it is probably restarting.";
+const DEREGISTER_LOST =
+  "Lost contact with host-local while deregistering — it is probably shutting down.";
+
+function closedBeforeSend(method: string): HostTransportFailureError {
+  const error = new HostTransportFailureError({
+    code: "RPC_ERROR",
+    message: "Remote session is closed",
+    requestId: "req-closed",
+    method,
+    fatalDetails: null,
+  });
+  markNeverSent(error);
+  return error;
+}
+
+function dropped(method: string): HostTransportFailureError {
+  return new HostTransportFailureError({
+    code: "RPC_ERROR",
+    message: "socket closed",
+    requestId: "req-dropped",
+    method,
+    fatalDetails: null,
+  });
+}
+
+function sentPlain(method: string): HostRpcError {
+  const error = new HostRpcError({
+    code: "RPC_ERROR",
+    message: "the session ended with the request pending",
+    requestId: "req-sent-plain",
+    method,
+    fatalDetails: null,
+  });
+  markMayHaveReachedHost(error);
+  return error;
+}
+
+function preSend(method: string): RetryableTransportError {
+  return new RetryableTransportError({
+    code: "RPC_ERROR",
+    message: "Remote session is not ready",
+    requestId: "req-presend",
+    method,
+    fatalDetails: null,
+    replaySafetyFromKey: false,
+  });
+}
+
+function plainRefusal(method: string): HostRpcError {
+  return new HostRpcError({
+    code: "RPC_ERROR",
+    message: "host refused",
+    requestId: "req-refused",
+    method,
+    fatalDetails: null,
+  });
+}
+
+function latchAt(
+  field: "registerRestartLikelyAt" | "deregisterAcceptedAt",
+): number | null {
+  return (
+    useHostServiceWriteLatchStore.getState().byHost["host-local"]?.[field] ??
+    null
+  );
+}
+
+async function confirmService(testId: string): Promise<void> {
+  await selectHostOverviewTab("installation");
+  fireEvent.click(await screen.findByTestId(testId));
+  await screen.findByTestId("confirm-destructive-dialog");
+  fireEvent.click(screen.getByTestId("confirm-action"));
+}
+
+describe("register and deregister settle on mayHaveReachedHost", () => {
+  afterEach(() => {
+    vi.mocked(toast).mockClear();
+    vi.mocked(toast.info).mockClear();
+    vi.mocked(toast.error).mockClear();
+  });
+
+  it.each([
+    [
+      "register",
+      "host.service.register",
+      "host-overview-service-register",
+      "registerRestartLikelyAt",
+    ],
+    [
+      "deregister",
+      "host.service.deregister",
+      "host-overview-service-deregister",
+      "deregisterAcceptedAt",
+    ],
+  ] as const)(
+    "%s releases the latch and shows the pre-send line when the session was closed before the request left",
+    async (_label, method, testId, field) => {
+      renderInstallation({
+        hostId: "host-local",
+        isLocalMachine: true,
+        admittedAs: null,
+        overrideHandlers: {
+          [method]: () => {
+            throw closedBeforeSend(method);
+          },
+        },
+      });
+      await confirmService(testId);
+      await waitFor(() => {
+        expect(toast).toHaveBeenCalledWith(PRE_SEND_LINE, {
+          id: "host-transport-notice",
+        });
+      });
+      expect(latchAt(field)).toBeNull();
+      expect(vi.mocked(toast.info)).not.toHaveBeenCalled();
+      expect(screen.getByTestId<HTMLButtonElement>(testId).disabled).toBe(
+        false,
+      );
+    },
+  );
+
+  it.each([
+    [
+      "register",
+      "host.service.register",
+      "host-overview-service-register",
+      "registerRestartLikelyAt",
+    ],
+    [
+      "deregister",
+      "host.service.deregister",
+      "host-overview-service-deregister",
+      "deregisterAcceptedAt",
+    ],
+  ] as const)(
+    "%s releases the latch and shows the pre-send line when the request never became ready",
+    async (_label, method, testId, field) => {
+      renderInstallation({
+        hostId: "host-local",
+        isLocalMachine: true,
+        admittedAs: null,
+        overrideHandlers: {
+          [method]: () => {
+            throw preSend(method);
+          },
+        },
+      });
+      await confirmService(testId);
+      await waitFor(() => {
+        expect(toast).toHaveBeenCalledWith(PRE_SEND_LINE, {
+          id: "host-transport-notice",
+        });
+      });
+      expect(latchAt(field)).toBeNull();
+      expect(vi.mocked(toast.info)).not.toHaveBeenCalled();
+    },
+  );
+
+  it("register keeps the latch and says contact was lost when the answer was dropped", async () => {
+    renderInstallation({
+      hostId: "host-local",
+      isLocalMachine: true,
+      admittedAs: null,
+      overrideHandlers: {
+        "host.service.register": () => {
+          throw dropped("host.service.register");
+        },
+      },
+    });
+    await confirmService("host-overview-service-register");
+    await waitFor(() => {
+      expect(toast.info).toHaveBeenCalledWith(REGISTER_LOST);
+    });
+    expect(latchAt("registerRestartLikelyAt")).not.toBeNull();
+    expect(
+      screen.getByTestId<HTMLButtonElement>("host-overview-service-register")
+        .disabled,
+    ).toBe(true);
+  });
+
+  it("deregister keeps the latch and says contact was lost when the answer was dropped", async () => {
+    renderInstallation({
+      hostId: "host-local",
+      isLocalMachine: true,
+      admittedAs: null,
+      overrideHandlers: {
+        "host.service.deregister": () => {
+          throw dropped("host.service.deregister");
+        },
+      },
+    });
+    await confirmService("host-overview-service-deregister");
+    await waitFor(() => {
+      expect(toast.info).toHaveBeenCalledWith(DEREGISTER_LOST);
+    });
+    expect(latchAt("deregisterAcceptedAt")).not.toBeNull();
+    expect(
+      screen.getByTestId<HTMLButtonElement>("host-overview-service-deregister")
+        .disabled,
+    ).toBe(true);
+  });
+
+  it("register keeps the latch and says contact was lost when a plain error was marked sent", async () => {
+    renderInstallation({
+      hostId: "host-local",
+      isLocalMachine: true,
+      admittedAs: null,
+      overrideHandlers: {
+        "host.service.register": () => {
+          throw sentPlain("host.service.register");
+        },
+      },
+    });
+    await confirmService("host-overview-service-register");
+    await waitFor(() => {
+      expect(toast.info).toHaveBeenCalledWith(REGISTER_LOST);
+    });
+    expect(latchAt("registerRestartLikelyAt")).not.toBeNull();
+  });
+
+  it("deregister keeps the latch and says contact was lost when a plain error was marked sent", async () => {
+    renderInstallation({
+      hostId: "host-local",
+      isLocalMachine: true,
+      admittedAs: null,
+      overrideHandlers: {
+        "host.service.deregister": () => {
+          throw sentPlain("host.service.deregister");
+        },
+      },
+    });
+    await confirmService("host-overview-service-deregister");
+    await waitFor(() => {
+      expect(toast.info).toHaveBeenCalledWith(DEREGISTER_LOST);
+    });
+    expect(latchAt("deregisterAcceptedAt")).not.toBeNull();
+  });
+
+  it.each([
+    [
+      "register",
+      "host.service.register",
+      "host-overview-service-register",
+      "registerRestartLikelyAt",
+    ],
+    [
+      "deregister",
+      "host.service.deregister",
+      "host-overview-service-deregister",
+      "deregisterAcceptedAt",
+    ],
+  ] as const)(
+    "%s releases the latch on a plain host refusal",
+    async (_label, method, testId, field) => {
+      renderInstallation({
+        hostId: "host-local",
+        isLocalMachine: true,
+        admittedAs: null,
+        overrideHandlers: {
+          [method]: () => {
+            throw plainRefusal(method);
+          },
+        },
+      });
+      await confirmService(testId);
+      await waitFor(() => {
+        expect(latchAt(field)).toBeNull();
+      });
+      expect(vi.mocked(toast.info)).not.toHaveBeenCalled();
+      expect(vi.mocked(toast).mock.calls.map((call) => call[0])).not.toContain(
+        PRE_SEND_LINE,
+      );
+      expect(screen.getByTestId<HTMLButtonElement>(testId).disabled).toBe(
+        false,
+      );
+    },
+  );
 });

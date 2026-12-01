@@ -1741,9 +1741,8 @@ export class WsRpcClient<
       // committed.
       //
       // Non-retryable, and this attempt sent nothing, so it reads as not
-      // reached. `classifyEpicWriteCommandFailure` still routes the class to
-      // `unknown-outcome`. An earlier attempt's uncertainty is the retry
-      // messenger's wrapper, which engages because these details are non-null.
+      // reached. An earlier attempt's uncertainty is the retry messenger's
+      // wrapper, which engages because these details are non-null.
       if (options.replayMustBeKeyed && wireIdempotencyKey === null) {
         throw transportFailureBeforeSend({
           message: `Host '${selected.hostId}' cannot honour the idempotency key a replay of '${method}' requires`,

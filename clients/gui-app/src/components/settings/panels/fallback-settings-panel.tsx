@@ -22,7 +22,9 @@ import {
 } from "@traycer/protocol/host/fallback-policy";
 import {
   HostRpcError,
+  HostRequestAbortedError,
   HostTransportFailureError,
+  mayHaveReachedHost,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
@@ -2474,21 +2476,20 @@ function displayAccount(status: {
  * A refused save is not always a refusal, and "nothing was saved" is a claim
  * about the host that most failures cannot support.
  *
- * The three arms are the three things the client actually knows, and the
- * transport's own error classes already draw the line:
+ * The three arms are the three things the client actually knows, and
+ * `mayHaveReachedHost` draws the line between the first two, never the class:
  *
- *  - `RetryableTransportError` carries an explicit "the host never dispatched
- *    this request" guarantee (it is the class `createRetryingMessenger` keys
- *    its replay off, which is only safe because of that guarantee), so
+ *  - a transport failure it answers false for never ran on the host, so
  *    "nothing was saved" is TRUE and the revert is right.
- *  - any other `HostTransportFailureError` is the ambiguous case: the frame
- *    went out and no answer came back. The host may have committed and lost
- *    the reply. Claiming the old value is still in force here is at its worst
+ *  - a failure it answers true for is the ambiguous case: the request may have
+ *    gone out and no answer was read. The host may have committed and lost the
+ *    reply. Claiming the old value is still in force here is at its worst
  *    exactly where it matters - the user turns automatic fallback OFF, the
  *    reply is lost, and the page tells them it is off while the host has it
  *    on. So the draft stands and a read-back settles it.
- *  - anything else came back FROM the host, which judged the value. That is a
- *    refusal, whatever its cause, and reverting is right.
+ *  - anything else carries a verdict: the host judged the value, or the
+ *    session ended with a reason before the request left. Nothing was saved,
+ *    whatever the cause, and reverting is right.
  *
  * `isTransientHostRpcFailure` is deliberately not used: it merges the first
  * two arms, which is the defect, and it also folds in a host-ANSWERED fatal
@@ -2521,10 +2522,9 @@ function classifyFallbackSaveFailure(
   if (!(error instanceof HostRpcError)) {
     return { message: refusedWithoutReason(carries), outcome: "refused" };
   }
-  if (error instanceof RetryableTransportError) {
-    return { message: unreachableHostMessage(carries), outcome: "refused" };
-  }
-  if (error instanceof HostTransportFailureError) {
+  // An abort keeps the read-back arm: the cancel was the transport's own, the
+  // host is not unreachable, and the read-back settles it without a line.
+  if (error instanceof HostRequestAbortedError || mayHaveReachedHost(error)) {
     // No second clause, and that is the change rather than an omission. This
     // arm's outcome is `unknown`, whose consequence sentence already states
     // the uncertainty in the operation's own words - "That change may or may
@@ -2536,6 +2536,12 @@ function classifyFallbackSaveFailure(
       message: "Lost contact with this host before it answered.",
       outcome: "unknown",
     };
+  }
+  if (
+    error instanceof RetryableTransportError ||
+    (error instanceof HostTransportFailureError && error.fatalDetails === null)
+  ) {
+    return { message: unreachableHostMessage(carries), outcome: "refused" };
   }
   return {
     message: `${refusalPrefix(carries)}: ${error.message}`,
@@ -2574,9 +2580,9 @@ function refusedWithoutReason(carries: FallbackSaveCarries): string {
 }
 
 /**
- * `RetryableTransportError` carries the host's guarantee that the request was
- * never dispatched, so this is the one failure that may say nothing happened -
- * and the verb has to be the operation's own, not "saved".
+ * The request never ran on the host, so this is the one failure with no reason
+ * to give that may say nothing happened - and the verb has to be the operation's
+ * own, not "saved".
  */
 function unreachableHostMessage(carries: FallbackSaveCarries): string {
   switch (carries) {

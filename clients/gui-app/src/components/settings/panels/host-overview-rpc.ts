@@ -6,7 +6,6 @@ import {
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
-  HostTransportFailureError,
   mayHaveReachedHost,
   type HostRpcError,
   type ResponseOfMethod,
@@ -504,15 +503,16 @@ export function useHostServiceRegister(
       },
       onError: (error, _variables, context) => {
         if (context === undefined || context.hostId === null) return;
-        if (!(error instanceof HostTransportFailureError)) {
-          // A real refusal or host error, not the restart shape: release the
-          // dispatch-armed latch, there is no restart to guard.
+        if (!isDispatchOutcomeUnknown(error)) {
+          // A refusal, a host error, or a request that never left, not the
+          // restart shape: release the dispatch-armed latch, there is no
+          // restart to guard.
           useHostServiceWriteLatchStore
             .getState()
             .releaseRegisterRestartLikely(context.hostId);
           return;
         }
-        // The transport DROPPED - the probable-success restart. The latch
+        // Sent and unanswered - the probable-success restart. The latch
         // stays armed (dispatch armed it). The caches must not be left
         // describing the pre-register service, and `refetchType: "none"` is
         // what makes this stale-only: the default refetches active observers
@@ -603,15 +603,14 @@ export function useHostServiceDeregister(
       },
       onError: (error, _variables, context) => {
         if (context === undefined || context.hostId === null) return;
-        // A transport DROP is deregister's probable-dispatch shape, exactly as
-        // it is register's: the request can reach the host and start the
+        // An unknown outcome is deregister's probable-dispatch shape, exactly
+        // as it is register's: the request can reach the host and start the
         // detached CLI just as the supervised process exits, losing the
         // `accepted` answer. Releasing here would re-enable lifecycle controls
         // over a host that is shutting down, so the dispatch-armed latch stays
-        // held — its bounded timer backstops the case where nothing was
-        // dispatched at all. Only an error that definitively PRECEDED
-        // execution refutes the dispatch.
-        if (error instanceof HostTransportFailureError) return;
+        // held, with its bounded timer as the backstop. A request that never
+        // left, or that the host refused, refutes the dispatch.
+        if (isDispatchOutcomeUnknown(error)) return;
         useHostServiceWriteLatchStore
           .getState()
           .releaseDeregisterAccepted(context.hostId);
@@ -1050,12 +1049,13 @@ function settleUpdateDispatch(
 
 /**
  * Whether a dispatch that ended in an error may be running on the host. The one
- * rule for all three update calls: it decides the latch and the refresh here,
- * and the message at each caller. {@link mayHaveReachedHost} answers it, never
- * the error's class: a request that was sent can end in a plain `HostRpcError`,
- * the class a refusal has too.
+ * rule for the three update calls and for register and deregister: it decides
+ * the latch and the refresh here, and the message at each caller.
+ * {@link mayHaveReachedHost} answers it, never the error's class: a request that
+ * was sent can end in a plain `HostRpcError`, the class a refusal has too, and
+ * one that never left can end in the class a dropped answer has.
  */
-export function isUpdateDispatchOutcomeUnknown(error: unknown): boolean {
+export function isDispatchOutcomeUnknown(error: unknown): boolean {
   return mayHaveReachedHost(error);
 }
 
@@ -1079,7 +1079,7 @@ function settleUpdateDispatchError(
   error: unknown,
 ): void {
   if (context === undefined || context.hostId === null) return;
-  if (isUpdateDispatchOutcomeUnknown(error)) {
+  if (isDispatchOutcomeUnknown(error)) {
     invalidateUpdateReads(queryClient, context.hostId);
     return;
   }

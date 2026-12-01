@@ -5618,14 +5618,12 @@ wrap`). Each row names the account its first usable match runs on, the
     - **unknown** - the request went out and no answer came back. The host may
       have committed and lost the reply, so nothing may be claimed. The draft
       stands and a **read-back** settles it.
-      The line is drawn on the transport's own error classes, not on
-      `isTransientHostRpcFailure` - which merges the first and third (and folds in
-      a host-ANSWERED fatal marked `retryable`, so it used to print "couldn't
-      reach this host" about a host that had just answered).
-      `RetryableTransportError` carries an explicit "the host never dispatched
-      this request" guarantee, so "nothing was saved" is true and the revert is
-      right; any other `HostTransportFailureError` is the ambiguous post-send
-      case. At its worst the old copy told a user automatic fallback was off while
+      The line is drawn by `mayHaveReachedHost`, not by the error's class and not
+      by `isTransientHostRpcFailure` - which merges the first and third (and folds
+      in a host-ANSWERED fatal marked `retryable`, so it used to print "couldn't
+      reach this host" about a host that had just answered). False means the
+      request never ran, so "nothing was saved" is true and the revert is right;
+      true is the ambiguous post-send case. At its worst the old copy told a user automatic fallback was off while
       the host had it on.
       The read-back is the **only** action that installs a policy this editor did
       not send, and it is gated twice: it must name the request that went
@@ -8298,8 +8296,8 @@ whether this was saved" clause with it: that clause said the same thing as this
 table's next row, one sentence earlier and in the wrong noun for two of the
 three columns.
 
-`RetryableTransportError` (the host's own "never dispatched" guarantee) and a
-non-`HostRpcError` throw carry the operation too — "Couldn't reach this host, so
+A transport failure that proves the request never ran (`mayHaveReachedHost` is
+false) and a non-`HostRpcError` throw carry the operation too — "Couldn't reach this host, so
 nothing was reset", "Couldn't restore the default groups." Those are not on this
 axis because they are not host ANSWERS: the axis is what the host said, and
 those two are what the transport said.
