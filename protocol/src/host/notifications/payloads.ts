@@ -106,6 +106,12 @@ export function deriveHostNotificationStoppedReason(
       return "model_unavailable";
     case "overloaded":
     case "server_error":
+    // The host's code for a Codex turn that ended because the CLI, after its
+    // own retries, could not look up which backend serves the signed-in
+    // ChatGPT account. Not `auth`: the account may be fine. Not
+    // `provider_connection_failed`, whose only eligible rung is `notify`, so
+    // routing could never move the turn to another target.
+    case "codex_workspace_routing_timeout":
       return "provider_unavailable";
     case "claude_code_transport":
     case "connection_failed":

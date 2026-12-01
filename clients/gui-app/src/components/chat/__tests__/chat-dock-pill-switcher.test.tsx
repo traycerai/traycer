@@ -23,6 +23,7 @@ import {
 } from "@/components/chat/chat-dock-compact-strip";
 import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
 import {
+  chatDockKey,
   useChatDockOpenSection,
   useChatDockOpenStore,
 } from "@/stores/chats/chat-dock-open-store";
@@ -153,7 +154,8 @@ function chip(section: ChatDockSection): ChatDockCompactChipModel {
 
 /** The tile's own wiring in miniature: store in, `toggleSection` out. */
 function DockHarness(props: { readonly chatId: string }) {
-  const openSection = useChatDockOpenSection(props.chatId);
+  const chatKey = chatDockKey("epic-1", props.chatId);
+  const openSection = useChatDockOpenSection(chatKey);
   const toggleSection = useChatDockOpenStore((state) => state.toggleSection);
   return (
     <TabHostProvider hostId="host-1">
@@ -164,7 +166,7 @@ function DockHarness(props: { readonly chatId: string }) {
             openSection,
             panelId: "dock-panel-1",
             onToggle: (section) => {
-              toggleSection(props.chatId, section);
+              toggleSection(chatKey, section);
             },
           }}
         >
@@ -247,7 +249,7 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   restorePanelResizeObserver();
-  useChatDockOpenStore.setState({ openByChatId: new Map() });
+  useChatDockOpenStore.setState({ openByChat: new Map() });
   useSettingsStore.setState({ chatDockPanelHeight: 0.33 });
   useThemeLibraryStore.setState({ panelAnimations: true });
 });

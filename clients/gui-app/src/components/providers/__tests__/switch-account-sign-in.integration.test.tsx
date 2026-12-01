@@ -542,7 +542,7 @@ describe("Switch account sign-in", () => {
     );
     const observe = () =>
       observeComposerDraft(
-        chatId,
+        { epicId: "epic-composer-draft", chatId },
         editorRef,
         screen.getByTestId("composer-editor"),
       );

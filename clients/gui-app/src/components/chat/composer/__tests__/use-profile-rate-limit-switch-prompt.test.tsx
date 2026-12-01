@@ -43,18 +43,25 @@ import {
 
 const FABLE = model("claude-fable-5[1m]", "Fable");
 
-function currentPrompt(profileId: string | null) {
+function currentPromptForHarness(
+  profileId: string | null,
+  harnessId: "claude" | "antigravity",
+) {
   return renderHook(() =>
     useProfileRateLimitSwitchPrompt({
       workingDirectory: null,
       hostId: null,
-      harnessId: "claude",
+      harnessId,
       profileId,
       selectedModel: null,
       active: true,
       client: null,
     }),
   );
+}
+
+function currentPrompt(profileId: string | null) {
+  return currentPromptForHarness(profileId, "claude");
 }
 
 function currentPromptForModel(
@@ -160,6 +167,32 @@ describe("useProfileRateLimitSwitchPrompt", () => {
         client: null,
       }),
     );
+    expect(result.current.kind).toBe("hidden");
+  });
+
+  it("does not project a cached hard limit from an older Antigravity provider profile", () => {
+    const current = profile({
+      profileId: "current",
+      kind: "managed",
+      label: "Current Google account",
+      rateLimitStatus: "hard_limit",
+      rateLimitLimitedScopes: null,
+      authenticated: true,
+    });
+    const available = profile({
+      profileId: "available",
+      kind: "managed",
+      label: "Another Google account",
+      rateLimitStatus: "ok",
+      rateLimitLimitedScopes: null,
+      authenticated: true,
+    });
+    mocks.providers = [
+      { ...claudeState([current, available]), providerId: "antigravity" },
+    ];
+
+    const { result } = currentPromptForHarness("current", "antigravity");
+
     expect(result.current.kind).toBe("hidden");
   });
 

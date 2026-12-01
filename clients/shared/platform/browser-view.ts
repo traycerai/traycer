@@ -84,8 +84,9 @@ export interface BrowserViewGuestDrawHoldApplied {
  *   command causes reaches the page inside its bracket, so the page can put
  *   the person's element back and keep the move from app code. `end` follows
  *   once that move has been handed back, not the agent page's answer.
- * - `personPress` arrives before Chromium's move for a press of the person's
- *   own into that guest, so the page leaves that move alone.
+ * - `personPress` arrives before a focus move of the person's own into that
+ *   guest (their press, or Enter in its address bar), so the page leaves that
+ *   move alone.
  * - `reclaim` asks the page to take focus back into its own frame now, and
  *   answer `reclaimed`. Chromium moves the window's focus back for a frame the
  *   page reports focused, even while the guest holding it has no focused frame
@@ -204,7 +205,15 @@ export type BrowserViewElectronTabControlAction =
   | { readonly kind: "zoomIn" }
   | { readonly kind: "zoomOut" }
   | { readonly kind: "resetZoom" }
-  | { readonly kind: "openDevTools" };
+  | { readonly kind: "openDevTools" }
+  /**
+   * The person is handing the keyboard to this tab's page (Enter in its
+   * address bar). Main records it with its agent-focus guard as their own
+   * move, as it records their press, so an agent input in flight does not
+   * take focus back. The renderer then focuses the `<webview>`, which is
+   * what moves the keys.
+   */
+  | { readonly kind: "personFocusesPage" };
 
 export type BrowserViewElectronTabControl = BrowserViewNativeTabCapability & {
   readonly action: BrowserViewElectronTabControlAction;

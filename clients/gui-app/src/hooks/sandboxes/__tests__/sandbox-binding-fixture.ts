@@ -1,3 +1,4 @@
+import type { StagedSandboxRunDeps } from "@/lib/sandboxes/staged-sandbox-run";
 import { vi, type Mock } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
@@ -44,8 +45,10 @@ type PatchSandbox = (
 ) => Promise<SandboxVerbFetchResult>;
 type KeepSandbox = (sandboxId: string) => Promise<SandboxVerbFetchResult>;
 
-/** The AuthService methods the sandbox mutations and the tab-open wake call. */
-export interface FakeSandboxAuth {
+type StagedSandboxAuth = StagedSandboxRunDeps["auth"];
+
+/** The AuthService methods used by staged runs, sandbox mutations and tab-open wake. */
+export interface FakeSandboxAuth extends StagedSandboxAuth {
   /** `null` is a build that can reach the control plane; a string is why not. */
   readonly sandboxControlUnavailableReason: Mock<() => string | null>;
   readonly getTeamEnvironment: Mock<
@@ -73,6 +76,9 @@ export interface FakeSandboxBinding {
 export function createFakeSandboxBinding(): FakeSandboxBinding {
   return {
     auth: {
+      getSandboxSessionGeneration: () => 0,
+      getSandboxCatalogue: () =>
+        Promise.resolve({ kind: "ok", catalogue: { providers: [] } }),
       sandboxControlUnavailableReason: vi.fn<() => string | null>(() => null),
       getTeamEnvironment: vi.fn<
         (teamId: string) => Promise<TeamEnvironmentFetchResult>

@@ -8,6 +8,7 @@ import type {
 import { type ProviderRateLimitTanstackOptions } from "@/hooks/host/provider-rate-limit-query-options";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import {
+  isProviderUsageAllowed,
   isRateLimitCapableProvider,
   isRateLimitProfileFetchEligible,
   PROVIDER_RATE_LIMITS_STALE_TIME_MS,
@@ -96,6 +97,7 @@ function rateLimitProviderCandidates(
     .filter(
       (state) =>
         state.enabled &&
+        isProviderUsageAllowed(state.providerId) &&
         (state.usageReporting ?? isRateLimitCapableProvider(state.providerId)),
     )
     .map(rateLimitProviderCandidate);

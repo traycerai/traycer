@@ -46,7 +46,7 @@ export function usePushMutedSeveritiesMutation(): PushMutedSeveritiesMutation {
         throw new Error("This phone has no push notifications to change.");
       }
       if (signedInUserId() !== change.userId) return;
-      await pushPermission.setMutedSeverities(change.severities);
+      await pushPermission.setMutedSeverities(change.userId, change.severities);
     },
     onSuccess: (_data, change) =>
       queryClient.invalidateQueries({

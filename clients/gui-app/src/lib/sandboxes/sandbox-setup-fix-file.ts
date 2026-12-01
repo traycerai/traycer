@@ -1,0 +1,117 @@
+import { z } from "zod";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { FileAttachmentAttrs } from "@traycer/protocol/common/file-attachment";
+import type { SandboxSetupBuildLogPage } from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import {
+  FILE_ATTACHMENT_NODE_TYPE,
+  fileAttachmentAttrsOf,
+} from "@/lib/composer/file-attachments";
+import { bytesToBase64Async } from "@/lib/composer/image-base64";
+import { sha256Hex } from "@/lib/composer/landing-image-store";
+import type {
+  PutFileBlob,
+  FileAttachmentUploadTarget,
+} from "@/lib/composer/file-attachment-upload";
+import type { AuthService } from "@/lib/auth/auth-service";
+
+export const sandboxSetupFixFileSchema = z.object({
+  environmentId: z.string().min(1),
+  versionId: z.string().min(1),
+  buildId: z.string().min(1),
+  nodeId: z.string().min(1),
+});
+export type SandboxSetupFixFile = z.infer<typeof sandboxSetupFixFileSchema>;
+export const BUILD_LOG_FILE_NAME = "build-log.txt";
+const maxAttachmentBytes = 64 * 1024;
+
+function setupFixNode(
+  content: JsonContent,
+  nodeId: string,
+): FileAttachmentAttrs | null {
+  if (content.type === FILE_ATTACHMENT_NODE_TYPE) {
+    const attrs = fileAttachmentAttrsOf(content.attrs);
+    if (attrs?.id === nodeId && attrs.fileName === BUILD_LOG_FILE_NAME)
+      return attrs;
+  }
+  for (const child of content.content ?? []) {
+    const found = setupFixNode(child, nodeId);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+export async function setupFixFileBytes(
+  auth: AuthService,
+  source: SandboxSetupFixFile,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const cloud = auth.environmentCloud();
+  const read = async (
+    before: string | null,
+  ): Promise<SandboxSetupBuildLogPage> => {
+    const result = await auth.readSandboxSetupBuildLog(
+      source.environmentId,
+      source.buildId,
+      before,
+    );
+    if (result.kind !== "ok" || !cloud.onOriginSignIn())
+      throw new Error("Could not load setup.");
+    return result.value;
+  };
+  const header = `${JSON.stringify({ versionId: source.versionId, buildId: source.buildId, log: "end" })}\n\n`;
+  const encoder = new TextEncoder();
+  const capacity = maxAttachmentBytes - encoder.encode(header).length;
+  if (capacity <= 0) throw new Error("Could not load setup.");
+  let before: string | null = null;
+  let tail = "";
+  do {
+    const page = await read(before);
+    tail = page.text + tail;
+    const bytes = encoder.encode(tail);
+    if (bytes.length >= capacity) {
+      let start = bytes.length - capacity;
+      while ((bytes[start] & 0xc0) === 0x80) start += 1;
+      tail = new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+        bytes.subarray(start),
+      );
+      break;
+    }
+    before = page.before;
+  } while (before !== null);
+  return encoder.encode(header + tail);
+}
+
+/** A removed chip has no delivery obligation. An existing chip must match the acknowledged bytes. */
+export async function prepareSetupFixFile(input: {
+  readonly source: SandboxSetupFixFile;
+  readonly content: JsonContent;
+  readonly auth: AuthService | null;
+  readonly target: FileAttachmentUploadTarget;
+  readonly put: PutFileBlob;
+  readonly stillCurrent: () => boolean;
+}): Promise<void> {
+  const { source, content, auth, target, put, stillCurrent } = input;
+  const attrs = setupFixNode(content, source.nodeId);
+  if (attrs === null) return;
+  if (auth === null || !stillCurrent())
+    throw new Error("Could not load setup.");
+  const cloud = auth.environmentCloud();
+  const bytes = await setupFixFileBytes(auth, source);
+  if (bytes.length !== attrs.size || (await sha256Hex(bytes)) !== attrs.hash)
+    throw new Error("Could not load setup.");
+  const bytesBase64 = await bytesToBase64Async(bytes);
+  if (!cloud.onOriginSignIn() || !stillCurrent())
+    throw new Error("Could not load setup.");
+  const reply = await put({
+    target,
+    request: {
+      kind: "file",
+      fileName: attrs.fileName,
+      mediaType: attrs.mediaType,
+      sha256: attrs.hash,
+      bytesBase64,
+    },
+    signal: new AbortController().signal,
+  });
+  if (!reply.ok || !cloud.onOriginSignIn())
+    throw new Error("Could not load setup.");
+}

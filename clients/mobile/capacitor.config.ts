@@ -32,10 +32,30 @@ import { KeyboardResize } from "@capacitor/keyboard";
  * Debug builds separately carry a loopback-scoped cleartext exemption
  * (`android/app/src/debug/`), which the dev loop needs either way.
  */
+
+// A staging build lets a computer inspect the app's page, so a problem seen on
+// a tester's own phone can be read where it happens: its errors, its storage,
+// what is on screen. This opens nothing by itself. The phone's owner still has
+// to turn on Web Inspector (iOS) or USB debugging (Android), and only a
+// computer that phone already trusts can attach. Every other build leaves the
+// setting out, so Capacitor's default holds: on in a debug build, off in a
+// production release.
+const pageInspection =
+  process.env.TRAYCER_MOBILE_ENV === "staging"
+    ? { webContentsDebuggingEnabled: true }
+    : {};
+
 const config: CapacitorConfig = {
   appId: "com.traycer.app",
   appName: "Traycer",
   webDir: "dist/web",
+  // Capacitor's default ("debug") writes every plugin call and its result to
+  // the system log in a debug build, values read from secure storage
+  // included. Nothing here reads that log, and page inspection above is how
+  // a build is debugged, so no build writes it.
+  loggingBehavior: "none",
+  ios: pageInspection,
+  android: pageInspection,
   server: {
     iosScheme: "http",
     androidScheme: "http",

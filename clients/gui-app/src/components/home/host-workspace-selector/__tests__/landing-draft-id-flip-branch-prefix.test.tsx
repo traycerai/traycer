@@ -109,7 +109,10 @@ vi.mock("@/hooks/auth/use-auth-user-query", () => ({
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   useSandboxCatalogue: () => ({ data: undefined }),
 }));
-vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
+vi.mock("@/hooks/sandboxes/use-sandbox-defaults", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/sandboxes/use-sandbox-defaults")
+  >()),
   useSandboxDefaultsLookup: () => () => null,
 }));
 

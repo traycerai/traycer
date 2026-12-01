@@ -87,7 +87,10 @@ import { ProviderMcpTab } from "./provider-mcp-tab";
 import { ProviderModelProvidersTab } from "./provider-model-providers-tab";
 import { ProviderPluginsTab } from "./provider-plugins-tab";
 import { ProviderSkillsTab } from "./provider-skills-tab";
-import { resolveRateLimitFetchEligibility } from "@/lib/rate-limit-providers";
+import {
+  isProviderUsageAllowed,
+  resolveRateLimitFetchEligibility,
+} from "@/lib/rate-limit-providers";
 import {
   AddProviderProfileDialog,
   type FailedProviderProfileAttempt,
@@ -120,6 +123,7 @@ import {
 } from "./provider-rail-filter";
 import { TerminalAgentArgsSection } from "./terminal-agent-args-section";
 import { ProviderNativeMemoryGroup } from "./provider-native-memory-group";
+import { ClaudeAgentLaunchGroup } from "./claude-agent-launch-group";
 import { ProviderNativeSubagentsGroup } from "./provider-native-subagents-group";
 import { ClaudeSessionNameGroup } from "./claude-session-name-group";
 import { ProviderAutoJudgeSection } from "./provider-auto-judge-section";
@@ -160,9 +164,7 @@ type ProvidersListQuery = UseQueryResult<
 // `nativeCapabilities` object. An id this side renames that an older client
 // cannot parse fails the enum and drops that ENTIRE object, silently taking
 // MCP/Plugins/Skills with it. So every rename lands here, on the label, and
-// never on the id - `general` shows as "CLI & Args" and `usage` as
-// "Profiles & Limits", for every provider: the design names the tab the same
-// everywhere, whether or not this provider has profiles to put in it.
+// never on the id.
 const PROVIDER_TAB_LABELS: Record<ProviderTabKey, string> = {
   general: "CLI & Args",
   permissions: "Permissions",
@@ -881,7 +883,20 @@ function ProvidersPanelBody({
   // permissions tab is never one of them, so its gate does not matter here.
   const providers =
     view === "providers"
-      ? query.data.providers
+      ? query.data.providers.map((state) =>
+          state.profiles.some(
+            (profile) =>
+              profile.kind === "managed" &&
+              profile.terminalOnThisComputer === true,
+          )
+            ? {
+                ...state,
+                profiles: state.profiles.filter(
+                  (profile) => profile.kind !== "ambient",
+                ),
+              }
+            : state,
+        )
       : query.data.providers.filter(
           (state) => viewTabs(state, false, view).length > 0,
         );
@@ -1560,6 +1575,10 @@ function ProviderDetail({
     permissionsTab,
     useContext(ProvidersPanelViewContext),
   );
+  const tabLabel = (tab: ProviderTabKey): string =>
+    tab === "usage" && !isProviderUsageAllowed(providerId)
+      ? "Profiles"
+      : PROVIDER_TAB_LABELS[tab];
   // Bundled once here (rather than threaded as eight separate props) since
   // only the "usage" ("Profiles & Limits") tab body needs the profile-
   // management surface - the other tabs never see it.
@@ -1682,7 +1701,7 @@ function ProviderDetail({
               tabs={tabs}
               activeTab={activeTab}
               onSelect={onActiveTabChange}
-              labelFor={(tab) => PROVIDER_TAB_LABELS[tab]}
+              labelFor={tabLabel}
             />
           ) : (
             /* Line (underline) tabs, not the filled default. Seven unrelated
@@ -1700,7 +1719,7 @@ function ProviderDetail({
             >
               {tabs.map((tab) => (
                 <TabsTrigger key={tab} value={tab} className="flex-none">
-                  {PROVIDER_TAB_LABELS[tab]}
+                  {tabLabel(tab)}
                 </TabsTrigger>
               ))}
             </TabsList>
@@ -1739,7 +1758,7 @@ function ProviderDetail({
               {...(isMobile
                 ? {
                     "aria-labelledby": undefined,
-                    "aria-label": PROVIDER_TAB_LABELS[tab],
+                    "aria-label": tabLabel(tab),
                   }
                 : {})}
               className={cn(
@@ -1935,6 +1954,9 @@ function ProviderTabBody({
           <ProviderNativeSubagentsGroup key={state.providerId} state={state} />
           {/* Keyed by provider for the same reason. */}
           <ProviderNativeMemoryGroup key={state.providerId} state={state} />
+          {state.providerId === "claude-code" && hostId !== null ? (
+            <ClaudeAgentLaunchGroup key={hostId} hostId={hostId} />
+          ) : null}
           <ClaudeSessionNameGroup
             providerId={state.providerId}
             hostId={hostId}

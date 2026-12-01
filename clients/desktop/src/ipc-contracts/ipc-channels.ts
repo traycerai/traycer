@@ -94,6 +94,10 @@ export const RunnerHostInvoke = {
   // The sandbox control plane (traycer-server `/api/sandboxes`). Same CORS
   // reason as the registry calls above: traycer-server's allow-list is the web
   // dashboard origin, so the renderer cannot reach it directly.
+  listSandboxSetupBuilds: "runnerHost:sandboxes:setup:builds",
+  readSandboxSetupBuildLog: "runnerHost:sandboxes:setup:log",
+  rebuildSandboxSetup: "runnerHost:sandboxes:setup:rebuild",
+  useSandboxSetupBuild: "runnerHost:sandboxes:setup:use",
   listSandboxes: "runnerHost:sandboxes:list",
   // The environment directory (`/api/environments`), same reason.
   listEnvironments: "runnerHost:environments:list",

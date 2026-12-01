@@ -1066,6 +1066,11 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "sandboxSetup.recordTaskStarted": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Archiving retires the agent record; fifo so a tap is not coalesced away.
   "agent.archive": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "host.resolveRepoPaths": { ...LATEST_SCHEDULING, poll: null },
@@ -1285,6 +1290,7 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "epic.listFileArtifactVersions": { ...LATEST_SCHEDULING, poll: null },
   "epic.listHtmlArtifactVersions": { ...LATEST_SCHEDULING, poll: null },
   "epic.readArtifactObject": {
     ...LATEST_SCHEDULING,
@@ -1304,6 +1310,7 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "epic.deletedArtifacts.list": { ...LATEST_SCHEDULING, poll: null },
+  "epic.deletedArtifacts.read": { ...LATEST_SCHEDULING, poll: null },
   "epic.deletedArtifacts.revive": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -2260,6 +2267,12 @@ export const HOST_METHOD_POLL_TABLE = {
   // neighbour: a per-provider write whose order matters, scoped by
   // `providerNativeMemoryWriteScope` on the hook.
   "providers.setNativeMemory": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "providers.claudeAgentLaunch.get": { ...LATEST_SCHEDULING, poll: null },
+  "providers.claudeAgentLaunch.set": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,

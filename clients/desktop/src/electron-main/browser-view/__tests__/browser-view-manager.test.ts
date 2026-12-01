@@ -2430,6 +2430,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     ["javascript", "javascript:fetch('https://attacker.test')"],
     ["data", "data:text/html,<script>1</script>"],
     ["custom scheme", "traycer://internal/settings"],
+    ["malformed", "https://["],
   ])(
     "refuses a %s control-action navigation without touching the guest",
     async (_label, url) => {
@@ -2450,6 +2451,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       const view = harness.guests[0];
       if (view === undefined) throw new Error("expected native guest");
       const loadedBefore = [...view.loadUrls];
+      const statusesBefore = harness.nativeTabStatuses.length;
 
       await expect(
         harness.manager.controlElectronTab("window-1", {
@@ -2460,6 +2462,8 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ).rejects.toThrow("http, https or about:blank");
 
       expect(view.loadUrls).toEqual(loadedBefore);
+      // A refusal is not a load: the tab emits no status for it.
+      expect(harness.nativeTabStatuses).toHaveLength(statusesBefore);
     },
   );
 
@@ -2509,6 +2513,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     const view = harness.guests[0];
     if (view === undefined) throw new Error("expected native guest");
     const loadedBefore = [...view.loadUrls];
+    const statusesBefore = harness.nativeTabStatuses.length;
 
     await expect(
       harness.manager.controlElectronTab("window-1", {
@@ -2518,6 +2523,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       }),
     ).rejects.toThrow("http, https or about:blank");
     expect(view.loadUrls).toEqual(loadedBefore);
+    expect(harness.nativeTabStatuses).toHaveLength(statusesBefore);
 
     // http stays reachable for a remote-owned tab; only file:// is gated.
     await harness.manager.controlElectronTab("window-1", {
@@ -2756,6 +2762,22 @@ describe("BrowserViewManager native tab lifecycle", () => {
       registrationId: ready.registrationId,
       action: { kind: "openDevTools" },
     });
+    // Main records the hand-off. It does not call webContents.focus(): that
+    // moves nothing on a <webview> guest, and this fake no longer has focus().
+    const learned = vi.spyOn(harness.manager.agentFocus, "personHandsFocus");
+    await expect(
+      harness.manager.controlElectronTab("window-1", {
+        ...nativeKey,
+        registrationId: ready.registrationId,
+        action: { kind: "personFocusesPage" },
+      }),
+    ).resolves.toBe(true);
+    expect(learned).toHaveBeenCalledTimes(1);
+    const handed = learned.mock.calls[0]?.[0];
+    if (handed === undefined) {
+      throw new Error("expected personHandsFocus to receive the tab");
+    }
+    expect(handed.webContents).toBe(view);
 
     expect(view.loadUrls).toEqual([
       "about:blank",
@@ -6497,6 +6519,75 @@ describe("BrowserViewManager navigation attempts and failure settles", () => {
     );
   });
 
+  it("answers an accepted navigate before loadURL settles", async () => {
+    const harness = createHarness();
+    const { view, capability } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_TILE_KEY,
+      "https://example.com/first",
+    );
+    const deferred = Promise.withResolvers<void>();
+    view.nextLoadURLDeferred = deferred;
+    let loadSettled = false;
+    void deferred.promise.then(
+      () => {
+        loadSettled = true;
+      },
+      () => {
+        loadSettled = true;
+      },
+    );
+    harness.nativeTabStatuses.length = 0;
+
+    await expect(
+      harness.manager.controlElectronTab("window-1", {
+        ...capability,
+        action: { kind: "navigate", url: "https://example.com/next" },
+      }),
+    ).resolves.toBe(true);
+
+    expect(loadSettled).toBe(false);
+    expect(view.loadUrls).toContain("https://example.com/next");
+    expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
+      status: "loading",
+    });
+
+    deferred.resolve();
+    await deferred.promise;
+  });
+
+  it("does not reject an accepted navigate when loadURL fails later, and settles the tab ready", async () => {
+    const harness = createHarness();
+    const { view, capability } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_TILE_KEY,
+      "https://example.com/first",
+    );
+    const deferred = Promise.withResolvers<void>();
+    view.nextLoadURLDeferred = deferred;
+    harness.nativeTabStatuses.length = 0;
+
+    const accepted = harness.manager.controlElectronTab("window-1", {
+      ...capability,
+      action: { kind: "navigate", url: "https://example.com/missing" },
+    });
+    await expect(accepted).resolves.toBe(true);
+    expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
+      status: "loading",
+    });
+
+    deferred.reject(new Error("ERR_CONNECTION_REFUSED"));
+    await deferred.promise.catch(() => undefined);
+
+    await expect(accepted).resolves.toBe(true);
+    expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
+      status: "ready",
+      reason: "Navigation failed",
+    });
+  });
+
   it("does not let an older attempt's loadURL rejection settle a newer one", async () => {
     const harness = createHarness();
     const { view, capability } = await attachNativeTab(
@@ -6509,15 +6600,15 @@ describe("BrowserViewManager navigation attempts and failure settles", () => {
 
     const deferredFirst = Promise.withResolvers<void>();
     view.nextLoadURLDeferred = deferredFirst;
-    // Started but never resolves until the test says so: the first attempt
-    // is still "in flight" from the manager's point of view.
+    // The control answers once the address is accepted. The load stays in
+    // flight until this deferred settles.
     const firstNavigate = harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "navigate", url: "https://example.com/a" },
     });
-    void firstNavigate.catch(() => undefined);
+    await expect(firstNavigate).resolves.toBe(true);
 
-    // A second navigation supersedes it before the first ever settles.
+    // A second navigation supersedes it before the first load settles.
     await harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "navigate", url: "https://example.com/b" },
@@ -6529,9 +6620,10 @@ describe("BrowserViewManager navigation attempts and failure settles", () => {
 
     // Now the first (superseded) attempt's loadURL rejects. It must not
     // settle the tile to "ready" out from under the second, still-loading
-    // attempt.
+    // attempt. The control call already resolved, so the rejection is the
+    // load's, not a refusal of the address.
     deferredFirst.reject(new Error("ERR_ABORTED"));
-    await expect(firstNavigate).rejects.toThrow("ERR_ABORTED");
+    await deferredFirst.promise.catch(() => undefined);
     expect(harness.nativeTabStatuses).toEqual([]);
 
     // The second attempt commits normally afterwards.
@@ -6583,7 +6675,7 @@ describe("BrowserViewManager stop", () => {
       ...capability,
       action: { kind: "navigate", url: "https://example.com/slow" },
     });
-    void navigatePromise.catch(() => undefined);
+    await expect(navigatePromise).resolves.toBe(true);
     expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
       status: "loading",
     });
@@ -6602,7 +6694,7 @@ describe("BrowserViewManager stop", () => {
     harness.nativeTabStatuses.length = 0;
 
     deferred.reject(new Error("ERR_ABORTED"));
-    await expect(navigatePromise).rejects.toThrow("ERR_ABORTED");
+    await deferred.promise.catch(() => undefined);
     expect(harness.nativeTabStatuses).toEqual([]);
   });
 
@@ -6674,7 +6766,7 @@ describe("BrowserViewManager stop", () => {
       ...capability,
       action: { kind: "navigate", url: "https://example.com/slow" },
     });
-    void firstNavigate.catch(() => undefined);
+    await expect(firstNavigate).resolves.toBe(true);
 
     await harness.manager.controlElectronTab("window-1", {
       ...capability,
@@ -6684,7 +6776,8 @@ describe("BrowserViewManager stop", () => {
     if (stoppedAttempt === undefined) throw new Error("stop emitted nothing");
     harness.nativeTabStatuses.length = 0;
     deferred.reject(new Error("ERR_ABORTED"));
-    await expect(firstNavigate).rejects.toThrow("ERR_ABORTED");
+    await deferred.promise.catch(() => undefined);
+    expect(harness.nativeTabStatuses).toEqual([]);
 
     await harness.manager.controlElectronTab("window-1", {
       ...capability,

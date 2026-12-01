@@ -12,7 +12,6 @@ import type {
   ProviderProfile,
   ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
-import type { ProviderRateLimits } from "@traycer/protocol/host";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Popover, PopoverTrigger } from "@/components/ui/popover";
 import { hostScopeFixture } from "@/components/settings/host-scope/host-scope-fixture";
@@ -21,7 +20,10 @@ import {
   providerState,
 } from "@/components/providers/__tests__/profile-pin-fixtures";
 import { NO_EPISODE } from "@/lib/rate-limits/rate-limit-envelope";
-import type { ProviderRateLimitEnvelope } from "@/lib/rate-limits/rate-limit-envelope";
+import type {
+  AvailableProviderRateLimits,
+  ProviderRateLimitEnvelope,
+} from "@/lib/rate-limits/rate-limit-envelope";
 import type { RateLimitProfileSelection } from "@/hooks/rate-limits/use-rate-limit-profile-selection";
 import { useRateLimitPopoverStore } from "@/stores/rate-limits/rate-limit-popover-store";
 
@@ -217,7 +219,7 @@ providersHolder.providers = [
   }),
 ];
 
-function codexUsage(): Extract<ProviderRateLimits, { available: true }> {
+function codexUsage(): AvailableProviderRateLimits {
   return {
     provider: "codex",
     available: true,
@@ -238,9 +240,7 @@ function codexUsage(): Extract<ProviderRateLimits, { available: true }> {
   };
 }
 
-function readyUsage(
-  limits: Extract<ProviderRateLimits, { available: true }>,
-): UsageQueryDouble {
+function readyUsage(limits: AvailableProviderRateLimits): UsageQueryDouble {
   return {
     data: {
       latest: limits,

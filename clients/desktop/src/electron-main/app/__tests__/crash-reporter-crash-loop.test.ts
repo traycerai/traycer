@@ -1,0 +1,173 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+/**
+ * `crash-reporter-state` keeps its enabled flag in module scope and exports
+ * no reset. Each test loads a fresh module graph so one case's
+ * `markSentryEnabled()` cannot leak into the next, and so the reload-history
+ * map starts empty with it.
+ */
+const WINDOW_MS = 60_000;
+const EXIT_CODE = -2147483645;
+const EXIT_REASON = "crashed";
+const CRASH_LOOP_MESSAGE = "Window left dead after repeated renderer crashes";
+const T0 = new Date("2026-06-01T12:00:00.000Z");
+
+interface GoneWebContents {
+  readonly id: number;
+  getURL(): string;
+  once(event: string, listener: () => void): void;
+}
+
+interface GoneDetails {
+  readonly reason: string;
+  readonly exitCode: number;
+}
+
+type AppListener = (
+  event: unknown,
+  webContents: GoneWebContents,
+  details: GoneDetails,
+) => void;
+
+const harness = vi.hoisted(() => ({
+  listeners: new Map<string, AppListener>(),
+  reload: vi.fn(),
+  captureMessage: vi.fn(),
+}));
+
+vi.mock("electron", () => ({
+  app: {
+    on: (event: string, listener: AppListener): void => {
+      harness.listeners.set(event, listener);
+    },
+    once: (): void => undefined,
+  },
+  BrowserWindow: {
+    fromWebContents: (): {
+      isDestroyed(): boolean;
+      reload(): void;
+    } => ({
+      isDestroyed: (): boolean => false,
+      reload: harness.reload,
+    }),
+  },
+  crashReporter: {
+    start: (): void => undefined,
+  },
+}));
+
+vi.mock("../logger", () => ({
+  log: {
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    debug: vi.fn(),
+  },
+}));
+
+vi.mock("../../../config", () => ({
+  config: { environment: "test", sentryDsn: "" },
+  isDevBuild: false,
+}));
+
+vi.mock("@sentry/electron/main", () => ({
+  captureMessage: harness.captureMessage,
+}));
+
+interface LoadedCrashReporter {
+  readonly installProcessGoneListeners: () => void;
+  readonly markSentryEnabled: () => void;
+}
+
+const crashedWebContents: GoneWebContents = {
+  id: 17,
+  getURL(): string {
+    return "app://traycer/";
+  },
+  once(): void {
+    return undefined;
+  },
+};
+
+async function loadCrashReporter(): Promise<LoadedCrashReporter> {
+  vi.resetModules();
+  harness.listeners.clear();
+  harness.reload.mockClear();
+  harness.captureMessage.mockClear();
+  const reporter = await import("../crash-reporter");
+  const state = await import("../crash-reporter-state");
+  return {
+    installProcessGoneListeners: reporter.installProcessGoneListeners,
+    markSentryEnabled: state.markSentryEnabled,
+  };
+}
+
+function emitRendererCrash(): void {
+  const listener = harness.listeners.get("render-process-gone");
+  if (listener === undefined) {
+    throw new Error("render-process-gone listener was not registered");
+  }
+  listener(undefined, crashedWebContents, {
+    reason: EXIT_REASON,
+    exitCode: EXIT_CODE,
+  });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(T0);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("installProcessGoneListeners", () => {
+  it("reloads the same window twice and captures one message on the third crash within 60s", async () => {
+    const { installProcessGoneListeners, markSentryEnabled } =
+      await loadCrashReporter();
+    markSentryEnabled();
+    installProcessGoneListeners();
+
+    emitRendererCrash();
+    emitRendererCrash();
+    emitRendererCrash();
+
+    expect(harness.reload).toHaveBeenCalledTimes(2);
+    expect(harness.captureMessage).toHaveBeenCalledTimes(1);
+    expect(harness.captureMessage).toHaveBeenCalledWith(CRASH_LOOP_MESSAGE, {
+      level: "error",
+      tags: {
+        "renderer.exit_reason": EXIT_REASON,
+        "renderer.exit_code": String(EXIT_CODE),
+      },
+    });
+  });
+
+  it("reloads the same window twice and captures nothing when Sentry is not enabled", async () => {
+    const { installProcessGoneListeners } = await loadCrashReporter();
+    installProcessGoneListeners();
+
+    emitRendererCrash();
+    emitRendererCrash();
+    emitRendererCrash();
+
+    expect(harness.reload).toHaveBeenCalledTimes(2);
+    expect(harness.captureMessage).not.toHaveBeenCalled();
+  });
+
+  it("reloads a crash that arrives after the 60s window and captures nothing", async () => {
+    const { installProcessGoneListeners, markSentryEnabled } =
+      await loadCrashReporter();
+    markSentryEnabled();
+    installProcessGoneListeners();
+
+    emitRendererCrash();
+    emitRendererCrash();
+    vi.setSystemTime(new Date(T0.getTime() + WINDOW_MS));
+    emitRendererCrash();
+
+    expect(harness.reload).toHaveBeenCalledTimes(3);
+    expect(harness.captureMessage).not.toHaveBeenCalled();
+  });
+});

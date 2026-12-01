@@ -1,3 +1,8 @@
+import type {
+  SandboxSetupApproval,
+  SandboxSetupServerResult,
+} from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import { retireStagedCreatesBeforeSignOut } from "@/stores/composer/staged-sandbox-store";
 import {
   recordSignInRequestViaHttp,
   type SignInRequestRecordAnswer,
@@ -857,6 +862,7 @@ export class AuthService
   // newer `signIn()` that lands inside that window - the newer transition
   // always wins over the already-started finalization.
   private identityGeneration: number = 0;
+  private sandboxSessionGeneration = 0;
   // The single in-flight sign-in attempt, or null when no attempt is live. Holds
   // the main-process device poll handle so superseding the attempt cancels it.
   // Set before the shell is asked to start the device poll; cleared by a
@@ -3374,6 +3380,72 @@ export class AuthService
     return reason === null ? null : { kind: "unavailable", reason };
   }
 
+  /**
+   * A read answered across a credential change is dropped, for the new era's
+   * own read to replace. A write the server accepted has happened, so only a
+   * different account since it was sent discards its answer: a same-account
+   * refresh must not report an accepted rebuild as failed and invite a
+   * duplicate.
+   */
+  private async withSandboxSetupBuildBearer<T>(
+    operation: "read" | "write",
+    run: (bearer: string) => Promise<SandboxSetupServerResult<T>>,
+  ): Promise<SandboxSetupServerResult<T>> {
+    if (this.sandboxControlUnavailableReason() !== null) {
+      return { kind: "unavailable" };
+    }
+    const bearer = this.cloudBearer();
+    if (bearer === null) return { kind: "unauthorized" };
+    const era = this.currentAuthEra();
+    const result = await run(bearer);
+    if (operation === "read") this.assertLiveAuthEra(era);
+    else if (this.currentAuthEra().identity !== era.identity)
+      throw new SupersededAuthEraError();
+    return result;
+  }
+
+  listSandboxSetupBuilds(environmentId: string) {
+    return this.withSandboxSetupBuildBearer("read", (bearer) =>
+      this.runnerHost.listSandboxSetupBuilds(bearer, environmentId),
+    );
+  }
+
+  readSandboxSetupBuildLog(
+    environmentId: string,
+    buildId: string,
+    before: string | null,
+  ) {
+    return this.withSandboxSetupBuildBearer("read", (bearer) =>
+      this.runnerHost.readSandboxSetupBuildLog(
+        bearer,
+        environmentId,
+        buildId,
+        before,
+      ),
+    );
+  }
+
+  rebuildSandboxSetup(environmentId: string, approval: SandboxSetupApproval) {
+    return this.withSandboxSetupBuildBearer("write", (bearer) =>
+      this.runnerHost.rebuildSandboxSetup(bearer, environmentId, approval),
+    );
+  }
+
+  selectSandboxSetupBuild(
+    environmentId: string,
+    buildId: string,
+    turnOnCount: number,
+  ) {
+    return this.withSandboxSetupBuildBearer("write", (bearer) =>
+      this.runnerHost.useSandboxSetupBuild(
+        bearer,
+        environmentId,
+        buildId,
+        turnOnCount,
+      ),
+    );
+  }
+
   async listSandboxes(): Promise<SandboxListFetchResult> {
     const refusal = this.sandboxControlRefusal();
     if (refusal !== null) return refusal;
@@ -3574,6 +3646,11 @@ export class AuthService
     const bearer = this.voiceCallBearer(authority);
     if (bearer === null) return { kind: "principal-changed" };
     return this.runnerHost.endVoiceSession(bearer, voiceSessionId);
+  }
+
+  /** Advances when the live account leaves, independently of sign-out attempts. */
+  getSandboxSessionGeneration(): number {
+    return this.sandboxSessionGeneration;
   }
 
   async createSandbox(
@@ -5898,6 +5975,18 @@ export class AuthService
     bearer: string | null,
     profile: AuthProfile | null,
   ): void {
+    const outgoingUserId = this.currentProfile?.userId ?? null;
+    if ((profile?.userId ?? null) !== outgoingUserId) {
+      if (
+        !this.disposed &&
+        this.currentBearer !== null &&
+        outgoingUserId !== null &&
+        useAuthStore.getState().contextMetadata?.userId === outgoingUserId
+      ) {
+        retireStagedCreatesBeforeSignOut();
+      }
+      this.sandboxSessionGeneration += 1;
+    }
     this.currentBearer = bearer;
     this.currentProfile = profile;
   }

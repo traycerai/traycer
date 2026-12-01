@@ -102,7 +102,11 @@ describe("ComposerContentPreview", () => {
 
     renderPreview(content);
 
-    expect(screen.getByText("Image#1")).not.toBeNull();
+    expect(
+      screen.getByText("Image#1", {
+        ignore: "script, style, title, [data-composer-chip-twin]",
+      }),
+    ).not.toBeNull();
     expect(screen.getByLabelText("Attached Image#1: shot.png")).not.toBeNull();
     expect(screen.queryByText("1 image")).toBeNull();
   });

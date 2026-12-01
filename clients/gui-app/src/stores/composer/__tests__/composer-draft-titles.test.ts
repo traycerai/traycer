@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 const CHAT_ID = "chat-titles";
+const ADDRESS = { epicId: "epic-1", chatId: CHAT_ID };
 
 function typed(text: string) {
   return {
@@ -11,7 +13,7 @@ function typed(text: string) {
 }
 
 function readRow() {
-  const row = useComposerDraftStore.getState().drafts[CHAT_ID];
+  const row = useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)];
   if (row === undefined) throw new Error("missing composer draft");
   return row;
 }
@@ -30,12 +32,12 @@ describe("setComposerDraftTitles", () => {
   it("writes only the two title fields - no generation, revision, lastTouchedAt or draftId movement", () => {
     useComposerDraftStore
       .getState()
-      .setSnapshot(CHAT_ID, typed("unsent"), { from: 1, to: 7 });
+      .setSnapshot(ADDRESS, typed("unsent"), { from: 1, to: 7 });
     const before = readRow();
 
     useComposerDraftStore
       .getState()
-      .setComposerDraftTitles(CHAT_ID, "Fix the parser", "Compiler work");
+      .setComposerDraftTitles(ADDRESS, "Fix the parser", "Compiler work");
 
     const after = readRow();
     expect(after.chatTitle).toBe("Fix the parser");
@@ -51,15 +53,15 @@ describe("setComposerDraftTitles", () => {
   it("is a no-op when both values already match - the row object is not even replaced", () => {
     useComposerDraftStore
       .getState()
-      .setSnapshot(CHAT_ID, typed("unsent"), { from: 1, to: 7 });
+      .setSnapshot(ADDRESS, typed("unsent"), { from: 1, to: 7 });
     useComposerDraftStore
       .getState()
-      .setComposerDraftTitles(CHAT_ID, "Same chat", "Same epic");
+      .setComposerDraftTitles(ADDRESS, "Same chat", "Same epic");
     const before = readRow();
 
     useComposerDraftStore
       .getState()
-      .setComposerDraftTitles(CHAT_ID, "Same chat", "Same epic");
+      .setComposerDraftTitles(ADDRESS, "Same chat", "Same epic");
 
     // Same reference: a re-render of every mounted composer for this chat on
     // each tile mount is exactly what the compare-first rule exists to avoid.
@@ -69,18 +71,20 @@ describe("setComposerDraftTitles", () => {
   it("does not create a row for a chat that has none - an untyped composer stays unpublishable", () => {
     useComposerDraftStore
       .getState()
-      .setComposerDraftTitles(CHAT_ID, "Fix the parser", "Compiler work");
+      .setComposerDraftTitles(ADDRESS, "Fix the parser", "Compiler work");
 
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]).toBeUndefined();
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)],
+    ).toBeUndefined();
   });
 
   it("keeps a recorded title when the projector has not answered - a null never blanks one", () => {
     useComposerDraftStore
       .getState()
-      .setSnapshot(CHAT_ID, typed("unsent"), { from: 1, to: 7 });
+      .setSnapshot(ADDRESS, typed("unsent"), { from: 1, to: 7 });
     useComposerDraftStore
       .getState()
-      .setComposerDraftTitles(CHAT_ID, "Fix the parser", "Compiler work");
+      .setComposerDraftTitles(ADDRESS, "Fix the parser", "Compiler work");
     const before = readRow();
 
     // What the chat composer emits before the open-epic projector resolves -
@@ -89,7 +93,7 @@ describe("setComposerDraftTitles", () => {
     // left the drafts row reading `Chat` / `Epic`.
     useComposerDraftStore
       .getState()
-      .setComposerDraftTitles(CHAT_ID, null, null);
+      .setComposerDraftTitles(ADDRESS, null, null);
 
     expect(readRow().chatTitle).toBe("Fix the parser");
     expect(readRow().epicTitle).toBe("Compiler work");
@@ -100,18 +104,18 @@ describe("setComposerDraftTitles", () => {
   it("takes each title independently - the epic's answer lands while the chat's is still pending", () => {
     useComposerDraftStore
       .getState()
-      .setSnapshot(CHAT_ID, typed("unsent"), { from: 1, to: 7 });
+      .setSnapshot(ADDRESS, typed("unsent"), { from: 1, to: 7 });
 
     useComposerDraftStore
       .getState()
-      .setComposerDraftTitles(CHAT_ID, null, "Compiler work");
+      .setComposerDraftTitles(ADDRESS, null, "Compiler work");
 
     expect(readRow().chatTitle).toBeNull();
     expect(readRow().epicTitle).toBe("Compiler work");
 
     useComposerDraftStore
       .getState()
-      .setComposerDraftTitles(CHAT_ID, "Fix the parser", null);
+      .setComposerDraftTitles(ADDRESS, "Fix the parser", null);
 
     expect(readRow().chatTitle).toBe("Fix the parser");
     expect(readRow().epicTitle).toBe("Compiler work");
@@ -120,14 +124,14 @@ describe("setComposerDraftTitles", () => {
   it("replaces a recorded title with a better one - a rename still lands", () => {
     useComposerDraftStore
       .getState()
-      .setSnapshot(CHAT_ID, typed("unsent"), { from: 1, to: 7 });
+      .setSnapshot(ADDRESS, typed("unsent"), { from: 1, to: 7 });
     useComposerDraftStore
       .getState()
-      .setComposerDraftTitles(CHAT_ID, "Fix the parser", "Compiler work");
+      .setComposerDraftTitles(ADDRESS, "Fix the parser", "Compiler work");
 
     useComposerDraftStore
       .getState()
-      .setComposerDraftTitles(CHAT_ID, "Fix the lexer", "Compiler work");
+      .setComposerDraftTitles(ADDRESS, "Fix the lexer", "Compiler work");
 
     expect(readRow().chatTitle).toBe("Fix the lexer");
   });

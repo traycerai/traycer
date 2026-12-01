@@ -1,5 +1,3 @@
-import { useChatAccountWait } from "@/components/chat/fallback/use-chat-account-wait";
-import { AccountWaitSurface } from "@/components/chat/fallback/account-wait-card";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useChatPrestartRuntime } from "@/hooks/chats/use-chat-prestart-runtime";
@@ -29,15 +27,11 @@ import type {
   HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type {
-  ChatAccountWait,
   ChatActiveTurn,
   ChatQueueDeliveryPolicy,
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import type {
-  ProviderId,
-  ProvidersListResponse,
-} from "@traycer/protocol/host/provider-schemas";
+import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 
 import {
   composerAttachmentsHoldSend,
@@ -83,10 +77,7 @@ import {
   steerHintIsActive,
   type ChatComposerSubmitSource,
 } from "@/lib/chats/resolve-steer-submit";
-import {
-  resolveComposerTopBannerKind,
-  type ComposerTopBannerKind,
-} from "./chat-composer-top-banner";
+import { resolveComposerTopBannerKind } from "./chat-composer-top-banner";
 import { ChatComposerFallbackBanners } from "@/components/chat/fallback/chat-composer-fallback-banners";
 import {
   fallbackComposerCardVisible,
@@ -219,7 +210,8 @@ interface ChatComposerProps {
    */
   readonly runWorkingDirectory: string | null;
   readonly fallbackToGlobalMentionRoots: boolean;
-  readonly currentEpicId: string | null;
+  /** The task this chat is in. Its draft is kept under this task and chat. */
+  readonly currentEpicId: string;
   /**
    * The view tab this composer is rendered in. Used only by the provider
    * re-auth banner's terminal sign-in, which must open the host-created
@@ -517,40 +509,6 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
   return { seedSource, toolbarStore };
 }
 
-function useChatComposerTopBanner(input: {
-  readonly providerFallback: ChatProviderFallbackState;
-  readonly providersList: ProvidersListResponse | undefined;
-  readonly epicId: string | null;
-  readonly chatId: string;
-  readonly hostId: string;
-  readonly profileDisabled: boolean;
-  readonly reauthVisible: boolean;
-  readonly rateLimitVisible: boolean;
-}): {
-  readonly accountWait: ChatAccountWait | null;
-  readonly topBannerKind: ComposerTopBannerKind;
-} {
-  const traversalVisible = fallbackComposerCardVisible(
-    input.providerFallback.pending,
-  );
-  const accountWait = useChatAccountWait({
-    fallbackCardVisible: traversalVisible,
-    providersList: input.providersList,
-    epicId: input.epicId,
-    chatId: input.chatId,
-    hostId: input.hostId,
-  });
-  const topBannerKind = resolveComposerTopBannerKind({
-    fallbackVisible: accountWait !== null || traversalVisible,
-    profileDisabled: input.profileDisabled,
-    reauthVisible: input.reauthVisible,
-    // A present key with an undefined value means there is no offer.
-    fallbackReturnVisible: input.providerFallback.pendingReturn !== undefined,
-    rateLimitVisible: input.rateLimitVisible,
-  });
-  return { accountWait, topBannerKind };
-}
-
 /**
  * The editing pill's note. While the picked folders cannot be saved, why; while
  * a save-and-steer would only save, that - said only when a Mod-Enter would
@@ -613,6 +571,12 @@ function ChatComposerImpl(props: ChatComposerProps) {
     suggestedPrompt,
     restingSandbox,
   } = props;
+  // Where this composer's draft is kept: its chat in its task. One object per
+  // pair, so every hook and callback that names it stays stable.
+  const draftAddress = useMemo(
+    () => ({ epicId: currentEpicId, chatId: taskId }),
+    [currentEpicId, taskId],
+  );
   const readingWidth = useReadingWidthStyle();
   const focusLayout = use(ComposerFocusLayoutContext);
   const shortKeyboard = useShortKeyboardViewport();
@@ -629,14 +593,14 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const putFileBlob = useDraftsPutFileBlob();
   const settleDraftFile = useCallback<FileNodeSettle>(
     (id, settlement) => {
-      const draft = readComposerDraftSnapshot(taskId);
+      const draft = readComposerDraftSnapshot(draftAddress);
       const next = settleFileNodeInContent(draft.content, id, settlement);
       if (next === null) return;
       useComposerDraftStore
         .getState()
-        .setSnapshot(taskId, next, draft.selection);
+        .setSnapshot(draftAddress, next, draft.selection);
     },
-    [taskId],
+    [draftAddress],
   );
   // Files go to the tab's host, the host that holds this draft, as its images
   // do - a resting sandbox's chat included. A send on another host pulls them
@@ -663,7 +627,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // banner does. Memoized because the toolbar and picker are memo'd.
   const terminalLoginSurface = useMemo<ProviderTerminalLoginSurface | null>(
     () =>
-      currentEpicId === null || viewTabId === null
+      viewTabId === null
         ? null
         : { kind: "epic", epicId: currentEpicId, viewTabId },
     [currentEpicId, viewTabId],
@@ -697,7 +661,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // targets by default. Focus is the signal, not message recency: an agent that
   // just finished streaming is not where the user was typing.
   const handleComposerFocus = useCallback(() => {
-    if (currentEpicId === null) return;
     recordFocusedChat(currentEpicId, taskId);
   }, [currentEpicId, taskId]);
   const [pickerStore] = useState(() => createComposerPickerStore());
@@ -737,8 +700,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     handleDocumentChange,
     handleSelectionChange,
   } = useChatComposerDraft({
-    chatId: taskId,
-    epicId: currentEpicId,
+    address: draftAddress,
     hostId: tabHostId,
     editorRef,
     editorReadyTick,
@@ -787,7 +749,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
       if (
         !focused ||
         resting ||
-        currentEpicId === null ||
         prestartSupport !== true ||
         settings.model.length === 0
       )
@@ -1009,7 +970,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // AFTER `useChatComposerDraft` so the reset bridge has already installed the
   // replacement by the time it runs in the same commit.
   useComposerReingestOnReplacement({
-    chatId: taskId,
+    address: draftAddress,
     editorReadyTick,
     reingestPendingImages,
   });
@@ -1019,7 +980,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   );
 
   const authority = useChatComposerDraftAuthority({
-    chatId: taskId,
+    address: draftAddress,
     tabHostId,
   });
   // The first edit of a draft this host does not own forks it underneath
@@ -1043,6 +1004,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const { submitDraft, steerConflict, annotationPreparationPending } =
     useChatComposerSubmit({
       taskId,
+      draftAddress,
       editorRef,
       pickerStore,
       toolbarStore,
@@ -1097,12 +1059,9 @@ function ChatComposerImpl(props: ChatComposerProps) {
     activeTurnStatus,
   });
   const reauthBanner = resolveReauthBannerProps(reauthGate);
-  const { accountWait, topBannerKind } = useChatComposerTopBanner({
-    providerFallback,
-    providersList: profileEligibility.providersList,
-    epicId: currentEpicId,
-    chatId: taskId,
-    hostId: tabHostId,
+  const topBannerKind = resolveComposerTopBannerKind({
+    fallbackVisible: fallbackComposerCardVisible(providerFallback.pending),
+    fallbackReturnVisible: providerFallback.pendingReturn !== undefined,
     profileDisabled: profileEligibility.disabled,
     reauthVisible: reauthBanner !== null,
     rateLimitVisible: rateLimitAdvisory !== null,
@@ -1169,26 +1128,16 @@ function ChatComposerImpl(props: ChatComposerProps) {
 
   return (
     <>
-      <AccountWaitSurface
-        epicId={currentEpicId}
+      <ChatComposerFallbackBanners
+        topBannerKind={topBannerKind}
+        fallback={providerFallback}
+        rateLimitAdvisory={rateLimitAdvisory}
+        client={hostClient}
         chatId={taskId}
-        providersList={profileEligibility.providersList}
-        wait={accountWait}
+        epicId={currentEpicId}
         hostId={tabHostId}
-        toolbarStore={toolbarStore}
         canAct={fallbackControlsCanAct(sendDisabled)}
-      >
-        <ChatComposerFallbackBanners
-          topBannerKind={topBannerKind}
-          fallback={providerFallback}
-          rateLimitAdvisory={rateLimitAdvisory}
-          client={hostClient}
-          chatId={taskId}
-          epicId={currentEpicId}
-          hostId={tabHostId}
-          canAct={fallbackControlsCanAct(sendDisabled)}
-        />
-      </AccountWaitSurface>
+      />
       {topBannerKind === "rate-limit" ? (
         <ChatComposerBannerPortal>
           <div className="pointer-events-none px-4">
@@ -1287,7 +1236,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                   expansion={composerExpansion}
                   attachmentsStrip={
                     <ChatComposerAttachmentsStrip
-                      taskId={taskId}
+                      draftAddress={draftAddress}
                       content={draftContent}
                       editingQueueItemId={editingQueueItemId}
                       onCancelQueueEdit={onCancelQueueEdit}

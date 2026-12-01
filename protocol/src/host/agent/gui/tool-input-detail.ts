@@ -57,6 +57,9 @@ const BULK_INPUT_FIELDS = new Set([
   "patch",
   "patchText",
   "new_source",
+  // The proposal card uses validated repository names in its stamp. Checkout
+  // paths are execution inputs and are not needed by the transcript.
+  "proposalRepositories",
 ]);
 
 function asRecord(input: unknown): Record<string, unknown> | null {

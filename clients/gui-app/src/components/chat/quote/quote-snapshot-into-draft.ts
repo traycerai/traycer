@@ -2,6 +2,7 @@ import {
   appendQuoteToDraft,
   buildQuoteBlockquote,
 } from "./append-quote-to-draft";
+import type { QuoteSinkChat } from "./quote-sink-context";
 import type { QuoteSelectionSnapshot } from "./use-quote-selection";
 
 /**
@@ -13,11 +14,13 @@ import type { QuoteSelectionSnapshot } from "./use-quote-selection";
  * the popover's click can arrive after Chromium retargets the selection.
  */
 export function quoteSnapshotIntoDraft(
-  taskId: string,
+  chat: QuoteSinkChat,
   snapshot: QuoteSelectionSnapshot,
 ): void {
+  // A chat draft is kept under its task; a conversation in no task has none.
+  if (chat.epicId === null) return;
   appendQuoteToDraft(
-    taskId,
+    { epicId: chat.epicId, chatId: chat.chatId },
     buildQuoteBlockquote({
       text: snapshot.text,
       fenceLanguage: snapshot.fenceLanguage,

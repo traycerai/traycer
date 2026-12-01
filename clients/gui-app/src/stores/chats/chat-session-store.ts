@@ -1,7 +1,3 @@
-import {
-  readChatAccountWait,
-  type ChatAccountWait,
-} from "@traycer/protocol/host/agent/gui/subscribe";
 import { profileBindingsEqual } from "@traycer/protocol/host/provider-profile-inheritance";
 import { SendTimings } from "@traycer/protocol/host/agent/gui/send-timing";
 import {
@@ -518,13 +514,12 @@ export interface UnattendedFallbackOutcome {
 // The legacy callback delivers the closed full snapshot; the store also BUILDS
 // one from its windowed transcript, whose rows are open on `1.22`, so the one
 // snapshot type the store applies is the open one (the closed frame is
-// assignable to it). An adapted windowed snapshot also carries its account wait.
+// assignable to it).
 type ChatSnapshotFrame = Omit<
   Parameters<ChatStreamCallbacks["onSnapshot"]>[0],
   "snapshot"
 > & {
-  readonly snapshot: OpenChatSnapshot &
-    Pick<ChatWindowedSnapshotFrame["snapshot"], "accountWait">;
+  readonly snapshot: OpenChatSnapshot;
 };
 type ChatWindowedSnapshotFrame = Parameters<
   ChatStreamCallbacks["onWindowedSnapshot"]
@@ -559,13 +554,12 @@ type DeferredWindowedSnapshotAux = Pick<
   | "managedCommands"
   | "heldUpdates"
   | "portForwards"
-  // The account wait and fallback DTOs qualify under this type's own rule: they are on the
+  // The fallback DTOs qualify under this type's own rule: they are on the
   // windowed snapshot AND `turnStateChanged` supersedes them. Omitting them
   // here would not merely replay a stale value - it would replay it
   // PERMANENTLY, because nothing re-sends a card that has already cleared, so
   // a deferred snapshot landing after a settle would put a dead grace
   // countdown back on screen for the rest of the session.
-  | "accountWait"
   | "pendingFallback"
   | "pendingReturn"
   | "lastFailedAttempt"
@@ -602,7 +596,6 @@ function deferredWindowedSnapshotAuxOf(
     managedCommands: snapshot.managedCommands,
     heldUpdates: snapshot.heldUpdates,
     portForwards: snapshot.portForwards,
-    accountWait: readChatAccountWait(snapshot),
     pendingFallback: snapshot.pendingFallback,
     pendingReturn: snapshot.pendingReturn,
     lastFailedAttempt: snapshot.lastFailedAttempt,
@@ -1599,8 +1592,6 @@ export interface ChatSessionState {
    */
   readonly accumulatedSummaryAssemblyStarted: boolean;
   readonly backgroundItems: ReadonlyArray<BackgroundItem> | undefined;
-  /** Replaced by every windowed snapshot and turn-state frame, including absence. */
-  readonly accountWait: ChatAccountWait | null;
   /**
    * The live fallback traversal on this chat (`chat.subscribe@1.10`), or
    * `undefined` when there is none.
@@ -4477,9 +4468,10 @@ export function createChatSessionStoreWithNotificationDependencies(
    * already there: this store answers that message by resending the
    * acknowledgement, never by taking the prompt again.
    */
-  const inheritedDeliveryRestoreAck = readPersistedDeliveryRestoreAck(
-    options.chatId,
-  );
+  const inheritedDeliveryRestoreAck = readPersistedDeliveryRestoreAck({
+    epicId: options.epicId,
+    chatId: options.chatId,
+  });
   if (inheritedDeliveryRestoreAck !== null) {
     handledMessageDeliveryIds.add(inheritedDeliveryRestoreAck.messageId);
   }
@@ -4517,7 +4509,10 @@ export function createChatSessionStoreWithNotificationDependencies(
     if (state.messageDelivery === null) return null;
     if (!deliveryAwaitsRestoreAck(state.messageDelivery, marker.messageId)) {
       set(() => ({ unacknowledgedDeliveryRestore: null }));
-      writePersistedDeliveryRestoreAck(options.chatId, null);
+      writePersistedDeliveryRestoreAck(
+        { epicId: options.epicId, chatId: options.chatId },
+        null,
+      );
       return null;
     }
     const clientActionId = uuidv4();
@@ -4559,7 +4554,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       return;
     }
     set(() => ({ unacknowledgedDeliveryRestore: null }));
-    writePersistedDeliveryRestoreAck(options.chatId, null);
+    writePersistedDeliveryRestoreAck(
+      { epicId: options.epicId, chatId: options.chatId },
+      null,
+    );
   };
 
   const closeStreamClient = (): void => {
@@ -5221,7 +5219,6 @@ export function createChatSessionStoreWithNotificationDependencies(
           // traversal", "no offer") rather than an omission, and it is the one
           // that clears the card. See `ChatSessionState.pendingFallback`.
           messageDelivery: snapshotDelivery,
-          accountWait: readChatAccountWait(frame.snapshot),
           pendingFallback: frame.snapshot.pendingFallback,
           pendingReturn: frame.snapshot.pendingReturn,
           lastFailedAttempt: frame.snapshot.lastFailedAttempt,
@@ -5440,7 +5437,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       useInterviewDraftStore
         .getState()
         .pruneChatDrafts(
-          options.chatId,
+          { epicId: options.epicId, chatId: options.chatId },
           new Set(
             frame.snapshot.pendingInterviews.map(
               (interview) => interview.blockId,
@@ -7073,7 +7070,6 @@ export function createChatSessionStoreWithNotificationDependencies(
           portForwards: current.portForwards,
           turnInProgress: current.turnInProgress,
           sendWouldQueue: current.sendWouldQueue,
-          accountWait: current.accountWait,
           pendingFallback: current.pendingFallback,
           pendingReturn: current.pendingReturn,
           lastFailedAttempt: current.lastFailedAttempt,
@@ -9805,7 +9801,6 @@ export function createChatSessionStoreWithNotificationDependencies(
             // traversal is over". Taking the fallback would make a settled
             // grace card immortal - the host never re-sends a card it has
             // cleared, so nothing would ever take it back down.
-            accountWait: readChatAccountWait(frame),
             pendingFallback: frame.pendingFallback,
             pendingReturn: frame.pendingReturn,
             lastFailedAttempt: frame.lastFailedAttempt,
@@ -9892,7 +9887,6 @@ export function createChatSessionStoreWithNotificationDependencies(
           // copies of the rule". Without these two the held snapshot would
           // replay its own (older) card state when its tail arrives, and
           // because nothing re-sends a cleared card that replay is permanent.
-          accountWait: readChatAccountWait(frame),
           pendingFallback: frame.pendingFallback,
           pendingReturn: frame.pendingReturn,
           lastFailedAttempt: frame.lastFailedAttempt,
@@ -10154,7 +10148,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (resolvedPendingOwner) {
           useInterviewDraftStore
             .getState()
-            .clearDraft(frame.chatId, frame.blockId);
+            .clearDraft(
+              { epicId: options.epicId, chatId: options.chatId },
+              frame.blockId,
+            );
         }
       },
       onInterviewErrored: (frame) => {
@@ -10217,7 +10214,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (resolvedPendingOwner) {
           useInterviewDraftStore
             .getState()
-            .clearDraft(frame.chatId, frame.blockId);
+            .clearDraft(
+              { epicId: options.epicId, chatId: options.chatId },
+              frame.blockId,
+            );
         }
       },
       onEventAppended: (frame) => {
@@ -10834,7 +10834,6 @@ export function createChatSessionStoreWithNotificationDependencies(
       accumulatedSummaryGenerationSeated: false,
       accumulatedSummaryAssemblyStarted: false,
       backgroundItems: undefined,
-      accountWait: null,
       pendingFallback: undefined,
       pendingReturn: undefined,
       lastFailedAttempt: undefined,
@@ -11855,10 +11854,13 @@ export function createChatSessionStoreWithNotificationDependencies(
           // Kept beside the persisted draft the prompt just went into, so a
           // reload before the host answers resends this rather than restoring
           // the prompt a second time.
-          writePersistedDeliveryRestoreAck(options.chatId, {
-            messageId: input.messageId,
-            expectedRevision: input.expectedRevision,
-          });
+          writePersistedDeliveryRestoreAck(
+            { epicId: options.epicId, chatId: options.chatId },
+            {
+              messageId: input.messageId,
+              expectedRevision: input.expectedRevision,
+            },
+          );
         }
         return flushUnacknowledgedDeliveryRestore(set, get);
       },
@@ -12681,8 +12683,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         // before a reload - and the host has not answered yet. Taking it again
         // would merge it into that composer a second time.
         if (
-          readPersistedDeliveryRestoreAck(options.chatId)?.messageId ===
-          messageId
+          readPersistedDeliveryRestoreAck({
+            epicId: options.epicId,
+            chatId: options.chatId,
+          })?.messageId === messageId
         ) {
           handledMessageDeliveryIds.add(messageId);
           return null;

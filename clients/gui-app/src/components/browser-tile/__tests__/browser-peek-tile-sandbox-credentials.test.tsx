@@ -134,12 +134,19 @@ describe("BrowserPeekTile address bar on a sandbox host", () => {
     clearScreencastOwner();
   });
 
-  it("toasts the sandbox refusal and sends no navigation for a URL with a sign-in", () => {
+  it("toasts the sandbox refusal, sends no navigation, and keeps the typed address", () => {
     hookState.entry = remoteEntry("sandbox");
     renderTile();
     const stream = liveStream();
 
     submitAddress(SIGN_IN_URL);
+    expect(
+      screen.getByRole<HTMLInputElement>("textbox", { name: "Browser address" })
+        .value,
+    ).toBe(SIGN_IN_URL);
+    expect(document.activeElement).not.toBe(
+      screen.getByRole("textbox", { name: "Browser IME input" }),
+    );
     act(() => {
       stream.emit(
         { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },

@@ -218,36 +218,27 @@ function applied(cursor: LaneCursor | null): ReplicaApplyOutcome {
 }
 
 /**
- * Give every artifact the lane knows about, and has no threads for, an
- * AUTHORITATIVELY EMPTY list.
- *
- * `selectLaneCommentThreads` already draws the distinction this fills in: a
- * missing key means "the lane has said nothing about this artifact" and sends
- * the caller to the poll, while an empty array means "the lane says there are
- * none". Only the SELECTOR knew that. The builder emitted a key exclusively for
- * artifacts that HAD threads, so the two states were indistinguishable coming
- * out of it - and a collaborator deleting an artifact's last thread took its
- * key away, which read as lane silence and fell the surface back to whatever
- * the last poll had said. The deleted thread stayed on screen until an
- * unrelated refresh.
- *
- * Called AFTER the ingest loop, never before: that loop pushes into these
- * arrays, so a shared constant seeded ahead of it would let one artifact's
- * thread land in every other artifact's list. A fresh `[]` each time is free
- * for the change gate - `commentThreadsEq` compares length first, so two
- * empties are equal without being the same object.
- *
- * A sibling of the builder rather than a block inside it because the builder is
- * already at the complexity ceiling, and this is one self-contained decision.
+ * Comment rooms can speak independently of the artifact projection. A room
+ * that has sent threads stays known until an artifact tombstone or reset.
  */
-function seedAuthoritativeEmptyThreadLists(
+function projectCommentThreads(
   threadsByArtifactId: Record<string, CommentThreadWire[]>,
-  artifactIds: readonly string[],
-): void {
-  for (const artifactId of artifactIds) {
-    if (Object.hasOwn(threadsByArtifactId, artifactId)) continue;
-    threadsByArtifactId[artifactId] = [];
+  deletedArtifactIds: readonly string[],
+  previous: CommentThreadsSlice,
+): CommentThreadsSlice {
+  for (const artifactId of Object.keys(previous.byArtifactId)) {
+    if (!Object.hasOwn(threadsByArtifactId, artifactId)) {
+      threadsByArtifactId[artifactId] = [];
+    }
   }
+  for (const artifactId of deletedArtifactIds) {
+    delete threadsByArtifactId[artifactId];
+  }
+  if (Object.keys(threadsByArtifactId).length === 0) {
+    return EMPTY_COMMENT_THREADS_SLICE;
+  }
+  const next = { byArtifactId: threadsByArtifactId };
+  return commentThreadsEq(previous, next) ? previous : next;
 }
 
 function commentThreadsEq(
@@ -382,7 +373,10 @@ function projectArtifact(record: EpicArtifactRecord): ArtifactProjection {
  * (comment threads), it is passed through by reference rather than copied, so a
  * recompute that touched one artifact does not churn every thread object.
  */
-function buildLaneSlices(rows: readonly HeldLaneRow[]): EpicLaneStateSlices {
+function buildLaneSlices(
+  rows: readonly HeldLaneRow[],
+  previousThreads: CommentThreadsSlice,
+): EpicLaneStateSlices {
   const artifactsById: Record<string, ArtifactProjection> = {};
   const artifactIds: string[] = [];
   const deletedById: Record<string, DeletedArtifactProjection> = {};
@@ -437,8 +431,6 @@ function buildLaneSlices(rows: readonly HeldLaneRow[]): EpicLaneStateSlices {
     }
   }
 
-  seedAuthoritativeEmptyThreadLists(threadsByArtifactId, artifactIds);
-
   return {
     artifacts: {
       byId: artifactsById,
@@ -450,10 +442,11 @@ function buildLaneSlices(rows: readonly HeldLaneRow[]): EpicLaneStateSlices {
     },
     epicHeader,
     roleClaims,
-    commentThreads:
-      Object.keys(threadsByArtifactId).length === 0
-        ? EMPTY_COMMENT_THREADS_SLICE
-        : { byArtifactId: threadsByArtifactId },
+    commentThreads: projectCommentThreads(
+      threadsByArtifactId,
+      deletedIds,
+      previousThreads,
+    ),
   };
 }
 
@@ -483,6 +476,7 @@ export function createEpicLaneStateReplica(
   sources: EpicLaneStateReplicaSources,
 ): EpicLaneStateReplica {
   const { getCurrentUserId, isDisposed, onChanged } = sources;
+  let resetting = false;
 
   const table: RecordTable<HeldLaneRow, EpicLaneStateSlices> =
     createRecordTable(
@@ -521,7 +515,13 @@ export function createEpicLaneStateReplica(
          * See `RecordTablePlane.recency`.
          */
         recency: null,
-        buildSlice: (visibleRows) => buildLaneSlices(visibleRows),
+        buildSlice: (visibleRows) =>
+          buildLaneSlices(
+            visibleRows,
+            resetting
+              ? EMPTY_COMMENT_THREADS_SLICE
+              : table.current().commentThreads,
+          ),
         slicesEq: laneSlicesEq,
         emptySlice: EMPTY_LANE_STATE_SLICES,
       },
@@ -718,7 +718,12 @@ export function createEpicLaneStateReplica(
       // filter, and here it is being handed the empty set anyway, but a later
       // reader must not have to know that to see this is right.
       if (replacesThePositionSpace(cause)) table.forgetRetractions();
-      table.applySnapshot([], table.ingestSeq());
+      resetting = true;
+      try {
+        table.applySnapshot([], table.ingestSeq());
+      } finally {
+        resetting = false;
+      }
       sources.onRetainedRowsChanged?.(table.retainedRowSize());
       onChanged();
     },

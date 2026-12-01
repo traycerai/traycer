@@ -96,10 +96,12 @@ function DownloadToastHook(props: {
     capabilities: PRIMARY_TILE_CHROME_CAPABILITIES,
     annotation: null,
     statusUrl: "",
+    navigationsEnded: 0,
     canGoBack: false,
     canGoForward: false,
     zoomPercent: 100,
     onAttemptedUrl: () => undefined,
+    focusPage: () => undefined,
   });
   return null;
 }

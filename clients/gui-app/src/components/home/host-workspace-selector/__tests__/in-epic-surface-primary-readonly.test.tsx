@@ -337,7 +337,10 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
 vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
   useSandboxCosts: () => ({ data: chipMocks.costs }),
 }));
-vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
+vi.mock("@/hooks/sandboxes/use-sandbox-defaults", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/sandboxes/use-sandbox-defaults")
+  >()),
   useSandboxDefaultsLookup: () => () => null,
 }));
 vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({

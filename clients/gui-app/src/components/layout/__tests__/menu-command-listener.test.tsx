@@ -1,4 +1,3 @@
-import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import {
   afterEach,
   beforeEach,
@@ -62,7 +61,6 @@ import { useMigrationRunStore } from "@/stores/migration/migration-run-store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type { DesktopMenuCommandPayload } from "@/lib/windows/types";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -82,6 +80,7 @@ import {
   createDeferred,
   typeIntoEditor,
 } from "../../comments/__tests__/comment-submit-test-support";
+import { buildDirtyHandle } from "../bridges/__tests__/window-reload-test-support";
 
 vi.mock("@/components/canvas-artifact/use-artboard-edit", async () =>
   (
@@ -292,45 +291,6 @@ function resetStores(): void {
   useTileFindStore.getState().resetForTests();
   __getOpenEpicRegistryForTests().disposeAll();
   useAnchoredDraftStore.setState({ byEpicId: {} });
-}
-
-function buildDirtyHandle(epicId: string): OpenEpicStoreHandle {
-  const state = {
-    isDirty: true,
-    unsyncedQueueSize: 1,
-    // The registry's eligibility key reads all three work fields and the
-    // transport.
-    writeCommands: [],
-    hostTransportStatus: "open",
-    snapshotMeta: null,
-    discardUnsyncedEdits: () => undefined,
-  };
-  const storeCallable = (_selector: unknown): unknown => state;
-  const storeBase: unknown = Object.assign(storeCallable, {
-    getState: () => state as never,
-    subscribe: () => () => undefined,
-  });
-  return {
-    epicId,
-    userId: null,
-    hostId: "test-host",
-    // A production handle has no `doc` / `awareness`: the replica lives on
-    // the worker thread and a `Y.Doc` cannot cross a structured clone.
-    projection: {
-      accept: () => null,
-      apply: () => {},
-      reject: () => {},
-    },
-    body: { applyDocUpdate: () => {}, applyAwareness: () => {} },
-    store: storeBase as OpenEpicStoreHandle["store"],
-    dispose: () => undefined,
-    detachTransport: () => undefined,
-    requestFreshSnapshot: () => undefined,
-    wakeTransport: () => undefined,
-    isClean: () => false,
-    hotArtifactRoomIdsForTests: () => [],
-    ...INERT_ROOT_STATE_PORT,
-  };
 }
 
 const FIND_CAPABILITY = new Set<TileFindCapability>(["find"]);

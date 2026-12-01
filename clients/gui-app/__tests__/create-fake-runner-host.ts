@@ -316,6 +316,10 @@ export function createFakeRunnerHost(
       Promise.resolve({ kind: "unauthorized" as const }),
     deregisterHostFromAccount: () =>
       Promise.resolve({ kind: "network-error" as const }),
+    listSandboxSetupBuilds: () => Promise.resolve({ kind: "route-missing" }),
+    readSandboxSetupBuildLog: () => Promise.resolve({ kind: "route-missing" }),
+    rebuildSandboxSetup: () => Promise.resolve({ kind: "route-missing" }),
+    useSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
     listSandboxes: () =>
       Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
     listEnvironments: () => Promise.resolve({ kind: "unauthorized" as const }),

@@ -13,7 +13,7 @@ import {
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
-import { useOpenChatIds } from "@/stores/epics/canvas/canvas-selectors";
+import { useOpenChatDraftKeys } from "@/stores/epics/canvas/canvas-selectors";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
 /**
@@ -61,7 +61,7 @@ export function useDraftInventory(
   const newChat = useNewConversationModalStore(
     (state) => state.draftPatchesByEpicId,
   );
-  const openChatIds = useOpenChatIds();
+  const openChatDraftKeys = useOpenChatDraftKeys();
   const epoch = useSyncExternalStore(
     subscribeSessionEpoch,
     readSessionEpoch,
@@ -83,7 +83,7 @@ export function useDraftInventory(
         landing,
         composer,
         newChat,
-        openChatIds,
+        openChatDraftKeys,
         liveSessionHostIds,
       }),
     [
@@ -92,7 +92,7 @@ export function useDraftInventory(
       landing,
       composer,
       newChat,
-      openChatIds,
+      openChatDraftKeys,
       liveSessionHostIds,
     ],
   );

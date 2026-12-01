@@ -1044,6 +1044,131 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     });
   });
 
+  describe("a write through another origin", () => {
+    const ORIGIN = "host-b";
+
+    function originIndicatorKey(): IndicatorQueryKey {
+      return [
+        "host",
+        ORIGIN,
+        "host.notifications.indicatorState",
+        { epicIds: ["epic-1"], chatIds: ["chat-1"] },
+        "notifications:indicator-state:user-actions",
+      ];
+    }
+
+    function deliverOriginDelta(rowId: string): void {
+      useHostNotificationsStore.getState().applyOriginCopyDelta(ORIGIN, {
+        rows: [hostDone(rowId, 100, null)],
+        patches: [],
+        hiddenIds: [],
+        copyVersion: 7,
+      });
+    }
+
+    /** Host B's accepted delta at the copy's version 7, and a cached
+     * `indicatorState` answer for each host. */
+    function seedOriginOutage(): {
+      readonly queryClient: QueryClient;
+      readonly originKey: IndicatorQueryKey;
+      readonly notificationHostKey: IndicatorQueryKey;
+      readonly wrapper: (props: { readonly children: ReactNode }) => ReactNode;
+    } {
+      bindHostClient();
+      notificationFeedMode.value = "cloud";
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [],
+        summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+        version: 7,
+      });
+      useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+      useHostNotificationsStore.getState().setOriginReport(ORIGIN, 7);
+      deliverOriginDelta("b-done");
+      const harness = seededIndicatorHarness();
+      const originKey = originIndicatorKey();
+      harness.queryClient.setQueryData(originKey, { epics: {}, chats: {} });
+      return {
+        queryClient: harness.queryClient,
+        originKey,
+        notificationHostKey: harness.rowKey,
+        wrapper: harness.wrapper,
+      };
+    }
+
+    it("re-asks that host's indicator cache after a mark-read whose slice was replaced in flight", async () => {
+      const { queryClient, originKey, notificationHostKey, wrapper } =
+        seedOriginOutage();
+      let answer: (value: unknown) => void = () => undefined;
+      hostRequestMock.mockImplementation((method) =>
+        method === "host.notifications.markRead"
+          ? new Promise((resolve) => {
+              answer = resolve;
+            })
+          : defaultHostRequest(method),
+      );
+
+      const { result } = renderHook(() => useMergedNotificationsActions(), {
+        wrapper,
+      });
+
+      act(() => {
+        result.current.markAsRead(`host:@${ORIGIN}/b-done`);
+      });
+      await waitFor(() => {
+        expect(hostRequestMock).toHaveBeenCalledWith(
+          "host.notifications.markRead",
+          { kind: "ids", ids: ["b-done"] },
+        );
+      });
+      // A new delta replaces the slice, so the local write is skipped.
+      act(() => {
+        deliverOriginDelta("b-done");
+      });
+      act(() => {
+        answer({ ok: true });
+      });
+
+      await waitFor(() => {
+        expect(queryClient.getQueryState(originKey)?.isInvalidated).toBe(true);
+      });
+      expect(
+        useHostNotificationsStore.getState().otherOrigins[ORIGIN].byId["b-done"]
+          .readAt,
+      ).toBeNull();
+      expect(
+        queryClient.getQueryState(notificationHostKey)?.isInvalidated,
+      ).toBe(false);
+    });
+
+    it.each([
+      ["Mark all read", "host.notifications.markAllRead"],
+      ["Clear all", "host.notifications.clearAll"],
+    ] as const)(
+      "re-asks that host's indicator cache after %s",
+      async (gesture, method) => {
+        const { queryClient, originKey, wrapper } = seedOriginOutage();
+
+        const { result } = renderHook(() => useMergedNotificationsActions(), {
+          wrapper,
+        });
+
+        act(() => {
+          if (gesture === "Mark all read") result.current.markAllAsRead();
+          else result.current.clearAll();
+        });
+
+        await waitFor(() => {
+          expect(
+            hostRequestMock.mock.calls.filter((call) => call[0] === method),
+          ).toHaveLength(2);
+          expect(queryClient.getQueryState(originKey)?.isInvalidated).toBe(
+            true,
+          );
+        });
+      },
+    );
+  });
+
   it("refuses the entry captured by the click once it left the feed, and addresses only the reopened entry", async () => {
     bindHostClient();
     notificationFeedMode.value = "cloud";

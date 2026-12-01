@@ -77,6 +77,7 @@ import {
   type AgentCommandCredential,
   type AgentSessionCapability,
 } from "../internal/agent-session-capability";
+import { keepConsoleOffStdout } from "../runner/output";
 import {
   stdoutReaderClosed,
   writeStderr,
@@ -156,6 +157,11 @@ type EndpointResolutionLogState = {
 };
 
 export async function runMonitor(args: MonitorArgs): Promise<void> {
+  // The monitor bypasses the runner, so nothing else routes the shared
+  // transport's `console.debug` / `info` / `log` lines (a late ping, a close)
+  // away from stdout, where Claude Code would deliver each one as an inbox
+  // event and start a model turn.
+  keepConsoleOffStdout();
   const logger = createCliLogger(config.environment);
   const agentId = args.agentId ?? process.env.TRAYCER_AGENT_ID ?? null;
   const epicId = args.epicId ?? process.env.TRAYCER_EPIC_ID ?? null;

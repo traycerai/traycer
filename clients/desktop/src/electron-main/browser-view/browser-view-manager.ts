@@ -88,10 +88,7 @@ import {
   type BrowserViewNativeTakeover,
 } from "./manager/browser-view-native-capture";
 import { BrowserViewPopups } from "./manager/browser-view-popups";
-import {
-  BrowserViewProvisioning,
-  isNativeTabAvailable,
-} from "./manager/browser-view-provisioning";
+import { BrowserViewProvisioning } from "./manager/browser-view-provisioning";
 import { BrowserViewWindowAttachment } from "./manager/browser-view-window-attachment";
 import { BrowserViewDebugSessions } from "./manager/debug-session-for";
 import { BrowserViewViewport } from "./manager/browser-view-viewport";
@@ -560,8 +557,13 @@ export class BrowserViewManager {
     const action = input.action;
     switch (action.kind) {
       case "navigate":
-        await this.navigate(entry, action.url);
-        return isNativeTabAvailable(this.entries, entry);
+        // Answers once the address is accepted, so the renderer can tell a
+        // refusal from a load. How the load ends is the tab's status to
+        // report: a reply with no page, a download or a failure is not a
+        // refusal of the address.
+        this.assertNavigable(entry, action.url);
+        this.navigate(entry, action.url).catch(() => undefined);
+        return true;
       case "reload":
         this.reloadEntry(entry);
         return true;
@@ -585,6 +587,9 @@ export class BrowserViewManager {
         return true;
       case "openDevTools":
         this.openEntryDevTools(entry, windowId);
+        return true;
+      case "personFocusesPage":
+        this.agentFocus.personHandsFocus(entry);
         return true;
     }
   }
@@ -938,21 +943,25 @@ export class BrowserViewManager {
    * It refuses BEFORE any entry state moves: a blocked target must not leave
    * the tile reporting `loading` for a page that will never commit.
    */
-  private async navigate(entry: BrowserViewEntry, url: string): Promise<void> {
+  /** Throws when this tab may not open `url`. */
+  private assertNavigable(entry: BrowserViewEntry, url: string): void {
     const localHostId = this.localHostId();
     const coLocated =
       localHostId !== null && entry.identity.key.hostId === localHostId;
     const allowed = coLocated
       ? isAllowedHostInitiatedNavigationUrl(url)
       : isAllowedGuestNavigationUrl(url);
-    if (!allowed) {
-      traceRefusedGuestNavigation(url, "navigate");
-      throw new Error(
-        coLocated
-          ? "Browser tabs can only open file, http, https or about:blank."
-          : "Browser tabs can only open http, https or about:blank.",
-      );
-    }
+    if (allowed) return;
+    traceRefusedGuestNavigation(url, "navigate");
+    throw new Error(
+      coLocated
+        ? "Browser tabs can only open file, http, https or about:blank."
+        : "Browser tabs can only open http, https or about:blank.",
+    );
+  }
+
+  private async navigate(entry: BrowserViewEntry, url: string): Promise<void> {
+    this.assertNavigable(entry, url);
     this.annotations.end(entry, "navigation");
     entry.requestedUrl = url;
     entry.navigationAttempt += 1;

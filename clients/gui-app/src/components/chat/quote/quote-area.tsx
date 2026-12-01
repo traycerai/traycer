@@ -18,6 +18,8 @@ import { useQuoteSelection } from "./use-quote-selection";
  * region, above the `bottomOverlayInsetPx` an overlay covers at its bottom.
  */
 export function QuoteArea(props: {
+  /** The task the chat is in, or `null` for a conversation in none. */
+  readonly epicId: string | null;
   readonly chatId: string;
   readonly containerRef: RefObject<HTMLElement | null>;
   /** Whether the region is on screen and not under a system overlay. */
@@ -26,8 +28,14 @@ export function QuoteArea(props: {
   /** Called once a quote is placed, before its button is dismissed. */
   readonly onQuoted: () => void;
 }): ReactNode {
-  const { chatId, containerRef, active, bottomOverlayInsetPx, onQuoted } =
-    props;
+  const {
+    epicId,
+    chatId,
+    containerRef,
+    active,
+    bottomOverlayInsetPx,
+    onQuoted,
+  } = props;
   const quoteReplyEnabled = useSettingsStore(
     (state) => state.quoteReplyEnabled,
   );
@@ -39,7 +47,7 @@ export function QuoteArea(props: {
     enabled,
     onQuote: (snapshot) => {
       if (quoteSink === null) return;
-      quoteSink(chatId, snapshot);
+      quoteSink({ epicId, chatId }, snapshot);
       onQuoted();
       quoteSelection.dismiss();
     },
@@ -48,7 +56,7 @@ export function QuoteArea(props: {
   return (
     <QuoteSelectionPopover
       snapshot={quoteSelection.snapshot}
-      onQuote={(snapshot) => quoteSink(chatId, snapshot)}
+      onQuote={(snapshot) => quoteSink({ epicId, chatId }, snapshot)}
       onDismiss={quoteSelection.dismiss}
       onQuoted={onQuoted}
       boundaryRef={containerRef}

@@ -105,6 +105,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         epics: {},
         chats: {},
         complete: true,
+        copyDelta: null,
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
       "terminal.list": () => ({ sessions: [], homeCwd: "/home/fixture" }),

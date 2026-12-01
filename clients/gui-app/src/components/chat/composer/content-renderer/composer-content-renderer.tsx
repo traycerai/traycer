@@ -6,6 +6,7 @@ import type { ComposerContentRenderVariant } from "./types";
 import { composerContentRenderProfile } from "./render-profile";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { buildImageAttachmentDisplayLabels } from "@/lib/composer/image-attachment-labels";
+import { useComposerChipSelection } from "@/lib/composer/composer-chip-selection";
 
 interface ComposerContentRendererProps {
   readonly content: JsonContent;
@@ -17,6 +18,7 @@ interface ComposerContentRendererProps {
 function ComposerContentRendererBase(
   props: ComposerContentRendererProps,
 ): ReactNode {
+  useComposerChipSelection();
   const { className, content, testId } = props;
   const variant = props.variant ?? "message";
   const profile = composerContentRenderProfile(variant);

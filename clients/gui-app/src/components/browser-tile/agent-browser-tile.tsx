@@ -41,6 +41,8 @@ import { PRIMARY_TILE_CHROME_CAPABILITIES } from "@/components/epic-canvas/rende
 import { useBrowserAnnotationSession } from "@/hooks/browser/use-browser-annotation-session";
 import { useElectronTabChrome } from "@/components/epic-canvas/renderers/use-electron-tile-chrome";
 import { isSameBrowserViewTile } from "@/lib/browser-view/tiles/browser-view-keys";
+import { focusBrowserGuest } from "@/lib/browser-view/guest/persistent-browser-guest-host";
+import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { resolveTileOverlay } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
 import type { TileOverlaySurface } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
 import type {
@@ -238,6 +240,13 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
   const [stalledEpisode, setStalledEpisode] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const attemptedNavigationRef = useRef<AttemptedNavigation | null>(null);
+  // Each navigation main starts (navigate, reload, back, forward, stop) gets
+  // a new attempt, and every status carries the current one. The first
+  // `ready` or `dead` of a newer attempt is that navigation ending, landed or
+  // not, and is counted as it arrives: the address bar holds a submitted
+  // address until the count moves.
+  const [navigationsEnded, setNavigationsEnded] = useState(0);
+  const lastEndedAttemptRef = useRef(-1);
   const registrationId = props.binding.registrationId;
   const reading =
     reportedReading !== null &&
@@ -365,6 +374,8 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     // over from the old one would drop the new guest's first `ready` as a
     // stale settle and hold the tile at loading until the stall surface.
     attemptedNavigationRef.current = null;
+    // A fresh guest numbers its attempts from zero again.
+    lastEndedAttemptRef.current = -1;
     const subscription = browserView.onNativeTabStatusChange((change) => {
       if (
         change.hostId !== props.binding.hostId ||
@@ -380,6 +391,13 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
       const current = attemptedNavigationRef.current;
       if (!isStaleSettleBeforeEcho(current, change.status, change.url)) {
         setReportedReading((previous) => nextTabReading(previous, change));
+        if (
+          change.status !== "loading" &&
+          change.navigationAttempt > lastEndedAttemptRef.current
+        ) {
+          lastEndedAttemptRef.current = change.navigationAttempt;
+          setNavigationsEnded((count) => count + 1);
+        }
       }
       const next = nextAttemptedNavigationAfterStatus(
         current,
@@ -491,10 +509,25 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     capabilities: chromeCapabilities,
     annotation,
     statusUrl,
+    navigationsEnded,
     canGoBack,
     canGoForward,
     zoomPercent,
     onAttemptedUrl: latchAttemptedUrl,
+    // Main records the hand-off as the person's before focus moves, so its
+    // agent-focus guard does not read the move as stray. Focus moves only if
+    // it is still where Enter was pressed: someone who went elsewhere while
+    // main answered keeps their choice.
+    focusPage: () => {
+      const control = props.binding.control;
+      const handedFrom = document.activeElement;
+      void control({ kind: "personFocusesPage" })
+        .then(() => {
+          if (document.activeElement !== handedFrom) return;
+          focusBrowserGuest(registrationId);
+        })
+        .catch(ignoreError);
+    },
   });
 
   // Browser-scoped reserved chords: main claimed the keystroke from the guest
@@ -516,7 +549,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     setRetryNonce((nonce) => nonce + 1);
     // Re-drive the intended navigation rather than reloading the wedged
     // about:blank the initial navigation never left.
-    navigateToUrl(props.node.url);
+    void navigateToUrl(props.node.url);
   }, [navigateToUrl, props.node.url]);
   useEffect(() => {
     if (browserView === null) return;
@@ -661,7 +694,9 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
           visible={visible}
           scope={browserTileScope(placement)}
           hostId={hostId}
-          onNavigate={navigateToUrl}
+          onNavigate={(url) => {
+            void navigateToUrl(url);
+          }}
         />
         <div
           hidden={showStartPage}

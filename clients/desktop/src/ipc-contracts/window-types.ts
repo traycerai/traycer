@@ -108,6 +108,7 @@ export interface PerWindowLandingDraft {
    * Present only while the draft has one.
    */
   readonly namedHostId?: string;
+  readonly sandboxSetupFixFile?: JsonValue;
 }
 
 export interface PerWindowSnapshot {
@@ -237,6 +238,9 @@ export type MenuCommandId =
   | "window.zoomWindow"
   | "window.closeWindow"
   | "view.findInPage"
+  | "view.reload"
+  | "view.forceReload"
+  | "view.cancelReload"
   | "view.findNext"
   | "view.findPrevious";
 
@@ -290,7 +294,10 @@ export interface DesktopMenuSnapshot {
   readonly menus: readonly DesktopMenuSection[];
 }
 
+export type WindowReloadDecision = "confirm" | "cancel" | "unavailable";
+
 export interface MenuCommandPayload {
+  readonly reloadRequestId?: string;
   readonly command: MenuCommandId;
   readonly windowId: string;
 }

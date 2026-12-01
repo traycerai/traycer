@@ -1,3 +1,4 @@
+import { type SandboxSetupBuildCalls } from "./sandbox-setup-builds";
 import type { HostOwnershipResult } from "../host-client/host-ownership";
 import type { EnvironmentTransport } from "../environment/environment-cloud";
 import type { AutoPolicySaveResult } from "../host-client/auto-policy-save";
@@ -250,7 +251,7 @@ export interface IDeviceDictationHost {
  * passed explicitly into `<TraycerApp />`. Shared code does not resolve or
  * register it through module-level globals.
  */
-export interface IRunnerHost {
+export interface IRunnerHost extends SandboxSetupBuildCalls {
   /**
    * Durable renderer-crash sink. Desktop forwards directly to its main-process
    * file logger so a dying renderer cannot lose the boundary's component stack.
@@ -507,10 +508,10 @@ export interface IRunnerHost {
    * throws: transport failures collapse into the discriminated result.
    *
    * This is a REGISTRY-only write, like the version policy above and unlike
-   * anything on `IHostManagement`: it needs no route to the machine, nothing on
-   * the machine changes, and the removal is not permanent — see
-   * `host-deregister-fetcher.ts` for exactly what the route does and why the
-   * confirmation copy has to say a live host comes back.
+   * anything on `IHostManagement`: it needs no route to the machine and nothing
+   * on the machine changes. The computer stays out of the account until a
+   * sign-in made on that computer after the removal; see
+   * `host-deregister-fetcher.ts` for exactly what the route does.
    */
   deregisterHostFromAccount(
     bearerToken: string,
@@ -1512,19 +1513,24 @@ export interface IPushPermissionHost {
   openSettings(): Promise<void>;
   /**
    * The severities this phone is not pushed for, as this phone stored them
-   * for the signed-in account; `[]` until one is turned off. A local read:
-   * the phone is the authority, and the server only keeps a copy of what the
-   * phone last sent.
+   * for account `userId`; `[]` until one is turned off. A local read: the
+   * phone is the authority, and the server only keeps a copy of what the
+   * phone last sent. The caller names the account, so an answer is never
+   * another account's while the phone's session and the app's disagree
+   * during a switch.
    */
-  getMutedSeverities(): Promise<readonly PushSeverity[]>;
+  getMutedSeverities(userId: string): Promise<readonly PushSeverity[]>;
   /**
-   * Replaces the muted set with `set` (the whole set, not a change to it) and
-   * resolves once this phone has stored it. Sending it to the server is
-   * best-effort: it goes with the next token registration, which follows
-   * shortly when permission is granted and is retried on a later foreground
-   * resume if that send fails.
+   * Replaces account `userId`'s muted set with `set` (the whole set, not a
+   * change to it) and resolves once this phone has stored it. Sending it to
+   * the server is best-effort: it goes with the next token registration,
+   * which follows shortly when permission is granted and is retried on a
+   * later foreground resume if that send fails.
    */
-  setMutedSeverities(set: readonly PushSeverity[]): Promise<void>;
+  setMutedSeverities(
+    userId: string,
+    set: readonly PushSeverity[],
+  ): Promise<void>;
   /**
    * Fires when the state MAY have changed - a foreground resume (the person
    * may have just changed it in OS Settings), a completed `request()`, a

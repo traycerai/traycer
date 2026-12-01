@@ -13,7 +13,8 @@
  * actions" menu with the same labels. Narrowest (under `@sm`, 24rem - a tile
  * pane can be dragged to 240px): zoom folds into the menu too, leaving page
  * nav and the surface's own actions (Open Externally) inline - the escape
- * hatch must never fold away.
+ * hatch must never fold away. Whatever still does not fit wraps onto another
+ * row, so the toolbar never scrolls sideways.
  */
 import { useRef, useState, type ReactNode } from "react";
 import {
@@ -82,7 +83,7 @@ export function DocumentPreviewToolbar(
     <div
       role="toolbar"
       aria-label={props.ariaLabel}
-      className="@container relative z-10 flex h-8 shrink-0 items-center justify-between gap-2 border-b border-canvas-border/70 px-2"
+      className="@container relative z-10 flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-canvas-border/70 px-2 py-0.5"
     >
       <div className="flex min-w-0 flex-1 items-center gap-1">
         {props.outline === null ? null : (
@@ -111,7 +112,7 @@ export function DocumentPreviewToolbar(
           </StartTruncatedText>
         )}
       </div>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
         <TooltipWrapper
           label="Previous page"
           side="top"

@@ -57,6 +57,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 const HOST_ID = "host-1";
 const SCOPE_ID = "scp_testdraftsscopeid000001";
@@ -1360,7 +1362,7 @@ describe("DraftMirrorSession", () => {
     };
     useComposerDraftStore.setState({
       drafts: {
-        "chat-x": {
+        [chatDraftKey(epic1Chat("chat-x"))]: {
           content: typed,
           selection: { from: 1, to: 8 },
           browserAnnotations: [],
@@ -1368,7 +1370,6 @@ describe("DraftMirrorSession", () => {
           revision: 2,
           draftId: "draft-x",
           hostRevision: 4,
-          targetEpicId: "epic-1",
           lastTouchedAt: 1,
           generation: 1,
           syncedGeneration: 1,
@@ -1478,17 +1479,23 @@ describe("DraftMirrorSession", () => {
     });
     sessionA.start();
     await vi.waitFor(() => {
-      expect(useComposerDraftStore.getState().drafts["chat-x"]?.draftId).toBe(
-        "draft-x",
-      );
+      expect(
+        useComposerDraftStore.getState().drafts[
+          chatDraftKey(epic1Chat("chat-x"))
+        ]?.draftId,
+      ).toBe("draft-x");
     });
     const epochAfterA =
-      useComposerDraftStore.getState().drafts["chat-x"]?.resetEpoch ?? -1;
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat("chat-x"))]
+        ?.resetEpoch ?? -1;
     sessionB.start();
     await vi.waitFor(() => {
       expect(hostBDropped).toBe(true);
     });
-    const afterB = useComposerDraftStore.getState().drafts["chat-x"];
+    const afterB =
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey(epic1Chat("chat-x"))
+      ];
     expect(afterB?.content).toEqual(typed);
     expect(afterB?.resetEpoch).toBe(epochAfterA);
     expect(afterB?.selection).toEqual({ from: 1, to: 8 });
@@ -1509,7 +1516,7 @@ describe("DraftMirrorSession", () => {
     };
     useComposerDraftStore.setState({
       drafts: {
-        "chat-x": {
+        [chatDraftKey(epic1Chat("chat-x"))]: {
           content: typed,
           selection: { from: 1, to: 13 },
           browserAnnotations: [],
@@ -1517,7 +1524,6 @@ describe("DraftMirrorSession", () => {
           revision: 2,
           draftId: "draft-x",
           hostRevision: 4,
-          targetEpicId: "epic-1",
           lastTouchedAt: 1,
           generation: 1,
           syncedGeneration: 1,
@@ -1585,10 +1591,15 @@ describe("DraftMirrorSession", () => {
     session.start();
     await vi.waitFor(() => {
       expect(
-        useComposerDraftStore.getState().drafts["chat-x"]?.resetEpoch,
+        useComposerDraftStore.getState().drafts[
+          chatDraftKey(epic1Chat("chat-x"))
+        ]?.resetEpoch,
       ).toBe(4);
     });
-    const after = useComposerDraftStore.getState().drafts["chat-x"];
+    const after =
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey(epic1Chat("chat-x"))
+      ];
     expect(after?.content).toEqual({
       type: "doc",
       content: [{ type: "paragraph" }],
@@ -1627,9 +1638,10 @@ describe("DraftMirrorSession", () => {
         },
       },
     });
-    expect(useComposerDraftStore.getState().drafts["chat-x"]?.content).toEqual(
-      typed,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat("chat-x"))]
+        ?.content,
+    ).toEqual(typed);
     session.close();
     useComposerDraftStore.setState({ drafts: {} });
   });
