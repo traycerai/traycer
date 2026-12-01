@@ -50,12 +50,10 @@ function persistSnapshot(
 }
 
 function resetAuthSignedOut(): void {
-  useAuthStore.setState({
-    status: "signed-out",
-    profile: null,
-    contextMetadata: null,
-    shareableTeams: [],
-  });
+  // Since #4438 only a sign-out that names its account retires it. A bare
+  // `status: "signed-out"` write is a held sign-out that retires nothing,
+  // so go through the store's own retirement reducer.
+  useAuthStore.getState().setSignedOut();
 }
 
 function resetAuthSignedIn(userId: string, email: string): void {
@@ -64,6 +62,8 @@ function resetAuthSignedIn(userId: string, email: string): void {
     profile: { userId, userName: userId, email },
     contextMetadata: { userId, username: userId },
     shareableTeams: [],
+    signedOutCause: null,
+    namedRetirementAccountId: null,
   });
 }
 

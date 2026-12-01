@@ -305,7 +305,16 @@ function resetAuth(
       status,
       profile: { userId, userName: email, email },
       contextMetadata: { userId, username: email },
+      signedOutCause: null,
+      namedRetirementAccountId: null,
     });
+    return;
+  }
+  if (status === "signed-out") {
+    // Since #4438 only a sign-out that names its account retires it. A bare
+    // `status: "signed-out"` write is a held sign-out that retires nothing,
+    // so go through the store's own retirement reducer.
+    useAuthStore.getState().setSignedOut();
     return;
   }
   useAuthStore.setState({ status, profile: null, contextMetadata: null });

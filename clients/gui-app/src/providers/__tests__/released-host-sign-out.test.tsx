@@ -124,16 +124,15 @@ function setSignedIn(): void {
     },
     contextMetadata: { userId: USER_ID, username: "person@example.com" },
     signedOutCause: null,
+    namedRetirementAccountId: null,
   });
 }
 
 function setSignedOut(): void {
-  useAuthStore.setState({
-    status: "signed-out",
-    profile: null,
-    contextMetadata: null,
-    signedOutCause: null,
-  });
+  // Since #4438 only a sign-out that names its account retires it. A bare
+  // `status: "signed-out"` write is a held sign-out that retires nothing,
+  // so go through the store's own retirement reducer.
+  useAuthStore.getState().setSignedOut();
 }
 
 describe("released host memory across a gui sign-out", () => {
