@@ -373,7 +373,11 @@ export const environmentMoveAttemptOutcomeSchema = lazySchema(() => {
       state: z.literal("needs_person"),
       reason: z.string().min(1),
     }),
-    z.object({ ...ids, state: z.literal("done") }),
+    z.object({
+      ...ids,
+      state: z.literal("done"),
+      movedItemCount: z.number().int().nonnegative().optional(),
+    }),
   ]);
 });
 export type EnvironmentMoveAttemptOutcome = z.infer<
