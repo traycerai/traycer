@@ -35,7 +35,7 @@ final class HostPageProxy {
         let connection: (Connection) -> Void
         let data: (Connection, Data) -> Void
         let end: (Connection) -> Void
-        let closed: (Connection) -> Void
+        let closed: (Connection, Bool) -> Void
     }
 
     let queue = DispatchQueue(label: "ai.traycer.host-page-proxy")
@@ -92,8 +92,11 @@ final class HostPageProxy {
     }
 
     /// Closes the listener, every connection it admitted and every one still sending its head.
-    func close() {
+    func close(completion: (() -> Void)? = nil) {
         queue.async {
+            defer {
+                if let completion { DispatchQueue.main.async(execute: completion) }
+            }
             guard !self.closed else { return }
             self.closed = true
             self.listener.stateUpdateHandler = nil
@@ -128,9 +131,9 @@ final class HostPageProxy {
         admitting.removeValue(forKey: key)?.deadline.cancel()
     }
 
-    fileprivate func forget(_ connection: Connection) {
+    fileprivate func forget(_ connection: Connection, orderly: Bool) {
         connections.removeValue(forKey: connection.id)
-        events.closed(connection)
+        events.closed(connection, orderly)
     }
 
     private func admit(_ nw: NWConnection) {
@@ -239,6 +242,13 @@ final class HostPageProxy {
 
     /// One admitted proxy connection. Every method runs on `proxyQueue`.
     final class Connection {
+        private enum Outbound {
+            case open
+            case draining
+            case sendingEnd
+            case ended
+        }
+
         let id: Int
         let target: Target
         let proxyQueue: DispatchQueue
@@ -250,7 +260,8 @@ final class HostPageProxy {
         private var started = false
         private var finished = false
         private var inboundEnded = false
-        private var outboundEnded = false
+        private var outbound = Outbound.open
+        private var pendingWrites = 0
         private var unacknowledged = 0
         private var paused = false
 
@@ -272,10 +283,10 @@ final class HostPageProxy {
             guard !started, !finished else { return }
             started = true
             if isConnect {
-                nw.send(content: Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8), completion: .contentProcessed { [weak self] error in
-                    guard let self else { return }
-                    if error != nil { self.reset() } else { self.process(self.takeInitial(), isComplete: false) }
-                })
+                write(Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8)) { [weak self] written in
+                    guard let self, written else { return }
+                    self.process(self.takeInitial(), isComplete: false)
+                }
             } else {
                 process(takeInitial(), isComplete: false)
             }
@@ -283,22 +294,45 @@ final class HostPageProxy {
 
         /// Bytes from the host; `done` gets whether they reached the page's socket.
         func write(_ data: Data, done: @escaping (Bool) -> Void) {
-            guard !finished else {
+            guard !finished, outbound == .open else {
                 done(false)
                 return
             }
+            pendingWrites += 1
             nw.send(content: data, completion: .contentProcessed { [weak self] error in
+                guard let self, !self.finished else {
+                    done(false)
+                    return
+                }
+                self.pendingWrites -= 1
                 done(error == nil)
-                if error != nil { self?.reset() }
+                if error != nil {
+                    self.reset()
+                } else {
+                    self.sendEndIfDrained()
+                }
             })
         }
 
         /// The host half-closed.
         func endOutbound() {
-            guard !finished, !outboundEnded else { return }
-            outboundEnded = true
-            nw.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
-            if inboundEnded { finish() }
+            guard !finished, outbound == .open else { return }
+            outbound = .draining
+            sendEndIfDrained()
+        }
+
+        private func sendEndIfDrained() {
+            guard !finished, outbound == .draining, pendingWrites == 0 else { return }
+            outbound = .sendingEnd
+            nw.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { [weak self] error in
+                guard let self, !self.finished else { return }
+                if error != nil {
+                    self.reset()
+                    return
+                }
+                self.outbound = .ended
+                if self.inboundEnded { self.finish(orderly: true) }
+            })
         }
 
         /// The bridge drained `slices` slices this side handed it.
@@ -311,7 +345,7 @@ final class HostPageProxy {
         }
 
         func reset() {
-            finish()
+            finish(orderly: false)
         }
 
         private func takeInitial() -> Data {
@@ -353,7 +387,7 @@ final class HostPageProxy {
             if isComplete {
                 inboundEnded = true
                 if let proxy { proxy.events.end(self) }
-                if outboundEnded { finish() }
+                if outbound == .ended { finish(orderly: true) }
                 return
             }
             if unacknowledged < HostPageProxy.bridgeWindow {
@@ -363,11 +397,11 @@ final class HostPageProxy {
             }
         }
 
-        private func finish() {
+        private func finish(orderly: Bool) {
             guard !finished else { return }
             finished = true
             nw.cancel()
-            proxy?.forget(self)
+            proxy?.forget(self, orderly: orderly)
         }
     }
 }
@@ -470,6 +504,8 @@ struct RequestHead {
 /// without the credentials, fails the connection. A CONNECT, or a request that
 /// upgrades, turns the rest of the connection into a raw pipe.
 struct RequestRewriter {
+    private static let maxChunkLineBytes = 8192
+
     private enum Phase {
         case head
         case body(remaining: Int)
@@ -528,10 +564,7 @@ struct RequestRewriter {
                 pending = Data(pending.dropFirst(take))
                 phase = remaining == take ? .head : .body(remaining: remaining - take)
             case .chunkSize:
-                guard let line = takeLine() else {
-                    if pending.count > 8192 { throw Failure() }
-                    return out
-                }
+                guard let line = try takeLine() else { return out }
                 out.append(line)
                 let text = String(decoding: line.dropLast(2), as: UTF8.self)
                 let sizeText = text.split(separator: ";", maxSplits: 1).first.map(String.init) ?? ""
@@ -548,10 +581,7 @@ struct RequestRewriter {
                 pending = Data(pending.dropFirst(take))
                 phase = remaining == take ? .chunkSize : .chunkData(remaining: remaining - take)
             case .trailer:
-                guard let line = takeLine() else {
-                    if pending.count > 8192 { throw Failure() }
-                    return out
-                }
+                guard let line = try takeLine() else { return out }
                 out.append(line)
                 if line.count == 2 { phase = .head }
             }
@@ -559,8 +589,12 @@ struct RequestRewriter {
     }
 
     /// The next line, CRLF included, or nil until it has fully arrived.
-    private mutating func takeLine() -> Data? {
-        guard let end = pending.range(of: Data("\r\n".utf8)) else { return nil }
+    private mutating func takeLine() throws -> Data? {
+        guard let end = pending.range(of: Data("\r\n".utf8)) else {
+            if pending.count >= Self.maxChunkLineBytes { throw Failure() }
+            return nil
+        }
+        guard end.upperBound - pending.startIndex <= Self.maxChunkLineBytes else { throw Failure() }
         let line = Data(pending[pending.startIndex..<end.upperBound])
         pending = Data(pending[end.upperBound...])
         return line

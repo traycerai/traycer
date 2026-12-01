@@ -209,13 +209,14 @@ public class HostPageViewPlugin extends Plugin {
             }
 
             @Override
-            public void onClosed(HostPageProxy.Connection connection) {
+            public void onClosed(HostPageProxy.Connection connection, boolean orderly) {
                 synchronized (publishing) {
                     // Never published: its `connection` event was not sent either.
                     if (connections.remove(connection.id) == null) return;
                     JSObject event = new JSObject();
                     event.put("connectionId", connection.id);
                     event.put("viewId", viewId);
+                    event.put("orderly", orderly);
                     notifyListeners("connectionClosed", event);
                 }
             }

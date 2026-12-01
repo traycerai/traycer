@@ -86,6 +86,9 @@ const FORBIDDEN: LoopbackGrantCreateResponse = {
 const grantScript: { responses: LoopbackGrantCreateResponse[] } = {
   responses: [],
 };
+const releaseScript: {
+  response: Promise<LoopbackGrantReleaseResponse> | null;
+} = { response: null };
 
 type ToastError = (
   message: ReactNode,
@@ -335,7 +338,7 @@ function installHost(): Rig {
       if (scripted !== undefined) return scripted;
       return granted;
     },
-    [LOOPBACK_GRANT_RELEASE_METHOD]: () => released,
+    [LOOPBACK_GRANT_RELEASE_METHOD]: () => releaseScript.response ?? released,
   };
   const messenger = new MockHostMessenger({
     registry: hostRpcRegistry,
@@ -466,6 +469,24 @@ async function visibleFor(row: GateRow): Promise<boolean> {
   return screen.queryByRole("button", { name: LABEL }) !== null;
 }
 
+function whenButtonDisabled(
+  button: HTMLElement,
+  disabled: boolean,
+): Promise<void> {
+  if (button.hasAttribute("disabled") === disabled) return Promise.resolve();
+  return new Promise((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (button.hasAttribute("disabled") !== disabled) return;
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(button, {
+      attributes: true,
+      attributeFilter: ["disabled"],
+    });
+  });
+}
+
 async function clickOpen(
   open: HostPageViewBridge["open"],
   streamClient: DebtReportingStreamClient,
@@ -551,6 +572,7 @@ describe("OpenOnThisPhoneButton", () => {
   beforeEach(() => {
     resetNegotiatedManifests();
     grantScript.responses = [];
+    releaseScript.response = null;
     useDesktopDialogStore.setState({ reportIssueAvailable: false });
     roleBox.current = "editor";
     toastError.mockClear();
@@ -581,6 +603,9 @@ describe("OpenOnThisPhoneButton", () => {
     const bridge = bridgeFor(support, async (url, connect) => {
       opened.push(url);
       await connect(LOCALHOST_TARGET, idleHandlers(), view);
+      const session = streamClient.sessions.at(-1);
+      if (session === undefined) throw new Error("openStream was not called");
+      session.emitClosed({ kind: "caller" });
       return "dismissed";
     });
     const queryClient = renderButton({
@@ -592,6 +617,7 @@ describe("OpenOnThisPhoneButton", () => {
     support.resolve(WITHOUT_SUBDOMAINS);
     await whenSupportSettles(queryClient);
     fireEvent.click(screen.getByRole("button", { name: LABEL }));
+    await whenOpenSettles(queryClient);
 
     const openRequest: LoopbackTunnelOpenRequest = {
       epicId: "epic-1",
@@ -609,6 +635,49 @@ describe("OpenOnThisPhoneButton", () => {
     expect(streamClient.subscribes).toEqual([
       { method: LOOPBACK_TUNNEL_OPEN_METHOD, params: openRequest },
     ]);
+  });
+
+  it("enables the button at dismissal while the active tunnel drain is pending", async () => {
+    const releaseResponse = new Deferred<LoopbackGrantReleaseResponse>();
+    releaseScript.response = releaseResponse.promise;
+    const connected = new Deferred<void>();
+    const dismissed = new Deferred<HostPageCloseReason>();
+    const support = new Deferred<HostPageViewSupport | null>();
+    const streamClient = streamWith("supported");
+    const view: HostPageViewHandle = { close: () => false };
+    const bridge = bridgeFor(support, async (_url, connect) => {
+      await connect(LOCALHOST_TARGET, idleHandlers(), view);
+      connected.resolve(undefined);
+      return dismissed.promise;
+    });
+    const queryClient = renderButton({
+      bridge,
+      scope: EPIC_SCOPE,
+      url: PAGE,
+      streamClient,
+    });
+    support.resolve(WITHOUT_SUBDOMAINS);
+    await whenSupportSettles(queryClient);
+    fireEvent.click(screen.getByRole("button", { name: LABEL }));
+    await connected.promise;
+
+    const button = screen.getByRole("button", { name: LABEL });
+    await whenButtonDisabled(button, true);
+    expect(streamClient.sessions).toHaveLength(1);
+
+    dismissed.resolve("dismissed");
+    try {
+      await whenButtonDisabled(button, false);
+
+      expect(openMutationStatus(queryClient)).toBe("success");
+      expect(requestMethods(requireRig().messenger.phases)).toEqual([
+        LOOPBACK_GRANT_CREATE_METHOD,
+      ]);
+    } finally {
+      const session = streamClient.sessions[0];
+      session.emitClosed({ kind: "caller" });
+      releaseResponse.resolve({ released: true });
+    }
   });
 
   it("toasts the one failure line when opening the page rejects", async () => {

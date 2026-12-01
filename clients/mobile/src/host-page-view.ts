@@ -88,8 +88,12 @@ export interface HostPageViewPluginSlice {
     listener: (event: ConnectionRef & { readonly data: string }) => void,
   ): Promise<PluginListenerHandle>;
   addListener(
-    eventName: "end" | "connectionClosed",
+    eventName: "end",
     listener: (event: ConnectionRef) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: "connectionClosed",
+    listener: (event: ConnectionRef & { readonly orderly: boolean }) => void,
   ): Promise<PluginListenerHandle>;
 }
 
@@ -109,7 +113,8 @@ function isCloseReason(reason: string): reason is HostPageCloseReason {
 /** One proxied connection, from the native `connection` event to `connectionClosed`. */
 class ProxiedConnection {
   private tunnel: HostTunnel | null = null;
-  private closed = false;
+  private socketClose: "orderly" | "aborted" | null = null;
+  private tunnelSettled = false;
   /** Page slices the tunnel refused to take more of; acknowledged on drain. */
   private heldSlices = 0;
   /** Host slices written to the page before the tunnel object arrived. */
@@ -125,23 +130,26 @@ class ProxiedConnection {
   handlers(): HostTunnelHandlers {
     return {
       onOpen: () => {
-        void this.plugin.accept(this.ref);
+        if (this.socketClose === null) void this.plugin.accept(this.ref);
       },
       onData: (bytes) => {
+        if (this.socketClose !== null) return;
         this.plugin.write({ ...this.ref, data: encodeBase64(bytes) }).then(
           () => this.ackHost(),
-          () => this.closedByPage(),
+          () => this.closedByPage(false),
         );
       },
       onEnd: () => {
-        void this.plugin.end(this.ref);
+        if (this.socketClose === null) void this.plugin.end(this.ref);
       },
       onDrain: () => {
         const slices = this.heldSlices;
         this.heldSlices = 0;
-        if (slices > 0) void this.plugin.consumed({ ...this.ref, slices });
+        if (slices > 0 && this.socketClose === null) {
+          void this.plugin.consumed({ ...this.ref, slices });
+        }
       },
-      onFinished: () => {},
+      onFinished: () => this.settleTunnel(),
       onReset: () => {
         // Before or after the open ack: the host dials after acking.
         this.refuse();
@@ -150,7 +158,9 @@ class ProxiedConnection {
   }
 
   attach(tunnel: HostTunnel): void {
-    if (this.closed) {
+    if (this.tunnelSettled) return;
+    if (this.socketClose === "aborted") {
+      this.settleTunnel();
       tunnel.reset();
       return;
     }
@@ -158,40 +168,56 @@ class ProxiedConnection {
     if (this.owedAcks > 0) tunnel.ackConsumed(this.owedAcks);
     this.owedAcks = 0;
     for (const item of this.early.splice(0)) {
-      if (item === "end") tunnel.end();
+      if (item === "end") this.pageEnded();
       else this.fromPage(item);
     }
   }
 
   refuse(): void {
-    if (!this.closed) void this.plugin.refuse(this.ref);
+    this.settleTunnel();
+    if (this.socketClose === null) void this.plugin.refuse(this.ref);
   }
 
   fromPage(bytes: Uint8Array): void {
+    if (this.tunnelSettled || this.socketClose === "aborted") return;
     const tunnel = this.tunnel;
     if (tunnel === null) {
       this.early.push(bytes);
       return;
     }
-    if (tunnel.write(bytes)) {
-      void this.plugin.consumed({ ...this.ref, slices: 1 });
-    } else {
-      this.heldSlices += 1;
-    }
+    const writable = tunnel.write(bytes);
+    if (this.socketClose !== null) return;
+    if (writable) void this.plugin.consumed({ ...this.ref, slices: 1 });
+    else this.heldSlices += 1;
   }
 
   pageEnded(): void {
+    if (this.tunnelSettled || this.socketClose === "aborted") return;
     if (this.tunnel === null) this.early.push("end");
     else this.tunnel.end();
   }
 
-  /** The page's socket is gone; the tunnel goes with it. */
-  closedByPage(): void {
-    this.closed = true;
-    this.tunnel?.reset();
+  /** A socket that finished cleanly can still have tunnel DATA or END queued. */
+  closedByPage(orderly: boolean): void {
+    if (this.socketClose !== null) return;
+    this.socketClose = orderly ? "orderly" : "aborted";
+    if (orderly) return;
+    this.early.length = 0;
+    const tunnel = this.tunnel;
+    if (tunnel !== null) {
+      this.settleTunnel();
+      tunnel.reset();
+    }
+  }
+
+  private settleTunnel(): void {
+    this.tunnelSettled = true;
+    this.tunnel = null;
+    this.early.length = 0;
   }
 
   private ackHost(): void {
+    if (this.tunnelSettled) return;
     if (this.tunnel === null) this.owedAcks += 1;
     else this.tunnel.ackConsumed(1);
   }
@@ -222,6 +248,11 @@ interface OpenedView {
   readonly alias: OriginAlias | null;
 }
 
+interface LiveConnection {
+  readonly entry: ViewEntry;
+  readonly connection: ProxiedConnection;
+}
+
 function originAlias(pageUrl: string, loadedUrl: string): OriginAlias | null {
   const page = new URL(pageUrl);
   const loaded = new URL(loadedUrl);
@@ -236,7 +267,7 @@ function originAlias(pageUrl: string, loadedUrl: string): OriginAlias | null {
 export function createHostPageViewBridge(
   plugin: HostPageViewPluginSlice,
 ): HostPageViewBridge {
-  const connections = new Map<number, ProxiedConnection>();
+  const connections = new Map<number, LiveConnection>();
   /** Opens whose view has not started yet, in call order. */
   const waiting: ViewEntry[] = [];
   const views = new Map<string, OpenedView>();
@@ -245,6 +276,15 @@ export function createHostPageViewBridge(
   /** Counts `close` calls, so an `open` still registering listeners can see one. */
   let closes = 0;
   let listening: Promise<unknown> | null = null;
+
+  function closeConnection(id: number, orderly: boolean): void {
+    const live = connections.get(id);
+    if (live === undefined) return;
+    const { entry, connection } = live;
+    connections.delete(id);
+    entry.connectionIds.delete(id);
+    connection.closedByPage(orderly);
+  }
 
   function listen(): Promise<unknown> {
     listening ??= Promise.all([
@@ -274,7 +314,7 @@ export function createHostPageViewBridge(
             ? alias.pageHost
             : event.host;
         const connection = new ProxiedConnection(plugin, ref);
-        connections.set(event.connectionId, connection);
+        connections.set(event.connectionId, { entry, connection });
         entry.connectionIds.add(event.connectionId);
         entry
           .connect(
@@ -288,14 +328,15 @@ export function createHostPageViewBridge(
           );
       }),
       plugin.addListener("data", (event) => {
-        connections.get(event.connectionId)?.fromPage(decodeBase64(event.data));
+        connections
+          .get(event.connectionId)
+          ?.connection.fromPage(decodeBase64(event.data));
       }),
       plugin.addListener("end", (event) => {
-        connections.get(event.connectionId)?.pageEnded();
+        connections.get(event.connectionId)?.connection.pageEnded();
       }),
       plugin.addListener("connectionClosed", (event) => {
-        connections.get(event.connectionId)?.closedByPage();
-        connections.delete(event.connectionId);
+        closeConnection(event.connectionId, event.orderly === true);
       }),
     ]);
     return listening;
@@ -339,16 +380,13 @@ export function createHostPageViewBridge(
       };
       waiting.push(entry);
       try {
-        const { viewId, reason } = await plugin.open({ url });
-        views.delete(viewId);
+        const { reason } = await plugin.open({ url });
         return isCloseReason(reason) ? reason : "ended";
       } finally {
+        if (entry.viewId !== null) views.delete(entry.viewId);
         const index = waiting.indexOf(entry);
         if (index >= 0) waiting.splice(index, 1);
-        for (const id of entry.connectionIds) {
-          connections.get(id)?.closedByPage();
-          connections.delete(id);
-        }
+        for (const id of entry.connectionIds) closeConnection(id, false);
       }
     },
   };
