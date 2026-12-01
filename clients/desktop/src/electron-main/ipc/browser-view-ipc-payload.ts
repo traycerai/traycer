@@ -20,6 +20,7 @@ import type {
   BrowserViewElectronTabControl,
   BrowserViewAgentFocusReport,
   BrowserViewGuestDrawHoldApplied,
+  BrowserViewGuestFrameRehideResult,
   BrowserViewGuestHeldInputReport,
   BrowserViewPagePromptAnswer,
   BrowserViewGuestViewportResult,
@@ -107,6 +108,14 @@ const guestDrawHoldAppliedSchema: z.ZodType<BrowserViewGuestDrawHoldApplied> = z
     applied: z.boolean(),
   })
   .strict();
+const guestFrameRehideResultSchema: z.ZodType<BrowserViewGuestFrameRehideResult> =
+  z
+    .object({
+      requestId: nonEmptyStringSchema,
+      registrationId: nonEmptyStringSchema,
+      rehidden: z.boolean(),
+    })
+    .strict();
 const guestHeldInputReportSchema: z.ZodType<BrowserViewGuestHeldInputReport> =
   z.discriminatedUnion("kind", [
     z
@@ -336,6 +345,7 @@ export const browserViewIpcPayload = {
   downloadCancel: downloadCancelSchema,
   electronTabControl: electronTabControlSchema,
   guestDrawHoldApplied: guestDrawHoldAppliedSchema,
+  guestFrameRehideResult: guestFrameRehideResultSchema,
   guestHeldInputReport: guestHeldInputReportSchema,
   pagePromptAnswer: pagePromptAnswerSchema,
   agentFocusReport: agentFocusReportSchema,

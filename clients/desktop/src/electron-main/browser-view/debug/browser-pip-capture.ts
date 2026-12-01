@@ -73,7 +73,9 @@ export class BrowserPipCapture {
     quality: number,
   ): Promise<void> {
     try {
-      const image = await this.webContents.capturePage();
+      const image = await this.webContents.capturePage(undefined, {
+        stayHidden: false,
+      });
       if (this.active !== capture) return;
       const size = image.getSize();
       const jpegBytes = image.toJPEG(quality);

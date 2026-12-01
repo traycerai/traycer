@@ -2,8 +2,11 @@ import { EventEmitter } from "node:events";
 import { BrowserDebugSession } from "../browser-debug-session";
 import type {
   BrowserViewCapturedImage,
+  BrowserViewCaptureOptions,
+  BrowserViewCropRect,
   BrowserViewDebugger,
   BrowserViewWebContents,
+  BrowserViewWebSource,
   BrowserViewWindowOpenDetails,
   BrowserViewWindowOpenResult,
 } from "../../browser-view-port";
@@ -204,6 +207,10 @@ export class FakeWebContents
   readonly navigationHistory = undefined;
   readonly qualities: number[] = [];
   captureCount = 0;
+  readonly captureRequests: Array<{
+    readonly rect: BrowserViewCropRect | undefined;
+    readonly options: BrowserViewCaptureOptions;
+  }> = [];
   deferCaptures = false;
   private bytes: Uint8Array = Uint8Array.from([1, 2, 3]);
   private readonly captureResolvers: Array<
@@ -228,7 +235,19 @@ export class FakeWebContents
     return Promise.resolve();
   }
 
-  capturePage(): Promise<BrowserViewCapturedImage> {
+  executeJavaScriptInIsolatedWorld(
+    _worldId: number,
+    _scripts: readonly BrowserViewWebSource[],
+    _userGesture: boolean,
+  ): Promise<unknown> {
+    return Promise.resolve(true);
+  }
+
+  capturePage(
+    rect: BrowserViewCropRect | undefined,
+    options: BrowserViewCaptureOptions,
+  ): Promise<BrowserViewCapturedImage> {
+    this.captureRequests.push({ rect, options });
     this.captureCount += 1;
     if (this.deferCaptures) {
       return new Promise((resolve) => {

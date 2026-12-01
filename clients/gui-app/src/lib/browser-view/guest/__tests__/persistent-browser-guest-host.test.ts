@@ -29,6 +29,11 @@ import { getDefaultBindings } from "@/lib/keybindings/actions";
 import { isMac } from "@/lib/keybindings/platform";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
+import {
+  __resetDocumentVisibilitySubscribersForTests,
+  setDesktopWindowOnScreen,
+  setDesktopWindowOnScreenReporting,
+} from "@/lib/dom/document-visibility";
 import type {
   BrowserViewGuestHeldInputReport,
   BrowserViewGuestMountRequested,
@@ -238,6 +243,7 @@ afterEach(() => {
   guestResizeObservers.length = 0;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  __resetDocumentVisibilitySubscribersForTests();
 });
 
 /**
@@ -1852,6 +1858,110 @@ describe("persistent browser guest host", () => {
       });
       expect(wrapper.getAttribute("data-browser-guest-state")).toBe("retained");
       expectParkedPosture(wrapper);
+    });
+
+    /** The wrapper's own visibility at each style pass the host forces on it. */
+    function recordForcedVisibility(wrapper: HTMLElement): string[] {
+      const seen: string[] = [];
+      const real = window.getComputedStyle.bind(window);
+      vi.spyOn(window, "getComputedStyle").mockImplementation(
+        (element, pseudo) => {
+          if (element === wrapper) seen.push(wrapper.style.visibility);
+          return real(element, pseudo);
+        },
+      );
+      return seen;
+    }
+
+    /** The guest main asks about, mounted and shown in a tile or not. */
+    function mountGuestForRehide(presented: boolean): {
+      readonly bridge: FakeBrowserViewBridge;
+      readonly wrapper: HTMLElement;
+      readonly seen: string[];
+    } {
+      controlAnimationFrames();
+      const bridge = new FakeBrowserViewBridge({});
+      startHost(bridge, NOOP_ACTIVATE);
+      bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+      const { wrapper } = guestNodes(REGISTRATION_A);
+      if (presented) setOwnedPlacement(Symbol("tile"), placement(true));
+      return { bridge, wrapper, seen: recordForcedVisibility(wrapper) };
+    }
+
+    function windowOnScreen(onScreen: boolean): void {
+      setDesktopWindowOnScreenReporting(true);
+      setDesktopWindowOnScreen(onScreen);
+    }
+
+    const REHIDE_REQUEST = {
+      requestId: "rehide-1",
+      registrationId: REGISTRATION_A,
+    };
+
+    it.each([
+      ["an unshown guest", false],
+      ["a guest shown in a tile", true],
+    ])(
+      "re-hides %s main asks about while its window is off screen, for one forced style pass",
+      async (_label, presented) => {
+        windowOnScreen(false);
+        const { bridge, wrapper, seen } = mountGuestForRehide(presented);
+
+        bridge.emitGuestFrameRehideRequested(REHIDE_REQUEST);
+        await flushAcknowledgement();
+
+        expect(seen).toEqual(["hidden"]);
+        expect(wrapper.style.visibility).toBe("");
+        expect(bridge.guestFrameRehideCalls).toEqual([
+          { ...REHIDE_REQUEST, rehidden: true },
+        ]);
+      },
+    );
+
+    it("declines a re-hide once the window is on screen again, re-hiding nothing", async () => {
+      windowOnScreen(true);
+      const { bridge, seen } = mountGuestForRehide(true);
+
+      bridge.emitGuestFrameRehideRequested(REHIDE_REQUEST);
+      await flushAcknowledgement();
+
+      expect(seen).toEqual([]);
+      expect(bridge.guestFrameRehideCalls).toEqual([
+        { ...REHIDE_REQUEST, rehidden: false },
+      ]);
+    });
+
+    it("leaves a guest drawn for another read alone", async () => {
+      windowOnScreen(false);
+      const { bridge, seen } = mountGuestForRehide(false);
+      bridge.emitGuestDrawHoldRequested({
+        holdId: "hold-1",
+        registrationId: REGISTRATION_A,
+      });
+
+      bridge.emitGuestFrameRehideRequested(REHIDE_REQUEST);
+      await flushAcknowledgement();
+
+      expect(seen).toEqual([]);
+      expect(bridge.guestFrameRehideCalls).toEqual([
+        { ...REHIDE_REQUEST, rehidden: true },
+      ]);
+    });
+
+    it("re-hides nothing on a draw hold's release alone", () => {
+      windowOnScreen(false);
+      const { bridge, seen } = mountGuestForRehide(false);
+      bridge.emitGuestDrawHoldRequested({
+        holdId: "hold-1",
+        registrationId: REGISTRATION_A,
+      });
+
+      bridge.emitGuestDrawHoldReleased({
+        holdId: "hold-1",
+        registrationId: REGISTRATION_A,
+      });
+
+      expect(seen).toEqual([]);
     });
 
     it("ignores a release carrying a stale holdId", () => {
