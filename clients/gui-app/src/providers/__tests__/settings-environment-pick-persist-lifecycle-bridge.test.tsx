@@ -315,6 +315,36 @@ describe("<SettingsEnvironmentPickPersistLifecycleBridge />", () => {
     });
   });
 
+  it("clears the pick and the computer when a held failed attempt is then retired, before the next account signs in", () => {
+    saveBeforeReload(ALICE_ID, {
+      pick: PERSONAL_PICK,
+      host: { environment: "personal", ...LAPTOP },
+    });
+    mountBridge();
+    signIn(ALICE_ID);
+    act(() => {
+      useAuthStore.setState({ status: "signing-in", signedOutCause: null });
+    });
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-out",
+        signedOutCause: "attempt-failed",
+        contextMetadata: null,
+      });
+    });
+
+    act(() => {
+      useAuthStore.setState({ signedOutCause: "retired" });
+    });
+    expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+    expect(shownInPersonal()).toBeUndefined();
+    signIn(BOB_ID);
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+    expect(shownInPersonal()).toBeUndefined();
+    expect(savedFor(ALICE_ID, "tab-1")).toBeNull();
+  });
+
   it("forgets the pick and the computer chosen inside it on sign-out", () => {
     saveBeforeReload(ALICE_ID, {
       pick: ALICE_TEAM,

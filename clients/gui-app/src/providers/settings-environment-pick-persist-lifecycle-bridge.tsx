@@ -169,10 +169,13 @@ export function SettingsEnvironmentPickPersistLifecycleBridge(): ReactNode {
       useAuthStore.subscribe((next, previous) => {
         const nextUserId = next.contextMetadata?.userId ?? null;
         const held = account.current;
+        // Also a retirement published over a held failure, whose status
+        // was already `signed-out`.
         const retired =
           next.status === "signed-out" &&
-          previous.status !== "signed-out" &&
-          next.signedOutCause === "retired";
+          next.signedOutCause === "retired" &&
+          (previous.status !== "signed-out" ||
+            previous.signedOutCause !== "retired");
         const anotherAccount =
           held !== null && nextUserId !== null && nextUserId !== held.userId;
         if (!retired && !anotherAccount) return;
