@@ -1398,7 +1398,7 @@ describe("sandbox setup Settings boundary", () => {
       client.clear();
     });
 
-    it("draws nothing after a failed settings check until a later answer says setup is on", async () => {
+    it("shows the card head after a failed settings check, then the card when settings answers on", async () => {
       state.accountResponses.set("version", {
         status: 200,
         body: approvedVersionRead(),
@@ -1416,14 +1416,23 @@ describe("sandbox setup Settings boundary", () => {
           os: "linux",
         },
       );
-      const failed = cacheReaches(
-        client,
-        () => client.getQueryState(settingsKey)?.status === "error",
-      );
+      client.setQueryDefaults(settingsKey, {
+        refetchOnMount: false,
+        retryOnMount: false,
+      });
+      const failed = cacheReaches(client, () => {
+        const query = client.getQueryState(settingsKey);
+        return query?.status === "error" && query.fetchStatus === "idle";
+      });
+      notifyInline();
       renderAssistantTool(client, stampedProposeTool);
       await act(() => failed);
 
-      expect(stampedDrawing()).toBe("neither");
+      expect(client.getQueryState(settingsKey)?.status).toBe("error");
+      expect(client.getQueryData(settingsKey)).toBeUndefined();
+      expect(await screen.findByText("Could not load setup.")).toBeTruthy();
+      expect(stampedDrawing()).toBe("card");
+
       state.accountResponses.set("settings", {
         status: 200,
         body: approvedSettings,
@@ -1434,6 +1443,7 @@ describe("sandbox setup Settings boundary", () => {
         setup: { enabled: true },
       });
       expect(stampedDrawing()).toBe("card");
+      expect(screen.queryByText("Could not load setup.")).toBeNull();
       client.clear();
     });
 

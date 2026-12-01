@@ -83,14 +83,17 @@ function ProposalTranscriptRow(
   const settings = useSandboxSetupSettings(
     os === null ? null : { environmentId, os },
   );
-  // The card once both the version read and the settings read have said
-  // setup is on; nothing while either is still loading, or after a later
-  // answer of off or no such route. The host writes this block itself beside
-  // the agent's own call, so there is no call row to fall back to. In a
-  // transcript written before it did, the stamp sat on the agent's own call,
-  // which then draws only the card, by decision. A failed read keeps the
-  // last answer.
-  const on = os !== null && isSandboxSetupOn(settings.data);
+  // Once the version read says setup is on, the settings read decides, in
+  // three states. An answer of on draws the card. A read still pending, or an
+  // answer of off or no such route, draws nothing. A read that failed with no
+  // answer yet draws the card's head with its "Could not load setup." line,
+  // which tells the person why they cannot save, and turns into the card or
+  // into nothing with the next poll's answer. A failed later read keeps the
+  // last answer. Never a tool row: the host writes this block itself beside
+  // the agent's own call. In a transcript written before it did, the stamp
+  // sat on the agent's own call, which then draws only the card, by decision.
+  const settingsFailed = settings.data === undefined && settings.isError;
+  const on = os !== null && (isSandboxSetupOn(settings.data) || settingsFailed);
   if (!on) return null;
   // The card paints live setup state rather than the transcript's text, so
   // find indexes none of it (`toolSegmentSearchText`) and skips all of it.
