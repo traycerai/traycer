@@ -715,6 +715,75 @@ describe("HostDirectoryService", () => {
     expect(emits).toEqual([]);
   });
 
+  describe("a 'not-asked' fetch across an account switch", () => {
+    const eraOf = (identity: string) => ({
+      identity,
+      credentialGeneration: 0,
+    });
+
+    async function directoryHoldingAccountAHosts(
+      account: { current: string },
+      outcomes: readonly RemoteHostFetchOutcome[],
+    ): Promise<HostDirectoryService> {
+      const { fetcher } = queuedFetcher([
+        { kind: "hosts", entries: [accountAHostEntry] },
+        ...outcomes,
+      ]);
+      const directory = makeDirectory({
+        authContextId: () => account.current,
+        credentialGeneration: () => 0,
+        runnerHost: makeHost(null),
+        localHostIdSeeder: null,
+        remoteFetcher: fetcher,
+      });
+      await directory.refreshForEra(eraOf("account-a"));
+      expect(directory.findById(accountAHostEntry.hostId)).not.toBeNull();
+      return directory;
+    }
+
+    it("drops the previous account's rows when the CURRENT account's read was not asked, without concluding or failing", async () => {
+      const account = { current: "account-a" };
+      const directory = await directoryHoldingAccountAHosts(account, [
+        { kind: "not-asked" },
+      ]);
+      account.current = "account-b";
+      const emits: number[] = [];
+      directory.onChange((entries) => {
+        emits.push(entries.length);
+      });
+
+      await directory.refreshForEra(eraOf("account-b"));
+
+      expect(await directory.list()).toEqual([]);
+      expect(directory.findById(accountAHostEntry.hostId)).toBeNull();
+      expect(directory.hasConcludedDiscovery()).toBe(false);
+      expect(directory.hasFailedDiscovery()).toBe(false);
+      expect(emits).toEqual([0]);
+    });
+
+    it("leaves the rows alone when the era that was not asked is no longer the current account", async () => {
+      const account = { current: "account-a" };
+      const directory = await directoryHoldingAccountAHosts(account, [
+        { kind: "not-asked" },
+      ]);
+      account.current = "account-b";
+      const emits: number[] = [];
+      directory.onChange((entries) => {
+        emits.push(entries.length);
+      });
+
+      // An older switch's refresh answering after the account moved on: its
+      // identity is neither the last commit's nor the current one's, so only
+      // the "is this the current account" check keeps it from dropping rows.
+      await directory.refreshForEra(eraOf("account-c"));
+
+      expect((await directory.list()).map((entry) => entry.hostId)).toEqual([
+        accountAHostEntry.hostId,
+      ]);
+      expect(emits).toEqual([]);
+    });
+  });
+
   it("does not treat a bearer-less 'signed-out' fetch as a delivered listing", async () => {
     // `signed-out` is the fetcher saying it had nothing to ask WITH. On a
     // shell whose auth is still settling that is a race, not the registry's

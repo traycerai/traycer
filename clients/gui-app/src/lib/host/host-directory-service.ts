@@ -1282,23 +1282,26 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * Whether `performRefresh` must drop this outcome without touching any
-   * state: nothing was asked, or the answer belongs to a superseded
-   * identity, credential or commit. Split out of `performRefresh` for the
-   * complexity budget; every arm is a fence, and the caller returns the
-   * snapshot unchanged.
+   * Whether `performRefresh` must drop this outcome without committing it:
+   * nothing was asked, or the answer belongs to a superseded identity,
+   * credential or commit. Split out of `performRefresh` for the complexity
+   * budget; every arm is a fence, and the caller returns the snapshot.
    */
   private discardsOutcome(
     era: AuthEra,
     outcome: RemoteHostFetchOutcome,
   ): boolean {
-    // Nothing was asked, so nothing is known: no row, no conclusion and no
-    // failure moves. Concluding here is what put "Couldn't load your hosts"
-    // over a sign-in whose real reads were still in flight.
+    // Nothing was asked, so nothing is known about this account: no
+    // conclusion and no failure moves. Concluding here is what put "Couldn't
+    // load your hosts" over a sign-in whose real reads were still in flight.
+    // A previous account's rows still go, as the failed arm drops them: a
+    // read for the current identity says whose directory this now is.
     if (outcome.kind === "not-asked") {
       appLogger.debug("[host-directory] refresh was not asked", {
         remoteCount: this.remoteEntries.length,
       });
+      if (era.identity === this.authContextId() && this.dropForeignResidue(era))
+        this.emit();
       return true;
     }
     // THE COMMIT GUARD. Everything below mutates a long-lived, app-wide object:
@@ -1461,6 +1464,35 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
+   * Drops what a previous account left in this directory - its rows and its
+   * observed-listing flag (see the failed arm's note on why both) - when they
+   * were committed under an identity other than `era`'s, which the caller has
+   * proven current. Touches no conclusion flag: dropping is not an outcome,
+   * it clears the foreign list without claiming the registry said "empty".
+   * Returns whether anything was dropped; the caller decides the emit.
+   */
+  private dropForeignResidue(era: AuthEra): boolean {
+    const foreignIdentity = this.lastCommitIdentity !== era.identity;
+    if (
+      !foreignIdentity ||
+      (this.remoteEntries.length === 0 && !this.hasObservedRemoteListing)
+    ) {
+      return false;
+    }
+    appLogger.debug(
+      "[host-directory] dropping directory state committed under a previous identity",
+      {
+        remoteCount: this.remoteEntries.length,
+        observedListing: this.hasObservedRemoteListing,
+      },
+    );
+    this.remoteEntries = [];
+    this.lastCommitIdentity = null;
+    this.hasObservedRemoteListing = false;
+    return true;
+  }
+
+  /**
    * The `failed` arm of `performRefresh`, split out for the complexity
    * budget: retention is only safe for the same identity, so a foreign
    * residue (rows OR a foreign observed-listing flag) is dropped rather than
@@ -1503,23 +1535,9 @@ export class HostDirectoryService implements IHostDirectoryService {
     this.hasConcludedRemoteAttempt = true;
     this.concludedUnderIdentity = era.identity;
     this.concludedAsFailure = true;
-    const foreignIdentity = this.lastCommitIdentity !== era.identity;
     const foreignObservedListing =
-      foreignIdentity && this.hasObservedRemoteListing;
-    if (
-      foreignIdentity &&
-      (this.remoteEntries.length > 0 || foreignObservedListing)
-    ) {
-      appLogger.debug(
-        "[host-directory] dropping directory state committed under a previous identity after a failed refresh",
-        {
-          remoteCount: this.remoteEntries.length,
-          observedListing: this.hasObservedRemoteListing,
-        },
-      );
-      this.remoteEntries = [];
-      this.lastCommitIdentity = null;
-      this.hasObservedRemoteListing = false;
+      this.lastCommitIdentity !== era.identity && this.hasObservedRemoteListing;
+    if (this.dropForeignResidue(era)) {
       // Un-observing moves `getCardinality()` between its unknown and zero
       // answers over a directory that is empty EITHER WAY, so the snapshot
       // compare would swallow the one emit that redraws the readiness gate -
