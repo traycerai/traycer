@@ -104,6 +104,78 @@ describe("a key the browser reports with no code", () => {
     ]);
   });
 
+  it("releases overlapping code-less printable keys individually", () => {
+    const mounted = mountController(undefined);
+    armViaGesture(mounted, 1);
+
+    for (const key of ["a", "b"]) {
+      fireEvent.keyDown(mounted.imeInput, { key, code: "" });
+      insertText(mounted.imeInput, key);
+    }
+    fireEvent.keyUp(mounted.imeInput, { key: "a", code: "" });
+    mounted.controller.releaseForwardedPageKeys();
+
+    expect(
+      keyboardFrames(mounted.sent).map(({ type, code, key }) => ({
+        type,
+        code,
+        key,
+      })),
+    ).toEqual([
+      { type: "rawKeyDown", code: "", key: "a" },
+      { type: "char", code: "", key: "a" },
+      { type: "rawKeyDown", code: "", key: "b" },
+      { type: "char", code: "", key: "b" },
+      { type: "keyUp", code: "", key: "a" },
+      { type: "keyUp", code: "", key: "b" },
+    ]);
+  });
+
+  it("matches overlapping code-less releases after Shift changes the glyphs", () => {
+    const mounted = mountController(undefined);
+    armViaGesture(mounted, 1);
+
+    for (const key of ["A", "B"]) {
+      fireEvent.keyDown(mounted.imeInput, { key, code: "", shiftKey: true });
+      insertText(mounted.imeInput, key);
+    }
+    fireEvent.keyDown(mounted.imeInput, { key: "c", code: "" });
+    for (const key of ["a", "b", "c"]) {
+      fireEvent.keyUp(mounted.imeInput, { key, code: "" });
+    }
+
+    expect(
+      keyboardFrames(mounted.sent)
+        .slice(4)
+        .map(({ type, key }) => ({ type, key })),
+    ).toEqual([
+      { type: "keyUp", key: "a" },
+      { type: "keyUp", key: "b" },
+      { type: "rawKeyDown", key: "c" },
+      { type: "char", key: "c" },
+      { type: "keyUp", key: "c" },
+    ]);
+  });
+
+  it("releases a Shift-changed glyph alongside an unshifted code-less key", () => {
+    const mounted = mountController(undefined);
+    armViaGesture(mounted, 1);
+
+    fireEvent.keyDown(mounted.imeInput, { key: "1", code: "", shiftKey: true });
+    insertText(mounted.imeInput, "1");
+    fireEvent.keyDown(mounted.imeInput, { key: "b", code: "" });
+    insertText(mounted.imeInput, "b");
+    for (const key of ["&", "b"]) {
+      fireEvent.keyUp(mounted.imeInput, { key, code: "" });
+    }
+
+    expect(
+      keyboardFrames(mounted.sent)
+        .filter(({ type }) => type === "keyUp")
+        .map(({ key }) => key),
+    ).toEqual(["&", "b"]);
+  });
+
   it("keeps a code the browser does report, on any layout", () => {
     const mounted = mountController(undefined);
     armViaGesture(mounted, 1);

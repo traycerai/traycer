@@ -71,6 +71,19 @@ import {
 } from "@/lib/browser-view/tiles/webrtc-media-registry";
 
 const VIEWPORT_DEBOUNCE_MS = 200;
+
+function showsDecodedJpeg(
+  element: HTMLImageElement,
+  image: ScreencastImage,
+): boolean {
+  return (
+    !element.hidden &&
+    element.complete &&
+    element.naturalWidth > 0 &&
+    element.currentSrc === image.src
+  );
+}
+
 /**
  * Server frames that start a fresh capture, so the ack-tracking sequence resets
  * and the ended plane's stale one cannot linger.
@@ -1089,17 +1102,15 @@ export function useScreencastSession(
     if (
       renderedImage === null ||
       element === null ||
-      element.hidden ||
-      !element.complete ||
-      element.naturalWidth === 0 ||
-      element.currentSrc !== renderedImage.src
+      !showsDecodedJpeg(element, renderedImage)
     ) {
       return;
     }
     queueMicrotask(() => {
       if (
         presentedImageRef.current === renderedImage &&
-        imageRef.current === element
+        imageRef.current === element &&
+        showsDecodedJpeg(element, renderedImage)
       ) {
         notePresented(renderedImage);
       }
@@ -1118,7 +1129,13 @@ export function useScreencastSession(
       if (!returned) return;
       const presented = presentedImageRef.current;
       const element = imageRef.current;
-      if (presented === null || element === null || !element.complete) return;
+      if (
+        presented === null ||
+        element === null ||
+        !showsDecodedJpeg(element, presented)
+      ) {
+        return;
+      }
       notePresented(presented);
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
