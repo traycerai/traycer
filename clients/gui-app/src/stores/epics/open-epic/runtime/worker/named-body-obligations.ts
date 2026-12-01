@@ -22,6 +22,7 @@ import type {
 import { bodyOwesWork, type BodyWorkHolders } from "../body-work-custody";
 import type { MainThreadBodyDocStore } from "./main-thread-body-docs";
 import * as Y from "yjs";
+import { findUndeclaredBodyContent } from "./stage-artifact-body-replay";
 import {
   captureRendererBodyCut,
   readArchivedRendererSequences,
@@ -134,6 +135,18 @@ interface Room {
   attempted: number;
   rank: number;
   linger: RuntimeTimer | null;
+  /**
+   * What the last seed offered to this room holds that this app version
+   * cannot read, when its install was refused for it; null otherwise. The
+   * room waits for the next seed either way. This names the wait.
+   */
+  unreadable: string | null;
+  /**
+   * What this room last told the registry a refused install left unreadable
+   * while owed body work stayed here, or null. The registry keeps an owner
+   * record for that work until an install succeeds or the binding ends.
+   */
+  reportedUnreadable: string | null;
 }
 
 type InstallSeed = NonNullable<Materialize["update"]>;
@@ -380,6 +393,18 @@ export function createNamedBodyObligations(options: Options) {
 
   function wakeCapture(room: Room): void {
     publishCut({ kind: "capture-ready", artifactId: room.key, binding });
+  }
+
+  /**
+   * A refused install leaves the room with no write target. When the room
+   * still owes body work (owed edits, a replay, or the archive the seed was
+   * to prove), the registry must own that work under the body's record. A
+   * null `content` ends the report.
+   */
+  function reportUnreadable(room: Room, content: string | null): void {
+    if (room.reportedUnreadable === content) return;
+    room.reportedUnreadable = content;
+    publishCut({ kind: "unreadable", artifactId: room.key, binding, content });
   }
 
   function replayAttachment(room: Room, sequence: number): AttachmentId | null {
@@ -670,6 +695,36 @@ export function createNamedBodyObligations(options: Options) {
       });
   }
 
+  /**
+   * What a refused install held that this app cannot read: in the seed and
+   * the frames that arrived with it, or else in an archived source it was to
+   * replay. Content in an archived source does not change with a later seed,
+   * so it stays named while that source is owed.
+   */
+  function undeclaredInstallContent(
+    key: string,
+    seed: Materialize & { readonly update: Uint8Array },
+    frames: readonly Frame[],
+  ): string | null {
+    const offered = findUndeclaredBodyContent(
+      key,
+      Y.mergeUpdates([
+        seed.update,
+        ...frames.flatMap((frame) =>
+          frame.kind === "update" ? [frame.bytes] : [],
+        ),
+      ]),
+    );
+    if (offered !== null) return offered;
+    for (const source of seed.sources ?? []) {
+      for (const update of [source.baseUpdate, source.localUpdate]) {
+        const archived = findUndeclaredBodyContent(key, update);
+        if (archived !== null) return archived;
+      }
+    }
+    return null;
+  }
+
   function installGrant(
     room: Room,
     attempt: Attempt,
@@ -733,13 +788,19 @@ export function createNamedBodyObligations(options: Options) {
             };
     } catch (error: unknown) {
       room.displayed = previous;
+      room.unreadable = undeclaredInstallContent(room.key, seed, frames);
       options.reportFailure(room.key, error);
       settleAcquires(room, "awaiting-seed");
+      publishRoomProgress(room.key);
+      if (room.unreadable !== null && hasOwedWork(room, seed))
+        reportUnreadable(room, room.unreadable);
       return;
     } finally {
       room.installing = null;
       if (room.edits.size > 0) wakeCapture(room);
     }
+    room.unreadable = null;
+    reportUnreadable(room, null);
     for (const frame of seed.awarenessFrames)
       options.docs.applyRemoteAwareness(room.key, frame);
     for (const frame of frames) {
@@ -817,6 +878,8 @@ export function createNamedBodyObligations(options: Options) {
     room.ending = null;
     room.attempt = null;
     room.desired = null;
+    // The binding's fence ends the registry's record for this report.
+    room.reportedUnreadable = null;
     room.cursor += 1;
     settleAcquires(room, terminal ? "unavailable" : "awaiting-seed");
     dropDisplay(room);
@@ -971,6 +1034,8 @@ export function createNamedBodyObligations(options: Options) {
         attempted: -1,
         rank: ++rank,
         linger: null,
+        unreadable: null,
+        reportedUnreadable: null,
       };
       rooms.set(key, room);
     }
@@ -1162,6 +1227,8 @@ export function createNamedBodyObligations(options: Options) {
       };
     },
     displayed: (key: string) => rooms.get(key)?.displayed ?? null,
+    /** What refused this room's last seed install, if this app cannot read it. */
+    unreadable: (key: string) => rooms.get(key)?.unreadable ?? null,
     target(key: string): BodyTarget | null {
       const room = rooms.get(key);
       return room === undefined ? null : usableDisplay(room);
@@ -1232,6 +1299,15 @@ export function createNamedBodyObligations(options: Options) {
       }
       if (room.attempt !== null) {
         room.attempt.frames.push(frame);
+      } else if (
+        room.unreadable !== null &&
+        frame.kind === "update" &&
+        sameProof(room.desired, frame.source)
+      ) {
+        // The host changed the body whose install was refused. It may no
+        // longer hold what this app cannot read, so read it again.
+        room.cursor += 1;
+        drive(room);
       }
     },
     noteDirtyRevision(revision: number, dirty: boolean): void {

@@ -1,5 +1,4 @@
 import { replaceEqualDeep } from "@tanstack/react-query";
-import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
 import { yXmlFragmentToProseMirrorRootNode } from "@tiptap/y-tiptap";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import type { ArtifactBodyCarryManifest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -15,6 +14,7 @@ import {
 } from "./body-update-coverage";
 import type { AcknowledgedBodyCarry } from "./worker/named-body-obligations";
 import type { CapturedRendererBodyCut } from "./worker/renderer-body-cut";
+import { artifactReplaySchema } from "./worker/artifact-replay-schema";
 import {
   readArtifactBodyReplayProof,
   readMarkdownBodyProof,
@@ -293,14 +293,17 @@ export function seedCoversOutgoingBody(
     const name = artifactBodyFragmentName(requirement.artifactId);
     if (matchesAuthoredPredecessor(requirement, covered, seed, name))
       return true;
-    const { schema } = artifactDocumentBundle;
+    // Compare with the replay schema. A host-written reference then reads as
+    // the host wrote it, and does not fail this comparison on every body
+    // that holds one. An element the replay schema does not declare is still
+    // repaired away and refuses the comparison, as readReplayBody refuses it.
     const coveredBody = yXmlFragmentToProseMirrorRootNode(
       covered.getXmlFragment(name),
-      schema,
+      artifactReplaySchema,
     );
     const seedBody = yXmlFragmentToProseMirrorRootNode(
       seed.getXmlFragment(name),
-      schema,
+      artifactReplaySchema,
     );
     return !decoding.repaired && coveredBody.eq(seedBody);
   } catch {

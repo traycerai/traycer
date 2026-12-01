@@ -633,6 +633,12 @@ export interface UnsyncedEditsEntry {
    * frozen at retention time. A dirty LIVE session is not unsyncable - it
    * still holds a transport and drains when its host returns.
    *
+   * Also true while a body held across a host change is unreadable: its seed,
+   * its outgoing body or its edits hold content this app version's contract
+   * does not declare, so no attempt from this window places them. That lasts
+   * until a seed without the content arrives, which only the computer can
+   * send.
+   *
    * ON THE WIRE DELIBERATELY, and this is the moment the note that used to sit
    * on `UnsyncedRow` reserved for it: "if a main-side consumer ever genuinely
    * needs durability, that is the moment to extend the wire contract
@@ -821,6 +827,23 @@ interface RegistryBodyProgress {
   readonly userId: string;
   readonly carrySources: Set<OpenEpicStoreHandle>;
   heldBody: HeldArtifactBody | null;
+  /**
+   * What this body holds that this app version cannot read, while that holds
+   * (the driver's `unreadable` verdict). The owed edits and their sources stay
+   * held. A new seed or later host frame for the body, a change of demand or
+   * a repoint reads the body again; a capture, an admission or coverage does
+   * not. The epic's row reports the work as unsyncable meanwhile, because no
+   * attempt from this window can save it.
+   */
+  unreadable: string | null;
+  /**
+   * The live handle whose named room refused an install for unreadable
+   * content while it owed body work (a same-host move carrying the
+   * acknowledged archive, for one). That work stays in the handle; this
+   * record owns it until an install succeeds, the binding is fenced or the
+   * handle stops being live.
+   */
+  refusedInstall: OpenEpicStoreHandle | null;
   readonly driver: ArtifactBodyConvergence<
     RendererBodyCutRef,
     BodyTarget,
@@ -1054,10 +1077,22 @@ export class OpenEpicSessionRegistry {
     const rooms = this.bodyProgress.get(epicId);
     if (rooms === undefined) return;
     for (const [artifactId, room] of rooms) {
+      // A refusal belongs to the handle whose room made it. Once that handle
+      // is no longer live, the successor's own rooms and the carry from the
+      // outgoing handle own the work instead.
+      if (room.refusedInstall !== null && room.refusedInstall !== handle)
+        this.endRefusedInstall(epicId, artifactId, room, room.refusedInstall);
       room.driver.repoint(
         this.bodyProgressDestination(epicId, artifactId, room, handle),
       );
     }
+  }
+
+  private holdsUnreadableBody(epicId: string): boolean {
+    for (const room of this.bodyProgress.get(epicId)?.values() ?? []) {
+      if (room.unreadable !== null) return true;
+    }
+    return false;
   }
 
   hasBodyProgress(epicId: string, artifactId: string): boolean {
@@ -1183,11 +1218,29 @@ export class OpenEpicSessionRegistry {
           cause,
         );
       },
+      onUnreadableChanged: (content) => {
+        created.unreadable = content;
+        if (content === null) {
+          appLogger.info(
+            "[open-epic-session-registry] body is readable again",
+            { epicId, artifactId },
+          );
+        } else {
+          appLogger.warn(
+            "[open-epic-session-registry] body holds content this app cannot read; its edits stay held until a seed without it arrives",
+            { epicId, artifactId, content },
+          );
+        }
+        if (this.bodyProgress.get(epicId)?.get(artifactId) === created)
+          this.publishBodyProgress(epicId);
+      },
     });
     const created: RegistryBodyProgress = {
       userId,
       driver,
       heldBody: null,
+      unreadable: null,
+      refusedInstall: null,
       carrySources: new Set(),
       destination: null,
     };
@@ -1203,7 +1256,10 @@ export class OpenEpicSessionRegistry {
   ): void {
     const rooms = this.bodyProgress.get(epicId);
     if (rooms?.get(artifactId) !== room) return;
-    const pending = room.heldBody !== null || room.carrySources.size > 0;
+    const pending =
+      room.heldBody !== null ||
+      room.carrySources.size > 0 ||
+      room.refusedInstall !== null;
     room.driver.setTakeoverPending(pending);
     if (!pending && room.driver.cuts().length === 0) {
       rooms.delete(artifactId);
@@ -1251,8 +1307,12 @@ export class OpenEpicSessionRegistry {
       case "capture-ready":
         this.wakeBodyCapture(handle, event);
         return;
+      case "unreadable":
+        this.applyUnreadableInstall(handle, event);
+        return;
       case "fenced":
-        for (const { driver } of rooms?.values() ?? []) {
+        for (const [artifactId, room] of rooms ?? []) {
+          const { driver } = room;
           driver.retire(
             driver
               .cuts()
@@ -1262,8 +1322,54 @@ export class OpenEpicSessionRegistry {
                   this.bodyCutOrigins.get(cut) === handle,
               ),
           );
+          this.endRefusedInstall(handle.epicId, artifactId, room, handle);
         }
     }
+  }
+
+  /**
+   * A live handle's room refused an install for content this app cannot
+   * read while it owed body work, or a later install succeeded. The body's
+   * record owns that work while the refusal holds. Its destination is the
+   * same handle, whose refusal names the verdict and whose next seed wakes it.
+   */
+  private applyUnreadableInstall(
+    handle: OpenEpicStoreHandle,
+    event: Extract<RendererBodyCutEvent, { kind: "unreadable" }>,
+  ): void {
+    const { epicId, userId } = handle;
+    const { artifactId } = event;
+    const existing = this.bodyProgress.get(epicId)?.get(artifactId);
+    if (event.content === null) {
+      if (existing !== undefined)
+        this.endRefusedInstall(epicId, artifactId, existing, handle);
+      return;
+    }
+    if (
+      userId === null ||
+      this.peek(epicId) !== handle ||
+      handle.getBodyWriteBinding?.() !== event.binding ||
+      this.isBodyProgressFenced(epicId)
+    )
+      return;
+    const room = this.ensureBodyProgress(epicId, artifactId, userId);
+    if (room === null) return;
+    room.refusedInstall = handle;
+    this.updateBodyProgress(epicId, artifactId, room);
+    room.driver.repoint(
+      this.bodyProgressDestination(epicId, artifactId, room, handle),
+    );
+  }
+
+  private endRefusedInstall(
+    epicId: string,
+    artifactId: string,
+    room: RegistryBodyProgress,
+    handle: OpenEpicStoreHandle,
+  ): void {
+    if (room.refusedInstall !== handle) return;
+    room.refusedInstall = null;
+    this.updateBodyProgress(epicId, artifactId, room);
   }
 
   private wakeBodyCapture(
@@ -1321,6 +1427,7 @@ export class OpenEpicSessionRegistry {
       room.driver.repoint(null);
       const held = room.heldBody;
       room.heldBody = null;
+      room.refusedInstall = null;
       room.carrySources.clear();
       room.driver.retire(room.driver.cuts());
       this.updateBodyProgress(epicId, artifactId, room);
@@ -2695,11 +2802,14 @@ export class OpenEpicSessionRegistry {
         ),
         queueSize: state.unsyncedQueueSize + retainedQueueSize,
         isDirty: bodyIsDirty || liveIsDirty || retainedBucket.length > 0,
-        // Keyed on the RETENTION alone, never on the live session's state: the
-        // live half's dirtiness is a different question and must not enter.
-        // An epic can hold both at once, and the retained half is destroyed
-        // just the same while the live half drains.
-        unsyncable: retainedBucket.length > 0,
+        // Keyed on the RETENTION and on a held body this app cannot read,
+        // never on the live session's state: the live half's dirtiness is a
+        // different question and must not enter. An epic can hold both at
+        // once, and the retained half is destroyed just the same while the
+        // live half drains. An unreadable body is held across the same host
+        // change and no attempt from this window saves it.
+        unsyncable:
+          retainedBucket.length > 0 || this.holdsUnreadableBody(session.epicId),
       });
     }
     // Retentions whose live session is gone. Reachable while a tab is open on
@@ -2798,7 +2908,8 @@ export class OpenEpicSessionRegistry {
    * This asks something the reader never has to: can this work still be saved
    * at all, and may we therefore destroy it without asking?
    *
-   * It answers off the RETENTION alone. A dirty live session on a dead host
+   * It answers off the RETENTION, and off a held body this app version cannot
+   * read (see `UnsyncedEditsEntry.unsyncable`). A dirty live session on a dead host
    * still holds a transport and resumes when the host returns; a retained
    * buffer had `detachTransport()` called on it and there is no local
    * persistence anywhere for an epic `Y.Doc`, so the transport was its only

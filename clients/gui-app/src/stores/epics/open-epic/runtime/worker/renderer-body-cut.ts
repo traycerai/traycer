@@ -49,7 +49,18 @@ export type RendererBodyCutEvent =
       readonly artifactId: string;
       readonly binding: WriteBinding;
     }
-  | { readonly kind: "fenced"; readonly binding: WriteBinding };
+  | { readonly kind: "fenced"; readonly binding: WriteBinding }
+  /**
+   * A named room's install was refused for content this app cannot read
+   * (`content` names it) while the room owes body work, or, with a null
+   * `content`, a later install succeeded.
+   */
+  | {
+      readonly kind: "unreadable";
+      readonly artifactId: string;
+      readonly binding: WriteBinding;
+      readonly content: string | null;
+    };
 
 function encodeRendererBasis(basis: RendererBodyBasis): Uint8Array {
   const frames: Uint8Array[] = [];

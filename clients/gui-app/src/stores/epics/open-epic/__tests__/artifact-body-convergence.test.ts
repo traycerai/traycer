@@ -28,6 +28,7 @@ class FakeDestination implements BodyProgressDestination<Cut, Proof> {
   readonly listeners = new Set<(producer: BodyProgressProducer) => void>();
   demand: object | null = {};
   proof: Proof | null = { id: "proof-1" };
+  unreadable: string | null = null;
   rotateDemandOnAcquire: (() => void) | null = null;
   placeBehavior:
     | ((
@@ -54,6 +55,10 @@ class FakeDestination implements BodyProgressDestination<Cut, Proof> {
   read(): { readonly demand: object | null; readonly proof: Proof | null } {
     this.log.push("read");
     return { demand: this.demand, proof: this.proof };
+  }
+
+  readUnreadable(): string | null {
+    return this.unreadable;
   }
 
   acquire(): () => void {
@@ -106,11 +111,13 @@ class FakeDestination implements BodyProgressDestination<Cut, Proof> {
 function createRegistry() {
   const retired: Cut[] = [];
   const failures: unknown[] = [];
+  const unreadable: (string | null)[] = [];
   const registry = createArtifactBodyConvergence<Cut, Proof>({
     retireCut: (cut) => retired.push(cut),
     reportFailure: (cause) => failures.push(cause),
+    onUnreadableChanged: (content) => unreadable.push(content),
   });
-  return { registry, retired, failures };
+  return { registry, retired, failures, unreadable };
 }
 
 describe("artifact body convergence", () => {
@@ -270,6 +277,133 @@ describe("artifact body convergence", () => {
     destination.proof = { id: "after-throw" };
     destination.emit("proof");
     expect(destination.placeCalls).toHaveLength(2);
+  });
+
+  it("names an unreadable body, keeps its cuts, and reads it again on a host frame but not on a capture, an admission or coverage", async () => {
+    const { registry, retired, unreadable } = createRegistry();
+    const destination = new FakeDestination();
+    const cut = { id: "unreadable-cut" };
+    registry.add(cut);
+    registry.repoint(destination);
+    destination.placeCalls[0]?.resolve({
+      kind: "unreadable",
+      content: 'node "hostWidget"',
+    });
+    await Promise.resolve();
+
+    expect(registry.progressForTests()).toEqual({
+      hasDemand: true,
+      placing: false,
+      awaiting: "unreadable",
+      observing: true,
+      unreadable: 'node "hostWidget"',
+    });
+    expect(unreadable).toEqual(['node "hostWidget"']);
+    expect(registry.cuts()).toEqual([cut]);
+    expect(retired).toEqual([]);
+
+    // Neither a capture nor any other named prerequisite reads it again.
+    for (const producer of ["capture", "admission", "coverage"] as const)
+      destination.emit(producer);
+    expect(destination.placeCalls).toHaveLength(1);
+
+    // A host frame for the body does. An attempt that gets past the read
+    // ends the verdict.
+    destination.emit("proof");
+    expect(destination.placeCalls).toHaveLength(2);
+    expect(registry.progressForTests()?.unreadable).toBe('node "hostWidget"');
+    destination.placeCalls[1]?.resolve({ kind: "wait", for: "coverage" });
+    await Promise.resolve();
+    expect(registry.progressForTests()).toMatchObject({
+      awaiting: "coverage",
+      unreadable: null,
+    });
+    expect(unreadable).toEqual(['node "hostWidget"', null]);
+  });
+
+  it("reads an unreadable body again on a demand change and on a repoint, and keeps a verdict found again", async () => {
+    const { registry, retired, unreadable } = createRegistry();
+    const destination = new FakeDestination();
+    const cut = { id: "unreadable-outgoing-cut" };
+    registry.add(cut);
+    registry.repoint(destination);
+    destination.placeCalls[0]?.resolve({
+      kind: "unreadable",
+      content: 'node "hostWidget"',
+    });
+    await Promise.resolve();
+    expect(registry.progressForTests()?.awaiting).toBe("unreadable");
+
+    // A new demand incarnation, noticed on the next wake of any kind.
+    destination.demand = {};
+    destination.emit("capture");
+    expect(destination.placeCalls).toHaveLength(2);
+    // The content is in what this window holds, not in the seed, so the
+    // attempt finds it again and the verdict stays.
+    destination.placeCalls[1]?.resolve({
+      kind: "unreadable",
+      content: 'node "hostWidget"',
+    });
+    await Promise.resolve();
+    expect(registry.progressForTests()).toMatchObject({
+      awaiting: "unreadable",
+      unreadable: 'node "hostWidget"',
+    });
+
+    const next = new FakeDestination();
+    registry.repoint(next);
+    expect(next.placeCalls).toHaveLength(1);
+    expect(registry.progressForTests()?.unreadable).toBe('node "hostWidget"');
+    next.placeCalls[0]?.resolve({
+      kind: "unreadable",
+      content: 'node "hostWidget"',
+    });
+    await Promise.resolve();
+    expect(registry.progressForTests()).toMatchObject({
+      awaiting: "unreadable",
+      unreadable: 'node "hostWidget"',
+    });
+    expect(registry.cuts()).toEqual([cut]);
+    expect(retired).toEqual([]);
+    expect(unreadable).toEqual(['node "hostWidget"']);
+  });
+
+  it("names a refused seed as unreadable while the destination has no proof", () => {
+    const { registry, unreadable } = createRegistry();
+    const destination = new FakeDestination();
+    destination.proof = null;
+    destination.unreadable = 'node "hostWidget"';
+    registry.add({ id: "refused-seed-cut" });
+    registry.repoint(destination);
+
+    expect(destination.placeCalls).toHaveLength(0);
+    expect(registry.progressForTests()).toMatchObject({
+      awaiting: "unreadable",
+      unreadable: 'node "hostWidget"',
+    });
+    expect(unreadable).toEqual(['node "hostWidget"']);
+
+    destination.unreadable = null;
+    destination.proof = { id: "readable-seed" };
+    destination.emit("proof");
+    expect(destination.placeCalls).toHaveLength(1);
+  });
+
+  it("clears the verdict when the last owed cut retires", async () => {
+    const { registry, unreadable } = createRegistry();
+    const destination = new FakeDestination();
+    const cut = { id: "retired-while-unreadable" };
+    registry.add(cut);
+    registry.repoint(destination);
+    destination.placeCalls[0]?.resolve({
+      kind: "unreadable",
+      content: 'mark "hostHighlight"',
+    });
+    await Promise.resolve();
+
+    registry.retire([cut]);
+    expect(registry.progressForTests()).toBeNull();
+    expect(unreadable).toEqual(['mark "hostHighlight"', null]);
   });
 
   it("rechecks the same proof when its named prerequisite wakes", async () => {
