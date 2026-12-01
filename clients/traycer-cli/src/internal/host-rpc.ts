@@ -1112,7 +1112,12 @@ export function hostRpcToCliError(err: unknown): unknown {
   const mapped = mapHostRpcError(refusal);
   if (!(err instanceof RetryEpisodeOutcomeUnknownError)) return mapped;
   return cliError({
-    code: mapped.code,
+    // `HOST_UNREACHABLE` says the host never ran the request, which is true of
+    // the attempt this refusal ended and not of the earlier one.
+    code:
+      mapped.code === CLI_ERROR_CODES.HOST_UNREACHABLE
+        ? CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN
+        : mapped.code,
     message: `${mapped.message} ${EARLIER_ATTEMPT_MAY_HAVE_RUN}`,
     details: mapped.details,
     exitCode: mapped.exitCode,
@@ -1206,12 +1211,12 @@ function mapHostRpcError(err: HostRpcError): CliError {
   // Ahead of the unreachable arm and the code arms below, and it must never
   // share a code with them: the transport could not prove this request was
   // pre-dispatch, whatever class or code the failure has, so the host may have
-  // run the call and answered into a connection that was
-  // already gone. Reported as "unreachable" it reads as "nothing happened",
-  // and a caller that re-runs on that reading repeats whatever the first send
-  // did - an `agent.sendMessage` whose message was delivered exited
-  // `E_HOST_UNREACHABLE`, and the callers that retried on it delivered the
-  // same message twice.
+  // run the call and answered into a connection that was already gone. Reported
+  // as "unreachable" it reads as "nothing happened", and a caller that re-runs
+  // on that reading repeats whatever the first send did - an
+  // `agent.sendMessage` whose message was delivered exited
+  // `E_HOST_UNREACHABLE`, and the callers that retried on it delivered the same
+  // message twice.
   //
   // The message keeps the transport's own text (it carries no host text) and
   // adds what the caller has to do about it.

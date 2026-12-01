@@ -25,10 +25,14 @@ import {
   HostTransportFailureError,
   RetryableTransportError,
 } from "../../../../shared/host-transport/host-messenger";
-import { RetryEpisodeOutcomeUnknownError } from "../../../../shared/host-transport/retrying-messenger";
+import {
+  createRetryingMessenger,
+  RetryEpisodeOutcomeUnknownError,
+} from "../../../../shared/host-transport/retrying-messenger";
 import {
   markMayHaveReachedHost,
   markNeverSent,
+  transportFailureBeforeSend,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { createCliCredentialsStore } from "../../store/credentials-store";
 import type {
@@ -46,7 +50,10 @@ import {
   createHostTokenFilePersistence,
   hostTokensPath,
 } from "@traycer-clients/shared/auth/host-token-file";
-import type { HostRequestOptions } from "../../../../shared/host-transport/host-messenger";
+import type {
+  HostRequestOptions,
+  IHostMessenger,
+} from "../../../../shared/host-transport/host-messenger";
 import type { WsRpcClientOptions } from "../../../../shared/host-transport/ws-rpc-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import { createOutput } from "../../runner/output";
@@ -1803,6 +1810,81 @@ describe("callHostRpc", () => {
         "traycer: access denied for this epic - check TRAYCER_EPIC_ID and that you're signed in to the account that owns it. An earlier attempt may have gone through. Check before repeating it.",
       details: null,
     });
+  });
+
+  // A later attempt refused before its frame was written still ends the
+  // episode. `HOST_UNREACHABLE` would say the host never ran the request;
+  // the earlier keyed send may have.
+  it("maps a before-send transport refusal that ended a retry episode to HOST_REQUEST_OUTCOME_UNKNOWN", async () => {
+    const refusalMessage = "the session was not ready";
+    const refusal = transportFailureBeforeSend({
+      message: refusalMessage,
+      requestId: "r-before-send",
+      method: METHOD,
+    });
+    const keyedDrop = new RetryableTransportError({
+      code: "RPC_ERROR",
+      message: "connection dropped after dispatch",
+      requestId: "r-drop",
+      method: METHOD,
+      fatalDetails: null,
+      replaySafetyFromKey: true,
+    });
+    const replayMustBeKeyed: boolean[] = [];
+    const request = vi
+      .fn()
+      .mockImplementation(
+        (
+          _method: string,
+          _params: { epicId: string; senderAgentId: string; scope: "user" },
+          options: HostRequestOptions,
+        ) => {
+          replayMustBeKeyed.push(options.replayMustBeKeyed);
+          return Promise.reject(
+            replayMustBeKeyed.length === 1 ? keyedDrop : refusal,
+          );
+        },
+      );
+    const inner: IHostMessenger<HostRpcRegistry> = {
+      request,
+      requestWithResponseTimeout: request,
+    };
+    await expect(
+      toAgentCliError(
+        createRetryingMessenger(inner, {
+          maxRetries: 1,
+          initialDelayMs: 0,
+          maxDelayMs: 0,
+          sleep: () => Promise.resolve(),
+          random: () => 0,
+        }).request(
+          METHOD,
+          { epicId: "e", senderAgentId: "agent-1", scope: "user" },
+          {
+            idempotencyKey: "create-1",
+            authority: {
+              endpoint: {
+                hostId: "d1",
+                websocketUrl: "ws://127.0.0.1:9/rpc",
+              },
+              bearer: {
+                identity: { userId: "u1" },
+                getBearerToken: () => "token",
+              },
+              abortSignal: new AbortController().signal,
+            },
+            replayMustBeKeyed: false,
+            requiredHostMethodVersion: null,
+          },
+        ),
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+      message: `${refusalMessage} An earlier attempt may have gone through. Check before repeating it.`,
+      details: null,
+      exitCode: 1,
+    });
+    expect(replayMustBeKeyed).toEqual([false, true]);
   });
 });
 
