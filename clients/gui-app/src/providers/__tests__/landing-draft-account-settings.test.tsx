@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { DesktopStateStore } from "../../../../desktop/src/electron-main/windows/desktop-state-store";
 import { PerWindowState } from "../../../../desktop/src/electron-main/windows/per-window-state";
-import { createDebouncedDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import type { DesktopPerWindowLandingDraft } from "@/lib/windows/types";
+import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import {
   type DraftRowDeleteOutcome,
   deleteLandingDraftRow,
@@ -39,6 +40,8 @@ import {
   useLandingDraftShell,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+
+import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 
 const HOST = "landing-host";
 const ALICE = "alice";
@@ -127,6 +130,43 @@ function withText(): string {
   return draftId;
 }
 
+function oldWindowDraft(draftId: string): DesktopPerWindowLandingDraft {
+  return {
+    id: draftId,
+    content: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Keep this prompt" }],
+        },
+      ],
+    },
+    settings: { ...TERRA },
+    selection: null,
+    workspace: null,
+    composerMode: "chat",
+    lastTouchedAt: 1,
+    closed: false,
+  };
+}
+
+async function attachDraftWindow(main: DesktopStateTestMain) {
+  const disk = new DesktopStateStore({
+    filePath: join(main.directory, "desktop-windows.json"),
+    logger: { warn: vi.fn(), error: vi.fn() },
+  });
+  await disk.load();
+  const windows = new PerWindowState(disk);
+  main.attachSavedLandingWindows(windows);
+  const projection = createDesktopPerWindowProjectionBridge({
+    update: (patch) => windows.update("window-1", patch),
+  });
+  setLandingDraftDesktopProjectionBridge(projection);
+  applyLandingDraftDesktopProjection(windows.landingProjection("window-1"));
+  return projection;
+}
+
 function hostDraft(draftId: string, supersedes: string | null): DraftDocument {
   return {
     kind: "landing",
@@ -195,10 +235,54 @@ afterEach(() => {
   });
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState());
   useComposerRunSettingsStore.getState().resetForTests();
+  useWorkspaceFoldersStore.setState(useWorkspaceFoldersStore.getInitialState());
   localStorage.clear();
 });
 
 describe("landing draft settings", () => {
+  it.each(["folders", "run settings"] as const)(
+    "keeps inherited run settings live when %s arrive first",
+    async (first) => {
+      const main = await DesktopStateTestMain.create();
+      try {
+        await openDesktopPreferences(main.bridge);
+        const draft = useLandingDraftStore.getState();
+        const draftId = draft.createDraft(null);
+        render(
+          <AccountPreferencesGate>
+            <LandingRunSelection draftId={draftId} />
+          </AccountPreferencesGate>,
+        );
+        await switchAccount(main, ALICE);
+        const run = useComposerRunSettingsStore.getState();
+        const folders = useWorkspaceFoldersStore.getState();
+        const supplyFolders = (): void => {
+          folders.addResolvedFolders(HOST, [
+            { path: "/repo", name: "repo", repoIdentifier: null, hostId: HOST },
+          ]);
+          draft.seedUnseededDraft(draftId, HOST);
+        };
+        const supplyRunSettings = (): void => {
+          run.setGlobalRunSettings(HOST, SETTINGS, 1);
+          draft.seedUnseededDraft(draftId, HOST);
+        };
+        act(first === "folders" ? supplyFolders : supplyRunSettings);
+        act(first === "folders" ? supplyRunSettings : supplyFolders);
+        expect(savedDraft(draftId).workspace.folders).toEqual(["/repo"]);
+        expect(screen.getByText("alice-model medium")).toBeTruthy();
+        act(() => run.setGlobalRunSettings(HOST, TERRA, 2));
+        expect(screen.getByText("terra low")).toBeTruthy();
+        act(() => draft.setDraftSettings(draftId, ALICE_DRAFT));
+        act(() => run.setGlobalRunSettings(HOST, SETTINGS, 3));
+        expect(screen.getByText("alice-draft-model medium")).toBeTruthy();
+      } finally {
+        cleanup();
+        bindAccountPreferences(null);
+        await main.close();
+      }
+    },
+  );
+
   it("shows the signed-in account's pick when the same saved draft crosses accounts", async () => {
     const main = await DesktopStateTestMain.create();
     try {
@@ -367,10 +451,10 @@ describe("landing draft settings", () => {
     const disk = new DesktopStateStore({ filePath, logger });
     await disk.load();
     const windows = new PerWindowState(disk);
-    const projection = createDebouncedDesktopPerWindowProjectionBridge(
-      { update: (patch) => windows.update("window-1", patch) },
-      100,
-    );
+    main.attachSavedLandingWindows(windows);
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: (patch) => windows.update("window-1", patch),
+    });
     try {
       await main.writeRecord(BOB, "traycer-gui-app:composer-run-settings", {
         version: 2,
@@ -470,10 +554,323 @@ describe("landing draft settings", () => {
     }
   });
 
-  it("prunes a host deletion after the successor window while keeping both successor orderings", async () => {
+  it("imports one legacy source shared by two saved windows only to the first bound account", async () => {
+    const main = await DesktopStateTestMain.create();
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const filePath = join(main.directory, "desktop-windows.json");
+    const disk = new DesktopStateStore({ filePath, logger });
+    await disk.load();
+    const windows = new PerWindowState(disk);
+    main.attachSavedLandingWindows(windows);
+    const draft = oldWindowDraft("shared-old-draft");
+    for (const windowId of ["window-1", "window-2"]) {
+      await windows.update(windowId, {
+        activeLandingDraftId: draft.id,
+        landingDrafts: [draft],
+      });
+    }
+    const first = createDesktopPerWindowProjectionBridge({
+      update: (patch) => windows.update("window-1", patch),
+    });
+    const second = createDesktopPerWindowProjectionBridge({
+      update: (patch) => windows.update("window-2", patch),
+    });
+    try {
+      await openDesktopPreferences(main.bridge);
+      setLandingDraftDesktopProjectionBridge(first);
+      act(() => applyLandingDraftDesktopProjection(windows.get("window-1")));
+      render(
+        <AccountPreferencesGate>
+          <LandingRunSelection draftId={draft.id} />
+        </AccountPreferencesGate>,
+      );
+      await switchAccount(main, ALICE);
+      expect(await screen.findByText("terra low")).toBeTruthy();
+      await waitFor(async () => {
+        await first.flush();
+        expect(windows.get("window-1").landingDrafts[0].settings).toBeNull();
+      });
+      await switchAccount(main, BOB);
+
+      setLandingDraftDesktopProjectionBridge(second);
+      act(() => applyLandingDraftDesktopProjection(windows.get("window-2")));
+      await waitFor(async () => {
+        await second.flush();
+        expect(windows.get("window-2").landingDrafts[0].settings).toBeNull();
+      });
+      expect(screen.getByText("default")).toBeTruthy();
+      expect(savedDraft(draft.id).content).toEqual(draft.content);
+    } finally {
+      cleanup();
+      bindAccountPreferences(null);
+      setLandingDraftDesktopProjectionBridge(null);
+      first.dispose();
+      second.dispose();
+      await main.close();
+    }
+  });
+
+  it("keeps a committed upgrade claim across restart before the destination copy", async () => {
+    const main = await DesktopStateTestMain.create();
+    const filePath = join(main.directory, "desktop-windows.json");
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const disk = new DesktopStateStore({ filePath, logger });
+    await disk.load();
+    const windows = new PerWindowState(disk);
+    main.attachSavedLandingWindows(windows);
+    const draft = oldWindowDraft("upgrade-after-claim");
+    await windows.update("window-1", { landingDrafts: [draft] });
+    const copyStarted = Promise.withResolvers<void>();
+    const stoppedCopy = Promise.withResolvers<"stale">();
+    vi.spyOn(main.service, "importLegacyLandingPicks").mockImplementationOnce(
+      () => {
+        copyStarted.resolve();
+        return stoppedCopy.promise;
+      },
+    );
+    try {
+      await openDesktopPreferences(main.bridge);
+      applyLandingDraftDesktopProjection(windows.get("window-1"));
+      render(
+        <AccountPreferencesGate>
+          <LandingRunSelection draftId={draft.id} />
+        </AccountPreferencesGate>,
+      );
+      await switchAccount(main, ALICE);
+      await copyStarted.promise;
+      const restarted = new DesktopStateStore({ filePath, logger });
+      await restarted.load();
+      const reopened = new PerWindowState(restarted);
+      main.attachSavedLandingWindows(reopened);
+      stoppedCopy.resolve("stale");
+
+      await switchAccount(main, BOB);
+      expect(screen.getByText("default")).toBeTruthy();
+      await switchAccount(main, ALICE);
+      expect(await screen.findByText("terra low")).toBeTruthy();
+      await waitFor(() =>
+        expect(reopened.get("window-1").landingDrafts[0].settings).toBeNull(),
+      );
+      await switchAccount(main, BOB);
+      expect(screen.getByText("default")).toBeTruthy();
+    } finally {
+      stoppedCopy.resolve("stale");
+      cleanup();
+      bindAccountPreferences(null);
+      await main.close();
+    }
+  });
+
+  it("keeps updated draft fields when a durable copy finishes after the source changes", async () => {
+    const main = await DesktopStateTestMain.create();
+    const disk = new DesktopStateStore({
+      filePath: join(main.directory, "desktop-windows.json"),
+      logger: { warn: vi.fn(), error: vi.fn() },
+    });
+    await disk.load();
+    const windows = new PerWindowState(disk);
+    main.attachSavedLandingWindows(windows);
+    const draft = oldWindowDraft("upgrade-during-edit");
+    await windows.update("window-1", { landingDrafts: [draft] });
+    const cleanupStarted = Promise.withResolvers<void>();
+    const allowCleanup = Promise.withResolvers<void>();
+    const original = windows.clearLegacyLandingSources.bind(windows);
+    const firstCleanup = Promise.withResolvers<void>();
+    vi.spyOn(windows, "clearLegacyLandingSources").mockImplementationOnce(
+      async (sources) => {
+        cleanupStarted.resolve();
+        await allowCleanup.promise;
+        await original(sources);
+        firstCleanup.resolve();
+      },
+    );
+    try {
+      await openDesktopPreferences(main.bridge);
+      applyLandingDraftDesktopProjection(windows.get("window-1"));
+      render(
+        <AccountPreferencesGate>
+          <LandingRunSelection draftId={draft.id} />
+        </AccountPreferencesGate>,
+      );
+      await switchAccount(main, ALICE);
+      await cleanupStarted.promise;
+      const edited = {
+        ...draft,
+        lastTouchedAt: 2,
+        selection: { from: 2, to: 2 },
+      };
+      await windows.update("window-1", { landingDrafts: [edited] });
+      allowCleanup.resolve();
+      await firstCleanup.promise;
+      expect(windows.get("window-1").landingDrafts[0]).toMatchObject(edited);
+      await waitFor(() =>
+        expect(windows.get("window-1").landingDrafts[0]).toMatchObject({
+          selection: edited.selection,
+          settings: null,
+        }),
+      );
+      expect(screen.getByText("terra low")).toBeTruthy();
+    } finally {
+      allowCleanup.resolve();
+      cleanup();
+      bindAccountPreferences(null);
+      await main.close();
+    }
+  });
+
+  it.each(["clear", "account retirement"] as const)(
+    "does not migrate a generation-zero draft pick after %s",
+    async (endedBy) => {
+      const main = await DesktopStateTestMain.create();
+      const logger = { warn: vi.fn(), error: vi.fn() };
+      const filePath = join(main.directory, "desktop-windows.json");
+      const disk = new DesktopStateStore({ filePath, logger });
+      await disk.load();
+      const windows = new PerWindowState(disk);
+      main.attachSavedLandingWindows(windows);
+      const draft = oldWindowDraft("stale-old-draft");
+      await windows.update("window-1", {
+        activeLandingDraftId: draft.id,
+        landingDrafts: [draft],
+      });
+      if (endedBy === "clear") {
+        await main.service.clear({ requestId: "old-draft-clear" });
+      } else {
+        await main.service.retireAccount({
+          requestId: "old-draft-retirement",
+          accountId: ALICE,
+          accepted: () => undefined,
+        });
+      }
+      const projection = createDesktopPerWindowProjectionBridge({
+        update: (patch) => windows.update("window-1", patch),
+      });
+      try {
+        await openDesktopPreferences(main.bridge);
+        setLandingDraftDesktopProjectionBridge(projection);
+        act(() => applyLandingDraftDesktopProjection(windows.get("window-1")));
+        render(
+          <AccountPreferencesGate>
+            <LandingRunSelection draftId={draft.id} />
+          </AccountPreferencesGate>,
+        );
+        await switchAccount(main, ALICE);
+        await waitFor(async () => {
+          await projection.flush();
+          expect(windows.get("window-1").landingDrafts[0].settings).toBeNull();
+        });
+        expect(screen.getByText("default")).toBeTruthy();
+        expect(savedDraft(draft.id).content).toEqual(draft.content);
+      } finally {
+        cleanup();
+        bindAccountPreferences(null);
+        setLandingDraftDesktopProjectionBridge(null);
+        projection.dispose();
+        await main.close();
+      }
+    },
+  );
+
+  it("resolves a late host successor through its original pick after Chromium storage is gone", async () => {
     const main = await DesktopStateTestMain.create();
     try {
       await openDesktopPreferences(main.bridge);
+      const projection = await attachDraftWindow(main);
+      render(
+        <AccountPreferencesGate>
+          <LandingRunSelection draftId="intermediate" />
+          <LandingRunSelection draftId="late" />
+        </AccountPreferencesGate>,
+      );
+      await switchAccount(main, ALICE);
+      act(() => mirrorHostListing([hostDraft("original", null)], []));
+      await waitFor(() => expect(savedDraft("original").id).toBe("original"));
+      act(() =>
+        useLandingDraftStore.getState().setDraftSettings("original", TERRA),
+      );
+      await main.flush();
+      act(() =>
+        mirrorHostListing(
+          [hostDraft("intermediate", "original")],
+          ["original"],
+        ),
+      );
+      expect(await screen.findByText("terra low")).toBeTruthy();
+      act(() => mirrorHostListing([], ["intermediate"]));
+      await waitFor(() =>
+        expect(useLandingDraftStore.getState().drafts).toEqual([]),
+      );
+      await projection.flush();
+      projection.dispose();
+      setLandingDraftDesktopProjectionBridge(null);
+      useLandingDraftStore.setState(useLandingDraftStore.getInitialState());
+      localStorage.clear();
+      await attachDraftWindow(main);
+      await switchAccount(main, BOB);
+      await switchAccount(main, ALICE);
+      act(() => mirrorHostListing([hostDraft("late", "intermediate")], []));
+      await waitFor(() => expect(savedDraft("late").id).toBe("late"));
+      expect(screen.getByText("terra low")).toBeTruthy();
+    } finally {
+      releaseDraftMirrorSession(HOST);
+      cleanup();
+      bindAccountPreferences(null);
+      await main.close();
+    }
+  });
+
+  it("retries an upgrade when the first source write is refused without a new window or admission event", async () => {
+    const main = await DesktopStateTestMain.create();
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const filePath = join(main.directory, "desktop-windows.json");
+    const disk = new DesktopStateStore({ filePath, logger });
+    await disk.load();
+    const windows = new PerWindowState(disk);
+    main.attachSavedLandingWindows(windows);
+    const draft = oldWindowDraft("old-draft-retry");
+    await windows.update("window-1", {
+      activeLandingDraftId: draft.id,
+      landingDrafts: [draft],
+    });
+    const failed = Promise.withResolvers<void>();
+    vi.spyOn(disk, "claimLegacyLandingAccount").mockImplementationOnce(() => {
+      failed.resolve();
+      return Promise.reject(new Error("source write refused"));
+    });
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: (patch) => windows.update("window-1", patch),
+    });
+    try {
+      await openDesktopPreferences(main.bridge);
+      setLandingDraftDesktopProjectionBridge(projection);
+      act(() => applyLandingDraftDesktopProjection(windows.get("window-1")));
+      render(
+        <AccountPreferencesGate>
+          <LandingRunSelection draftId={draft.id} />
+        </AccountPreferencesGate>,
+      );
+      await switchAccount(main, ALICE);
+      await failed.promise;
+      await windows.update("window-2", { activeRoute: "/settings/general" });
+      expect(await screen.findByText("terra low")).toBeTruthy();
+      await waitFor(async () => {
+        await projection.flush();
+        expect(windows.get("window-1").landingDrafts[0].settings).toBeNull();
+      });
+    } finally {
+      cleanup();
+      bindAccountPreferences(null);
+      setLandingDraftDesktopProjectionBridge(null);
+      projection.dispose();
+      await main.close();
+    }
+  });
+
+  it("retains ambiguous host deletions and preserves picks in both successor orderings", async () => {
+    const main = await DesktopStateTestMain.create();
+    try {
+      await openDesktopPreferences(main.bridge);
+      const projection = await attachDraftWindow(main);
       const originals = ["removed", "late-replacement", "early-replacement"];
       const late = hostDraft("late-successor", originals[1]);
       const early = hostDraft("early-successor", originals[2]);
@@ -508,6 +905,7 @@ describe("landing draft settings", () => {
       );
       expect(screen.getByText("terra low")).toBeTruthy();
 
+      await projection.flush();
       const now = Date.now();
       vi.spyOn(Date, "now").mockReturnValue(now + 30 * 24 * 60 * 60 * 1000);
       await switchAccount(main, BOB);
@@ -528,11 +926,13 @@ describe("landing draft settings", () => {
       });
       expect(
         records?.records["traycer-gui-app:composer-run-settings"]?.value,
-      ).not.toHaveProperty([
-        "state",
-        "landingRunSettingsByDraftId",
-        originals[0],
-      ]);
+      ).toMatchObject({
+        state: {
+          landingRunSettingsByDraftId: {
+            [originals[0]]: { settings: SETTINGS },
+          },
+        },
+      });
     } finally {
       releaseDraftMirrorSession(HOST);
       cleanup();
@@ -545,6 +945,7 @@ describe("landing draft settings", () => {
     const main = await DesktopStateTestMain.create();
     try {
       await openDesktopPreferences(main.bridge);
+      const projection = await attachDraftWindow(main);
       const liveId = withText();
       const deletedUnderBob = withText();
       render(
@@ -564,7 +965,15 @@ describe("landing draft settings", () => {
         store.setDraftSettings(deleted, SETTINGS);
         store.deleteDraft(deleted);
       });
+      await projection.flush();
       await main.service.flush();
+      const stillAlice = await freshAccountRecords(main, ALICE);
+      expect(
+        stillAlice?.records["traycer-gui-app:composer-run-settings"]?.value,
+      ).toHaveProperty(["state", "landingRunSettingsByDraftId"], {
+        [liveId]: { settings: ALICE_DRAFT, followsDefault: true },
+        [deletedUnderBob]: { settings: SETTINGS, followsDefault: true },
+      });
       await switchAccount(main, BOB);
       act(() => {
         const deleted = deleteLandingDraftRow(
@@ -576,6 +985,7 @@ describe("landing draft settings", () => {
           throw new Error("Undo expiration unavailable");
         deleted.expireUndo();
       });
+      await projection.flush();
       await switchAccount(main, ALICE);
       expect(screen.getByText("alice-draft-model medium")).toBeTruthy();
       expect(

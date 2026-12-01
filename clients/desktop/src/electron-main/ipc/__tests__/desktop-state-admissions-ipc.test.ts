@@ -1,11 +1,11 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
 import type { CredentialAccountRetirement } from "@traycer/protocol/config/credentials-wal";
 import type { IpcMainInvokeEvent } from "electron";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type {
   DesktopStateAdmission,
   DesktopStateImportReport,
@@ -38,6 +38,8 @@ import type {
   IpcWindowRecord,
   IpcWindowRegistryEvent,
 } from "../runner-ipc-bridge";
+import { DesktopStateStore } from "../../windows/desktop-state-store";
+import { PerWindowState } from "../../windows/per-window-state";
 import { registerDesktopStateIpc } from "../desktop-state-ipc";
 
 const START_MS = 1_735_689_600_000;
@@ -113,7 +115,12 @@ class RecordingBridge {
   readonly disposeFns: Array<() => void> = [];
   private readonly windows = new Map<number, string>();
 
-  constructor(readonly authSession: DesktopAuthSession) {
+  readonly authSession: DesktopAuthSession;
+  readonly perWindowState?: PerWindowState;
+
+  constructor(authSession: DesktopAuthSession, windows: PerWindowState | null) {
+    this.authSession = authSession;
+    if (windows !== null) this.perWindowState = windows;
     this.windows.set(CONTENTS_1, WINDOW_1);
     this.windows.set(CONTENTS_2, WINDOW_2);
   }
@@ -220,16 +227,19 @@ async function withHarness(
   control: FsControl,
   run: (harness: Harness) => Promise<void>,
 ): Promise<void> {
-  await withHarnessUsingRoutes(control, routes, run, undefined);
+  await withHarnessUsingRoutes(control, routes, run, {});
 }
 
 async function withHarnessUsingRoutes(
   control: FsControl,
   serviceRoutes: readonly DesktopStateRoute[],
   run: (harness: Harness) => Promise<void>,
-  readAccountRetirements:
-    | (() => Promise<readonly CredentialAccountRetirement[]>)
-    | undefined,
+  options: {
+    readonly readAccountRetirements?: () => Promise<
+      readonly CredentialAccountRetirement[]
+    >;
+    readonly savedWindows?: (store: DesktopStateStore) => Promise<void>;
+  },
 ): Promise<void> {
   const directory = await mkdtemp(
     join(tmpdir(), "traycer-desktop-state-admissions-"),
@@ -244,9 +254,25 @@ async function withHarnessUsingRoutes(
     fs,
     clock,
     logger: new RecordingLogger(),
-    ...(readAccountRetirements === undefined ? {} : { readAccountRetirements }),
+    ...(options.readAccountRetirements === undefined
+      ? {}
+      : { readAccountRetirements: options.readAccountRetirements }),
   });
-  const bridge = new RecordingBridge(session);
+  const disk =
+    options.savedWindows === undefined
+      ? null
+      : new DesktopStateStore({
+          filePath: join(directory, "desktop-windows.json"),
+          logger: new RecordingLogger(),
+        });
+  if (disk !== null) {
+    await disk.load();
+    await options.savedWindows?.(disk);
+  }
+  const bridge = new RecordingBridge(
+    session,
+    disk === null ? null : new PerWindowState(disk),
+  );
   registerDesktopStateIpc(bridge, service, accounts);
   try {
     await service.load();
@@ -660,25 +686,95 @@ describe("desktop state admissions", () => {
 });
 
 describe("desktop state account ipc", () => {
-  it("confirms imported fields on disk and preserves an existing field on replay", async () => {
+  it("does not admit legacy landing import through the renderer write endpoint", async () => {
     await withHarness(new FsControl(), async (harness) => {
       const { bridge, session, accounts, directory } = harness;
       session.set(signedIn(ACCOUNT_A, EMAIL_A));
       await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "import-draft-pick");
-      for (const label of ["legacy", "replayed"]) {
-        await invoke(bridge, RunnerHostInvoke.desktopStateSetItem, CONTENTS_1, {
-          requestId: label,
+      await expect(
+        invoke(bridge, RunnerHostInvoke.desktopStateSetItem, CONTENTS_1, {
+          requestId: "renderer-import",
           admissionId: accounts.current().admissionId,
+          clearRevision: 0,
           id: { key: RUN_KEY, accountId: ACCOUNT_A },
           value: { version: 1, state: {} },
           edit: {
             version: 1,
-            fields: [{ kind: "set-if-missing", path: ["label"], value: label }],
+            fields: [
+              { kind: "set-if-missing", path: ["label"], value: "legacy" },
+            ],
           },
-        });
-        expect(await reopenedLabel(directory, ACCOUNT_A)).toBe("legacy");
-      }
+        }),
+      ).rejects.toThrow();
+      expect(await reopenedLabel(directory, ACCOUNT_A)).toBeNull();
     });
+  });
+
+  it("reconciles a cold account receipt before importing a saved landing choice", async () => {
+    const removedWhileClosed = {
+      accountHash: accountHash(ACCOUNT_A),
+      id: randomUUID(),
+      epoch: 1,
+    };
+    const draftId = "upgrade-source";
+    await withHarnessUsingRoutes(
+      new FsControl(),
+      DESKTOP_STATE_ROUTES,
+      async (harness) => {
+        const { bridge, session } = harness;
+        session.set(signedIn(ACCOUNT_A, EMAIL_A));
+        await bindWindow(
+          harness,
+          CONTENTS_1,
+          ACCOUNT_A,
+          "upgrade-closed-logout",
+        );
+        const windows = bridge.perWindowState;
+        if (windows === undefined)
+          throw new Error("Saved window state unavailable");
+        await vi.waitFor(() =>
+          expect(windows.get(WINDOW_1).landingDrafts).toMatchObject([
+            { id: draftId, settings: null, content: { type: "doc" } },
+          ]),
+        );
+        const reopened = new DesktopStateService({
+          directory: harness.directory,
+          routes: DESKTOP_STATE_ROUTES,
+          fs: createTrackedFs(new FsControl()),
+          clock: new FakeClock(START_MS),
+          logger: new RecordingLogger(),
+        });
+        const account = await reopened.loadAccount({
+          requestId: "reopen-upgraded-account",
+          accountId: ACCOUNT_A,
+          importReport: EMPTY_SCAN,
+          emailImport: null,
+          admit: () => true,
+          stillAdmitted: () => true,
+        });
+        expect(account).not.toBeNull();
+        expect(account?.records[RUN_KEY].value).toBeNull();
+      },
+      {
+        readAccountRetirements: () => Promise.resolve([removedWhileClosed]),
+        savedWindows: async (store) => {
+          await new PerWindowState(store).update(WINDOW_1, {
+            landingDrafts: [
+              {
+                id: draftId,
+                content: { type: "doc" },
+                selection: null,
+                lastTouchedAt: 1,
+                settings: { model: "legacy" },
+                composerMode: "chat",
+                workspace: null,
+                closed: false,
+              },
+            ],
+          });
+        },
+      },
+    );
   });
 
   it.each(["canonical", "email", "departed"] as const)(
@@ -914,7 +1010,7 @@ describe("desktop state account ipc", () => {
           olderRead.resolve([]);
         }
       },
-      readRetirements,
+      { readAccountRetirements: readRetirements },
     );
   });
 
@@ -1151,37 +1247,44 @@ describe("desktop state account ipc", () => {
     });
   });
 
-  it("accepts removeItem for the departed account after sign-out and refuses a write", async () => {
+  it("refuses an account remove without an admission, so an outside switch keeps the old account's file", async () => {
     await withHarness(new FsControl(), async (harness) => {
       harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
       const admissionId = harness.accounts.current().admissionId;
       await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-a-for-remove");
-      endSession(harness.session);
-
-      const removed = await invoke(
+      await invoke(
         harness.bridge,
-        RunnerHostInvoke.desktopStateRemoveItem,
+        RunnerHostInvoke.desktopStateSetItem,
         CONTENTS_1,
         {
-          requestId: "remove-after-sign-out",
+          requestId: "seed-a-before-switch",
+          admissionId,
           id: { key: RUN_KEY, accountId: ACCOUNT_A },
+          value: record("kept-across-switch"),
         },
       );
-      expect(isRemoveResult(removed)).toBe(true);
+      harness.clock.advance(BATCH_MS);
+      await harness.fs.settled();
+      harness.session.set(signedIn(ACCOUNT_B, EMAIL_B));
 
       await expect(
         invoke(
           harness.bridge,
-          RunnerHostInvoke.desktopStateSetItem,
+          RunnerHostInvoke.desktopStateRemoveItem,
           CONTENTS_1,
           {
-            requestId: "write-after-sign-out",
-            admissionId,
+            requestId: "remove-a-after-switch",
+            admissionId: null,
+            clearRevision: 0,
             id: { key: RUN_KEY, accountId: ACCOUNT_A },
-            value: record("after-sign-out"),
           },
         ),
       ).rejects.toThrow(/not bound/);
+      await harness.fs.settled();
+
+      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
+        "kept-across-switch",
+      );
     });
   });
 
@@ -1329,6 +1432,8 @@ describe("desktop state account ipc", () => {
           CONTENTS_1,
           {
             requestId: "remove-across-close",
+            admissionId,
+            clearRevision: 0,
             id: { key: RUN_KEY, accountId: ACCOUNT_A },
           },
         );
@@ -1358,6 +1463,8 @@ describe("desktop state account ipc", () => {
           CONTENTS_1,
           {
             requestId: "remove-from-closed-window",
+            admissionId,
+            clearRevision: 0,
             id: { key: RUN_KEY, accountId: ACCOUNT_A },
           },
         );
@@ -1387,7 +1494,7 @@ describe("desktop state account ipc", () => {
     });
   });
 
-  it("deletes an account file from a window that signed out before it bound, and a reopen finds it gone", async () => {
+  it("refuses an account remove from a window that never bound, and the file stays for the account's retirement to delete", async () => {
     await withHarness(new FsControl(), async (harness) => {
       harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
       await harness.service.setItem({
@@ -1398,27 +1505,25 @@ describe("desktop state account ipc", () => {
       harness.clock.advance(BATCH_MS);
       await harness.fs.settled();
       endSession(harness.session);
+
+      await expect(
+        invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateRemoveItem,
+          CONTENTS_1,
+          {
+            requestId: "remove-before-bind",
+            admissionId: null,
+            clearRevision: 0,
+            id: { key: RUN_KEY, accountId: ACCOUNT_A },
+          },
+        ),
+      ).rejects.toThrow(/not bound/);
+      await harness.fs.settled();
+
       expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
         "before-bind",
       );
-
-      const removed = await invoke(
-        harness.bridge,
-        RunnerHostInvoke.desktopStateRemoveItem,
-        CONTENTS_1,
-        {
-          requestId: "remove-before-bind",
-          id: { key: RUN_KEY, accountId: ACCOUNT_A },
-        },
-      ).then(
-        (value) => value,
-        () => null,
-      );
-      harness.clock.advance(BATCH_MS);
-      await harness.fs.settled();
-
-      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
-      expect(isRemoveResult(removed)).toBe(true);
     });
   });
 

@@ -9,6 +9,11 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { initLogger, log } from "../app/logger";
+import {
+  DRAFT_IMAGES_DIRECTORY_NAME,
+  DraftImageStore,
+  hexHashesIn,
+} from "../draft-images/draft-image-store";
 import { admitClientProcess } from "@traycer-clients/shared/host-lock/data-migration-admission";
 import { MigrationAdmissionError } from "@traycer/protocol/config/data-migration-admission";
 import {
@@ -267,18 +272,18 @@ import { retireCompetingCliRegistrationWithContender } from "../host/launch-repa
 import { DESKTOP_APP_NAME } from "../../config";
 
 // Per-window fresh-snapshot query budget during `before-quit`. Each renderer,
-// on receiving `getFreshUnsyncedSnapshot`, first AWAITS its debounced per-window
+// on receiving `getFreshUnsyncedSnapshot`, first AWAITS its per-window
 // projection flush (open epic tabs / pane layout / drafts -> main's
-// `PerWindowState`) and only then replies. So by the time this query resolves,
-// main's per-window state - and thus the subsequent `desktopStateStore.flush()`
-// - already reflects the latest layout. 200ms comfortably covers the two local
-// IPC round-trips (projection `update`, then the fresh-snapshot reply) a
-// responsive renderer needs - they are same-machine calls over a small JSON
-// payload, typically well under ~20ms combined. It is deliberately NOT larger:
-// the ceiling exists to bound how long quit hangs when a renderer is frozen
-// (where no timeout would help), and the cached ambient snapshot is the
-// fail-safe fallback on timeout.
-const QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS = 200;
+// `PerWindowState`) and only then replies. Main applies a projected patch as
+// it arrives, so the `desktopStateStore.flush()` that follows writes the latest
+// layout whether or not the reply makes this budget. A flush that sends
+// something answers after main's write batch (at most 100ms) and one write
+// with two fsyncs (a few ms on a local disk), plus two local IPC round-trips
+// over a small JSON payload; 300ms leaves room for that. It is deliberately
+// NOT larger: the ceiling exists to bound how long quit hangs when a renderer
+// is frozen (where no timeout would help), and the cached ambient snapshot is
+// the fail-safe fallback on timeout.
+const QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS = 300;
 
 // How long the quit waits to learn whether a local host is running before it
 // asks what to do with it. A pid.json read and a loopback presence probe
@@ -726,6 +731,18 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     readAccountRetirements: () => authTokenStore.readAccountRetirements(),
   });
   await desktopStateService.load();
+  const draftImageStore = new DraftImageStore({
+    directory: join(
+      app.getPath("userData"),
+      DESKTOP_STATE_DIRECTORY_NAME,
+      DRAFT_IMAGES_DIRECTORY_NAME,
+    ),
+    logger: log,
+  });
+  // A store that could not load serves puts and reads and collects nothing.
+  await draftImageStore.load().catch((error: unknown) => {
+    log.warn("[draft-images] could not load the store", { error });
+  });
 
   const launchDisplay =
     readResolutionTestDisplay(process.env) ??
@@ -862,6 +879,17 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
 
   const ownership = new EpicWindowOwnership(desktopStateStore);
   const perWindowState = new PerWindowState(desktopStateStore);
+  // Every window's landing drafts and canvases, as main holds them and as the
+  // file has them: never narrower than either.
+  draftImageStore.registerPersistedImageRootSource(() => {
+    if (!desktopStateStore.loadedAuthoritatively()) {
+      throw new Error("desktop-windows.json has not loaded authoritatively");
+    }
+    const roots = new Set<string>();
+    hexHashesIn(perWindowState.allSnapshots(), roots);
+    hexHashesIn(desktopStateStore.getWindowSnapshots(), roots);
+    return roots;
+  });
   // The person's host-only tokens, in the file beside the credentials file and
   // written under its lock. Main is the only writer on this machine's desktop.
   const hostTokens = createHostTokenSource({
@@ -1054,6 +1082,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     desktopStateAdmissions.dispose();
   });
   bridge.installDesktopState(desktopStateService, desktopStateAdmissions);
+  bridge.installDraftImages(draftImageStore);
   // Before any window loads: the preload reads `localHostCapability`
   // synchronously at load.
   bridge.installHostLifecycle(hostLifecycle, localHostCapability);

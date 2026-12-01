@@ -147,8 +147,8 @@ export function useEpicOpenInNewWindowFlow(): EpicNewWindowFlow {
           );
           if (!flushed) return;
         }
-        // Canvas projection is a separate 100ms-debounced channel from the
-        // tab strip. Flush it independently so a just-mutated layout and its
+        // Canvas projection is a separate channel from the tab strip. Flush
+        // it independently so a just-mutated layout and its
         // stable tile instance ids arrive before the move IPC hydrates the
         // destination renderer.
         const canvasFlushed =

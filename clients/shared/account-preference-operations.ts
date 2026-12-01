@@ -22,6 +22,12 @@ export const accountPreferenceOperationSchema = z.discriminatedUnion("kind", [
     updatedAt,
   }),
   z.strictObject({
+    kind: z.literal("run-draft"),
+    draftKey: z.string().min(1),
+    settings: chatRunSettingsSchema,
+    followsDefault: z.boolean(),
+  }),
+  z.strictObject({
     kind: z.literal("run-clear"),
     hostId: hostId.nullable(),
     epicIds: z.array(z.string()).readonly(),

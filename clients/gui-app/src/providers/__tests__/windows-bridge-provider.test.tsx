@@ -19,7 +19,6 @@ import {
   setDesktopEpicOwnershipBridge,
 } from "@/lib/windows/desktop-epic-ownership";
 import {
-  DESKTOP_PER_WINDOW_PROJECTION_DEBOUNCE_MS,
   flushActiveDesktopPerWindowProjection,
   setActiveDesktopPerWindowProjectionBridge,
 } from "@/lib/windows/per-window-projection-debounce";
@@ -144,7 +143,10 @@ function createDesktopWindowsBridge(): FakeWindowsBridgeHandle {
           }),
         update: (patch) => {
           perWindowUpdates.push(patch);
-          return Promise.resolve();
+          return Promise.resolve({
+            capabilities: { schemaVersion: 0, features: [] },
+            revision: perWindowUpdates.length,
+          });
         },
         onChange: (handler) => {
           perWindowHandlers.add(handler);
@@ -942,9 +944,7 @@ describe("<WindowsBridgeProvider />", () => {
     expect(fake.perWindowUpdates).toEqual([]);
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(
-        DESKTOP_PER_WINDOW_PROJECTION_DEBOUNCE_MS,
-      );
+      await Promise.resolve();
     });
 
     expect(fake.perWindowUpdates).toEqual([]);
@@ -1063,9 +1063,7 @@ describe("<WindowsBridgeProvider />", () => {
 
     expect(fake.perWindowUpdates).toEqual([]);
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(
-        DESKTOP_PER_WINDOW_PROJECTION_DEBOUNCE_MS,
-      );
+      await Promise.resolve();
     });
 
     expect(fake.perWindowUpdates).toHaveLength(1);
@@ -1074,8 +1072,13 @@ describe("<WindowsBridgeProvider />", () => {
       { id: tabId, epicId: "epic-a", name: "A Prime" },
     ]);
     expect(firstUpdate.activeTabId).toBe(tabId);
-    expect(firstUpdate.landingDrafts?.map((draft) => draft.content)).toEqual([
-      landingDesktopContent("first prompt"),
+    expect(firstUpdate.landingDraftEdits).toMatchObject([
+      { kind: "create", draft: { id: draftId } },
+      {
+        kind: "set",
+        draftId,
+        fields: { content: landingDesktopContent("first prompt") },
+      },
     ]);
   });
 
@@ -1109,9 +1112,7 @@ describe("<WindowsBridgeProvider />", () => {
       expect(draftId.length).toBeGreaterThan(0);
     });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(
-        DESKTOP_PER_WINDOW_PROJECTION_DEBOUNCE_MS,
-      );
+      await Promise.resolve();
     });
 
     expect(fake.perWindowUpdates).toHaveLength(1);
@@ -1121,24 +1122,26 @@ describe("<WindowsBridgeProvider />", () => {
       { id: tabB, epicId: "epic-b", name: "B" },
     ]);
     expect(latestUpdate.activeTabId).toBe(tabB);
-    // `lastTouchedAt` is a live `Date.now()` stamp; substitute the actual value
-    // so `toEqual` stays strict on the deterministic fields without an
-    // `expect.any` `any`-typed literal (repo lint forbids the unsafe assignment).
-    const latestDrafts = latestUpdate.landingDrafts;
-    expect(latestDrafts).toEqual([
+    expect(latestUpdate.landingDraftEdits).toMatchObject([
       {
-        id: draftId,
-        content: landingDesktopContent("new prompt"),
-        selection: null,
-        lastTouchedAt: latestDrafts?.[0].lastTouchedAt,
-        settings: null,
-        composerMode: "chat",
-        workspace: emptyLandingDraftWorkspaceSnapshot(),
-        closed: false,
-        accountFollowsDefault: true,
+        kind: "create",
+        draft: {
+          id: draftId,
+          settings: null,
+          workspace: emptyLandingDraftWorkspaceSnapshot(),
+        },
+      },
+      {
+        kind: "set",
+        draftId,
+        fields: { content: landingDesktopContent("old prompt") },
+      },
+      {
+        kind: "set",
+        draftId,
+        fields: { content: landingDesktopContent("new prompt") },
       },
     ]);
-    expect(typeof latestDrafts?.[0].lastTouchedAt).toBe("number");
     expect(latestUpdate.activeLandingDraftId).toBeDefined();
   });
 
@@ -1179,26 +1182,17 @@ describe("<WindowsBridgeProvider />", () => {
       { id: tabB, epicId: "epic-b", name: "B" },
     ]);
     expect(flushedUpdate.activeTabId).toBe(tabB);
-    const flushedDrafts = flushedUpdate.landingDrafts;
-    expect(flushedDrafts).toEqual([
+    expect(flushedUpdate.landingDraftEdits).toMatchObject([
+      { kind: "create", draft: { id: draftId } },
       {
-        id: draftId,
-        content: landingDesktopContent("final prompt"),
-        selection: null,
-        lastTouchedAt: flushedDrafts?.[0].lastTouchedAt,
-        settings: null,
-        composerMode: "chat",
-        workspace: emptyLandingDraftWorkspaceSnapshot(),
-        closed: false,
-        accountFollowsDefault: true,
+        kind: "set",
+        draftId,
+        fields: { content: landingDesktopContent("final prompt") },
       },
     ]);
-    expect(typeof flushedDrafts?.[0].lastTouchedAt).toBe("number");
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(
-        DESKTOP_PER_WINDOW_PROJECTION_DEBOUNCE_MS,
-      );
+      await Promise.resolve();
     });
     expect(fake.perWindowUpdates).toHaveLength(1);
   });

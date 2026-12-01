@@ -15,9 +15,7 @@ import {
   RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
   RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
 } from "@/lib/drafts/draft-capability";
-import { deferLandingDraftRunSettingsRetirement } from "@/lib/drafts/landing-draft-retirement";
 import { accountPreferencesServedByMainProcess } from "@/lib/persist/preference-storage";
-import { pruneRetiredLandingDraftRunSettings } from "@/stores/composer/composer-run-settings-store";
 import { mintDraftId } from "@/lib/drafts/draft-ids";
 import {
   composerBoundHostId,
@@ -52,6 +50,7 @@ import {
   type NewConversationModalDraftPatch,
 } from "@/stores/epics/new-conversation-modal-store";
 import {
+  offerDesktopLandingUndo,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -246,9 +245,7 @@ function deleteLandingDraftWithUndo(
     ? (draft.runSettingsKey ?? draft.id)
     : undefined;
   const retirement =
-    key === undefined
-      ? undefined
-      : deferLandingDraftRunSettingsRetirement(key, draft.id);
+    key === undefined ? undefined : offerDesktopLandingUndo(draft.id);
   try {
     remove();
   } catch (error) {
@@ -272,7 +269,6 @@ function deleteLandingDraftWithUndo(
           expireUndo: () => {
             undoAvailable = false;
             retirement.finish();
-            pruneRetiredLandingDraftRunSettings();
           },
         }),
   };
@@ -291,9 +287,6 @@ function restoreLandingDraft(
   const id = mintDraftId();
   const restored = useLandingDraftStore.getState().installLandingDraft({
     ...(runSettingsKey === undefined ? {} : { runSettingsKey }),
-    ...(draft.legacyRunSelection === undefined
-      ? {}
-      : { legacyRunSelection: draft.legacyRunSelection }),
     ...(draft.workspaceSeedPending === undefined
       ? {}
       : { workspaceSeedPending: draft.workspaceSeedPending }),

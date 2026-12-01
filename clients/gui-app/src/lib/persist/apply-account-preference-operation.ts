@@ -338,6 +338,17 @@ function applyOperation(
   operation: AccountPreferenceOperation,
 ): PreferenceFieldRecord {
   switch (operation.kind) {
+    case "run-draft":
+      return {
+        ...state,
+        landingRunSettingsByDraftId: {
+          ...objectField(state.landingRunSettingsByDraftId),
+          [operation.draftKey]: {
+            settings: { ...operation.settings },
+            followsDefault: operation.followsDefault,
+          },
+        },
+      };
     case "run-global":
     case "run-epic":
     case "run-clear":

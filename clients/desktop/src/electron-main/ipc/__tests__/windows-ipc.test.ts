@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DesktopStateStore } from "../../windows/desktop-state-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import type { DesktopPublishedHostSnapshot } from "../../../ipc-contracts/host-types";
@@ -233,6 +237,8 @@ class FakeWindowRegistry implements IpcWindowRegistry {
    * `create` awaits.
    */
   duringCreate: (() => void) | null = null;
+  beforeDestinationLoad: (() => Promise<void>) | null = null;
+  holdReturnFromCreate: Promise<void> | null = null;
 
   add(windowId: string, webContentsId: number, window: IpcManagedWindow): void {
     this.recordsByWindowId.set(windowId, { windowId, webContentsId, window });
@@ -241,16 +247,18 @@ class FakeWindowRegistry implements IpcWindowRegistry {
     this.emitChange();
   }
 
-  create(options: {
+  async create(options: {
     readonly initialRoute: string | null;
-    readonly beforeLoad: ((windowId: string) => void) | null;
+    readonly beforeLoad: ((windowId: string) => void | Promise<void>) | null;
   }): Promise<string> {
     this.createCount += 1;
     this.initialRoutes.push(options.initialRoute);
     const windowId = `created-${this.createCount}`;
     this.add(windowId, 1000 + this.createCount, buildWindow());
-    options.beforeLoad?.(windowId);
+    if (this.beforeDestinationLoad !== null) await this.beforeDestinationLoad();
+    await options.beforeLoad?.(windowId);
     this.duringCreate?.();
+    if (this.holdReturnFromCreate !== null) await this.holdReturnFromCreate;
     if (this.createFailure !== null) {
       return Promise.reject(this.createFailure);
     }
@@ -375,9 +383,15 @@ function buildDraft(id: string): PerWindowLandingDraft {
   };
 }
 
-async function buildBridge(registry: FakeWindowRegistry) {
+function buildBridge(registry: FakeWindowRegistry) {
+  return buildBridgeWithState(registry, new PerWindowState(null));
+}
+
+async function buildBridgeWithState(
+  registry: FakeWindowRegistry,
+  perWindowState: PerWindowState,
+) {
   const mod = await import("../register-runner-ipc");
-  const perWindowState = new PerWindowState(null);
   const bridge = new mod.RunnerIpcBridge({
     host: new FakeHost(),
     hostController: new FakeHostController(),
@@ -415,7 +429,7 @@ afterEach(() => {
 });
 
 describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
-  it("moves the draft into a freshly created window, seeding it before the source is pruned", async () => {
+  it("moves the draft into a freshly created window with a new owner incarnation", async () => {
     const registry = new FakeWindowRegistry();
     const windowA = buildWindow();
     registry.add("window-a", 101, windowA);
@@ -435,6 +449,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     ).resolves.toEqual({ result: "moved", windowId: "created-1" });
 
     expect(registry.initialRoutes).toEqual(["/draft/draft-a"]);
+    expect(
+      perWindowState.get("created-1").landingDrafts[0].ownershipEpoch,
+    ).toEqual(expect.any(String));
     expect(registry.mostRecentlyFocusedId()).toBe("created-1");
 
     // Source: the moved draft is pruned and the active pointer (which named
@@ -447,7 +464,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     // Destination: seeded exactly per the epic-move sibling shape, minus
     // ownership - epicTabs/canvasByTabId/activeTabId are the empty defaults,
     // and the moved draft is the sole landing draft, active.
-    expect(perWindowState.get("created-1")).toEqual({
+    expect(perWindowState.get("created-1")).toMatchObject({
       revision: 1,
       epicTabs: [],
       activeTabId: null,
@@ -523,6 +540,168 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     bridge.dispose();
   });
 
+  it("moves the latest source edit accepted before the destination starts loading", async () => {
+    const registry = new FakeWindowRegistry();
+    registry.add("window-a", 101, buildWindow());
+    const { bridge, perWindowState } = await buildBridge(registry);
+    bridge.install();
+    try {
+      const update = ipcMainState.handlers.get(
+        RunnerHostInvoke.perWindowStateUpdate,
+      );
+      if (update === undefined) throw new Error("update handler missing");
+      const original = buildDraft("draft-a");
+      const edited = {
+        ...original,
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "Edited before transfer" }],
+            },
+          ],
+        },
+      };
+      await update(sender(101), {
+        landingDrafts: [original],
+        activeLandingDraftId: original.id,
+      });
+      registry.beforeDestinationLoad = async () => {
+        await update(sender(101), { landingDrafts: [edited] });
+      };
+      const move = await draftOpenHandler()(sender(101), original.id);
+      expect(move).toEqual({ result: "moved", windowId: "created-1" });
+      expect(perWindowState.get("created-1").landingDrafts).toMatchObject([
+        edited,
+      ]);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it("keeps an acknowledged move exclusive when the source retries an older draft projection", async () => {
+    const registry = new FakeWindowRegistry();
+    registry.add("window-a", 101, buildWindow());
+    const { bridge, perWindowState } = await buildBridge(registry);
+    bridge.install();
+    try {
+      const update = ipcMainState.handlers.get(
+        RunnerHostInvoke.perWindowStateUpdate,
+      );
+      if (update === undefined) throw new Error("update handler missing");
+      const moved = buildDraft("draft-a");
+      const stayed = buildDraft("draft-b");
+      const earlier = {
+        landingDrafts: [moved, stayed],
+        activeLandingDraftId: moved.id,
+      };
+      await update(sender(101), earlier);
+      expect(await draftOpenHandler()(sender(101), moved.id)).toEqual({
+        result: "moved",
+        windowId: "created-1",
+      });
+
+      await update(sender(101), earlier);
+
+      expect(perWindowState.get("window-a")).toMatchObject({
+        landingDrafts: [stayed],
+        activeLandingDraftId: null,
+      });
+      expect(perWindowState.get("created-1").landingDrafts).toMatchObject([
+        moved,
+      ]);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it("persists the source removal and destination copy in the same window snapshot", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "traycer-move-draft-"));
+    const filePath = join(directory, "desktop-windows.json");
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const registry = new FakeWindowRegistry();
+    registry.add("window-a", 101, buildWindow());
+    const perWindowState = new PerWindowState(store);
+    const { bridge } = await buildBridgeWithState(registry, perWindowState);
+    const allowCreateToReturn = Promise.withResolvers<void>();
+    registry.holdReturnFromCreate = allowCreateToReturn.promise;
+    const destinationPublished = Promise.withResolvers<void>();
+    perWindowState.on("change", ({ windowId }) => {
+      if (windowId === "created-1") destinationPublished.resolve();
+    });
+    const draft = buildDraft("draft-a");
+    await perWindowState.update("window-a", { landingDrafts: [draft] });
+    bridge.install();
+    const move = Promise.resolve(draftOpenHandler()(sender(101), draft.id));
+    try {
+      await destinationPublished.promise;
+      const reopened = new DesktopStateStore({ filePath, logger });
+      await reopened.load();
+      const saved = new PerWindowState(reopened);
+      expect(saved.get("created-1").landingDrafts).toMatchObject([draft]);
+      expect(saved.get("window-a").landingDrafts).toEqual([]);
+    } finally {
+      allowCreateToReturn.resolve();
+      await move;
+      await store.flush();
+      bridge.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves destination edits and unrelated drafts if a stale rollback follows the transfer", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "traycer-move-rollback-"));
+    const filePath = join(directory, "desktop-windows.json");
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const registry = new FakeWindowRegistry();
+    registry.add("window-a", 101, buildWindow());
+    const perWindowState = new PerWindowState(store);
+    const { bridge } = await buildBridgeWithState(registry, perWindowState);
+    const original = buildDraft("draft-a");
+    const local = buildDraft("draft-b");
+    await perWindowState.update("window-a", {
+      landingDrafts: [original, local],
+    });
+    registry.createFailure = new Error("destination load failed after edit");
+    registry.duringCreate = () => {
+      const destination = perWindowState.get("created-1");
+      const row = destination.landingDrafts.find(
+        (draft) => draft.id === original.id,
+      );
+      if (row === undefined) throw new Error("missing transferred draft");
+      void perWindowState.update("created-1", {
+        landingDrafts: [
+          { ...row, content: { type: "doc", text: "saved edit" } },
+          buildDraft("another-draft"),
+        ],
+      });
+    };
+    bridge.install();
+    try {
+      await expect(
+        Promise.resolve(draftOpenHandler()(sender(101), original.id)),
+      ).rejects.toThrow("destination load failed after edit");
+      await store.flush();
+      const reopened = new DesktopStateStore({ filePath, logger });
+      await reopened.load();
+      const saved = new PerWindowState(reopened);
+      expect(saved.get("created-1").landingDrafts).toMatchObject([
+        { id: original.id, content: { type: "doc", text: "saved edit" } },
+        { id: "another-draft" },
+      ]);
+      expect(saved.get("window-a").landingDrafts).toEqual([local]);
+      expect(registry.forceCloseRequests).toEqual([]);
+    } finally {
+      bridge.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("returns not-found and creates no window when the draft is absent from the source snapshot", async () => {
     const registry = new FakeWindowRegistry();
     const windowA = buildWindow();
@@ -584,17 +763,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       activeRoute: null,
     });
 
-    // The move never got past the failed create, so the source snapshot -
-    // which is only patched AFTER the destination is confirmed - is untouched.
-    expect(perWindowState.get("window-a")).toEqual({
-      revision: 1,
-      epicTabs: [],
-      activeTabId: null,
-      canvasByTabId: {},
-      landingDrafts: [draftA],
+    expect(perWindowState.get("window-a")).toMatchObject({
       activeLandingDraftId: "draft-a",
-      tabStripLayout: null,
-      activeRoute: null,
+      landingDrafts: [{ ...draftA, ownershipEpoch: expect.any(String) }],
     });
     bridge.dispose();
   });

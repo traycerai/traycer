@@ -783,19 +783,29 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
       .getState()
       .drafts.find((entry) => entry.id === draftId)?.content;
     expect(pendingContent).toBeDefined();
-    useLandingDraftStore
-      .getState()
-      .setDraftContent(draftId ?? "", pendingContent ?? emptyDoc(), null);
+    useLandingDraftStore.getState().setDraftContent(
+      draftId ?? "",
+      {
+        type: "doc",
+        content: [
+          ...(pendingContent?.content ?? []),
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Project pending paste" }],
+          },
+        ],
+      },
+      null,
+    );
     await waitFor(() => {
       expect(desktopPatches.length).toBeGreaterThan(0);
     });
-    const latestDesktop = desktopPatches.at(-1)?.landingDrafts?.[0]?.content;
+    const latestDesktop = latestProjectedContent(desktopPatches);
     expect(serializedHasStringB64(JSON.stringify(latestDesktop ?? {}))).toBe(
       false,
     );
-    expect(JSON.stringify(latestDesktop ?? {})).not.toContain(
-      "imageAttachment",
-    );
+    expect(JSON.stringify(latestDesktop)).toContain("Project pending paste");
+    expect(JSON.stringify(latestDesktop)).not.toContain("imageAttachment");
 
     // Submit stays gated while ingest is in flight (across the flip).
     await waitFor(() => {
@@ -839,7 +849,7 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
 
     // Desktop projection after settle is hash-only (no string b64 payload).
     await waitFor(() => {
-      const projected = desktopPatches.at(-1)?.landingDrafts?.[0]?.content;
+      const projected = latestProjectedContent(desktopPatches);
       const text = JSON.stringify(projected ?? {});
       expect(text).toContain(hash1);
       expect(text).toContain(hash2);
@@ -1002,7 +1012,7 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     });
 
     // Desktop projection strips the pending node entirely.
-    const outbound = desktopPatches.at(-1)?.landingDrafts?.[0]?.content;
+    const outbound = latestProjectedContent(desktopPatches);
     expect(serializedHasStringB64(JSON.stringify(outbound ?? {}))).toBe(false);
     expect(JSON.stringify(outbound ?? {})).not.toContain("imageAttachment");
   });
@@ -1822,6 +1832,19 @@ function emptyDoc(): JsonContent {
 }
 
 /** True when any image atom carries a non-null string `b64content` payload. */
+function latestProjectedContent(
+  patches: readonly DesktopPerWindowStatePatch[],
+) {
+  for (const patch of [...patches].reverse()) {
+    for (const edit of [...(patch.landingDraftEdits ?? [])].reverse()) {
+      if (edit.kind === "create") return edit.draft.content;
+      if (edit.kind === "set" && edit.fields.content !== undefined)
+        return edit.fields.content;
+    }
+  }
+  throw new Error("No draft content was projected");
+}
+
 function serializedHasStringB64(serialized: string | null): boolean {
   if (serialized === null) return false;
   // Match only real base64 payloads, not the `"b64content":null` attr that a

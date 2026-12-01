@@ -1,5 +1,8 @@
 import {
   accountPreferencesServedByMainProcess,
+  accountWriteLifetimeCurrent,
+  captureAccountWriteLifetime,
+  type AccountWriteLifetime,
   boundAccountPreferences,
 } from "@/lib/persist/preference-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -259,9 +262,16 @@ function landingRunOwnerIsCurrent(
   );
 }
 
+interface PendingLandingPick {
+  readonly settings: ChatRunSettings;
+  readonly followsDefault: boolean;
+  readonly lifetime: AccountWriteLifetime;
+}
+
 export function LandingComposer(props: LandingComposerProps) {
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const createdUnboundDraftIdRef = useRef<string | null>(null);
+  const unboundRunPick = useRef<PendingLandingPick | null>(null);
   const [pickerStore] = useState(() => createComposerPickerStore());
   // The composer's PLACEMENT: its own
   // window-keyed surface pin, or the effective host while it follows. Not the
@@ -443,17 +453,21 @@ export function LandingComposer(props: LandingComposerProps) {
     resolvedHostId,
     seedUnseededDraft,
   ]);
-  const setDraftAccountFollowsDefault = useLandingDraftStore(
-    (state) => state.setDraftAccountFollowsDefault,
+  const setDraftRunSelection = useLandingDraftStore(
+    (state) => state.setDraftRunSelection,
   );
   const handleToolbarSettingsChange = useCallback(
     (settings: ChatRunSettings, accountChosen: boolean) => {
       setGlobalRunSettings(activeHostId, settings, Date.now());
       if (draftId !== null) {
-        setDraftSettings(draftId, settings);
-        setDraftAccountFollowsDefault(draftId, !accountChosen);
+        setDraftRunSelection(draftId, settings, !accountChosen);
+      } else if (seedAccountId !== undefined) {
+        unboundRunPick.current = {
+          settings,
+          followsDefault: !accountChosen,
+          lifetime: captureAccountWriteLifetime(),
+        };
       }
-      // Only shells carrying settings in the draft need to publish this edit.
       if (seedAccountId === undefined) authority.noteEdit();
     },
     [
@@ -461,8 +475,7 @@ export function LandingComposer(props: LandingComposerProps) {
       seedAccountId,
       authority,
       draftId,
-      setDraftAccountFollowsDefault,
-      setDraftSettings,
+      setDraftRunSelection,
       setGlobalRunSettings,
     ],
   );
@@ -918,21 +931,35 @@ export function LandingComposer(props: LandingComposerProps) {
     // key the parent already mounted under (no editor remount). Falls back
     // to a fresh id when the caller has not pre-minted one.
     const toolbar = toolbarStore.getState();
-    const createdDraftId = useLandingDraftStore.getState().createDraftWithId(
-      props.pendingCreateId ?? uuidv4(),
-      landingMintedDraftSettings(
-        toolbar,
-        useComposerRunSettingsStore
-          .getState()
-          // The composer's own resolved placement host - not the app
-          // binding: the seed should describe the machine this draft
-          // will create on.
-          .getGlobalRunSettings(activeHostId),
-      ),
+    const store = useLandingDraftStore.getState();
+    const id = props.pendingCreateId ?? uuidv4();
+    const desktop = accountPreferencesServedByMainProcess();
+    const createdDraftId = store.createDraftWithId(
+      id,
+      desktop
+        ? null
+        : landingMintedDraftSettings(
+            toolbar,
+            useComposerRunSettingsStore
+              .getState()
+              .getGlobalRunSettings(activeHostId),
+          ),
     );
-    useLandingDraftStore
-      .getState()
-      .setDraftAccountFollowsDefault(createdDraftId, !toolbar.accountChosen);
+    if (desktop) {
+      const pick = unboundRunPick.current;
+      if (pick !== null && accountWriteLifetimeCurrent(pick.lifetime))
+        store.setDraftRunSelection(
+          createdDraftId,
+          pick.settings,
+          pick.followsDefault,
+        );
+      unboundRunPick.current = null;
+    } else {
+      store.setDraftAccountFollowsDefault(
+        createdDraftId,
+        !toolbar.accountChosen,
+      );
+    }
     // Keep the workspace aligned with the caller's captured placement, which
     // supplied the settings above, before accepting a submit.
     useLandingDraftStore

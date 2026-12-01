@@ -125,7 +125,10 @@ import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
 import { useComposerPendingImageIngest } from "@/hooks/composer/use-composer-pending-image-ingest";
 import { useWorkspaceMentionRoots } from "@/hooks/composer/use-workspace-mention-roots";
 import { useEpicAttachmentBytesPresence } from "@/lib/attachments/use-attachment-blob-src";
-import { hasLandingImageBytes } from "@/lib/composer/landing-image-store";
+import {
+  hasLandingImageBytes,
+  landingImageWithheld,
+} from "@/lib/composer/landing-image-store";
 import { useChatAttachmentByteReader } from "@/lib/attachments/use-chat-image-fetcher";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { resolveDraftImageBytes } from "@/lib/drafts/resolve-draft-image-bytes";
@@ -784,14 +787,13 @@ function InlineUserMessageEditor({
   // hold it" as "these bytes do not exist". It is partial availability, never
   // provenance.
   //
-  // `null` before the snapshot loads is preserved rather than collapsed into a
-  // permissive predicate: that is the paste handler's own "do not filter at
-  // all" signal, and it is what this surface has always passed while the
-  // replica is unknown.
+  // Before the snapshot loads nothing is filtered, except a hash a draft
+  // image collection may be deleting.
   const hasPastedImageBytes = useMemo(
     () =>
       epicImagePresence === null
-        ? null
+        ? (hash: string) =>
+            hasLandingImageBytes(hash) || !landingImageWithheld(hash)
         : (hash: string) =>
             hasLandingImageBytes(hash) || epicImagePresence(hash),
     [epicImagePresence],

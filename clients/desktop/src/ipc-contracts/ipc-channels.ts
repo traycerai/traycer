@@ -236,6 +236,14 @@ export const RunnerHostInvoke = {
   perWindowStateCapabilities: "runnerHost:windows:perWindowState:capabilities",
   perWindowStateUpdate: "runnerHost:windows:perWindowState:update",
   perWindowStateClear: "runnerHost:windows:perWindowState:clear",
+  draftImagesPut: "runnerHost:draftImages:put",
+  draftImagesGet: "runnerHost:draftImages:get",
+  draftImagesList: "runnerHost:draftImages:list",
+  draftImagesImportedPartitions: "runnerHost:draftImages:importedPartitions",
+  draftImagesMarkImported: "runnerHost:draftImages:markImported",
+  draftImagesClear: "runnerHost:draftImages:clear",
+  draftImagesCollect: "runnerHost:draftImages:collect",
+  draftImagesAnswer: "runnerHost:draftImages:answer",
   authSessionGet: "runnerHost:windows:authSession:get",
   authSessionReadAccountRetirements:
     "runnerHost:authSession:readAccountRetirements",
@@ -323,6 +331,7 @@ export const RunnerHostInvoke = {
   desktopStateSetPins: "runnerHost:desktopState:setPins",
   desktopStateSetClearTime: "runnerHost:desktopState:setClearTime",
   desktopStateMarkSeen: "runnerHost:desktopState:markSeen",
+  desktopStateAwaitDurable: "runnerHost:desktopState:awaitDurable",
   desktopStateClear: "runnerHost:desktopState:clear",
   desktopStateAdmission: "runnerHost:desktopState:admission",
   desktopStateLoadAccount: "runnerHost:desktopState:loadAccount",
@@ -585,6 +594,9 @@ export const RunnerHostEvent = {
   epicVisibilityChange: "runnerHost:event:windows:epicVisibility:change",
   windowVisibilityChange: "runnerHost:event:windows:windowVisibility:change",
   perWindowStateChange: "runnerHost:event:windows:perWindowState:change",
+  draftImagesPrepare: "runnerHost:event:draftImages:prepare",
+  draftImagesSettled: "runnerHost:event:draftImages:settled",
+  draftImagesCleared: "runnerHost:event:draftImages:cleared",
   authSessionChange: "runnerHost:event:windows:authSession:change",
   /**
    * Display of an interactive attempt. Not a session change: main relays it

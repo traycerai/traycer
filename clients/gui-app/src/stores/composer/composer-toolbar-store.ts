@@ -376,6 +376,40 @@ export function createComposerToolbarStore(
   };
   return createStore<ComposerToolbarStoreState>((set, get) => {
     let pendingSettingsLifetime: AccountWriteLifetime | null = null;
+    let keptPickLifetime: AccountWriteLifetime | null = null;
+    const settleKeptPick = (
+      state: ComposerToolbarStoreState,
+      input: {
+        readonly pickedNow: boolean;
+        readonly keepsUnavailablePick: boolean;
+        readonly values: ComposerToolbarValues;
+        readonly derived: ComposerToolbarDerived;
+      },
+    ): { readonly pending: boolean; readonly publish: () => void } => {
+      if (input.pickedNow) {
+        keptPickLifetime =
+          pendingSettingsLifetime ?? captureAccountWriteLifetime();
+      }
+      const lifetime = keptPickLifetime;
+      const owed =
+        input.pickedNow ||
+        (state.keptPickUnwritten && input.keepsUnavailablePick);
+      const settings = owed
+        ? keptPickSettings(input.values, input.derived)
+        : null;
+      const pending = owed && settings === null;
+      if (!pending) keptPickLifetime = null;
+      return {
+        pending,
+        publish: () => {
+          if (settings !== null && lifetime !== null) {
+            applyAccountWrite(lifetime, () =>
+              state.onShownPickKept?.(settings),
+            );
+          }
+        },
+      };
+    };
     const publishDeferredSettings = (
       state: ComposerToolbarStoreState,
       derived: ComposerToolbarDerived,
@@ -563,6 +597,7 @@ export function createComposerToolbarStore(
           policyFor(state),
         );
         pendingSettingsLifetime = null;
+        keptPickLifetime = null;
         set({
           seedKey,
           values,
@@ -611,14 +646,12 @@ export function createComposerToolbarStore(
             release: emit,
             account: presentedAccount(state),
           });
-        // Owed only while a stage keeps it: once one leaves, this host presents
-        // the pick again and nothing here is the person's to write.
-        const keptPickOwed =
-          kept !== null ||
-          (state.keptPickUnwritten && catalog.keepsUnavailablePick);
-        const keptSettings = keptPickOwed
-          ? keptPickSettings(releasedValues, releasedDerived)
-          : null;
+        const keptWrite = settleKeptPick(state, {
+          pickedNow: kept !== null,
+          keepsUnavailablePick: catalog.keepsUnavailablePick,
+          values: releasedValues,
+          derived: releasedDerived,
+        });
         const lifetime = pendingSettingsLifetime;
         if (emit || kept !== null) pendingSettingsLifetime = null;
         set({
@@ -629,10 +662,10 @@ export function createComposerToolbarStore(
           // Only an emit clears the deferred flag; a silent push leaves it as-is.
           pendingSettingsEmit:
             emit || kept !== null ? false : state.pendingSettingsEmit,
-          keptPickUnwritten: keptPickOwed && keptSettings === null,
+          keptPickUnwritten: keptWrite.pending,
         });
         if (emit) publishDeferredSettings(state, releasedDerived, lifetime);
-        if (keptSettings !== null) state.onShownPickKept?.(keptSettings);
+        keptWrite.publish();
       },
 
       setOnSettingsChange: (onSettingsChange) => {

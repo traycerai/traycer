@@ -51,7 +51,7 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
     const windowId = bridge.resolveSenderWindowId(event);
     return windowId === null
       ? createEmptyPerWindowSnapshot()
-      : bridge.perWindowState.get(windowId);
+      : bridge.perWindowState.landingProjection(windowId);
   });
 
   bridge.handleInvoke(RunnerHostInvoke.perWindowStateCapabilities, () =>

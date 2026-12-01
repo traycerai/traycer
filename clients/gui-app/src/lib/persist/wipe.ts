@@ -12,8 +12,8 @@ import {
 // later ticket) resolves the desktop bridge, capability-probes the host `clear`
 // RPC, and passes it in. The util only orchestrates the destructive sequence:
 //
-//   1. Drain + clear           — first drain any pending debounced projection
-//      push (so the unload-time flush can't resurrect the snapshot we're about
+//   1. Drain + clear           — first drain any pending projection push
+//      (so the unload-time flush can't resurrect the snapshot we're about
 //      to clear), then run the authoritative host `clear` RPC. On a shell
 //      without the RPC the drain IS the degraded fallback; in web mode the
 //      caller passes `null` and the flush no-ops.
@@ -24,7 +24,7 @@ import {
 //      sessionStorage. Auth and every other `traycer.` key survive.
 //   4. Drop renderer dbs       — delete every per-window IndexedDB partition
 //      for pasted image bytes, their measured sizes and file-edit recovery
-//      drafts, plus the
+//      drafts, the desktop main process's draft images, plus the
 //      app-global legacy stash database the drafts migration reads, so wiped
 //      state doesn't leak draft bytes. Enumeration is Chromium-only;
 //      absent → no-op.
@@ -42,6 +42,7 @@ import {
   APPEARANCE_DB_NAME,
   clearAppearanceCache,
 } from "@/lib/appearance/appearance-cache";
+import { desktopDraftImages } from "@/lib/composer/draft-images-bridge";
 import { flushActiveDesktopPerWindowProjection } from "@/lib/windows/per-window-projection-debounce";
 import { stopBotBoxDraftWrites } from "@/lib/bots/bot-box-draft-storage";
 import { drainDesktopTabsPersistence } from "@/stores/tabs/desktop-tabs-persistence";
@@ -231,8 +232,8 @@ export async function clearAllPersistedStores(args: {
   appLogger.info("[persist] clearing local GUI state", {
     hasHostClear: args.hostClear !== null,
   });
-  // 1. Drain any pending debounced projection push FIRST. This flushes it to
-  //    the host and clears `pendingPatch`, so the beforeunload/pagehide flush
+  // 1. Drain any pending projection push FIRST. This flushes it to the host
+  //    and leaves nothing owed, so the beforeunload/pagehide flush
   //    fired during the reload below can't re-push pre-wipe state and re-create
   //    the snapshot we're about to clear.
   await flushActiveDesktopPerWindowProjection();
@@ -311,6 +312,15 @@ export async function clearAllPersistedStores(args: {
   // Fences queued replica writes before its database is deleted below.
   await viewReplicaStore.evict({ kind: "identity-retired" });
   await deleteRendererDatabases();
+  // Desktop keeps draft images in the main process; they go with the
+  // partitions above, best-effort like them.
+  await desktopDraftImages()
+    ?.clear()
+    .catch((error: unknown) => {
+      appLogger.warn("[persist] draft images clear failed", {
+        error: describeLogError(error),
+      });
+    });
 
   // 5. Reload last.
   appLogger.info("[persist] local GUI state clear complete - reloading", {});

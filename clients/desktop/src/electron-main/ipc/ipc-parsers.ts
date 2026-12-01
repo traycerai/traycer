@@ -1,8 +1,10 @@
+import { landingDraftLineageEditSchema } from "@traycer-clients/shared/landing-draft-lineage";
 import {
   ARTIFACT_OBJECT_SPAN_BYTES,
   type SandboxArtifactReply,
 } from "../../ipc-contracts/sandbox-artifact-types";
 import { log } from "../app/logger";
+import type { DraftImagePrepareReply } from "../../ipc-contracts/draft-image-types";
 import type {
   DesktopTrayEpic,
   DesktopTrayIndicatorState,
@@ -22,6 +24,7 @@ import type {
 import {
   parseJsonRecord,
   parseJsonValue,
+  parseLandingDraft,
   parseLandingDrafts,
 } from "../../ipc-contracts/window-state-parsers";
 import type {
@@ -371,6 +374,19 @@ export function parsePerWindowStatePatch(value: unknown): PerWindowStatePatch {
       canvasByTabId: parseJsonRecord(obj.canvasByTabId),
     });
   }
+  if (Array.isArray(obj.landingDraftEdits)) {
+    Object.assign(patch, {
+      landingDraftEdits: parseLandingDraftEdits(obj.landingDraftEdits),
+    });
+  }
+  if (Array.isArray(obj.landingLineageEdits)) {
+    Object.assign(patch, {
+      landingLineageEdits: obj.landingLineageEdits.flatMap((item) => {
+        const parsed = landingDraftLineageEditSchema.safeParse(item);
+        return parsed.success ? [parsed.data] : [];
+      }),
+    });
+  }
   if ("landingDrafts" in obj) {
     Object.assign(patch, {
       landingDrafts: parseLandingDrafts(obj.landingDrafts),
@@ -395,6 +411,35 @@ export function parsePerWindowStatePatch(value: unknown): PerWindowStatePatch {
     });
   }
   return patch;
+}
+
+function parseLandingDraftEdits(
+  values: readonly unknown[],
+): NonNullable<PerWindowStatePatch["landingDraftEdits"]> {
+  return values.flatMap<
+    NonNullable<PerWindowStatePatch["landingDraftEdits"]>[number]
+  >((value) => {
+    if (value === null || typeof value !== "object") return [];
+    if ("kind" in value && value.kind === "create" && "draft" in value) {
+      const draft = parseLandingDraft(value.draft);
+      return draft === null ? [] : [{ kind: "create", draft }];
+    }
+    if (
+      !("kind" in value) ||
+      !("draftId" in value) ||
+      typeof value.draftId !== "string" ||
+      !("ownershipEpoch" in value) ||
+      (value.ownershipEpoch !== null &&
+        typeof value.ownershipEpoch !== "string")
+    )
+      return [];
+    const { draftId, ownershipEpoch } = value;
+    if (value.kind === "remove")
+      return [{ kind: "remove", draftId, ownershipEpoch }];
+    if (value.kind !== "set" || !("fields" in value)) return [];
+    const fields = parseJsonRecord(value.fields);
+    return [{ kind: "set", draftId, ownershipEpoch, fields }];
+  });
 }
 
 export function parsePerWindowEpicTabs(
@@ -932,4 +977,36 @@ export function parseSandboxArtifactReply(
     totalBytes: record.totalBytes,
     mediaType: record.mediaType,
   };
+}
+
+/** A renderer's draft image bytes; the store checks their size and hash. */
+export function parseDraftImageBytes(value: unknown): Uint8Array {
+  if (
+    !ArrayBuffer.isView(value) ||
+    Object.prototype.toString.call(value) !== "[object Uint8Array]"
+  ) {
+    throw new Error("draft image bytes must be a Uint8Array");
+  }
+  return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+}
+
+/** A window's answer to a collection poll. Anything unreadable is "unknown". */
+export function parseDraftImagePrepareReply(
+  value: unknown,
+): DraftImagePrepareReply {
+  if (value === null || typeof value !== "object") {
+    throw new Error("draft image answer must be an object");
+  }
+  const id: unknown = Reflect.get(value, "id");
+  const rooted: unknown = Reflect.get(value, "rooted");
+  if (typeof id !== "number" || !Number.isSafeInteger(id)) {
+    throw new Error("draft image answer has no poll id");
+  }
+  if (
+    Array.isArray(rooted) &&
+    rooted.every((hash): hash is string => typeof hash === "string")
+  ) {
+    return { id, rooted };
+  }
+  return { id, rooted: null };
 }

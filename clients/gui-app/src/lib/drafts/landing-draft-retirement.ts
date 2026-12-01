@@ -11,7 +11,6 @@ const retirementSchema = z.object({
   // own (a foreign row deleted here), not a `drafts.delete`. Receipts
   // written before the field existed are deletes.
   retract: z.boolean().default(false),
-  runSettingsKey: z.string().optional(),
 });
 
 interface LandingDraftRetirement {
@@ -19,7 +18,6 @@ interface LandingDraftRetirement {
   readonly pendingDelete: boolean;
   readonly ownerResolved: boolean;
   readonly retract: boolean;
-  readonly runSettingsKey?: string | undefined;
 }
 
 // Desktop disables the landing store's localStorage persistence. Keep its
@@ -140,21 +138,6 @@ export function landingDraftIsRetired(draftId: string): boolean {
   return readRetirement(draftId) !== undefined;
 }
 
-export function rememberRetiredLandingDraftRunSettingsKey(
-  draftId: string,
-  key: string,
-): void {
-  const receipt = readRetirement(draftId);
-  if (receipt !== undefined && receipt.runSettingsKey !== key)
-    writeRetirement(draftId, { ...receipt, runSettingsKey: key });
-}
-
-export function retiredLandingDraftRunSettingsKey(
-  draftId: string,
-): string | undefined {
-  return readRetirement(draftId)?.runSettingsKey;
-}
-
 export function pendingLandingDraftDeleteHostId(
   draftId: string,
 ): string | null {
@@ -194,133 +177,4 @@ export function resetLandingDraftRetirementsForTests(): void {
     window.localStorage.removeItem(retirementKey(draftId));
   }
   volatileRetirements.clear();
-}
-
-// A host delete can lead or follow a replacement from another session.
-// Keep unresolved host deletes for one day. A known successor protects the
-// logical key even after that window, until its own row is deleted.
-const DRAFT_RETENTION_MS = 24 * 60 * 60 * 1000;
-const runSettingsPrefix = `${persistKey(STORE_KEYS.landingDraftRunSettingsRetirement)}:`;
-const runSettingsLifetimeSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("live"), draftIds: z.array(z.string()) }),
-  z.object({ kind: z.literal("host-delete"), expiresAt: z.number() }),
-  z.object({ kind: z.literal("local-delete"), expiresAt: z.number() }),
-]);
-type RunSettingsLifetime = z.infer<typeof runSettingsLifetimeSchema>;
-const volatileRunSettingsLifetimes = new Map<string, RunSettingsLifetime>();
-
-function runSettingsStorageKey(key: string): string {
-  return `${runSettingsPrefix}${encodeURIComponent(key)}`;
-}
-
-export function isLandingDraftRunSettingsRetirementKey(
-  key: string | null,
-): boolean {
-  return key?.startsWith(runSettingsPrefix) === true;
-}
-
-function readRunSettingsLifetime(key: string): RunSettingsLifetime | undefined {
-  const fallback = volatileRunSettingsLifetimes.get(key);
-  if (fallback !== undefined) return fallback;
-  try {
-    const value = window.localStorage.getItem(runSettingsStorageKey(key));
-    if (value === null) return undefined;
-    const parsed: unknown = JSON.parse(value);
-    if (typeof parsed === "number" && Number.isFinite(parsed))
-      return { kind: "local-delete", expiresAt: parsed };
-    const result = runSettingsLifetimeSchema.safeParse(parsed);
-    return result.success ? result.data : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function writeRunSettingsLifetime(
-  key: string,
-  lifetime: RunSettingsLifetime | undefined,
-): void {
-  try {
-    const storageKey = runSettingsStorageKey(key);
-    if (lifetime === undefined) window.localStorage.removeItem(storageKey);
-    else window.localStorage.setItem(storageKey, JSON.stringify(lifetime));
-    volatileRunSettingsLifetimes.delete(key);
-  } catch {
-    if (lifetime === undefined) volatileRunSettingsLifetimes.delete(key);
-    else volatileRunSettingsLifetimes.set(key, lifetime);
-  }
-}
-
-export function landingDraftRunSettingsAreRetired(key: string): boolean {
-  const lifetime = readRunSettingsLifetime(key);
-  return (
-    lifetime !== undefined &&
-    lifetime.kind !== "live" &&
-    lifetime.expiresAt <= Date.now()
-  );
-}
-
-export function rememberLandingDraftRunSettingsSuccessor(
-  key: string,
-  previousId: string,
-  nextId: string,
-): void {
-  const lifetime = readRunSettingsLifetime(key);
-  if (lifetime?.kind === "local-delete") return;
-  const others = lifetime?.kind === "live" ? lifetime.draftIds : [];
-  if (others.includes(nextId) && !others.includes(previousId)) return;
-  const draftIds = Array.from(
-    new Set([...others.filter((id) => id !== previousId), nextId]),
-  );
-  writeRunSettingsLifetime(key, { kind: "live", draftIds });
-}
-
-export function retireLandingDraftRunSettings(
-  key: string,
-  draftId: string,
-  cause: "local-delete" | "host-delete",
-): void {
-  const lifetime = readRunSettingsLifetime(key);
-  if (lifetime?.kind === "local-delete") return;
-  if (lifetime?.kind === "host-delete" && cause === "host-delete") return;
-  if (lifetime?.kind === "live") {
-    if (!lifetime.draftIds.includes(draftId)) return;
-    const draftIds = lifetime.draftIds.filter((id) => id !== draftId);
-    if (draftIds.length > 0) {
-      writeRunSettingsLifetime(key, { kind: "live", draftIds });
-      return;
-    }
-  }
-  const expiresAt =
-    cause === "host-delete" ? Date.now() + DRAFT_RETENTION_MS : 0;
-  writeRunSettingsLifetime(key, { kind: cause, expiresAt });
-}
-
-export function deferLandingDraftRunSettingsRetirement(
-  key: string,
-  draftId: string,
-): {
-  readonly cancel: () => void;
-  readonly restore: (nextId: string) => void;
-  readonly finish: () => void;
-} {
-  const previous = readRunSettingsLifetime(key);
-  const otherRows =
-    previous?.kind === "live" && previous.draftIds.some((id) => id !== draftId);
-  const expiresAt = Date.now() + DRAFT_RETENTION_MS;
-  if (!otherRows)
-    writeRunSettingsLifetime(key, { kind: "local-delete", expiresAt });
-  const settle = (latest: RunSettingsLifetime | undefined): void => {
-    const lifetime = readRunSettingsLifetime(key);
-    if (lifetime?.kind === "local-delete" && lifetime.expiresAt === expiresAt)
-      writeRunSettingsLifetime(key, latest);
-  };
-  return {
-    cancel: () => settle(previous),
-    restore: (nextId) => {
-      if (otherRows)
-        rememberLandingDraftRunSettingsSuccessor(key, draftId, nextId);
-      else settle({ kind: "live", draftIds: [nextId] });
-    },
-    finish: () => settle({ kind: "local-delete", expiresAt: 0 }),
-  };
 }

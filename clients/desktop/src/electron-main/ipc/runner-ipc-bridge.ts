@@ -88,18 +88,15 @@ import {
   type VerifiedDesktopAuthSessionSnapshot,
 } from "../auth/desktop-auth-session";
 import {
-  createEmptyPerWindowSnapshot,
-  PER_WINDOW_STATE_CAPABILITIES,
+  PerWindowState,
   type PerWindowStateChange,
 } from "../windows/per-window-state";
+import type { LandingPreferenceWindows } from "../windows/legacy-landing-picks";
 import {
   isMruFallbackMenuCommand,
   readSenderWebContentsId,
 } from "./ipc-parsers";
-import {
-  uniqueLandingDrafts,
-  uniquePerWindowTabs,
-} from "./landing-draft-helpers";
+import { uniquePerWindowTabs } from "./landing-draft-helpers";
 import {
   findWindowIdForOpenArtifact,
   findWindowIdForOpenChat,
@@ -144,6 +141,8 @@ import { SessionRecordings } from "../soundtrack/session-recordings";
 import { registerAppUpdateIpc } from "./app-update-ipc";
 import { registerGlobalShortcutsIpc } from "./global-shortcuts-ipc";
 import { registerDesktopStateIpc } from "./desktop-state-ipc";
+import { registerDraftImagesIpc } from "./draft-images-ipc";
+import type { DraftImageStore } from "../draft-images/draft-image-store";
 import type { DesktopStateAdmissions } from "../desktop-state/desktop-state-admissions";
 import type { DesktopStateService } from "../desktop-state/desktop-state-service";
 import { registerZoomIpc } from "./zoom-ipc";
@@ -214,7 +213,7 @@ export type IpcWindowRegistryEvent = "change" | "geometry";
 export interface IpcWindowRegistry {
   create(options: {
     readonly initialRoute: string | null;
-    readonly beforeLoad: ((windowId: string) => void) | null;
+    readonly beforeLoad: ((windowId: string) => void | Promise<void>) | null;
   }): Promise<string>;
   closeById(windowId: string): Promise<void>;
   forceCloseById(windowId: string): Promise<void>;
@@ -252,7 +251,13 @@ export interface IpcEpicWindowOwnership {
   off(event: "change", listener: IpcOwnershipChangeListener): void;
 }
 
-export interface IpcPerWindowState {
+export interface IpcPerWindowState
+  extends
+    LandingPreferenceWindows,
+    Pick<
+      PerWindowState,
+      "landingProjection" | "moveLandingDraft" | "rollbackLandingDraftMove"
+    > {
   get(windowId: string): PerWindowSnapshot;
   capabilities(): PerWindowStateCapabilities;
   update(
@@ -804,7 +809,7 @@ export class RunnerIpcBridge {
     } else {
       this.windowRegistry = new SingleWindowRegistry(options.window);
       this.ownership = new NullEpicWindowOwnership();
-      this.perWindowState = new NullPerWindowState();
+      this.perWindowState = new PerWindowState(null);
       this.authSession = new DesktopAuthSession();
       this.support = new NullSupportService();
       this.zoomController = options.zoomController ?? new NullZoomController();
@@ -836,6 +841,15 @@ export class RunnerIpcBridge {
     accounts: DesktopStateAdmissions,
   ): void {
     registerDesktopStateIpc(this, service, accounts);
+  }
+
+  /**
+   * The draft image store (`registerDraftImagesIpc`). Separate from `install`
+   * for the reason `installDesktopState` is; startup calls it before any
+   * window loads.
+   */
+  installDraftImages(store: DraftImageStore): void {
+    registerDraftImagesIpc(this, store);
   }
 
   install(): void {
@@ -1875,76 +1889,6 @@ class NullEpicWindowOwnership implements IpcEpicWindowOwnership {
   on(_event: "change", _listener: IpcOwnershipChangeListener): void {}
 
   off(_event: "change", _listener: IpcOwnershipChangeListener): void {}
-}
-
-class NullPerWindowState implements IpcPerWindowState {
-  private readonly snapshots = new Map<string, PerWindowSnapshot>();
-
-  get(windowId: string): PerWindowSnapshot {
-    return this.snapshots.get(windowId) ?? createEmptyPerWindowSnapshot();
-  }
-
-  capabilities(): PerWindowStateCapabilities {
-    // Shared with the real store: the renderer handshake must not see a
-    // different feature set depending on which implementation backs the bridge.
-    return PER_WINDOW_STATE_CAPABILITIES;
-  }
-
-  update(
-    windowId: string,
-    patch: PerWindowStatePatch,
-  ): PerWindowStateUpdateAcknowledgement {
-    const current = this.get(windowId);
-    const landingDrafts =
-      "landingDrafts" in patch
-        ? uniqueLandingDrafts(patch.landingDrafts ?? [])
-        : uniqueLandingDrafts(current.landingDrafts);
-    const activeLandingDraftId =
-      "activeLandingDraftId" in patch
-        ? (patch.activeLandingDraftId ?? null)
-        : current.activeLandingDraftId;
-    const next: PerWindowSnapshot = {
-      revision: (current.revision ?? 0) + 1,
-      epicTabs:
-        "epicTabs" in patch
-          ? uniquePerWindowTabs(patch.epicTabs ?? [])
-          : uniquePerWindowTabs(current.epicTabs),
-      activeTabId:
-        "activeTabId" in patch
-          ? (patch.activeTabId ?? null)
-          : current.activeTabId,
-      canvasByTabId:
-        "canvasByTabId" in patch
-          ? { ...current.canvasByTabId, ...(patch.canvasByTabId ?? {}) }
-          : current.canvasByTabId,
-      landingDrafts,
-      activeLandingDraftId,
-      tabStripLayout:
-        "tabStripLayout" in patch
-          ? (patch.tabStripLayout ?? null)
-          : current.tabStripLayout,
-      activeRoute:
-        "activeRoute" in patch
-          ? (patch.activeRoute ?? null)
-          : current.activeRoute,
-    };
-    this.snapshots.set(windowId, next);
-    return { capabilities: this.capabilities(), revision: next.revision ?? 0 };
-  }
-
-  clear(windowId: string): void {
-    this.snapshots.delete(windowId);
-  }
-
-  on(
-    _event: "change",
-    _listener: (change: PerWindowStateChange) => void,
-  ): void {}
-
-  off(
-    _event: "change",
-    _listener: (change: PerWindowStateChange) => void,
-  ): void {}
 }
 
 class NullSupportService implements IpcSupportService {

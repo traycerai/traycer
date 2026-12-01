@@ -155,6 +155,9 @@ export function parseLandingDraft(
     ...(typeof obj.workspaceSeedPending === "boolean"
       ? { workspaceSeedPending: obj.workspaceSeedPending }
       : {}),
+    ...(typeof obj.ownershipEpoch === "string" && obj.ownershipEpoch.length > 0
+      ? { ownershipEpoch: obj.ownershipEpoch }
+      : {}),
     ...(typeof obj.runSettingsKey === "string" && obj.runSettingsKey.length > 0
       ? { runSettingsKey: obj.runSettingsKey }
       : {}),

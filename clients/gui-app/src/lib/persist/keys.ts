@@ -345,11 +345,6 @@ export const PERSIST_STORES = [
     leaf: "landing-draft-retirement",
     kind: "scoped",
   },
-  {
-    camelName: "landingDraftRunSettingsRetirement",
-    leaf: "landing-draft-run-settings-retirement",
-    kind: "scoped",
-  },
 
   // ── Static zustand stores (34) ───────────────────────────────────────────
   { camelName: "onboarding", leaf: "onboarding", kind: "static" },

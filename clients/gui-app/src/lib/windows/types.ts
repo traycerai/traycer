@@ -1,3 +1,8 @@
+import type { LandingDraftProjectionEdit } from "@traycer-clients/shared/landing-draft-projection";
+import type {
+  LandingDraftLineage,
+  LandingDraftLineageEdit,
+} from "@traycer-clients/shared/landing-draft-lineage";
 import type {
   RendererAccountRetirement,
   RendererAccountRetirementStatus,
@@ -75,6 +80,7 @@ export interface DesktopPerWindowStateUpdateAcknowledgement {
 
 export interface DesktopPerWindowLandingDraft {
   readonly id: string;
+  readonly ownershipEpoch?: string;
   /**
    * Full editor JSON (hash-only image nodes, no base64). Crosses the IPC
    * boundary as opaque `DesktopJsonValue`; validated on parse, not via casts.
@@ -107,6 +113,8 @@ export interface DesktopPerWindowLandingDraft {
 
 export interface DesktopPerWindowSnapshot {
   readonly revision?: number;
+  readonly landingDraftLineage?: LandingDraftLineage;
+  readonly landingDraftLineageOnly?: boolean;
   readonly epicTabs: readonly DesktopPerWindowEpicViewTab[];
   readonly activeTabId: string | null;
   readonly canvasByTabId: Readonly<Record<string, DesktopJsonValue>>;
@@ -120,6 +128,8 @@ export interface DesktopPerWindowStatePatch {
   readonly epicTabs?: readonly DesktopPerWindowEpicViewTab[];
   readonly activeTabId?: string | null;
   readonly canvasByTabId?: Readonly<Record<string, DesktopJsonValue>>;
+  readonly landingLineageEdits?: readonly LandingDraftLineageEdit[];
+  readonly landingDraftEdits?: readonly LandingDraftProjectionEdit<DesktopPerWindowLandingDraft>[];
   readonly landingDrafts?: readonly DesktopPerWindowLandingDraft[];
   readonly activeLandingDraftId?: string | null;
   readonly tabStripLayout?: DesktopJsonValue | null;

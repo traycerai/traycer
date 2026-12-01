@@ -1,7 +1,3 @@
-import {
-  isLandingDraftRunSettingsRetirementKey,
-  landingDraftRunSettingsAreRetired,
-} from "@/lib/drafts/landing-draft-retirement";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { profileBindingsEqual } from "@traycer/protocol/host/provider-profile-inheritance";
 import {
@@ -105,8 +101,7 @@ export function selectLandingDraftRunSelection(
   draftId: string | null,
 ): LandingDraftRunSelection | null {
   return draftId !== null &&
-    Object.hasOwn(state.landingRunSettingsByDraftId, draftId) &&
-    !landingDraftRunSettingsAreRetired(draftId)
+    Object.hasOwn(state.landingRunSettingsByDraftId, draftId)
     ? state.landingRunSettingsByDraftId[draftId]
     : null;
 }
@@ -120,22 +115,33 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
       legacyEpicRunSettingsByEpicId: {},
       landingRunSettingsByDraftId: {},
       setLandingDraftRunSelection: (draftId, selection) => {
-        if (landingDraftRunSettingsAreRetired(draftId)) return;
-        set((state) => {
-          const current = selectLandingDraftRunSelection(state, draftId);
-          if (
-            current !== null &&
-            current.followsDefault === selection.followsDefault &&
-            sameChatRunSettings(current.settings, selection.settings)
-          )
-            return state;
-          return {
-            landingRunSettingsByDraftId: {
-              ...state.landingRunSettingsByDraftId,
-              [draftId]: { ...selection, settings: { ...selection.settings } },
-            },
-          };
-        });
+        withAccountPreferenceOperation(
+          {
+            kind: "run-draft",
+            draftKey: draftId,
+            settings: selection.settings,
+            followsDefault: selection.followsDefault,
+          },
+          () =>
+            set((state) => {
+              const current = selectLandingDraftRunSelection(state, draftId);
+              if (
+                current !== null &&
+                current.followsDefault === selection.followsDefault &&
+                sameChatRunSettings(current.settings, selection.settings)
+              )
+                return state;
+              return {
+                landingRunSettingsByDraftId: {
+                  ...state.landingRunSettingsByDraftId,
+                  [draftId]: {
+                    ...selection,
+                    settings: { ...selection.settings },
+                  },
+                },
+              };
+            }),
+        );
       },
       setGlobalRunSettings: (hostId, settings, _updatedAt) => {
         if (hostId === null) return;
@@ -299,33 +305,6 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
     },
   ),
 );
-
-export function pruneRetiredLandingDraftRunSettings(): void {
-  const { landingRunSettingsByDraftId } =
-    useComposerRunSettingsStore.getState();
-  const retired = Object.keys(landingRunSettingsByDraftId).filter(
-    landingDraftRunSettingsAreRetired,
-  );
-  if (retired.length === 0) return;
-  const remaining = { ...landingRunSettingsByDraftId };
-  for (const key of retired) delete remaining[key];
-  useComposerRunSettingsStore.setState({
-    landingRunSettingsByDraftId: remaining,
-  });
-}
-
-useComposerRunSettingsStore.persist.onFinishHydration(
-  pruneRetiredLandingDraftRunSettings,
-);
-if (typeof window !== "undefined") {
-  window.addEventListener("storage", (event) => {
-    if (
-      event.newValue !== null &&
-      isLandingDraftRunSettingsRetirementKey(event.key)
-    )
-      pruneRetiredLandingDraftRunSettings();
-  });
-}
 
 function chatRunSettingsModelResolved(settings: ChatRunSettings): boolean {
   return settings.model.length > 0;
