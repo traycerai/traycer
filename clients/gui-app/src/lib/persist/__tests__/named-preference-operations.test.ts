@@ -5,7 +5,10 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesktopStateRecordValue } from "../../../../../desktop/src/ipc-contracts/desktop-state-types";
-import { DesktopStateTestMain } from "./desktop-state-test-bridge";
+import {
+  DesktopStateTestMain,
+  type DesktopStateTestBridge,
+} from "./desktop-state-test-bridge";
 
 const MIRROR_KEY = "traycer-gui-app:composer-mirror-line-seen";
 const FOLDERS_KEY = "traycer-gui-app:workspace-folders";
@@ -14,6 +17,7 @@ const ANNOUNCEMENTS_KEY = "traycer-gui-app:feature-announcements";
 const THEME_KEY = "traycer-gui-app:theme-library";
 const FILE_TREE_KEY = "traycer-gui-app:file-tree";
 const PALETTE_KEY = "traycer-gui-app:command-palette";
+const SETTINGS_KEY = "traycer-gui-app:settings";
 const HOST_ID = "host-1";
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
@@ -52,6 +56,23 @@ async function seed(
     value,
   });
   await main.flush();
+}
+
+/**
+ * A second window whose first open is refused once: it serves defaults and
+ * holds its writes until the open it asks again after 250ms answers.
+ */
+async function openRefusedWindow(
+  main: DesktopStateTestMain,
+): Promise<DesktopStateTestBridge> {
+  vi.resetModules();
+  const storage = await import("@/lib/persist/preference-storage");
+  const bridge = main.openWindow("window-2");
+  vi.spyOn(bridge, "open").mockRejectedValueOnce(
+    new Error("main did not answer the open"),
+  );
+  await storage.openDesktopPreferences(bridge);
+  return bridge;
 }
 
 /** What a fresh main process reads from disk for `key`. */
@@ -376,5 +397,98 @@ describe("named preference operations across windows", () => {
     });
     const state = await reopenedState(main, PALETTE_KEY);
     expect(state.pinnedIds).toEqual(["p1", "p2", "p3", "p4", "p5"]);
+  });
+});
+
+describe("a window whose first open is refused", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    for (const main of mains.splice(0)) await main.close();
+  });
+
+  it("serves defaults, answers no save until it opens, then lands its edits for every window", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    const settingsA = await import("@/stores/settings/settings-store");
+    // A copy an older build left, which this window must never serve.
+    window.localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({ version: 1, state: { theme: "dark" } }),
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await openRefusedWindow(main);
+    const settingsB = await import("@/stores/settings/settings-store");
+    const themesB = await import("@/stores/settings/theme-library-store");
+    expect(settingsB.useSettingsStore.getState().theme).toBe("system");
+
+    settingsB.useSettingsStore.getState().setShowGreeting(false);
+    let answered = false;
+    const saving = themesB.useThemeLibraryStore
+      .getState()
+      .saveTheme(lightTheme("from-b"))
+      .then((saved) => {
+        answered = true;
+        return saved;
+      });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(answered).toBe(false);
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(await saving).toBe(true);
+    await vi.waitFor(() => {
+      expect(settingsA.useSettingsStore.getState().showGreeting).toBe(false);
+    });
+    vi.useRealTimers();
+    expect((await reopenedState(main, SETTINGS_KEY)).showGreeting).toBe(false);
+    expect((await reopenedState(main, THEME_KEY)).themes).toEqual([
+      lightTheme("from-b"),
+    ]);
+  });
+
+  it("keeps an edit made after a clear it heard while the open was out", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await openRefusedWindow(main);
+    const settingsB = await import("@/stores/settings/settings-store");
+    await main.bridge.clear({ requestId: "clear-before-edit" });
+
+    settingsB.useSettingsStore.getState().setShowGreeting(false);
+    await vi.advanceTimersByTimeAsync(250);
+    await main.flush();
+
+    vi.useRealTimers();
+    expect((await reopenedState(main, SETTINGS_KEY)).showGreeting).toBe(false);
+  });
+
+  it("drops an edit made before a clear whose notice arrives after the open", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const bridge = await openRefusedWindow(main);
+    bridge.holdCleared = true;
+    const settingsB = await import("@/stores/settings/settings-store");
+    // The window has read main's clear revision before it edits.
+    await vi.advanceTimersByTimeAsync(0);
+
+    settingsB.useSettingsStore.getState().setShowGreeting(false);
+    await main.bridge.clear({ requestId: "clear-after-edit" });
+    await vi.advanceTimersByTimeAsync(250);
+    bridge.releaseCleared();
+    await main.flush();
+
+    expect(settingsB.useSettingsStore.getState().showGreeting).toBe(true);
+    vi.useRealTimers();
+    const fresh = await main.reopen();
+    const snapshot = await fresh.open({
+      requestId: "reopen",
+      importReport: { kind: "complete", values: {} },
+    });
+    expect(snapshot.records[SETTINGS_KEY]?.value ?? null).toBeNull();
   });
 });
