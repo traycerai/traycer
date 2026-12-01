@@ -11,7 +11,11 @@ import {
   PoolReplacementAbandonedWriteError,
   poolReplacementWriteFailureDetail,
 } from "@/lib/local-epic-write-outcome";
-import { EpicSessionEndedError } from "@/stores/epics/open-epic/store";
+import {
+  EpicSessionEndedError,
+  type OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
+import { noticeWriteEndedWithReplacedSession } from "@/lib/registries/notice-write-ended-with-replaced-session";
 import { rereadEpicTitlesFromHost } from "@/lib/cloud-epic-tasks-query/cache";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
@@ -59,6 +63,8 @@ export function settleEpicTitleWrite(
     readonly onCommitted: () => void;
     /** `source` on the failure toast, so the report names the surface. */
     readonly source: string;
+    /** The session the rename was issued on. */
+    readonly handle: OpenEpicStoreHandle;
   },
 ): void {
   void settled.then(
@@ -94,11 +100,11 @@ export function settleEpicTitleWrite(
         );
         return;
       }
-      if (
-        cause instanceof EpicSessionEndedError ||
-        cause instanceof ExpiredEpicWriteOutcomeError
-      )
+      if (cause instanceof EpicSessionEndedError) {
+        noticeWriteEndedWithReplacedSession(options.handle);
         return;
+      }
+      if (cause instanceof ExpiredEpicWriteOutcomeError) return;
       throw cause;
     },
   );
@@ -129,8 +135,9 @@ export function settleDetachedEpicTitleCommit(
   source: string,
 ): void {
   void commit.catch((cause: unknown) => {
-    // Cancellation, exactly as the tail above treats it: the session ending is
-    // the answer, and not one the person renaming can act on.
+    // Cancellation: the session ending is the answer, and not one the person
+    // renaming can act on. A rename already waiting on a session that was
+    // replaced is told by the tail above.
     if (cause instanceof EpicSessionEndedError) return;
     appLogger.warn("epic title rename failed before dispatch", {
       source,

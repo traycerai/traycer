@@ -12,12 +12,20 @@ import {
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/runtime/legacy-epic-stream-adapter";
 import {
-  openStoreForTest,
+  openStoreForTestAtHost,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 /** A session whose snapshot has landed and holds no records. Not yet mounted. */
 export function openLoadedEpicSession(epicId: string): OpenedStoreForTest {
+  return openLoadedEpicSessionAtHost(epicId, "test-host");
+}
+
+/** `openLoadedEpicSession`, served by the computer `hostId`. */
+export function openLoadedEpicSessionAtHost(
+  epicId: string,
+  hostId: string,
+): OpenedStoreForTest {
   const streams: ControlledTestEpicStream[] = [];
   const streamClientFactory: EpicStreamClientFactory = (_id, callbacks) => {
     streams.push({ callbacks, closeCount: 0 });
@@ -30,12 +38,15 @@ export function openLoadedEpicSession(epicId: string): OpenedStoreForTest {
       close: () => undefined,
     };
   };
-  const handle = openStoreForTest({
-    epicId,
-    userId: null,
-    factories: { streamClientFactory, laneSelection: null },
-    writeCommand: null,
-  });
+  const handle = openStoreForTestAtHost(
+    {
+      epicId,
+      userId: null,
+      factories: { streamClientFactory, laneSelection: null },
+      writeCommand: null,
+    },
+    hostId,
+  );
   const stream = streams.at(0);
   if (stream === undefined) throw new Error("stream factory not invoked");
   deliverTestLegacyEpicSnapshot(stream, `room-${epicId}`);

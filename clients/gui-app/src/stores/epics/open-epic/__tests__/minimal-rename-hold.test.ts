@@ -1105,11 +1105,13 @@ function heldFailureState(
 }
 
 function trackTitleSettlement(
+  handle: OpenedStoreForTest,
   result: Promise<CommandRecord<EpicWriteCommandIntent>>,
 ): void {
   settleEpicTitleWrite(result, {
     onCommitted: () => undefined,
     source: "minimal rename hold",
+    handle,
   });
 }
 
@@ -1303,6 +1305,7 @@ describe("minimal title echo hold through the real records lane and command queu
       settleEpicTitleWrite(result, {
         onCommitted,
         source: "live hold test",
+        handle: rig.handle,
       });
 
       expect(messenger.calls).toHaveLength(1);
@@ -1619,7 +1622,7 @@ describe("minimal title echo hold through the real records lane and command queu
         SUCCESSOR_TITLE,
         3000,
       );
-      trackTitleSettlement(pair.firstResult);
+      trackTitleSettlement(rig.handle, pair.firstResult);
 
       expect(rig.handle.store.getState().epic).toMatchObject({
         title: SUCCESSOR_TITLE,
@@ -1669,7 +1672,7 @@ describe("minimal title echo hold through the real records lane and command queu
       const secondResult = rig.handle.store
         .getState()
         .waitForWriteCommand(pair.secondId);
-      trackTitleSettlement(secondResult);
+      trackTitleSettlement(rig.handle, secondResult);
       if (order === "frame-first") {
         await rig.emitTitle(SUCCESSOR_TITLE, 3000, 3);
         expect(rig.handle.store.getState().epic).toMatchObject({
@@ -1719,7 +1722,7 @@ describe("minimal title echo hold through the real records lane and command queu
   it("transfers the held frame on the computer lane", async () => {
     const rig = makeRig(COMPUTER_HOST, undefined);
     const pair = await holdFirstThenQueueSuccessor(rig, SUCCESSOR_TITLE, 3000);
-    trackTitleSettlement(pair.firstResult);
+    trackTitleSettlement(rig.handle, pair.firstResult);
     expect(recordFor(rig.handle, pair.firstId)).toMatchObject({
       state: "pending",
       delivery: "sending",
@@ -1741,7 +1744,7 @@ describe("minimal title echo hold through the real records lane and command queu
     const secondResult = rig.handle.store
       .getState()
       .waitForWriteCommand(pair.secondId);
-    trackTitleSettlement(secondResult);
+    trackTitleSettlement(rig.handle, secondResult);
     await rig.emitTitle(SUCCESSOR_TITLE, 3000, 3);
     expect(rig.handle.store.getState().epic).toMatchObject({
       title: SUCCESSOR_TITLE,
@@ -2240,6 +2243,7 @@ describe("unknown outcome expiry presentation", () => {
         settleEpicTitleWrite(result, {
           onCommitted,
           source: "expiry test",
+          handle: rig.handle,
         });
 
         sent.resolve({
@@ -2329,6 +2333,7 @@ describe("unknown outcome expiry presentation", () => {
       settleEpicTitleWrite(result, {
         onCommitted,
         source: "expiry test",
+        handle: rig.handle,
       });
 
       sent.resolve({ hostId: POOL_HOST });
