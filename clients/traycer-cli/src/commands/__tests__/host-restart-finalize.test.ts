@@ -379,6 +379,8 @@ vi.mock("../../registry/cli-versions", async (importOriginal) => {
     await importOriginal<typeof import("../../registry/cli-versions")>();
   return {
     ...actual,
+    // The feed and the staged images below describe a Windows x64 install.
+    currentCliPlatformKey: () => "win32-x64",
     fetchCliVersions: async () => {
       const asset = {
         available: true,
@@ -610,6 +612,15 @@ function peImage(payload: Buffer): Buffer {
   header.writeUInt32LE(64, 0x3c);
   header.write("PE\0\0", 64, "binary");
   return Buffer.concat([header, payload]);
+}
+
+async function capturePackagedRunnerFixture(): Promise<string> {
+  const { captureWindowsCliFixture } =
+    await import("../../__tests__/support/windows-cli-entry-image");
+  const runnerPath = join(osHome.current, "runner.exe");
+  writeFileSync(runnerPath, peImage(Buffer.from("packaged runner image")));
+  captureWindowsCliFixture(runnerPath);
+  return runnerPath;
 }
 
 async function signedCliEvidence(
@@ -968,9 +979,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
 
   it("binds the verified staged digest and confirms the recovery owner before stop", async () => {
     Object.defineProperty(process, "platform", { value: "win32" });
-    const { captureWindowsCliFixture } =
-      await import("../../__tests__/support/windows-cli-entry-image");
-    captureWindowsCliFixture(process.execPath);
+    await capturePackagedRunnerFixture();
     const binDir = join(osHome.current, "guarded-bin");
     mkdirSync(binDir, { recursive: true });
     const liveBinaryPath = join(binDir, "traycer.exe");
@@ -1605,10 +1614,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
     "finalizes under one start owner ($result, $evidence signed legacy sidecar)",
     async ({ evidence, result, modes }) => {
       Object.defineProperty(process, "platform", { value: "win32" });
-      const { captureWindowsCliFixture } =
-        await import("../../__tests__/support/windows-cli-entry-image");
-      const runnerPath = process.execPath;
-      captureWindowsCliFixture(runnerPath);
+      const runnerPath = await capturePackagedRunnerFixture();
       const binDir = join(osHome.current, "legacy-helper-bin");
       mkdirSync(binDir, { recursive: true });
       const liveBinaryPath = join(binDir, "traycer.exe");
@@ -2134,23 +2140,14 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
         sentinel === "commit-failed" ||
         sentinel === "commit-blocked";
       if (blocking) {
-        if (sentinel === "commit-blocked") {
-          await Promise.race([
-            blockedIo.promise,
-            pending.then(
-              () => {
-                throw new Error(
-                  "Restart settled before the blocked commit write started",
-                );
-              },
-              (error: unknown) => {
-                throw error;
-              },
-            ),
-          ]);
-        } else {
-          await blockedIo.promise;
-        }
+        await Promise.race([
+          blockedIo.promise,
+          pending.then(() => {
+            throw new Error(
+              `Restart settled before the ${sentinel} write started`,
+            );
+          }),
+        ]);
         await vi.advanceTimersByTimeAsync(10_000);
       }
       const result = await pending;

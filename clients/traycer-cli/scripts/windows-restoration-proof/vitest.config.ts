@@ -14,6 +14,13 @@ export default defineConfig({
     ],
   },
   test: {
+    sequence: { setupFiles: "list" },
+    setupFiles: [
+      resolve(
+        import.meta.dirname,
+        "../../../../scripts/test-worker-environment.ts",
+      ),
+    ],
     environment: "node",
     include: ["__tests__/windows-proof-timeout.test.ts"],
   },
