@@ -1,6 +1,16 @@
 import "../../../../__tests__/test-browser-apis";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExternalToast } from "sonner";
 import type { ReactNode } from "react";
@@ -451,22 +461,17 @@ function whenSupportSettles(queryClient: QueryClient): Promise<void> {
   });
 }
 
-function whenOpenButtonRenders(): Promise<void> {
-  const isRendered = (): boolean =>
-    screen.queryByRole("button", { name: LABEL }) !== null;
-  if (isRendered()) return Promise.resolve();
-  return new Promise((resolve) => {
-    const observer = new MutationObserver(() => {
-      if (isRendered()) {
-        observer.disconnect();
-        resolve();
-      }
+async function resolveSupportAndCommit(
+  queryClient: QueryClient,
+  support: Deferred<HostPageViewSupport | null>,
+  value: HostPageViewSupport | null,
+): Promise<void> {
+  await act(async () => {
+    support.resolve(value);
+    await whenSupportSettles(queryClient);
+    await new Promise<void>((resolve) => {
+      notifyManager.schedule(resolve);
     });
-    observer.observe(document.body, { childList: true, subtree: true });
-    if (isRendered()) {
-      observer.disconnect();
-      resolve();
-    }
   });
 }
 
@@ -492,9 +497,7 @@ async function visibleFor(row: GateRow): Promise<boolean> {
     streamClient,
   });
   if (row.device.kind === "settled") {
-    support.resolve(row.device.support);
-    await whenSupportSettles(queryClient);
-    if (row.shown) await whenOpenButtonRenders();
+    await resolveSupportAndCommit(queryClient, support, row.device.support);
   }
   return screen.queryByRole("button", { name: LABEL }) !== null;
 }
@@ -510,9 +513,7 @@ async function clickOpen(
     url: PAGE,
     streamClient,
   });
-  support.resolve(WITHOUT_SUBDOMAINS);
-  await whenSupportSettles(queryClient);
-  await whenOpenButtonRenders();
+  await resolveSupportAndCommit(queryClient, support, WITHOUT_SUBDOMAINS);
   fireEvent.click(screen.getByRole("button", { name: LABEL }));
   await whenOpenSettles(queryClient);
   return queryClient;
@@ -623,9 +624,7 @@ describe("OpenOnThisPhoneButton", () => {
       url: PAGE,
       streamClient,
     });
-    support.resolve(WITHOUT_SUBDOMAINS);
-    await whenSupportSettles(queryClient);
-    await whenOpenButtonRenders();
+    await resolveSupportAndCommit(queryClient, support, WITHOUT_SUBDOMAINS);
     fireEvent.click(screen.getByRole("button", { name: LABEL }));
 
     const openRequest: LoopbackTunnelOpenRequest = {

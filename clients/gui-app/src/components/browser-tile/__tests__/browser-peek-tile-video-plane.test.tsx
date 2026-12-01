@@ -651,8 +651,8 @@ describe("BrowserPeekTile video plane", () => {
       { type: "up", viewportEpoch: 9 },
     ]);
 
-    fireEvent.pointerDown(button, { ...touch, buttons: 1 });
     const frameCount = pointerFrames().length;
+    fireEvent.pointerDown(button, { ...touch, buttons: 1 });
     act(() => {
       liveStream().emit(
         { kind: "viewportEpoch", hasBinaryPayload: false, epoch: 10 },

@@ -1140,9 +1140,6 @@ describe("BrowserPeekTile", () => {
       generation: 14,
       promptText: answer,
     });
-    const typedText = latestPromptText(stream);
-    expect(typedText.length).toBe(answer.length);
-    expect(typedText).toBe(answer);
     expect(typed.getAttribute("maxlength")).toBeNull();
 
     responseCount = framesOfKind(stream, "dialogResponse").length;
@@ -1153,9 +1150,6 @@ describe("BrowserPeekTile", () => {
       generation: 15,
       promptText: answer,
     });
-    const defaultText = latestPromptText(stream);
-    expect(defaultText.length).toBe(answer.length);
-    expect(defaultText).toBe(answer);
     expect(untouched.getAttribute("maxlength")).toBeNull();
   });
 
@@ -1172,9 +1166,6 @@ describe("BrowserPeekTile", () => {
       generation: 16,
       promptText: answer,
     });
-    const typedText = latestPromptText(stream);
-    expect(typedText.length).toBe(answer.length);
-    expect(typedText).toBe(answer);
     expect(typed.getAttribute("maxlength")).toBeNull();
 
     responseCount = framesOfKind(stream, "dialogResponse").length;
@@ -1185,9 +1176,6 @@ describe("BrowserPeekTile", () => {
       generation: 17,
       promptText: answer,
     });
-    const defaultText = latestPromptText(stream);
-    expect(defaultText.length).toBe(answer.length);
-    expect(defaultText).toBe(answer);
     expect(untouched.getAttribute("maxlength")).toBeNull();
   });
 
