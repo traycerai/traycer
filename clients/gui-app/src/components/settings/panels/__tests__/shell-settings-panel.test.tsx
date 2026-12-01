@@ -1516,6 +1516,8 @@ describe("<ShellSettingsPanel /> adding a variable", () => {
 describe("<ShellSettingsPanel /> after Stop using Personal", () => {
   function StopButton(props: {
     readonly client: ConfigHostFixture["client"];
+    readonly kind: string;
+    readonly itemKey: string;
   }): ReactNode {
     const stop = useEnvironmentMoveStopMutation(props.client);
     return (
@@ -1527,8 +1529,8 @@ describe("<ShellSettingsPanel /> after Stop using Personal", () => {
             profileSignIns: [],
             choices: [
               {
-                kind: "variable",
-                key: "NODE_ENV",
+                kind: props.kind,
+                key: props.itemKey,
                 choice: "remove_from_this_computer",
               },
             ],
@@ -1540,11 +1542,14 @@ describe("<ShellSettingsPanel /> after Stop using Personal", () => {
     );
   }
 
-  it("drops a variable Stop removed from this computer", async () => {
-    const cli = new MockTraycerCli();
-    cli.envOverrides = [{ key: "NODE_ENV", value: "production" }];
+  /** The panel and a Stop on one query client; `removes` is what the host's Stop does. */
+  function renderWithStop(
+    cli: MockTraycerCli,
+    item: { readonly kind: string; readonly key: string },
+    removes: () => void,
+  ): () => void {
     const stopped = vi.fn(() => {
-      cli.envOverrides = [];
+      removes();
       return Promise.resolve({ outcome: "stopped" as const });
     });
     const fixture = renderShellPanelOverRpc({
@@ -1554,17 +1559,52 @@ describe("<ShellSettingsPanel /> after Stop using Personal", () => {
     });
     render(
       <QueryClientProvider client={fixture.queryClient}>
-        <StopButton client={fixture.client} />
+        <StopButton
+          client={fixture.client}
+          kind={item.kind}
+          itemKey={item.key}
+        />
       </QueryClientProvider>,
+    );
+    return () => {
+      fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    };
+  }
+
+  it("drops a variable Stop removed from this computer", async () => {
+    const cli = new MockTraycerCli();
+    cli.envOverrides = [{ key: "NODE_ENV", value: "production" }];
+    const stop = renderWithStop(
+      cli,
+      { kind: "variable", key: "NODE_ENV" },
+      () => {
+        cli.envOverrides = [];
+      },
     );
     expect(await screen.findByLabelText("Value for NODE_ENV")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    stop();
 
-    await waitFor(() => expect(stopped).toHaveBeenCalledTimes(1));
     await waitFor(() =>
       expect(screen.queryByLabelText("Value for NODE_ENV")).toBeNull(),
     );
+  });
+
+  it("shows the shell this computer starts in after Stop removed its own", async () => {
+    const cli = new MockTraycerCli();
+    cli.shellConfig = { path: "/bin/fish", args: [], synthesised: false };
+    const stop = renderWithStop(cli, { kind: "shell", key: "shell" }, () => {
+      cli.shellConfig = {
+        path: "/bin/zsh",
+        args: ["-i", "-l"],
+        synthesised: true,
+      };
+    });
+    expect(await screen.findByText("Startup flags for fish")).toBeTruthy();
+
+    stop();
+
+    expect(await screen.findByText("Startup flags for zsh")).toBeTruthy();
   });
 });
 

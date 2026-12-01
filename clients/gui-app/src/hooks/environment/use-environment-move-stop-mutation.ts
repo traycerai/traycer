@@ -21,9 +21,14 @@ export function useEnvironmentMoveStopMutation(
         : { method: "environment.move.stop", version: { major: 1, minor: 2 } },
     mutationKey: environmentMutationKeys.moveStop(),
     errorMessage: "Couldn't stop using Personal on this computer.",
-    // Stop removes or keeps this computer's own variables per choice, and
-    // its revision need not move, so the list is re-read here.
-    invalidateMethods: ["environment.status", "config.env.list"],
+    // Stop removes or keeps this computer's own variables and shell per
+    // choice, and its revision need not move, so they are re-read here.
+    invalidateMethods: [
+      "environment.status",
+      "config.env.list",
+      "config.shell.get",
+      "config.shell.listDetected",
+    ],
     captureContext: (request) => request.profileMode !== null,
     onSettled: (hostId, refreshProviders) => {
       if (!refreshProviders || hostId === null) return;
