@@ -34,7 +34,10 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { liveHandleHasUnsyncedEdits } from "@/stores/epics/open-epic/session-registry";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 
 /**
  * App-level coordinator that force-closes an epic tab when the user loses
@@ -87,7 +90,13 @@ export function EpicAccessCoordinator() {
 
   useEffect(() => {
     const registry = getOpenEpicRegistry();
-    const perHandleUnsub = new Map<string, () => void>();
+    // The session each open epic is watched through. The session controller
+    // can mount a successor for the same epic in place (`replaceMounted`), and
+    // only the mounted session reports access loss or deletion from then on.
+    const watchedSessions = new Map<
+      string,
+      { readonly handle: OpenEpicStoreHandle; readonly unsubscribe: () => void }
+    >();
     const handled = new Set<string>();
     // Set by the effect's cleanup. `evaluate` defers its verdict to a
     // microtask, so a signal that lands just before unmount can fire that
@@ -176,10 +185,6 @@ export function EpicAccessCoordinator() {
         disarmForbiddenRecovery(epicId);
       }
     };
-    // Last resident-set signature reconcile acted on, so the per-keystroke
-    // eligibility emits the registry fires (which don't change membership)
-    // short-circuit instead of re-walking every open session.
-    let lastResidentSignature: string | null = null;
 
     // Toast only - no layout/source mutation, and no settings: each caller
     // clears a deleted epic's composer settings in its deletion's scope.
@@ -404,19 +409,15 @@ export function EpicAccessCoordinator() {
     const reconcile = (): void => {
       const openEpicIds = collectOpenEpicIds();
       const openSet = new Set(openEpicIds);
-      // Sorted so a pure tab reorder (same membership) is a no-op.
-      const signature = openEpicIds
-        .filter((epicId) => registry.peek(epicId) !== null)
-        .slice()
-        .sort()
-        .join("|");
-      if (signature === lastResidentSignature) return;
-      lastResidentSignature = signature;
 
+      // The registry also emits on every keystroke's eligibility change; an
+      // epic still watched through its mounted session costs one lookup.
       for (const epicId of openEpicIds) {
-        if (perHandleUnsub.has(epicId)) continue;
         const handle = registry.peek(epicId);
         if (handle === null) continue;
+        const watched = watchedSessions.get(epicId);
+        if (watched?.handle === handle) continue;
+        watched?.unsubscribe();
         const unsubscribe = handle.store.subscribe((state, prev) => {
           // Only the three "epic is gone" signals matter; skip the per-edit
           // store churn so `evaluate` isn't re-run on every keystroke.
@@ -430,16 +431,16 @@ export function EpicAccessCoordinator() {
           syncForbiddenRecovery(epicId, state);
           evaluate(epicId);
         });
-        perHandleUnsub.set(epicId, unsubscribe);
+        watchedSessions.set(epicId, { handle, unsubscribe });
         // Catch a session already dead at subscribe time (signal landed before
         // this coordinator observed the session).
         syncForbiddenRecovery(epicId, handle.store.getState());
         evaluate(epicId);
       }
-      for (const [epicId, unsubscribe] of [...perHandleUnsub.entries()]) {
+      for (const [epicId, watched] of [...watchedSessions.entries()]) {
         if (openSet.has(epicId) && registry.peek(epicId) !== null) continue;
-        unsubscribe();
-        perHandleUnsub.delete(epicId);
+        watched.unsubscribe();
+        watchedSessions.delete(epicId);
         // Allow a reopened (e.g. re-granted) epic to be evaluated afresh.
         handled.delete(epicId);
         // A departed tab's pending grace retry must not re-dial a session the
@@ -472,8 +473,8 @@ export function EpicAccessCoordinator() {
       unsubscribeRegistry();
       unsubscribeCanvas();
       unsubscribeDeletedEpicNotifications();
-      for (const unsubscribe of perHandleUnsub.values()) unsubscribe();
-      perHandleUnsub.clear();
+      for (const watched of watchedSessions.values()) watched.unsubscribe();
+      watchedSessions.clear();
       for (const timer of createGraceTimers.values()) {
         window.clearTimeout(timer);
       }
