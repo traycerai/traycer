@@ -55,6 +55,7 @@ function videoChannels(): MountedController & {
 } {
   const mounted = mountController(undefined);
   const channels = channelRecorder();
+  mounted.setVideoPainting(true);
   mounted.controller.setCaptureMode("video");
   mounted.controller.noteViewportEpoch(4);
   mounted.controller.setInputTransport(channels.transport);
@@ -343,6 +344,7 @@ describe("screencast input transport", () => {
     if (jpegFrame === undefined) throw new Error("jpeg key produced no frame");
     const jpegSeq = frameSeq(jpegFrame);
 
+    mounted.setVideoPainting(true);
     mounted.controller.setCaptureMode("video");
     mounted.controller.noteViewportEpoch(4);
     const muxBefore = mounted.sent.length;
@@ -392,6 +394,56 @@ describe("screencast input transport", () => {
     ).toBeCloseTo(140 / 600);
   });
 
+  it.each([
+    ["pointer", "pointer:down"],
+    ["key", "keyboard"],
+    ["text", "insertText"],
+    ["nav", "goBack"],
+  ] as const)(
+    "sends a pending wheel reliably before live %s input",
+    (input, tail) => {
+      const { controller, overlay, imeInput, channels, sent } =
+        armedOnChannels();
+      controller.handleWheel(
+        new WheelEvent("wheel", { ...CLICK_POINT, deltaY: 40 }),
+        overlay,
+      );
+
+      if (input === "pointer") pointerDown(overlay);
+      else if (input === "key") {
+        fireEvent.keyDown(imeInput, { key: "Enter", code: "Enter" });
+      } else if (input === "text") {
+        fireEvent(imeInput, insertTextEvent("x"));
+      } else controller.requestNav({ kind: "goBack" });
+
+      expect(kinds(sent)).toEqual(["pointer:wheel", tail]);
+      expect(channels.sends).toEqual(
+        sent.slice(0, input === "nav" ? 1 : 2).map((frame) => ({
+          frame,
+          label: "input-reliable",
+        })),
+      );
+    },
+  );
+
+  it("replays a wheel before a tap on the same reliable channel", () => {
+    const { controller, overlay, sent, channels } = videoChannels();
+    touchScroll(overlay, 240, 300, 40);
+    touchTap(overlay, 200, 300);
+
+    controller.noteArmed(1);
+
+    expect(kinds(sent)).toEqual([
+      "arm",
+      "pointer:wheel",
+      "pointer:down",
+      "pointer:up",
+    ]);
+    expect(channels.sends).toEqual(
+      sent.slice(1).map((frame) => ({ frame, label: "input-reliable" })),
+    );
+  });
+
   it("sends each discrete once per seq across a switchover", () => {
     const { sent, overlay, channels } = armedOnChannels();
 
@@ -427,6 +479,7 @@ describe("screencast input transport", () => {
   it("holds a mid-arm promotion until the host acks the mux", () => {
     const mounted = mountController(undefined);
     const channels = channelRecorder();
+    mounted.setVideoPainting(true);
     mounted.controller.setCaptureMode("video");
     mounted.controller.noteViewportEpoch(4);
     armViaGesture(mounted, 1);
@@ -465,6 +518,7 @@ describe("screencast input transport", () => {
   it("ignores an input ack from a superseded arm epoch", () => {
     const mounted = mountController(undefined);
     const channels = channelRecorder();
+    mounted.setVideoPainting(true);
     mounted.controller.setCaptureMode("video");
     mounted.controller.noteViewportEpoch(4);
     armViaGesture(mounted, 2);
@@ -481,6 +535,7 @@ describe("screencast input transport", () => {
   it("replays a buffered arming gesture through the channels", () => {
     const mounted = mountController(undefined);
     const channels = channelRecorder();
+    mounted.setVideoPainting(true);
     mounted.controller.setCaptureMode("video");
     mounted.controller.noteViewportEpoch(4);
     mounted.controller.setInputTransport(channels.transport);

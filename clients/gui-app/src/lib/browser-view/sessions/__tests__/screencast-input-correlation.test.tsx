@@ -50,6 +50,51 @@ describe("screencast input correlation", () => {
     },
   );
 
+  it.each([true, false])(
+    "uses the touchdown geometry for both ends of a tap (already armed = %s)",
+    (alreadyArmed) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, image, sent } = mounted;
+      if (alreadyArmed) armViaGesture(mounted, 1);
+      controller.notePresentedFrame(presentedAt(7));
+      const touch = { pointerId: 2, pointerType: "touch", ...CLICK_POINT };
+
+      fireEvent.pointerDown(overlay, { ...touch, button: 0, buttons: 1 });
+      image.getBoundingClientRect = () => new DOMRect(100, 0, 800, 600);
+      fireEvent.pointerUp(overlay, {
+        ...touch,
+        button: 0,
+        buttons: 0,
+        shiftKey: true,
+      });
+      if (!alreadyArmed) controller.noteArmed(1);
+
+      expect(pointerFrames(sent)).toMatchObject([
+        { type: "down", normalizedX: 0.25, castSequence: 7, modifiers: 0 },
+        { type: "up", normalizedX: 0.25, castSequence: 7, modifiers: 8 },
+      ]);
+    },
+  );
+
+  it("voids compositions when the reported page changes, keeping repeats eligible", () => {
+    const mounted = mountController(undefined);
+    const { controller, imeInput, sent } = mounted;
+    armViaGesture(mounted, 1);
+    controller.noteNavState("https://first.test", false);
+
+    fireEvent.compositionStart(imeInput);
+    controller.noteNavState("https://second.test", false);
+    fireEvent.compositionEnd(imeInput, { data: "old page" });
+
+    fireEvent.compositionStart(imeInput);
+    controller.noteNavState("https://second.test", false);
+    fireEvent.compositionEnd(imeInput, { data: "new page" });
+
+    expect(sent.filter((frame) => frame.kind === "insertText")).toMatchObject([
+      { text: "new page" },
+    ]);
+  });
+
   it("starts a new mouse click count after an unmapped down", () => {
     const clock = vi.spyOn(performance, "now").mockReturnValue(100);
     try {

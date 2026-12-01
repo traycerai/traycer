@@ -176,6 +176,29 @@ describe("a key the browser reports with no code", () => {
     ).toEqual(["&", "b"]);
   });
 
+  it("releases a code-less hold from its saved frame on blur, never from an unrelated document key-up", () => {
+    const mounted = mountController(undefined);
+    armViaGesture(mounted, 1);
+    fireEvent.keyDown(mounted.imeInput, { key: "1", code: "", shiftKey: true });
+    insertText(mounted.imeInput, "1");
+
+    mounted.controller.handleDocumentKeyUp(
+      new KeyboardEvent("keyup", { key: "x" }),
+    );
+    expect(keyboardFrames(mounted.sent).map(({ type }) => type)).toEqual([
+      "rawKeyDown",
+      "char",
+    ]);
+
+    fireEvent.blur(mounted.imeInput, { relatedTarget: document.body });
+    expect(keyboardFrames(mounted.sent).at(-1)).toMatchObject({
+      type: "keyUp",
+      key: "1",
+      code: "",
+      modifiers: 8,
+    });
+  });
+
   it("keeps a code the browser does report, on any layout", () => {
     const mounted = mountController(undefined);
     armViaGesture(mounted, 1);
