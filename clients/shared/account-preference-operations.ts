@@ -2,12 +2,25 @@ import { z } from "zod";
 import type { PreferenceOperation } from "./preference-field-edits";
 import { chatRunSettingsSchema } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
+  worktreeEntryScriptsSchema,
   worktreeFolderIntentSchema,
   worktreeIntentSchema,
 } from "@traycer/protocol/host/worktree-schemas";
 
 const hostId = z.string();
 const updatedAt = z.number();
+/** A serialized `WorktreeStagingKey`. */
+const slot = z.string();
+const removedBranches = z
+  .array(
+    z.strictObject({
+      branch: z.string(),
+      repoIdentifier: z
+        .strictObject({ owner: z.string(), repo: z.string() })
+        .nullable(),
+    }),
+  )
+  .readonly();
 
 export const accountPreferenceOperationSchema = z.discriminatedUnion("kind", [
   z.strictObject({
@@ -83,16 +96,68 @@ export const accountPreferenceOperationSchema = z.discriminatedUnion("kind", [
     kind: z.literal("worktree-purge"),
     hostId,
     paths: z.array(z.string()).readonly(),
-    branches: z
-      .array(
-        z.strictObject({
-          branch: z.string(),
-          repoIdentifier: z
-            .strictObject({ owner: z.string(), repo: z.string() })
-            .nullable(),
-        }),
-      )
-      .readonly(),
+    branches: removedBranches,
+  }),
+  // Worktree staging: the pending pick for each persistable staging slot.
+  z.strictObject({
+    kind: z.literal("staging-merge"),
+    slot,
+    entries: z.array(worktreeFolderIntentSchema).readonly(),
+    onlyMissing: z.boolean(),
+  }),
+  z.strictObject({
+    kind: z.literal("staging-set"),
+    slot,
+    intent: worktreeIntentSchema.nullable(),
+  }),
+  // Applies only while the slot still holds `expected` under
+  // `expectedConsumeId`; otherwise refused.
+  z.strictObject({
+    kind: z.literal("staging-guarded-set"),
+    slot,
+    expected: worktreeIntentSchema.nullable(),
+    expectedConsumeId: z.string().nullable(),
+    intent: worktreeIntentSchema.nullable(),
+    consumeId: z.string().nullable(),
+  }),
+  z.strictObject({
+    kind: z.literal("staging-remove-entry"),
+    slot,
+    workspacePath: z.string(),
+  }),
+  z.strictObject({
+    kind: z.literal("staging-branch"),
+    slot,
+    workspacePath: z.string(),
+    name: z.string(),
+    retryIdentity: z.string(),
+  }),
+  z.strictObject({
+    kind: z.literal("staging-scripts"),
+    slot,
+    workspacePath: z.string(),
+    scripts: worktreeEntryScriptsSchema.nullable(),
+  }),
+  z.strictObject({
+    kind: z.literal("staging-restamp-primary"),
+    slot,
+    primaryPath: z.string(),
+  }),
+  // Every host's copy of one slot identity (the host segment blanked).
+  z.strictObject({
+    kind: z.literal("staging-clear-hosts"),
+    identity: z.string(),
+  }),
+  z.strictObject({
+    kind: z.literal("staging-move-hosts"),
+    from: z.string(),
+    to: slot,
+  }),
+  z.strictObject({
+    kind: z.literal("staging-purge"),
+    hostId,
+    paths: z.array(z.string()).readonly(),
+    branches: removedBranches,
   }),
 ]);
 
@@ -106,6 +171,7 @@ export function accountPreferenceOperationRoute(
   if (operation.kind.startsWith("pin-")) return "surface-host-selection";
   if (operation.kind.startsWith("run-")) return "composer-run-settings";
   if (operation.kind.startsWith("harness-")) return "composer-harness-memory";
+  if (operation.kind.startsWith("staging-")) return "worktree-intent-staging";
   return "worktree-intent-memory";
 }
 

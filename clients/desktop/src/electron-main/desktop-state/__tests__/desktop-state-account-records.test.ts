@@ -290,7 +290,7 @@ async function seedAccountRecord(
 }
 
 function expectAccountPicksAbsent(loaded: DesktopStateAccountRecords): void {
-  expect(accountRoutes).toHaveLength(5);
+  expect(accountRoutes).toHaveLength(6);
   for (const route of accountRoutes) {
     expect(valueOf(loaded, route.key)).toBeNull();
   }
@@ -1957,6 +1957,180 @@ describe("account records", () => {
       scan({}),
     );
     expect(valueOf(again, RUN_KEY)).toEqual(own);
+  });
+});
+
+const STAGING_KEY = "traycer-gui-app:worktree-intent-staging";
+const STAGING_FILE = "worktree-intent-staging";
+const routesWithoutStaging = DESKTOP_STATE_ROUTES.filter(
+  (route) => route.key !== STAGING_KEY,
+);
+
+/** A Local Storage staging bucket as the renderer wrote it before the route. */
+function stagingBucket(branch: string, stagingGeneration: number): string {
+  return JSON.stringify({
+    version: 2,
+    state: {
+      intentByKey: {
+        "landing:host-1:draft-1": {
+          entries: [
+            {
+              kind: "worktree",
+              workspacePath: "/repo",
+              isPrimary: true,
+              repoIdentifier: null,
+              branch: { type: "existing", name: branch },
+            },
+          ],
+        },
+      },
+      consumeIdBySlot: {},
+      stagingGeneration,
+    },
+  });
+}
+
+function stagedBranch(value: DesktopStateRecordValue | null): string | null {
+  const text = JSON.stringify(value);
+  const match = /"name":"([^"]+)"/.exec(text);
+  return match === null ? null : (match[1] ?? null);
+}
+
+async function reopenStaging(
+  dir: string,
+  accountId: string,
+): Promise<DesktopStateRecordValue | null> {
+  const reopened = startWithRoutes(dir, new FsControl(), DESKTOP_STATE_ROUTES);
+  await reopened.service.load();
+  const loaded = await load(
+    reopened.service,
+    `reopen-staging-${accountId}`,
+    accountId,
+    scan({}),
+  );
+  return valueOf(loaded, STAGING_KEY);
+}
+
+async function importStaging(
+  harness: Harness,
+  accountId: string,
+  branch: string,
+): Promise<DesktopStateAccountRecords> {
+  const loaded = await load(
+    harness.service,
+    `import-staging-${accountId}`,
+    accountId,
+    scan({ [STAGING_KEY]: stagingBucket(branch, 0) }),
+  );
+  await harness.service.flush();
+  return loaded;
+}
+
+describe("worktree staging records", () => {
+  it("imports an account's staging bucket once, without its generation", async () => {
+    const dir = requireDirectory();
+    const harness = startWithRoutes(dir, new FsControl(), DESKTOP_STATE_ROUTES);
+    await harness.service.load();
+
+    const loaded = await importStaging(harness, ACCOUNT_A, "feat/a");
+
+    const body = await readBody(accountPath(dir, STAGING_FILE, ACCOUNT_A));
+    expect(loaded.retiredKeys).toContain(STAGING_KEY);
+    expect(JSON.stringify(body)).not.toContain("stagingGeneration");
+    // A second launch still offering a bucket does not import it again.
+    const again = startWithRoutes(dir, new FsControl(), DESKTOP_STATE_ROUTES);
+    await again.service.load();
+    await importStaging(again, ACCOUNT_A, "feat/later");
+    expect(stagedBranch(await reopenStaging(dir, ACCOUNT_A))).toBe("feat/a");
+  });
+
+  it("removes the staging file on an in-app or CLI sign-out with the app open", async () => {
+    const dir = requireDirectory();
+    const harness = startWithRoutes(dir, new FsControl(), DESKTOP_STATE_ROUTES);
+    await harness.service.load();
+    await importStaging(harness, ACCOUNT_A, "feat/a");
+
+    await harness.service.retireAccount({
+      requestId: "sign-out-a",
+      accountId: ACCOUNT_A,
+      retirementId: "receipt-a",
+      accepted: () => undefined,
+    });
+    await clockAdvance(harness.clock, harness.fs);
+
+    expect(await fileExists(accountPath(dir, STAGING_FILE, ACCOUNT_A))).toBe(
+      false,
+    );
+    expect(await reopenStaging(dir, ACCOUNT_A)).toBeNull();
+  });
+
+  it("removes the staging file at startup after a CLI logout while quit", async () => {
+    const dir = requireDirectory();
+    const first = startWithRoutes(dir, new FsControl(), DESKTOP_STATE_ROUTES);
+    await first.service.load();
+    await importStaging(first, ACCOUNT_A, "feat/a");
+
+    const next = startWithRoutes(dir, new FsControl(), DESKTOP_STATE_ROUTES);
+    await next.service.observeAccountRetirements([
+      { accountHash: accountHash(ACCOUNT_A), id: "cli-receipt-a", epoch: 1 },
+    ]);
+    await clockAdvance(next.clock, next.fs);
+
+    expect(await fileExists(accountPath(dir, STAGING_FILE, ACCOUNT_A))).toBe(
+      false,
+    );
+    expect(await reopenStaging(dir, ACCOUNT_A)).toBeNull();
+  });
+
+  it("declines a bucket saved before a retirement that predates the route", async () => {
+    const dir = requireDirectory();
+    // A build without the route signs A out while A's bucket stays in Local
+    // Storage: only the account's staging cutoff records that retirement.
+    const before = startWithRoutes(dir, new FsControl(), routesWithoutStaging);
+    await before.service.load();
+    await before.service.observeAccountRetirements([
+      { accountHash: accountHash(ACCOUNT_A), id: "cli-receipt-a", epoch: 1 },
+    ]);
+    await clockAdvance(before.clock, before.fs);
+
+    const upgraded = startWithRoutes(
+      dir,
+      new FsControl(),
+      DESKTOP_STATE_ROUTES,
+    );
+    await upgraded.service.load();
+    const loaded = await importStaging(upgraded, ACCOUNT_A, "feat/retired");
+
+    expect(valueOf(loaded, STAGING_KEY)).toBeNull();
+    expect(loaded.retiredKeys).toContain(STAGING_KEY);
+    expect(await reopenStaging(dir, ACCOUNT_A)).toBeNull();
+  });
+
+  it("keeps A's staging through an outside switch to B and back", async () => {
+    const dir = requireDirectory();
+    const harness = startWithRoutes(dir, new FsControl(), DESKTOP_STATE_ROUTES);
+    await harness.service.load();
+    await importStaging(harness, ACCOUNT_A, "feat/a");
+
+    await load(harness.service, "switch-to-b", ACCOUNT_B, scan({}));
+    await harness.service.flush();
+
+    expect(stagedBranch(await reopenStaging(dir, ACCOUNT_A))).toBe("feat/a");
+  });
+
+  it("removes the staging file on Clear local app state", async () => {
+    const dir = requireDirectory();
+    const harness = startWithRoutes(dir, new FsControl(), DESKTOP_STATE_ROUTES);
+    await harness.service.load();
+    await importStaging(harness, ACCOUNT_A, "feat/a");
+
+    await harness.service.clear({ requestId: "clear-staging" });
+    await clockAdvance(harness.clock, harness.fs);
+
+    expect(await fileExists(accountPath(dir, STAGING_FILE, ACCOUNT_A))).toBe(
+      false,
+    );
+    expect(await reopenStaging(dir, ACCOUNT_A)).toBeNull();
   });
 });
 

@@ -57,6 +57,8 @@ export const DESKTOP_STATE_DIRECTORY_NAME = "desktop-state";
 /** A confirmed operation begun before the current clear. */
 const CONFIRMED_CLEARED = "cleared";
 
+const WORKTREE_INTENT_STAGING_FILE = "worktree-intent-staging";
+
 const IMPORT_FILE_NAME = "import.json";
 const ACCOUNT_RETIREMENT_CUTOFF_PREFIX = "staging-account.";
 const IMPORT_STEM = "import";
@@ -2363,8 +2365,16 @@ export class DesktopStateService {
       }
       unit.scanned = true;
       const raw = own ?? email?.raw;
-      const value = raw === undefined ? null : parseRecordText(unit.route, raw);
-      if (value === null) continue;
+      const parsed =
+        raw === undefined ? null : parseRecordText(unit.route, raw);
+      const value =
+        parsed === null
+          ? null
+          : this.importableStaging(unit, parsed, request.accountId);
+      if (value === null) {
+        if (parsed !== null) declined.push(unit.retireKey);
+        continue;
+      }
       unit.marked = true;
       if (own === undefined && email !== null) unit.emailSource = email.hash;
       unit.importPending = { waiters: new Set() };
@@ -2378,6 +2388,33 @@ export class DesktopStateService {
       await this.flushLedger();
     }
     for (const unit of imported) await this.writeRecord(unit);
+  }
+
+  /**
+   * A staging bucket saved before its account's last retirement or clear is
+   * declined, so a sign-out that happened before this route existed (or
+   * while the app was quit) cannot bring its picks back. Other routes import
+   * as they are.
+   */
+  private importableStaging(
+    unit: RecordUnit,
+    value: DesktopStateRecordValue,
+    accountId: string,
+  ): DesktopStateRecordValue | null {
+    if (unit.route.file !== WORKTREE_INTENT_STAGING_FILE) return value;
+    const state = asRecordValue(value.state ?? null);
+    if (state === null) return null;
+    const { stagingGeneration, ...kept } = state;
+    const generation =
+      typeof stagingGeneration === "number" ? stagingGeneration : 0;
+    const { clearCutoff, recordCutoffs } = this.ledger.cutoffs;
+    const cutoff = Math.max(
+      clearCutoff,
+      recordCutoffs.get(
+        `${ACCOUNT_RETIREMENT_CUTOFF_PREFIX}${accountHash(accountId)}`,
+      ) ?? 0,
+    );
+    return generation < cutoff ? null : { ...value, state: kept };
   }
 
   /**

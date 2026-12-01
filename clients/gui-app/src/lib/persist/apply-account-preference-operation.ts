@@ -31,6 +31,10 @@ import {
 } from "@/stores/worktree/worktree-intent-memory-persisted";
 import { cappedByUpdatedAt } from "@/lib/bounded-record";
 import { migratePreferenceState } from "./preference-migrations";
+import {
+  applyStagingStateOperation,
+  isStagingOperation,
+} from "@/stores/worktree/worktree-intent-staging-persisted";
 
 type RunOperation = Extract<
   AccountPreferenceOperation,
@@ -396,6 +400,8 @@ function applyOperation(
   state: PreferenceFieldRecord,
   operation: AccountPreferenceOperation,
 ): PreferenceFieldRecord {
+  if (isStagingOperation(operation))
+    return applyStagingStateOperation(state, operation);
   switch (operation.kind) {
     case "pin-set":
     case "pin-latch":
