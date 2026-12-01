@@ -175,6 +175,20 @@ export function __setLockReadPlatformForTest(
   lockReadPlatformForTest = platform;
 }
 
+// Test-only: called each time a contender finds the lock held, may not
+// break it, and is about to sleep before its next attempt - that is, while it
+// genuinely waits. Lets an in-process test see its contender waiting on a
+// holder in another process. Never set by production code.
+let busyWaitObserverForTest:
+  | ((path: string, holder: LockMetadata | null) => void)
+  | null = null;
+
+export function __setBusyWaitObserverForTest(
+  observer: ((path: string, holder: LockMetadata | null) => void) | null,
+): void {
+  busyWaitObserverForTest = observer;
+}
+
 function lockReadPlatform(): LockReadPlatform {
   return lockReadPlatformForTest ?? defaultLockReadPlatform;
 }
@@ -1122,6 +1136,7 @@ async function acquireLockAtPath(
     ) {
       return { kind: "busy", holder };
     }
+    busyWaitObserverForTest?.(path, holder);
     await sleep(pollMs);
   }
 }

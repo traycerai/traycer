@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { stat, writeFile } from "node:fs/promises";
+import { rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { acquireDesktopCliLock } from "../../desktop-cli-lock";
 
@@ -20,20 +20,19 @@ async function waitForFile(path: string): Promise<void> {
 
 // Worker process for `host-controller.test.ts`'s genuine two-process
 // desktop-held cli-lock test (Host Update Layer Redesign Tech Plan, "cli-lock"
-// rule 3 + the ticket's "Desktop lock sections" verification bullet). Spawned
-// as a real, separate OS process (via `bun run`) so the test proves an
-// in-process `HostController` mutation genuinely blocks on a lock held by a
-// DIFFERENT process, not just an in-process promise. Acquires the same
-// `acquireDesktopCliLock` primitive `HostController` itself uses, signals
-// `<dir>/held`, then - only once the test tells it to via `<dir>/mutate`, by
-// which point the desktop side is already blocked waiting on the lock -
-// starts the real terminal CLI's `host uninstall` command while that lock is
-// still held. The command cannot enter its critical section until this worker
-// releases the lock, proving the actual CLI command (not Desktop's wrapper)
-// participates in the shared lock. It then deletes the install record under
-// its real critical section. This is fixup C1: the desktop side must re-read
-// state after it acquires the lock and detect the terminal supersession that
-// landed mid-wait, not act on whatever it observed before it started waiting.
+// rule 3). Spawned as a real, separate OS process (via `bun run`) so the
+// locks Desktop waits on are held by a DIFFERENT process, not an in-process
+// promise. Acquires the same `acquireDesktopCliLock` primitive
+// `HostController` itself uses, signals `<dir>/held`, then - once the test
+// writes `<dir>/mutate` - starts the real terminal CLI's `host uninstall`
+// while that lock is still held, and releases it. The command cannot take
+// the lock until then, proving the actual CLI command (not Desktop's
+// wrapper) participates in the shared lock. Once the CLI holds the lock it
+// writes the acquired marker and keeps the lock until the test writes the
+// release marker, after the test has seen Desktop waiting on it. The CLI
+// then deletes the install record under its real critical section: Desktop
+// must re-read state after it acquires the lock and detect that terminal
+// supersession, not act on whatever it observed before it started waiting.
 async function main(): Promise<void> {
   const lockPath = process.env.WORKER_LOCK_PATH;
   const barrierDir = process.env.WORKER_BARRIER_DIR;
@@ -41,6 +40,7 @@ async function main(): Promise<void> {
   const environment = process.env.WORKER_ENVIRONMENT;
   const devDesktopSlot = process.env.WORKER_DEV_DESKTOP_SLOT;
   const cliLockAcquiredMarker = process.env.WORKER_CLI_LOCK_ACQUIRED_MARKER;
+  const cliLockReleaseMarker = process.env.WORKER_CLI_LOCK_RELEASE_MARKER;
   const serviceManagerPath = process.env.WORKER_SERVICE_MANAGER_PATH;
   if (
     lockPath === undefined ||
@@ -49,11 +49,12 @@ async function main(): Promise<void> {
     environment === undefined ||
     devDesktopSlot === undefined ||
     cliLockAcquiredMarker === undefined ||
+    cliLockReleaseMarker === undefined ||
     !serviceManagerPath ||
     (process.platform !== "linux" && process.platform !== "darwin")
   ) {
     throw new Error(
-      "desktop-cli-lock-worker: POSIX, lock path, barrier, CLI entry, environment, dev slot, lock marker, and fake manager PATH are required",
+      "desktop-cli-lock-worker: POSIX, lock path, barrier, CLI entry, environment, dev slot, lock markers, and fake manager PATH are required",
     );
   }
   // The checked-in CLI source has a baked dev environment. Keep the worker's
@@ -87,6 +88,9 @@ async function main(): Promise<void> {
         ...process.env,
         DEV_DESKTOP_SLOT: devDesktopSlot,
         TRAYCER_CLI_LOCK_ACQUIRED_MARKER: cliLockAcquiredMarker,
+        TRAYCER_CLI_LOCK_RELEASE_MARKER: cliLockReleaseMarker,
+        // The fixture runs without a user bus, so skip CLI relocation.
+        TRAYCER_CLI_RELOCATED: "1",
         // Use only fixture executables, so a missing shim cannot resolve the real manager.
         PATH: serviceManagerPath,
       },
@@ -101,15 +105,19 @@ async function main(): Promise<void> {
   cli.stderr.on("data", (chunk: Buffer) => {
     cliStderr += chunk.toString();
   });
+  // `close`, not `exit`, so the CLI's output has been read in full.
   const cliExit = new Promise<number | null>((resolve) => {
-    cli.once("exit", (code) => resolve(code));
+    cli.once("close", (code) => resolve(code));
   });
   await outcome.handle.release();
   const exitCode = await cliExit;
+  // Written aside and renamed, so the test never reads a partial record.
+  const cliExitPartial = join(barrierDir, "cli-exit.partial");
   await writeFile(
-    join(barrierDir, "cli-exit"),
+    cliExitPartial,
     JSON.stringify({ exitCode, stdout: cliStdout, stderr: cliStderr }),
   );
+  await rename(cliExitPartial, join(barrierDir, "cli-exit"));
   if (exitCode !== 0) {
     throw new Error("desktop-cli-lock-worker: terminal host uninstall failed");
   }

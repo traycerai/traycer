@@ -282,6 +282,8 @@ import {
   type DeliveredNotificationsPluginSlice,
 } from "./delivered-notifications";
 import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
+import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
+import type { CredentialCommit } from "./push-binding";
 
 /**
  * One selection-fleet member: a host id, whether it is a sandbox and whether
@@ -1968,7 +1970,20 @@ function isMissingStorageItem(error: unknown): boolean {
  */
 class MobileTokenStore implements ITokenStore {
   private readonly listeners = new Set<(change: TokenStoreChange) => void>();
+  private readonly commitListeners = new Set<
+    (commit: CredentialCommit) => void
+  >();
   private revision = 0;
+  private commitSeq = 0;
+  /**
+   * Every write, delete and announced read runs on this chain in call order,
+   * so each commit's sequence number and value are those of the write that
+   * resolved, never of a read that started earlier and resolved later.
+   */
+  private chain: Promise<void> = Promise.resolve();
+  private beforeDestructiveChange:
+    | ((current: StoredCredentials) => Promise<void>)
+    | null = null;
 
   constructor(
     private readonly secureStorage: ISecureStorage,
@@ -1993,12 +2008,15 @@ class MobileTokenStore implements ITokenStore {
     tokens: StoredAuthTokens,
     identity: StoredCredentialsIdentity,
   ): Promise<SignInSaveResult> {
-    await this.write({
-      token: tokens.token,
-      refreshToken: tokens.refreshToken,
-      savedAt: new Date().toISOString(),
-      user: identity,
-    });
+    await this.write(
+      {
+        token: tokens.token,
+        refreshToken: tokens.refreshToken,
+        savedAt: new Date().toISOString(),
+        user: identity,
+      },
+      null,
+    );
     return "saved";
   }
 
@@ -2071,7 +2089,35 @@ class MobileTokenStore implements ITokenStore {
       refreshToken: refreshed.refreshToken,
       savedAt: new Date().toISOString(),
     };
-    await this.write(next);
+    // The refresh was a network round trip: a sign-out or another sign-in may
+    // have committed meanwhile. The rotated pair is written only over the
+    // exact pair it rotated, re-checked on the chain immediately before the
+    // write, so an old completion can never bring a signed-out login back.
+    const written = await this.write(
+      next,
+      (current) =>
+        current !== null &&
+        current.user.id === stored.user.id &&
+        current.token === stored.token,
+    );
+    if (!written) {
+      const now = await this.get();
+      if (now === null) {
+        return {
+          outcome: "deleted",
+          pair: null,
+          diskPressure: null,
+          rejection: null,
+        };
+      }
+      return {
+        outcome:
+          now.user.id === expected.userId ? "superseded" : "user-mismatch",
+        pair: now,
+        diskPressure: null,
+        rejection: null,
+      };
+    }
     return {
       outcome: "applied",
       pair: next,
@@ -2081,20 +2127,29 @@ class MobileTokenStore implements ITokenStore {
   }
 
   async delete(): Promise<void> {
-    await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
-    this.notifyAfterMutation();
+    await this.serialize(async () => {
+      const current = await this.get();
+      if (current !== null) {
+        await this.prepareDestructiveChange(current);
+      }
+      await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
+      this.commit(null, true);
+    });
   }
 
   // Single-window store: no cross-process writers exist on mobile, so a
-  // read-compare-delete here is already the store's own authority.
+  // read-compare-delete on the chain is already the store's own authority.
   async deleteIfToken(expectedToken: string): Promise<"deleted" | "kept"> {
-    const stored = await this.get();
-    if (stored === null || stored.token !== expectedToken) {
-      return "kept";
-    }
-    await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
-    this.notifyAfterMutation();
-    return "deleted";
+    return this.serialize(async () => {
+      const stored = await this.get();
+      if (stored === null || stored.token !== expectedToken) {
+        return "kept";
+      }
+      await this.prepareDestructiveChange(stored);
+      await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
+      this.commit(null, true);
+      return "deleted";
+    });
   }
 
   subscribe(listener: (change: TokenStoreChange) => void): Disposable {
@@ -2106,13 +2161,54 @@ class MobileTokenStore implements ITokenStore {
     };
   }
 
+  /**
+   * Every committed credential state, in commit order, with the value the
+   * commit wrote (push registration's native transitions,
+   * `push-registration.ts`).
+   */
+  subscribeCommits(listener: (commit: CredentialCommit) => void): Disposable {
+    this.commitListeners.add(listener);
+    return {
+      dispose: () => {
+        this.commitListeners.delete(listener);
+      },
+    };
+  }
+
+  /**
+   * Announces the stored state as a commit, on the chain: startup
+   * reconciliation, ordered against every write that follows it.
+   */
+  announceCurrent(): Promise<void> {
+    return this.serialize(async () => {
+      // A read, not a change: commit listeners hear it, the change feed not.
+      this.commit(await this.get(), false);
+    });
+  }
+
+  /**
+   * Runs before a delete, or a write that replaces one login with another,
+   * with the login about to go: push registration stages that login's
+   * sign-out cleanup ahead of the change. A failure never blocks the change.
+   */
+  setBeforeDestructiveChange(
+    hook: ((current: StoredCredentials) => Promise<void>) | null,
+  ): void {
+    this.beforeDestructiveChange = hook;
+  }
+
   async migrateLegacyCredentials(
     legacy: StoredAuthTokens,
   ): Promise<CredentialsMigrationOutcome> {
     // Same branches as the shared mock: an existing credential wins, an
     // absent one adopts the spent legacy pair after a real probe + refresh.
-    const existing = await this.get();
-    if (existing !== null) {
+    // The empty state is read on the chain with its commit number, so any
+    // commit meanwhile (a sign-in, and a sign-out after it) wins below.
+    const start = await this.serialize(async () => ({
+      existing: await this.get(),
+      seq: this.commitSeq,
+    }));
+    if (start.existing !== null) {
       return "file-wins";
     }
     const probe = await validateAuthTokenIdentityAccessOnceAbortable({
@@ -2132,21 +2228,80 @@ class MobileTokenStore implements ITokenStore {
     });
     if (refreshed.kind === "network-error") return "retryable";
     if (refreshed.kind === "rejected") return "terminal-dead";
-    await this.write({
-      token: refreshed.token,
-      refreshToken: refreshed.refreshToken,
-      savedAt: new Date().toISOString(),
-      user: credentialsIdentityFromAuthenticatedUser(probe.user),
-    });
-    return "committed";
+    // Two network round trips: any commit meanwhile wins exactly as an
+    // existing credential does above, even one that left the store empty.
+    const written = await this.write(
+      {
+        token: refreshed.token,
+        refreshToken: refreshed.refreshToken,
+        savedAt: new Date().toISOString(),
+        user: credentialsIdentityFromAuthenticatedUser(probe.user),
+      },
+      (current) => current === null && this.commitSeq === start.seq,
+    );
+    return written ? "committed" : "file-wins";
   }
 
-  private async write(credentials: StoredCredentials): Promise<void> {
-    await this.secureStorage.set(
-      MOBILE_TOKEN_STORE_KEY,
-      JSON.stringify(credentials),
+  /**
+   * Writes `credentials` on the chain when `guard` (if any) accepts the
+   * stored value at that moment; false when it did not.
+   */
+  private async write(
+    credentials: StoredCredentials,
+    guard: ((current: StoredCredentials | null) => boolean) | null,
+  ): Promise<boolean> {
+    return this.serialize(async () => {
+      const current = await this.get();
+      if (guard !== null && !guard(current)) {
+        return false;
+      }
+      if (current !== null && !sameLogin(current, credentials)) {
+        await this.prepareDestructiveChange(current);
+      }
+      await this.secureStorage.set(
+        MOBILE_TOKEN_STORE_KEY,
+        JSON.stringify(credentials),
+      );
+      this.commit(credentials, true);
+      return true;
+    });
+  }
+
+  private async prepareDestructiveChange(
+    current: StoredCredentials,
+  ): Promise<void> {
+    const hook = this.beforeDestructiveChange;
+    if (hook === null) return;
+    try {
+      await hook(current);
+    } catch (error) {
+      // Push cleanup is best-effort: signing out must never fail because of it.
+      console.warn("[push] staging the sign-out cleanup failed", error);
+    }
+  }
+
+  /** Records a commit: its listeners hear it now, in order; the change feed after. */
+  private commit(
+    credentials: StoredCredentials | null,
+    changed: boolean,
+  ): void {
+    this.commitSeq += 1;
+    const commit: CredentialCommit = { seq: this.commitSeq, credentials };
+    for (const listener of this.commitListeners) {
+      listener(commit);
+    }
+    if (changed) {
+      this.notifyAfterMutation();
+    }
+  }
+
+  private serialize<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.chain.then(run);
+    this.chain = result.then(
+      () => undefined,
+      () => undefined,
     );
-    this.notifyAfterMutation();
+    return result;
   }
 
   // Self-writes notify on a microtask so the caller's apply path finishes
@@ -2167,6 +2322,14 @@ class MobileTokenStore implements ITokenStore {
       });
     });
   }
+}
+
+/** The same login: one account and one session family (a refresh keeps both). */
+function sameLogin(a: StoredCredentials, b: StoredCredentials): boolean {
+  return (
+    a.user.id === b.user.id &&
+    readAccessTokenFamilyId(a.token) === readAccessTokenFamilyId(b.token)
+  );
 }
 
 function parseStoredCredentials(raw: string | null): StoredCredentials | null {

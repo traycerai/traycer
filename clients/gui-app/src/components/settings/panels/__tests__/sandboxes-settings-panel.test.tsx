@@ -2143,6 +2143,52 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(mocks.close).toHaveBeenCalledOnce();
   });
 
+  it("shows Set up with an agent once while several sandboxes are awake", async () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-me", username: "me" },
+    });
+    mocks.configurations = [
+      { kind: "personal" },
+      {
+        kind: "team",
+        teamId: "team-acme",
+        teamName: "Acme",
+        environmentId: TEAM_ENV,
+      },
+    ];
+    mocks.catalogue = CATALOGUE;
+    mocks.setupDataByOs.set("linux", { settings: setupSettings, builds: [] });
+    host.environments = [
+      {
+        ...descriptor(TEAM_ENV, "organization", "team-acme", "editor"),
+        label: "Acme",
+      },
+    ];
+    await withSettingsTabSelected();
+    act(() => {
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick({ kind: "team", environmentId: TEAM_ENV });
+    });
+    renderPanel([
+      row("a", { state: "awake", environmentId: TEAM_ENV }),
+      row("b", { state: "awake", environmentId: TEAM_ENV }),
+      row("c", { state: "awake", environmentId: TEAM_ENV }),
+    ]);
+
+    expect(
+      await screen.findAllByRole("button", { name: "Set up with an agent" }),
+    ).toHaveLength(1);
+    for (const id of ["a", "b", "c"]) {
+      expect(
+        within(rowOf(id)).queryByRole("button", {
+          name: "Set up with an agent",
+        }),
+      ).toBeNull();
+    }
+  });
+
   it("opens the offer as an editable draft with origin that stays local to the session", async () => {
     useAuthStore.setState({
       status: "signed-in",
