@@ -6,6 +6,7 @@ import type {
   BrowserViewDrawHold,
   BrowserViewDrawHolds,
 } from "./browser-view-draw-holds";
+import type { BrowserViewGuestRest } from "./browser-view-guest-rest";
 import type {
   BrowserViewGuestThrottling,
   BrowserViewGuestThrottlingHold,
@@ -24,11 +25,15 @@ export class BrowserViewPipCapture {
   private capturingEntry: BrowserViewEntry | null = null;
   private capture: BrowserPipCapture | null = null;
   private drawHold: BrowserViewDrawHold | null = null;
-  private throttlingHold: BrowserViewGuestThrottlingHold | null = null;
+  private throttlingHold: {
+    readonly entry: BrowserViewEntry;
+    readonly hold: BrowserViewGuestThrottlingHold;
+  } | null = null;
 
   constructor(
     private readonly drawHolds: BrowserViewDrawHolds,
     private readonly throttling: BrowserViewGuestThrottling,
+    private readonly rest: BrowserViewGuestRest,
   ) {}
 
   isCapturing(entry: BrowserViewEntry): boolean {
@@ -51,7 +56,7 @@ export class BrowserViewPipCapture {
     onFrame: (payload: PipCaptureIpcPayload) => void,
   ): boolean {
     this.stop();
-    this.throttlingHold = this.throttling.hold(entry);
+    this.throttlingHold = { entry, hold: this.throttling.hold(entry) };
     const drawHold = this.drawHolds.hold(entry);
     this.drawHold = drawHold;
     const guest = entry.webContents;
@@ -105,9 +110,16 @@ export class BrowserViewPipCapture {
     this.restoreEntry();
   }
 
+  /**
+   * Called once the draw hold is back. When PiP was the guest's last reader,
+   * the guest is put back to sleep, as after any reader.
+   */
   private restoreEntry(): void {
-    this.throttlingHold?.release();
+    const throttled = this.throttlingHold;
     this.throttlingHold = null;
+    if (throttled?.hold.release() === true) {
+      this.rest.afterHandBack(throttled.entry);
+    }
   }
 
   private releaseDrawHold(drawHold: BrowserViewDrawHold | null): void {

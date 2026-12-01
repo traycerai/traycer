@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeWebContents } from "../../debug/__tests__/browser-debug-session-test-support";
 import { BrowserViewDrawHolds } from "../browser-view-draw-holds";
+import { BrowserViewGuestRest } from "../browser-view-guest-rest";
 import { BrowserViewGuestThrottling } from "../browser-view-guest-throttling";
 import { BrowserViewGuestDrawingHolds } from "../browser-view-guest-drawing";
 import type { BrowserViewEntry } from "../browser-view-entry";
@@ -38,24 +39,32 @@ function setup() {
     onDetached: () => undefined,
     isOnScreen: () => false,
   });
+  const holdWindowDrawing = (held: BrowserViewEntry): { release(): void } => {
+    windowHolds.push(held);
+    let released = false;
+    return {
+      release: () => {
+        if (released) return;
+        released = true;
+        windowHolds.splice(windowHolds.indexOf(held), 1);
+      },
+    };
+  };
+  const drawHolds = new BrowserViewDrawHolds(() => false);
+  const throttling = new BrowserViewGuestThrottling();
   const capture = new BrowserViewNativeCapture({
     debugSessions,
     drawing: new BrowserViewGuestDrawingHolds({
-      drawHolds: new BrowserViewDrawHolds(() => false),
-      throttling: new BrowserViewGuestThrottling(),
-      holdWindowDrawing: (held) => {
-        windowHolds.push(held);
-        let released = false;
-        return {
-          release: () => {
-            if (released) return;
-            released = true;
-            windowHolds.splice(windowHolds.indexOf(held), 1);
-          },
-        };
-      },
+      drawHolds,
+      throttling,
+      holdWindowDrawing,
       now: () => Date.now(),
-      pickReset: () => "copy",
+      rest: new BrowserViewGuestRest({
+        drawHolds,
+        throttling,
+        holdWindowDrawing,
+        pickReset: () => "copy",
+      }),
     }),
     drawSignal: { current: () => "drawing", subscribe: () => () => undefined },
     presentDialog: async () => false,

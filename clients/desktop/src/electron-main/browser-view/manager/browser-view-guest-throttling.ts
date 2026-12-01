@@ -17,6 +17,19 @@ export interface BrowserViewGuestThrottlingHold {
  */
 export class BrowserViewGuestThrottling {
   private readonly counts = new Map<BrowserViewEntry, number>();
+  private readonly handBackCounts = new WeakMap<BrowserViewEntry, number>();
+
+  isHeld(entry: BrowserViewEntry): boolean {
+    return this.counts.has(entry);
+  }
+
+  /**
+   * How many times the guest's throttling has been handed back: a reset begun
+   * for one hand-back stops once another has happened.
+   */
+  handBacks(entry: BrowserViewEntry): number {
+    return this.handBackCounts.get(entry) ?? 0;
+  }
 
   hold(entry: BrowserViewEntry): BrowserViewGuestThrottlingHold {
     const count = this.counts.get(entry) ?? 0;
@@ -48,6 +61,7 @@ export class BrowserViewGuestThrottling {
     this.counts.delete(entry);
     if (entry.webContents.isDestroyed()) return false;
     entry.webContents.setBackgroundThrottling(true);
+    this.handBackCounts.set(entry, this.handBacks(entry) + 1);
     return true;
   }
 }

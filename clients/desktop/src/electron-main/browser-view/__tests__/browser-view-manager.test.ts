@@ -15,7 +15,7 @@ import { BrowserViewManager } from "../browser-view-manager";
 import { BrowserSessionsRegistry } from "../../browser-sessions/browser-sessions-owner";
 import { createRegistryHarness } from "../../browser-sessions/__tests__/browser-sessions-stream-fixture";
 import { MAX_BROWSER_VIEW_POPUPS } from "../manager/browser-view-popups";
-import { pickGuestReset } from "../manager/browser-view-guest-drawing";
+import { pickGuestReset } from "../manager/browser-view-guest-rest";
 import type {
   BrowserViewCapturedImage,
   BrowserViewCaptureOptions,
@@ -506,8 +506,13 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
     rect: BrowserViewCropRect | undefined,
     options: BrowserViewCaptureOptions,
   ): Promise<BrowserViewCapturedImage> {
-    // The one-pixel copy that puts a guest back to sleep, not a read.
-    if (rect !== undefined) {
+    // The copy that puts a guest back to sleep, not a read: it keeps the
+    // guest hidden, and comes once its throttling is handed back.
+    if (
+      rect === undefined &&
+      options.stayHidden &&
+      this.backgroundThrottlingStates.at(-1) === true
+    ) {
       this.lifecycle.push("resetCopy");
       this.operationTimeline.push("resetCopy");
       this.resetCopyOptions.push(options);
@@ -7591,7 +7596,8 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     expect(view.lifecycle).not.toContain("drawHoldReleased");
 
     harness.manager.pip.stop();
-    expect(view.lifecycle.at(-1)).toBe("drawHoldReleased");
+    // PiP was the guest's last reader, so it puts the guest back to sleep.
+    expect(view.lifecycle.slice(-2)).toEqual(["drawHoldReleased", "resetCopy"]);
   });
 
   it("releases the PiP hold when the tab is released", async () => {
@@ -7630,7 +7636,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     ).rejects.toThrow("frame sink failed");
 
     expect(view.lifecycle).toContain("drawHoldRequested");
-    expect(view.lifecycle.at(-1)).toBe("drawHoldReleased");
+    expect(view.lifecycle.slice(-2)).toEqual(["drawHoldReleased", "resetCopy"]);
   });
 
   it("never reads for a PiP stopped before the guest was drawn, and sends one release", async () => {

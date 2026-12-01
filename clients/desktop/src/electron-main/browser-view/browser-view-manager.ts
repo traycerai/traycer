@@ -85,10 +85,11 @@ import { BrowserViewFind } from "./manager/browser-view-find";
 import { BrowserViewDrawHolds } from "./manager/browser-view-draw-holds";
 import { BrowserViewPipCapture } from "./manager/browser-view-pip-capture";
 import { BrowserViewGuestThrottling } from "./manager/browser-view-guest-throttling";
+import { BrowserViewGuestDrawingHolds } from "./manager/browser-view-guest-drawing";
 import {
-  BrowserViewGuestDrawingHolds,
+  BrowserViewGuestRest,
   type BrowserViewGuestReset,
-} from "./manager/browser-view-guest-drawing";
+} from "./manager/browser-view-guest-rest";
 import {
   BrowserViewNativeCapture,
   type BrowserViewNativeDialogEvent,
@@ -316,16 +317,23 @@ export class BrowserViewManager {
       isOnScreen: (entry) => this.isEntryOnScreen(entry),
     });
     this.drawHolds = new BrowserViewDrawHolds(options.send);
+    // The window the <webview> is mounted in, which a surface move leaves in
+    // place; its compositor is the one that has to keep drawing.
+    const holdWindowDrawing = (entry: BrowserViewEntry): { release(): void } =>
+      options.holdWindowDrawing(entry.identity.lifecycleWindowId);
+    const guestRest = new BrowserViewGuestRest({
+      drawHolds: this.drawHolds,
+      throttling: this.guestThrottling,
+      holdWindowDrawing,
+      pickReset: (entry) =>
+        options.guestReset(entry.identity.lifecycleWindowId),
+    });
     this.guestDrawing = new BrowserViewGuestDrawingHolds({
       drawHolds: this.drawHolds,
       throttling: this.guestThrottling,
-      // The window the <webview> is mounted in, which a surface move leaves
-      // in place; its compositor is the one that has to keep drawing.
-      holdWindowDrawing: (entry) =>
-        options.holdWindowDrawing(entry.identity.lifecycleWindowId),
+      holdWindowDrawing,
       now: () => performance.now(),
-      pickReset: (entry) =>
-        options.guestReset(entry.identity.lifecycleWindowId),
+      rest: guestRest,
     });
     this.nativeCapture = new BrowserViewNativeCapture({
       debugSessions: this.debugSessions,
@@ -384,7 +392,11 @@ export class BrowserViewManager {
         void this.closeEntry(entry);
       },
     });
-    this.pip = new BrowserViewPipCapture(this.drawHolds, this.guestThrottling);
+    this.pip = new BrowserViewPipCapture(
+      this.drawHolds,
+      this.guestThrottling,
+      guestRest,
+    );
     this.nativeCapture.onInteraction((entry) => {
       if (entry.surface === null) return;
       this.send(

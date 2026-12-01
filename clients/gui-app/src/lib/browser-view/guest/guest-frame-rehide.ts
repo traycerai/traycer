@@ -8,7 +8,7 @@
  * then, and the guest would keep running animation frames. It holds for a
  * window Chromium treats as hidden; for one it treats as occluded, Chromium
  * shows the guest again on its next frame, so main resets those another way
- * (`pickGuestReset` in the desktop's `browser-view-guest-drawing.ts`). The
+ * (`pickGuestReset` in the desktop's `browser-view-guest-rest.ts`). The
  * page observes nothing: no resize, no visibility change, no scroll, no
  * reload.
  */

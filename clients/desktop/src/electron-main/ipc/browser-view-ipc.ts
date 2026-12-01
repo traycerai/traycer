@@ -34,7 +34,7 @@ import type {
   BrowserViewWindow,
 } from "../browser-view/browser-view-port";
 import { hostPlatformFromProcessPlatform } from "../browser-view/manager/browser-view-chords";
-import { pickGuestReset } from "../browser-view/manager/browser-view-guest-drawing";
+import { pickGuestReset } from "../browser-view/manager/browser-view-guest-rest";
 import {
   BROWSER_VIEW_PARTITION,
   createBrowserViewWebPreferences,
