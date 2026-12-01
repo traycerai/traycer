@@ -23,13 +23,7 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 
 const fixture = vi.hoisted(() => ({
   offersSignIns: false,
-  bindingAnswer: "bound" as
-    | "bound"
-    | "own_settings"
-    | "pending"
-    | "failed"
-    | "empty",
-  bindingRefetch: vi.fn(),
+  profileRecordsEnvironmentId: undefined as string | undefined,
   auth: {
     signOutProfileRecord: vi.fn<ProfileRecordClient["signOutProfileRecord"]>(),
     removeProfileRecord: vi.fn<ProfileRecordClient["removeProfileRecord"]>(),
@@ -54,7 +48,13 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 }));
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersList: () => ({
-    data: fixture.offersSignIns ? { offersSignIns: true } : undefined,
+    data:
+      fixture.offersSignIns || fixture.profileRecordsEnvironmentId !== undefined
+        ? {
+            offersSignIns: fixture.offersSignIns,
+            profileRecordsEnvironmentId: fixture.profileRecordsEnvironmentId,
+          }
+        : undefined,
   }),
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
@@ -63,26 +63,6 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
 }));
 vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({
   useHostNegotiatedMethodVersion: () => ({ major: 1, minor: 0 }),
-}));
-vi.mock("@/hooks/bots/use-environment-host-read-query", () => ({
-  useEnvironmentHostReadQuery: () => {
-    if (fixture.bindingAnswer === "own_settings")
-      return { kind: "own_settings" };
-    if (fixture.bindingAnswer === "pending") return { kind: "pending" };
-    if (fixture.bindingAnswer === "failed") {
-      return { kind: "failed", retry: vi.fn() };
-    }
-    return {
-      kind: "binding",
-      query: {
-        data:
-          fixture.bindingAnswer === "bound"
-            ? { environment: { environmentId: "bound-environment" } }
-            : undefined,
-        refetch: fixture.bindingRefetch,
-      },
-    };
-  },
 }));
 vi.mock("@/hooks/providers/use-remove-provider-profile-mutation", () => ({
   useRemoveProviderProfile: () => ({
@@ -187,6 +167,7 @@ function renderDialog(profile: ProviderProfile) {
       <TooltipProvider>
         <ProfileEditDialog
           state={opencodeState(profile)}
+          profileRecordsEnvironmentId={fixture.profileRecordsEnvironmentId}
           profile={profile}
           profiles={[profile]}
           canOauth
@@ -261,8 +242,7 @@ function renderDialogFor(kind: ProviderProfile["kind"]) {
 describe("<ProfileEditDialog /> remove gate by profile kind", () => {
   beforeEach(() => {
     fixture.offersSignIns = false;
-    fixture.bindingAnswer = "bound";
-    fixture.bindingRefetch.mockReset();
+    fixture.profileRecordsEnvironmentId = undefined;
     fixture.auth.signOutProfileRecord.mockReset().mockResolvedValue({
       kind: "ok",
       profileId: "profile-managed",
@@ -354,7 +334,7 @@ describe("<ProfileEditDialog /> remove gate by profile kind", () => {
     ).toBeNull();
   });
 
-  it("keeps the existing local Remove confirmation when offersSignIns is absent", () => {
+  it("keeps the existing local Remove confirmation for a computer-only profile", () => {
     renderDialog(profileOfKind("managed"));
 
     fireEvent.click(screen.getByRole("button", { name: "Remove profile" }));
@@ -367,9 +347,13 @@ describe("<ProfileEditDialog /> remove gate by profile kind", () => {
     ).toBeTruthy();
   });
 
-  it("uses the approved mirror copy and environment fallback when offersSignIns is enabled", () => {
+  it("uses the approved mirror copy and environment fallback for a synced profile", () => {
     fixture.offersSignIns = true;
-    renderDialog({ ...profileOfKind("managed"), aliases: ["legacy-work"] });
+    renderDialog({
+      ...profileOfKind("managed"),
+      environmentProfileId: "profile-managed",
+      aliases: ["legacy-work"],
+    });
 
     fireEvent.click(screen.getByRole("button", { name: "Remove profile" }));
 
@@ -380,13 +364,17 @@ describe("<ProfileEditDialog /> remove gate by profile kind", () => {
     ).toBeTruthy();
   });
 
-  it("removes the sole enabled record through its binding environment, then selects the remaining profile", async () => {
-    fixture.offersSignIns = true;
+  it("removes the sole enabled record when the host cannot offer sign-ins and selects the remaining profile", async () => {
+    fixture.profileRecordsEnvironmentId = "listed-environment";
     fixture.remainingProfiles = [
       { ...profileOfKind("managed"), profileId: "remaining-profile" },
     ];
     const messenger = installClient();
-    renderDialog({ ...profileOfKind("managed"), aliases: [] });
+    renderDialog({
+      ...profileOfKind("managed"),
+      environmentProfileId: "profile-managed",
+      aliases: [],
+    });
 
     fireEvent.click(screen.getByRole("button", { name: "Remove profile" }));
     expect(screen.getByText("Remove Work account?")).toBeTruthy();
@@ -396,41 +384,40 @@ describe("<ProfileEditDialog /> remove gate by profile kind", () => {
       expect(fixture.auth.removeProfileRecord).toHaveBeenCalledTimes(1),
     );
     expect(fixture.auth.removeProfileRecord).toHaveBeenCalledWith(
-      "bound-environment",
+      "listed-environment",
       "opencode",
       "profile-managed",
       null,
     );
     expect(fixture.localRemove).not.toHaveBeenCalled();
     expect(messenger.calls).toEqual([]);
-    expect(fixture.bindingRefetch).not.toHaveBeenCalled();
     await waitFor(() =>
       expect(fixture.selectedProfileIds).toEqual(["remaining-profile"]),
     );
     expect(fixture.openChanges).toEqual([false]);
   });
 
-  it.each(["own_settings", "pending", "failed", "empty"] as const)(
-    "fails closed with existing copy when the record binding is %s",
-    async (bindingAnswer) => {
-      fixture.offersSignIns = true;
-      fixture.bindingAnswer = bindingAnswer;
-      const messenger = installClient();
-      renderDialog({ ...profileOfKind("managed"), aliases: [] });
+  it("does not remove a record when the list has no environment witness", async () => {
+    fixture.offersSignIns = true;
+    const messenger = installClient();
+    renderDialog({
+      ...profileOfKind("managed"),
+      environmentProfileId: "profile-managed",
+      aliases: [],
+    });
 
-      fireEvent.click(screen.getByRole("button", { name: "Remove profile" }));
-      fireEvent.click(screen.getByTestId("confirm-action"));
+    fireEvent.click(screen.getByRole("button", { name: "Remove profile" }));
+    fireEvent.click(screen.getByTestId("confirm-action"));
 
-      await waitFor(() =>
-        expect(storedToastTitles()).toContain("Couldn't remove profile."),
-      );
-      expect(fixture.auth.removeProfileRecord).not.toHaveBeenCalled();
-      expect(fixture.localRemove).not.toHaveBeenCalled();
-      expect(fixture.bindingRefetch).not.toHaveBeenCalled();
-      expect(messenger.calls).toEqual([]);
-      expect(fixture.selectedProfileIds).toEqual([]);
-    },
-  );
+    await waitFor(() =>
+      expect(storedToastTitles()).toContain(
+        "This needs a newer Traycer host. Update the host to continue.",
+      ),
+    );
+    expect(fixture.auth.removeProfileRecord).not.toHaveBeenCalled();
+    expect(fixture.localRemove).not.toHaveBeenCalled();
+    expect(messenger.calls).toEqual([]);
+  });
 });
 
 function renderDialogWithOauthGate(

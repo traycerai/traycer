@@ -17,6 +17,9 @@
 import {
   DEV_AUTHN_BASE_URL_ENV,
   DEV_CLOUD_UI_BASE_URL_ENV,
+  DEV_SERVER_BASE_URL_ENV,
+  DEV_RELAY_BASE_URL_ENV,
+  devRelayBaseUrlFromEnv,
   devBackendUrlFromEnv,
 } from "@traycer-clients/shared/platform/dev-backend-urls";
 
@@ -33,6 +36,9 @@ const bakedConfig = {
   version: "0.0.0-dev",
   authnBaseUrl: "https://authn.traycer.ai",
   cloudUiBaseUrl: "https://traycer.ai",
+  serverBaseUrl: "https://server.traycer.ai",
+  relayBaseUrl: "wss://relay.traycer.ai/attach",
+  iapAudience: "",
   // GitHub owner/repo hosting released-host-versions, cli-manifest, host-v*,
   // cli-v*, and desktop-v* releases. Release workflows stamp this from
   // RELEASE_REPO so forked/relocated builds fetch from the same repo they
@@ -66,6 +72,22 @@ const bakedConfig = {
 // command in this process sees one consistent value.
 export const config = {
   ...bakedConfig,
+  get serverBaseUrl(): string {
+    return devBackendUrlFromEnv(
+      bakedConfig.environment,
+      DEV_SERVER_BASE_URL_ENV,
+      bakedConfig.serverBaseUrl,
+      process.env,
+    );
+  },
+  get relayBaseUrl(): string {
+    return devRelayBaseUrlFromEnv(
+      bakedConfig.environment,
+      DEV_RELAY_BASE_URL_ENV,
+      bakedConfig.relayBaseUrl,
+      process.env,
+    );
+  },
   authnBaseUrl: devBackendUrlFromEnv(
     bakedConfig.environment,
     DEV_AUTHN_BASE_URL_ENV,

@@ -163,7 +163,17 @@ export function sameStoredReturnedSandbox(
 export function returnedSandboxToJson(
   returned: StoredReturnedSandbox,
 ): DesktopJsonValue {
-  const { target } = returned;
+  return {
+    target: stagedTargetToJson(returned.target),
+    clientRequestId: returned.clientRequestId,
+    userId: returned.userId,
+  };
+}
+
+/** A staged target as plain JSON; {@link parseStagedTarget} reads it back. */
+export function stagedTargetToJson(
+  target: StagedSandboxTarget,
+): DesktopJsonValue {
   const configuration: DesktopJsonValue =
     target.configuration.kind === "personal"
       ? { kind: "personal" }
@@ -172,27 +182,22 @@ export function returnedSandboxToJson(
           teamId: target.configuration.teamId,
           teamName: target.configuration.teamName,
         };
-  return {
-    target:
-      target.kind === "existing"
-        ? {
-            kind: "existing",
-            hostId: target.hostId,
-            sandboxId: target.sandboxId,
-            name: target.name,
-            configuration,
-            verb: target.verb,
-          }
-        : {
-            kind: "new",
-            configuration,
-            shape: { ...target.shape },
-            name: target.name,
-            wakeString: target.wakeString,
-          },
-    clientRequestId: returned.clientRequestId,
-    userId: returned.userId,
-  };
+  return target.kind === "existing"
+    ? {
+        kind: "existing",
+        hostId: target.hostId,
+        sandboxId: target.sandboxId,
+        name: target.name,
+        configuration,
+        verb: target.verb,
+      }
+    : {
+        kind: "new",
+        configuration,
+        shape: { ...target.shape },
+        name: target.name,
+        wakeString: target.wakeString,
+      };
 }
 
 /**
@@ -203,7 +208,7 @@ export function parseReturnedSandbox(
   value: unknown,
 ): StoredReturnedSandbox | null {
   if (!isRecord(value)) return null;
-  const target = parseTarget(value.target);
+  const target = parseStagedTarget(value.target);
   if (target === null) return null;
   return {
     target,
@@ -213,7 +218,8 @@ export function parseReturnedSandbox(
   };
 }
 
-function parseTarget(value: unknown): StagedSandboxTarget | null {
+/** Rebuilds a persisted target field by field: storage is untrusted. */
+export function parseStagedTarget(value: unknown): StagedSandboxTarget | null {
   if (!isRecord(value) || typeof value.name !== "string") return null;
   const configuration = parseConfiguration(value.configuration);
   if (configuration === null) return null;
