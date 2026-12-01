@@ -6590,6 +6590,36 @@ describe("SelectionAuthorityEngineImpl - a host the relay says is absent leaves 
       return { authority, engine, clock, incarnationOne, expectBackInThePick };
     }
 
+    function remoteMember(
+      hostId: string,
+      teamOwned: boolean,
+      route: HostFleetEntry["route"],
+    ): HostFleetEntry {
+      return { hostId, kind: "remote", teamOwned, route };
+    }
+
+    /** Known park ids retired at a fleet boundary must not re-mark A; a fresh park still can. */
+    function expectKnownParkRetiredAndFreshParkTakesOut(
+      engine: SelectionAuthorityEngineImpl,
+      incarnation: string,
+      clock: FakeAuthorityClock,
+      knownParkId: string,
+    ): void {
+      expect(engine.snapshot().effectiveHostId).toBe("A");
+      engine.ingestEvidence(
+        "r1",
+        incarnation,
+        hostAbsentRefusal("A", "late-known", knownParkId, clock.now()),
+      );
+      expect(engine.snapshot().effectiveHostId).toBe("A");
+      engine.ingestEvidence(
+        "r1",
+        incarnation,
+        hostAbsentRefusal("A", "fresh-park", "park-fresh", clock.now()),
+      );
+      expect(engine.snapshot().effectiveHostId).toBeNull();
+    }
+
     it("returns the host to the pick when the window that reported it is detached", () => {
       const { authority, engine, expectBackInThePick } = absentOnReporterOne();
 
@@ -6734,5 +6764,92 @@ describe("SelectionAuthorityEngineImpl - a host the relay says is absent leaves 
       expect(engine.snapshot().effectiveHostId).toBe("A");
       authority.dispose();
     });
+
+    it("returns the host to the pick after a same-id personal/team/personal fleet change, ignores a later report from the retired park, and lets a fresh park take it out", () => {
+      const { authority, engine, clock, incarnationOne } =
+        absentOnReporterOne();
+
+      authority.fleet.publish(0, null, [remoteMember("A", true, "relay")]);
+      expect(engine.snapshot().effectiveHostId).toBeNull();
+
+      authority.fleet.publish(0, null, [remoteMember("A", false, "relay")]);
+      expectKnownParkRetiredAndFreshParkTakesOut(
+        engine,
+        incarnationOne,
+        clock,
+        "park-1",
+      );
+      authority.dispose();
+    });
+
+    it("returns the host to the pick after a same-id relay/direct/relay fleet change, ignores a later report from the retired park, and lets a fresh park take it out", () => {
+      const { authority, engine, clock, incarnationOne } =
+        absentOnReporterOne();
+
+      authority.fleet.publish(0, null, [remoteMember("A", false, "direct")]);
+      expect(engine.snapshot().effectiveHostId).toBe("A");
+
+      authority.fleet.publish(0, null, [remoteMember("A", false, "relay")]);
+      expectKnownParkRetiredAndFreshParkTakesOut(
+        engine,
+        incarnationOne,
+        clock,
+        "park-1",
+      );
+      authority.dispose();
+    });
+
+    it.each([
+      {
+        title:
+          "an already observed park after the host left the fleet and rejoined under the same id",
+        proveAlive: false,
+        knownParkId: "park-1",
+      },
+      {
+        title:
+          "a park observed while the host was live after the same id left the fleet and rejoined",
+        proveAlive: true,
+        knownParkId: "park-K",
+      },
+    ])(
+      "does not let a later report from $title exclude it",
+      ({ proveAlive, knownParkId }) => {
+        const { authority, engine, clock, incarnationOne } =
+          absentOnReporterOne();
+        if (proveAlive) {
+          engine.ingestEvidence(
+            "r1",
+            incarnationOne,
+            sessionEvidence("A", "s1", "established", clock.now()),
+          );
+          expect(engine.snapshot().effectiveHostId).toBe("A");
+          engine.ingestEvidence(
+            "r1",
+            incarnationOne,
+            hostAbsentRefusal("A", "k-observe", "park-K", clock.now()),
+          );
+          expect(engine.snapshot().effectiveHostId).toBe("A");
+        }
+
+        authority.fleet.publish(0, null, []);
+        authority.fleet.publish(0, null, [routedHost("A", "relay")]);
+        if (proveAlive) {
+          engine.ingestEvidence(
+            "r1",
+            incarnationOne,
+            sessionEvidence("A", "s1", "lost", clock.now()),
+          );
+        }
+
+        expectKnownParkRetiredAndFreshParkTakesOut(
+          engine,
+          incarnationOne,
+          clock,
+          knownParkId,
+        );
+        authority.dispose();
+      },
+    );
   });
 });
