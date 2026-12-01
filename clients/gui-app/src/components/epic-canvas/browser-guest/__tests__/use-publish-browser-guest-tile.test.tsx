@@ -5,7 +5,10 @@ import { usePublishBrowserGuestTile } from "@/components/epic-canvas/browser-gue
 import {
   browserGuestCssClipAnchorName,
   browserGuestCssClipSizeAnchorName,
+  browserGuestTileOf,
+  markBrowserGuestTile,
   startPersistentBrowserGuestHost,
+  unmarkBrowserGuestTile,
   type BrowserGuestActivate,
 } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import { listTileRects } from "@/lib/browser-view/tiles/tile-rect-registry";
@@ -206,6 +209,44 @@ describe("usePublishBrowserGuestTile", () => {
       />,
     );
     expect(surface.style.getPropertyValue("anchor-name")).toBe(ANCHOR_A);
+  });
+
+  it("maps a presented guest to its published tile and preserves a newer tile mark on cleanup", () => {
+    const bridge = new FakeBrowserViewBridge({});
+    startHost(bridge);
+    bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+
+    const view = render(
+      <TileProbe
+        viewTabId="view-1"
+        paneId="pane-1"
+        instanceId="tile-1"
+        registrationId={REGISTRATION_A}
+        presented
+        tileKey={null}
+      />,
+    );
+    const surface = screen.getByTestId(`tile-surface-${REGISTRATION_A}`);
+    const wrapper = queryWrapper(REGISTRATION_A);
+    if (wrapper === null) throw new Error("expected guest wrapper");
+    const webview = wrapper.querySelector("webview");
+    if (webview === null) throw new Error("expected guest webview");
+
+    expect(wrapperState(REGISTRATION_A)).toBe("presented");
+    expect(surface.getAttribute("data-browser-guest-tile")).toBe(
+      REGISTRATION_A,
+    );
+    expect(browserGuestTileOf(webview)).toBe(surface);
+
+    view.unmount();
+    expect(surface.getAttribute("data-browser-guest-tile")).toBeNull();
+    expect(browserGuestTileOf(webview)).toBeNull();
+
+    markBrowserGuestTile(surface, REGISTRATION_B);
+    unmarkBrowserGuestTile(surface, REGISTRATION_A);
+    expect(surface.getAttribute("data-browser-guest-tile")).toBe(
+      REGISTRATION_B,
+    );
   });
 
   it("registers the surface in the tile-rect registry and unregisters on unmount", () => {

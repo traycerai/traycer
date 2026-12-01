@@ -100,10 +100,12 @@ export function LandingDraftSurface() {
     // Native focus events follow the DOM tree. The landing terminal is owned
     // by a sibling React root and portaled into this surface's anchor, so a
     // React onFocusCapture here cannot observe it even though its DOM lives
-    // below this node.
-    document.addEventListener("focusin", rememberFocusedElement);
+    // below this node. `focus` in the capture phase rather than `focusin`:
+    // a browser page taking focus fires `focus` on its `<webview>` and no
+    // `focusin`.
+    document.addEventListener("focus", rememberFocusedElement, true);
     return () =>
-      document.removeEventListener("focusin", rememberFocusedElement);
+      document.removeEventListener("focus", rememberFocusedElement, true);
   }, []);
 
   useEffect(() => {
