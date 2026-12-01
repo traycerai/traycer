@@ -797,6 +797,39 @@ describe("BrowserPeekTile video plane", () => {
     expect(peers[0]?.closed).toBe(false);
   });
 
+  it("keeps video stale through fresh frames until the host probe resumes", async () => {
+    vi.useFakeTimers();
+    const callbacks = installQueuedVideoFrameCallbacks();
+    renderTile();
+    const stream = liveStream();
+    await offer(1, "video");
+    const video = attachTrack(0);
+    presentQueuedVideoFrame(callbacks, video, 40);
+    emitRttProbe(1);
+
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(screen.getByText("Stale")).toBeTruthy();
+
+    presentQueuedVideoFrame(callbacks, video, 15_100);
+    expect(screen.getByText("Stale")).toBeTruthy();
+    expect(
+      screen.getByText("Reconnecting to the screencast stream."),
+    ).toBeTruthy();
+
+    emitRttProbe(2);
+
+    expect(screen.getByText("Live")).toBeTruthy();
+    expect(screen.queryByText("Stale")).toBeNull();
+    expect(
+      screen.queryByText("Reconnecting to the screencast stream."),
+    ).toBeNull();
+    expect(screen.getByTestId("browser-screencast-video")).toBe(video);
+    expect(planeStates(stream)).toHaveLength(1);
+    expect(peers[0]?.closed).toBe(false);
+  });
+
   it("keeps JPEG stale after an RTT probe until its next image loads", () => {
     vi.useFakeTimers();
     renderTile();
@@ -1257,6 +1290,51 @@ describe("BrowserPeekTile video plane", () => {
 
     expect(peer.closed).toBe(false);
     expect(screen.getByText("Live")).toBeTruthy();
+  });
+
+  it("retries a decoded Live report dropped while held without resending its answer", async () => {
+    renderTile();
+    const stream = liveStream();
+    const deliver = stream.sendClientFrame.bind(stream);
+    let held = false;
+    vi.spyOn(stream, "sendClientFrame").mockImplementation((frame, payload) => {
+      if (held && frame.kind === "videoPlaneState" && frame.state === "live") {
+        return;
+      }
+      deliver(frame, payload);
+    });
+
+    await offer(1, "video");
+    const video = attachTrack(0);
+    expect(
+      stream.sentFrames.filter((frame) => frame.kind === "sdpAnswer"),
+    ).toHaveLength(1);
+
+    act(() => {
+      held = true;
+      stream.emitContinuityStatus("reconnecting", "held");
+    });
+    decodeFrame(video);
+    expect(planeStates(stream)).toEqual([]);
+
+    act(() => {
+      held = false;
+      stream.emitContinuityStatus("open", "continued");
+    });
+
+    expect(planeStates(stream)).toEqual([
+      {
+        kind: "videoPlaneState",
+        hasBinaryPayload: false,
+        negotiationId: 1,
+        state: "live",
+        reason: null,
+        detail: null,
+      },
+    ]);
+    expect(
+      stream.sentFrames.filter((frame) => frame.kind === "sdpAnswer"),
+    ).toHaveLength(1);
   });
 
   it("clears a held reconnect marker on a fresh video frame before continuation", async () => {

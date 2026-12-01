@@ -605,12 +605,18 @@ export function useScreencastSession(
       readControlPlaneRttMs,
     });
     videoPlaneRef.current = videoPlane;
-    const hostSilence = watchHostSilence((silent) => {
-      if (silent) {
-        videoRecovery.current = { owner: videoPlane, frame: null };
-      }
-      patchStreamState({ hostSilent: silent });
-    });
+    const hostSilence = watchHostSilence(
+      () =>
+        controller.captureMode() === "video"
+          ? media.entry.getSnapshot().stream
+          : presentedImageRef.current,
+      (silent) => {
+        if (silent) {
+          videoRecovery.current = { owner: videoPlane, frame: null };
+        }
+        patchStreamState({ hostSilent: silent });
+      },
+    );
     hostSilenceRef.current = hostSilence;
 
     // Human input rides the round's DataChannels while both are
@@ -673,6 +679,7 @@ export function useScreencastSession(
         }
       }
       if (continuity === "continued") {
+        videoPlane.setSignalingHeld(false);
         if (!hostSilence.isSilent()) videoRecovery.current = null;
         patchStreamState((base) => {
           const saved = base.heldPresentation;
@@ -685,6 +692,7 @@ export function useScreencastSession(
               };
         });
       } else if (continuity === "held") {
+        videoPlane.setSignalingHeld(true);
         videoRecovery.current = { owner: videoPlane, frame: null };
         patchStreamState((base) => ({
           lifecycle: "stale",
@@ -741,7 +749,7 @@ export function useScreencastSession(
         snapshot.stream === pending.frame
       ) {
         videoRecovery.current = null;
-        hostSilence.noteVideoPresented();
+        hostSilence.noteVideoPresented(pending.frame);
         patchStreamState((base) => ({
           captureMode: mode,
           ...withLivePixels(base, "video"),
@@ -987,6 +995,9 @@ export function useScreencastSession(
       metadata: VideoFrameCallbackMetadata | null,
     ): void => {
       if (!attached || !plane.noteVideoFrame(media, metadata)) return;
+      if (controller.captureMode() === "video") {
+        hostSilenceRef.current?.noteVideoPresented(media);
+      }
       const pending = videoRecovery.current;
       if (pending?.owner !== plane) return;
       if (controller.captureMode() === "jpeg") {
@@ -994,7 +1005,6 @@ export function useScreencastSession(
         return;
       }
       videoRecovery.current = null;
-      hostSilenceRef.current?.noteVideoPresented();
       patchStreamState((base) => withLivePixels(base, "video"));
     };
     const noteFrame = (): void => {
@@ -1238,60 +1248,80 @@ function deriveScreencastPlaneView(input: {
   };
 }
 
+type ScreencastPicture = ScreencastImage | MediaStream;
+
 interface HostSilenceWatch {
   readonly noteProbe: (probeId: number) => void;
   readonly noteJpegReceived: (image: ScreencastImage) => void;
   readonly noteJpegPresented: (image: ScreencastImage) => void;
-  readonly noteVideoPresented: () => void;
+  readonly noteVideoPresented: (source: MediaStream) => void;
   readonly isSilent: () => boolean;
   readonly stop: () => void;
 }
 
 /** Host probes traverse the tab's subscription. Relay pongs stop at the edge. */
-function watchHostSilence(update: (silent: boolean) => void): HostSilenceWatch {
+function watchHostSilence(
+  readSelectedPicture: () => ScreencastPicture | null,
+  update: (silent: boolean) => void,
+): HostSilenceWatch {
   let deadline: number | null = null;
-  let silent = false;
   let lastProbeId = -1;
+  let silentAtProbeId: number | null = null;
   let renewedJpeg: ScreencastImage | null = null;
+  let renewedPicture: ScreencastPicture | null = null;
 
-  const arm = (): void => {
-    if (deadline !== null) window.clearTimeout(deadline);
-    deadline = window.setTimeout(() => {
-      deadline = null;
-      if (silent) return;
-      silent = true;
-      renewedJpeg = null;
-      update(true);
-    }, HOST_PROBE_SILENCE_MS);
+  // The video path can still paint while the host's control stream is silent.
+  const recoverIfReady = (): void => {
+    if (
+      silentAtProbeId === null ||
+      lastProbeId === silentAtProbeId ||
+      renewedPicture === null ||
+      renewedPicture !== readSelectedPicture()
+    ) {
+      return;
+    }
+    silentAtProbeId = null;
+    renewedPicture = null;
+    renewedJpeg = null;
+    update(false);
   };
 
-  const noteNewPicture = (): void => {
-    if (!silent) return;
-    silent = false;
-    update(false);
-    arm();
+  const noteNewPicture = (picture: ScreencastPicture): void => {
+    if (silentAtProbeId === null) return;
+    renewedPicture = picture;
+    recoverIfReady();
   };
 
   return {
     noteProbe: (probeId) => {
       if (probeId <= lastProbeId) return;
       lastProbeId = probeId;
-      arm();
+      if (deadline !== null) window.clearTimeout(deadline);
+      deadline = window.setTimeout(() => {
+        deadline = null;
+        const enteredSilence = silentAtProbeId === null;
+        silentAtProbeId = lastProbeId;
+        renewedJpeg = null;
+        renewedPicture = null;
+        if (enteredSilence) update(true);
+      }, HOST_PROBE_SILENCE_MS);
+      recoverIfReady();
     },
     noteJpegReceived: (image) => {
-      if (silent) renewedJpeg = image;
+      if (silentAtProbeId !== null) renewedJpeg = image;
     },
     noteJpegPresented: (image) => {
-      if (image === renewedJpeg) noteNewPicture();
+      if (image === renewedJpeg) noteNewPicture(image);
     },
     noteVideoPresented: noteNewPicture,
-    isSilent: () => silent,
+    isSilent: () => silentAtProbeId !== null,
     stop: () => {
       if (deadline !== null) window.clearTimeout(deadline);
       deadline = null;
-      silent = false;
+      silentAtProbeId = null;
       lastProbeId = -1;
       renewedJpeg = null;
+      renewedPicture = null;
     },
   };
 }

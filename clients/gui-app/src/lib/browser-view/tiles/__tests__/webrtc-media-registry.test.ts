@@ -844,6 +844,46 @@ describe("webrtc media registry", () => {
       await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
     });
 
+    it("keeps fresh offers batched but answers a same-id restart as soon as its answer settles", async () => {
+      const key = nextKey();
+      const harness = controlledPeerHarness();
+      const port = recordingPort();
+      const held = acquireBrowserMediaEntry({
+        key,
+        createPeer: harness.createPeer,
+      });
+
+      held.entry.acceptOffer({
+        negotiationId: 4,
+        sdp: "first-offer",
+        port,
+        iceServers: [],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const firstOfferAnswers = [...port.answers];
+
+      held.entry.acceptOffer({
+        negotiationId: 4,
+        sdp: "restart-offer",
+        port,
+        iceServers: [],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const restartAnswers = [...port.answers];
+
+      held.release();
+      await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
+
+      expect(firstOfferAnswers).toEqual([]);
+      expect(restartAnswers).toEqual([
+        {
+          negotiationId: 4,
+          sdp: "answer-for:restart-offer",
+          candidates: [],
+        },
+      ]);
+    });
+
     it("flushes the batch on the RTT-derived floor (150ms) when gathering never signals complete and no RTT is measured", async () => {
       const key = nextKey();
       const harness = controlledPeerHarness();
@@ -1084,6 +1124,120 @@ describe("webrtc media registry", () => {
 
       held.release();
       await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
+    });
+
+    it("ignores an older same-id answer that resolves after a newer offer", async () => {
+      const key = nextKey();
+      const oldAnswer = Promise.withResolvers<string>();
+      const currentAnswer = Promise.withResolvers<string>();
+      const port = recordingPort();
+      let answerCall = 0;
+      const held = acquireBrowserMediaEntry({
+        key,
+        createPeer: (handlers) => ({
+          answerOffer: () => {
+            answerCall += 1;
+            handlers.onIceGatheringComplete();
+            return answerCall === 1 ? oldAnswer.promise : currentAnswer.promise;
+          },
+          addRemoteCandidate: () => Promise.resolve(),
+          getStats: () => Promise.resolve(new Map()),
+          close: () => {},
+        }),
+      });
+
+      held.entry.acceptOffer({
+        negotiationId: 5,
+        sdp: "first-offer",
+        port,
+        iceServers: [],
+      });
+      held.entry.acceptOffer({
+        negotiationId: 5,
+        sdp: "current-offer",
+        port,
+        iceServers: [],
+      });
+
+      oldAnswer.resolve("stale-answer");
+      await vi.advanceTimersByTimeAsync(0);
+      const afterOldAnswer = {
+        answers: [...port.answers],
+        states: [...port.states],
+      };
+
+      currentAnswer.resolve("current-answer");
+      await vi.advanceTimersByTimeAsync(0);
+      const afterCurrentAnswer = {
+        answers: [...port.answers],
+        states: [...port.states],
+      };
+
+      held.release();
+      await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
+
+      expect(afterOldAnswer).toEqual({ answers: [], states: [] });
+      expect(afterCurrentAnswer).toEqual({
+        answers: [{ negotiationId: 5, sdp: "current-answer", candidates: [] }],
+        states: [],
+      });
+    });
+
+    it("does not fail a newer same-id offer when an older answer rejects", async () => {
+      const key = nextKey();
+      const oldAnswer = Promise.withResolvers<string>();
+      const currentAnswer = Promise.withResolvers<string>();
+      const port = recordingPort();
+      let answerCall = 0;
+      const held = acquireBrowserMediaEntry({
+        key,
+        createPeer: (handlers) => ({
+          answerOffer: () => {
+            answerCall += 1;
+            handlers.onIceGatheringComplete();
+            return answerCall === 1 ? oldAnswer.promise : currentAnswer.promise;
+          },
+          addRemoteCandidate: () => Promise.resolve(),
+          getStats: () => Promise.resolve(new Map()),
+          close: () => {},
+        }),
+      });
+
+      held.entry.acceptOffer({
+        negotiationId: 5,
+        sdp: "first-offer",
+        port,
+        iceServers: [],
+      });
+      held.entry.acceptOffer({
+        negotiationId: 5,
+        sdp: "current-offer",
+        port,
+        iceServers: [],
+      });
+
+      oldAnswer.reject(new Error("superseded offer failed"));
+      await vi.advanceTimersByTimeAsync(0);
+      const afterOldAnswer = {
+        answers: [...port.answers],
+        states: [...port.states],
+      };
+
+      currentAnswer.resolve("current-answer");
+      await vi.advanceTimersByTimeAsync(0);
+      const afterCurrentAnswer = {
+        answers: [...port.answers],
+        states: [...port.states],
+      };
+
+      held.release();
+      await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
+
+      expect(afterOldAnswer).toEqual({ answers: [], states: [] });
+      expect(afterCurrentAnswer).toEqual({
+        answers: [{ negotiationId: 5, sdp: "current-answer", candidates: [] }],
+        states: [],
+      });
     });
 
     it("drops a bit-for-bit duplicate resend of the already-answered offer", async () => {
