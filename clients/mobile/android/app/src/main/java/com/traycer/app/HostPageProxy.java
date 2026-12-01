@@ -342,7 +342,7 @@ final class HostPageProxy {
                     : (b == '\r' ? 1 : 0);
             }
             String text = new String(raw.toByteArray(), StandardCharsets.ISO_8859_1);
-            String[] lines = text.split("\r\n");
+            String[] lines = text.split("\r\n", -1);
             String[] requestLine = lines[0].split(" ");
             if (requestLine.length != 3) throw new IOException("malformed request line");
             List<String[]> headers = new ArrayList<>();
@@ -538,7 +538,7 @@ final class HostPageProxy {
                         emit(head.toOriginForm());
                         if (head.upgrades()) {
                             pipeRaw();
-                            return;
+                            break;
                         }
                         if (head.chunked()) {
                             copyChunked();
@@ -587,7 +587,6 @@ final class HostPageProxy {
         private void copyChunked() throws IOException, InterruptedException {
             while (true) {
                 String sizeLine = readLine();
-                emit((sizeLine + "\r\n").getBytes(StandardCharsets.ISO_8859_1));
                 int semicolon = sizeLine.indexOf(';');
                 String sizeText = (semicolon < 0 ? sizeLine : sizeLine.substring(0, semicolon)).trim();
                 long size;
@@ -596,6 +595,8 @@ final class HostPageProxy {
                 } catch (NumberFormatException e) {
                     throw new IOException("bad chunk size");
                 }
+                if (size < 0 || size > Long.MAX_VALUE - 2) throw new IOException("bad chunk size");
+                emit((sizeLine + "\r\n").getBytes(StandardCharsets.ISO_8859_1));
                 if (size == 0) {
                     while (true) {
                         String trailer = readLine();

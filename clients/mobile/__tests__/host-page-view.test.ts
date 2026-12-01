@@ -114,6 +114,8 @@ function isConnectionClosed(
 }
 
 class RecordingTunnel implements HostTunnel {
+  private readonly resetGate = new Deferred<void>();
+  readonly whenReset = this.resetGate.promise;
   readonly log: Array<
     | { readonly kind: "write"; readonly bytes: Uint8Array }
     | { readonly kind: "end" }
@@ -137,6 +139,7 @@ class RecordingTunnel implements HostTunnel {
 
   reset(): void {
     this.log.push({ kind: "reset" });
+    this.resetGate.resolve(undefined);
   }
 }
 
@@ -171,6 +174,7 @@ class FakeHostPagePlugin implements HostPageViewPluginSlice {
   private readonly openGates: Array<
     Deferred<{ readonly viewId: string; readonly reason: string }>
   > = [];
+  private readonly openWaiters = new Map<number, Deferred<void>>();
 
   capabilities(): Promise<{
     readonly supported: boolean;
@@ -186,11 +190,22 @@ class FakeHostPagePlugin implements HostPageViewPluginSlice {
     readonly url: string;
   }): Promise<{ readonly viewId: string; readonly reason: string }> {
     this.opens.push(options.url);
+    this.openWaiters.get(this.opens.length)?.resolve(undefined);
+    this.openWaiters.delete(this.opens.length);
     const gate = new Deferred<{
       readonly viewId: string;
       readonly reason: string;
     }>();
     this.openGates.push(gate);
+    return gate.promise;
+  }
+
+  whenOpenCount(count: number): Promise<void> {
+    if (this.opens.length >= count) return Promise.resolve();
+    const existing = this.openWaiters.get(count);
+    if (existing !== undefined) return existing.promise;
+    const gate = new Deferred<void>();
+    this.openWaiters.set(count, gate);
     return gate.promise;
   }
 
@@ -334,9 +349,8 @@ async function untilOpened(
   plugin: FakeHostPagePlugin,
   count: number,
 ): Promise<void> {
-  await vi.waitFor(() => {
-    expect(plugin.opens).toHaveLength(count);
-  });
+  await plugin.whenOpenCount(count);
+  expect(plugin.opens).toHaveLength(count);
 }
 
 /** Resolves the connector's tunnel and waits until production has attached it. */
@@ -525,14 +539,13 @@ describe("createHostPageViewBridge", () => {
     void opened;
   });
 
-  it("refuses a reset before and after the ack, and ignores one the page already closed", async () => {
+  it("refuses resets before and after the ack, and ignores one the page already closed", async () => {
     const plugin = new FakeHostPagePlugin();
     const bridge = createHostPageViewBridge(plugin);
-    const gate = new Deferred<HostTunnel>();
-    let handlers: HostTunnelHandlers | null = null;
-    const connect: HostPageConnector = (_target, nextHandlers) => {
-      handlers = nextHandlers;
-      return gate.promise;
+    const handlers: HostTunnelHandlers[] = [];
+    const connect: HostPageConnector = (_target, nextHandlers, _view) => {
+      handlers.push(nextHandlers);
+      return pendingTunnel();
     };
 
     const opened = bridge.open("http://localhost:5173/", connect);
@@ -544,19 +557,26 @@ describe("createHostPageViewBridge", () => {
       host: "localhost",
       port: 5173,
     });
-    const captured = requireHandlers(handlers);
-
-    captured.onReset(LINK_DROPPED);
+    const beforeAck = requireHandlers(handlers[0] ?? null);
+    beforeAck.onReset(LINK_DROPPED);
     expect(plugin.refuses).toEqual([5]);
-
-    captured.onOpen();
-    captured.onReset(LINK_DROPPED);
-    expect(plugin.accepts).toEqual([5]);
-    expect(plugin.refuses).toEqual([5, 5]);
-
     plugin.emitConnectionClosed(5);
-    captured.onReset(LINK_DROPPED);
-    expect(plugin.refuses).toEqual([5, 5]);
+
+    plugin.emitConnection({
+      connectionId: 6,
+      viewId: "view-1",
+      host: "localhost",
+      port: 5173,
+    });
+    const afterAck = requireHandlers(handlers[1] ?? null);
+    afterAck.onOpen();
+    afterAck.onReset(LINK_DROPPED);
+    expect(plugin.accepts).toEqual([6]);
+    expect(plugin.refuses).toEqual([5, 6]);
+
+    plugin.emitConnectionClosed(6);
+    afterAck.onReset(LINK_DROPPED);
+    expect(plugin.refuses).toEqual([5, 6]);
     void opened;
   });
 
@@ -722,9 +742,8 @@ describe("createHostPageViewBridge", () => {
     });
     await settleAttach(gate, tunnel);
     requireHandlers(handlers).onData(PAGE_BYTES);
-    await vi.waitFor(() => {
-      expect(tunnel.log).toEqual([{ kind: "reset" }]);
-    });
+    await tunnel.whenReset;
+    expect(tunnel.log).toEqual([{ kind: "reset" }]);
     void opened;
   });
 
