@@ -468,15 +468,30 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
   wrapper.addEventListener(
     "pointerdown",
     (event) => {
-      handleGuestPointerDown(guest, event);
+      handleGuestPointerDown(guest, wrapper, event);
     },
     true,
   );
   wrapper.addEventListener(
     "focus",
     (event) => {
-      handleGuestFocus(guest, event);
+      handleGuestFocus(guest, wrapper, event);
       if (guest.inputHeld && event.target === webview) catchKeys(guest);
+    },
+    true,
+  );
+  // Outside every tile's own elements, so nothing else activates its pane.
+  overlay.addEventListener(
+    "pointerdown",
+    (event) => {
+      handleGuestPointerDown(guest, overlay, event);
+    },
+    true,
+  );
+  overlay.addEventListener(
+    "focus",
+    (event) => {
+      handleGuestFocus(guest, overlay, event);
     },
     true,
   );
@@ -766,24 +781,33 @@ function removeGuest(registrationId: string): void {
   notifyOverlayListeners();
 }
 
-function handleGuestPointerDown(guest: GuestRecord, event: Event): void {
+/** `scope` is the page's wrapper, or the overlay over it: both are the guest's tile. */
+function handleGuestPointerDown(
+  guest: GuestRecord,
+  scope: HTMLElement,
+  event: Event,
+): void {
   // The relayed press follows the guest's focus, which already activated.
   if (isRelayedGuestFramePress(event)) return;
   const placement = placements.get(guest.registrationId)?.placement;
   if (placement === undefined || !placement.presented) return;
   onActivate?.pointerDown(placement.viewTabId, placement.paneId, {
     defaultPrevented: event.defaultPrevented,
-    scope: guest.wrapper,
+    scope,
     target: event.target,
   });
 }
 
-function handleGuestFocus(guest: GuestRecord, event: Event): void {
+function handleGuestFocus(
+  guest: GuestRecord,
+  scope: HTMLElement,
+  event: Event,
+): void {
   const placement = placements.get(guest.registrationId)?.placement;
   if (placement === undefined || !placement.presented) return;
   onActivate?.focus(placement.viewTabId, placement.paneId, {
     defaultPrevented: event.defaultPrevented,
-    scope: guest.wrapper,
+    scope,
     target: event.target,
   });
 }
@@ -860,7 +884,7 @@ function applyGuestPresentation(
   // A parked or draw-held guest sits outside any stage: no stage clip applies.
   guest.clipper.style.clipPath = nextPresented ? "inset(0)" : "none";
   guest.overlay.style.cssText = nextPresented
-    ? overlayCssText(guest.registrationId)
+    ? OVERLAY_CSS_TEXT
     : "display: none";
   if (
     guest.wrapper.getAttribute(BROWSER_GUEST_STATE_ATTRIBUTE) === "presented" &&
@@ -945,19 +969,16 @@ function presentedCssText(registrationId: string): string {
   ].join(";");
 }
 
-/** Over the presented page; only what is drawn in it takes the pointer. */
-function overlayCssText(registrationId: string): string {
-  const anchorName = browserGuestCssAnchorName(registrationId);
-  return [
-    "position: fixed",
-    `position-anchor: ${anchorName}`,
-    `top: anchor(${anchorName} top)`,
-    `left: anchor(${anchorName} left)`,
-    `width: anchor-size(${anchorName} width)`,
-    `height: anchor-size(${anchorName} height)`,
-    "pointer-events: none",
-  ].join(";");
-}
+/**
+ * Fills the clip, the part of the presented page in view: a page painted
+ * larger than its tile would put what is centered over all of it out of
+ * sight. Only what is drawn in it takes the pointer.
+ */
+const OVERLAY_CSS_TEXT = [
+  "position: absolute",
+  "inset: 0",
+  "pointer-events: none",
+].join(";");
 
 function applyGuestPosture(
   wrapper: HTMLElement,

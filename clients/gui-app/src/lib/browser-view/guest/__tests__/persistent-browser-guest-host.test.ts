@@ -1637,11 +1637,28 @@ describe("persistent browser guest host", () => {
         presented: true,
         viewport: null,
       };
+      // It fills the clip, the part of the page in view, even when a fixed
+      // viewport paints the page wider and taller than its tile.
+      const fillsClip = (): void => {
+        expect(overlay.style.position).toBe("absolute");
+        expect(overlay.style.inset).toBe("0px");
+        expect(overlay.style.getPropertyValue("position-anchor")).toBe("");
+        expect(overlay.style.pointerEvents).toBe("none");
+        expect(overlay.style.display).toBe("");
+      };
       setOwnedPlacement(owner, placement);
-      expect(overlay.style.position).toBe("fixed");
-      expect(overlay.style.getPropertyValue("position-anchor")).toBe(ANCHOR_A);
-      expect(overlay.style.pointerEvents).toBe("none");
-      expect(overlay.style.display).toBe("");
+      fillsClip();
+      setOwnedPlacement(owner, {
+        ...placement,
+        viewport: {
+          width: 2000,
+          height: 1400,
+          scale: 1,
+          autoFit: false,
+          requestId: null,
+        },
+      });
+      fillsClip();
 
       setOwnedPlacement(owner, { ...placement, presented: false });
       expect(overlay.style.display).toBe("none");
@@ -1987,6 +2004,48 @@ describe("persistent browser guest host", () => {
       expect(recorded.focuses[0]?.paneId).toBe("pane-1");
       expect(recorded.focuses[0]?.event.scope).toBe(wrapper);
       expect(recorded.focuses[0]?.event.target).toBe(webview);
+    });
+
+    it("activates the guest's pane from what the app draws over its page, as from the page", () => {
+      const bridge = new FakeBrowserViewBridge({});
+      const recorded = recordingActivate();
+      startHost(bridge, recorded.activate);
+      bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+      const overlay = browserGuestOverlay(REGISTRATION_A);
+      if (overlay === null) throw new Error("no overlay");
+      const field = document.createElement("input");
+      overlay.appendChild(field);
+      setOwnedPlacement(Symbol("tile"), {
+        registrationId: REGISTRATION_A,
+        instanceId: INSTANCE_A,
+        viewTabId: "view-1",
+        paneId: "pane-1",
+        presented: true,
+        viewport: null,
+      });
+      bridge.emitGuestInputHeld({ registrationId: REGISTRATION_A, held: true });
+
+      dispatchPointerDown(field);
+      field.focus();
+
+      expect(
+        recorded.pointerDowns.map(({ viewTabId, paneId, event }) => [
+          viewTabId,
+          paneId,
+          event.scope,
+          event.target,
+        ]),
+      ).toEqual([["view-1", "pane-1", overlay, field]]);
+      expect(
+        recorded.focuses.map(({ viewTabId, paneId, event }) => [
+          viewTabId,
+          paneId,
+          event.scope,
+          event.target,
+        ]),
+      ).toEqual([["view-1", "pane-1", overlay, field]]);
+      // The page's held keys stay where they are: the field keeps its focus.
+      expect(document.activeElement).toBe(field);
     });
   });
 });
