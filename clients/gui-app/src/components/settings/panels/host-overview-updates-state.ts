@@ -57,6 +57,7 @@ import {
   useHostUpdateCheckQuery,
   useHostUpdateContinue,
   useHostUpdateInstall,
+  isUpdateDispatchOutcomeUnknown,
   type BoundDispatchResponse,
 } from "@/components/settings/panels/host-overview-rpc";
 import {
@@ -65,7 +66,6 @@ import {
 } from "@/hooks/host/use-host-negotiated-method-version";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import {
-  isUnknownOutcomeTransportFailure,
   toastFromHostError,
   toastFromHostErrorWithDetail,
 } from "@/lib/host-error-toast";
@@ -371,7 +371,7 @@ export function useHostOverviewUpdates(input: {
         // the reason - a host started in a terminal, say - and the bare
         // fallback sentence would drop it.
         onError: (error) => {
-          if (isUnknownOutcomeTransportFailure(error)) {
+          if (isUpdateDispatchOutcomeUnknown(error)) {
             presentIndeterminateDispatch({
               reason: null,
               hostName,
@@ -999,7 +999,7 @@ function useBoundUpdateDispatches(input: {
           });
         },
         onError: (error) => {
-          if (isUnknownOutcomeTransportFailure(error)) {
+          if (isUpdateDispatchOutcomeUnknown(error)) {
             presentIndeterminateDispatch({
               reason: null,
               hostName: input.hostName,
@@ -1904,7 +1904,8 @@ function stickyDegradeFor(
 
 /**
  * A dispatch that may or may not have started: the host spawned a detached CLI
- * and cannot attribute a durable attempt to this call, or no reply came back.
+ * and cannot attribute a durable attempt to this call, or the request may have
+ * reached the host and no answer could be read.
  *
  * NOT a success and NOT a failure. An update may well be running, so this must
  * not read as "nothing happened"; equally it may not read as "updating", because

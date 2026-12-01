@@ -1049,16 +1049,14 @@ function settleUpdateDispatch(
 }
 
 /**
- * Whether a dispatch that ended in an error may be running on the host: a
- * transport failure whose request may have reached it. {@link mayHaveReachedHost}
- * owns the rule per error class, and leans true where the transport cannot
- * attest either way. An error that is not a transport failure is never unknown
- * here.
+ * Whether a dispatch that ended in an error may be running on the host. The one
+ * rule for all three update calls: it decides the latch and the refresh here,
+ * and the message at each caller. {@link mayHaveReachedHost} answers it, never
+ * the error's class: a request that was sent can end in a plain `HostRpcError`,
+ * the class a refusal has too.
  */
-function isUpdateDispatchOutcomeUnknown(error: unknown): boolean {
-  return (
-    error instanceof HostTransportFailureError && mayHaveReachedHost(error)
-  );
+export function isUpdateDispatchOutcomeUnknown(error: unknown): boolean {
+  return mayHaveReachedHost(error);
 }
 
 /**
