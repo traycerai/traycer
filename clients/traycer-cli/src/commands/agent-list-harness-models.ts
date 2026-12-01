@@ -12,6 +12,7 @@ import {
 import {
   callAgentHostRpc,
   callAgentHostRpcWithDispatch,
+  PLACED_AGENT_RESPONSE_TIMEOUT_MS,
   PLAIN_DISPATCH,
   parseCanonicalHostResponse,
   parseUserInput,
@@ -103,6 +104,7 @@ async function listPlacedHarnessModels(
     return await toAgentCliError(
       callAgentHostRpcWithDispatch("agent.listHarnessModels", request, {
         ...PLAIN_DISPATCH,
+        responseTimeoutMs: PLACED_AGENT_RESPONSE_TIMEOUT_MS,
         requiredHostMethodVersion:
           AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
       }),

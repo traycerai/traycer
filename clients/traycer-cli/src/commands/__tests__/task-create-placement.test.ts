@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createEpicRequestSchemaV13 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION } from "@traycer/protocol/host/registry";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "../../../../shared/test-fixtures/authenticated-user";
 import { buildTaskCreateCommand } from "../task-create";
 import { resolveHostAuth } from "../../internal/host-auth";
@@ -31,7 +32,10 @@ import {
   TaskSandboxCreatedRefusal,
   TaskSandboxNeedsFreshKeyError,
 } from "../../internal/task-sandbox";
-import { HostTransportFailureError } from "../../../../shared/host-transport/host-messenger";
+import {
+  HostMethodVersionUnsatisfiedError,
+  HostTransportFailureError,
+} from "../../../../shared/host-transport/host-messenger";
 import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
 import type { CommandContext } from "../../runner/runner";
 import { noopLogger } from "../../logger";
@@ -363,8 +367,12 @@ describe("task create --host", () => {
       throw new Error("expected model lookup and Task create");
     }
     expect(lookup[1]).toMatchObject({
-      defaultModelFor: { workingDirectory: null },
+      defaultModelFor: {
+        taskId: sentCreate(0).epic.id,
+        workingDirectory: null,
+      },
     });
+    expect(defaultModelCalls()).toHaveLength(1);
     expect(lookup[2]).toMatchObject({ hostId: "host-a" });
     const lookupIndex = rpcMock.mock.calls.indexOf(lookup);
     const createIndex = rpcMock.mock.calls.indexOf(create);
@@ -648,6 +656,93 @@ describe("task create keyed local replay", () => {
 });
 
 describe("task create --sandbox", () => {
+  it("keeps an implicit sandbox purchase when its default-model lookup needs an upgraded host", async () => {
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    rpcMock.mockImplementation(async (method) => {
+      if (method === "agent.listHarnessModels") {
+        throw new HostMethodVersionUnsatisfiedError({
+          requirement: AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
+          negotiated: { major: 2, minor: 2 },
+          requestId: "req-model-catalog",
+          method: "agent.listHarnessModels",
+          hostId: "host-sbx-1",
+        });
+      }
+      if (method === "providers.list") return { providers: [] };
+      return CREATED;
+    });
+
+    const error = await rejection(run({ sandbox: true, model: null }));
+
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_INCOMPATIBLE);
+    expect(error.message).toContain("traycer host update");
+    expect.soft(error.message).toMatch(/no Task was sent/i);
+    expect.soft(error.message).toContain("sandbox-plan");
+    expect.soft(error.message).toContain("`--host host-sbx-1`");
+    expect.soft(error.message).toMatch(/omit[^.]*`--team`/i);
+    expect.soft(error.message).toMatch(/same command|same sandbox/i);
+    expect(epicCreateCalls()).toHaveLength(0);
+    expect(planMock).toHaveBeenCalledTimes(1);
+    expect(createSandboxMock).toHaveBeenCalledTimes(1);
+
+    const files = (await readdir(keysDir.current)).filter((name) =>
+      name.endsWith(".json"),
+    );
+    expect(files).toHaveLength(1);
+    const record = await readTaskCreateKey(
+      join(keysDir.current, files[0]),
+      Date.now(),
+    );
+    if (record.kind !== "sandbox") {
+      throw new Error("expected the implicit sandbox purchase record");
+    }
+    expect(record.record.hostId).toBe("host-sbx-1");
+    expect(record.record.plan).toEqual(PLAN);
+
+    rpcMock.mockImplementation(async (method) => {
+      if (method === "agent.listHarnessModels") {
+        return {
+          harnessId: SANDBOX_SELECTION.harnessId,
+          profileId: null,
+          models: [],
+          defaultModel: "codex-recovered-default",
+        };
+      }
+      if (method === "providers.list") return { providers: [] };
+      return CREATED;
+    });
+
+    const result = await run({ sandbox: true, model: null });
+
+    expect(planMock).toHaveBeenCalledTimes(1);
+    expect(createSandboxMock).toHaveBeenCalledTimes(1);
+    expect(readyMock).toHaveBeenCalledTimes(2);
+    expect(readyMock).toHaveBeenLastCalledWith(
+      expect.anything(),
+      "host-sbx-1",
+      null,
+      expect.objectContaining({
+        harnessId: SANDBOX_SELECTION.harnessId,
+        model: null,
+      }),
+    );
+    expect(defaultModelCalls()).toHaveLength(2);
+    expect(epicCreateCalls()).toHaveLength(1);
+    expect(sentCreate(0).chat?.initialMessage?.settings.model).toBe(
+      "codex-recovered-default",
+    );
+    expect(result.data).toMatchObject({
+      model: "codex-recovered-default",
+      sandboxName: PLAN.name,
+    });
+  });
+
   it("prices and readies a new sandbox before looking up its default model", async () => {
     const placement = placementFor({
       hostId: "host-sbx-1",

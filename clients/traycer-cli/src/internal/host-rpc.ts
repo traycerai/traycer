@@ -97,6 +97,10 @@ import { CLI_CLIENT_IDENTITY } from "../cli-version";
  */
 export const FRAME_TIMEOUT_MS = 15_000;
 
+// The origin host can spend several minutes waking a sandbox before it dials
+// and waits for the destination's response.
+export const PLACED_AGENT_RESPONSE_TIMEOUT_MS = 10 * 60_000;
+
 /**
  * One-shot unary RPC to the host's `/rpc` WebSocket endpoint.
  *

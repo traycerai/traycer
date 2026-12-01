@@ -926,7 +926,10 @@ export const listHarnessModelsRequestSchema = lazySchema(() =>
   listHarnessModelsRequestSchemaV21.extend({
     targetHost: z.string().min(1).optional(),
     defaultModelFor: z
-      .object({ workingDirectory: z.string().min(1).nullable() })
+      .object({
+        taskId: z.uuid(),
+        workingDirectory: z.string().min(1).nullable(),
+      })
       .optional(),
   }),
 );

@@ -49,7 +49,12 @@ import {
   type TaskSandboxPurchase,
   TASK_CREATE_KEY_TTL_MS,
 } from "../store/task-create-keys";
-import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
+import {
+  CLI_ERROR_CODES,
+  CliError,
+  cliError,
+  toCliError,
+} from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import {
   localTaskPlacement,
@@ -206,6 +211,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           input,
           opts.profile !== null,
           target,
+          ids.taskId,
         );
         const outcome = await sendCreate(input, settings, ids, auth, target);
         if (outcome.kind !== "created") throw failureFor(outcome, ids, "");
@@ -433,7 +439,17 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
             input,
             opts.profile !== null,
             target,
-          );
+            ids.taskId,
+          ).catch((error: unknown) => {
+            if (sandboxPurchase === undefined) throw error;
+            const failure = toCliError(error);
+            throw cliError({
+              code: failure.code,
+              message: `${failure.message} No Task was sent. Rerun the same command to reuse the sandbox. To change options, ${sandboxReuseCommand(sandboxPurchase)}`,
+              details: failure.details,
+              exitCode: failure.exitCode,
+            });
+          });
           const defaultModel =
             input.settings.model === null ? settings.model : null;
           // Durable before the request goes out, so a run that dies after the
@@ -695,6 +711,7 @@ async function resolveTaskSettings(
   input: TaskCreateInput,
   profileNamed: boolean,
   target: TaskPlacement,
+  taskId: string,
 ): Promise<RequestSettings> {
   const settings = await withDefaultAccount(
     input.settings,
@@ -709,7 +726,10 @@ async function resolveTaskSettings(
       senderAgentId: null,
       harnessId: settings.harnessId,
       profileId: settings.profileId ?? undefined,
-      defaultModelFor: { workingDirectory: input.workspaces[0] ?? null },
+      defaultModelFor: {
+        taskId,
+        workingDirectory: input.workspaces[0] ?? null,
+      },
     },
     {
       ...PLAIN_DISPATCH,

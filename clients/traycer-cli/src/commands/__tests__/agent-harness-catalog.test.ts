@@ -10,6 +10,7 @@ import {
   callHostRpcAtResolvedEndpoint,
   callAgentHostRpc,
   callAgentHostRpcWithDispatch,
+  FRAME_TIMEOUT_MS,
 } from "../../internal/host-rpc";
 import { resolveHostAuth } from "../../internal/host-auth";
 import {
@@ -146,6 +147,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.clearAllMocks();
   if (PREV_ENV.epic === undefined) delete process.env.TRAYCER_EPIC_ID;
@@ -277,6 +279,45 @@ describe("agent harness catalog commands", () => {
     expect(rpcMock).not.toHaveBeenCalled();
   });
 
+  it("keeps a targeted capability catalog request alive past the frame timeout", async () => {
+    fixtureAgentEnvironment.active = true;
+    process.env.TRAYCER_EPIC_ID = "epic-session";
+    process.env.TRAYCER_AGENT_ID = "agent-session";
+    vi.useFakeTimers();
+    dispatchMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        setTimeout(
+          () =>
+            resolve({
+              harnessId: "codex",
+              profileId: null,
+              models: [],
+            }),
+          FRAME_TIMEOUT_MS + 1,
+        );
+      }),
+    );
+
+    const pending = buildAgentListHarnessModelsCommand({
+      epicId: null,
+      senderAgentId: null,
+      harnessId: "codex",
+      profileId: null,
+      host: "workstation",
+    })(makeCtx());
+
+    expect(dispatchMock).toHaveBeenCalledOnce();
+    expect(dispatchMock.mock.calls[0]?.[2]).toMatchObject({
+      responseTimeoutMs: 10 * 60_000,
+      requiredHostMethodVersion:
+        AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
+    });
+    await vi.advanceTimersByTimeAsync(FRAME_TIMEOUT_MS + 1);
+    await expect(pending).resolves.toMatchObject({ exitCode: 0 });
+    expect(rpcMock).not.toHaveBeenCalled();
+    expect(placedRpcMock).not.toHaveBeenCalled();
+  });
+
   it("lists models for a named profile and requires the 2.1 catalog line", async () => {
     dispatchMock.mockResolvedValue({
       harnessId: "codex",
@@ -310,6 +351,9 @@ describe("agent harness catalog commands", () => {
           AGENT_LIST_HARNESS_MODELS_PROFILE_REQUIRED_HOST_VERSION,
       }),
     );
+    expect(dispatchMock.mock.calls[0]?.[2]).toMatchObject({
+      responseTimeoutMs: null,
+    });
     expect(rpcMock).not.toHaveBeenCalled();
   });
 
