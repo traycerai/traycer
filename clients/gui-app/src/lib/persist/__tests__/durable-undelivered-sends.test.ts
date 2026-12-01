@@ -1,0 +1,652 @@
+/// <reference types="node" />
+import { rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  nodeUndeliveredSendsFs,
+  type UndeliveredSendsFs,
+} from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
+import { DesktopStateAdmissions } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-admissions";
+import {
+  DesktopStateTestAuthSession,
+  DesktopStateTestBridge,
+} from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import { UndeliveredSendsTestMain } from "@/lib/persist/__tests__/undelivered-sends-test-main";
+import {
+  MESSAGE_CONTENT,
+  PICKED_SETTINGS,
+  pendingSend,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import type { PendingSandboxSendDispatch } from "@/stores/sandboxes/pending-sandbox-send-store";
+import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
+
+// What Clear local app state reaches beyond the stores under test, as the
+// wipe suite stubs it.
+vi.mock("@/lib/windows/per-window-projection-debounce", () => ({
+  flushActiveDesktopPerWindowProjection: () => Promise.resolve(),
+}));
+vi.mock("@/stores/tabs/desktop-tabs-persistence", () => ({
+  drainDesktopTabsPersistence: () => Promise.resolve(),
+}));
+vi.mock("@/lib/tab-recovery/history", () => ({
+  resetTabRecoveryHistory: () => Promise.resolve(),
+}));
+vi.mock("@/stores/epics/canvas/canvas-browser-storage", () => ({
+  CANVAS_BROWSER_DB_NAME: "traycer-gui-app:epic-canvas",
+  retireCanvasBrowserStorage: () => Promise.resolve(),
+}));
+vi.mock("@/lib/appearance/appearance-cache", () => ({
+  APPEARANCE_DB_NAME: "traycer-gui-app:appearance",
+  clearAppearanceCache: () => Promise.resolve(),
+}));
+
+const USER = "user-1";
+const SENDS = "traycer-gui-app:pending-sandbox-sends";
+const STAGES = "traycer-gui-app:staged-sandbox-sends";
+const HANDOFFS = "traycer-gui-app:initial-chat-handoffs";
+const SANDBOX_HOST = "host-sbx";
+const COMPOSER_SURFACE = "landing:draft-1";
+const HASH = "a".repeat(64);
+
+const TARGET: StagedSandboxTarget = {
+  kind: "new",
+  configuration: { kind: "personal" },
+  shape: {
+    os: "linux",
+    cpus: 2,
+    memoryMb: 4096,
+    diskMb: null,
+    region: "us-east",
+    idleMinutes: 30,
+    destroyAfterRestingMinutes: null,
+  },
+  name: "api-refactor",
+  wakeString: null,
+};
+
+const IMAGE_CONTENT: JsonContent = {
+  type: "doc",
+  content: [{ type: "imageAttachment", attrs: { id: "image-1", hash: HASH } }],
+};
+
+/** One renderer: its own module graph, reaching main through its own bridge. */
+interface SendsWindow {
+  readonly pending: typeof import("@/stores/sandboxes/pending-sandbox-send-store");
+  readonly staged: typeof import("@/stores/composer/staged-sandbox-store");
+  readonly handoffs: typeof import("@/stores/epics/initial-chat-handoff-store");
+  readonly handing: typeof import("@/lib/sandboxes/pending-sandbox-send");
+  readonly ownership: typeof import("@/lib/sandboxes/pending-sandbox-send-ownership");
+  readonly budget: typeof import("@/lib/composer/landing-image-budget");
+  readonly preferences: typeof import("@/lib/persist/preference-storage");
+  readonly wipe: typeof import("@/lib/persist/wipe");
+}
+
+async function openWindow(
+  main: UndeliveredSendsTestMain,
+  windowId: string,
+): Promise<SendsWindow> {
+  vi.resetModules();
+  const port = await import("@/lib/persist/undelivered-sends-port");
+  // The desktop entry installs the channel before the app's stores load.
+  port.installDesktopUndeliveredSends(main.bridgeFor(windowId));
+  const auth = await import("@/stores/auth/auth-store");
+  auth.useAuthStore.setState({
+    status: "signed-in",
+    profile: { userId: USER, userName: "one", email: "one@example.com" },
+    contextMetadata: { userId: USER, username: "one" },
+  });
+  return {
+    pending: await import("@/stores/sandboxes/pending-sandbox-send-store"),
+    staged: await import("@/stores/composer/staged-sandbox-store"),
+    handoffs: await import("@/stores/epics/initial-chat-handoff-store"),
+    handing: await import("@/lib/sandboxes/pending-sandbox-send"),
+    ownership: await import("@/lib/sandboxes/pending-sandbox-send-ownership"),
+    budget: await import("@/lib/composer/landing-image-budget"),
+    preferences: await import("@/lib/persist/preference-storage"),
+    wipe: await import("@/lib/persist/wipe"),
+  };
+}
+
+/** A composer's staged create handed to its task, as Send does it. */
+function handSend(
+  window: SendsWindow,
+  content: JsonContent,
+  epicConfirmed: boolean,
+): string | null {
+  window.staged.useStagedSandboxStore
+    .getState()
+    .stage(COMPOSER_SURFACE, TARGET);
+  return window.handing.handPendingSandboxSend({
+    fromSurfaceKey: COMPOSER_SURFACE,
+    epicId: "epic-1",
+    request: { kind: "chat", parentId: null, placement: null },
+    content,
+    text: "fix the login bug",
+    settings: PICKED_SETTINGS,
+    epicConfirmed,
+    now: 1_000,
+  });
+}
+
+/** The create ran: its sandbox exists and the stage is ready to deliver. */
+function created(window: SendsWindow, id: string): string | null {
+  const surface = window.pending.pendingSendSurfaceKey(id);
+  const store = window.staged.useStagedSandboxStore.getState();
+  const key = store.begin(surface, false, 1_000, false);
+  store.report(surface, {
+    phase: "handoff",
+    createdSandboxId: "sbx-1",
+    createdHostId: SANDBOX_HOST,
+  });
+  return key;
+}
+
+function dispatchFor(chatId: string): PendingSandboxSendDispatch {
+  return {
+    input: {
+      epicId: "epic-1",
+      hostId: SANDBOX_HOST,
+      parentId: null,
+      title: "",
+      chatId,
+      workspaceMode: "folderless",
+      worktreeIntent: null,
+      settings: PICKED_SETTINGS,
+      initialMessage: null,
+    },
+    status: "sending",
+    delivery: {
+      chatId,
+      hostId: SANDBOX_HOST,
+      sandboxId: "sbx-1",
+      readySeconds: 1,
+    },
+  };
+}
+
+async function claim(
+  window: SendsWindow,
+  id: string,
+  chatId: string,
+): Promise<boolean> {
+  const ownership = window.ownership.holdPendingSandboxSendOwnership(id);
+  await ownership.ready;
+  try {
+    return window.pending.usePendingSandboxSendStore
+      .getState()
+      .beginDispatch(id, dispatchFor(chatId));
+  } finally {
+    ownership.release();
+  }
+}
+
+/** A new chat's first message, registered before its create is sent. */
+function handoffFor(
+  epicId: string,
+  action: string,
+): Parameters<SendsWindow["handoffs"]["registerInitialChatHandoff"]>[0] {
+  return {
+    hostId: "host-a",
+    userId: USER,
+    epicId,
+    chatId: `chat-${action}`,
+    content: MESSAGE_CONTENT,
+    settings: PICKED_SETTINGS,
+    worktreeIntent: null,
+    placement: null,
+    messageId: `message-${action}`,
+    clientActionId: action,
+    createdAt: 1,
+  };
+}
+
+function recordKey(name: string, id: string): string {
+  return `${name}:records:${encodeURIComponent(id)}`;
+}
+
+function stored(
+  main: UndeliveredSendsTestMain,
+  name: string,
+  id: string,
+): Record<string, unknown> | null {
+  const raw = main.read(recordKey(name, id));
+  const parsed: unknown = raw === null ? null : JSON.parse(raw);
+  return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+    ? Object.fromEntries(Object.entries(parsed))
+    : null;
+}
+
+/** Node's file calls; a test can fail the next write or every read. */
+class SwitchableFs implements UndeliveredSendsFs {
+  failWrites = false;
+  failRead = false;
+
+  readFile(path: string): string {
+    if (this.failRead) throw Object.assign(new Error("EIO"), { code: "EIO" });
+    return nodeUndeliveredSendsFs.readFile(path);
+  }
+
+  writeFile(path: string, data: string): void {
+    if (this.failWrites) throw Object.assign(new Error("EIO"), { code: "EIO" });
+    nodeUndeliveredSendsFs.writeFile(path, data);
+  }
+
+  rename(from: string, to: string): void {
+    nodeUndeliveredSendsFs.rename(from, to);
+  }
+
+  syncDirectory(path: string): void {
+    nodeUndeliveredSendsFs.syncDirectory(path);
+  }
+
+  unlink(path: string): void {
+    nodeUndeliveredSendsFs.unlink(path);
+  }
+
+  mkdir(path: string): string | undefined {
+    return nodeUndeliveredSendsFs.mkdir(path);
+  }
+}
+
+const mains: UndeliveredSendsTestMain[] = [];
+
+async function start(
+  directory: string | null,
+  fs: UndeliveredSendsFs,
+): Promise<UndeliveredSendsTestMain> {
+  const main = await UndeliveredSendsTestMain.start(directory, fs);
+  mains.push(main);
+  return main;
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  Object.defineProperty(window, "location", {
+    configurable: true,
+    writable: true,
+    value: { ...window.location, reload: vi.fn() },
+  });
+});
+
+afterEach(async () => {
+  const folders = new Set(mains.map((main) => main.directory));
+  for (const main of mains.splice(0)) await main.close();
+  for (const folder of folders) {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+describe("undelivered sends on the desktop", () => {
+  it("keeps a claimed send and its create key across a Chromium wipe and a relaunch", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const first = await openWindow(main, "w1");
+    const id = handSend(first, MESSAGE_CONTENT, true);
+    if (id === null) throw new Error("not handed");
+    const key = created(first, id);
+    expect(key).not.toBeNull();
+    expect(await claim(first, id, "chat-1")).toBe(true);
+
+    // Chromium loses its storage, and the app restarts.
+    localStorage.clear();
+    await main.close();
+    const relaunched = await start(main.directory, nodeUndeliveredSendsFs);
+    const after = await openWindow(relaunched, "w1");
+
+    const surface = after.pending.pendingSendSurfaceKey(id);
+    expect(
+      after.staged.useStagedSandboxStore.getState().bySurface[surface],
+    ).toMatchObject({ clientRequestId: key, createdSandboxId: "sbx-1" });
+    expect(
+      after.pending.usePendingSandboxSendStore.getState().sends[id],
+    ).toMatchObject({
+      text: "fix the login bug",
+      dispatch: { input: { chatId: "chat-1" } },
+      delivery: null,
+    });
+    // The relaunched window replays that one claim, never a second identity.
+    expect(after.pending.pendingSandboxSendWithdrawalState(id)).toBe("claimed");
+    expect(await claim(after, id, "chat-2")).toBe(false);
+  });
+
+  it("lets no stale window roll back another window's create key or claim", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const owner = await openWindow(main, "w1");
+    const stale = await openWindow(main, "w2");
+    const id = handSend(owner, MESSAGE_CONTENT, true);
+    if (id === null) throw new Error("not handed");
+    const surface = owner.pending.pendingSendSurfaceKey(id);
+    const firstKey = created(owner, id);
+    expect(
+      stale.staged.useStagedSandboxStore.getState().bySurface[surface],
+    ).toMatchObject({ clientRequestId: firstKey });
+
+    // A fresh create key and the claim, whose notices have not reached the
+    // second window yet.
+    main.hold("w2");
+    const freshKey = owner.staged.useStagedSandboxStore
+      .getState()
+      .begin(surface, true, 2_000, false);
+    expect(freshKey).not.toBeNull();
+    owner.staged.useStagedSandboxStore.getState().report(surface, {
+      phase: "handoff",
+      createdSandboxId: "sbx-1",
+      createdHostId: SANDBOX_HOST,
+    });
+    expect(await claim(owner, id, "chat-1")).toBe(true);
+
+    // The second window writes its whole stage from what it last saw.
+    const reloaded = new Promise<void>((resolve) => {
+      const stop = stale.staged.useStagedSandboxStore.persist.onFinishHydration(
+        () => {
+          stop();
+          resolve();
+        },
+      );
+    });
+    stale.staged.useStagedSandboxStore
+      .getState()
+      .report(surface, { step: "booting" });
+    expect(
+      stale.pending.usePendingSandboxSendStore.getState().holdStop(id),
+    ).toBe(false);
+
+    expect(stored(main, STAGES, surface)).toMatchObject({
+      clientRequestId: freshKey,
+    });
+    expect(stored(main, SENDS, id)).toMatchObject({
+      dispatch: { input: { chatId: "chat-1" } },
+    });
+    expect(stored(main, SENDS, id)?.stopRequested).toBeUndefined();
+    // The refused window loads what main has.
+    await reloaded;
+    expect(
+      stale.staged.useStagedSandboxStore.getState().bySurface[surface],
+    ).toMatchObject({ clientRequestId: freshKey });
+  });
+
+  it("gives exactly one of two racing windows the claim", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const first = await openWindow(main, "w1");
+    const second = await openWindow(main, "w2");
+    const id = handSend(first, MESSAGE_CONTENT, true);
+    if (id === null) throw new Error("not handed");
+    created(first, id);
+    main.hold("w1");
+    main.hold("w2");
+
+    const claims = [
+      await claim(first, id, "chat-1"),
+      await claim(second, id, "chat-2"),
+    ];
+
+    expect(claims).toEqual([true, false]);
+    expect(stored(main, SENDS, id)).toMatchObject({
+      dispatch: { input: { chatId: "chat-1" } },
+    });
+  });
+
+  it("imports Local Storage once, and never a copy left behind", async () => {
+    const legacy = pendingSend({ id: "legacy-1", userId: USER });
+    const handoffKey = `${USER}\x1fepic-legacy`;
+    const seedLocalStorage = (text: string): void => {
+      localStorage.setItem(
+        SENDS,
+        JSON.stringify({
+          state: { sends: {} },
+          version: 1,
+          recordStorage: true,
+        }),
+      );
+      localStorage.setItem(
+        recordKey(SENDS, "legacy-1"),
+        JSON.stringify({ ...legacy, text }),
+      );
+      localStorage.setItem(
+        HANDOFFS,
+        JSON.stringify({
+          state: {
+            handoffs: {
+              [handoffKey]: {
+                key: handoffKey,
+                hostId: "host-a",
+                userId: USER,
+                epicId: "epic-legacy",
+                chatId: "chat-legacy",
+                status: "pending",
+                content: MESSAGE_CONTENT,
+                settings: PICKED_SETTINGS,
+                worktreeIntent: null,
+                placement: null,
+                clientActionId: "action-legacy",
+                messageId: "message-legacy",
+                failureReason: null,
+                createdAt: 1,
+                updatedAt: 1,
+              },
+            },
+          },
+          version: 4,
+        }),
+      );
+    };
+    seedLocalStorage("sent before the upgrade");
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const first = await openWindow(main, "w1");
+
+    expect(
+      first.pending.usePendingSandboxSendStore.getState().sends["legacy-1"],
+    ).toMatchObject({ text: "sent before the upgrade" });
+    expect(
+      first.handoffs.useInitialChatHandoffStore.getState().handoffs[handoffKey],
+    ).toMatchObject({ chatId: "chat-legacy" });
+    expect(localStorage.getItem(recordKey(SENDS, "legacy-1"))).toBeNull();
+    expect(localStorage.getItem(HANDOFFS)).toBeNull();
+
+    // A copy that comes back is never read.
+    seedLocalStorage("a stale copy");
+    const second = await openWindow(main, "w2");
+    expect(
+      second.pending.usePendingSandboxSendStore.getState().sends["legacy-1"],
+    ).toMatchObject({ text: "sent before the upgrade" });
+    await main.close();
+    const relaunched = await start(main.directory, nodeUndeliveredSendsFs);
+    expect(stored(relaunched, SENDS, "legacy-1")).toMatchObject({
+      text: "sent before the upgrade",
+    });
+  });
+
+  it("Clear local app state removes them; a refused clear keeps them", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const window = await openWindow(main, "w1");
+    const id = handSend(window, MESSAGE_CONTENT, true);
+    if (id === null) throw new Error("not handed");
+    await main.close();
+
+    // The ledger cannot be read, so main refuses the clear.
+    await writeFile(join(main.directory, "import.json"), "{ not json");
+    const refusing = await start(main.directory, nodeUndeliveredSendsFs);
+    const blocked = await openWindow(refusing, "w1");
+    await blocked.preferences.openDesktopPreferences(connect(refusing));
+    await expect(
+      blocked.wipe.clearAllPersistedStores({ hostClear: null }),
+    ).rejects.toThrow();
+    await refusing.close();
+    await rm(join(main.directory, "import.json"));
+
+    const kept = await start(main.directory, nodeUndeliveredSendsFs);
+    expect(stored(kept, SENDS, id)).not.toBeNull();
+    const clearing = await openWindow(kept, "w1");
+    await clearing.preferences.openDesktopPreferences(connect(kept));
+    await clearing.wipe.clearAllPersistedStores({ hostClear: null });
+    expect(stored(kept, SENDS, id)).toBeNull();
+    await kept.close();
+
+    const reopened = await start(main.directory, nodeUndeliveredSendsFs);
+    expect(stored(reopened, SENDS, id)).toBeNull();
+    expect(stored(reopened, STAGES, `pending-send:${id}`)).toBeNull();
+  });
+
+  it("follows another window's handoff, so a side chat in that epic starts", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const first = await openWindow(main, "w1");
+    const second = await openWindow(main, "w2");
+    expect(
+      first.handoffs.registerInitialChatHandoff(
+        handoffFor("epic-1", "action-1"),
+      ),
+    ).toBe(true);
+    expect(
+      Object.values(
+        second.handoffs.useInitialChatHandoffStore.getState().handoffs,
+      ),
+    ).toMatchObject([{ clientActionId: "action-1" }]);
+
+    expect(
+      second.handoffs.registerInitialChatHandoff(
+        handoffFor("epic-1", "action-2"),
+      ),
+    ).toBe(true);
+    expect(
+      Object.values(
+        first.handoffs.useInitialChatHandoffStore.getState().handoffs,
+      ),
+    ).toMatchObject([{ clientActionId: "action-2" }]);
+  });
+
+  it("empties every window's handoffs on a clear, and the next one is saved", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const first = await openWindow(main, "w1");
+    const second = await openWindow(main, "w2");
+    first.handoffs.registerInitialChatHandoff(handoffFor("epic-1", "action-1"));
+
+    await first.preferences.openDesktopPreferences(connect(main));
+    await first.wipe.clearAllPersistedStores({ hostClear: null });
+
+    expect(
+      second.handoffs.useInitialChatHandoffStore.getState().handoffs,
+    ).toEqual({});
+    expect(
+      second.handoffs.registerInitialChatHandoff(
+        handoffFor("epic-2", "action-2"),
+      ),
+    ).toBe(true);
+  });
+
+  it("creates and sends nothing for a message main did not save", async () => {
+    const fs = new SwitchableFs();
+    const main = await start(null, fs);
+    const window = await openWindow(main, "w1");
+    fs.failWrites = true;
+
+    expect(handSend(window, MESSAGE_CONTENT, true)).toBeNull();
+    // The composer keeps its stage; nothing was handed.
+    expect(
+      window.staged.useStagedSandboxStore.getState().bySurface[
+        COMPOSER_SURFACE
+      ],
+    ).toMatchObject({ target: TARGET });
+    expect(window.pending.usePendingSandboxSendStore.getState().sends).toEqual(
+      {},
+    );
+    expect(
+      window.handoffs.registerInitialChatHandoff(
+        handoffFor("epic-2", "action-2"),
+      ),
+    ).toBe(false);
+    expect(
+      window.handoffs.useInitialChatHandoffStore.getState().handoffs,
+    ).toEqual({});
+
+    fs.failWrites = false;
+    const id = handSend(window, MESSAGE_CONTENT, true);
+    if (id === null) throw new Error("not handed");
+    const surface = window.pending.pendingSendSurfaceKey(id);
+    const handedKey = stored(main, STAGES, surface)?.clientRequestId;
+    fs.failWrites = true;
+    // No create may name a key main did not save.
+    expect(
+      window.staged.useStagedSandboxStore
+        .getState()
+        .begin(surface, true, 2_000, false),
+    ).toBeNull();
+    expect(stored(main, STAGES, surface)?.clientRequestId).toBe(handedKey);
+
+    fs.failWrites = false;
+    created(window, id);
+    fs.failWrites = true;
+    expect(await claim(window, id, "chat-1")).toBe(false);
+    fs.failWrites = false;
+    await main.close();
+    const relaunched = await start(main.directory, nodeUndeliveredSendsFs);
+    expect(stored(relaunched, SENDS, id)).toMatchObject({ dispatch: null });
+  });
+
+  it("holds image collection while the sends cannot be read, then serves them", async () => {
+    const first = await start(null, nodeUndeliveredSendsFs);
+    const window = await openWindow(first, "w1");
+    const id = handSend(window, IMAGE_CONTENT, true);
+    if (id === null) throw new Error("not handed");
+    await first.close();
+
+    const fs = new SwitchableFs();
+    fs.failRead = true;
+    const held = await start(first.directory, fs);
+    const reopened = await openWindow(held, "w1");
+    expect(() => reopened.budget.landingLiveImageRootHashes()).toThrow(
+      reopened.budget.LandingImageRootsUnreadableError,
+    );
+
+    fs.failRead = false;
+    held.clock.advance(1_000);
+    expect(
+      reopened.pending.usePendingSandboxSendStore.getState().sends[id],
+    ).toMatchObject({ text: "fix the login bug" });
+    expect(reopened.budget.landingLiveImageRootHashes().has(HASH)).toBe(true);
+  });
+
+  it("keeps no replay request once a send is delivered", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const window = await openWindow(main, "w1");
+    const id = handSend(window, MESSAGE_CONTENT, true);
+    if (id === null) throw new Error("not handed");
+    created(window, id);
+    expect(await claim(window, id, "chat-1")).toBe(true);
+
+    const ownership = window.ownership.holdPendingSandboxSendOwnership(id);
+    await ownership.ready;
+    expect(
+      window.pending.usePendingSandboxSendStore
+        .getState()
+        .markDelivered(id, dispatchFor("chat-1").delivery),
+    ).toBe(true);
+    ownership.release();
+
+    expect(stored(main, SENDS, id)).toMatchObject({
+      dispatch: null,
+      delivery: { chatId: "chat-1" },
+    });
+  });
+});
+
+/** The preference bridge a window opens, on the same service as the sends. */
+function connect(main: UndeliveredSendsTestMain): DesktopStateTestBridge {
+  const session = new DesktopStateTestAuthSession();
+  const admissions = new DesktopStateAdmissions(session);
+  const bridge = new DesktopStateTestBridge(
+    main.service,
+    admissions,
+    "sends-window",
+    false,
+  );
+  const stop = main.service.onChange((change) => {
+    if (change.kind === "cleared") admissions.renew(change.revision);
+    bridge.receive(change);
+  });
+  main.disposeFns.push(() => {
+    stop();
+    bridge.close();
+    admissions.dispose();
+  });
+  return bridge;
+}

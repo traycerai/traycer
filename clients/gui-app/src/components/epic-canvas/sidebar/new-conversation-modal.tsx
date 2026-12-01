@@ -255,7 +255,10 @@ import type { TerminalAgentLaunch } from "@/components/home/hooks/use-landing-co
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import {
+  registerInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
 import {
   createEmptyNewConversationContent,
   useNewConversationModalStore,
@@ -355,6 +358,19 @@ const STAGED_SANDBOX_CAPTURE_UNAVAILABLE =
   "A chat waiting for a sandbox can't start with a capture. Remove the capture to send.";
 
 /** `epic.createChat@1.5`: the first message carries the annotation sidecar. */
+/**
+ * The Epic remembers the workspace its new agent was created in, so the next
+ * one opens there; a create with no workspace intent leaves the memory alone.
+ */
+function rememberCreatedEpicIntent(
+  lifetime: AccountWriteLifetime,
+  intent: WorktreeIntent | null,
+  remember: (intent: WorktreeIntent) => void,
+): void {
+  if (intent === null) return;
+  applyAccountWrite(lifetime, () => remember(intent));
+}
+
 function hostCreatesChatWithAnnotations(hostId: string): boolean {
   const version = readNegotiatedMethodVersion(hostId, "epic.createChat");
   return (
@@ -1722,6 +1738,37 @@ export function NewConversationModalBody(props: {
       const messageId = uuidv4();
       const clientActionId = uuidv4();
       const now = Date.now();
+      const profile = useAuthStore.getState().profile;
+      const userId = profile?.userId ?? null;
+      const worktreeIntent = worktreeIntentForSubmit();
+      const workspaceMode = deriveWorkspaceMode(
+        draftWorkspaceFolderCount,
+        worktreeIntent,
+      );
+      // A message this device did not save is not sent; the draft stays, and
+      // nothing is remembered for a chat that is never created.
+      if (
+        !registerInitialChatHandoff({
+          hostId: activeHostId,
+          userId,
+          epicId,
+          chatId,
+          content,
+          settings,
+          worktreeIntent,
+          placement,
+          messageId,
+          clientActionId,
+          createdAt: now,
+        })
+      ) {
+        raiseHostNotice({
+          kind: "refused",
+          message: "Your message couldn't be saved. Try again.",
+          action: null,
+        });
+        return;
+      }
       // Remember these settings as the epic's (and global) last-run so the next
       // new-chat carries them forward, mirroring the chat-tile composer's
       // on-send write. Keyed by the host the chat is actually created on
@@ -1732,31 +1779,9 @@ export function NewConversationModalBody(props: {
         setGlobalRunSettings(activeHostId, lastRunSettings, now);
         setEpicRunSettings(epicId, activeHostId, lastRunSettings, now);
       });
-      const profile = useAuthStore.getState().profile;
-      const userId = profile?.userId ?? null;
-      const worktreeIntent = worktreeIntentForSubmit();
-      const workspaceMode = deriveWorkspaceMode(
-        draftWorkspaceFolderCount,
-        worktreeIntent,
+      rememberCreatedEpicIntent(lifetime, worktreeIntent, (intent) =>
+        rememberEpicIntent(epicId, activeHostId, intent, now),
       );
-      if (worktreeIntent !== null) {
-        applyAccountWrite(lifetime, () =>
-          rememberEpicIntent(epicId, activeHostId, worktreeIntent, now),
-        );
-      }
-      useInitialChatHandoffStore.getState().register({
-        hostId: activeHostId,
-        userId,
-        epicId,
-        chatId,
-        content,
-        settings,
-        worktreeIntent,
-        placement,
-        messageId,
-        clientActionId,
-        createdAt: now,
-      });
       const initialMessage =
         userId === null
           ? null
