@@ -528,6 +528,19 @@ describe("config write commands use the running host", () => {
         makeCtx(),
       ),
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.CONFIG_INVALID_VALUE });
+    expect(h.resolveHostAuth).not.toHaveBeenCalled();
+    expect(h.resolveEndpoint).not.toHaveBeenCalled();
+    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+
+    h.callHostRpcAtResolvedEndpoint.mockRejectedValue(
+      new HostRpcError({
+        code: "E_INVALID_ARGUMENT",
+        message: "config env delete: no override for 'MISSING_TEST_KEY'",
+        requestId: "request-missing-key",
+        method: "config.env.delete",
+        fatalDetails: null,
+      }),
+    );
     await expect(
       buildConfigEnvDeleteCommand({ key: "MISSING_TEST_KEY" })(makeCtx()),
     ).rejects.toMatchObject({
@@ -535,9 +548,16 @@ describe("config write commands use the running host", () => {
       message: "(no override for MISSING_TEST_KEY)",
     });
 
-    expect(h.resolveHostAuth).not.toHaveBeenCalled();
-    expect(h.resolveEndpoint).not.toHaveBeenCalled();
-    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+    expect(h.resolveHostAuth).toHaveBeenCalledOnce();
+    expect(h.resolveEndpoint).toHaveBeenCalledOnce();
+    expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
+    expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledWith(
+      "config.env.delete",
+      { key: "MISSING_TEST_KEY" },
+      HOST_ENDPOINT,
+      HOST_AUTH,
+      PLAIN_DISPATCH,
+    );
   });
 
   it("keeps shell and environment reads file-backed when signed in", async () => {

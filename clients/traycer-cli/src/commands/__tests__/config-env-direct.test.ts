@@ -68,6 +68,7 @@ interface FetchCall {
   readonly method: string;
   readonly path: string;
   readonly body: unknown;
+  readonly expectedHostId: string | null;
 }
 
 const HOSTS_PATH =
@@ -130,7 +131,14 @@ beforeEach(async () => {
       const method = init?.method ?? "GET";
       const body =
         typeof init?.body === "string" ? JSON.parse(init.body) : null;
-      calls.push({ method, path: `${url.pathname}${url.search}`, body });
+      calls.push({
+        method,
+        path: `${url.pathname}${url.search}`,
+        body,
+        expectedHostId: new Headers(init?.headers).get(
+          "x-traycer-expected-host-id",
+        ),
+      });
       const override = responseOverrides.get(
         `${method} ${url.pathname}${url.search}`,
       );
@@ -252,7 +260,14 @@ async function replaceStoredSignInOnHostsRead(
       const url = new URL(String(input));
       const path = `${url.pathname}${url.search}`;
       if (path === HOSTS_PATH) {
-        calls.push({ method: init?.method ?? "GET", path, body: null });
+        calls.push({
+          method: init?.method ?? "GET",
+          path,
+          body: null,
+          expectedHostId: new Headers(init?.headers).get(
+            "x-traycer-expected-host-id",
+          ),
+        });
         await writeCredentialsFile(
           cliCredentialsPath(config.environment),
           replacementCredentials,
@@ -283,6 +298,9 @@ describe("config env direct environment storage", () => {
       revision: null,
       upload: null,
     });
+    expect(lastCall("PUT", VARIABLE_ITEM_PATH)?.expectedHostId).toBe(
+      "host-test-1",
+    );
     expect(lastCall("GET", VARIABLE_ROWS_PATH)).toBeDefined();
 
     variableRows = [
@@ -314,6 +332,9 @@ describe("config env direct environment storage", () => {
       revision: 12,
       upload: null,
     });
+    expect(lastCall("DELETE", VARIABLE_ITEM_PATH)?.expectedHostId).toBe(
+      "host-test-1",
+    );
     expect(lastCall("GET", VARIABLE_ROWS_PATH)).toBeDefined();
     expect(await configFileContents()).toBe(before);
 
@@ -794,6 +815,154 @@ describe("config env direct environment storage", () => {
     expect(await getEnvOverride("HOST_FALLBACK_KEY")).toBeUndefined();
   });
 
+  it("deletes an inherited variable through the running host during an authn outage", async () => {
+    await signInAndEnroll();
+    responseOverrides.set(
+      `GET ${HOSTS_PATH}`,
+      new Response(null, { status: 503 }),
+    );
+    h.resolveEndpoint.mockResolvedValue({
+      hostId: "host-test-1",
+      websocketUrl: "ws://127.0.0.1:4321/rpc",
+    });
+    const inherited = new Map([["INHERITED", "example"]]);
+    h.callHostRpcAtResolvedEndpoint.mockImplementation(
+      async (method: string, params: { readonly key: string }) => {
+        if (method !== "config.env.delete" || !inherited.delete(params.key)) {
+          throw new Error("host did not delete an inherited variable");
+        }
+        return { key: params.key, deleted: true };
+      },
+    );
+
+    const result = await buildConfigEnvDeleteCommand({ key: "INHERITED" })(
+      makeCtx(),
+    );
+
+    expect(result.data).toEqual({ key: "INHERITED", deleted: true });
+    expect(inherited.has("INHERITED")).toBe(false);
+    expect(await configFileContents()).toBeNull();
+  });
+
+  it("rereads placement and the new item's revision once after a binding refusal", async () => {
+    await signInAndEnroll();
+    responseSequences.set(`GET ${HOSTS_PATH}`, [
+      Response.json({ hosts: hostPlacements }),
+      Response.json({
+        hosts: [{ hostId: "host-test-1", environmentId: "env-test-2" }],
+      }),
+    ]);
+    responseOverrides.set(
+      `PUT ${VARIABLE_ITEM_PATH}`,
+      Response.json({ code: "host_not_bound" }, { status: 409 }),
+    );
+    const newRowsPath = "/api/v3/environments/env-test-2/items?kind=variable";
+    const newWritePath = "/api/v3/environments/env-test-2/items/variable";
+    responseOverrides.set(
+      `GET ${newRowsPath}`,
+      Response.json({
+        items: [
+          { key: "MOVED", os: "any", value: { value: "old" }, revision: 8 },
+        ],
+      }),
+    );
+    responseOverrides.set(
+      `PUT ${newWritePath}`,
+      Response.json({ revision: 9 }),
+    );
+
+    await buildConfigEnvSetCommand({ key: "MOVED", value: "example" })(
+      makeCtx(),
+    );
+
+    expect(calls.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      `GET ${HOSTS_PATH}`,
+      `GET ${VARIABLE_ROWS_PATH}`,
+      `PUT ${VARIABLE_ITEM_PATH}`,
+      `GET ${HOSTS_PATH}`,
+      `GET ${newRowsPath}`,
+      `PUT ${newWritePath}`,
+    ]);
+    expect(lastCall("PUT", newWritePath)?.body).toEqual({
+      key: "MOVED",
+      os: null,
+      value: { value: "example" },
+      revision: 8,
+      upload: null,
+    });
+    expect(
+      calls
+        .filter(
+          ({ method, path }) =>
+            method === "PUT" && path.endsWith("/items/variable"),
+        )
+        .map(({ expectedHostId }) => expectedHostId),
+    ).toEqual(["host-test-1", "host-test-1"]);
+    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+  });
+
+  it("rereads placement and the deleted item's revision once after a binding refusal", async () => {
+    await signInAndEnroll();
+    variableRows = [
+      { key: "MOVED_DELETE", os: "any", value: { value: "old" }, revision: 3 },
+    ];
+    responseSequences.set(`GET ${HOSTS_PATH}`, [
+      Response.json({ hosts: hostPlacements }),
+      Response.json({
+        hosts: [{ hostId: "host-test-1", environmentId: "env-test-2" }],
+      }),
+    ]);
+    responseOverrides.set(
+      `DELETE ${VARIABLE_ITEM_PATH}`,
+      Response.json({ code: "host_not_bound" }, { status: 409 }),
+    );
+    const newRowsPath = "/api/v3/environments/env-test-2/items?kind=variable";
+    const newWritePath = "/api/v3/environments/env-test-2/items/variable";
+    responseOverrides.set(
+      `GET ${newRowsPath}`,
+      Response.json({
+        items: [
+          {
+            key: "MOVED_DELETE",
+            os: "any",
+            value: { value: "old" },
+            revision: 8,
+          },
+        ],
+      }),
+    );
+    responseOverrides.set(
+      `DELETE ${newWritePath}`,
+      new Response(null, { status: 204 }),
+    );
+
+    await buildConfigEnvDeleteCommand({ key: "MOVED_DELETE" })(makeCtx());
+
+    expect(calls.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      `GET ${HOSTS_PATH}`,
+      `GET ${VARIABLE_ROWS_PATH}`,
+      `DELETE ${VARIABLE_ITEM_PATH}`,
+      `GET ${HOSTS_PATH}`,
+      `GET ${newRowsPath}`,
+      `DELETE ${newWritePath}`,
+    ]);
+    expect(lastCall("DELETE", newWritePath)?.body).toEqual({
+      key: "MOVED_DELETE",
+      os: null,
+      revision: 8,
+      upload: null,
+    });
+    expect(
+      calls
+        .filter(
+          ({ method, path }) =>
+            method === "DELETE" && path.endsWith("/items/variable"),
+        )
+        .map(({ expectedHostId }) => expectedHostId),
+    ).toEqual(["host-test-1", "host-test-1"]);
+    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+  });
+
   it("uses the running host when authn loses the items read before a write", async () => {
     await signInAndEnroll();
     vi.stubGlobal(
@@ -1034,6 +1203,7 @@ describe("config shell direct environment storage", () => {
           revision: null,
           upload: null,
         },
+        expectedHostId: "host-test-1",
       },
     ]);
     expect(lastCall("GET", SHELL_ROWS_PATH)).toBeDefined();

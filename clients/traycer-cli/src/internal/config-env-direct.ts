@@ -13,9 +13,11 @@ import {
 import {
   environmentPath,
   EnvironmentCloudError,
+  errorBodyCode,
   isCloudFailure,
   isSuccess,
   sendSettings,
+  writeSettingsForHost,
   type EnvironmentAnswer,
   type EnvironmentHttpMethod,
 } from "@traycer-clients/shared/environment/environment-cloud";
@@ -99,6 +101,7 @@ const SHELL_KEY = "shell";
 
 export interface EnvironmentTarget {
   readonly environmentId: string;
+  readonly hostId: string;
   readonly session: CliEnvironmentCloud;
 }
 
@@ -113,6 +116,7 @@ type EnvironmentPlacement =
  * sign-in, an unconfirmed computer, and a lost write are never in here.
  */
 const unreachableBeforeChange = new WeakSet<CliError>();
+const placementRefusals = new WeakSet<CliError>();
 
 function environmentRefused(): CliError {
   return cliError({
@@ -241,11 +245,6 @@ function parseAnswer<T>(
   return parsed.data;
 }
 
-function accept(session: CliEnvironmentCloud, answer: EnvironmentAnswer): void {
-  const failure = refusalOf(session, answer);
-  if (failure !== null) throw failure;
-}
-
 /** True when a host is up; an error other than "not running" is the command's. */
 async function hostIsRunning(): Promise<boolean> {
   try {
@@ -354,7 +353,7 @@ async function environmentPlacement(
   const environmentId = await computerEnvironmentId(signIn.session, hostId);
   return environmentId === null
     ? LOCAL
-    : { kind: "environment", environmentId, session: signIn.session };
+    : { kind: "environment", environmentId, hostId, session: signIn.session };
 }
 
 /**
@@ -391,16 +390,26 @@ export async function saveConfig<T>(save: {
   const signIn = await commandSignIn();
   if (signIn === null)
     return (await save.viaHost(null)) ?? (await save.toFile());
+  let placement: EnvironmentPlacement | undefined;
   try {
-    const placement = await environmentPlacement(signIn);
+    placement = await environmentPlacement(signIn);
     if (placement.kind === "environment")
       return await save.inEnvironment(placement);
   } catch (error) {
-    if (!(error instanceof CliError) || !unreachableBeforeChange.has(error))
-      throw error;
-    const answered = await save.viaHost(pinnedHostAuth(signIn));
-    if (answered === null) throw error;
-    return answered;
+    if (!(error instanceof CliError)) throw error;
+    if (placement?.kind === "environment" && placementRefusals.has(error)) {
+      const environmentId = await computerEnvironmentId(
+        signIn.session,
+        placement.hostId,
+      );
+      if (environmentId !== null)
+        return save.inEnvironment({ ...placement, environmentId });
+    } else {
+      if (!unreachableBeforeChange.has(error)) throw error;
+      const answered = await save.viaHost(pinnedHostAuth(signIn));
+      if (answered === null) throw error;
+      return answered;
+    }
   }
   const answered = await save.viaHost(pinnedHostAuth(signIn));
   if (answered !== null) return answered;
@@ -434,6 +443,32 @@ export async function readEnvironment<T>(
 
 function itemPath(environmentId: string, kind: ItemKind): string {
   return `${environmentPath(environmentId)}/items/${encodeURIComponent(kind)}`;
+}
+
+async function writeItem(
+  target: EnvironmentTarget,
+  method: "PUT" | "DELETE",
+  kind: ItemKind,
+  body: unknown,
+): Promise<void> {
+  const { session } = target;
+  let answer: EnvironmentAnswer;
+  try {
+    answer = await writeSettingsForHost(
+      session.cloud,
+      method,
+      itemPath(target.environmentId, kind),
+      body,
+      target.hostId,
+    );
+  } catch (error) {
+    throw asCli(session, error);
+  }
+  const failure = refusalOf(session, answer);
+  if (failure === null) return;
+  if (answer.status === 409 && errorBodyCode(answer.body) === "host_not_bound")
+    placementRefusals.add(failure);
+  throw failure;
 }
 
 async function readItemRows(
@@ -504,13 +539,13 @@ async function putItem(
   const { own, any } = rowsHere(rows, key);
   const row = own ?? any;
   const os: ItemOs = own === null ? null : own.os;
-  const answer = await ask(
-    target.session,
-    "PUT",
-    itemPath(target.environmentId, kind),
-    { key, os, value, revision: row?.revision ?? null, upload: null },
-  );
-  accept(target.session, answer);
+  await writeItem(target, "PUT", kind, {
+    key,
+    os,
+    value,
+    revision: row?.revision ?? null,
+    upload: null,
+  });
 }
 
 /**
@@ -526,18 +561,12 @@ async function deleteItem(
   const { own, any } = rowsHere(rows, key);
   const here = [own, any].filter((row): row is ItemRow => row !== null);
   for (const row of here) {
-    const answer = await ask(
-      target.session,
-      "DELETE",
-      itemPath(target.environmentId, kind),
-      {
-        key,
-        os: row.os === "any" ? null : row.os,
-        revision: row.revision,
-        upload: null,
-      },
-    );
-    accept(target.session, answer);
+    await writeItem(target, "DELETE", kind, {
+      key,
+      os: row.os === "any" ? null : row.os,
+      revision: row.revision,
+      upload: null,
+    });
   }
   return here.length > 0;
 }
