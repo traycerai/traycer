@@ -58,26 +58,25 @@ export function chatCacheRetirementIsOwed(
 export async function prepareChatCacheRetirement(
   credentialsPath: string,
   previousUserId: string | null,
+  alreadyOwed: boolean,
 ): Promise<void> {
   const current = await readChatCacheRetirement(credentialsPath);
   if (current?.kind === "owed") return;
   // Keep an already-landed departure owed even if this new write returns
   // to the original owner. Older clients rewriting the WAL leave this record
   // alone, and the live credential owner still determines whether it landed.
-  const next: CacheRetirement | null =
-    current !== null
-      ? chatCacheRetirementIsOwed(current, previousUserId)
-        ? { kind: "owed" }
-        : null
-      : previousUserId !== null
-        ? { kind: "prepared", previousOwner: ownerDigest(previousUserId) }
-        : null;
-  if (next !== null)
-    await writeJsonFileAtomic(
-      cacheRetirementPath(credentialsPath),
-      next,
-      0o600,
-    );
+  let next: CacheRetirement;
+  if (
+    alreadyOwed ||
+    (current !== null && chatCacheRetirementIsOwed(current, previousUserId))
+  ) {
+    next = { kind: "owed" };
+  } else if (current === null && previousUserId !== null) {
+    next = { kind: "prepared", previousOwner: ownerDigest(previousUserId) };
+  } else {
+    return;
+  }
+  await writeJsonFileAtomic(cacheRetirementPath(credentialsPath), next, 0o600);
 }
 
 /** Called under the credentials lock only after the cache directory is gone. */

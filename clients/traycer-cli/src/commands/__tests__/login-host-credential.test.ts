@@ -617,6 +617,75 @@ describe("traycer login credentials a host already running", () => {
     },
   );
 
+  it.each(["none", "apply", "finalize"])(
+    "keeps account switching available with an unreadable retirement record and %s credential fault",
+    async (fault) => {
+      await runDeviceLogin();
+      const cache = createDiskChatPartCache(cliChatPartCacheDir());
+      const digest = "a".repeat(64);
+      const oldPart = new Uint8Array([1, 2, 3, 4]);
+      await cache.put(digest, oldPart);
+      const path = cliCredentialsPath(config.environment);
+      const retirementPath = `${path}.chat-cache-retirement.json`;
+      await mkdir(retirementPath);
+      const incoming = userWith("new-user", "new@traycer.ai", "New");
+      identityMock.mockResolvedValue({ kind: "valid", user: incoming });
+
+      if (fault === "none") {
+        expect((await runDeviceAuthFlow(makeCtx())).user.id).toBe(
+          incoming.user.id,
+        );
+      } else {
+        const store = createCliCredentialsStore();
+        if (fault === "apply") mocks.refuseCredentialApply = path;
+        else mocks.refuseSidecarFinalize = `${path}.meta.json`;
+        try {
+          expect(
+            (
+              await store.signIn(
+                {
+                  user: {
+                    id: incoming.user.id,
+                    email: "new@traycer.ai",
+                    name: "New",
+                  },
+                  token: "new-sign-in-token",
+                  refreshToken: "new-refresh-token",
+                  savedAt: new Date().toISOString(),
+                },
+                false,
+                null,
+              )
+            ).outcome,
+          ).toBe("commit-failed");
+          expect((await store.read())?.user.id).toBe(
+            fault === "apply" ? signedInIdentity.id : incoming.user.id,
+          );
+          expect(await cache.get(digest)).toEqual(oldPart);
+        } finally {
+          store.dispose();
+          mocks.refuseCredentialApply = "";
+          mocks.refuseSidecarFinalize = "";
+        }
+        await rm(retirementPath, { recursive: true });
+        if (fault === "apply") {
+          identityMock.mockResolvedValue({
+            kind: "valid",
+            user: userWith(
+              signedInIdentity.id,
+              signedInIdentity.email,
+              signedInIdentity.name,
+            ),
+          });
+        }
+        await runDeviceAuthFlow(makeCtx());
+      }
+      expect(await cache.get(digest)).toEqual(
+        fault === "apply" ? oldPart : null,
+      );
+    },
+  );
+
   it("retries an owed cache retirement and acknowledges it only after removal succeeds", async () => {
     await runDeviceLogin();
     const digest = "a".repeat(64);

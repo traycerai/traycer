@@ -43,7 +43,7 @@ export interface PendingRecord {
   // `max(prior floor, F mtime)` captured before any F mutation, carried so a
   // delete->recreate keeps the host owner cache strictly advancing.
   readonly floorCandidate: number;
-  /** Sign-out must still proceed if the independent retirement record fails. */
+  /** Retirement that becomes owed only after the credential change lands. */
   readonly chatCacheRetirementFallback?: true;
 }
 
@@ -170,6 +170,7 @@ export async function commitMutation(args: {
     targetDigest =
       target.kind === "write" ? digestCredentials(target.credentials) : null;
     if (op === "signOut" || op === "signIn") {
+      const alreadyOwed = currentState.chatCacheRetirementFallback === true;
       try {
         const previousUserId =
           args.previousUserId === undefined
@@ -177,21 +178,20 @@ export async function commitMutation(args: {
               null)
             : args.previousUserId;
         if (
+          alreadyOwed ||
           target.kind === "delete" ||
           previousUserId !== target.credentials.user.id
         ) {
           await prepareChatCacheRetirement(
             paths.credentialsPath,
             previousUserId,
+            alreadyOwed,
           );
         }
-      } catch (error) {
-        if (
-          op !== "signOut" &&
-          currentState.chatCacheRetirementFallback !== true
-        )
-          throw error;
-        retirementFallback = op === "signOut";
+      } catch {
+        // The credential write can proceed when only the independent record
+        // is unavailable. Finalization or matching-target recovery promotes it.
+        retirementFallback = !alreadyOwed;
       }
     }
   } catch (err) {
@@ -230,17 +230,7 @@ export async function commitMutation(args: {
         mtimeMs = null;
       }
       // 3. Finalize: the committed state.
-      const finalState: SidecarState = {
-        ...currentState,
-        epoch: nextEpoch,
-        lastMutation: op,
-        mtimeFloorMs:
-          mtimeMs !== null ? Math.max(floorCandidate, mtimeMs) : floorCandidate,
-        pending: null,
-        ...(pending.chatCacheRetirementFallback === true
-          ? { chatCacheRetirementFallback: true }
-          : {}),
-      };
+      const finalState = landedState(currentState, pending, mtimeMs);
       await writeSidecarState(paths.metaPath, finalState);
       if (target.kind === "write") recordCredentialsSave();
       return { kind: "committed", state: finalState, mtimeMs };
@@ -279,16 +269,7 @@ export async function recoverPending(args: {
 
   if (pending.op === "signOut") {
     await deleteCredentialsFile(paths.credentialsPath);
-    return finalize(paths.metaPath, {
-      ...state,
-      epoch: pending.nextEpoch,
-      lastMutation: "signOut",
-      mtimeFloorMs: pending.floorCandidate,
-      pending: null,
-      ...(pending.chatCacheRetirementFallback === true
-        ? { chatCacheRetirementFallback: true }
-        : {}),
-    });
+    return finalize(paths.metaPath, landedState(state, pending, null));
   }
 
   const raw = await readFileRaw(paths.credentialsPath);
@@ -301,13 +282,10 @@ export async function recoverPending(args: {
       paths.credentialsPath,
       pending.floorCandidate,
     );
-    const recovered = await finalize(paths.metaPath, {
-      ...state,
-      epoch: pending.nextEpoch,
-      lastMutation: pending.op,
-      mtimeFloorMs: Math.max(pending.floorCandidate, mtimeMs),
-      pending: null,
-    });
+    const recovered = await finalize(
+      paths.metaPath,
+      landedState(state, pending, mtimeMs),
+    );
     recordCredentialsSave();
     return recovered;
   }
@@ -327,6 +305,23 @@ export async function recoverPending(args: {
     });
   }
   return finalize(paths.metaPath, { ...state, pending: null });
+}
+
+function landedState(
+  base: SidecarState,
+  pending: PendingRecord,
+  mtimeMs: number | null,
+): SidecarState {
+  return {
+    ...base,
+    epoch: pending.nextEpoch,
+    lastMutation: pending.op,
+    mtimeFloorMs: Math.max(pending.floorCandidate, mtimeMs ?? 0),
+    pending: null,
+    ...(pending.chatCacheRetirementFallback === true
+      ? { chatCacheRetirementFallback: true }
+      : {}),
+  };
 }
 
 /**
