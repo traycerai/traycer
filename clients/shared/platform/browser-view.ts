@@ -67,6 +67,51 @@ export interface BrowserViewGuestDrawHoldReleased {
   readonly registrationId: string;
 }
 
+/**
+ * Whether this guest gets no keys or scrolls because a remote device holds
+ * its page's dialog. While it does, the renderer takes the person's input
+ * there itself.
+ */
+export interface BrowserViewGuestInputHeld {
+  readonly registrationId: string;
+  readonly held: boolean;
+}
+
+/** A key the renderer took for a guest, in the fields Electron's `Input` has. */
+export interface BrowserViewGuestHeldKey {
+  readonly key: string;
+  readonly code: string;
+  readonly control: boolean;
+  readonly meta: boolean;
+  readonly shift: boolean;
+  readonly alt: boolean;
+  readonly isAutoRepeat: boolean;
+}
+
+/** What a browser tile's zoom key does with a modifier held; null for another key. */
+export function browserZoomStepForKey(key: string): 1 | -1 | 0 | null {
+  if (key === "+" || key === "=") return 1;
+  if (key === "-" || key === "_") return -1;
+  if (key === "0" || key === ")") return 0;
+  return null;
+}
+
+/**
+ * The person's input at a guest whose input is held; whether the app page
+ * holds keyboard focus for that guest (`focused`, `blurred`); or `handBack`,
+ * ahead of moving keyboard focus back into it.
+ */
+export type BrowserViewGuestHeldInputReport =
+  | {
+      readonly kind: "pointer" | "wheel" | "focused" | "blurred" | "handBack";
+      readonly registrationId: string;
+    }
+  | {
+      readonly kind: "key";
+      readonly registrationId: string;
+      readonly input: BrowserViewGuestHeldKey;
+    };
+
 /** The renderer has drawn the held guest, or does not know it (`applied: false`). */
 export interface BrowserViewGuestDrawHoldApplied {
   readonly holdId: string;
@@ -1054,6 +1099,10 @@ export interface BrowserViewBridge {
   reportGuestDrawHoldApplied(
     input: BrowserViewGuestDrawHoldApplied,
   ): Promise<void>;
+  onGuestInputHeld(handler: (change: BrowserViewGuestInputHeld) => void): {
+    dispose: () => void;
+  };
+  reportGuestHeldInput(input: BrowserViewGuestHeldInputReport): Promise<void>;
   onAgentFocusSignal(handler: (signal: BrowserViewAgentFocusSignal) => void): {
     dispose: () => void;
   };

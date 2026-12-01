@@ -6,7 +6,10 @@ import type {
   RenderProcessGoneDetails,
   Result,
 } from "electron";
-import type { BrowserViewStatus } from "@traycer-clients/shared/platform/browser-view";
+import {
+  browserZoomStepForKey,
+  type BrowserViewStatus,
+} from "@traycer-clients/shared/platform/browser-view";
 import { log } from "../../app/logger";
 import { guestNavigationGuards } from "../browser-guest-navigation";
 import type { BrowserViewWebContents } from "../browser-view-port";
@@ -18,7 +21,11 @@ import {
   READY_TO_COMMIT_EVENT,
 } from "./browser-view-agent-focus";
 import type { BrowserViewAnnotationHost } from "./browser-view-annotation-host";
-import type { BrowserViewChords } from "./browser-view-chords";
+import {
+  isBareModifierKey,
+  type BrowserViewChords,
+  type BrowserViewKeyInput,
+} from "./browser-view-chords";
 import type {
   BrowserViewEntry,
   BrowserViewNativeIdentity,
@@ -64,11 +71,13 @@ interface BrowserViewEntryFactoryOptions {
   readonly agentFocus: BrowserViewAgentFocus;
   readonly emitFocus: (entry: BrowserViewEntry) => void;
   readonly closeEntry: (entry: BrowserViewEntry) => void;
-  /** The person pressed, typed or scrolled in the guest. */
+  /** The person pressed or typed in the guest. */
   readonly observeDesktopInput: (
     entry: BrowserViewEntry,
     trigger: BrowserViewTakeoverTrigger,
   ) => void;
+  /** The guest started to scroll, for the person or an injected command. */
+  readonly observeGuestScroll: (entry: BrowserViewEntry) => void;
   /** The guest's top frame changing documents, for its captures. */
   readonly observeNavigation: (
     entry: BrowserViewEntry,
@@ -111,6 +120,7 @@ export class BrowserViewEntryFactory {
     entry: BrowserViewEntry,
     trigger: BrowserViewTakeoverTrigger,
   ) => void;
+  private readonly observeGuestScroll: (entry: BrowserViewEntry) => void;
   private readonly observeNavigation: (
     entry: BrowserViewEntry,
     event: NativeCaptureNavigationEvent,
@@ -131,6 +141,7 @@ export class BrowserViewEntryFactory {
     this.emitFocus = options.emitFocus;
     this.closeEntry = options.closeEntry;
     this.observeDesktopInput = options.observeDesktopInput;
+    this.observeGuestScroll = options.observeGuestScroll;
     this.observeNavigation = options.observeNavigation;
   }
 
@@ -156,14 +167,18 @@ export class BrowserViewEntryFactory {
             event.preventDefault();
             return;
           }
-          if (mouse.type === "mouseDown" && !isButtonless(mouse)) {
+          if (
+            mouse.type === "mouseDown" &&
+            !isButtonless(mouse) &&
+            !this.agentFocus.takeInjectedPress(entry)
+          ) {
             this.observeDesktopInput(entry, "pointer");
           }
         },
         "input-event": (_event: Event, input: InputEvent): void => {
           this.agentFocus.handleGuestInput(entry, input);
           if (input.type === "gestureScrollBegin") {
-            this.observeDesktopInput(entry, "wheel");
+            this.observeGuestScroll(entry);
           }
         },
         "did-navigate": (_event: Event, url: string): void => {
@@ -473,12 +488,40 @@ export class BrowserViewEntryFactory {
       if (!input.isAutoRepeat) this.chords.dispatch(entry.surface, reserved);
       return;
     }
-    if (!(input.control || input.meta || input.shift || input.alt)) return;
+    if (this.zoomForKey(entry, input)) event.preventDefault();
+  }
+
+  /**
+   * A key of the person's that the app page took for a guest that gets none.
+   * The app runs its own chords there, so only the browser's are run here.
+   * A modifier alone takes nothing over: the dialog box the desktop shows on a
+   * takeover would get the rest of its chord.
+   */
+  handleHeldKey(entry: BrowserViewEntry, input: BrowserViewKeyInput): void {
+    if (isBareModifierKey(input.key)) return;
+    if (!input.isAutoRepeat) this.observeDesktopInput(entry, "keyboard");
+    const reserved = this.chords.match(entry.surface?.windowId ?? null, input);
+    if (reserved === null) {
+      this.zoomForKey(entry, input);
+      return;
+    }
+    if (reserved.command === null || input.isAutoRepeat) return;
+    this.chords.dispatch(entry.surface, reserved);
+  }
+
+  /** Zooms the guest for its zoom keys; false for any other key. */
+  private zoomForKey(
+    entry: BrowserViewEntry,
+    input: BrowserViewKeyInput,
+  ): boolean {
+    if (!(input.control || input.meta || input.shift || input.alt)) {
+      return false;
+    }
     const step = browserZoomStepForKey(input.key);
-    if (step === null) return;
-    event.preventDefault();
+    if (step === null) return false;
     const factor = step === 0 ? 1 : steppedEntryZoom(entry, step);
     this.requestZoom(entry, factor);
+    return true;
   }
 }
 
@@ -511,13 +554,6 @@ export function steppedEntryZoom(
     .reverse()
     .find((factor) => factor < current - 0.001);
   return previous ?? BROWSER_ZOOM_FACTORS[0];
-}
-
-function browserZoomStepForKey(key: string): 1 | -1 | 0 | null {
-  if (key === "+" || key === "=") return 1;
-  if (key === "-" || key === "_") return -1;
-  if (key === "0" || key === ")") return 0;
-  return null;
 }
 
 const BROWSER_ZOOM_FACTORS: readonly number[] = [

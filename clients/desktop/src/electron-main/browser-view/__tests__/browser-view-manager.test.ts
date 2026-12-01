@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import type { WebContents } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
+import { isHeldGuestFocused } from "../../app/held-guest-focus";
 import { log } from "../../app/logger";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
 import { NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE } from "@traycer/protocol/host/browser/contracts";
@@ -12,6 +13,7 @@ import {
   type BrowserDownloadItem,
 } from "../browser-download";
 import { BrowserViewManager } from "../browser-view-manager";
+import type { BrowserViewNativeDialogEvent } from "../manager/browser-view-native-capture";
 import { BrowserSessionsRegistry } from "../../browser-sessions/browser-sessions-owner";
 import { createRegistryHarness } from "../../browser-sessions/__tests__/browser-sessions-stream-fixture";
 import { MAX_BROWSER_VIEW_POPUPS } from "../manager/browser-view-popups";
@@ -32,6 +34,9 @@ import type {
   BrowserViewDownloadChange,
   BrowserViewFindChange,
   BrowserViewGuestDrawHoldRequested,
+  BrowserViewGuestHeldInputReport,
+  BrowserViewGuestHeldKey,
+  BrowserViewGuestInputHeld,
   BrowserViewNativeTabCapability,
   BrowserViewOpenTileRequest,
   BrowserViewNativeTabStatusChange,
@@ -148,6 +153,16 @@ const BASE_TILE_KEY: BrowserViewTileKey = {
 const BASE_KEY = {
   ...BASE_TILE_KEY,
   theme: TEST_ANNOTATION_THEME,
+};
+
+const HELD_KEY: BrowserViewGuestHeldKey = {
+  key: "a",
+  code: "KeyA",
+  control: false,
+  meta: false,
+  shift: false,
+  alt: false,
+  isAutoRepeat: false,
 };
 
 const REMOTE_POINTER_PRESS = {
@@ -771,6 +786,9 @@ interface Harness {
   readonly focusedTiles: BrowserViewTileKey[];
   readonly interactedTiles: BrowserViewTileKey[];
   readonly interactionWindowIds: string[];
+  readonly guestInputHeld: Array<
+    BrowserViewGuestInputHeld & { readonly windowId: string }
+  >;
   /** The window each native capture asked to keep drawing, in order. */
   readonly heldDrawingWindowIds: string[];
   readonly finds: BrowserViewFindChange[];
@@ -865,6 +883,7 @@ function createHarnessWithOptions(
   const focusedTiles: BrowserViewTileKey[] = [];
   const interactedTiles: BrowserViewTileKey[] = [];
   const interactionWindowIds: string[] = [];
+  const guestInputHeld: Harness["guestInputHeld"] = [];
   const heldDrawingWindowIds: string[] = [];
   const finds: BrowserViewFindChange[] = [];
   const downloads: BrowserViewDownloadChange[] = [];
@@ -1077,6 +1096,12 @@ function createHarnessWithOptions(
           }
           return true;
         }
+        case RunnerHostEvent.browserViewGuestInputHeld:
+          guestInputHeld.push({
+            windowId,
+            ...asPayload<BrowserViewGuestInputHeld>(payload),
+          });
+          return true;
         case RunnerHostEvent.browserViewGuestDrawHoldReleased:
           for (const guest of guests) guest.lifecycle.push("drawHoldReleased");
           return true;
@@ -1116,6 +1141,7 @@ function createHarnessWithOptions(
     focusedTiles,
     interactedTiles,
     interactionWindowIds,
+    guestInputHeld,
     heldDrawingWindowIds,
     finds,
     downloads,
@@ -1598,6 +1624,173 @@ describe("BrowserViewManager native tab lifecycle", () => {
 
     expect(takeovers).toEqual([]);
     expect(harness.interactedTiles).toEqual([]);
+    source.stop();
+  });
+
+  it("tells the guest's window its input is held while a remote device owns the dialog, and reads input taken there as a takeover", async () => {
+    let elapsed = 0;
+    const started = Date.now();
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => started + elapsed);
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    view.on("-run-dialog", () => undefined);
+    const takeovers: unknown[] = [];
+    const dialogs: BrowserViewNativeDialogEvent[] = [];
+    harness.manager.onNativeTabTakeover((takeover) => takeovers.push(takeover));
+    harness.manager.onNativeTabDialog((event) => dialogs.push(event));
+    const source = harness.manager.createNativeCaptureSource(capability);
+    if (source === null) throw new Error("expected native capture source");
+    source.start(
+      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+      {
+        frame: () => undefined,
+        drawState: () => undefined,
+        failed: () => undefined,
+      },
+    );
+    view.emit(
+      "-run-dialog",
+      { dialogType: "confirm", messageText: "Continue?" },
+      () => undefined,
+    );
+    const opened = dialogs[0];
+    if (opened?.kind !== "opened") throw new Error("expected a dialog");
+    harness.manager.setNativeTabDialogOwner(
+      capability,
+      opened.dialog.dialogId,
+      "remote",
+    );
+    const { registrationId } = capability;
+    expect(harness.guestInputHeld).toEqual([
+      { windowId: "window-1", registrationId, held: true },
+    ]);
+
+    for (const kind of ["pointer", "wheel"] as const) {
+      harness.manager.reportHeldGuestInput("window-2", {
+        kind,
+        registrationId,
+      });
+    }
+    expect(takeovers).toEqual([]);
+    for (const kind of ["focused", "blurred"] as const) {
+      harness.manager.reportHeldGuestInput("window-1", {
+        kind,
+        registrationId,
+      });
+      expect(isHeldGuestFocused(view)).toBe(kind === "focused");
+    }
+    expect(takeovers).toEqual([]);
+    const reports: BrowserViewGuestHeldInputReport[] = [
+      { kind: "pointer", registrationId },
+      { kind: "wheel", registrationId },
+      { kind: "key", registrationId, input: HELD_KEY },
+    ];
+    for (const report of reports) {
+      harness.manager.reportHeldGuestInput("window-1", report);
+      elapsed += 500;
+    }
+    expect(takeovers).toEqual(
+      ["pointer", "wheel", "keyboard"].map((trigger) => ({
+        key: capability,
+        trigger,
+      })),
+    );
+    for (const input of [
+      { ...HELD_KEY, isAutoRepeat: true },
+      { ...HELD_KEY, key: "Control", code: "ControlLeft", control: true },
+    ]) {
+      harness.manager.reportHeldGuestInput("window-1", {
+        kind: "key",
+        registrationId,
+        input,
+      });
+      elapsed += 500;
+    }
+    expect(takeovers).toHaveLength(3);
+
+    harness.manager.setNativeTabDialogOwner(
+      capability,
+      opened.dialog.dialogId,
+      "desktop",
+    );
+    expect(harness.guestInputHeld.at(-1)).toEqual({
+      windowId: "window-1",
+      registrationId,
+      held: false,
+    });
+    const handed = vi.spyOn(harness.manager.agentFocus, "personHandsFocus");
+    harness.manager.reportHeldGuestInput("window-1", {
+      kind: "handBack",
+      registrationId,
+    });
+    expect(handed.mock.calls[0]?.[0].webContents).toBe(view);
+    expect(takeovers).toHaveLength(3);
+    source.stop();
+    clock.mockRestore();
+  });
+
+  it("reads a press on a guest whose injected press is still unanswered as a takeover", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const takeovers: unknown[] = [];
+    harness.manager.onNativeTabTakeover((takeover) => takeovers.push(takeover));
+    const source = harness.manager.createNativeCaptureSource(capability);
+    if (source === null) throw new Error("expected native capture source");
+    source.start(
+      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+      {
+        frame: () => undefined,
+        drawState: () => undefined,
+        failed: () => undefined,
+      },
+    );
+    const press = (): void => {
+      view.emit(
+        "before-mouse-event",
+        { preventDefault: () => undefined },
+        { type: "mouseDown", x: 1, y: 2, button: "left" },
+      );
+    };
+    const sendCommand = view.debugger.sendCommand.bind(view.debugger);
+    const arrived = Promise.withResolvers<void>();
+    vi.spyOn(view.debugger, "sendCommand").mockImplementation(
+      (method, params, sessionId) => {
+        if (
+          method !== "Input.dispatchMouseEvent" ||
+          params.type !== "mousePressed"
+        ) {
+          return sendCommand(method, params, sessionId);
+        }
+        press();
+        arrived.resolve();
+        // Its handler opened a dialog: no answer until the dialog closes.
+        return new Promise(() => undefined);
+      },
+    );
+    void harness.manager.dispatchElectronTabCdp({
+      refusal: noRefusal,
+      ...capability,
+      target: { kind: "root" },
+      command: REMOTE_POINTER_PRESS,
+    });
+    await arrived.promise;
+    expect(takeovers).toEqual([]);
+
+    press();
+
+    expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
     source.stop();
   });
 
@@ -6292,6 +6485,42 @@ describe("reserved chords are matched against the guest's own window", () => {
     // the wrong one of them.
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs the browser's own chords for a key taken from a guest whose input is held, and leaves the app's to the app", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://one.example/",
+    );
+    harness.manager.chords.setReservedChords("window-1", [
+      { token: "mod+t", command: "newTab" },
+      { token: "mod+j", command: null },
+    ]);
+    const dispatch = vi
+      .spyOn(harness.manager.chords, "dispatch")
+      .mockImplementation(() => undefined);
+    const type = (input: Partial<BrowserViewGuestHeldKey>): void => {
+      harness.manager.reportHeldGuestInput("window-1", {
+        kind: "key",
+        registrationId: capability.registrationId,
+        input: { ...HELD_KEY, meta: true, ...input },
+      });
+    };
+
+    type({ key: "j", code: "KeyJ" });
+    type({ key: "t", code: "KeyT", isAutoRepeat: true });
+    expect(dispatch).not.toHaveBeenCalled();
+
+    type({ key: "t", code: "KeyT" });
+    expect(dispatch.mock.calls.map(([, chord]) => chord.command)).toEqual([
+      "newTab",
+    ]);
+
+    type({ key: "=", code: "Equal" });
+    expect(view.zoomFactor).toBe(1.1);
   });
 });
 

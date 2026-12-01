@@ -402,6 +402,11 @@ export class BrowserViewAgentFocus {
    * the commit, or until the page stops loading for one that fails before it.
    */
   private readonly committing = new WeakMap<NavigatingPage, Set<string>>();
+  /** Presses sent with no guard around them, until each is seen or answered. */
+  private readonly unguardedPresses = new WeakMap<
+    BrowserViewEntry,
+    Set<BrowserCdpInputCommand>
+  >();
   /** Takes each window page's navigation listeners off it, by window. */
   private readonly appNavigation = new Map<string, () => void>();
 
@@ -442,7 +447,7 @@ export class BrowserViewAgentFocus {
         target,
         command,
         issuedAt,
-        (send) => send(),
+        (send) => this.sendUnguarded(entry, command, send),
         refusal,
       );
     }
@@ -467,6 +472,22 @@ export class BrowserViewAgentFocus {
       this.afterLastHandBack(window, () => {
         this.releaseIfIdle(window);
       });
+    }
+  }
+
+  private async sendUnguarded(
+    entry: BrowserViewEntry,
+    command: BrowserCdpInputCommand,
+    send: () => Promise<unknown>,
+  ): Promise<unknown> {
+    if (inputKind(command) !== "press") return send();
+    const presses = this.unguardedPresses.get(entry) ?? new Set();
+    this.unguardedPresses.set(entry, presses);
+    presses.add(command);
+    try {
+      return await send();
+    } finally {
+      presses.delete(command);
     }
   }
 
@@ -617,6 +638,19 @@ export class BrowserViewAgentFocus {
     if (window.agentPressIn === entry) return false;
     this.takeForPerson(window, entry);
     return false;
+  }
+
+  /**
+   * Whether the press a guest's `before-mouse-event` reports was injected,
+   * whoever sent it. Asked once for each press, after `handleGuestMouse`.
+   */
+  takeInjectedPress(entry: BrowserViewEntry): boolean {
+    const window = this.windows.get(entry.identity.lifecycleWindowId);
+    if (window?.agentPressIn === entry) return true;
+    // Sent unmarked: the first press there is taken for it.
+    const presses = this.unguardedPresses.get(entry) ?? new Set();
+    const [press] = presses;
+    return press !== undefined && presses.delete(press);
   }
 
   /**

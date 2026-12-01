@@ -952,6 +952,16 @@ export function registerBrowserViewIpc(
   );
 
   bridge.handleInvoke(
+    RunnerHostInvoke.browserViewGuestHeldInputReport,
+    (event, payload) => {
+      manager.reportHeldGuestInput(
+        readSenderWindowId(bridge, event),
+        browserViewIpcPayload.guestHeldInputReport.parse(payload),
+      );
+    },
+  );
+
+  bridge.handleInvoke(
     RunnerHostInvoke.browserViewAgentFocusReport,
     (event, payload) => {
       manager.agentFocus.report(

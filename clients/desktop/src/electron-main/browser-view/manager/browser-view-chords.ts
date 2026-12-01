@@ -77,6 +77,7 @@ const BARE_MODIFIER_KEYS = new Set<string>([
   "control",
   "shift",
   "alt",
+  "altgraph",
   "os",
   "metaleft",
   "metaright",
@@ -87,6 +88,10 @@ const BARE_MODIFIER_KEYS = new Set<string>([
   "altleft",
   "altright",
 ]);
+
+export function isBareModifierKey(key: string): boolean {
+  return BARE_MODIFIER_KEYS.has(key.toLowerCase());
+}
 
 /**
  * Named keys forwardable to the host via `sendInputEvent`. This is Electron's
@@ -146,7 +151,7 @@ function chordKeyFromInput(input: BrowserViewKeyInput): string | null {
     if (normalized !== null) return normalized;
   }
   const key = input.key.trim().toLowerCase();
-  if (key.length === 0 || BARE_MODIFIER_KEYS.has(key)) return null;
+  if (key.length === 0 || isBareModifierKey(key)) return null;
   return key;
 }
 

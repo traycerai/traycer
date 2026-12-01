@@ -31,9 +31,11 @@ vi.mock("../../app/logger", () => ({
 }));
 
 import { BaseWindow, BrowserWindow } from "electron";
+import { noteHeldGuestFocus } from "../../app/held-guest-focus";
 import { reloadFocusedPage } from "../reload-focused-page";
 
 interface FakeContents {
+  readonly hostWebContents: FakeContents | null;
   readonly focusedFrame: object | null;
   readonly devToolsWebContents: FakeContents | null;
   readonly isDestroyed: () => boolean;
@@ -47,8 +49,10 @@ function fakeContents(options: {
   destroyed?: boolean;
   inspector?: FakeContents;
   devToolsFocused?: boolean;
+  guestOf?: FakeContents;
 }): FakeContents {
   return {
+    hostWebContents: options.guestOf ?? null,
     focusedFrame: options.focusedFrame ?? null,
     devToolsWebContents: options.inspector ?? null,
     isDestroyed: () => options.destroyed === true,
@@ -160,6 +164,31 @@ describe("reloadFocusedPage", () => {
     expect(guest.reload).toHaveBeenCalledTimes(1);
     expect(guest.reloadIgnoringCache).not.toHaveBeenCalled();
     expectNoReload(host);
+  });
+
+  it("reloads the guest the app page holds keyboard focus for, until it no longer does", () => {
+    const host = fakeContents({ focusedFrame: {} });
+    const otherHost = fakeContents({});
+    const guest = fakeContents({ guestOf: host });
+    const otherGuest = fakeContents({ guestOf: otherHost });
+    const requestWindowReload = vi.fn();
+    fromFrame.mockReturnValue(host);
+    fromWebContents.mockReturnValue(null);
+    getAllWebContents.mockReturnValue([host, otherHost, otherGuest, guest]);
+    noteHeldGuestFocus(guest, true);
+    noteHeldGuestFocus(otherGuest, true);
+    const owner = windowWith(host);
+
+    reloadWithWindowRequest(owner, true, requestWindowReload);
+    expect(guest.reloadIgnoringCache).toHaveBeenCalledTimes(1);
+    expectNoReload(host, otherHost, otherGuest);
+    expect(requestWindowReload).not.toHaveBeenCalled();
+
+    noteHeldGuestFocus(guest, false);
+    noteHeldGuestFocus(otherGuest, false);
+    reloadWithWindowRequest(owner, true, requestWindowReload);
+    expect(guest.reloadIgnoringCache).toHaveBeenCalledTimes(1);
+    expect(requestWindowReload).toHaveBeenCalledExactlyOnceWith(owner, true);
   });
 
   it("reloads the host when the focused frame is the application's own", () => {

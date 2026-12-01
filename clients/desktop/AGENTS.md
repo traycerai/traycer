@@ -107,7 +107,13 @@ local checks and watch automatic CI.
   Reload are native menu commands with explicit targeting through the owning
   window's `focusedFrame` (`menu/reload-focused-page.ts`). Do not restore their
   Electron roles: `getFocusedWebContents()` can select an unrelated retained
-  webview because guest `isFocused()` reflects the root view's focus. Editing
+  webview because guest `isFocused()` reflects the root view's focus. While a
+  remote device holds a page's dialog, Chromium drops the keys and scrolls at
+  that guest, and the app page takes them in its place
+  (`clients/gui-app/src/lib/browser-view/guest/persistent-browser-guest-host.ts`).
+  The same policy holds there: the app hears only the app-forwarded chords,
+  main runs the browser-scoped ones, and Reload targets the guest
+  (`app/held-guest-focus.ts`). Editing
   roles (cut/copy/paste, select-all) remain native.
   Help → Toggle Developer Tools is app-scoped and resolves a registered
   Traycer window in `MenuController`; never use the guest-focused Electron

@@ -17,6 +17,7 @@ import type {
   BrowserViewNativeTabStatusChange,
   BrowserViewStatus,
   BrowserViewElectronTabControl,
+  BrowserViewGuestHeldInputReport,
   BrowserViewElectronViewport,
   BrowserViewNativeTabCapability,
   BrowserViewTileKey,
@@ -24,6 +25,7 @@ import type {
 } from "@traycer-clients/shared/platform/browser-view";
 import type { PipCaptureIpcPayload } from "../../ipc-contracts/pip-capture-types";
 import { registrableDomainForUrl } from "@traycer/protocol/host/browser/registrable-domain";
+import { noteHeldGuestFocus } from "../app/held-guest-focus";
 import { describeLogError, log } from "../app/logger";
 import {
   isAllowedGuestNavigationUrl,
@@ -279,6 +281,13 @@ export class BrowserViewManager {
       drawHolds: this.drawHolds,
       throttling: this.guestThrottling,
       drawSignal: options.nativeCaptureDrawSignal,
+      remoteDialogHeldChanged: (entry, held) => {
+        this.send(
+          entry.identity.lifecycleWindowId,
+          RunnerHostEvent.browserViewGuestInputHeld,
+          { registrationId: entry.identity.registrationId, held },
+        );
+      },
       presentDialog: (entry, dialog, signal) =>
         options.presentNativeDialog(
           entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
@@ -400,6 +409,9 @@ export class BrowserViewManager {
       },
       observeDesktopInput: (entry, trigger) => {
         this.nativeCapture.observeDesktopInput(entry, trigger);
+      },
+      observeGuestScroll: (entry) => {
+        this.nativeCapture.observeGuestScroll(entry);
       },
       observeNavigation: (entry, event) => {
         this.nativeCapture.observeNavigation(entry, event);
@@ -687,6 +699,37 @@ export class BrowserViewManager {
     return this.nativeCapture.answerDialog(entry, dialogId, accept, promptText);
   }
 
+  /** The app page's report on input it took for a guest that gets none. */
+  reportHeldGuestInput(
+    windowId: string,
+    report: BrowserViewGuestHeldInputReport,
+  ): void {
+    for (const entry of this.entries.guestValues()) {
+      if (
+        entry.identity.lifecycleWindowId !== windowId ||
+        entry.identity.registrationId !== report.registrationId
+      ) {
+        continue;
+      }
+      switch (report.kind) {
+        case "key":
+          this.entryFactory.handleHeldKey(entry, report.input);
+          return;
+        case "handBack":
+          this.agentFocus.personHandsFocus(entry);
+          return;
+        case "focused":
+        case "blurred":
+          noteHeldGuestFocus(entry.webContents, report.kind === "focused");
+          return;
+        case "pointer":
+        case "wheel":
+          this.nativeCapture.observeDesktopInput(entry, report.kind);
+          return;
+      }
+    }
+  }
+
   /**
    * The host gave up on an input command to this tab: whatever of it
    * Chromium still holds must never land after the next viewer's input.
@@ -791,8 +834,8 @@ export class BrowserViewManager {
     await entry.agentCdpLease.ready().catch(() => undefined);
     if (isBrowserCdpInputCommand(input.command)) {
       const command = input.command;
-      // Chromium reports this input to the guest's listeners as if the
-      // person made it; fenced, it is not read as a desktop takeover.
+      // Chromium reports this input's scrolls to the guest's listener as if
+      // the person made them; fenced, none is read as a desktop takeover.
       return this.nativeCapture.withInjectedInput(entry, () =>
         this.agentFocus.dispatchInput(
           entry,
