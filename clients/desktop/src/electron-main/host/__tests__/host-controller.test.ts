@@ -358,6 +358,7 @@ import { HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE } from "@traycer/protocol/hos
 import type { SupervisorRunRead } from "../host-lifecycle-policy";
 import { DEV_DESKTOP_SLOT_ENV } from "../dev-desktop-slot";
 import { acquireDesktopCliLock } from "../desktop-cli-lock";
+import { __setBusyWaitObserverForTest } from "@traycer-clients/shared/host-lock/cross-process-lock";
 import {
   __resetHostRemovalStateForTest,
   isHostRemovedByUser,
@@ -459,6 +460,7 @@ afterEach(() => {
   } else {
     process.env[DEV_DESKTOP_SLOT_ENV] = ORIGINAL_DEV_DESKTOP_SLOT;
   }
+  __setBusyWaitObserverForTest(null);
   rmSync(workHome, { recursive: true, force: true });
   vi.clearAllMocks();
   // AFTER `clearAllMocks`, which does not restore implementations. Without
@@ -1945,10 +1947,8 @@ describe("desktop-held cli-lock: two-process test", () => {
     // The checked-in real CLI source is a dev build, so exercise the dev
     // slot: that makes the terminal command and desktop controller address
     // the identical live lock and install record without a test-only CLI.
-    // The terminal CLI is queued first. Give this desktop contender a
-    // deliberately slower polling cadence so the test deterministically
-    // exercises the CLI winning the next lock turn, rather than relying on
-    // two 100ms timers happening to fire in the desired order.
+    // The terminal CLI holds the lock before Desktop starts; a 1s poll keeps
+    // Desktop's retries few while it waits.
     const controller = newControllerWithLockTiming(
       "dev",
       async () => true,
@@ -1988,13 +1988,20 @@ describe("desktop-held cli-lock: two-process test", () => {
         WORKER_ENVIRONMENT: "dev",
         WORKER_DEV_DESKTOP_SLOT: process.env[DEV_DESKTOP_SLOT_ENV],
         WORKER_CLI_LOCK_ACQUIRED_MARKER: join(barrierDir, "cli-lock-acquired"),
+        WORKER_CLI_LOCK_RELEASE_MARKER: join(barrierDir, "cli-lock-release"),
       },
     });
     const workerExit = new Promise<number | null>((resolve) => {
       worker.once("exit", (code) => resolve(code));
     });
 
-    const waitForFile = async (path: string): Promise<void> => {
+    const cliExitFile = join(barrierDir, "cli-exit");
+    // A terminal CLI that exits without the lock never writes its marker, so
+    // that wait reports the CLI's own output instead of a bare timeout.
+    const waitForFile = async (
+      path: string,
+      failIfCliExited: boolean,
+    ): Promise<void> => {
       const { stat } = await import("node:fs/promises");
       const deadline = Date.now() + 15_000;
       while (Date.now() < deadline) {
@@ -2002,34 +2009,92 @@ describe("desktop-held cli-lock: two-process test", () => {
           .then(() => true)
           .catch(() => false);
         if (exists) return;
+        // The marker is checked again after the exit record: a CLI that took
+        // the lock and finished between the two reads has written both.
+        if (failIfCliExited && existsSync(cliExitFile) && !existsSync(path)) {
+          throw new Error(
+            `terminal CLI exited before ${path}: ${readFileSync(cliExitFile, "utf8")}`,
+          );
+        }
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
       throw new Error(`timed out waiting for ${path}`);
     };
 
-    await waitForFile(join(barrierDir, "held"));
+    await waitForFile(join(barrierDir, "held"), false);
     // The worker holds the shared lock before it starts the terminal CLI.
     expect(existsSync(installRecordFile)).toBe(true);
     writeFileSync(join(barrierDir, "mutate"), "");
 
     // This marker is written by the REAL CLI's `withCliLock` callback,
     // immediately after it acquires the shared lock and before host-uninstall
-    // enters its critical section. Waiting for it before submitting Desktop
-    // avoids a scheduler race where a cold `bun run` has not reached its
-    // first lock attempt before Desktop's own retry timer wakes.
-    await waitForFile(join(barrierDir, "cli-lock-acquired"));
-    const registerPromise = controller.registerService({ kind: "background" });
-    await waitForFile(join(barrierDir, "cli-exit"));
-    const cliExit = JSON.parse(
-      readFileSync(join(barrierDir, "cli-exit"), "utf8"),
-    ) as { exitCode: number | null; stdout: string; stderr: string };
+    // enters its critical section. The CLI then holds the lock until the
+    // release marker below exists.
+    await waitForFile(join(barrierDir, "cli-lock-acquired"), true);
+
+    // Desktop is seen waiting when its own acquisition loop finds the lock
+    // held by the terminal command and sleeps before trying again. A Desktop
+    // that skipped the lock, or gave up at the first busy read, settles
+    // without ever reaching that point.
+    let resolveDesktopWaiting: (holder: {
+      pid: number;
+      reason: string;
+    }) => void = () => undefined;
+    const desktopWaiting = new Promise<{ pid: number; reason: string }>(
+      (resolve) => {
+        resolveDesktopWaiting = resolve;
+      },
+    );
+    __setBusyWaitObserverForTest((_path, holder) => {
+      if (holder !== null) {
+        resolveDesktopWaiting({ pid: holder.pid, reason: holder.reason });
+      }
+    });
+    let registerSettled = false;
+    const registerPromise = controller
+      .registerService({ kind: "background" })
+      .finally(() => {
+        registerSettled = true;
+      });
+    type FirstEvent =
+      | { kind: "waiting"; holder: { pid: number; reason: string } }
+      | { kind: "settled"; early: unknown };
+    const first = await Promise.race([
+      desktopWaiting.then((holder): FirstEvent => ({
+        kind: "waiting",
+        holder,
+      })),
+      registerPromise.then((early): FirstEvent => ({ kind: "settled", early })),
+    ]);
+    if (first.kind === "settled") {
+      throw new Error(
+        `Desktop finished without waiting on the terminal CLI's lock: ${JSON.stringify(first.early)}`,
+      );
+    }
+    const waitedOn = first.holder;
+    expect(waitedOn.reason).toBe("host-uninstall");
+    expect(waitedOn.pid).not.toBe(process.pid);
+    expect(waitedOn.pid).not.toBe(worker.pid);
+    // While the terminal command holds the lock, Desktop has done nothing.
+    expect(registerSettled).toBe(false);
+    expect(registerHostLoginItem).not.toHaveBeenCalled();
+    expect(existsSync(installRecordFile)).toBe(true);
+
+    writeFileSync(join(barrierDir, "cli-lock-release"), "");
+    await waitForFile(cliExitFile, false);
+    const cliExit = JSON.parse(readFileSync(cliExitFile, "utf8")) as {
+      exitCode: number | null;
+      stdout: string;
+      stderr: string;
+    };
     if (cliExit.exitCode !== 0) {
       throw new Error(
         `terminal host uninstall failed (${cliExit.exitCode}): ${cliExit.stdout}${cliExit.stderr}`,
       );
     }
-    await waitForFile(join(barrierDir, "mutated"));
+    await waitForFile(join(barrierDir, "mutated"), false);
     expect(existsSync(installRecordFile)).toBe(false);
+    // Released, Desktop proceeds.
     const outcome = await registerPromise;
     // Proves the post-acquisition reread (fixup B12): if desktop had acted
     // on the pre-wait snapshot it could only have read before this point

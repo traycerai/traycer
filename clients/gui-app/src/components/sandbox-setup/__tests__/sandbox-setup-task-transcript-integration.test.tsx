@@ -13,7 +13,6 @@ import {
   cleanup,
   fireEvent,
   render,
-  renderHook,
   screen,
 } from "@testing-library/react";
 import { useContext, useEffect, type ReactNode } from "react";
@@ -90,7 +89,6 @@ import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-contex
 import { SandboxSetupTranscriptContext } from "../sandbox-setup-transcript-context";
 import { SandboxSetupTaskTranscript } from "../sandbox-setup-task-transcript";
 import { StampedSandboxSetupProposal } from "../stamped-sandbox-setup-proposal";
-import { useRecordSandboxSetupTask } from "@/hooks/sandbox-setup/use-record-sandbox-setup-task";
 import type {
   SandboxSetupProposalRead,
   SandboxSetupSettings,
@@ -571,16 +569,6 @@ function nextSession(): Promise<FakeSessionContract> {
   return new Promise((resolve) => state.sessionWaiters.push(resolve));
 }
 
-function queryWrapper(queryClient: QueryClient) {
-  return function QueryWrapper(props: { readonly children: ReactNode }) {
-    return (
-      <QueryClientProvider client={queryClient}>
-        {props.children}
-      </QueryClientProvider>
-    );
-  };
-}
-
 beforeEach(() => {
   state.streamClient = new FakeSetupStreamClient();
   state.sessions.length = 0;
@@ -637,7 +625,7 @@ afterEach(() => {
 });
 
 describe("sandbox setup task transcript projection", () => {
-  it("restores the ordinary offer, then reloads the linked task for the same viewer and another eligible viewer", async () => {
+  it("restores the offer origin with its draft, then reloads the linked task for the same viewer and another eligible viewer", async () => {
     const firstSessionReady = nextSession();
     const firstQueryClient = makeQueryClient();
     const firstView = render(
@@ -701,7 +689,14 @@ describe("sandbox setup task transcript projection", () => {
         },
       ],
     });
-    expect(persisted).not.toHaveProperty("state.drafts[0].sandboxSetupOrigin");
+    expect(persisted).toHaveProperty(
+      "state.drafts[0].sandboxSetupOrigin",
+      openedDraft.sandboxSetupOrigin,
+    );
+    expect(persisted).toHaveProperty(
+      "state.drafts[0].sandboxSetupStage.picked",
+      null,
+    );
 
     firstView.unmount();
     await useLandingDraftStore.persist.rehydrate();
@@ -710,7 +705,12 @@ describe("sandbox setup task transcript projection", () => {
       .drafts.find((draft) => draft.id === draftId);
     if (restoredDraft === undefined)
       throw new Error("expected the opened draft to survive rehydration");
-    expect(restoredDraft.sandboxSetupOrigin).toBeUndefined();
+    expect(restoredDraft.sandboxSetupOrigin).toEqual(
+      openedDraft.sandboxSetupOrigin,
+    );
+    expect(restoredDraft.sandboxSetupStage).toEqual(
+      openedDraft.sandboxSetupStage,
+    );
 
     const restoredSessionReady = nextSession();
     const restoredQueryClient = makeQueryClient();
@@ -720,17 +720,6 @@ describe("sandbox setup task transcript projection", () => {
     const restoredSession = await restoredSessionReady;
     act(() => restoredSession.emit(sandboxSetupTaskFrames.offer));
     expect(await screen.findByRole("button", { name: "Set up" })).toBeTruthy();
-
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: 0 } },
-    });
-    const staged = readStagedSandbox(landingDraftOwnSurfaceKey(draftId));
-    if (staged === null) throw new Error("expected the restored staged target");
-    const { result } = renderHook(() => useRecordSandboxSetupTask(draftId), {
-      wrapper: queryWrapper(queryClient),
-    });
-    expect(result.current(staged)).toBeUndefined();
-    expect(state.recordMutations).toEqual([]);
 
     act(() => restoredSession.emit(sandboxSetupTaskFrames.linkedOffer));
     expect(screen.getByText("Setting up traycerai/traycer")).toBeTruthy();
@@ -775,7 +764,6 @@ describe("sandbox setup task transcript projection", () => {
     restoredQueryClient.clear();
     sameViewerQueryClient.clear();
     secondQueryClient.clear();
-    queryClient.clear();
   });
 
   it.each([
@@ -845,7 +833,6 @@ describe("sandbox setup task transcript projection", () => {
               stamp={sandboxSetupProposalStamp}
               nextStepActions={{ canSend: true, onSend }}
               findUnitId="released-proposal"
-              toolRow={null}
             />
           </ChatTranscriptProvider>
         </QueryClientProvider>
@@ -921,7 +908,6 @@ describe("sandbox setup task transcript projection", () => {
               stamp={sandboxSetupProposalStamp}
               nextStepActions={{ canSend: true, onSend: () => true }}
               findUnitId="find-proposal"
-              toolRow={null}
             />
           </ChatTranscriptProvider>
         </QueryClientProvider>
@@ -1013,7 +999,6 @@ describe("sandbox setup task transcript projection", () => {
             stamp={sandboxSetupProposalStamp}
             nextStepActions={null}
             findUnitId="failed-proposal"
-            toolRow={null}
           />
         </QueryClientProvider>
       </TestRouterProvider>,
