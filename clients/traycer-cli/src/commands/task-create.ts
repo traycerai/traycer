@@ -161,6 +161,11 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
       });
     }
     const host = opts.host;
+    // A local invocation resolves its endpoint before reading the replay record.
+    const local =
+      host === null && !opts.sandbox
+        ? localTaskPlacement(await resolveEndpoint(), auth, null, auth.userId)
+        : null;
     const readNamed = async (cloud: TaskCloud) => {
       if (host === null) return null;
       return selectTaskHost(await readTaskHosts(cloud), host);
@@ -169,15 +174,10 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
       cloud: TaskCloud | null,
       named: HostListItem | null,
     ): Promise<TaskPlacement> => {
-      if (cloud === null) {
-        return localTaskPlacement(
-          await resolveEndpoint(),
-          auth,
-          null,
-          auth.userId,
-        );
+      if (local !== null) return local;
+      if (cloud === null || named === null) {
+        throw new Error("Missing task placement");
       }
-      if (named === null) throw new Error("Missing task placement");
       const row =
         named.kind === "sandbox"
           ? await readyTaskSandbox(cloud, named.hostId, null, input.settings)
