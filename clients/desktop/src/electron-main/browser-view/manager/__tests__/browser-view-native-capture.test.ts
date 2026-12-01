@@ -55,6 +55,7 @@ function setup() {
         };
       },
       now: () => Date.now(),
+      pickReset: () => "copy",
     }),
     drawSignal: { current: () => "drawing", subscribe: () => () => undefined },
     presentDialog: async () => false,

@@ -7,9 +7,24 @@ import type { BrowserViewEntry } from "../browser-view-entry";
 import {
   BrowserViewGuestDrawingHolds,
   GUEST_DRAWING_DEADLINE_MS,
+  pickGuestReset,
+  type BrowserViewGuestReset,
 } from "../browser-view-guest-drawing";
 import { BrowserViewGuestThrottling } from "../browser-view-guest-throttling";
 import { createNativeCaptureEntry } from "./native-capture-test-fixtures";
+
+function isRehideRequest(
+  payload: unknown,
+): payload is { readonly requestId: string; readonly registrationId: string } {
+  return (
+    typeof payload === "object" &&
+    payload !== null &&
+    "requestId" in payload &&
+    typeof payload.requestId === "string" &&
+    "registrationId" in payload &&
+    typeof payload.registrationId === "string"
+  );
+}
 
 /** Fake timers move Date, so this clock moves with a command's timer. */
 const FAKE_CLOCK = (): number => Date.now();
@@ -18,6 +33,7 @@ function setup(input: {
   readonly windowHoldFails: boolean;
   readonly now: () => number;
 }) {
+  const reset: { current: BrowserViewGuestReset } = { current: "copy" };
   const contents = new FakeWebContents();
   const throttlingStates: boolean[] = [];
   const timeline: string[] = [];
@@ -30,12 +46,32 @@ function setup(input: {
   const entry = createNativeCaptureEntry(contents);
   const sent: string[] = [];
   const windowHolds: BrowserViewEntry[] = [];
-  const drawing = new BrowserViewGuestDrawingHolds({
-    drawHolds: new BrowserViewDrawHolds((_windowId, channel) => {
+  const rehideAnswers: { current: boolean } = { current: true };
+  const drawHolds: BrowserViewDrawHolds = new BrowserViewDrawHolds(
+    (windowId, channel, payload) => {
       sent.push(channel);
       timeline.push(channel);
+      if (
+        channel === RunnerHostEvent.browserViewGuestFrameRehideRequested &&
+        isRehideRequest(payload)
+      ) {
+        queueMicrotask(() => {
+          drawHolds.reportRehide(windowId, {
+            ...payload,
+            rehidden: rehideAnswers.current,
+          });
+        });
+      }
       return true;
-    }),
+    },
+  );
+  const capture = contents.capturePage.bind(contents);
+  vi.spyOn(contents, "capturePage").mockImplementation((rect, options) => {
+    timeline.push(rect === undefined ? "read" : "resetCopy");
+    return capture(rect, options);
+  });
+  const drawing = new BrowserViewGuestDrawingHolds({
+    drawHolds,
     throttling: new BrowserViewGuestThrottling(),
     holdWindowDrawing: (held) => {
       if (input.windowHoldFails) throw new Error("window is gone");
@@ -48,6 +84,7 @@ function setup(input: {
       };
     },
     now: input.now,
+    pickReset: () => reset.current,
   });
   return {
     contents,
@@ -57,6 +94,8 @@ function setup(input: {
     windowHolds,
     throttlingStates,
     timeline,
+    reset,
+    rehideAnswers,
   };
 }
 
@@ -110,28 +149,91 @@ describe("BrowserViewGuestDrawingHolds", () => {
     );
   });
 
-  // The renderer re-hides the guest when its draw hold is released, and that
-  // hide sticks only once the guest's throttling is back.
+  // Throttling goes back before anything else, so the reset that follows the
+  // holds' release finds the guest's hide no longer swallowed.
   const HAND_BACK = [
     "throttled",
     RunnerHostEvent.browserViewGuestDrawHoldReleased,
     "windowReleased",
   ];
+  const RESET_COPY = {
+    rect: { x: 0, y: 0, width: 1, height: 1 },
+    options: { stayHidden: true },
+  };
 
-  it("hands throttling back before the posture, and copies nothing to do it", () => {
+  it("resets a guest in a window on screen with a one-pixel copy that keeps it hidden, once throttling is back", () => {
     const h = setup({ windowHoldFails: false, now: FAKE_CLOCK });
     const first = h.drawing.hold(h.entry);
     const second = h.drawing.hold(h.entry);
 
     first.release();
     expect(h.timeline).not.toContain("throttled");
+    expect(h.timeline).not.toContain("resetCopy");
     expect(h.windowHolds).toEqual([h.entry]);
 
     h.timeline.length = 0;
     second.release();
-    expect(h.timeline).toEqual(HAND_BACK);
-    expect(h.contents.captureCount).toBe(0);
+    expect(h.timeline).toEqual([...HAND_BACK, "resetCopy"]);
+    expect(h.contents.captureRequests).toEqual([RESET_COPY]);
   });
+
+  it("asks the page to re-hide a guest in a hidden window, and copies nothing", async () => {
+    const h = setup({ windowHoldFails: false, now: FAKE_CLOCK });
+    h.reset.current = "rehide";
+    const held = h.drawing.hold(h.entry);
+    h.timeline.length = 0;
+
+    held.release();
+    await vi.waitFor(() =>
+      expect(h.timeline).toEqual([
+        ...HAND_BACK,
+        RunnerHostEvent.browserViewGuestFrameRehideRequested,
+      ]),
+    );
+    await Promise.resolve();
+    expect(h.contents.captureRequests).toEqual([]);
+  });
+
+  it("copies the guest once the page declines its re-hide, the window being on screen again", async () => {
+    const h = setup({ windowHoldFails: false, now: FAKE_CLOCK });
+    h.reset.current = "rehide";
+    h.rehideAnswers.current = false;
+
+    h.drawing.hold(h.entry).release();
+
+    await vi.waitFor(() =>
+      expect(h.contents.captureRequests).toEqual([RESET_COPY]),
+    );
+  });
+
+  it("re-hides the guest after its copy lands once the window is hidden", async () => {
+    const h = setup({ windowHoldFails: false, now: FAKE_CLOCK });
+    h.contents.deferCaptures = true;
+    h.drawing.hold(h.entry).release();
+    expect(h.contents.captureRequests).toEqual([RESET_COPY]);
+
+    h.reset.current = "rehide";
+    h.contents.resolveNextCapture(Uint8Array.from([1]));
+
+    await vi.waitFor(() =>
+      expect(h.sent).toContain(
+        RunnerHostEvent.browserViewGuestFrameRehideRequested,
+      ),
+    );
+  });
+
+  it.each([
+    ["darwin", true, "copy"],
+    ["darwin", false, "copy"],
+    ["linux", true, "copy"],
+    ["linux", false, "rehide"],
+    ["win32", false, "rehide"],
+  ] as const)(
+    "picks the %s reset for a window on screen: %s",
+    (platform, onScreen, expected) => {
+      expect(pickGuestReset(platform, onScreen)).toBe(expected);
+    },
+  );
 
   it("hands every hold back at a command's deadline, its frame never having come", async () => {
     vi.useFakeTimers();
@@ -143,7 +245,7 @@ describe("BrowserViewGuestDrawingHolds", () => {
 
     h.timeline.length = 0;
     await vi.advanceTimersByTimeAsync(1);
-    expect(h.timeline).toEqual(HAND_BACK);
+    expect(h.timeline).toEqual([...HAND_BACK, "resetCopy"]);
     expect(h.windowHolds).toEqual([]);
   });
 

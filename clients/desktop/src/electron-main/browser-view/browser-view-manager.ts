@@ -85,7 +85,10 @@ import { BrowserViewFind } from "./manager/browser-view-find";
 import { BrowserViewDrawHolds } from "./manager/browser-view-draw-holds";
 import { BrowserViewPipCapture } from "./manager/browser-view-pip-capture";
 import { BrowserViewGuestThrottling } from "./manager/browser-view-guest-throttling";
-import { BrowserViewGuestDrawingHolds } from "./manager/browser-view-guest-drawing";
+import {
+  BrowserViewGuestDrawingHolds,
+  type BrowserViewGuestReset,
+} from "./manager/browser-view-guest-drawing";
 import {
   BrowserViewNativeCapture,
   type BrowserViewNativeDialogEvent,
@@ -161,6 +164,8 @@ interface BrowserViewManagerOptions {
   readonly isWindowHeldDrawing: (windowId: string) => boolean;
   /** Keeps the window drawing while unseen or locked, until released. */
   readonly holdWindowDrawing: (windowId: string) => { release(): void };
+  /** How a guest in this window is put back to sleep after a read. */
+  readonly guestReset: (windowId: string) => BrowserViewGuestReset;
   /** Whether the machine can draw a captured guest at all right now. */
   readonly nativeCaptureDrawSignal: NativeCaptureDrawSignal;
   /** The desktop's own box for a relayed dialog, over the guest's window. */
@@ -319,6 +324,8 @@ export class BrowserViewManager {
       holdWindowDrawing: (entry) =>
         options.holdWindowDrawing(entry.identity.lifecycleWindowId),
       now: () => performance.now(),
+      pickReset: (entry) =>
+        options.guestReset(entry.identity.lifecycleWindowId),
     });
     this.nativeCapture = new BrowserViewNativeCapture({
       debugSessions: this.debugSessions,

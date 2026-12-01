@@ -18,6 +18,8 @@ import type {
   BrowserViewDetachSurface,
   BrowserViewGuestDrawHoldApplied,
   BrowserViewGuestDrawHoldReleased,
+  BrowserViewGuestFrameRehideRequested,
+  BrowserViewGuestFrameRehideResult,
   BrowserViewGuestDrawHoldRequested,
   BrowserViewGuestMountRequested,
   BrowserViewGuestReleaseRequested,
@@ -56,6 +58,10 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
   readonly sendSessionsFrameCalls: BrowserSessionsStreamSend[] = [];
   readonly guestViewportResultCalls: BrowserViewGuestViewportResult[] = [];
   readonly guestDrawHoldAppliedCalls: BrowserViewGuestDrawHoldApplied[] = [];
+  readonly guestFrameRehideCalls: BrowserViewGuestFrameRehideResult[] = [];
+  private readonly guestFrameRehideHandlers = new Set<
+    (request: BrowserViewGuestFrameRehideRequested) => void
+  >();
   private readonly guestDrawHoldRequestedHandlers = new Set<
     (request: BrowserViewGuestDrawHoldRequested) => void
   >();
@@ -428,6 +434,24 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
     };
   }
 
+  onGuestFrameRehideRequested(
+    handler: (request: BrowserViewGuestFrameRehideRequested) => void,
+  ): { dispose: () => void } {
+    this.guestFrameRehideHandlers.add(handler);
+    return {
+      dispose: () => {
+        this.guestFrameRehideHandlers.delete(handler);
+      },
+    };
+  }
+
+  reportGuestFrameRehide(
+    input: BrowserViewGuestFrameRehideResult,
+  ): Promise<void> {
+    this.guestFrameRehideCalls.push(input);
+    return Promise.resolve();
+  }
+
   reportGuestDrawHoldApplied(
     input: BrowserViewGuestDrawHoldApplied,
   ): Promise<void> {
@@ -457,6 +481,12 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
 
   emitGuestDrawHoldRequested(request: BrowserViewGuestDrawHoldRequested): void {
     for (const handler of this.guestDrawHoldRequestedHandlers) handler(request);
+  }
+
+  emitGuestFrameRehideRequested(
+    request: BrowserViewGuestFrameRehideRequested,
+  ): void {
+    for (const handler of this.guestFrameRehideHandlers) handler(request);
   }
 
   emitGuestDrawHoldReleased(request: BrowserViewGuestDrawHoldReleased): void {

@@ -20,6 +20,35 @@ export const GUEST_DRAWING_DEADLINE_MS = 15_000;
  */
 const GUEST_READ_ABANDON_MS = GUEST_DRAWING_DEADLINE_MS + 5_000;
 
+/** The copy that resets a guest in a window on screen: one pixel suffices. */
+const RESET_COPY_RECT = { x: 0, y: 0, width: 1, height: 1 };
+
+/**
+ * How a guest is put back to sleep after a read turned its throttling off.
+ * Chromium swallowed the guest's hide while throttling was off, and recovers
+ * it on one of two paths, depending on how it holds the window:
+ *
+ * - `rehide`: a window it treats as hidden (hidden or minimised, on Windows and
+ *   Linux). The page makes the guest's frame not rendered for one pass, and
+ *   Chromium hides the guest.
+ * - `copy`: a window it treats as occluded (covered, on any platform; every
+ *   unseen state on macOS, minimised and hidden included) or on screen. A
+ *   one-pixel copy that keeps the guest hidden ends with Chromium recomputing
+ *   the guest's visibility, which occludes it again.
+ *
+ * Each path wakes the guest in the other state, so exactly one runs. Neither
+ * changes what a person sees.
+ */
+export type BrowserViewGuestReset = "rehide" | "copy";
+
+export function pickGuestReset(
+  platform: NodeJS.Platform,
+  windowOnScreen: boolean,
+): BrowserViewGuestReset {
+  if (platform === "darwin" || windowOnScreen) return "copy";
+  return "rehide";
+}
+
 /**
  * The desktop's own isolated world for the frame fence. Electron runs pages in
  * world 0 and its preload bridge in 999.
@@ -55,6 +84,8 @@ export interface BrowserViewGuestDrawingOptions {
   };
   /** A monotonic clock in milliseconds: a command's deadline is read from it. */
   readonly now: () => number;
+  /** How the guest's window wants it put back to sleep, read when it runs. */
+  readonly pickReset: (entry: BrowserViewEntry) => BrowserViewGuestReset;
 }
 
 interface Releasable {
@@ -77,12 +108,10 @@ interface Releasable {
  * and its frame-aligned input hold it for one command. Nothing here shows a
  * window or changes what a person sees.
  *
- * A release hands all three back at once, whatever the guest did. Chromium
- * swallowed the guest's hide while its throttling was off, so throttling goes
- * back first, and the renderer then re-hides the guest as its draw hold ends
- * (`rehideGuestFrame` in gui-app), with no frame from the guest or the
- * window. The window has no such reset: one hidden while held keeps drawing
- * until its next show, restore or occlusion change
+ * A release hands all three back at once, whatever the guest did, throttling
+ * first, and then puts the guest back to sleep the way its window needs
+ * ({@link BrowserViewGuestReset}). The window has no such reset: one hidden
+ * while held keeps drawing until its next show, restore or occlusion change
  * (`windows/background-rendering.ts`).
  */
 export class BrowserViewGuestDrawingHolds {
@@ -186,13 +215,64 @@ export class BrowserViewGuestDrawingHolds {
         release: () => {
           if (released) return;
           released = true;
-          releaseEach([unthrottled, drawn, window]);
+          // Only the release that hands throttling back has a swallowed hide
+          // to recover; the guest is still meant to draw for another reader.
+          let handedBack = false;
+          try {
+            handedBack = unthrottled.release();
+          } catch (error) {
+            logHandBackFailure(error);
+          }
+          releaseEach([drawn, window]);
+          if (handedBack) this.reset(entry);
         },
       };
     } catch (error) {
       releaseEach(taken.reverse());
       throw error;
     }
+  }
+
+  /**
+   * Picks the reset as it runs, and picks again when the window's state
+   * changed before it landed: a re-hide the page declines (the window is on
+   * screen again) becomes a copy, and a copy that lands once the window is
+   * hidden or minimised is followed by a re-hide.
+   */
+  private reset(entry: BrowserViewEntry): void {
+    if (entry.webContents.isDestroyed()) return;
+    if (this.options.pickReset(entry) === "copy") {
+      this.copyToReset(entry);
+      return;
+    }
+    void this.options.drawHolds.rehideFrame(entry).then((rehidden) => {
+      if (rehidden === false) this.copyToReset(entry);
+    });
+  }
+
+  private copyToReset(entry: BrowserViewEntry): void {
+    if (entry.webContents.isDestroyed()) return;
+    let copy: Promise<unknown>;
+    try {
+      copy = entry.webContents.capturePage(RESET_COPY_RECT, {
+        stayHidden: true,
+      });
+    } catch (error) {
+      logHandBackFailure(error);
+      return;
+    }
+    // A copy a guest never draws for stays pending, keeping nothing awake.
+    void copy.then(
+      () => {
+        if (
+          !entry.webContents.isDestroyed() &&
+          this.options.pickReset(entry) === "rehide"
+        ) {
+          void this.options.drawHolds.rehideFrame(entry);
+        }
+      },
+      () => undefined,
+    );
   }
 }
 
@@ -208,9 +288,13 @@ function releaseEach(holds: readonly Releasable[]): void {
     try {
       hold.release();
     } catch (error) {
-      log.warn("[browser-view] guest drawing hand-back failed", {
-        error: describeLogError(error),
-      });
+      logHandBackFailure(error);
     }
   }
+}
+
+function logHandBackFailure(error: unknown): void {
+  log.warn("[browser-view] guest drawing hand-back failed", {
+    error: describeLogError(error),
+  });
 }

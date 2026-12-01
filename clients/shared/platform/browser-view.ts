@@ -67,6 +67,27 @@ export interface BrowserViewGuestDrawHoldReleased {
   readonly registrationId: string;
 }
 
+/**
+ * Main asks the app page to re-hide a guest after a read that turned its
+ * throttling off while its window was hidden or minimised: Chromium swallowed
+ * the guest's hide then, and the page re-hides it by making its frame not
+ * rendered for one style pass.
+ */
+export interface BrowserViewGuestFrameRehideRequested {
+  readonly requestId: string;
+  readonly registrationId: string;
+}
+
+/**
+ * `rehidden: false` when the page did not re-hide it because its window is on
+ * screen again, so main resets the guest the way an on-screen window needs.
+ */
+export interface BrowserViewGuestFrameRehideResult {
+  readonly requestId: string;
+  readonly registrationId: string;
+  readonly rehidden: boolean;
+}
+
 /** The renderer has drawn the held guest, or does not know it (`applied: false`). */
 export interface BrowserViewGuestDrawHoldApplied {
   readonly holdId: string;
@@ -1053,6 +1074,12 @@ export interface BrowserViewBridge {
   ): { dispose: () => void };
   reportGuestDrawHoldApplied(
     input: BrowserViewGuestDrawHoldApplied,
+  ): Promise<void>;
+  onGuestFrameRehideRequested(
+    handler: (request: BrowserViewGuestFrameRehideRequested) => void,
+  ): { dispose: () => void };
+  reportGuestFrameRehide(
+    input: BrowserViewGuestFrameRehideResult,
   ): Promise<void>;
   onAgentFocusSignal(handler: (signal: BrowserViewAgentFocusSignal) => void): {
     dispose: () => void;

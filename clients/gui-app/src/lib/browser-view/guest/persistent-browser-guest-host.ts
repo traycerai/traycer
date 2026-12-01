@@ -2,6 +2,7 @@ import type {
   BrowserViewBridge,
   BrowserViewGuestDrawHoldReleased,
   BrowserViewGuestDrawHoldRequested,
+  BrowserViewGuestFrameRehideRequested,
   BrowserViewGuestMountRequested,
   BrowserViewGuestReleaseRequested,
   BrowserViewGuestViewportRequested,
@@ -9,6 +10,7 @@ import type {
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { runPresentationLossBlur } from "@/components/epic-tabs/pane-visibility-context";
 import { rehideGuestFrame } from "@/lib/browser-view/guest/guest-frame-rehide";
+import { isWindowOnScreen } from "@/lib/dom/document-visibility";
 import {
   attachGuestFramePressRelay,
   isRelayedGuestFramePress,
@@ -273,6 +275,15 @@ export function startPersistentBrowserGuestHost(
       .catch(() => undefined);
   });
   const drawReleaseSub = bridge.onGuestDrawHoldReleased(handleDrawHoldReleased);
+  const rehideSub = bridge.onGuestFrameRehideRequested((request) => {
+    void bridge
+      .reportGuestFrameRehide({
+        requestId: request.requestId,
+        registrationId: request.registrationId,
+        rehidden: rehideRequestedGuest(request),
+      })
+      .catch(() => undefined);
+  });
   const viewportSub = bridge.onGuestViewportRequested((request) => {
     void applyViewportRequest(request)
       .then((applied) =>
@@ -295,6 +306,7 @@ export function startPersistentBrowserGuestHost(
     releaseSub.dispose();
     drawHoldSub.dispose();
     drawReleaseSub.dispose();
+    rehideSub.dispose();
     viewportSub.dispose();
     for (const registrationId of [...guests.keys()]) {
       removeGuest(registrationId);
@@ -430,20 +442,28 @@ function handleDrawHoldReleased(
   if (guest === undefined || guest.drawHoldId !== request.holdId) return;
   guest.drawHoldId = null;
   reapplyUnshownPresentation(guest);
-  rehideGuestFrame(guest.wrapper, isGuestPresented(guest));
+}
+
+/**
+ * False, re-hiding nothing, when the window is on screen again by the time
+ * the request lands: main then resets the guest the way such a window needs.
+ * A guest that is gone, or drawn for another read, has nothing to re-hide.
+ */
+function rehideRequestedGuest(
+  request: BrowserViewGuestFrameRehideRequested,
+): boolean {
+  const guest = guests.get(request.registrationId);
+  if (guest === undefined || guest.drawHoldId !== null) return true;
+  if (isWindowOnScreen()) return false;
+  rehideGuestFrame(guest.wrapper);
+  return true;
 }
 
 /** A shown guest is drawn anyway, and its frame owns its own layout timing. */
 function reapplyUnshownPresentation(guest: GuestRecord): void {
-  if (isGuestPresented(guest)) return;
-  applyGuestPresentation(
-    guest,
-    placements.get(guest.registrationId)?.placement ?? null,
-  );
-}
-
-function isGuestPresented(guest: GuestRecord): boolean {
-  return placements.get(guest.registrationId)?.placement.presented ?? false;
+  const placement = placements.get(guest.registrationId)?.placement ?? null;
+  if (placement !== null && placement.presented) return;
+  applyGuestPresentation(guest, placement);
 }
 
 function applyViewportRequest(

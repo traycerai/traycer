@@ -54,15 +54,13 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
  *   window is unseen, the window keeps drawing (measured at about the cost of
  *   a shown window) until a person next shows, restores or uncovers it. No
  *   public Electron API re-hides it. A viewport change holds only the window.
- *   When a guest draw hold ends (a screenshot, pointer move or wheel, its
- *   deadline included), the renderer makes the guest's frame not rendered for
- *   one pass if the guest is parked, or presented in a window whose visibility
- *   reads off screen. That needs no frame from the guest or the window, and
- *   Chromium hides the guest
- *   (`browser-view/manager/browser-view-guest-drawing.ts`). Where Chromium
- *   still treats the window's own page as visible (measured on macOS for a
- *   minimised or hidden window), it shows a tab presented in that window again
- *   on the next frame, as it drew before the command.
+ *   When a screenshot, pointer move or wheel hands the guest's throttling
+ *   back, its deadline included, the guest is put back to sleep the way
+ *   Chromium holds the window: the page makes its frame not rendered for one
+ *   pass in a window Chromium treats as hidden, and a one-pixel copy that
+ *   keeps it hidden recovers it in one it treats as occluded
+ *   (`browser-view/manager/browser-view-guest-drawing.ts`). Neither needs a
+ *   frame on screen or changes what a person sees.
  *
  * A document's demand belongs to the document that made it. Each new document
  * re-asserts its own demand when it installs (normally "not required"), and

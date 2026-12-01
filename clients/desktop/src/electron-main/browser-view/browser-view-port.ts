@@ -235,9 +235,9 @@ export interface BrowserViewWebContents {
     scripts: readonly BrowserViewWebSource[],
     userGesture: boolean,
   ): Promise<unknown>;
-  /** Copies the whole view: `rect` is Electron's crop, which nothing here uses. */
+  /** `undefined` copies the whole view. */
   capturePage(
-    rect: undefined,
+    rect: BrowserViewCropRect | undefined,
     options: BrowserViewCaptureOptions,
   ): Promise<BrowserViewCapturedImage>;
   getURL(): string;

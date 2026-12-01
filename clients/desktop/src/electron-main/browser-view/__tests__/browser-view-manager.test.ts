@@ -15,9 +15,11 @@ import { BrowserViewManager } from "../browser-view-manager";
 import { BrowserSessionsRegistry } from "../../browser-sessions/browser-sessions-owner";
 import { createRegistryHarness } from "../../browser-sessions/__tests__/browser-sessions-stream-fixture";
 import { MAX_BROWSER_VIEW_POPUPS } from "../manager/browser-view-popups";
+import { pickGuestReset } from "../manager/browser-view-guest-drawing";
 import type {
   BrowserViewCapturedImage,
   BrowserViewCaptureOptions,
+  BrowserViewCropRect,
   BrowserViewDebugger,
   BrowserViewElectronTabCdpDispatch,
   BrowserViewEnsureTab,
@@ -33,6 +35,7 @@ import type {
   BrowserViewDownloadChange,
   BrowserViewFindChange,
   BrowserViewGuestDrawHoldRequested,
+  BrowserViewGuestFrameRehideRequested,
   BrowserViewElectronViewport,
   BrowserViewNativeTabCapability,
   BrowserViewOpenTileRequest,
@@ -435,6 +438,7 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
   readonly jpegCaptureQualities: number[] = [];
   pngCaptures = 0;
   readonly captureOptions: BrowserViewCaptureOptions[] = [];
+  readonly resetCopyOptions: BrowserViewCaptureOptions[] = [];
   operationTimeline: string[] = [];
   private readonly captureResolvers: Array<
     (image: BrowserViewCapturedImage) => void
@@ -499,9 +503,16 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
   }
 
   capturePage(
-    _rect: undefined,
+    rect: BrowserViewCropRect | undefined,
     options: BrowserViewCaptureOptions,
   ): Promise<BrowserViewCapturedImage> {
+    // The one-pixel copy that puts a guest back to sleep, not a read.
+    if (rect !== undefined) {
+      this.lifecycle.push("resetCopy");
+      this.operationTimeline.push("resetCopy");
+      this.resetCopyOptions.push(options);
+      return Promise.resolve(this.buildCaptureImage());
+    }
     this.captureOptions.push(options);
     this.lifecycle.push("capturePage");
     this.operationTimeline.push("capturePage");
@@ -803,6 +814,8 @@ interface Harness {
    * acknowledging at once.
    */
   withholdDrawHoldAcknowledgements(): () => void;
+  /** The page answers every later re-hide as declined (window on screen again). */
+  declineRehides(): void;
   waitForDrawHoldRequest(): Promise<void>;
   readonly manager: BrowserViewManager;
   readonly windows: Map<string, FakeWindow>;
@@ -929,6 +942,7 @@ function createHarnessWithOptions(
   let manager: BrowserViewManager | null = null;
   const drawHoldRequestObserved = Promise.withResolvers<void>();
   let withheldAcknowledgements: Array<() => void> | null = null;
+  let rehideAnswer = true;
   const windowListeners = new Set<() => void>();
   const hiddenWindowIds = new Set<string>();
   const windowShownListeners = new Set<() => void>();
@@ -1018,6 +1032,8 @@ function createHarnessWithOptions(
     isWindowShown: (windowId) => !hiddenWindowIds.has(windowId),
     isScreenLocked: () => false,
     isWindowHeldDrawing: () => false,
+    guestReset: (windowId) =>
+      pickGuestReset("linux", !hiddenWindowIds.has(windowId)),
     holdWindowDrawing: (windowId) => {
       heldDrawingWindowIds.push(windowId);
       drawingOperations.push(`windowDrawingHeld:${windowId}`);
@@ -1137,6 +1153,20 @@ function createHarnessWithOptions(
         case RunnerHostEvent.browserViewGuestDrawHoldReleased:
           for (const guest of guests) guest.lifecycle.push("drawHoldReleased");
           return true;
+        case RunnerHostEvent.browserViewGuestFrameRehideRequested: {
+          const request =
+            asPayload<BrowserViewGuestFrameRehideRequested>(payload);
+          for (const guest of guests) {
+            guest.lifecycle.push("frameRehideRequested");
+          }
+          queueMicrotask(() => {
+            manager?.drawHolds.reportRehide(windowId, {
+              ...request,
+              rehidden: rehideAnswer,
+            });
+          });
+          return true;
+        }
         case RunnerHostEvent.browserViewGuestViewportRequested: {
           if (
             typeof payload !== "object" ||
@@ -1224,6 +1254,9 @@ function createHarnessWithOptions(
       if (shown) hiddenWindowIds.delete(windowId);
       else hiddenWindowIds.add(windowId);
       for (const listener of windowShownListeners) listener();
+    },
+    declineRehides: () => {
+      rehideAnswer = false;
     },
     withholdDrawHoldAcknowledgements: () => {
       const withheld: Array<() => void> = [];
@@ -7007,12 +7040,59 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     // A copy that never gets a frame must not keep a hidden guest awake.
     expect(view.captureOptions).toEqual([{ stayHidden: true }]);
     expect(harness.heldDrawingWindowIds).toEqual(["window-1"]);
+    // A shown window's guest is put back to sleep with a copy that keeps it
+    // hidden, once every hold is back.
     expect(harness.drawingOperations).toEqual([
       "windowDrawingHeld:window-1",
       "capturePage",
       "windowDrawingReleased:window-1",
+      "resetCopy",
     ]);
+    expect(view.resetCopyOptions).toEqual([{ stayHidden: true }]);
+    expect(view.lifecycle).not.toContain("frameRehideRequested");
     expect(view.backgroundThrottlingStates).toEqual([false, true]);
+  });
+
+  it("asks the page to re-hide a guest whose window is hidden, and copies nothing to do it", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    harness.setWindowShown("window-1", false);
+
+    await harness.manager.dispatchElectronTabCdp(
+      screenshotDispatch(capability, {
+        kind: "cdpCaptureScreenshot",
+        format: "png",
+        quality: null,
+      }),
+    );
+
+    await vi.waitFor(() =>
+      expect(view.lifecycle).toContain("frameRehideRequested"),
+    );
+    expect(view.lifecycle.indexOf("drawHoldReleased")).toBeLessThan(
+      view.lifecycle.indexOf("frameRehideRequested"),
+    );
+    expect(view.lifecycle).not.toContain("resetCopy");
+  });
+
+  it("copies the guest instead once the page declines its re-hide", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    harness.setWindowShown("window-1", false);
+    harness.declineRehides();
+
+    await harness.manager.dispatchElectronTabCdp(
+      screenshotDispatch(capability, {
+        kind: "cdpCaptureScreenshot",
+        format: "png",
+        quality: null,
+      }),
+    );
+
+    await vi.waitFor(() => expect(view.lifecycle).toContain("resetCopy"));
+    expect(view.lifecycle.indexOf("frameRehideRequested")).toBeLessThan(
+      view.lifecycle.indexOf("resetCopy"),
+    );
   });
 
   it("copies a CDP screenshot only once the guest has drawn past the command", async () => {
@@ -7336,7 +7416,10 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       view.debugger.resolveDeferredMethod("Input.dispatchMouseEvent", {});
 
       await expect(dispatch).resolves.toMatchObject({ ok: true });
-      expect(view.lifecycle.at(-1)).toBe("drawHoldReleased");
+      expect(view.lifecycle.slice(-2)).toEqual([
+        "drawHoldReleased",
+        "resetCopy",
+      ]);
       expect(harness.heldDrawingWindowIds).toEqual(["window-1"]);
       expect(harness.windowDrawingReleases).toEqual(["window-1"]);
       expect(view.backgroundThrottlingStates).toEqual([false, true]);

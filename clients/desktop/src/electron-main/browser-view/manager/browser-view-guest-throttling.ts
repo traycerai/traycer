@@ -2,8 +2,11 @@ import type { BrowserViewEntry } from "./browser-view-entry";
 
 /** One reader's claim that the guest keeps painting while it is not shown. */
 export interface BrowserViewGuestThrottlingHold {
-  /** Idempotent. The last release hands throttling back. */
-  release(): void;
+  /**
+   * Idempotent. The last release hands throttling back, and only that call
+   * returns true.
+   */
+  release(): boolean;
 }
 
 /**
@@ -23,9 +26,9 @@ export class BrowserViewGuestThrottling {
     let released = false;
     return {
       release: () => {
-        if (released) return;
+        if (released) return false;
         released = true;
-        this.releaseOne(entry);
+        return this.releaseOne(entry);
       },
     };
   }
@@ -35,16 +38,16 @@ export class BrowserViewGuestThrottling {
     this.counts.delete(entry);
   }
 
-  private releaseOne(entry: BrowserViewEntry): void {
+  private releaseOne(entry: BrowserViewEntry): boolean {
     const count = this.counts.get(entry);
-    if (count === undefined) return;
+    if (count === undefined) return false;
     if (count > 1) {
       this.counts.set(entry, count - 1);
-      return;
+      return false;
     }
     this.counts.delete(entry);
-    if (!entry.webContents.isDestroyed()) {
-      entry.webContents.setBackgroundThrottling(true);
-    }
+    if (entry.webContents.isDestroyed()) return false;
+    entry.webContents.setBackgroundThrottling(true);
+    return true;
   }
 }
