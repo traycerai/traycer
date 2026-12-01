@@ -64,6 +64,7 @@ import {
   MobilePushRegistration,
   pushRegistrationTarget,
 } from "../push-registration";
+import { PushBinding } from "../push-binding";
 
 /**
  * OS push exists only inside the native shells - the dev web entry has no
@@ -90,6 +91,7 @@ function buildPushRegistration(
     environment: target.environment,
     registerToken: registerDevicePushTokenViaHttp,
     removeToken: removeDevicePushTokenViaHttp,
+    binding: PushBinding,
   });
 }
 
