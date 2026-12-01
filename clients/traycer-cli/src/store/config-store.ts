@@ -23,6 +23,7 @@ export {
   pickedShellArgs,
   probeShellPath,
   readCliConfig,
+  rememberShellArgs,
   removeShell,
   resetShell,
   revertShellArgs,

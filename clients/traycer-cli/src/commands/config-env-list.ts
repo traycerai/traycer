@@ -1,8 +1,8 @@
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { listEnvOverrides } from "../store/config-store";
 import {
-  directConfigEnv,
   listEnvironmentVariables,
+  readEnvironment,
 } from "../internal/config-env-direct";
 
 // Runner-aware `traycer config env list` (host-process scope). JSON mode
@@ -12,13 +12,9 @@ import {
 // host's provider-overrides (Settings → Providers), not here.
 export function buildConfigEnvListCommand(): CommandFn {
   return async (ctx): Promise<CommandResult> => {
-    const target = await directConfigEnv();
-    const merged = new Map<string, string | null>();
-    if (target.kind === "environment") {
-      for (const [key, value] of await listEnvironmentVariables(target)) {
-        merged.set(key, value);
-      }
-    }
+    const merged = new Map<string, string | null>(
+      await readEnvironment(listEnvironmentVariables),
+    );
     for (const [key, value] of Object.entries(await listEnvOverrides())) {
       merged.set(key, value);
     }

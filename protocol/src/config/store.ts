@@ -932,6 +932,30 @@ export async function setShell(
 }
 
 /**
+ * `setShell`'s change to the remembered shells alone: `path`'s entry takes
+ * `args`, and the selection (`shell.path`/`shell.args`) is left as it is. For
+ * a computer whose selection is its environment's.
+ */
+export async function rememberShellArgs(
+  path: string,
+  args: readonly string[],
+): Promise<void> {
+  await updateCliConfig((config) => {
+    const current = withSeededShellEntries(config);
+    const entries = upsertShellEntry(
+      current.shell.entries,
+      path,
+      args,
+      osPlatform() === "win32",
+    );
+    return {
+      next: { ...current, shell: { ...current.shell, entries } },
+      result: undefined,
+    };
+  });
+}
+
+/**
  * Remembers `path` as a `shell.entries` launch spec AND selects it, materialising
  * the mirror in one write. A freshly-added program runs its factory flags, so
  * canonicalisation stores the entry as `{ path, args: null }` (no deviation)

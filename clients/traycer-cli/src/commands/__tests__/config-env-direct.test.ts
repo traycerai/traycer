@@ -248,23 +248,126 @@ describe("config env direct environment storage", () => {
     ]);
   });
 
-  it("uses the shared file when placement is Local or does not include this host", async () => {
+  it("uses the shared file when authn confirms the host is Local", async () => {
     await signInAndEnroll();
     hostPlacements = [{ hostId: "host-test-1", environmentId: null }];
     await buildConfigEnvSetCommand({ key: "LOCAL_KEY", value: "local-value" })(
       makeCtx(),
     );
     expect(calls.some((call) => call.path.includes("/items"))).toBe(false);
+    expect(await getEnvOverride("LOCAL_KEY")).toBe("local-value");
+  });
 
+  it("does not fall back to a running host when authn does not list the enrolled host", async () => {
+    await signInAndEnroll();
     hostPlacements = [
       { hostId: "some-other-host", environmentId: "env-test-1" },
     ];
-    await buildConfigEnvSetCommand({ key: "OTHER_KEY", value: "other-value" })(
+    h.resolveHostAuth.mockResolvedValue({
+      token: "host-test-token",
+      authnBaseUrl: "https://authn.test.invalid",
+      userId: "user-test-1",
+    });
+    h.resolveEndpoint.mockResolvedValue({
+      hostId: "host-test-1",
+      websocketUrl: "ws://127.0.0.1:4321/rpc",
+    });
+    const error = await buildConfigEnvSetCommand({
+      key: "OTHER_KEY",
+      value: "other-value",
+    })(makeCtx()).catch((value: unknown) => value);
+    expect(error).toMatchObject({
+      code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
+      message: "This computer's ownership could not be confirmed. Try again.",
+    });
+    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+    expect(calls.some((call) => call.path.includes("/items"))).toBe(false);
+    expect(await getEnvOverride("OTHER_KEY")).toBeUndefined();
+  });
+
+  it("refuses to save when the enrollment record is truncated", async () => {
+    await signInAndEnroll();
+    await writeFile(
+      hostEnrollmentRecordPath(config.environment),
+      '{"hostId":',
+      "utf8",
+    );
+
+    const error = await buildConfigEnvSetCommand({
+      key: "UNPARSEABLE_KEY",
+      value: "value",
+    })(makeCtx()).catch((value: unknown) => value);
+
+    expect(error).toMatchObject({
+      code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
+      message: "This computer's ownership could not be confirmed. Try again.",
+    });
+    expect(
+      calls.some(
+        (call) =>
+          call.path ===
+          "/api/v3/hosts?include=binding,owner,remoteAccess,sandboxState",
+      ),
+    ).toBe(false);
+    expect(await getEnvOverride("UNPARSEABLE_KEY")).toBeUndefined();
+  });
+
+  it("refuses to save when the enrolled host row omits its environment binding", async () => {
+    await signInAndEnroll();
+    hostPlacements = [{ hostId: "host-test-1" }];
+
+    const error = await buildConfigEnvSetCommand({
+      key: "UNBOUND_KEY",
+      value: "value",
+    })(makeCtx()).catch((value: unknown) => value);
+
+    expect(error).toMatchObject({
+      code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
+      message: "This computer's ownership could not be confirmed. Try again.",
+    });
+    expect(calls.some((call) => call.path.includes("/items"))).toBe(false);
+    expect(await getEnvOverride("UNBOUND_KEY")).toBeUndefined();
+  });
+
+  it("writes environment env and shell settings to authn even when a host is running", async () => {
+    await signInAndEnroll();
+    h.resolveHostAuth.mockResolvedValue({
+      token: "host-test-token",
+      authnBaseUrl: "https://authn.test.invalid",
+      userId: "user-test-1",
+    });
+    h.resolveEndpoint.mockResolvedValue({
+      hostId: "host-test-1",
+      websocketUrl: "ws://127.0.0.1:4321/rpc",
+    });
+    const before = await configFileContents();
+
+    await buildConfigEnvSetCommand({
+      key: "HOSTED_ENV_KEY",
+      value: "environment",
+    })(makeCtx());
+    const shellPath = join(h.home, "bin", "environment-shell");
+    await buildConfigShellSetCommand({ path: shellPath, args: null })(
       makeCtx(),
     );
-    expect(calls.some((call) => call.path.includes("/items"))).toBe(false);
-    expect(await getEnvOverride("LOCAL_KEY")).toBe("local-value");
-    expect(await getEnvOverride("OTHER_KEY")).toBe("other-value");
+
+    expect(lastCall("PUT", "/items/variable")?.body).toEqual({
+      key: "HOSTED_ENV_KEY",
+      os: null,
+      value: { value: "environment" },
+      revision: null,
+      upload: null,
+    });
+    expect(lastCall("PUT", "/items/shell")?.body).toEqual({
+      key: "shell",
+      os: null,
+      value: { path: shellPath, args: [...defaultShellArgs(shellPath)] },
+      revision: null,
+      upload: null,
+    });
+    expect(h.resolveEndpoint).not.toHaveBeenCalled();
+    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+    expect(await configFileContents()).toBe(before);
   });
 
   it("writes the file without fetching when credentials are absent", async () => {
@@ -317,8 +420,178 @@ describe("config env direct environment storage", () => {
     expect(await configFileContents()).toBeNull();
   });
 
-  it("reports refused sign-in after authn rejects the refresh and saves nothing", async () => {
+  it("uses the running host when authn is unreachable for an environment write", async () => {
     await signInAndEnroll();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("offline");
+      }),
+    );
+    h.resolveHostAuth.mockResolvedValue({
+      token: "host-test-token",
+      authnBaseUrl: "https://authn.test.invalid",
+      userId: "user-test-1",
+    });
+    h.resolveEndpoint.mockResolvedValue({
+      hostId: "host-test-1",
+      websocketUrl: "ws://127.0.0.1:4321/rpc",
+    });
+    h.callHostRpcAtResolvedEndpoint.mockResolvedValue({
+      key: "HOST_FALLBACK_KEY",
+      value: "host-value",
+    });
+
+    await buildConfigEnvSetCommand({
+      key: "HOST_FALLBACK_KEY",
+      value: "requested",
+    })(makeCtx());
+
+    expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
+    expect(h.callHostRpcAtResolvedEndpoint.mock.calls[0]?.[0]).toBe(
+      "config.env.set",
+    );
+    expect(await getEnvOverride("HOST_FALLBACK_KEY")).toBeUndefined();
+  });
+
+  it("uses the running host when authn loses the items read before a write", async () => {
+    await signInAndEnroll();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init: RequestInit | undefined) => {
+        const url = new URL(String(input));
+        if (
+          url.pathname === "/api/v3/environments/env-test-1/items" &&
+          init?.method === "GET"
+        ) {
+          throw new Error("offline");
+        }
+        if (url.pathname === "/api/v3/hosts") {
+          return Response.json({ hosts: hostPlacements });
+        }
+        return Response.json({ items: variableRows });
+      }),
+    );
+    h.resolveHostAuth.mockResolvedValue({
+      token: "host-test-token",
+      authnBaseUrl: "https://authn.test.invalid",
+      userId: "user-test-1",
+    });
+    h.resolveEndpoint.mockResolvedValue({
+      hostId: "host-test-1",
+      websocketUrl: "ws://127.0.0.1:4321/rpc",
+    });
+    h.callHostRpcAtResolvedEndpoint.mockResolvedValue({
+      key: "ITEMS_READ_FALLBACK",
+      value: "host-value",
+    });
+
+    await buildConfigEnvSetCommand({
+      key: "ITEMS_READ_FALLBACK",
+      value: "requested",
+    })(makeCtx());
+
+    expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
+    expect(h.callHostRpcAtResolvedEndpoint.mock.calls[0]?.[0]).toBe(
+      "config.env.set",
+    );
+    expect(calls.some((call) => call.method === "PUT")).toBe(false);
+  });
+
+  it("does not fall back to a running host when the authn PUT fails", async () => {
+    await signInAndEnroll();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init: RequestInit | undefined) => {
+        const url = new URL(String(input));
+        if (
+          url.pathname === "/api/v3/environments/env-test-1/items/variable" &&
+          init?.method === "PUT"
+        ) {
+          throw new Error("offline");
+        }
+        if (url.pathname === "/api/v3/hosts") {
+          return Response.json({ hosts: hostPlacements });
+        }
+        if (url.pathname.endsWith("/items") && init?.method === "GET") {
+          return Response.json({ items: variableRows });
+        }
+        return Response.json({ ok: true });
+      }),
+    );
+    h.resolveHostAuth.mockResolvedValue({
+      token: "host-test-token",
+      authnBaseUrl: "https://authn.test.invalid",
+      userId: "user-test-1",
+    });
+    h.resolveEndpoint.mockResolvedValue({
+      hostId: "host-test-1",
+      websocketUrl: "ws://127.0.0.1:4321/rpc",
+    });
+
+    const error = await buildConfigEnvSetCommand({
+      key: "PUT_UNREACHABLE",
+      value: "requested",
+    })(makeCtx()).catch((value: unknown) => value);
+
+    expect(error).toMatchObject({
+      code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
+      message: "Could not reach the authn service; check your network.",
+    });
+    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+    expect(await configFileContents()).toBeNull();
+  });
+
+  it("lists file values when authn is unreachable and a host is running", async () => {
+    await signInAndEnroll();
+    await setEnvOverride("FILE_VALUE", "local-value");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("offline");
+      }),
+    );
+    h.resolveEndpoint.mockResolvedValue({
+      hostId: "host-test-1",
+      websocketUrl: "ws://127.0.0.1:4321/rpc",
+    });
+
+    const result = await buildConfigEnvListCommand()(makeCtx());
+
+    expect(result.data).toEqual([{ key: "FILE_VALUE", value: "local-value" }]);
+  });
+
+  it("fails to list file values when authn is unreachable and no host is running", async () => {
+    await signInAndEnroll();
+    await setEnvOverride("FILE_VALUE", "local-value");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("offline");
+      }),
+    );
+
+    const error = await buildConfigEnvListCommand()(makeCtx()).catch(
+      (value: unknown) => value,
+    );
+
+    expect(error).toMatchObject({
+      code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
+      message: "Could not reach the authn service; check your network.",
+    });
+  });
+
+  it("does not fall back to a running host when authn rejects the stored sign-in", async () => {
+    await signInAndEnroll();
+    h.resolveHostAuth.mockResolvedValue({
+      token: "host-test-token",
+      authnBaseUrl: "https://authn.test.invalid",
+      userId: "user-test-1",
+    });
+    h.resolveEndpoint.mockResolvedValue({
+      hostId: "host-test-1",
+      websocketUrl: "ws://127.0.0.1:4321/rpc",
+    });
     responseOverrides.set(
       "GET /api/v3/hosts?include=binding,owner,remoteAccess,sandboxState",
       Response.json(
@@ -336,6 +609,7 @@ describe("config env direct environment storage", () => {
         "The stored credential was rejected. Run `traycer login` to re-authenticate.",
     });
     expect(calls.map((call) => call.path)).toContain("/api/v3/auth/refresh");
+    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
     expect(await configFileContents()).toBeNull();
   });
 
@@ -387,7 +661,7 @@ describe("config shell direct environment storage", () => {
     expect((await readCliConfig()).shell).toEqual(before);
   });
 
-  it("sets args on the environment shell and keeps the file selection while remembering the local entry", async () => {
+  it("sets args on the environment shell while remembering its entry and preserving the file shell", async () => {
     await signInAndEnroll();
     const filePath = join(h.home, "bin", "file-shell");
     const environmentPath = join(h.home, "bin", "environment-shell");
@@ -417,8 +691,12 @@ describe("config shell direct environment storage", () => {
     expect(after.path).toBe(before.path);
     expect(after.args).toEqual(before.args);
     expect(after.entries).toContainEqual({
-      path: filePath,
+      path: environmentPath,
       args: ["--requested-arg"],
+    });
+    expect(after.entries).toContainEqual({
+      path: filePath,
+      args: ["--file-arg"],
     });
   });
 
@@ -511,5 +789,68 @@ describe("config shell direct environment storage", () => {
       ...defaultShellArgs(selectedPath),
     ]);
     expect(calls.some((call) => call.path.includes("/items"))).toBe(false);
+  });
+
+  it("resets an OS-specific shell row when no any row exists", async () => {
+    await signInAndEnroll();
+    const ownOs = hostOsOfPlatform(process.platform);
+    if (ownOs === null) throw new Error("test platform has no environment OS");
+    shellRows = [
+      {
+        key: "shell",
+        os: ownOs,
+        value: { path: "/env/os-shell", args: ["--os"] },
+        revision: 41,
+      },
+    ];
+
+    await configShellResetCommand(makeCtx());
+
+    expect(
+      calls.filter((call) => call.method === "DELETE").map((call) => call.body),
+    ).toEqual([{ key: "shell", os: ownOs, revision: 41, upload: null }]);
+  });
+});
+
+describe("environment item writes for this computer's OS", () => {
+  it("sets the OS row and deletes the OS row before the any row", async () => {
+    await signInAndEnroll();
+    const ownOs = hostOsOfPlatform(process.platform);
+    if (ownOs === null) throw new Error("test platform has no environment OS");
+    variableRows = [
+      {
+        key: "BOTH_ROWS",
+        os: ownOs,
+        value: { value: "os-value" },
+        revision: 5,
+      },
+      {
+        key: "BOTH_ROWS",
+        os: "any",
+        value: { value: "any-value" },
+        revision: 6,
+      },
+    ];
+
+    await buildConfigEnvSetCommand({ key: "BOTH_ROWS", value: "updated" })(
+      makeCtx(),
+    );
+
+    expect(lastCall("PUT", "/items/variable")?.body).toEqual({
+      key: "BOTH_ROWS",
+      os: ownOs,
+      value: { value: "updated" },
+      revision: 5,
+      upload: null,
+    });
+
+    await buildConfigEnvDeleteCommand({ key: "BOTH_ROWS" })(makeCtx());
+
+    expect(
+      calls.filter((call) => call.method === "DELETE").map((call) => call.body),
+    ).toEqual([
+      { key: "BOTH_ROWS", os: ownOs, revision: 5, upload: null },
+      { key: "BOTH_ROWS", os: null, revision: 6, upload: null },
+    ]);
   });
 });

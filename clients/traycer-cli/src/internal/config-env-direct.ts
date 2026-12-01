@@ -1,9 +1,15 @@
-// When no host answers, a signed-in command line writes the variables and the
-// selected shell of the environment this computer is in. A running host, Desktop, an agent session, Local, and a
-// command line that was never signed in stay on the shared file.
+// A signed-in command line writes the variables and the selected shell of the
+// environment this computer is in at authn, whether or not a host is running:
+// a host can only propose a change, which would wait in review. Desktop, an
+// agent session, a computer authn confirms is Local, one never enrolled, and a
+// command line never signed in keep today's way (the host, else the shared
+// file).
 import { readFile } from "node:fs/promises";
-import { defaultShellArgs } from "@traycer/protocol/config/store";
-import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
+import { defaultShellPath } from "@traycer/protocol/config/store";
+import {
+  hostOsOfPlatform,
+  type HostOs,
+} from "@traycer/protocol/host/environment/host-os";
 import {
   environmentPath,
   EnvironmentCloudError,
@@ -26,7 +32,7 @@ import {
 import {
   pickedShellArgs,
   readCliConfig,
-  writeCliConfig,
+  rememberShellArgs,
   type CliConfig,
 } from "../store/config-store";
 import { readCredentials } from "../store/credentials";
@@ -37,6 +43,7 @@ import {
 } from "./cli-environment-cloud";
 import {
   AUTHN_UNREACHABLE_MESSAGE,
+  ownershipUnconfirmedCliError,
   storedCredentialRejectedCliError,
 } from "./host-door-words";
 import { resolveEndpoint } from "./host-rpc";
@@ -94,9 +101,17 @@ export interface EnvironmentTarget {
   readonly session: CliEnvironmentCloud;
 }
 
-export type DirectConfigEnv =
-  | { readonly kind: "file" }
+/** `local`: today's way (a running host, else the shared file). */
+type EnvironmentPlacement =
+  | { readonly kind: "local" }
   | ({ readonly kind: "environment" } & EnvironmentTarget);
+
+/**
+ * authn could not be reached on a read, before anything that changes the
+ * environment was sent: a running host may take the save instead. A refused
+ * sign-in, an unconfirmed computer, and a lost write are never in here.
+ */
+const unreachableBeforeChange = new WeakSet<CliError>();
 
 function environmentRefused(): CliError {
   return cliError({
@@ -125,13 +140,28 @@ function environmentHeld(): CliError {
   });
 }
 
+const unreachableErrors = new WeakSet<CliError>();
+
 function authnUnreachable(): CliError {
-  return cliError({
+  const error = cliError({
     code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
     message: AUTHN_UNREACHABLE_MESSAGE,
     details: null,
     exitCode: 1,
   });
+  unreachableErrors.add(error);
+  return error;
+}
+
+/** A read of authn: an unreachable answer leaves the save to a running host. */
+async function readAuthn<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (error instanceof CliError && unreachableErrors.has(error))
+      unreachableBeforeChange.add(error);
+    throw error;
+  }
 }
 
 function asCli(session: CliEnvironmentCloud, error: unknown): CliError {
@@ -193,23 +223,25 @@ function accept(session: CliEnvironmentCloud, answer: EnvironmentAnswer): void {
   if (failure !== null) throw failure;
 }
 
-/** True when a host is up. Anything other than "not running" stays on the file. */
+/** True when a host is up; an error other than "not running" is the command's. */
 async function hostIsRunning(): Promise<boolean> {
   try {
     await resolveEndpoint();
     return true;
   } catch (error) {
-    return !(
+    if (
       error instanceof CliError &&
       error.code === CLI_ERROR_CODES.HOST_NOT_RUNNING
-    );
+    )
+      return false;
+    throw error;
   }
 }
 
 /**
- * This install's host id, or null when the computer was never enrolled.
- * An unreadable record saves nothing: writing the shared file would hide
- * whichever environment the computer is in.
+ * This install's host id, or null when the computer was never enrolled. A
+ * record that cannot be read or parsed saves nothing: writing the shared file
+ * would hide whichever environment the computer is in.
  */
 async function enrolledHostId(): Promise<string | null> {
   let text: string;
@@ -217,55 +249,118 @@ async function enrolledHostId(): Promise<string | null> {
     text = await readFile(hostEnrollmentRecordPath(config.environment), "utf8");
   } catch (error) {
     if (isErrnoException(error) && error.code === "ENOENT") return null;
-    throw environmentRefused();
+    throw ownershipUnconfirmedCliError();
   }
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(text);
-    const record = enrollmentHostSchema.safeParse(parsed);
-    return record.success ? record.data.hostId : null;
+    parsed = JSON.parse(text);
   } catch {
-    return null;
+    throw ownershipUnconfirmedCliError();
   }
+  const record = enrollmentHostSchema.safeParse(parsed);
+  if (!record.success) throw ownershipUnconfirmedCliError();
+  return record.data.hostId;
 }
 
+/**
+ * Null only when authn names this computer and states it is in no
+ * environment. A computer the person's directory does not list (another
+ * person's, or a team the person left), or a row without its binding, is not
+ * shown to be Local, so nothing is saved.
+ */
 async function computerEnvironmentId(
   session: CliEnvironmentCloud,
+  hostId: string,
 ): Promise<string | null> {
-  const hostId = await enrolledHostId();
-  if (hostId === null) return null;
-  const answer = await ask(session, "GET", HOSTS_PATH, null);
-  const matches = parseAnswer(
-    session,
-    answer,
-    hostPlacementSchema,
-  ).hosts.filter((host) => host.hostId === hostId);
-  if (matches.length === 0) return null;
+  const { hosts } = await readAuthn(async () =>
+    parseAnswer(
+      session,
+      await ask(session, "GET", HOSTS_PATH, null),
+      hostPlacementSchema,
+    ),
+  );
+  const matches = hosts.filter((host) => host.hostId === hostId);
+  if (matches.length === 0) throw ownershipUnconfirmedCliError();
+  if (matches.some((host) => host.environmentId === undefined))
+    throw ownershipUnconfirmedCliError();
   const placements = new Set(matches.map((host) => host.environmentId ?? null));
-  if (placements.size !== 1) throw environmentRefused();
+  if (placements.size !== 1) throw ownershipUnconfirmedCliError();
   const environmentId = matches[0]?.environmentId ?? null;
   return environmentId !== null && environmentId.length > 0
     ? environmentId
     : null;
 }
 
+const LOCAL: EnvironmentPlacement = { kind: "local" };
+
 /**
  * Sign-in is the credentials file, not `resolveHostAuth`: the existing config
  * tests mock that function, and they have no credentials file.
- * `resolveEndpoint` runs only after a credentials file exists.
  */
-export async function directConfigEnv(): Promise<DirectConfigEnv> {
-  if (isAgentSession(process.env) || runByDesktop()) return { kind: "file" };
+async function environmentPlacement(): Promise<EnvironmentPlacement> {
+  if (isAgentSession(process.env) || runByDesktop()) return LOCAL;
   const stored = await readCredentials();
-  if (stored === null || stored.token.length === 0) return { kind: "file" };
-  if (await hostIsRunning()) return { kind: "file" };
+  if (stored === null || stored.token.length === 0) return LOCAL;
+  const hostId = await enrolledHostId();
+  if (hostId === null) return LOCAL;
   const session = createCliEnvironmentCloud({
     token: stored.token,
     authnBaseUrl: config.authnBaseUrl,
     userId: stored.user.id,
   });
-  const environmentId = await computerEnvironmentId(session);
-  if (environmentId === null) return { kind: "file" };
-  return { kind: "environment", environmentId, session };
+  const environmentId = await computerEnvironmentId(session, hostId);
+  return environmentId === null
+    ? LOCAL
+    : { kind: "environment", environmentId, session };
+}
+
+/**
+ * A save. In an environment it is made at authn. Elsewhere it goes today's
+ * way: `viaHost`, then `toFile` when no host answered (`viaHost` is null).
+ * When authn could not be reached before anything was sent that changes
+ * the environment, a running host takes the save as today. With none, the
+ * unreachable error stands and the shared file is not written.
+ */
+export async function saveConfig<T>(save: {
+  readonly inEnvironment: (target: EnvironmentTarget) => Promise<T>;
+  readonly viaHost: () => Promise<T | null>;
+  readonly toFile: () => Promise<T>;
+}): Promise<T> {
+  let placement: EnvironmentPlacement;
+  try {
+    placement = await environmentPlacement();
+    if (placement.kind === "environment")
+      return await save.inEnvironment(placement);
+  } catch (error) {
+    if (!(error instanceof CliError) || !unreachableBeforeChange.has(error))
+      throw error;
+    const answered = await save.viaHost();
+    if (answered === null) throw error;
+    return answered;
+  }
+  return (await save.viaHost()) ?? (await save.toFile());
+}
+
+/**
+ * The environment's side of a read, or null where the shared file alone is
+ * read, as today. authn unreachable: the file while a host is running (what
+ * it serves today), else the unreachable error.
+ */
+export async function readEnvironment<T>(
+  read: (target: EnvironmentTarget) => Promise<T>,
+): Promise<T | null> {
+  try {
+    const placement = await environmentPlacement();
+    return placement.kind === "environment" ? await read(placement) : null;
+  } catch (error) {
+    if (
+      error instanceof CliError &&
+      unreachableBeforeChange.has(error) &&
+      (await hostIsRunning())
+    )
+      return null;
+    throw error;
+  }
 }
 
 function itemPath(environmentId: string, kind: ItemKind): string {
@@ -276,28 +371,60 @@ async function readItemRows(
   target: EnvironmentTarget,
   kind: ItemKind,
 ): Promise<readonly ItemRow[]> {
-  const answer = await ask(
-    target.session,
-    "GET",
-    `${environmentPath(target.environmentId)}/items?kind=${encodeURIComponent(kind)}`,
-    null,
+  const { items } = await readAuthn(async () =>
+    parseAnswer(
+      target.session,
+      await ask(
+        target.session,
+        "GET",
+        `${environmentPath(target.environmentId)}/items?kind=${encodeURIComponent(kind)}`,
+        null,
+      ),
+      itemRowsSchema,
+    ),
   );
-  return parseAnswer(target.session, answer, itemRowsSchema).items;
+  return items;
 }
 
-/** The `any` row's revision. Null means there is no row, so a put creates one. */
-function anyRevision(rows: readonly ItemRow[], key: string): number | null {
+type ItemOs = ItemRow["os"];
+
+/**
+ * The key's row for `os` (`any` also matches a null os), or null. Rows that
+ * disagree on the revision are not one row, so nothing is written.
+ */
+function rowAt(
+  rows: readonly ItemRow[],
+  key: string,
+  os: "any" | HostOs,
+): ItemRow | null {
   const matches = rows.filter(
-    (row) => row.key === key && (row.os === "any" || row.os === null),
+    (row) =>
+      row.key === key &&
+      (os === "any" ? row.os === "any" || row.os === null : row.os === os),
   );
-  const revision = matches[0]?.revision;
-  if (revision === undefined) return null;
-  if (matches.some((row) => row.revision !== revision))
+  const first = matches[0];
+  if (first === undefined) return null;
+  if (matches.some((row) => row.revision !== first.revision))
     throw environmentRefused();
-  return revision;
+  return first;
 }
 
-/** Writes the `any` row (`os: null`), the row the host's own save writes. */
+/** This computer's own OS row, then the `any` row: the rows that can be in force here. */
+function rowsHere(
+  rows: readonly ItemRow[],
+  key: string,
+): { readonly own: ItemRow | null; readonly any: ItemRow | null } {
+  const ownOs = hostOsOfPlatform(process.platform);
+  return {
+    own: ownOs === null ? null : rowAt(rows, key, ownOs),
+    any: rowAt(rows, key, "any"),
+  };
+}
+
+/**
+ * Writes the row in force on this computer: its OS row when it has one, else
+ * the `any` row (`os: null`), which a put creates when there is none.
+ */
 async function putItem(
   target: EnvironmentTarget,
   rows: readonly ItemRow[],
@@ -305,32 +432,45 @@ async function putItem(
   key: string,
   value: unknown,
 ): Promise<void> {
+  const { own, any } = rowsHere(rows, key);
+  const row = own ?? any;
+  const os: ItemOs = own === null ? null : own.os;
   const answer = await ask(
     target.session,
     "PUT",
     itemPath(target.environmentId, kind),
-    { key, os: null, value, revision: anyRevision(rows, key), upload: null },
+    { key, os, value, revision: row?.revision ?? null, upload: null },
   );
   accept(target.session, answer);
 }
 
-/** False when the environment has no `any` row for the key. */
+/**
+ * Removes every row that can be in force here (this OS's, then `any`), so the
+ * key no longer applies on this computer. False when there was none.
+ */
 async function deleteItem(
   target: EnvironmentTarget,
   rows: readonly ItemRow[],
   kind: ItemKind,
   key: string,
 ): Promise<boolean> {
-  const revision = anyRevision(rows, key);
-  if (revision === null) return false;
-  const answer = await ask(
-    target.session,
-    "DELETE",
-    itemPath(target.environmentId, kind),
-    { key, os: null, revision, upload: null },
-  );
-  accept(target.session, answer);
-  return true;
+  const { own, any } = rowsHere(rows, key);
+  const here = [own, any].filter((row): row is ItemRow => row !== null);
+  for (const row of here) {
+    const answer = await ask(
+      target.session,
+      "DELETE",
+      itemPath(target.environmentId, kind),
+      {
+        key,
+        os: row.os === "any" ? null : row.os,
+        revision: row.revision,
+        upload: null,
+      },
+    );
+    accept(target.session, answer);
+  }
+  return here.length > 0;
 }
 
 /** `any`, then this computer's OS: each row whose value parses, keyed by item key. */
@@ -406,33 +546,6 @@ function sameSelection(a: ShellSelection, b: ShellSelection): boolean {
   );
 }
 
-/**
- * The remembered shells are this computer's own, so the store's operation
- * still runs on the shared file; the file's selection is put back as it was,
- * because the selection is the environment's.
- */
-async function keepingFileSelection<T>(
-  applyLocally: () => Promise<T>,
-): Promise<T> {
-  const { shell: before } = await readCliConfig();
-  const result = await applyLocally();
-  const current = await readCliConfig();
-  if (!sameSelection(current.shell, before)) {
-    await writeCliConfig({
-      ...current,
-      shell: {
-        ...current.shell,
-        path: before.path,
-        args:
-          before.path === null
-            ? null
-            : [...(before.args ?? defaultShellArgs(before.path))],
-      },
-    });
-  }
-  return result;
-}
-
 type ShellOperation =
   | {
       readonly op: "set";
@@ -476,15 +589,14 @@ function nextShellSelection(
 
 /**
  * A shell operation in the environment: the selection it leaves is written
- * there (a put, or a delete when it leaves the system default), then the
- * store's operation runs on the file with the file's selection kept. Nothing
- * is written when authn does not accept the change. Returns the selection now
- * in force.
+ * there (a put, or a delete when it leaves the system default). The shared
+ * file's selection is this computer's own and is not touched; a flag change is
+ * remembered for the shell it applies to, as `setShell` remembers it, once
+ * authn has accepted the change. Returns the selection now in force.
  */
 export async function saveEnvironmentShell(
   target: EnvironmentTarget,
   operation: ShellOperation,
-  applyLocally: () => Promise<unknown>,
 ): Promise<ShellSelection> {
   const rows = await readItemRows(target, "shell");
   const environment =
@@ -500,6 +612,11 @@ export async function saveEnvironmentShell(
         args: [...(next.args ?? [])],
       });
   }
-  await keepingFileSelection(applyLocally);
+  if (operation.op === "set" && operation.args !== null) {
+    await rememberShellArgs(
+      operation.path ?? inForce.path ?? defaultShellPath(),
+      operation.args,
+    );
+  }
   return next;
 }

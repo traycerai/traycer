@@ -1,7 +1,7 @@
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { resetShell } from "../store/config-store";
 import {
-  directConfigEnv,
+  saveConfig,
   saveEnvironmentShell,
 } from "../internal/config-env-direct";
 import { writeConfigViaRunningHost } from "../internal/config-host-write";
@@ -14,14 +14,14 @@ import { writeConfigViaRunningHost } from "../internal/config-host-write";
 export const configShellResetCommand: CommandFn = async (
   ctx,
 ): Promise<CommandResult> => {
-  const response = await writeConfigViaRunningHost("config.shell.reset", {
-    executableWriteGrant: null,
+  await saveConfig<unknown>({
+    inEnvironment: (target) => saveEnvironmentShell(target, { op: "reset" }),
+    viaHost: () =>
+      writeConfigViaRunningHost("config.shell.reset", {
+        executableWriteGrant: null,
+      }),
+    toFile: resetShell,
   });
-  if (response === null) {
-    const target = await directConfigEnv();
-    if (target.kind === "file") await resetShell();
-    else await saveEnvironmentShell(target, { op: "reset" }, resetShell);
-  }
   return {
     data: { reset: true },
     human: ctx.runtime.json

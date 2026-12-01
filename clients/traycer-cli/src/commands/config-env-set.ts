@@ -2,8 +2,8 @@ import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { setEnvOverride } from "../store/config-store";
 import {
-  directConfigEnv,
   putEnvironmentVariable,
+  saveConfig,
 } from "../internal/config-env-direct";
 import { writeConfigViaRunningHost } from "../internal/config-host-write";
 
@@ -31,16 +31,17 @@ export function buildConfigEnvSetCommand(args: ConfigEnvSetArgs): CommandFn {
         exitCode: 1,
       });
     }
-    const response = await writeConfigViaRunningHost("config.env.set", {
-      key: args.key,
-      value: args.value,
-      executableWriteGrant: null,
+    await saveConfig<unknown>({
+      inEnvironment: (target) =>
+        putEnvironmentVariable(target, args.key, args.value),
+      viaHost: () =>
+        writeConfigViaRunningHost("config.env.set", {
+          key: args.key,
+          value: args.value,
+          executableWriteGrant: null,
+        }),
+      toFile: () => setEnvOverride(args.key, args.value),
     });
-    if (response === null) {
-      const target = await directConfigEnv();
-      if (target.kind === "file") await setEnvOverride(args.key, args.value);
-      else await putEnvironmentVariable(target, args.key, args.value);
-    }
     return {
       data: { key: args.key, value: args.value },
       human: ctx.runtime.json ? null : `${args.key}=${args.value}`,

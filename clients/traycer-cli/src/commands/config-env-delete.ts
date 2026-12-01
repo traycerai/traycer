@@ -7,7 +7,7 @@ import type {
 import { deleteEnvOverride, getEnvOverride } from "../store/config-store";
 import {
   deleteEnvironmentVariable,
-  directConfigEnv,
+  saveConfig,
 } from "../internal/config-env-direct";
 import { writeConfigViaRunningHost } from "../internal/config-host-write";
 
@@ -40,27 +40,20 @@ export function buildConfigEnvDeleteCommand(
   args: ConfigEnvDeleteArgs,
 ): CommandFn {
   return async (ctx): Promise<CommandResult> => {
-    const existing = await getEnvOverride(args.key);
-    // A key the file does not have is not sent to a running host. The host
-    // probe below runs only when no host took this delete.
-    if (existing !== undefined) {
-      const response = await writeConfigViaRunningHost("config.env.delete", {
-        key: args.key,
-      });
-      if (response !== null) {
-        if (!response.deleted) missingKey(args.key);
-        return deletedResult(ctx, args.key);
-      }
-    }
-    const target = await directConfigEnv();
-    if (target.kind === "file") {
-      if (existing === undefined || !(await deleteEnvOverride(args.key))) {
-        missingKey(args.key);
-      }
-      return deletedResult(ctx, args.key);
-    }
-    if (!(await deleteEnvironmentVariable(target, args.key)))
-      missingKey(args.key);
+    const removed = await saveConfig({
+      inEnvironment: (target) => deleteEnvironmentVariable(target, args.key),
+      // A key the file does not have is not sent to a running host.
+      viaHost: async () =>
+        (await getEnvOverride(args.key)) === undefined
+          ? null
+          : ((
+              await writeConfigViaRunningHost("config.env.delete", {
+                key: args.key,
+              })
+            )?.deleted ?? null),
+      toFile: () => deleteEnvOverride(args.key),
+    });
+    if (!removed) missingKey(args.key);
     return deletedResult(ctx, args.key);
   };
 }

@@ -3,7 +3,7 @@ import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { setShell } from "../store/config-store";
 import {
-  directConfigEnv,
+  saveConfig,
   saveEnvironmentShell,
 } from "../internal/config-env-direct";
 import { writeConfigViaRunningHost } from "../internal/config-host-write";
@@ -16,19 +16,6 @@ import { writeConfigViaRunningHost } from "../internal/config-host-write";
 export interface ConfigShellSetArgs {
   readonly path: string | null;
   readonly args: readonly string[] | null;
-}
-
-async function setShellWithoutHost(args: ConfigShellSetArgs): Promise<{
-  readonly path: string | null;
-  readonly args: readonly string[] | null;
-}> {
-  const target = await directConfigEnv();
-  if (target.kind === "file") return setShell(args.path, args.args);
-  return saveEnvironmentShell(
-    target,
-    { op: "set", path: args.path, args: args.args },
-    () => setShell(args.path, args.args),
-  );
 }
 
 export function buildConfigShellSetCommand(
@@ -55,24 +42,7 @@ export function buildConfigShellSetCommand(
         exitCode: 1,
       });
     }
-    const requestArgs = args.args === null ? null : [...args.args];
-    const response = await writeConfigViaRunningHost(
-      "config.shell.set",
-      args.path !== null
-        ? {
-            path: args.path,
-            args: requestArgs,
-            selection: { kind: "not_stated" },
-            executableWriteGrant: null,
-          }
-        : {
-            path: null,
-            args: requestArgs ?? [],
-            selection: { kind: "not_stated" },
-            executableWriteGrant: null,
-          },
-    );
-    const next = response ?? (await setShellWithoutHost(args));
+    const next = await saveShell(args);
     return {
       data: { path: next.path, args: next.args },
       human: ctx.runtime.json
@@ -83,4 +53,38 @@ export function buildConfigShellSetCommand(
       exitCode: 0,
     };
   };
+}
+
+/** The selection now in force. */
+function saveShell(args: ConfigShellSetArgs): Promise<{
+  readonly path: string | null;
+  readonly args: readonly string[] | null;
+}> {
+  const requestArgs = args.args === null ? null : [...args.args];
+  return saveConfig({
+    inEnvironment: (target) =>
+      saveEnvironmentShell(target, {
+        op: "set",
+        path: args.path,
+        args: args.args,
+      }),
+    viaHost: () =>
+      writeConfigViaRunningHost(
+        "config.shell.set",
+        args.path !== null
+          ? {
+              path: args.path,
+              args: requestArgs,
+              selection: { kind: "not_stated" },
+              executableWriteGrant: null,
+            }
+          : {
+              path: null,
+              args: requestArgs ?? [],
+              selection: { kind: "not_stated" },
+              executableWriteGrant: null,
+            },
+      ),
+    toFile: () => setShell(args.path, args.args),
+  });
 }

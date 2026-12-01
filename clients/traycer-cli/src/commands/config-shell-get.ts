@@ -1,6 +1,6 @@
 import { loadEffectiveShellConfig } from "../store/config-store";
 import {
-  directConfigEnv,
+  readEnvironment,
   readEnvironmentShell,
 } from "../internal/config-env-direct";
 import type { CommandFn, CommandResult } from "../runner/runner";
@@ -17,9 +17,7 @@ import type { CommandFn, CommandResult } from "../runner/runner";
 export const configShellGetCommand: CommandFn = async (
   ctx,
 ): Promise<CommandResult> => {
-  const target = await directConfigEnv();
-  const environment =
-    target.kind === "environment" ? await readEnvironmentShell(target) : null;
+  const environment = await readEnvironment(readEnvironmentShell);
   // The environment's selected shell is in force while it has one.
   const cfg =
     environment === null
