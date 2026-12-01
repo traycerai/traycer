@@ -238,17 +238,6 @@ afterEach(() => {
 });
 
 describe("clearAllPersistedStores — blanket-prefix sweep", () => {
-  it("keeps the origin retirement fence while sweeping staged worktrees", async () => {
-    const marker =
-      "traycer-gui-app:account-staging-retirement:0123456789abcdef";
-    const staging = "traycer-gui-app:worktree-intent-staging:user-1";
-    localStorageMock.setItem(marker, "receipt-id");
-    localStorageMock.setItem(staging, "retired-staging");
-    await clearAllPersistedStores({ hostClear: null });
-    expect(localStorageMock.getItem(staging)).toBeNull();
-    expect(localStorageMock.getItem(marker)).toBe("receipt-id");
-  });
-
   it("removes only `traycer-gui-app:`-boundary keys from BOTH storages; auth + unrelated + `traycer-gui-appX` survive", async () => {
     await clearAllPersistedStores({ hostClear: null });
 

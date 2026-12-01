@@ -1,16 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   captureRestoredFolderSeedLifetime,
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
-import { worktreeIntentStagingKey } from "@/lib/persist/keys";
-import {
-  worktreeStagingGeneration,
-  worktreeStagingScope,
-} from "@/lib/worktree/worktree-staging-lifetime";
 import type {
   WorktreeFolderIntent,
   WorktreeIntent,
@@ -38,7 +31,6 @@ import {
 import { useSeededWorkspaceSnapshotStore } from "@/stores/worktree/seeded-workspace-snapshot-store";
 import { resolvePrimaryPath } from "@/lib/worktree/resolve-primary-path";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
-import { restampWorktreeIntentPrimary } from "./worktree-intent-merge";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 
 export interface PrimaryRemovalTransition {
@@ -103,22 +95,15 @@ export function useHomeWorkspaceSource(
       return state.draftPatchesByEpicId[modalEpicId]?.workspace ?? null;
     }),
   );
-  const accountId = useAuthStore((state) => state.profile?.userId ?? null);
-  const [seed] = useState(() => ({
-    accountId,
-    generation: worktreeStagingGeneration(accountId),
-  }));
-  const bucket = worktreeIntentStagingKey(seed.accountId);
-  const generation = useStore(worktreeStagingScope, () =>
-    worktreeStagingGeneration(seed.accountId),
+  // The staging copy is the signed-in account's: the account edge rebinds it
+  // in the same turn as a sign-in, switch or sign-out. The picker shows and
+  // writes that copy, which is exactly what Send reads.
+  const boundBucket = useWorktreeIntentStagingStore(
+    () => useWorktreeIntentStagingStore.persist.getOptions().name,
   );
-  const isMountedBucket = () =>
-    useWorktreeIntentStagingStore.persist.getOptions().name === bucket;
-  const bucketReady = useStore(worktreeStagingScope, isMountedBucket);
-  const ownsBucket = accountId === seed.accountId && bucketReady;
   const stagingKeyId = worktreeStagingKeyString(stagingKey);
-  const capturedIntent = useWorktreeIntentStagingStore((state) =>
-    ownsBucket ? (state.intentByKey[stagingKeyId] ?? null) : null,
+  const capturedIntent = useWorktreeIntentStagingStore(
+    (state) => state.intentByKey[stagingKeyId] ?? null,
   );
   const stageStoreEntry = useWorktreeIntentStagingStore(
     (state) => state.stageEntry,
@@ -126,8 +111,8 @@ export function useHomeWorkspaceSource(
   const unstageStoreEntry = useWorktreeIntentStagingStore(
     (state) => state.unstageEntry,
   );
-  const setStagedIntent = useWorktreeIntentStagingStore(
-    (state) => state.setIntent,
+  const restampStagedPrimary = useWorktreeIntentStagingStore(
+    (state) => state.restampPrimary,
   );
   const addGlobalResolvedFolders = useWorkspaceFoldersStore(
     (state) => state.addResolvedFolders,
@@ -226,26 +211,18 @@ export function useHomeWorkspaceSource(
   useEffect(() => {
     // `usingSeededWorkspace` implies `seededWorkspace !== null` (it is one
     // of its conjuncts), so this one guard covers both.
-    if (!usingSeededWorkspace || !ownsBucket || generation !== seed.generation)
-      return;
+    if (!usingSeededWorkspace) return;
     useSeededWorkspaceSnapshotStore
       .getState()
       .setSnapshot(stagingKey, seededWorkspace);
-  }, [
-    usingSeededWorkspace,
-    ownsBucket,
-    generation,
-    seed,
-    seededWorkspace,
-    stagingKey,
-  ]);
+  }, [usingSeededWorkspace, seededWorkspace, stagingKey]);
   return useMemo<HomeWorkspaceSource>(() => {
     // Check live state too: a child callback can run before the owner change
     // has reached React, or after an async picker has returned.
+    // A callback from before a rebind (an async picker returning after a
+    // switch) belongs to the copy it was rendered for, not the new one.
     const mayStage = (): boolean =>
-      ownsBucket &&
-      (useAuthStore.getState().profile?.userId ?? null) === seed.accountId &&
-      useWorktreeIntentStagingStore.persist.getOptions().name === bucket;
+      useWorktreeIntentStagingStore.persist.getOptions().name === boundBucket;
     return {
       source,
       capturedIntent,
@@ -381,14 +358,9 @@ export function useHomeWorkspaceSource(
         }
         // Restamp staged intent entries in place (never remove/unstage) so a
         // switch never leaves a stale `isPrimary` bit for another consumer
-        // to read before the next launch-boundary canonicalization.
-        const restamped = restampWorktreeIntentPrimary(
-          capturedIntent,
-          folderPath,
-        );
-        if (restamped !== capturedIntent) {
-          setStagedIntent(stagingKey, restamped);
-        }
+        // to read before the next launch-boundary canonicalization. Applied
+        // to the slot as it is then, so a sibling's newer branch survives.
+        restampStagedPrimary(stagingKey, folderPath);
       },
       seedEntry: (entry) => {
         const lifetime: AccountWriteLifetime | undefined = seedLifetimes.get(
@@ -407,13 +379,11 @@ export function useHomeWorkspaceSource(
     };
   }, [
     activeDraftId,
+    boundBucket,
     addDraftResolvedFolders,
     addGlobalResolvedFolders,
     addModalResolvedFolders,
-    bucket,
     capturedIntent,
-    ownsBucket,
-    seed,
     folders,
     globalFolders,
     hostId,
@@ -429,7 +399,7 @@ export function useHomeWorkspaceSource(
     setDraftWorkspacePrimary,
     setGlobalPrimaryFolder,
     setModalPrimaryFolder,
-    setStagedIntent,
+    restampStagedPrimary,
     sourceFolderInfoByPath,
     usingSeededWorkspace,
     source,

@@ -1,11 +1,12 @@
 import { useEffect } from "react";
 import { useHomeWorkspaceSource } from "@/components/home/host-workspace-selector/use-home-workspace-source";
-import { WorktreeIntentStagingPersistLifecycleBridge } from "@/providers/worktree-intent-staging-persist-lifecycle-bridge";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
-import { worktreeIntentStagingKey } from "@/lib/persist/keys";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import {
+  DesktopStateTestMain,
+  freshAccountRecords,
+} from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import {
   bindAccountPreferences,
   installedAccountPreferences,
@@ -130,10 +131,17 @@ function FolderSeed({
 function FolderSeedRuntime(props: FolderSeedProps) {
   return (
     <AccountPreferencesGate>
-      <WorktreeIntentStagingPersistLifecycleBridge>
-        <FolderSeed {...props} />
-      </WorktreeIntentStagingPersistLifecycleBridge>
+      <FolderSeed {...props} />
     </AccountPreferencesGate>
+  );
+}
+
+/** The staging record main holds for the account, as text. */
+async function stagedOnDisk(main: DesktopStateTestMain): Promise<string> {
+  await main.flush();
+  const loaded = await freshAccountRecords(main, ACCOUNT);
+  return JSON.stringify(
+    loaded?.records["traycer-gui-app:worktree-intent-staging"]?.value ?? null,
   );
 }
 
@@ -338,8 +346,6 @@ describe("installed desktop account consumers", () => {
         hostId: "saved-host",
       },
     ]);
-    const persisted = worktreeIntentStagingKey(ACCOUNT);
-    localStorage.removeItem(persisted);
 
     const tree = (metadataReady: boolean) => (
       <FolderSeedRuntime
@@ -356,7 +362,7 @@ describe("installed desktop account consumers", () => {
       );
       expect(screen.getByText(workspacePath)).toBeTruthy();
       expect(installedAccountPreferences()).toBeNull();
-      expect(localStorage.getItem(persisted)).toBeNull();
+      expect(await stagedOnDisk(main)).not.toContain(workspacePath);
 
       if (clear) {
         const sibling = main.openWindow("window-2");
@@ -376,13 +382,14 @@ describe("installed desktop account consumers", () => {
       });
       view.rerender(tree(true));
       if (clear) {
-        expect(localStorage.getItem(persisted)).toBeNull();
+        expect(await stagedOnDisk(main)).not.toContain(workspacePath);
       } else {
-        expect(localStorage.getItem(persisted) ?? "").toContain(workspacePath);
+        await vi.waitFor(async () => {
+          expect(await stagedOnDisk(main)).toContain(workspacePath);
+        });
       }
     } finally {
       cleanup();
-      localStorage.removeItem(persisted);
     }
   });
 
@@ -391,8 +398,6 @@ describe("installed desktop account consumers", () => {
     const draft = useLandingDraftStore.getState();
     const draftId = draft.createDraft(null);
     const workspacePath = "/repo/fresh-after-clear";
-    const persisted = worktreeIntentStagingKey(ACCOUNT);
-    localStorage.removeItem(persisted);
     const tree = (metadataReady: boolean) => (
       <FolderSeedRuntime
         draftId={draftId}
@@ -428,14 +433,15 @@ describe("installed desktop account consumers", () => {
         ]);
       });
       expect(screen.getByText(workspacePath)).toBeTruthy();
-      expect(localStorage.getItem(persisted)).toBeNull();
+      expect(await stagedOnDisk(main)).not.toContain(workspacePath);
       act(() => main.bridge.releaseCleared());
       view.rerender(tree(true));
 
-      expect(localStorage.getItem(persisted) ?? "").toContain(workspacePath);
+      await vi.waitFor(async () => {
+        expect(await stagedOnDisk(main)).toContain(workspacePath);
+      });
     } finally {
       cleanup();
-      localStorage.removeItem(persisted);
     }
   });
 

@@ -1,7 +1,6 @@
 import { create } from "zustand";
 import { v4 as uuidv4 } from "uuid";
-import { accountBucketHash } from "@traycer-clients/shared/auth/account-bucket-hash";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
 import {
   type WorktreeBindingOwnerKind,
   type WorktreeEntryScripts,
@@ -9,33 +8,40 @@ import {
   type WorktreeIntent,
 } from "@traycer/protocol/host/worktree-schemas";
 import {
-  mergeWorktreeIntentEntry,
-  removeWorktreeIntentEntry,
-  setWorktreeIntentEntryBranchName,
-  setWorktreeIntentEntryScripts,
-} from "@/components/home/host-workspace-selector/worktree-intent-merge";
-import {
+  accountPreferenceStorage,
   applyAccountWrite,
-  desktopWriteAdmission,
-  readDesktopWriteAdmission,
+  withPreferenceOperation,
+  withPreferenceOperationOutcome,
+  type PreferenceSendResult,
   type AccountWriteLifetime,
-  type PreferenceAdmission,
 } from "@/lib/persist/preference-storage";
 import { basePersistOptions, worktreeIntentStagingKey } from "@/lib/persist";
-import {
-  rendererAccountRetirementKey,
-  worktreeIntentStagingKeyPrefix,
-} from "@/lib/persist/keys";
-import { appLogger, describeLogError } from "@/lib/logger";
-import { retargetPersistedStore } from "@/lib/persist/zustand-persist-lifecycle";
-import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
-import { stagingCutoff } from "@/lib/worktree/worktree-staging-lifetime";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { createWorktreeRetryIdentity } from "@/lib/worktree/worktree-retry-identity";
 import {
   worktreeFolderIntentReferencesRemoved,
   type RemovedBranchRepo,
   type RemovedWorktreeRefs,
 } from "@/lib/worktree/removed-worktree-refs";
+import {
+  applyStagingOperation,
+  EMPTY_STAGING_CONTENTS,
+  hostAgnosticStagingId,
+  isPersistableStagingKey,
+  jsonValuesEqual,
+  PENDING_CHILD_TERMINAL_AGENT_OWNER_PREFIX,
+  PENDING_FORK_CHAT_OWNER_ID,
+  PENDING_FORK_TERMINAL_AGENT_OWNER_ID,
+  PENDING_TERMINAL_AGENT_OWNER_ID,
+  QUEUE_EDIT_OWNER_PREFIX,
+  serializedStagingKeyHostSegment,
+  stagingContentsOfRecordState,
+  stagingKeyHostSegment,
+  withStagingHostOf,
+  WORKTREE_INTENT_STAGING_VERSION,
+  type StagingContents,
+  type StagingOperation,
+} from "./worktree-intent-staging-persisted";
 
 /**
  * The *current, not-yet-created* worktree intent for a surface - the pending
@@ -98,34 +104,6 @@ export type WorktreeStagingKey =
       readonly ownerId: string;
     };
 
-// Backstop cap for abandoned (never-sent) staged picks. Clear-on-send handles
-// the common case; this bounds pathological growth (FIFO by insertion order).
-export const WORKTREE_INTENT_STAGING_CAP = 100;
-
-const PENDING_TERMINAL_AGENT_OWNER_ID = "__pending_terminal_agent__";
-const PENDING_FORK_CHAT_OWNER_ID = "__pending_fork_chat__";
-// Per-parent child-launcher owner-id prefix. Each chat / terminal-agent row's
-// "+" submenu stages under `<prefix><parentId>` so concurrent rows never share
-// the single `__pending_terminal_agent__` slot (nor the panel-header root
-// create). The serialized owner segment carries the prefix, so the
-// scratch-slot persistence guard matches on it the same way it matches the two
-// fixed scratch ids above.
-const PENDING_CHILD_TERMINAL_AGENT_OWNER_PREFIX =
-  "__pending_child_terminal_agent__:";
-const PENDING_FORK_TERMINAL_AGENT_OWNER_ID = "__pending_fork_terminal_agent__";
-// Per-row slot for the folders picked while one queued message is edited:
-// `<prefix><chatId>:<queueItemId>`. Matched by prefix in the persistence guard.
-const QUEUE_EDIT_OWNER_PREFIX = "__queue_edit__:";
-
-// The host segment sits right after the surface tag and is percent-encoded, so
-// a `:` inside a host id can never split the key (the rule
-// `lib/persist/keys.ts` applies to its own id segments). An EMPTY segment is
-// the unresolved-host bucket - `encodeURIComponent` of a non-empty id is
-// non-empty, so the two can never be confused.
-function stagingKeyHostSegment(hostId: string | null): string {
-  return hostId === null ? "" : encodeURIComponent(hostId);
-}
-
 export function worktreeStagingKeyString(key: WorktreeStagingKey): string {
   const host = stagingKeyHostSegment(key.hostId);
   if (key.surface === "landing") {
@@ -135,32 +113,6 @@ export function worktreeStagingKeyString(key: WorktreeStagingKey): string {
     return `new-conversation:${host}:${key.epicId}:${key.parentId ?? ""}`;
   }
   return `owner:${host}:${key.epicId}:${key.ownerKind}:${key.ownerId}`;
-}
-
-// One slot's identity with the host stripped, so every host's copy of the same
-// landing draft / modal / owner slot compares equal. Blanking the segment
-// rather than dropping it keeps the segment COUNT stable, so this can never
-// conflate two different surfaces' keys.
-function hostAgnosticStagingId(serializedKey: string): string {
-  const parts = serializedKey.split(":");
-  if (parts.length < 2) return serializedKey;
-  parts[1] = "";
-  return parts.join(":");
-}
-
-// `template`'s identity carrying `serializedKey`'s OWN host segment.
-function withStagingHostOf(template: string, serializedKey: string): string {
-  const parts = template.split(":");
-  if (parts.length < 2) return template;
-  parts[1] = serializedKey.split(":")[1] ?? "";
-  return parts.join(":");
-}
-
-// Compared in ENCODED form so no serialized key is ever decoded - a
-// hand-edited payload could carry a malformed escape, and `decodeURIComponent`
-// throws on one.
-function serializedStagingKeyHostSegment(serializedKey: string): string {
-  return serializedKey.split(":")[1] ?? "";
 }
 
 /**
@@ -391,7 +343,7 @@ export function closeQueueEditStaging(key: WorktreeStagingKey): void {
   liveQueueEditSlots.delete(id);
   useWorktreeIntentStagingStore.setState((state) => ({
     intentByKey: withoutKey(state.intentByKey, id),
-    consumeIdBySlot: withoutKey(state.consumeIdBySlot ?? {}, id),
+    consumeIdBySlot: withoutKey(state.consumeIdBySlot, id),
     suspendedWorkspacePathsByKey: withoutKey(
       state.suspendedWorkspacePathsByKey,
       id,
@@ -444,7 +396,7 @@ interface WorktreeIntentStagingStore {
   // a missing key must narrow to `undefined` at the call sites.
   readonly intentByKey: Readonly<Record<string, WorktreeIntent | undefined>>;
   /** The durable consume token is separate from this window’s dispatch mark. */
-  readonly consumeIdBySlot?: StagingConsumeIds;
+  readonly consumeIdBySlot: StagingConsumeIds;
   readonly suspendedWorkspacePathsByKey: Readonly<
     Record<string, readonly string[] | undefined>
   >;
@@ -571,6 +523,14 @@ interface WorktreeIntentStagingStore {
   readonly seedIntent: (
     key: WorktreeStagingKey,
     intent: WorktreeIntent,
+  ) => void;
+  /**
+   * Re-mark every staged entry's `isPrimary` to match `primaryPath`, on the
+   * slot as it is when applied, so a sibling's newer branch survives.
+   */
+  readonly restampPrimary: (
+    key: WorktreeStagingKey,
+    primaryPath: string,
   ) => void;
   /** Replace the staged intent for `key` wholesale (`null` / empty clears it). */
   readonly setIntent: (
@@ -1040,8 +1000,7 @@ export function stagedWorktreeIntentAwaitsDispatchOutcome(
   return (
     state.intentByKey[id] === undefined &&
     mark !== undefined &&
-    (!usesDesktopStagingQueue(id) ||
-      state.consumeIdBySlot?.[id] === mark.consumeId)
+    state.consumeIdBySlot[id] === mark.consumeId
   );
 }
 
@@ -1109,241 +1068,62 @@ function incrementStagingRevision(
   };
 }
 
-const heldStagingAccounts = new Set<string>();
-interface StagingReceiptFence {
-  readonly mounted: ReadonlyMap<string, string>;
-  /** Undefined while main cannot safely decide the receipt. */
-  readonly current: (hash: string) => Promise<string | null | undefined>;
-}
-let stagingReceipts: StagingReceiptFence | null | undefined;
-let reloadingStaging = false;
-type StagingIntents = WorktreeIntentStagingStore["intentByKey"];
 type StagingConsumeIds = Readonly<Record<string, string | undefined>>;
 
-interface StagingHandBack {
-  readonly revision: number;
-  readonly rollback: DisplacedDispatchState | undefined;
-  withdrawn: boolean;
+interface SplitStaging {
+  /** The account record's slots, in record order. */
+  readonly persisted: StagingContents;
+  /** This window's one-shot dialog slots, which never leave it. */
+  readonly transient: StagingContents;
 }
 
-interface GuardedStagingSet {
-  readonly kind: "guarded-set";
-  readonly slot: string;
-  readonly expected: WorktreeIntent | null;
-  readonly expectedConsumeId: string | null;
-  readonly intent: WorktreeIntent | null;
-  readonly consumeId: string | null;
-  readonly handBack?: StagingHandBack;
+function pickSlots(
+  record: Readonly<Record<string, unknown>>,
+  keep: (slot: string) => boolean,
+): string[] {
+  return Object.keys(record).filter(keep);
 }
 
-interface StagingContents {
-  readonly intentByKey: StagingIntents;
-  readonly consumeIdBySlot?: StagingConsumeIds;
+function subset<T>(
+  record: Readonly<Record<string, T | undefined>>,
+  slots: readonly string[],
+): Record<string, T> {
+  const next: Record<string, T> = {};
+  for (const slot of slots) {
+    const value = record[slot];
+    if (value !== undefined) next[slot] = value;
+  }
+  return next;
 }
 
-type StagingOperation =
-  | {
-      readonly kind: "merge";
-      readonly slot: string;
-      readonly entries: readonly WorktreeFolderIntent[];
-      readonly onlyMissing: boolean;
-    }
-  | {
-      readonly kind: "set";
-      readonly slot: string;
-      readonly intent: WorktreeIntent | null;
-    }
-  | GuardedStagingSet
-  | {
-      readonly kind: "remove-entry";
-      readonly slot: string;
-      readonly path: string;
-    }
-  | {
-      readonly kind: "branch";
-      readonly slot: string;
-      readonly path: string;
-      readonly name: string;
-      readonly retryIdentity: string;
-    }
-  | {
-      readonly kind: "scripts";
-      readonly slot: string;
-      readonly path: string;
-      readonly scripts: WorktreeEntryScripts | null;
-    }
-  | { readonly kind: "clear-hosts"; readonly identity: string }
-  | { readonly kind: "move-hosts"; readonly from: string; readonly to: string }
-  | {
-      readonly kind: "purge";
-      readonly hostId: string;
-      readonly removed: RemovedWorktreeRefs;
-    };
-
-function putStagingSlot(
-  contents: StagingContents,
-  slot: string,
-  intent: WorktreeIntent | null,
-  consumeId: string | null,
-): StagingContents {
-  const intentByKey = { ...contents.intentByKey };
-  const consumeIdBySlot = { ...contents.consumeIdBySlot };
-  if (intent !== null && intent.entries.length > 0) intentByKey[slot] = intent;
-  else delete intentByKey[slot];
-  delete consumeIdBySlot[slot];
-  if (consumeId !== null) consumeIdBySlot[slot] = consumeId;
-  return { intentByKey, consumeIdBySlot };
-}
-
-function mergeStagingEntries(
-  existing: WorktreeIntent | null,
-  entries: readonly WorktreeFolderIntent[],
-  onlyMissing: boolean,
-): WorktreeIntent | null {
-  return entries.reduce<WorktreeIntent | null>((current, entry) => {
-    if (
-      onlyMissing &&
-      current?.entries.some(
-        (item) => item.workspacePath === entry.workspacePath,
-      ) === true
-    )
-      return current;
-    return mergeWorktreeIntentEntry(current, entry);
-  }, existing);
-}
-
-function applyStagingSelection(
-  contents: StagingContents,
-  operation: Extract<
-    StagingOperation,
-    { kind: "clear-hosts" | "move-hosts" | "purge" }
-  >,
-  mode: "mounted" | "durable",
-): StagingContents {
-  const { intentByKey: intents, consumeIdBySlot = {} } = contents;
-  if (operation.kind === "clear-hosts") {
-    const outsideSelection = ([slot]: [string, unknown]): boolean =>
-      hostAgnosticStagingId(slot) !== operation.identity;
+function splitStaging(contents: StagingContents): SplitStaging {
+  const part = (persistable: boolean): StagingContents => {
+    const keep = (slot: string): boolean =>
+      isPersistableStagingKey(slot) === persistable;
     return {
-      intentByKey: Object.fromEntries(
-        Object.entries(intents).filter(outsideSelection),
+      intentByKey: subset(
+        contents.intentByKey,
+        pickSlots(contents.intentByKey, keep),
       ),
-      consumeIdBySlot: Object.fromEntries(
-        Object.entries(consumeIdBySlot).filter(outsideSelection),
+      consumeIdBySlot: subset(
+        contents.consumeIdBySlot,
+        pickSlots(contents.consumeIdBySlot, keep),
       ),
     };
-  }
-  const next = { ...intents };
-  const nextConsumes = { ...consumeIdBySlot };
-  for (const [slot, intent] of Object.entries(intents)) {
-    if (intent === undefined) continue;
-    if (operation.kind === "purge") {
-      const host = serializedStagingKeyHostSegment(slot);
-      if (host !== "" && host !== stagingKeyHostSegment(operation.hostId))
-        continue;
-      const entries = intent.entries.filter(
-        (entry) =>
-          !worktreeFolderIntentReferencesRemoved(entry, operation.removed),
-      );
-      if (entries.length === 0) delete next[slot];
-      else if (entries.length !== intent.entries.length)
-        next[slot] = { entries };
-    } else if (hostAgnosticStagingId(slot) === operation.from) {
-      const to = withStagingHostOf(operation.to, slot);
-      if (
-        intents[to] !== undefined ||
-        (mode === "durable" && !isPersistableStagingKey(to))
-      )
-        continue;
-      delete next[slot];
-      next[to] = intent;
-      delete nextConsumes[to];
-    }
-  }
-  return { intentByKey: next, consumeIdBySlot: nextConsumes };
+  };
+  return { persisted: part(true), transient: part(false) };
 }
 
-function applyStagingOperation(
-  contents: StagingContents,
-  operation: StagingOperation,
-  mode: "mounted" | "durable",
-): StagingContents {
-  if (!("slot" in operation))
-    return applyStagingSelection(contents, operation, mode);
-  const { slot } = operation;
-  const existing = contents.intentByKey[slot] ?? null;
-  if (operation.kind === "guarded-set") {
-    if (
-      operation.handBack?.withdrawn === true ||
-      (contents.consumeIdBySlot?.[slot] ?? null) !==
-        operation.expectedConsumeId ||
-      !jsonValuesEqual(existing, operation.expected)
-    )
-      return contents;
-    return putStagingSlot(
-      contents,
-      slot,
-      operation.intent,
-      operation.consumeId,
-    );
-  }
-  if (operation.kind === "set")
-    return putStagingSlot(contents, slot, operation.intent, null);
-  const next = editStagingIntent(existing, operation);
-  return next === existing
-    ? contents
-    : putStagingSlot(contents, slot, next, null);
-}
-
-function editStagingIntent(
-  existing: WorktreeIntent | null,
-  operation: Extract<
-    StagingOperation,
-    { kind: "merge" | "remove-entry" | "branch" | "scripts" }
-  >,
-): WorktreeIntent | null {
-  switch (operation.kind) {
-    case "merge":
-      return mergeStagingEntries(
-        existing,
-        operation.entries,
-        operation.onlyMissing,
-      );
-    case "remove-entry":
-      return existing === null
-        ? null
-        : removeWorktreeIntentEntry(existing, operation.path);
-    case "branch":
-      return setWorktreeIntentEntryBranchName(
-        existing,
-        operation.path,
-        operation.name,
-        operation.retryIdentity,
-      );
-    case "scripts":
-      return setWorktreeIntentEntryScripts(
-        existing,
-        operation.path,
-        operation.scripts,
-      );
-  }
-}
-
-function guardedStagingSet(
-  state: WorktreeIntentStagingStore,
-  slot: string,
-  intent: WorktreeIntent | null,
-  consumeId: string | null,
-): GuardedStagingSet {
-  const expected = state.intentByKey[slot] ?? null;
+function joinStaging(split: SplitStaging): StagingContents {
   return {
-    kind: "guarded-set",
-    slot,
-    expected,
-    expectedConsumeId:
-      expected === null ? (state.consumeIdBySlot?.[slot] ?? null) : null,
-    intent,
-    consumeId,
+    intentByKey: {
+      ...split.persisted.intentByKey,
+      ...split.transient.intentByKey,
+    },
+    consumeIdBySlot: {
+      ...split.persisted.consumeIdBySlot,
+      ...split.transient.consumeIdBySlot,
+    },
   };
 }
 
@@ -1354,548 +1134,139 @@ function stagingContentsOf(state: WorktreeIntentStagingStore): StagingContents {
   };
 }
 
-function stagingOperationSlots(
-  before: StagingContents,
-  after: StagingContents,
+/**
+ * The bucket the window's state last changed under. The transient slots and
+ * the dispatch metadata belong to it: a served record for any other bucket (a
+ * switch, a sign-out, a re-sign-in) starts them empty.
+ */
+let windowSlotsOwner: string | undefined;
+
+/** Bound while the store is created: persist hydrates before it is assigned. */
+let stagingPersistence: {
+  readonly boundName: () => string | undefined;
+  readonly initialState: () => WorktreeIntentStagingStore;
+} | null = null;
+
+function boundStagingName(): string | undefined {
+  return stagingPersistence?.boundName();
+}
+
+type StagingOutcome = (result: PreferenceSendResult) => void;
+
+/**
+ * Send one operation for the account record, carried by the store write that
+ * shows its effect in this window. `onOutcome`, when given, hears main's
+ * answer for it once.
+ */
+function writeStagingOperation(
   operation: StagingOperation,
-): Set<string> {
-  const slots = new Set<string>();
-  if ("slot" in operation) slots.add(operation.slot);
-  for (const slot of [
-    ...Object.keys(before.intentByKey),
-    ...Object.keys(after.intentByKey),
-    ...Object.keys(before.consumeIdBySlot ?? {}),
-    ...Object.keys(after.consumeIdBySlot ?? {}),
-  ]) {
-    if (
-      before.intentByKey[slot] !== after.intentByKey[slot] ||
-      before.consumeIdBySlot?.[slot] !== after.consumeIdBySlot?.[slot]
-    )
-      slots.add(slot);
-  }
-  return slots;
+  write: () => void,
+  onOutcome: StagingOutcome | null,
+): void {
+  if (onOutcome === null) withPreferenceOperation(operation, write);
+  else withPreferenceOperationOutcome(operation, write, onOutcome);
 }
 
-interface QueuedStagingOperation {
-  readonly operation: StagingOperation;
-  readonly mountedSlots: ReadonlySet<string>;
-}
-
-function stageOperation(
-  before: StagingContents,
+/**
+ * One operation on this window's copy. A persistable slot changes through the
+ * shared applier exactly as main will apply it to the record, the cap
+ * included; a transient slot changes here alone. `null` when nothing changes.
+ */
+function applyToCopy(
+  contents: StagingContents,
   operation: StagingOperation,
-): { readonly contents: StagingContents; readonly queued: boolean } {
-  const contents = applyStagingOperation(before, operation, "mounted");
-  const name = useWorktreeIntentStagingStore.persist.getOptions().name;
-  const queued =
-    name !== undefined &&
-    (!("slot" in operation) || isPersistableStagingKey(operation.slot)) &&
-    persistStagingWrite(name, "edit", undefined, {
-      before,
-      edit: {
-        operation,
-        mountedSlots: stagingOperationSlots(before, contents, operation),
-      },
-    });
-  return { contents, queued };
-}
-
-interface PendingStagingWrite {
-  readonly accountId: string | null;
-  readonly admissionId: number;
-  readonly clearRevision: number;
-  receipt: string | null | undefined;
-  cutoff: number | undefined;
-  sealed: boolean;
-  mountedBase: StagingContents | undefined;
-  readonly operations: QueuedStagingOperation[];
-  readonly reconciling: Set<string>;
-  readonly write: ((receipt: string | null) => void) | undefined;
-}
-
-const pendingStagingWrites = new Map<string, PendingStagingWrite[]>();
-
-function mountedStagingJobs(name: string): readonly PendingStagingWrite[] {
-  const current = desktopWriteAdmission();
-  if (current === null) return [];
-  const hash = accountBucketHash(current.accountId ?? "anon");
-  return (pendingStagingWrites.get(`edit:${name}`) ?? []).filter(
-    (job) =>
-      stagingAdmissionMatches(current, job) &&
-      compatibleEvidence(job.cutoff, observedStagingCutoff(current, hash)) &&
-      compatibleEvidence(job.receipt, current.retirementReceipt),
-  );
-}
-
-function stagingReconciliationSlots(
-  jobs: readonly PendingStagingWrite[],
-): Set<string> {
-  const slots = new Set<string>();
-  for (const job of jobs) {
-    for (const slot of job.reconciling) slots.add(slot);
-    for (const { operation } of job.operations) {
-      if (
-        operation.kind === "guarded-set" &&
-        operation.handBack !== undefined
-      ) {
-        slots.add(operation.slot);
-      } else if (operation.kind === "move-hosts")
-        includeMovedStagingSlots(slots, operation);
-    }
+): { readonly contents: StagingContents; readonly send: boolean } | null {
+  const split = splitStaging(contents);
+  if ("slot" in operation && !isPersistableStagingKey(operation.slot)) {
+    const local = applyStagingOperation(split.transient, operation);
+    return local.kind === "applied"
+      ? {
+          contents: joinStaging({ ...split, transient: local.contents }),
+          send: false,
+        }
+      : null;
   }
-  return slots;
-}
-
-function includeMovedStagingSlots(
-  slots: Set<string>,
-  operation: Extract<StagingOperation, { kind: "move-hosts" }>,
-): void {
-  for (const from of slots) {
-    if (hostAgnosticStagingId(from) === operation.from)
-      slots.add(withStagingHostOf(operation.to, from));
-  }
-}
-
-export function trackStagingRetirements(
-  receipts: StagingReceiptFence,
-): () => void {
-  stagingReceipts = receipts;
-  return () => {
-    if (stagingReceipts === receipts) {
-      stagingReceipts = null;
-      pendingStagingWrites.clear();
-    }
-  };
-}
-
-/** Receipt cleanup owns the shared bucket even if the auth end arrives later. */
-export function discardStagingOnAuthEnd(
-  name: string,
-  discard: () => void,
-): void {
-  persistStagingWrite(
-    name,
-    "retirement",
-    (receipt) => {
-      if (receipt === null) discard();
-    },
-    undefined,
-  );
-}
-
-export function holdStagingAccount(hash: string): void {
-  heldStagingAccounts.add(hash);
-}
-
-export function releaseStagingAccounts(): void {
-  heldStagingAccounts.clear();
-}
-
-function withoutStagingPersistence(update: () => void): void {
-  const wasReloading = reloadingStaging;
-  reloadingStaging = true;
-  try {
-    update();
-  } finally {
-    reloadingStaging = wasReloading;
-  }
-}
-
-export function resetMountedStaging(): void {
-  const store = useWorktreeIntentStagingStore;
-  withoutStagingPersistence(() => store.setState(store.getInitialState()));
-}
-
-/** Refresh a mounted copy after another renderer may already have written fresh staging. */
-export function reloadMountedStaging(reset: () => void): void {
-  withoutStagingPersistence(() => {
-    reset();
-    void useWorktreeIntentStagingStore.persist.rehydrate();
-    const name = useWorktreeIntentStagingStore.persist.getOptions().name;
-    if (name === undefined) return;
-    const jobs = mountedStagingJobs(name);
-    if (jobs.length === 0) return;
-    const store = useWorktreeIntentStagingStore;
-    const { contents } = rebaseStagingJobs(
-      stagingContentsOf(store.getState()),
-      jobs,
-      "mounted",
-      undefined,
-    );
-    store.setState(contents);
-  });
-}
-
-export function retargetWorktreeStaging(
-  name: string,
-  legacyName: string | null,
-): void {
-  const store = useWorktreeIntentStagingStore;
-  if (stagingReceipts === undefined) {
-    retargetPersistedStore({ store, name, legacyName });
-    return;
-  }
-  // A mount reading an empty bucket must not enqueue a deletion of a pick
-  // another window writes between this read and acquiring the origin lock.
-  withoutStagingPersistence(() =>
-    retargetPersistedStore({ store, name, legacyName: null }),
-  );
-  if (legacyName === null || window.localStorage.getItem(legacyName) === null)
-    return;
-  const intents = store.getState().intentByKey;
-  persistStagingWrite(
-    name,
-    "migration",
-    (receipt) => {
-      if (
-        receipt === null &&
-        store.persist.getOptions().name === name &&
-        store.getState().intentByKey === intents
-      ) {
-        withoutStagingPersistence(() =>
-          retargetPersistedStore({ store, name, legacyName }),
-        );
-      }
-    },
-    undefined,
-  );
-}
-
-interface StagingProjection extends StagingContents {
-  readonly stagingGeneration?: number;
-}
-
-const stagingStorage = createJSONStorage<StagingProjection>(
-  () => window.localStorage,
-);
-
-function sameStagingStamp(
-  existing: PendingStagingWrite,
-  next: PendingStagingWrite,
-): boolean {
-  return (
-    existing.accountId === next.accountId &&
-    existing.admissionId === next.admissionId &&
-    existing.clearRevision === next.clearRevision &&
-    compatibleEvidence(existing.receipt, next.receipt) &&
-    compatibleEvidence(existing.cutoff, next.cutoff)
-  );
-}
-
-function compatibleEvidence<T>(
-  first: T | undefined,
-  second: T | undefined,
-): boolean {
-  return first === undefined || second === undefined || first === second;
-}
-
-function stagingAdmissionMatches(
-  current: PreferenceAdmission,
-  job: PendingStagingWrite,
-): boolean {
-  return (
-    current.accountId === job.accountId &&
-    (current.writeAdmissionId ?? current.admissionId) === job.admissionId &&
-    (current.clearRevision ?? 0) === job.clearRevision
-  );
-}
-
-function stagingCleanupPending(hash: string, receipt: string | null): boolean {
-  return receipt === null
-    ? heldStagingAccounts.has(hash)
-    : window.localStorage.getItem(rendererAccountRetirementKey(hash)) !==
-        receipt;
-}
-
-interface StagingReplay {
-  readonly contents: StagingContents;
-  readonly slots: ReadonlySet<string>;
-  readonly refused: readonly GuardedStagingSet[];
-}
-
-function capStagingContents(contents: StagingContents): StagingContents {
+  const persisted = applyStagingOperation(split.persisted, operation);
+  const transient =
+    "slot" in operation
+      ? { kind: "unchanged" as const }
+      : applyStagingOperation(split.transient, operation);
+  if (persisted.kind !== "applied" && transient.kind !== "applied") return null;
   return {
-    intentByKey: persistableStagingEntries(contents.intentByKey),
-    consumeIdBySlot: Object.fromEntries(
-      Object.entries(contents.consumeIdBySlot ?? {}).slice(
-        -WORKTREE_INTENT_STAGING_CAP,
-      ),
-    ),
+    contents: joinStaging({
+      persisted:
+        persisted.kind === "applied" ? persisted.contents : split.persisted,
+      transient:
+        transient.kind === "applied" ? transient.contents : split.transient,
+    }),
+    send: persisted.kind === "applied",
   };
 }
 
-function replayStagingOperations(
-  base: StagingContents,
-  edits: readonly QueuedStagingOperation[],
-  mode: "mounted" | "durable",
-): StagingReplay {
-  let contents = base;
-  const slots = new Set<string>();
-  const refused: GuardedStagingSet[] = [];
-  for (const { operation, mountedSlots } of edits) {
-    const next = applyStagingOperation(contents, operation, mode);
-    if (operation.kind === "guarded-set" && next === contents)
-      refused.push(operation);
-    const result =
-      mode === "durable" && next !== contents ? capStagingContents(next) : next;
-    for (const slot of stagingOperationSlots(contents, result, operation))
-      slots.add(slot);
-    for (const slot of mountedSlots) slots.add(slot);
-    contents = result;
-  }
-  return { contents, slots, refused };
-}
-
-function stagingBucketAtCutoff(name: string, cutoff: number): StagingContents {
-  const stored = stagingStorage?.getItem(name);
-  return stored instanceof Promise ||
-    stored?.version !== 2 ||
-    (stored.state.stagingGeneration ?? 0) < cutoff
-    ? { intentByKey: {} }
-    : stored.state;
-}
-
-function writeStagingBucket(
-  name: string,
-  job: PendingStagingWrite,
-  cutoff: number,
-): StagingReplay | undefined {
-  if (job.write !== undefined) {
-    job.write(job.receipt ?? null);
-    return undefined;
-  }
-  if (stagingStorage === undefined) return undefined;
-  const before = stagingBucketAtCutoff(name, cutoff);
-  const result = replayStagingOperations(before, job.operations, "durable");
-  const { contents } = result;
-  if (contents !== before) {
-    if (
-      Object.keys(contents.intentByKey).length === 0 &&
-      Object.keys(contents.consumeIdBySlot ?? {}).length === 0
-    )
-      stagingStorage.removeItem(name);
-    else
-      stagingStorage.setItem(name, {
-        state: { ...contents, stagingGeneration: cutoff },
-        version: 2,
-      });
-  }
-  return result;
-}
-
-function observedStagingCutoff(
-  admission: PreferenceAdmission,
-  hash: string,
-): number | undefined {
-  const cutoffs = admission.stagingCutoffs;
-  return cutoffs === null || cutoffs?.pendingAccounts?.includes(hash) === true
-    ? undefined
-    : stagingCutoff(cutoffs, hash);
-}
-
-function persistStagingWrite(
-  name: string,
-  kind: "edit" | "migration" | "retirement",
-  write: ((receipt: string | null) => void) | undefined,
-  operation:
-    | {
-        readonly before: StagingContents;
-        readonly edit: QueuedStagingOperation;
-      }
-    | undefined,
+/**
+ * Apply `operation` to the window's copy and, for the account record, send
+ * it. `metadata` adds the unpersisted fields that move with the edit. Answers
+ * whether the copy changed.
+ */
+function stageOperation(
+  operation: StagingOperation,
+  metadata: (
+    state: WorktreeIntentStagingStore,
+    contents: StagingContents,
+  ) => Partial<WorktreeIntentStagingStore>,
+  onOutcome: StagingOutcome | null,
 ): boolean {
-  if (reloadingStaging) return false;
-  const receipts = stagingReceipts;
-  if (receipts === undefined) {
-    write?.(null);
-    return false;
-  }
-  if (receipts === null) return false;
-  const admission = desktopWriteAdmission();
-  const accountId =
-    name === worktreeIntentStagingKey(null)
-      ? null
-      : name.slice(worktreeIntentStagingKeyPrefix().length);
-  if (admission?.accountId !== accountId) return false;
-  const hash = accountBucketHash(accountId ?? "anon");
-  const job: PendingStagingWrite = {
-    accountId,
-    admissionId: admission.writeAdmissionId ?? admission.admissionId,
-    clearRevision: admission.clearRevision ?? 0,
-    receipt:
-      admission.retirementReceipt ??
-      receipts.mounted.get(hash) ??
-      (admission.stagingCutoffs === null ? undefined : null),
-    cutoff: observedStagingCutoff(admission, hash),
-    sealed: false,
-    mountedBase: operation?.before,
-    operations: operation === undefined ? [] : [operation.edit],
-    reconciling: new Set(),
-    write,
+  const store = useWorktreeIntentStagingStore;
+  const state = store.getState();
+  const applied = applyToCopy(stagingContentsOf(state), operation);
+  if (applied === null) return false;
+  const write = (): void => {
+    store.setState({
+      ...applied.contents,
+      ...metadata(state, applied.contents),
+    });
   };
-  queuePendingStagingWrite(
-    {
-      name,
-      key: `${kind}:${name}`,
-      hash,
-      job,
-      evidenceView: admission.admissionId,
-    },
-    receipts,
-  );
+  if (applied.send) writeStagingOperation(operation, write, onOutcome);
+  else write();
   return true;
 }
 
-function queuePendingStagingWrite(
-  pending: StagingJob,
-  receipts: StagingReceiptFence,
-): void {
-  const { key, job } = pending;
-  const queue = pendingStagingWrites.get(key) ?? [];
-  const last = queue.at(-1);
-  if (
-    job.operations.length > 0 &&
-    last !== undefined &&
-    !last.sealed &&
-    sameStagingStamp(last, job)
-  ) {
-    last.operations.push(...job.operations);
-    return;
-  }
-  queue.push(job);
-  pendingStagingWrites.set(key, queue);
-  runStagingJob(pending, receipts);
-}
-
-interface StagingJob {
-  readonly name: string;
-  readonly key: string;
-  readonly hash: string;
-  readonly job: PendingStagingWrite;
-  evidenceView: number;
-}
-
-function checkStagingJob(
-  pending: StagingJob,
-  current: PreferenceAdmission,
-  latestReceipt: string | null | undefined,
-): "ready" | "wait" | "expired" {
-  const { job, hash } = pending;
-  if (!stagingAdmissionMatches(current, job)) return "expired";
-  if (current.admissionId !== pending.evidenceView) {
-    pending.evidenceView = current.admissionId;
-    return "wait";
-  }
-  const cutoff = observedStagingCutoff(current, hash);
-  if (latestReceipt === undefined || cutoff === undefined) return "wait";
-  if (
-    !compatibleEvidence(job.cutoff, cutoff) ||
-    !compatibleEvidence(job.receipt, latestReceipt) ||
-    (current.retirementReceipt ?? null) !== latestReceipt
-  )
-    return "expired";
-  if (stagingCleanupPending(hash, latestReceipt)) return "wait";
-  job.cutoff = cutoff;
-  job.receipt = latestReceipt;
-  return "ready";
-}
-
-function runStagingJob(
-  pending: StagingJob,
-  receipts: StagingReceiptFence,
-): void {
-  const { name, key, hash, job } = pending;
-  const isPending = (): boolean =>
-    stagingReceipts === receipts &&
-    pendingStagingWrites.get(key)?.includes(job) === true;
-  const finish = (): void => {
-    if (!isPending()) return;
-    const remaining =
-      pendingStagingWrites.get(key)?.filter((item) => item !== job) ?? [];
-    if (remaining.length === 0) pendingStagingWrites.delete(key);
-    else pendingStagingWrites.set(key, remaining);
+function guardedStagingSet(
+  state: WorktreeIntentStagingStore,
+  slot: string,
+  intent: WorktreeIntent | null,
+  consumeId: string | null,
+): Extract<StagingOperation, { kind: "staging-guarded-set" }> {
+  const expected = state.intentByKey[slot] ?? null;
+  return {
+    kind: "staging-guarded-set",
+    slot,
+    expected,
+    expectedConsumeId:
+      expected === null ? (state.consumeIdBySlot[slot] ?? null) : null,
+    intent,
+    consumeId,
   };
-  let retryDelay = 250;
-  const retryLater = (): void => {
-    window.setTimeout(() => void tryWrite(), retryDelay);
-    retryDelay = Math.min(retryDelay * 2, 1_000);
-  };
-  const tryWrite = async (): Promise<void> => {
-    if (!isPending()) return;
-    try {
-      // Clear and retirement may take the lock while this evidence is pending.
-      const latestReceipt =
-        job.accountId === null
-          ? null
-          : await receipts.current(hash).catch(() => undefined);
-      const retry = await withAccountStorageLock(async () => {
-        const current = await readDesktopWriteAdmission().catch(() => null);
-        if (!isPending()) return false;
-        if (current === null) return true;
-        const result = checkStagingJob(pending, current, latestReceipt);
-        if (result === "wait") return true;
-        if (result === "expired") {
-          finish();
-          discardExpiredHandBacks(name, job);
-          return false;
-        }
-        const jobs = pendingStagingWrites.get(key) ?? [];
-        if (
-          jobs
-            .slice(0, jobs.indexOf(job))
-            .some((older) => sameStagingStamp(older, job))
-        )
-          return true;
-        job.sealed = true;
-        const written = writeStagingBucket(name, job, job.cutoff ?? 0);
-        // Seal the committed prefix before publication. Subscribers can enqueue
-        // more work while the affected slots are being published.
-        finish();
-        if (written !== undefined) publishStagingCommit(name, job, written);
-        return false;
-      });
-      if (retry && isPending()) {
-        retryLater();
-        return;
-      }
-    } catch (error: unknown) {
-      appLogger.warn("[preferences] could not save worktree staging", {
-        error: describeLogError(error),
-      });
-      if (isPending() && stagingReconciliationSlots([job]).size > 0) {
-        retryLater();
-        return;
-      }
-    }
-    finish();
-  };
-  void tryWrite();
 }
 
 function stageIntent(
-  set: (
-    updater: (
-      state: WorktreeIntentStagingStore,
-    ) => Partial<WorktreeIntentStagingStore>,
-  ) => void,
   key: WorktreeStagingKey,
   intent: WorktreeIntent,
   onlyMissing: boolean,
 ): void {
   if (refusesQueueEditWrite(key)) return;
   const slot = worktreeStagingKeyString(key);
-  set((state) => {
-    if (refusesQueueEditWrite(key)) return state;
-    const { contents } = stageOperation(stagingContentsOf(state), {
-      kind: "merge",
+  // Bulk restaging can include untouched folders and cannot clear sweep evidence.
+  stageOperation(
+    {
+      kind: "staging-merge",
       slot,
       entries: intent.entries,
       onlyMissing,
-    });
-    if (contents.intentByKey === state.intentByKey) return state;
-    // Bulk restaging can include untouched folders and cannot clear sweep evidence.
-    return { ...contents, ...stagingEditMetadata(state, slot) };
-  });
+    },
+    (state) => stagingEditMetadata(state, slot),
+    null,
+  );
 }
 
 function stagingEditMetadata(
@@ -1968,57 +1339,30 @@ type RestoredSlotMetadata = Partial<
   >
 >;
 
-interface ReconciledStagingSlots extends StagingContents {
-  readonly consumeIdBySlot: Record<string, string | undefined>;
-  readonly revisionByKey: Record<string, number | undefined>;
-}
-
-function reconcileStagingContents(
-  state: WorktreeIntentStagingStore,
-  contents: StagingContents,
-  slots: ReadonlySet<string>,
-): ReconciledStagingSlots {
-  const intentByKey = { ...state.intentByKey };
-  const consumeIdBySlot = { ...state.consumeIdBySlot };
-  const revisionByKey = { ...state.revisionByKey };
-  for (const slot of slots) {
-    if (!isPersistableStagingKey(slot)) continue;
-    const intent = contents.intentByKey[slot];
-    const consumeId = contents.consumeIdBySlot?.[slot];
-    if (
-      !jsonValuesEqual(intentByKey[slot], intent) ||
-      consumeIdBySlot[slot] !== consumeId
-    ) {
-      revisionByKey[slot] = (revisionByKey[slot] ?? 0) + 1;
-    }
-    if (intent === undefined) delete intentByKey[slot];
-    else intentByKey[slot] = intent;
-    if (consumeId === undefined) delete consumeIdBySlot[slot];
-    else consumeIdBySlot[slot] = consumeId;
-  }
-  return { intentByKey, consumeIdBySlot, revisionByKey };
-}
-
-function applyStagingRefusals(
-  state: WorktreeIntentStagingStore,
-  reconciled: ReconciledStagingSlots,
-  refused: readonly GuardedStagingSet[],
-): RestoredSlotMetadata {
-  const marks = { ...state.consumedForDispatchByKey };
-  const swept = { ...state.sweptRefsByKey };
-  const suspended = { ...state.suspendedWorkspacePathsByKey };
-  const { consumeIdBySlot, revisionByKey } = reconciled;
-  for (const operation of refused) {
-    const { slot, handBack } = operation;
-    // A failed claim expires even if a sibling picked identical contents.
-    if (handBack !== undefined && revisionByKey[slot] === handBack.revision)
-      revisionByKey[slot] = handBack.revision + 1;
-    if (handBack?.withdrawn === true) continue;
+/**
+ * Main refused a hand-back this window had already shown: the slot moved on
+ * in another window first. The record main serves puts the slot right; this
+ * undoes what the hand-back claimed besides the pick. The revision moves on
+ * even if a sibling picked identical contents, so the claim stays expired.
+ */
+function settleRefusedHandBack(
+  slot: string,
+  operation: Extract<StagingOperation, { kind: "staging-guarded-set" }>,
+  handBack: StagingHandBack,
+): void {
+  useWorktreeIntentStagingStore.setState((state) => {
+    const revisionByKey =
+      state.revisionByKey[slot] === handBack.revision
+        ? { ...state.revisionByKey, [slot]: handBack.revision + 1 }
+        : state.revisionByKey;
+    const marks = { ...state.consumedForDispatchByKey };
+    const swept = { ...state.sweptRefsByKey };
+    const suspended = { ...state.suspendedWorkspacePathsByKey };
     const mark = marks[slot];
-    const displaced = handBack?.rollback;
+    const displaced = handBack.rollback;
     if (
       mark !== undefined &&
-      mark.consumeId !== consumeIdBySlot[slot] &&
+      mark.consumeId !== state.consumeIdBySlot[slot] &&
       (mark.consumeId === operation.consumeId ||
         mark.consumeId === operation.expectedConsumeId ||
         mark === displaced?.mark)
@@ -2029,119 +1373,18 @@ function applyStagingRefusals(
     const paths = displaced?.suspendedWorkspacePaths;
     if (paths !== undefined && paths === suspended[slot])
       delete suspended[slot];
-  }
-  return {
-    consumedForDispatchByKey: marks,
-    sweptRefsByKey: swept,
-    suspendedWorkspacePathsByKey: suspended,
-  };
-}
-
-function publishStagingSlots(
-  contents: StagingContents,
-  slots: ReadonlySet<string>,
-  refused: readonly GuardedStagingSet[],
-): void {
-  useWorktreeIntentStagingStore.setState((state) => {
-    const reconciled = reconcileStagingContents(state, contents, slots);
     return {
-      ...reconciled,
-      ...applyStagingRefusals(state, reconciled, refused),
+      revisionByKey,
+      consumedForDispatchByKey: marks,
+      sweptRefsByKey: swept,
+      suspendedWorkspacePathsByKey: suspended,
     };
   });
 }
 
-function rebaseStagingJobs(
-  base: StagingContents,
-  jobs: readonly PendingStagingWrite[],
-  mode: "mounted" | "durable",
-  blocked: ReadonlySet<string> | undefined,
-): { readonly contents: StagingContents; readonly slots: ReadonlySet<string> } {
-  let contents = base;
-  const slots = new Set<string>();
-  for (const job of jobs) {
-    job.mountedBase = contents;
-    const replay = replayStagingOperations(contents, job.operations, mode);
-    for (const slot of replay.slots) {
-      slots.add(slot);
-      if (blocked?.has(slot) === true) job.reconciling.add(slot);
-    }
-    contents = replay.contents;
-  }
-  return { contents, slots };
-}
-
-function publishStagingCommit(
-  name: string,
-  job: PendingStagingWrite,
-  committed: StagingReplay,
-): void {
-  const store = useWorktreeIntentStagingStore;
-  if (store.persist.getOptions().name !== name) return;
-  const current = desktopWriteAdmission();
-  const hash = accountBucketHash(job.accountId ?? "anon");
-  if (
-    current === null ||
-    !stagingAdmissionMatches(current, job) ||
-    !compatibleEvidence(job.cutoff, observedStagingCutoff(current, hash)) ||
-    !compatibleEvidence(job.receipt, current.retirementReceipt)
-  )
-    return;
-
-  const remaining = mountedStagingJobs(name).filter((pending) =>
-    sameStagingStamp(job, pending),
-  );
-  const blocked = stagingReconciliationSlots([job, ...remaining]);
-  const suffix = rebaseStagingJobs(
-    committed.contents,
-    remaining,
-    "durable",
-    blocked,
-  );
-  publishStagingSlots(
-    suffix.contents,
-    new Set([...committed.slots, ...suffix.slots]),
-    committed.refused,
-  );
-}
-
-function discardExpiredHandBacks(name: string, job: PendingStagingWrite): void {
-  const store = useWorktreeIntentStagingStore;
-  const current = desktopWriteAdmission();
-  // A scope change may have reached the write check before the renderer's
-  // admission event. Drop the speculative picks only if that view still owns
-  // the slot. A renderer already on the new scope has its own projection.
-  if (
-    current === null ||
-    store.persist.getOptions().name !== name ||
-    !stagingAdmissionMatches(current, job)
-  )
-    return;
-  const slots = stagingReconciliationSlots([job]);
-  if (slots.size === 0) return;
-  store.setState((state) => ({
-    ...reconcileStagingContents(state, { intentByKey: {} }, slots),
-    ...clearStagingSlots(state, slots),
-  }));
-}
-
-function withdrawPendingHandBack(slot: string, revision: number): boolean {
-  const store = useWorktreeIntentStagingStore;
-  const name = store.persist.getOptions().name;
-  if (name === undefined) return false;
-  const jobs = mountedStagingJobs(name);
-  const base = jobs[0]?.mountedBase;
-  if (base === undefined) return false;
-  for (const { operation } of jobs.flatMap((job) => job.operations)) {
-    if (operation.kind !== "guarded-set" || operation.slot !== slot) continue;
-    const handBack = operation.handBack;
-    if (handBack?.revision !== revision || handBack.withdrawn) continue;
-    handBack.withdrawn = true;
-    const replay = rebaseStagingJobs(base, jobs, "mounted", undefined);
-    publishStagingSlots(replay.contents, replay.slots, [operation]);
-    return true;
-  }
-  return false;
+interface StagingHandBack {
+  readonly revision: number;
+  readonly rollback: DisplacedDispatchState | undefined;
 }
 
 function returnedDispatchMetadata(
@@ -2160,464 +1403,478 @@ function returnedDispatchMetadata(
   };
 }
 
-function usesDesktopStagingQueue(slot: string): boolean {
-  return stagingReceipts !== undefined && isPersistableStagingKey(slot);
-}
-
+/**
+ * Put a pick back into a slot only while the slot still shows what the
+ * hand-back expects. Answers whether this window staged it; main can still
+ * refuse it against a sibling's newer write, which this window then hears.
+ */
 function restoreGuardedStagingSlot(
   slot: string,
   intent: WorktreeIntent | null,
   rollback: DisplacedDispatchState | undefined,
   restoreMetadata: (state: WorktreeIntentStagingStore) => RestoredSlotMetadata,
 ): boolean {
-  const store = useWorktreeIntentStagingStore;
-  const initial = store.getState();
-  const before = stagingContentsOf(initial);
-  const revision = (initial.revisionByKey[slot] ?? 0) + 1;
+  const initial = useWorktreeIntentStagingStore.getState();
+  const handBack: StagingHandBack = {
+    revision: (initial.revisionByKey[slot] ?? 0) + 1,
+    rollback,
+  };
   const retainConsumeId =
     intent === null ? (rollback?.mark?.consumeId ?? null) : null;
-  const { contents, queued } = stageOperation(before, {
-    ...guardedStagingSet(initial, slot, intent, retainConsumeId),
-    handBack: { revision, rollback, withdrawn: false },
-  });
-  if (usesDesktopStagingQueue(slot) && !queued) return false;
-  store.setState({
-    ...contents,
-    ...restoreMetadata(initial),
-    revisionByKey: { ...initial.revisionByKey, [slot]: revision },
-  });
-  return true;
+  const operation = guardedStagingSet(initial, slot, intent, retainConsumeId);
+  return stageOperation(
+    operation,
+    (state) => ({
+      ...restoreMetadata(state),
+      revisionByKey: { ...state.revisionByKey, [slot]: handBack.revision },
+    }),
+    (result) => {
+      if (result.outcome === "refused")
+        settleRefusedHandBack(slot, operation, handBack);
+    },
+  );
+}
+
+/**
+ * Take in the account record main serves. Its slots replace the copy's
+ * persistable ones, and a slot it changed moves to a new revision, so a
+ * dispatch holding the old one can no longer hand back over it. The
+ * transient slots and the dispatch metadata stay, unless the record belongs
+ * to another bucket than the one they were written under.
+ */
+function mergeServedStaging(
+  persisted: unknown,
+  current: WorktreeIntentStagingStore,
+): WorktreeIntentStagingStore {
+  const served = stagingContentsOfRecordState(persisted);
+  const base =
+    windowSlotsOwner === boundStagingName() || stagingPersistence === null
+      ? current
+      : { ...current, ...stagingPersistence.initialState() };
+  const before = splitStaging(stagingContentsOf(base));
+  const revisionByKey = { ...base.revisionByKey };
+  for (const slot of new Set([
+    ...Object.keys(before.persisted.intentByKey),
+    ...Object.keys(served.intentByKey),
+    ...Object.keys(before.persisted.consumeIdBySlot),
+    ...Object.keys(served.consumeIdBySlot),
+  ])) {
+    if (
+      !jsonValuesEqual(
+        before.persisted.intentByKey[slot],
+        served.intentByKey[slot],
+      ) ||
+      before.persisted.consumeIdBySlot[slot] !== served.consumeIdBySlot[slot]
+    )
+      revisionByKey[slot] = (revisionByKey[slot] ?? 0) + 1;
+  }
+  return {
+    ...base,
+    ...joinStaging({ persisted: served, transient: before.transient }),
+    revisionByKey,
+  };
 }
 
 export const useWorktreeIntentStagingStore =
   create<WorktreeIntentStagingStore>()(
-    persist<WorktreeIntentStagingStore, [], [], StagingProjection>(
-      (set, get) => ({
-        intentByKey: {},
-        consumeIdBySlot: {},
-        suspendedWorkspacePathsByKey: {},
-        revisionByKey: {},
-        consumedForDispatchByKey: {},
-        sweptRefsByKey: {},
-        sessionSweptRefsByHost: {},
-        stageEntry: (key, entry) => {
-          if (refusesQueueEditWrite(key)) return;
-          const slot = worktreeStagingKeyString(key);
-          set((state) => {
-            const { contents } = stageOperation(stagingContentsOf(state), {
-              kind: "merge",
-              slot,
-              entries: [entry],
-              onlyMissing: false,
-            });
-            return {
-              ...contents,
-              ...stagingEditMetadata(state, slot),
-              sessionSweptRefsByHost: withStagedPathsCleared(
-                state.sessionSweptRefsByHost,
-                key.hostId,
-                [entry],
-              ),
-            };
-          });
-        },
-        stageIntent: (key, intent) => stageIntent(set, key, intent, false),
-        seedIntent: (key, intent) => stageIntent(set, key, intent, true),
-        releaseIntentForDispatch: (key, expectedRevision) => {
-          const slot = worktreeStagingKeyString(key);
-          if (withdrawPendingHandBack(slot, expectedRevision)) return;
-          set((state) => {
-            if ((state.revisionByKey[slot] ?? 0) !== expectedRevision)
-              return state;
-            const { contents } = stageOperation(
-              stagingContentsOf(state),
-              guardedStagingSet(state, slot, null, null),
+    persistRouted<WorktreeIntentStagingStore, [], [], StagingContents>(
+      (set, get, api) => {
+        stagingPersistence = {
+          boundName: () => api.persist.getOptions().name,
+          initialState: () => api.getInitialState(),
+        };
+        api.subscribe(() => {
+          windowSlotsOwner = api.persist.getOptions().name;
+        });
+        return {
+          intentByKey: {},
+          consumeIdBySlot: {},
+          suspendedWorkspacePathsByKey: {},
+          revisionByKey: {},
+          consumedForDispatchByKey: {},
+          sweptRefsByKey: {},
+          sessionSweptRefsByHost: {},
+          stageEntry: (key, entry) => {
+            if (refusesQueueEditWrite(key)) return;
+            const slot = worktreeStagingKeyString(key);
+            stageOperation(
+              {
+                kind: "staging-merge",
+                slot,
+                entries: [entry],
+                onlyMissing: false,
+              },
+              (state) => ({
+                ...stagingEditMetadata(state, slot),
+                sessionSweptRefsByHost: withStagedPathsCleared(
+                  state.sessionSweptRefsByHost,
+                  key.hostId,
+                  [entry],
+                ),
+              }),
+              null,
             );
-            return {
-              ...contents,
-              revisionByKey: incrementStagingRevision(
-                state.revisionByKey,
-                slot,
-              ),
-            };
-          });
-        },
-        restoreIntentForDispatch: (key, intent, clientActionId) => {
-          if (
-            refusesQueueEditWrite(key) ||
-            !stagedWorktreeIntentAwaitsDispatchOutcome(key)
-          )
-            return false;
-          const slot = worktreeStagingKeyString(key);
-          return restoreGuardedStagingSlot(slot, intent, undefined, (state) =>
-            returnedDispatchMetadata(state, slot, clientActionId),
-          );
-        },
-        adoptReturnedWorktreeIntent: (key, intent, clientActionId) => {
-          if (refusesQueueEditWrite(key)) return;
-          const slot = worktreeStagingKeyString(key);
-          set((state) => {
-            const { contents } = stageOperation(stagingContentsOf(state), {
-              kind: "merge",
-              slot,
-              entries: intent.entries,
-              onlyMissing: false,
-            });
-            return {
-              ...contents,
-              ...returnedDispatchMetadata(state, slot, clientActionId),
-              revisionByKey: incrementStagingRevision(
-                state.revisionByKey,
-                slot,
-              ),
-            };
-          });
-        },
-        setIntent: (key, intent) => {
-          if (refusesQueueEditWrite(key)) return;
-          const slot = worktreeStagingKeyString(key);
-          set((state) => {
-            const { contents } = stageOperation(stagingContentsOf(state), {
-              kind: "set",
-              slot,
-              intent,
-            });
-            if (contents.intentByKey[slot] === undefined) {
-              return {
-                ...contents,
-                suspendedWorkspacePathsByKey: withoutKey(
-                  state.suspendedWorkspacePathsByKey,
+          },
+          stageIntent: (key, intent) => stageIntent(key, intent, false),
+          seedIntent: (key, intent) => stageIntent(key, intent, true),
+          releaseIntentForDispatch: (key, expectedRevision) => {
+            const slot = worktreeStagingKeyString(key);
+            const state = get();
+            if ((state.revisionByKey[slot] ?? 0) !== expectedRevision) return;
+            stageOperation(
+              guardedStagingSet(state, slot, null, null),
+              (current) => ({
+                revisionByKey: incrementStagingRevision(
+                  current.revisionByKey,
                   slot,
                 ),
+              }),
+              null,
+            );
+          },
+          restoreIntentForDispatch: (key, intent, clientActionId) => {
+            if (
+              refusesQueueEditWrite(key) ||
+              !stagedWorktreeIntentAwaitsDispatchOutcome(key)
+            )
+              return false;
+            const slot = worktreeStagingKeyString(key);
+            return restoreGuardedStagingSlot(slot, intent, undefined, (state) =>
+              returnedDispatchMetadata(state, slot, clientActionId),
+            );
+          },
+          adoptReturnedWorktreeIntent: (key, intent, clientActionId) => {
+            if (refusesQueueEditWrite(key)) return;
+            const slot = worktreeStagingKeyString(key);
+            stageOperation(
+              {
+                kind: "staging-merge",
+                slot,
+                entries: intent.entries,
+                onlyMissing: false,
+              },
+              (state) => ({
+                ...returnedDispatchMetadata(state, slot, clientActionId),
                 revisionByKey: incrementStagingRevision(
                   state.revisionByKey,
                   slot,
                 ),
+              }),
+              null,
+            );
+          },
+          setIntent: (key, intent) => {
+            if (refusesQueueEditWrite(key)) return;
+            const slot = worktreeStagingKeyString(key);
+            stageOperation(
+              { kind: "staging-set", slot, intent },
+              (state, contents) =>
+                contents.intentByKey[slot] === undefined
+                  ? {
+                      suspendedWorkspacePathsByKey: withoutKey(
+                        state.suspendedWorkspacePathsByKey,
+                        slot,
+                      ),
+                      revisionByKey: incrementStagingRevision(
+                        state.revisionByKey,
+                        slot,
+                      ),
+                    }
+                  : stagingEditMetadata(state, slot),
+              null,
+            );
+          },
+          restampPrimary: (key, primaryPath) => {
+            if (refusesQueueEditWrite(key)) return;
+            const slot = worktreeStagingKeyString(key);
+            stageOperation(
+              { kind: "staging-restamp-primary", slot, primaryPath },
+              (state) => ({
+                revisionByKey: incrementStagingRevision(
+                  state.revisionByKey,
+                  slot,
+                ),
+              }),
+              null,
+            );
+          },
+          unstageEntry: (key, workspacePath) => {
+            const slot = worktreeStagingKeyString(key);
+            stageOperation(
+              { kind: "staging-remove-entry", slot, workspacePath },
+              (state, contents) => ({
+                ...stagingEditMetadata(state, slot),
+                suspendedWorkspacePathsByKey: filterSuspendedPaths(
+                  state.suspendedWorkspacePathsByKey,
+                  slot,
+                  (path) =>
+                    contents.intentByKey[slot] !== undefined &&
+                    path !== workspacePath,
+                ),
+              }),
+              null,
+            );
+          },
+          migrateKeyForAllHosts: (fromKey, toKey) => {
+            const from = hostAgnosticStagingId(
+              worktreeStagingKeyString(fromKey),
+            );
+            const to = worktreeStagingKeyString(toKey);
+            if (from === hostAgnosticStagingId(to)) return;
+            stageOperation(
+              { kind: "staging-move-hosts", from, to },
+              (state, contents) => {
+                const suspendedWorkspacePathsByKey = {
+                  ...state.suspendedWorkspacePathsByKey,
+                };
+                let revisionByKey = state.revisionByKey;
+                for (const fromId of Object.keys(state.intentByKey)) {
+                  if (hostAgnosticStagingId(fromId) !== from) continue;
+                  if (contents.intentByKey[fromId] !== undefined) continue;
+                  const toId = withStagingHostOf(to, fromId);
+                  const suspended = suspendedWorkspacePathsByKey[fromId];
+                  if (suspended !== undefined) {
+                    delete suspendedWorkspacePathsByKey[fromId];
+                    suspendedWorkspacePathsByKey[toId] = suspended;
+                  }
+                  revisionByKey = incrementStagingRevision(
+                    revisionByKey,
+                    fromId,
+                  );
+                  revisionByKey = incrementStagingRevision(revisionByKey, toId);
+                }
+                return { suspendedWorkspacePathsByKey, revisionByKey };
+              },
+              null,
+            );
+          },
+          stageScripts: (key, workspacePath, scripts) => {
+            if (refusesQueueEditWrite(key)) return;
+            const slot = worktreeStagingKeyString(key);
+            stageOperation(
+              { kind: "staging-scripts", slot, workspacePath, scripts },
+              (state) => stagingEditMetadata(state, slot),
+              null,
+            );
+          },
+          stageBranchName: (key, workspacePath, name) => {
+            if (refusesQueueEditWrite(key)) return;
+            const slot = worktreeStagingKeyString(key);
+            stageOperation(
+              {
+                kind: "staging-branch",
+                slot,
+                workspacePath,
+                name,
+                retryIdentity: createWorktreeRetryIdentity(),
+              },
+              (state) => stagingEditMetadata(state, slot),
+              null,
+            );
+          },
+          setSuspendedWorkspacePaths: (key, workspacePaths) =>
+            set((state) => {
+              const id = worktreeStagingKeyString(key);
+              const nextPaths = [...new Set(workspacePaths)].sort();
+              const current = state.suspendedWorkspacePathsByKey[id] ?? [];
+              if (
+                current.length === nextPaths.length &&
+                current.every((path, index) => path === nextPaths[index])
+              ) {
+                return state;
+              }
+              const suspendedWorkspacePathsByKey = {
+                ...state.suspendedWorkspacePathsByKey,
               };
-            }
-            return { ...contents, ...stagingEditMetadata(state, slot) };
-          });
-        },
-        unstageEntry: (key, workspacePath) => {
-          const slot = worktreeStagingKeyString(key);
-          set((state) => {
-            const { contents } = stageOperation(stagingContentsOf(state), {
-              kind: "remove-entry",
-              slot,
-              path: workspacePath,
-            });
-            if (contents.intentByKey === state.intentByKey) return state;
-            return {
-              ...contents,
-              ...stagingEditMetadata(state, slot),
-              suspendedWorkspacePathsByKey: filterSuspendedPaths(
+              if (nextPaths.length === 0) {
+                delete suspendedWorkspacePathsByKey[id];
+              } else {
+                suspendedWorkspacePathsByKey[id] = nextPaths;
+              }
+              return { suspendedWorkspacePathsByKey };
+            }),
+          clear: (key) => {
+            const slot = worktreeStagingKeyString(key);
+            const changed = stageOperation(
+              { kind: "staging-set", slot, intent: null },
+              (state) => clearStagingSlots(state, [slot]),
+              null,
+            );
+            // The revision moves even for an empty slot: the clear records the consume.
+            if (!changed) set((state) => clearStagingSlots(state, [slot]));
+          },
+          clearObserved: (key) => {
+            const slot = worktreeStagingKeyString(key);
+            const state = get();
+            if (state.intentByKey[slot] === undefined) return false;
+            stageOperation(
+              guardedStagingSet(state, slot, null, null),
+              (current) => clearStagingSlots(current, [slot]),
+              null,
+            );
+            return true;
+          },
+          consumeForDispatch: (key, clientActionId) => {
+            const slot = worktreeStagingKeyString(key);
+            const consumeId = uuidv4();
+            const metadata = (
+              state: WorktreeIntentStagingStore,
+            ): Partial<WorktreeIntentStagingStore> => ({
+              suspendedWorkspacePathsByKey: withoutKey(
                 state.suspendedWorkspacePathsByKey,
                 slot,
-                (path) =>
-                  contents.intentByKey[slot] !== undefined &&
-                  path !== workspacePath,
               ),
-            };
-          });
-        },
-        migrateKeyForAllHosts: (fromKey, toKey) => {
-          const from = hostAgnosticStagingId(worktreeStagingKeyString(fromKey));
-          const to = worktreeStagingKeyString(toKey);
-          if (from === hostAgnosticStagingId(to)) return;
-          set((state) => {
-            const { contents } = stageOperation(stagingContentsOf(state), {
-              kind: "move-hosts",
-              from,
-              to,
+              revisionByKey: incrementStagingRevision(
+                state.revisionByKey,
+                slot,
+              ),
+              consumedForDispatchByKey: {
+                ...state.consumedForDispatchByKey,
+                [slot]: { clientActionId, consumeId },
+              },
             });
-            const suspendedWorkspacePathsByKey = {
-              ...state.suspendedWorkspacePathsByKey,
-            };
-            let revisionByKey = state.revisionByKey;
-            for (const fromId of Object.keys(state.intentByKey)) {
-              if (hostAgnosticStagingId(fromId) !== from) continue;
-              const existing = state.intentByKey[fromId];
-              if (
-                existing === undefined ||
-                contents.intentByKey[fromId] !== undefined
-              )
-                continue;
-              const toId = withStagingHostOf(to, fromId);
-              const suspended = suspendedWorkspacePathsByKey[fromId];
-              if (suspended !== undefined) {
-                delete suspendedWorkspacePathsByKey[fromId];
-                suspendedWorkspacePathsByKey[toId] = suspended;
-              }
-              revisionByKey = incrementStagingRevision(revisionByKey, fromId);
-              revisionByKey = incrementStagingRevision(revisionByKey, toId);
-            }
-            return revisionByKey === state.revisionByKey
-              ? state
-              : { ...contents, suspendedWorkspacePathsByKey, revisionByKey };
-          });
-        },
-        stageScripts: (key, workspacePath, scripts) => {
-          if (refusesQueueEditWrite(key)) return;
-          const slot = worktreeStagingKeyString(key);
-          set((state) => {
-            const { contents } = stageOperation(stagingContentsOf(state), {
-              kind: "scripts",
-              slot,
-              path: workspacePath,
-              scripts,
-            });
-            return contents.intentByKey === state.intentByKey
-              ? state
-              : { ...contents, ...stagingEditMetadata(state, slot) };
-          });
-        },
-        stageBranchName: (key, workspacePath, name) => {
-          if (refusesQueueEditWrite(key)) return;
-          const slot = worktreeStagingKeyString(key);
-          const retryIdentity = createWorktreeRetryIdentity();
-          set((state) => {
-            const { contents } = stageOperation(stagingContentsOf(state), {
-              kind: "branch",
-              slot,
-              path: workspacePath,
-              name,
-              retryIdentity,
-            });
-            return contents.intentByKey === state.intentByKey
-              ? state
-              : { ...contents, ...stagingEditMetadata(state, slot) };
-          });
-        },
-        setSuspendedWorkspacePaths: (key, workspacePaths) =>
-          set((state) => {
-            const id = worktreeStagingKeyString(key);
-            const nextPaths = [...new Set(workspacePaths)].sort();
-            const current = state.suspendedWorkspacePathsByKey[id] ?? [];
+            // An intent-free send is still this slot's state: it records its mark.
             if (
-              current.length === nextPaths.length &&
-              current.every((path, index) => path === nextPaths[index])
-            ) {
-              return state;
-            }
-            const suspendedWorkspacePathsByKey = {
-              ...state.suspendedWorkspacePathsByKey,
-            };
-            if (nextPaths.length === 0) {
-              delete suspendedWorkspacePathsByKey[id];
-            } else {
-              suspendedWorkspacePathsByKey[id] = nextPaths;
-            }
-            return { suspendedWorkspacePathsByKey };
-          }),
-        clear: (key) => {
-          const slot = worktreeStagingKeyString(key);
-          set((state) => ({
-            ...stageOperation(stagingContentsOf(state), {
-              kind: "set",
+              !stageOperation(
+                guardedStagingSet(get(), slot, null, consumeId),
+                metadata,
+                null,
+              )
+            )
+              set(metadata);
+          },
+          rollBackDispatch: (key, restore) => {
+            if (refusesQueueEditWrite(key)) return;
+            const slot = worktreeStagingKeyString(key);
+            restoreGuardedStagingSlot(
               slot,
-              intent: null,
-            }).contents,
-            ...clearStagingSlots(state, [slot]),
-          }));
-        },
-        clearObserved: (key) => {
-          const slot = worktreeStagingKeyString(key);
-          const state = get();
-          if (state.intentByKey[slot] === undefined) return false;
-          const { contents } = stageOperation(
-            stagingContentsOf(state),
-            guardedStagingSet(state, slot, null, null),
-          );
-          set({ ...contents, ...clearStagingSlots(state, [slot]) });
-          return true;
-        },
-        consumeForDispatch: (key, clientActionId) => {
-          const slot = worktreeStagingKeyString(key);
-          const consumeId = uuidv4();
-          set((state) => ({
-            ...stageOperation(
-              stagingContentsOf(state),
-              guardedStagingSet(state, slot, null, consumeId),
-            ).contents,
-            suspendedWorkspacePathsByKey: withoutKey(
-              state.suspendedWorkspacePathsByKey,
-              slot,
-            ),
-            revisionByKey: incrementStagingRevision(state.revisionByKey, slot),
-            consumedForDispatchByKey: {
-              ...state.consumedForDispatchByKey,
-              [slot]: { clientActionId, consumeId },
-            },
-          }));
-        },
-        rollBackDispatch: (key, restore) => {
-          if (refusesQueueEditWrite(key)) return;
-          const slot = worktreeStagingKeyString(key);
-          restoreGuardedStagingSlot(
-            slot,
-            restore.intent,
-            restore.displaced,
-            (state) => ({
-              consumedForDispatchByKey:
-                restore.displaced.mark === undefined
-                  ? withoutKey(state.consumedForDispatchByKey, slot)
-                  : {
-                      ...state.consumedForDispatchByKey,
-                      [slot]: restore.displaced.mark,
-                    },
-              suspendedWorkspacePathsByKey:
-                restore.displaced.suspendedWorkspacePaths === undefined
-                  ? withoutKey(state.suspendedWorkspacePathsByKey, slot)
-                  : {
-                      ...state.suspendedWorkspacePathsByKey,
-                      [slot]: restore.displaced.suspendedWorkspacePaths,
-                    },
-            }),
-          );
-        },
-        clearForAllHosts: (key) => {
-          const currentId = worktreeStagingKeyString(key);
-          const identity = hostAgnosticStagingId(currentId);
-          set((state) => {
-            const { contents } = stageOperation(stagingContentsOf(state), {
-              kind: "clear-hosts",
-              identity,
-            });
-            const ids = new Set(
-              [
-                ...Object.keys(state.intentByKey),
-                ...Object.keys(state.suspendedWorkspacePathsByKey),
-                ...Object.keys(state.consumedForDispatchByKey),
-              ].filter((id) => hostAgnosticStagingId(id) === identity),
+              restore.intent,
+              restore.displaced,
+              (state) => ({
+                consumedForDispatchByKey:
+                  restore.displaced.mark === undefined
+                    ? withoutKey(state.consumedForDispatchByKey, slot)
+                    : {
+                        ...state.consumedForDispatchByKey,
+                        [slot]: restore.displaced.mark,
+                      },
+                suspendedWorkspacePathsByKey:
+                  restore.displaced.suspendedWorkspacePaths === undefined
+                    ? withoutKey(state.suspendedWorkspacePathsByKey, slot)
+                    : {
+                        ...state.suspendedWorkspacePathsByKey,
+                        [slot]: restore.displaced.suspendedWorkspacePaths,
+                      },
+              }),
             );
-            // The caller's own slot always clears, even holding nothing, so the
-            // revision bump still records the consume (matching `clear`).
-            ids.add(currentId);
-            return { ...contents, ...clearStagingSlots(state, ids) };
-          });
-        },
-        purgeRemovedWorktreeIntents: (hostId, removed) => {
-          set((state) => {
-            const { contents } = stageOperation(stagingContentsOf(state), {
-              kind: "purge",
-              hostId,
-              removed,
-            });
-            const sweptSegment = stagingKeyHostSegment(hostId);
-            let suspendedWorkspacePathsByKey =
-              state.suspendedWorkspacePathsByKey;
-            let revisionByKey = state.revisionByKey;
-            for (const [id, prior] of Object.entries(state.intentByKey)) {
-              const intent = contents.intentByKey[id];
-              if (prior === intent) continue;
-              const surviving = new Set(
-                intent?.entries.map((entry) => entry.workspacePath),
+          },
+          clearForAllHosts: (key) => {
+            const currentId = worktreeStagingKeyString(key);
+            const identity = hostAgnosticStagingId(currentId);
+            const ids = (state: WorktreeIntentStagingStore): Set<string> => {
+              const found = new Set(
+                [
+                  ...Object.keys(state.intentByKey),
+                  ...Object.keys(state.suspendedWorkspacePathsByKey),
+                  ...Object.keys(state.consumedForDispatchByKey),
+                ].filter((id) => hostAgnosticStagingId(id) === identity),
               );
-              suspendedWorkspacePathsByKey = filterSuspendedPaths(
-                suspendedWorkspacePathsByKey,
-                id,
-                (path) => surviving.has(path),
-              );
-              revisionByKey = incrementStagingRevision(revisionByKey, id);
-            }
-            // Slots CONSUMED by an in-flight dispatch are invisible to the
-            // loop above - they hold no intent to filter, because the dispatch
-            // took it. Their pick lives on the pending action, so this store
-            // cannot tell whether it names a removed worktree; what it CAN
-            // tell is that a sweep happened while that dispatch was out. So it
-            // records WHAT was removed against each such slot, and the
-            // hand-back tests its own intent against that record - refusing
-            // only when the pick it is actually holding was swept, and giving
-            // the refusal something true to STATE instead of the prompt coming
-            // back silently unbound.
-            const sweptRefsByKey = accumulateSweptRefs(
-              state.sweptRefsByKey,
-              state.consumedForDispatchByKey,
-              sweptSegment,
-              removed,
-            );
-            // And the same removals again, against the HOST rather than a
-            // slot - see `sessionSweptRefsByHost`.
-            const priorForHost = state.sessionSweptRefsByHost[hostId];
-            // Through the shared merge, which dedupes branch records by
-            // repo-qualified identity and returns the PRIOR object unchanged
-            // when an observation adds nothing. The hand-rolled union here did
-            // neither: the live sweep folds after every sweep, so repeats
-            // accumulated identical branch records, and a new object every time
-            // made the `!==` below true on a purge that changed nothing - so
-            // every subscriber, including each recovery's sweep-evidence
-            // listener, re-ran for no reason. `removed` is never null, so the
-            // fallback is unreachable and present only to keep the type honest.
-            const mergedForHost: RemovedWorktreeRefs =
-              mergeRemovedWorktreeRefs(priorForHost ?? null, removed) ??
-              removed;
-            const sessionSweptRefsByHost = {
-              ...state.sessionSweptRefsByHost,
-              [hostId]: mergedForHost,
+              // The caller's own slot always clears, even holding nothing, so the
+              // revision bump still records the consume (matching `clear`).
+              found.add(currentId);
+              return found;
             };
-            return revisionByKey !== state.revisionByKey ||
-              sweptRefsByKey !== state.sweptRefsByKey ||
-              mergedForHost !== priorForHost
-              ? {
-                  ...contents,
-                  suspendedWorkspacePathsByKey,
-                  revisionByKey,
-                  sweptRefsByKey,
-                  sessionSweptRefsByHost,
+            if (
+              !stageOperation(
+                { kind: "staging-clear-hosts", identity },
+                (state) => clearStagingSlots(state, ids(state)),
+                null,
+              )
+            )
+              set((state) => clearStagingSlots(state, ids(state)));
+          },
+          purgeRemovedWorktreeIntents: (hostId, removed) => {
+            stageOperation(
+              {
+                kind: "staging-purge",
+                hostId,
+                paths: [...removed.worktreePaths],
+                branches: removed.branches,
+              },
+              (state, contents) => {
+                let suspendedWorkspacePathsByKey =
+                  state.suspendedWorkspacePathsByKey;
+                let revisionByKey = state.revisionByKey;
+                for (const [id, prior] of Object.entries(state.intentByKey)) {
+                  const intent = contents.intentByKey[id];
+                  if (prior === intent) continue;
+                  const surviving = new Set(
+                    intent?.entries.map((entry) => entry.workspacePath),
+                  );
+                  suspendedWorkspacePathsByKey = filterSuspendedPaths(
+                    suspendedWorkspacePathsByKey,
+                    id,
+                    (path) => surviving.has(path),
+                  );
+                  revisionByKey = incrementStagingRevision(revisionByKey, id);
                 }
-              : state;
-          });
-        },
-        resetForTests: () => {
-          liveQueueEditSlots.clear();
-          set({
-            intentByKey: {},
-            consumeIdBySlot: {},
-            suspendedWorkspacePathsByKey: {},
-            revisionByKey: {},
-            consumedForDispatchByKey: {},
-            sweptRefsByKey: {},
-            sessionSweptRefsByHost: {},
-          });
-        },
-      }),
+                return { suspendedWorkspacePathsByKey, revisionByKey };
+              },
+              null,
+            );
+            set((state) => {
+              // Slots CONSUMED by an in-flight dispatch hold no intent to filter:
+              // the dispatch took it. Record WHAT was removed against each such
+              // slot, so the hand-back tests its own intent against it.
+              const sweptRefsByKey = accumulateSweptRefs(
+                state.sweptRefsByKey,
+                state.consumedForDispatchByKey,
+                stagingKeyHostSegment(hostId),
+                removed,
+              );
+              // And the same removals against the HOST - see `sessionSweptRefsByHost`.
+              const priorForHost = state.sessionSweptRefsByHost[hostId];
+              const mergedForHost: RemovedWorktreeRefs =
+                mergeRemovedWorktreeRefs(priorForHost ?? null, removed) ??
+                removed;
+              return sweptRefsByKey !== state.sweptRefsByKey ||
+                mergedForHost !== priorForHost
+                ? {
+                    sweptRefsByKey,
+                    sessionSweptRefsByHost: {
+                      ...state.sessionSweptRefsByHost,
+                      [hostId]: mergedForHost,
+                    },
+                  }
+                : state;
+            });
+          },
+          resetForTests: () => {
+            liveQueueEditSlots.clear();
+            set({
+              intentByKey: {},
+              consumeIdBySlot: {},
+              suspendedWorkspacePathsByKey: {},
+              revisionByKey: {},
+              consumedForDispatchByKey: {},
+              sweptRefsByKey: {},
+              sessionSweptRefsByHost: {},
+            });
+          },
+        };
+      },
       {
         ...basePersistOptions(worktreeIntentStagingKey(null)),
-        version: 2,
-        storage: stagingStorage && {
-          ...stagingStorage,
-          getItem(name) {
-            const stored = stagingStorage.getItem(name);
-            if (stored === null || stored instanceof Promise) return null;
-            return {
-              version: stored.version,
-              state: {
-                intentByKey: stored.state.intentByKey,
-                consumeIdBySlot: stored.state.consumeIdBySlot ?? {},
-              },
-            };
-          },
-          setItem(name, value) {
-            if (reloadingStaging) return;
-            if (stagingReceipts === undefined) {
-              if (Object.keys(value.state.intentByKey).length === 0)
-                stagingStorage.removeItem(name);
-              else stagingStorage.setItem(name, value);
-              return;
-            }
-          },
-        },
-        partialize: (state) => ({
-          intentByKey: persistableStagingEntries(state.intentByKey),
-        }),
+        version: WORKTREE_INTENT_STAGING_VERSION,
+        storage: createJSONStorage(() => accountPreferenceStorage),
+        partialize: (state) => splitStaging(stagingContentsOf(state)).persisted,
+        merge: mergeServedStaging,
         // v1 -> v2 added the host segment to every serialized key. A v1 key
-        // cannot be attributed to a host (that is the defect), and keeping one
-        // would leave a slot no live key can ever address while the purge read
-        // its draft/epic id as a host. Dropped instead: these are pending,
-        // not-yet-sent picks, so the cost is one mid-setup selection reverting
-        // to the binding's mode on the upgrade, and the picker re-seeds a
-        // default immediately.
-        migrate: () => ({ intentByKey: {} }),
+        // cannot be attributed to a host, and keeping one would leave a slot
+        // no live key can address while the purge read its draft/epic id as a
+        // host. Dropped instead: these are pending, not-yet-sent picks, and
+        // the picker re-seeds a default immediately.
+        migrate: () => EMPTY_STAGING_CONTENTS,
       },
     ),
   );
@@ -2684,38 +1941,6 @@ export function stagedWorktreeIntentDiffersFrom(
   return !jsonValuesEqual(staged, intent);
 }
 
-function isUnknownArray(value: object): value is readonly unknown[] {
-  return Array.isArray(value);
-}
-
-function isUnknownRecord(value: object): value is Record<string, unknown> {
-  return !Array.isArray(value);
-}
-
-/**
- * Deep equality over parsed-JSON values. `WorktreeIntent` is exactly that -
- * every field is a string, boolean, array or plain object out of Zod - so
- * structural identity is the whole question, and an absent key is genuinely
- * distinct from a present one (the `new`-branch union has an arm carrying
- * `collision`/`retryIdentity` and an arm without).
- */
-function jsonValuesEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (typeof a !== "object" || typeof b !== "object") return false;
-  if (a === null || b === null) return false;
-  if (isUnknownArray(a) || isUnknownArray(b)) {
-    if (!isUnknownArray(a) || !isUnknownArray(b)) return false;
-    if (a.length !== b.length) return false;
-    return a.every((item, index) => jsonValuesEqual(item, b[index]));
-  }
-  if (!isUnknownRecord(a) || !isUnknownRecord(b)) return false;
-  const aKeys = Object.keys(a);
-  if (aKeys.length !== Object.keys(b).length) return false;
-  return aKeys.every(
-    (aKey) => Object.hasOwn(b, aKey) && jsonValuesEqual(a[aKey], b[aKey]),
-  );
-}
-
 /**
  * Whether ANY host's copy of this slot holds a staged intent - the read that
  * matches `clearForAllHosts`'s reach.
@@ -2765,42 +1990,4 @@ export function stagedWorktreeIntentIsSuspended(
   return intent.entries.some(
     (entry) => entry.kind !== "local" && suspended.has(entry.workspacePath),
   );
-}
-
-// Single source of truth for "this owner id backs a one-shot scratch slot and
-// must never persist": the fixed launcher/fork ids (exact) plus any per-parent
-// child slot or queued-message edit slot (prefix). Checked against the
-// structured owner id, not by sniffing the full serialized key.
-function isTransientStagingOwnerId(ownerId: string): boolean {
-  return (
-    ownerId === PENDING_TERMINAL_AGENT_OWNER_ID ||
-    ownerId === PENDING_FORK_CHAT_OWNER_ID ||
-    ownerId === PENDING_FORK_TERMINAL_AGENT_OWNER_ID ||
-    ownerId.startsWith(PENDING_CHILD_TERMINAL_AGENT_OWNER_PREFIX) ||
-    ownerId.startsWith(QUEUE_EDIT_OWNER_PREFIX)
-  );
-}
-
-function isPersistableStagingKey(serializedKey: string): boolean {
-  if (serializedKey.startsWith("new-conversation:")) return false;
-  // Only `owner:` keys carry an owner id (`landing:` keys always persist).
-  // `worktreeStagingKeyString` serializes them as
-  // `owner:<host>:<epicId>:<ownerKind>:<ownerId>`; the host segment is
-  // percent-encoded and epicId (uuid) and ownerKind never contain ':', so the
-  // owner id is everything after the fourth segment.
-  const parts = serializedKey.split(":");
-  if (parts[0] !== "owner") return true;
-  return !isTransientStagingOwnerId(parts.slice(4).join(":"));
-}
-
-function persistableStagingEntries(
-  intentByKey: Readonly<Record<string, WorktreeIntent | undefined>>,
-): Record<string, WorktreeIntent> {
-  const entries = Object.entries(intentByKey).flatMap(([key, intent]) =>
-    intent !== undefined && isPersistableStagingKey(key)
-      ? [[key, intent] as const]
-      : [],
-  );
-  // FIFO backstop: keep the most-recently-inserted keys.
-  return Object.fromEntries(entries.slice(-WORKTREE_INTENT_STAGING_CAP));
 }

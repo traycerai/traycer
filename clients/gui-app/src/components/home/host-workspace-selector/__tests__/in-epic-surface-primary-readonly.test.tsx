@@ -1242,9 +1242,10 @@ it("drops the default from an in-epic folder summary held across retirement", as
       view.rerenderSurface();
     });
     expect(staging.getState().intentByKey).toEqual({});
+    // The account is still signed in, so its record may exist; it holds no pick.
     expect(
-      localStorage.getItem(worktreeIntentStagingKey(accountId)),
-    ).toBeNull();
+      localStorage.getItem(worktreeIntentStagingKey(accountId)) ?? "",
+    ).not.toContain(RECENT_FOLDER.workspacePath);
   } finally {
     bindAccountPreferences(null);
     useAuthStore.setState(useAuthStore.getInitialState());

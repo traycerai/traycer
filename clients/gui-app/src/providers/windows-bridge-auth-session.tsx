@@ -1,15 +1,11 @@
 import { accountPlacementUnavailable } from "@/lib/persist/preference-storage";
-import { useEffect, useState, type ReactNode } from "react";
-import { accountBucketHash } from "@traycer-clients/shared/auth/account-bucket-hash";
+import { useEffect, type ReactNode } from "react";
 import { appLogger } from "@/lib/logger";
 import { useAuthService } from "@/lib/host";
 import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import { authSessionRefusedToast } from "@/lib/toast/channels";
 import { onWakeReconnect } from "@/lib/host/wake-reconnect";
-import {
-  DesktopStagingReadyContext,
-  startDesktopAccountRetirements,
-} from "@/providers/desktop-account-retirement";
+import { startDesktopAccountRetirements } from "@/providers/desktop-account-retirement";
 import type { AuthSessionSnapshot } from "@/lib/auth/auth-service";
 import type {
   DesktopAuthProjection,
@@ -59,8 +55,6 @@ export function WindowsBridgeAuthSessionBridge(
 ): ReactNode {
   const bridge = useWindowsBridge();
   const auth = useAuthService();
-  const [stagingReadyBridge, setStagingReadyBridge] =
-    useState<typeof bridge>(null);
 
   useEffect(() => {
     if (bridge === null) {
@@ -386,7 +380,6 @@ export function WindowsBridgeAuthSessionBridge(
         : startDesktopAccountRetirements({
             read: readRetirements,
             acknowledge: acknowledgeRetirements,
-            ready: () => setStagingReadyBridge(bridge),
             failed: (error) =>
               appLogger.warn("[auth] could not reconcile staged account data", {
                 cause: error instanceof Error ? error.message : String(error),
@@ -395,14 +388,11 @@ export function WindowsBridgeAuthSessionBridge(
     const retiredFanOut =
       bridge.authSession.onAccountRetired?.((retirement) => {
         if (retirements !== null) {
-          if ("accountHash" in retirement) {
-            setStagingReadyBridge(null);
-            retirements.hear(retirement.accountHash);
-            return;
-          }
-          if (retirement.retirementId !== undefined) {
-            setStagingReadyBridge(null);
-            retirements.hear(accountBucketHash(retirement.accountId));
+          if (
+            "accountHash" in retirement ||
+            retirement.retirementId !== undefined
+          ) {
+            retirements.hear();
             return;
           }
         }
@@ -460,15 +450,7 @@ export function WindowsBridgeAuthSessionBridge(
     };
   }, [auth, bridge]);
 
-  const stagingReady =
-    bridge?.authSession.readAccountRetirements === undefined ||
-    bridge.authSession.acknowledgeAccountRetirements === undefined ||
-    stagingReadyBridge === bridge;
-  return (
-    <DesktopStagingReadyContext.Provider value={stagingReady}>
-      {props.children}
-    </DesktopStagingReadyContext.Provider>
-  );
+  return <>{props.children}</>;
 }
 
 function toDesktopSnapshot(

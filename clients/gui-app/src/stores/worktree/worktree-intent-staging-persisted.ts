@@ -398,19 +398,27 @@ function fieldValue(value: unknown): PreferenceFieldValue | undefined {
   return record;
 }
 
+export type StagingStateOutcome =
+  | { readonly kind: "applied"; readonly state: PreferenceFieldRecord }
+  | { readonly kind: "unchanged" }
+  | { readonly kind: "refused"; readonly reason: "guard" };
+
 /**
  * {@link applyStagingOperation} on a staging record's state, for the shared
- * account-operation switch. A refused guarded set leaves the state as it is.
+ * account-operation applier, which reports a refused guarded set to the
+ * window that sent it.
  */
 export function applyStagingStateOperation(
   state: PreferenceFieldRecord,
   operation: StagingOperation,
-): PreferenceFieldRecord {
+): StagingStateOutcome {
   const result = applyStagingOperation(
     stagingContentsOfRecordState(state),
     operation,
   );
-  if (result.kind !== "applied") return state;
+  if (result.kind !== "applied") return result;
   const next = fieldValue(result.contents);
-  return isFieldRecord(next) ? next : state;
+  return isFieldRecord(next)
+    ? { kind: "applied", state: next }
+    : { kind: "unchanged" };
 }
