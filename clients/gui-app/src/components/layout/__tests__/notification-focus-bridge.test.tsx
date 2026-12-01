@@ -392,7 +392,11 @@ describe("NotificationFocusBridge", () => {
     act(() => input.onResult?.("success"));
     expect(markCloudEntryRead).not.toHaveBeenCalled();
     expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({
-      "removed-row": { accountId: "user-a", delivery: "queued" },
+      "removed-row": {
+        accountId: "user-a",
+        delivery: "pending",
+        attempt: null,
+      },
     });
     expect(markAsRead).not.toHaveBeenCalled();
 
@@ -420,9 +424,9 @@ describe("NotificationFocusBridge", () => {
         cloudNotificationFeedId("unread-row")
       ]?.entry.readAt,
     ).not.toBeNull();
-    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({
-      "unread-row": { accountId: "user-a", delivery: "failed" },
-    });
+    expect(
+      useCloudNotificationsStore.getState().occurrenceReads["unread-row"],
+    ).toMatchObject({ accountId: "user-a", delivery: "failed" });
 
     act(() =>
       useCloudNotificationsStore.getState().setConnectionState("reconnecting"),
@@ -452,18 +456,96 @@ describe("NotificationFocusBridge", () => {
     ).not.toHaveProperty("wrong-account-row");
   });
 
-  it("drops a queued occurrence when its row arrives already read", () => {
+  it("sends the mark even when its row already reads as read, since that may be a local write", async () => {
     notificationFeedModeRef.value = "cloud";
     setSignedInUser("user-a");
     renderBridge();
     recordSuccessfulCloudClick("read-row");
 
     serveCloudLane("user-a", [cloudDoneRow("read-row", 1_777_768_700_000)]);
+    await settleMarks();
 
-    expect(markCloudEntryRead).not.toHaveBeenCalled();
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+    expect(markCloudEntryRead).toHaveBeenCalledWith("read-row", "user-a");
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({});
+  });
+
+  it("sends a failure answered after the relay was replaced again at once", async () => {
+    notificationFeedModeRef.value = "cloud";
+    setSignedInUser("user-a");
+    let answerFirst: (outcome: "applied" | "failed") => void = () => {
+      throw new Error("expected the first mark to be in flight");
+    };
+    markCloudEntryRead.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerFirst = resolve;
+        }),
+    );
+    renderBridge();
+    recordSuccessfulCloudClick("in-flight-row");
+    serveCloudLane("user-a", []);
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+
+    act(() => {
+      useCloudNotificationsStore.getState().retainRowsForNewSession();
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [],
+        summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+        version: 2,
+      });
+    });
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+
+    answerFirst("failed");
+    await settleMarks();
+
+    expect(markCloudEntryRead).toHaveBeenCalledTimes(2);
+    expect(markCloudEntryRead).toHaveBeenLastCalledWith(
+      "in-flight-row",
+      "user-a",
+    );
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({});
+  });
+
+  it("queues a painted replica row's mark instead of writing the row before the lane serves", async () => {
+    notificationFeedModeRef.value = "cloud";
+    setSignedInUser("user-a");
+    const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
+    const painted = cloudDoneRow("painted-row", null);
+    act(() =>
+      useCloudNotificationsStore.getState().seedFromReplica({
+        accountId: "user-a",
+        rows: [painted],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+        sourceGeneration: 3,
+      }),
+    );
+    renderBridge();
+    recordSuccessfulCloudClick("painted-row");
+
     expect(
-      useCloudNotificationsStore.getState().occurrenceReads,
-    ).not.toHaveProperty("read-row");
+      trackSpy.mock.calls.filter(
+        (call) => call[0] === AnalyticsEvent.NotificationActivationCompleted,
+      ),
+    ).toHaveLength(1);
+    trackSpy.mockRestore();
+    expect(markAsRead).not.toHaveBeenCalled();
+    expect(markCloudEntryRead).not.toHaveBeenCalled();
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({
+      "painted-row": {
+        accountId: "user-a",
+        delivery: "pending",
+        attempt: null,
+      },
+    });
+
+    serveCloudLane("user-a", [painted]);
+    await settleMarks();
+
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+    expect(markCloudEntryRead).toHaveBeenCalledWith("painted-row", "user-a");
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({});
   });
 
   it("keeps a queued occurrence through the stream's initial reset", () => {
@@ -474,7 +556,11 @@ describe("NotificationFocusBridge", () => {
 
     act(() => useCloudNotificationsStore.getState().reset());
     expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({
-      "cold-start-row": { accountId: "user-a", delivery: "queued" },
+      "cold-start-row": {
+        accountId: "user-a",
+        delivery: "pending",
+        attempt: null,
+      },
     });
     expect(markCloudEntryRead).not.toHaveBeenCalled();
 
@@ -489,7 +575,11 @@ describe("NotificationFocusBridge", () => {
     renderBridge();
     recordSuccessfulCloudClick("pre-sign-in-row");
     expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({
-      "pre-sign-in-row": { accountId: null, delivery: "queued" },
+      "pre-sign-in-row": {
+        accountId: null,
+        delivery: "pending",
+        attempt: null,
+      },
     });
 
     act(() => setSignedInUser("user-b"));
@@ -659,7 +749,11 @@ describe("NotificationFocusBridge", () => {
 
     expect(useCloudNotificationsStore.getState().occurrenceReads).toMatchObject(
       {
-        "exact-browserSession": { accountId: null, delivery: "queued" },
+        "exact-browserSession": {
+          accountId: null,
+          delivery: "pending",
+          attempt: null,
+        },
       },
     );
     serveCloudLane("user-b", []);

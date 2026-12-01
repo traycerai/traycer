@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import type { HostNotificationsCloudFeedRowV18 } from "@traycer/protocol/host/notifications/contracts";
 import {
   isNotificationPayloadRoutable,
   type NotificationPayload,
@@ -33,9 +32,8 @@ import { activationResultHandler } from "@/lib/notifications/notification-activa
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   cloudNotificationFeedId,
-  selectCloudLaneServing,
+  selectCloudServingKey,
   useCloudNotificationsStore,
-  type CloudOccurrenceRead,
 } from "@/stores/notifications/cloud-notifications-store";
 
 /**
@@ -172,6 +170,10 @@ export function NotificationFocusBridge(): null {
       return;
     }
     const feedId = feedIdFromEnvelopeFeed(envelope.feed);
+    const occurrenceRead = cloudOccurrenceAcknowledgement(
+      envelope.feed,
+      notificationEvent.userId,
+    );
     activate({
       payload: envelope.route,
       receivedAt: notificationEvent.receivedAt,
@@ -181,12 +183,9 @@ export function NotificationFocusBridge(): null {
         row: candidateRow,
         feedId,
         surface: "native",
-        markAsRead: actions.markAsRead,
-        onSuccess: unheldRowAcknowledgement({
-          rowHeld: candidateRow !== null,
-          feed: envelope.feed,
-          accountId: notificationEvent.userId,
-        }),
+        markAsRead:
+          occurrenceRead === null ? actions.markAsRead : leaveToOccurrenceQueue,
+        onSuccess: occurrenceRead,
       }),
     });
   }, [
@@ -217,38 +216,42 @@ function madeInAnotherAccount(
 }
 
 /**
- * A push can be tapped before its row reaches this window. Its cloud entry id
- * still names the occurrence, so a successful activation queues a read mark
- * for it, owed to the account the click was made in, which
- * `useOccurrenceReadDelivery` sends once the lane serves that account. A
- * click made before any account was known (a cold start replays the tap
- * before sign-in settles) is owed to none: it is never credited to whichever
- * account signs in next. Navigation never waits on it. `null` when the row is
- * held (the shared handler acknowledges it) or the click names no cloud
- * entry.
+ * A cloud click's read mark goes through the occurrence queue whether or not
+ * this window paints its row: a painted row may be the replica's copy before
+ * the relay serves, which a single optimistic write cannot be sure to reach.
+ * The entry id names the occurrence, so a successful activation queues a mark
+ * owed to the account the click was made in, which `useOccurrenceReadDelivery`
+ * sends once the lane serves that account. A click made before any account
+ * was known (a cold start replays the tap before sign-in settles) is owed to
+ * none: it is never credited to whichever account signs in next. Navigation
+ * never waits on it. `null` when the click names no cloud entry.
  */
-function unheldRowAcknowledgement(input: {
-  readonly rowHeld: boolean;
-  readonly feed: NotificationActivationEnvelopeFeed;
-  readonly accountId: string | null;
-}): (() => void) | null {
-  const { feed, accountId } = input;
-  if (input.rowHeld || feed.source !== "cloud") return null;
+function cloudOccurrenceAcknowledgement(
+  feed: NotificationActivationEnvelopeFeed,
+  accountId: string | null,
+): (() => void) | null {
+  if (feed.source !== "cloud") return null;
   return () =>
     useCloudNotificationsStore
       .getState()
       .queueOccurrenceRead(feed.id, accountId);
 }
 
+function leaveToOccurrenceQueue(): void {
+  // The occurrence queue owes this click's mark; see
+  // `cloudOccurrenceAcknowledgement`.
+}
+
 /**
  * Sends the queued occurrence read marks (`occurrenceReads`) while the cloud
  * lane serves the account each is owed to. A mark settles only on the server
- * applying it: the row this window marks read meanwhile is its own optimistic
- * write, not delivery. A mark the server did not apply goes out again once
- * the lane serves anew (it stopped serving, or serves another session or
- * account). One owed to another account is dropped once a different account
- * is served, and one owed to no known account goes only once the served feed
- * holds its row, which is the proof the entry is that account's.
+ * applying it. Each attempt records the serving generation it went out in: a
+ * failure answered after the lane already serves a newer one goes out again
+ * at once, and any other failure waits for the lane to serve anew (it stops
+ * serving, or serves another session or account). One owed to another
+ * account is dropped once a different account is served, and one owed to no
+ * known account goes only once the served feed holds its row, which is the
+ * proof the entry is that account's.
  */
 function useOccurrenceReadDelivery(
   markCloudEntryRead: MergedNotificationsActions["markCloudEntryRead"],
@@ -257,17 +260,10 @@ function useOccurrenceReadDelivery(
     (state) => state.occurrenceReads,
   );
   const rows = useCloudNotificationsStore((state) => state.rows);
-  const laneServing = useCloudNotificationsStore(selectCloudLaneServing);
+  const servingKey = useCloudNotificationsStore(selectCloudServingKey);
   const servedAccountId = useCloudNotificationsStore(
     (state) => state.accountId,
   );
-  const sessionEpoch = useCloudNotificationsStore(
-    (state) => state.sessionEpoch,
-  );
-  const servingKey =
-    laneServing && servedAccountId !== null
-      ? `${servedAccountId}:${String(sessionEpoch)}`
-      : null;
   const servedKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (servedKeyRef.current !== servingKey) {
@@ -279,39 +275,27 @@ function useOccurrenceReadDelivery(
     const settled: string[] = [];
     for (const [entryId, read] of Object.entries(store.occurrenceReads)) {
       if (read === undefined) continue;
-      const row = rows[cloudNotificationFeedId(entryId)];
-      const step = occurrenceReadStep(read, row, servedAccountId);
-      if (step === "settle") settled.push(entryId);
-      if (step !== "send") continue;
-      store.setOccurrenceReadDelivery(entryId, "sending");
+      if (read.accountId !== null && read.accountId !== servedAccountId) {
+        settled.push(entryId);
+        continue;
+      }
+      const ownerUnproven =
+        read.accountId === null &&
+        rows[cloudNotificationFeedId(entryId)] === undefined;
+      if (ownerUnproven) continue;
+      const attempt = store.beginOccurrenceReadAttempt(entryId);
+      if (attempt === null) continue;
       void markCloudEntryRead(entryId, servedAccountId).then((outcome) => {
-        const current = useCloudNotificationsStore.getState();
-        if (outcome === "applied") current.dropOccurrenceReads([entryId]);
-        else current.setOccurrenceReadDelivery(entryId, "failed");
+        useCloudNotificationsStore.getState().finishOccurrenceReadAttempt({
+          entryId,
+          attempt,
+          servingKey,
+          applied: outcome === "applied",
+        });
       });
     }
     store.dropOccurrenceReads(settled);
   }, [occurrenceReads, rows, servingKey, servedAccountId, markCloudEntryRead]);
-}
-
-function occurrenceReadStep(
-  read: CloudOccurrenceRead,
-  row: HostNotificationsCloudFeedRowV18 | undefined,
-  servedAccountId: string,
-): "send" | "settle" | "wait" {
-  if (read.accountId !== null && read.accountId !== servedAccountId) {
-    return "settle";
-  }
-  if (read.delivery === "sending" || read.delivery === "failed") return "wait";
-  // Read before this window sent anything: the server's own marker.
-  if (
-    read.delivery === "queued" &&
-    row !== undefined &&
-    row.entry.readAt !== null
-  ) {
-    return "settle";
-  }
-  return read.accountId === null && row === undefined ? "wait" : "send";
 }
 
 /**

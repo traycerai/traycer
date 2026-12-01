@@ -23,20 +23,19 @@ import {
 } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 
 /**
- * `queued`: never sent. `sending`: awaiting the server's answer. `failed`: the
- * server did not apply it, so it waits for the lane to serve anew. `retry`:
- * the lane served anew after a failure, so it goes out again.
+ * `pending`: due to go out. `sending`: awaiting the server's answer to
+ * attempt `attempt`. `failed`: the server did not apply it while the lane
+ * still served the generation it was sent in, so it waits for the lane to
+ * serve anew.
  */
-export type CloudOccurrenceReadDelivery =
-  | "queued"
-  | "sending"
-  | "failed"
-  | "retry";
+export type CloudOccurrenceReadDelivery = "pending" | "sending" | "failed";
 
 export interface CloudOccurrenceRead {
   /** `null` when the click was made before any account was known. */
   readonly accountId: string | null;
   readonly delivery: CloudOccurrenceReadDelivery;
+  /** The attempt in flight or last made; `null` before the first. */
+  readonly attempt: number | null;
 }
 
 export type CloudNotificationsConnectionState =
@@ -120,17 +119,27 @@ export interface CloudNotificationsState {
    * served. A click made before any account was known owes its mark to no
    * account until the served feed holds its row. Not cleared by `reset`: the
    * stream opening for the click's own account resets the store first. A mark
-   * settles only on the server applying it; a row arriving read settles one
-   * this window has not sent.
+   * settles only on the server applying it: a row reading as read may be a
+   * local optimistic write, which proves nothing.
    */
   readonly occurrenceReads: Readonly<
     Partial<Record<string, CloudOccurrenceRead>>
   >;
   queueOccurrenceRead(entryId: string, accountId: string | null): void;
-  setOccurrenceReadDelivery(
-    entryId: string,
-    delivery: CloudOccurrenceReadDelivery,
-  ): void;
+  /** Marks the entry sending; the attempt's id, `null` if it is not queued. */
+  beginOccurrenceReadAttempt(entryId: string): number | null;
+  /**
+   * Settles an attempt begun while the lane served `servingKey`. A stale
+   * attempt is ignored. Applied drops the entry; a failure sends again at
+   * once when the lane already serves a newer generation, and otherwise waits
+   * for it to.
+   */
+  finishOccurrenceReadAttempt(input: {
+    readonly entryId: string;
+    readonly attempt: number;
+    readonly servingKey: string;
+    readonly applied: boolean;
+  }): void;
   /** Sends every failed mark again: the lane is serving anew. */
   rearmFailedOccurrenceReads(): void;
   dropOccurrenceReads(entryIds: ReadonlyArray<string>): void;
@@ -272,6 +281,20 @@ export function selectCloudEntityReadRetries(
  * its snapshot has landed and it stays connected. While it is not, the GUI
  * still holds the rows it last received, and the host serves its own origin.
  */
+/**
+ * Which generation the lane serves: the account and relay session, `null`
+ * while it does not serve. Any change is the lane serving anew.
+ */
+export function selectCloudServingKey(
+  state: Pick<
+    CloudNotificationsState,
+    "hasSnapshot" | "connectionState" | "accountId" | "sessionEpoch"
+  >,
+): string | null {
+  if (!selectCloudLaneServing(state) || state.accountId === null) return null;
+  return `${state.accountId}:${String(state.sessionEpoch)}`;
+}
+
 export function selectCloudLaneServing(
   state: Pick<CloudNotificationsState, "hasSnapshot" | "connectionState">,
 ): boolean {
@@ -342,6 +365,8 @@ function keptCloudFeedRows(
   return rows.filter((row) => !isDroppedCloudRow(row));
 }
 
+let occurrenceReadAttemptSequence = 0;
+
 export const useCloudNotificationsStore = create<CloudNotificationsState>()(
   (set, get) => ({
     rows: {},
@@ -360,19 +385,42 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
       set((state) => ({
         occurrenceReads: {
           ...state.occurrenceReads,
-          [entryId]: { accountId, delivery: "queued" },
+          [entryId]: { accountId, delivery: "pending", attempt: null },
         },
       })),
-    setOccurrenceReadDelivery: (entryId, delivery) =>
+    beginOccurrenceReadAttempt: (entryId) => {
+      const read = get().occurrenceReads[entryId];
+      if (read === undefined || read.delivery !== "pending") return null;
+      occurrenceReadAttemptSequence += 1;
+      const attempt = occurrenceReadAttemptSequence;
+      set((state) => ({
+        occurrenceReads: {
+          ...state.occurrenceReads,
+          [entryId]: { ...read, delivery: "sending", attempt },
+        },
+      }));
+      return attempt;
+    },
+    finishOccurrenceReadAttempt: ({ entryId, attempt, servingKey, applied }) =>
       set((state) => {
         const read = state.occurrenceReads[entryId];
-        if (read === undefined || read.delivery === delivery) return state;
-        return {
-          occurrenceReads: {
-            ...state.occurrenceReads,
-            [entryId]: { ...read, delivery },
-          },
+        if (read?.delivery !== "sending" || read.attempt !== attempt) {
+          return state;
+        }
+        const occurrenceReads = { ...state.occurrenceReads };
+        if (applied) {
+          delete occurrenceReads[entryId];
+          return { occurrenceReads };
+        }
+        const servingNow = selectCloudServingKey(state);
+        occurrenceReads[entryId] = {
+          ...read,
+          delivery:
+            servingNow !== null && servingNow !== servingKey
+              ? "pending"
+              : "failed",
         };
+        return { occurrenceReads };
       }),
     rearmFailedOccurrenceReads: () =>
       set((state) => {
@@ -383,7 +431,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         const occurrenceReads = { ...state.occurrenceReads };
         for (const [entryId, read] of failed) {
           if (read !== undefined) {
-            occurrenceReads[entryId] = { ...read, delivery: "retry" };
+            occurrenceReads[entryId] = { ...read, delivery: "pending" };
           }
         }
         return { occurrenceReads };
