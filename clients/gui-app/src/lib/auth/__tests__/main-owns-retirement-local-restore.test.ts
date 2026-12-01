@@ -149,12 +149,7 @@ describe("main owns retirement: desktop local restore", () => {
   });
 
   it("switch during blocked verification: main publishes nothing until B verifies, then every window moves", async () => {
-    const pair = await shared.bootPair(
-      "account-a-token",
-      shared.ACCOUNT_A,
-      shared.PROFILE_A,
-      { realWatcher: true },
-    );
+    const pair = await verifiedOnA();
     const published = mainPublications(pair);
     const authn = blockValidationOf(pair, "account-b-token");
     await pair.file.store.signIn(
@@ -188,17 +183,11 @@ describe("main owns retirement: desktop local restore", () => {
     expect(await shared.accountPresent(pair.main, "user-1")).toBe(true);
   });
 
-  it("a window opened during the blocked verification shows A like the others, and moves with them", async () => {
-    const pair = await shared.bootPair(
-      "account-a-token",
-      shared.ACCOUNT_A,
-      shared.PROFILE_A,
-      { realWatcher: true },
-    );
+  it("a window opened during the blocked verification shows A like the others, never B first, and moves with them", async () => {
+    const pair = await verifiedOnA();
     const restoreLocal = mainLocalRestore(pair);
     const published = mainPublications(pair);
     const authn = blockValidationOf(pair, null);
-    const restores: DesktopLocalAuthSessionRestoreResult[] = [];
     await pair.file.store.signIn(
       { token: "account-b-token", refreshToken: "account-b-refresh" },
       shared.ACCOUNT_B,
@@ -206,37 +195,141 @@ describe("main owns retirement: desktop local restore", () => {
     await vi.waitFor(() => {
       expect(authn.refused()).toBeGreaterThanOrEqual(2);
     });
+    // B's cached session would otherwise paint before any validation.
+    shared.seedProvisional(pair.host, "user-2");
+    const mainRead = Promise.withResolvers<void>();
+    let mainReads = 0;
+    const restored: string[] = [];
+    const sets = pair.bus.sets.length;
+    const opening = shared.openWindow(
+      pair.host,
+      pair.main.openWindow("window-3"),
+      {
+        ...pair.bus.api(),
+        get: async () => {
+          mainReads += 1;
+          await mainRead.promise;
+          return pair.session.getProjection();
+        },
+        restoreLocal: async (input: DesktopLocalAuthSessionExpected) => {
+          restored.push(input.userId);
+          return restoreLocal(input);
+        },
+      },
+    );
+    await vi.waitFor(() => {
+      expect(mainReads).toBe(1);
+    });
+    // Startup waits for main's answer: nothing of B left the new window.
+    expect(restored).toEqual([]);
+    expect(pair.bus.sets.slice(sets)).toEqual([]);
+    mainRead.resolve();
+    const joiner = await opening;
+    try {
+      await vi.waitFor(() => {
+        expect(shared.windowFace(joiner)).toEqual({
+          status: "unverified",
+          userId: "user-1",
+        });
+      });
+      expect(restored).not.toContain("user-2");
+      expect(
+        pair.bus.sets.slice(sets).map(({ profile }) => profile?.userId),
+      ).not.toContain("user-2");
+      expect(published).toEqual([]);
+      for (const window of [pair.first, pair.second]) {
+        expect(shared.windowFace(window)).toEqual({
+          status: "signed-in",
+          userId: "user-1",
+        });
+      }
+
+      authn.lift();
+      await vi.waitFor(
+        () => {
+          for (const window of [pair.first, pair.second, joiner]) {
+            expect(shared.windowFace(window)).toEqual({
+              status: "signed-in",
+              userId: "user-2",
+            });
+          }
+        },
+        { timeout: 20_000 },
+      );
+      expect(published).toEqual(["signed-in:user-2"]);
+    } finally {
+      joiner.unmount();
+    }
+  });
+
+  it("a window opened while main's signed-in session has lost its verification shows the file's account", async () => {
+    const pair = await verifiedOnA();
+    pair.session.revokeVerification("account-a-token");
+    expect(pair.session.get()).toMatchObject({
+      status: "signed-in",
+      verified: false,
+    });
+    const authn = blockValidationOf(pair, null);
+    await pair.file.store.signIn(
+      { token: "account-b-token", refreshToken: "account-b-refresh" },
+      shared.ACCOUNT_B,
+    );
+    const restoreLocal = mainLocalRestore(pair);
+    const restoring = Promise.withResolvers<void>();
     const joiner = await shared.openWindow(
       pair.host,
       pair.main.openWindow("window-3"),
       {
         ...pair.bus.api(),
         restoreLocal: async (input: DesktopLocalAuthSessionExpected) => {
-          const result = await restoreLocal(input);
-          restores.push(result);
-          return result;
+          await restoring.promise;
+          return restoreLocal(input);
         },
       },
     );
-    await vi.waitFor(() => {
-      expect(shared.windowFace(joiner)).toEqual({
-        status: "unverified",
-        userId: "user-1",
+    try {
+      await vi.waitFor(() => {
+        expect(authn.refused()).toBeGreaterThan(0);
+        expect(shared.windowFace(joiner)).toEqual({
+          status: "unverified",
+          userId: "user-2",
+        });
       });
-    });
-    expect(restores).not.toContain("restored");
-    expect(published).toEqual([]);
-    for (const window of [pair.first, pair.second]) {
-      expect(shared.windowFace(window)).toEqual({
-        status: "signed-in",
-        userId: "user-1",
-      });
+    } finally {
+      restoring.resolve();
+      joiner.unmount();
     }
+  });
+
+  it("windows verified on A follow main's verified B when they cannot confirm B themselves", async () => {
+    const pair = await verifiedOnA();
+    const authn = blockValidationOf(pair, "account-b-token");
+    await pair.file.store.signIn(
+      { token: "account-b-token", refreshToken: "account-b-refresh" },
+      shared.ACCOUNT_B,
+    );
+    const b = shared.signedInSnapshot("account-b-token", shared.PROFILE_B);
+    await expect(pair.bus.api().set(b)).resolves.toMatchObject({
+      outcome: "accepted",
+    });
+    expect(pair.session.get()).toMatchObject({
+      verified: true,
+      profile: { userId: "user-2" },
+    });
+    await vi.waitFor(() => {
+      expect(authn.refused()).toBeGreaterThanOrEqual(2);
+      for (const window of [pair.first, pair.second]) {
+        expect(shared.windowFace(window)).toEqual({
+          status: "unverified",
+          userId: "user-2",
+        });
+      }
+    });
 
     authn.lift();
     await vi.waitFor(
       () => {
-        for (const window of [pair.first, pair.second, joiner]) {
+        for (const window of [pair.first, pair.second]) {
           expect(shared.windowFace(window)).toEqual({
             status: "signed-in",
             userId: "user-2",
@@ -245,7 +338,6 @@ describe("main owns retirement: desktop local restore", () => {
       },
       { timeout: 20_000 },
     );
-    expect(published).toEqual(["signed-in:user-2"]);
   });
 
   it("with no verified session in main, an outside switch moves every window to the file's account, then to it verified", async () => {
@@ -282,6 +374,23 @@ describe("main owns retirement: desktop local restore", () => {
     expect(await shared.accountPresent(pair.main, "user-1")).toBe(true);
   });
 });
+
+/** Two windows signed in on A, which main holds verified. */
+async function verifiedOnA(): Promise<shared.Pair> {
+  const pair = await shared.bootPair(
+    "account-a-token",
+    shared.ACCOUNT_A,
+    shared.PROFILE_A,
+    { realWatcher: true },
+  );
+  await shared.waitInflight(pair.bus);
+  const a = shared.signedInSnapshot("account-a-token", shared.PROFILE_A);
+  expect(pair.session.setVerified(a, pair.session.beginCredentialSet(a))).toBe(
+    true,
+  );
+  expect(pair.session.get().verified).toBe(true);
+  return pair;
+}
 
 /** Main's local-restore handler, as a window's `restoreLocal` reaches it. */
 function mainLocalRestore(

@@ -301,7 +301,7 @@ export function WindowsBridgeAuthSessionBridge(
       if (snapshot.token !== null && snapshot.credentialVersion > 0) {
         auth.acknowledgeDesktopCredential(snapshot.token);
       }
-      auth.observeMainSession(fromDesktopSnapshot(snapshot));
+      auth.observeMainSession(snapshot);
       // A window normally restores the local identity from its own startup
       // read. A joiner can use the held main projection if that read failed.
       // Main restores an unverified session only while it holds no verified

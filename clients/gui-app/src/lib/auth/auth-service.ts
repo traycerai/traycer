@@ -204,6 +204,7 @@ import {
 import type {
   DesktopAccountRetirement,
   DesktopAuthAttempt,
+  DesktopAuthProjection,
   DesktopProvisionalAvatar,
   DesktopAuthPresentation,
   DesktopCredentialEnd,
@@ -832,16 +833,19 @@ export class AuthService
   } | null = null;
   private currentProfile: AuthProfile | null = null;
   /**
-   * The signed-in session main last projected: main verified it, so while
-   * the credentials file names another account authn cannot confirm yet,
-   * this window shows main's account, never the file's. Every window then
-   * shows one account, and all of them move when the file's account
-   * verifies.
+   * The session main last projected as verified. While it names another
+   * account than the credentials file, whose account authn has not confirmed
+   * to this window, this window shows main's account, never the file's.
+   * Every window then shows one account, and all of them move when main
+   * verifies the file's account.
    */
   private mainVerifiedSession: {
     readonly token: string;
     readonly user: StoredCredentials["user"];
   } | null = null;
+  /** Reads main's session on the desktop; `null` elsewhere. */
+  private readMainSession: (() => Promise<DesktopAuthProjection>) | null = null;
+  private mainSessionRead: Promise<void> | null = null;
   /**
    * The signed-in account's subscription tier, as of the last session commit
    * or revalidation — the SAME value projected into the auth store beside every
@@ -1170,12 +1174,13 @@ export class AuthService
   }
 
   /**
-   * Records the session main holds, from every projection it sends, before
-   * the bridge decides whether to ingest it.
+   * Records whether main holds a verified session, from every projection it
+   * sends, before the bridge decides whether to ingest it.
    */
-  observeMainSession(snapshot: AuthSessionSnapshot): void {
+  observeMainSession(snapshot: DesktopAuthProjection): void {
     this.mainVerifiedSession =
       snapshot.status === "signed-in" &&
+      snapshot.verified === true &&
       snapshot.token !== null &&
       snapshot.profile !== null
         ? {
@@ -1325,14 +1330,15 @@ export class AuthService
 
     if (outcome.kind !== "valid") {
       if (holdsDiscardedToken) this.clearUiSession();
-      // Main verified this account and authn cannot be reached from here: a
-      // window holding no verified session shows it unverified rather than
-      // another account (a window opened while the file's account waits).
+      // Main verified this account and authn cannot confirm it from here:
+      // the window shows it unverified rather than another account, a
+      // verified one included. Cloud authorization waits for this window's
+      // own verdict, which recovery asks for.
       if (
         outcome.kind === "network-error" &&
+        this.mainVerifiedSession?.token === inboundToken &&
         this.activeAttempt === null &&
         this.pendingSignIn === null &&
-        !this.hasVerifiedSession() &&
         this.currentProfile?.userId !== snapshot.profile.userId
       ) {
         if (this.currentBearer !== null) this.clearUiSession();
@@ -1414,6 +1420,36 @@ export class AuthService
         error: describeLogError(error),
       });
     }
+  }
+
+  /**
+   * {@link start} on the desktop. Before startup shows an identity it has not
+   * verified (a cached paint, or an unverified session), it reads main's
+   * session once, so a window opened while main holds another account
+   * verified never shows the credentials file's account first.
+   */
+  async startWithMainSession(
+    readMainSession: (() => Promise<DesktopAuthProjection>) | null,
+  ): Promise<void> {
+    this.readMainSession = readMainSession;
+    await this.start();
+  }
+
+  /** Main's session, read once before startup shows an unverified identity. */
+  private awaitMainSession(): Promise<void> {
+    const read = this.readMainSession;
+    if (read === null) return Promise.resolve();
+    this.mainSessionRead ??= read().then(
+      (projection) => {
+        this.observeMainSession(projection);
+      },
+      (error: unknown) => {
+        appLogger.warn("[auth] could not read main's session at startup", {
+          error: describeLogError(error),
+        });
+      },
+    );
+    return this.mainSessionRead;
   }
 
   async start(): Promise<void> {
@@ -1539,6 +1575,8 @@ export class AuthService
         // the app around that local plane instead of parking the user on the
         // sign-in page in front of their own data. Recovery stays armed and
         // upgrades this to a real signed-in session when authn returns.
+        await this.awaitMainSession();
+        if (this.shouldStopStartFlow(startGeneration)) return;
         this.applyUnverifiedSession(stored);
         this.scheduleSessionRecovery("startup:validate-network");
         return;
@@ -1592,6 +1630,12 @@ export class AuthService
     if (expiresAtMs !== null && expiresAtMs <= Date.now()) {
       return null;
     }
+    // Main holds another account verified: the file's account is not painted
+    // before this window verifies it.
+    await this.awaitMainSession();
+    if (this.shouldStopStartFlow(startGeneration)) return null;
+    const main = this.mainVerifiedSession;
+    if (main !== null && main.user.id !== stored.user.id) return null;
     const snapshot = await readProvisionalSessionSnapshot(
       this.runnerHost.secureStorage,
       stored.user.id,

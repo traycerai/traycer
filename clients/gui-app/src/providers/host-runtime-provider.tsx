@@ -66,6 +66,7 @@ import {
   runnerQueryKeys,
 } from "@/lib/query-keys/runner-mutation-keys";
 import { useRunnerHost } from "@/providers/use-runner-host";
+import { resolveDesktopWindowsBridge } from "@/lib/windows/desktop-capabilities";
 import { hostNameFromLabel } from "@/lib/host/host-name";
 
 export interface HostRuntimeBinding<Registry extends VersionedRpcRegistry> {
@@ -175,7 +176,9 @@ export interface TypedHostRuntime<Registry extends VersionedRpcRegistry> {
  *      the runner host from context.
  *   2. Build the messenger (`WsRpcClient` by default; tests inject mocks).
  *   3. Construct the shared `HostRuntime` with the services + messenger.
- *   4. `await auth.start()` to rehydrate any persisted token, then
+ *   4. `await auth.startWithMainSession()` to rehydrate any persisted token
+ *      (on the desktop, consulting main's session before showing one it
+ *      cannot verify), then
  *      `await directory.startSeeded()` to subscribe to local-host snapshots -
  *      the registry listing is left in flight rather than waited on, because
  *      nothing that paints reads it - then `runtime.start()` to wire auth /
@@ -547,7 +550,10 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
             hasCustomMessenger: messengerFactory !== null,
             hasRemoteFetcher: remoteFetcher !== null,
           });
-          await auth.start();
+          const desktop = resolveDesktopWindowsBridge(runnerHost);
+          await auth.startWithMainSession(
+            desktop === null ? null : () => desktop.authSession.get(),
+          );
           if (isDisposed()) {
             auth.dispose();
             activeRuntime.dispose();
