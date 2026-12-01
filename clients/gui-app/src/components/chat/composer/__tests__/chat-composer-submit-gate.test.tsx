@@ -569,6 +569,7 @@ describe("chat-composer submit gate (paused send diagnostics)", () => {
     const editorRef = createRef<ComposerPromptEditorHandle | null>();
     editorRef.current = editorHandle({ content: DIRTY, ready: true });
     return mountSubmitHookWith({
+      workspaceBlocked: false,
       taskId: "chat-paused",
       editorRef,
       onSubmitMessage: args.onSubmitMessage,
@@ -686,6 +687,7 @@ describe("chat-composer submit gate (paused send diagnostics)", () => {
     const editorRef = createRef<ComposerPromptEditorHandle | null>();
     editorRef.current = editorHandle({ content: EMPTY_DOC, ready: true });
     const { result } = mountSubmitHookWith({
+      workspaceBlocked: false,
       taskId: "chat-paused-empty",
       editorRef,
       onSubmitMessage: vi.fn(acceptSubmit),
@@ -750,6 +752,7 @@ describe("chat-composer submit gate (paused send notice)", () => {
   });
 
   function mountNotice(args: {
+    readonly workspaceBlocked: boolean;
     readonly content: JsonContent;
     readonly sendDisabled: boolean;
     readonly sendDisabledHint: string | null;
@@ -762,6 +765,7 @@ describe("chat-composer submit gate (paused send notice)", () => {
       taskId: "chat-notice",
       editorRef,
       onSubmitMessage,
+      workspaceBlocked: args.workspaceBlocked,
       sendDisabled: args.sendDisabled,
       sendDisabledHint: args.sendDisabledHint,
       modelSlug: args.modelSlug,
@@ -771,11 +775,19 @@ describe("chat-composer submit gate (paused send notice)", () => {
     return { ...mounted, onSubmitMessage };
   }
 
-  it("shows the existing hint once, under a stable id, for a blocked Enter", () => {
+  it.each([
+    { sendDisabled: true, workspaceBlocked: false, hint: HINT },
+    {
+      sendDisabled: false,
+      workspaceBlocked: true,
+      hint: "Link at least one folder to continue.",
+    },
+  ])("shows the existing hint once for blocked Enter: $hint", (block) => {
     const { result, onSubmitMessage } = mountNotice({
       content: DIRTY,
-      sendDisabled: true,
-      sendDisabledHint: HINT,
+      sendDisabled: block.sendDisabled,
+      workspaceBlocked: block.workspaceBlocked,
+      sendDisabledHint: block.hint,
       modelSlug: "claude-sonnet",
     });
 
@@ -784,14 +796,16 @@ describe("chat-composer submit gate (paused send notice)", () => {
     });
 
     expect(onSubmitMessage).not.toHaveBeenCalled();
-    expect(toast.info).toHaveBeenCalledTimes(1);
-    expect(toast.info).toHaveBeenCalledWith(HINT, { id: NOTICE_ID });
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith(block.hint, {
+      id: NOTICE_ID,
+    });
   });
 
   it("does not stack for repeats of the same blocked state, and re-arms once the window has passed", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-10-16T12:00:00Z"));
     const { result } = mountNotice({
+      workspaceBlocked: false,
       content: DIRTY,
       sendDisabled: true,
       sendDisabledHint: HINT,
@@ -818,6 +832,7 @@ describe("chat-composer submit gate (paused send notice)", () => {
 
   it("shows nothing for an empty draft, where there is no message to refuse", () => {
     const { result } = mountNotice({
+      workspaceBlocked: false,
       content: EMPTY_DOC,
       sendDisabled: true,
       sendDisabledHint: HINT,
@@ -833,6 +848,7 @@ describe("chat-composer submit gate (paused send notice)", () => {
 
   it("still shows the hint while the model catalog has not resolved a slug", () => {
     const { result, onSubmitMessage } = mountNotice({
+      workspaceBlocked: false,
       content: DIRTY,
       sendDisabled: true,
       sendDisabledHint: HINT,
@@ -850,6 +866,7 @@ describe("chat-composer submit gate (paused send notice)", () => {
 
   it("shows nothing for an empty draft while the model slug is unresolved", () => {
     const { result } = mountNotice({
+      workspaceBlocked: false,
       content: EMPTY_DOC,
       sendDisabled: true,
       sendDisabledHint: HINT,
@@ -865,6 +882,7 @@ describe("chat-composer submit gate (paused send notice)", () => {
 
   it("shows nothing when send is not disabled", () => {
     const { result, onSubmitMessage } = mountNotice({
+      workspaceBlocked: false,
       content: DIRTY,
       sendDisabled: false,
       sendDisabledHint: HINT,
@@ -881,6 +899,7 @@ describe("chat-composer submit gate (paused send notice)", () => {
 
   it("shows nothing when send is disabled but there is no hint to say", () => {
     const { result } = mountNotice({
+      workspaceBlocked: false,
       content: DIRTY,
       sendDisabled: true,
       sendDisabledHint: null,
@@ -903,6 +922,7 @@ function mountSubmitHook(args: {
   ) => boolean | Promise<boolean>;
 }) {
   return mountSubmitHookWith({
+    workspaceBlocked: false,
     ...args,
     sendDisabled: false,
     sendDisabledHint: null,
@@ -913,6 +933,7 @@ function mountSubmitHook(args: {
 }
 
 function mountSubmitHookWith(args: {
+  readonly workspaceBlocked: boolean;
   readonly taskId: string;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly onSubmitMessage: (
@@ -962,7 +983,7 @@ function mountSubmitHookWith(args: {
         hasPendingApprovals: false,
         sendDisabled: args.sendDisabled,
         sendDisabledHint: args.sendDisabledHint,
-        workspaceBlocked: false,
+        workspaceBlocked: args.workspaceBlocked,
         imagesUnsupported: false,
         attachmentPreparationPending: false,
         onSubmitMessage: args.onSubmitMessage,
