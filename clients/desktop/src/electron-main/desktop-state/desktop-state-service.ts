@@ -45,6 +45,7 @@ import type {
 import { parseJsonValue } from "../../ipc-contracts/window-state-parsers";
 import { syncDirectory, writeFileDurably } from "../app/durable-file-write";
 import { DRAFT_IMAGES_DIRECTORY_NAME } from "../draft-images/draft-image-store";
+import { UNDELIVERED_SENDS_CLEARED_BY_STORE } from "./undelivered-sends-store";
 
 export const DESKTOP_STATE_DIRECTORY_NAME = "desktop-state";
 
@@ -1592,6 +1593,40 @@ export class DesktopStateService {
     };
   }
 
+  /**
+   * The ledger's clear state for a store kept outside the routes: the live
+   * clear revision, the generation a file is written under and the cutoff
+   * below which a file is cleared. `null` until the ledger is read.
+   */
+  clearFence(): {
+    readonly revision: number;
+    readonly generation: number;
+    readonly cutoff: number;
+  } | null {
+    if (!this.loadDone || this.ledger.blocked) return null;
+    return {
+      revision: this.clearRevision,
+      generation: this.ledger.cutoffs.clearGeneration,
+      cutoff: this.ledger.cutoffs.clearCutoff,
+    };
+  }
+
+  /**
+   * Retire the import key of a store kept outside the routes, once its own
+   * file holds the import: the ledger then answers that store's import once,
+   * across a clear and a lost file, as it does a route's.
+   */
+  retireImportKey(key: string): void {
+    if (this.ledger.retired.has(key)) return;
+    this.retireInMemory([key]);
+    this.runTurn(() => this.flushLedger());
+  }
+
+  /** Retired in memory, owed or not; the store's own file mark covers owed. */
+  importKeyRetired(key: string): boolean {
+    return this.ledger.retired.has(key);
+  }
+
   /** A routed key's route, or `null` for a key that is not routed. */
   routeOf(key: string): DesktopStateRoute | null {
     return this.routesByKey.get(key) ?? null;
@@ -2270,10 +2305,13 @@ export class DesktopStateService {
         cause: error,
       });
     }
-    // The draft image folder is not a record and has its own clear.
+    // The draft image folder and the undelivered sends are not records here;
+    // each has its own clear.
     return names.filter(
       (name) =>
-        name !== IMPORT_FILE_NAME && name !== DRAFT_IMAGES_DIRECTORY_NAME,
+        name !== IMPORT_FILE_NAME &&
+        name !== DRAFT_IMAGES_DIRECTORY_NAME &&
+        !UNDELIVERED_SENDS_CLEARED_BY_STORE.has(name),
     );
   }
 

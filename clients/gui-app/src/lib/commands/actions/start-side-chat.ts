@@ -24,7 +24,10 @@ import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutatio
 import { paneTabRefs } from "@/stores/epics/canvas/actions";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
-import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import {
+  registerInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
 
 import {
   openCreatedChatWhenProjected,
@@ -88,7 +91,11 @@ export interface StartSideChatArgs {
   readonly onHistoryUnavailable: (reason: RecoverableForkFailure) => void;
 }
 
-export function startSideChat(args: StartSideChatArgs): CancelFn {
+/**
+ * Starts the side chat, or answers `null` when its message could not be
+ * saved: nothing is created then, and the composer keeps its draft.
+ */
+export function startSideChat(args: StartSideChatArgs): CancelFn | null {
   const chatId = uuidv4();
   const messageId = uuidv4();
   const clientActionId = uuidv4();
@@ -104,8 +111,9 @@ export function startSideChat(args: StartSideChatArgs): CancelFn {
     userId: args.userId,
     epicId: args.epicId,
   };
-  if (hasMessage) {
-    useInitialChatHandoffStore.getState().register({
+  if (
+    hasMessage &&
+    !registerInitialChatHandoff({
       ...scope,
       chatId,
       content: args.content,
@@ -115,7 +123,9 @@ export function startSideChat(args: StartSideChatArgs): CancelFn {
       messageId,
       clientActionId,
       createdAt: now,
-    });
+    })
+  ) {
+    return null;
   }
   const initialMessage: CreateChatInitialMessageV14 | null = hasMessage
     ? {

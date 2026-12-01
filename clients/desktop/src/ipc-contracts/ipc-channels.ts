@@ -703,6 +703,8 @@ export const RunnerHostEvent = {
   // windows bound to that account.
   desktopStateChange: "runnerHost:event:desktopState:change",
   desktopStateAdmission: "runnerHost:event:desktopState:admission",
+  // Keys of the undelivered sends another window or main changed.
+  undeliveredSendsChange: "runnerHost:event:undeliveredSends:change",
   // Selection-authority broadcasts. THREE kinds, each emission carrying its
   // own unique authority revision, so one high-water mark per client totally
   // orders all three (see `selection-authority-ipc.ts`).
@@ -752,6 +754,10 @@ export const RunnerHostSync = {
   // Whether this build can save a recording of the music: true only in dev and
   // staging. Elsewhere the recording channels are not registered at all.
   soundtrackRecordingAvailable: "runnerHost:sync:soundtrackRecordingAvailable",
+  // The desktop's only copy of a message sent before it was delivered
+  // (`undelivered-sends-store.ts`): every read and write is one synchronous
+  // call, answered once the change is on disk.
+  undeliveredSends: "runnerHost:sync:undeliveredSends",
 } as const;
 
 type RunnerHostInvokeChannel =
