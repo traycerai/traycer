@@ -31,9 +31,13 @@ let closers: Array<() => void> = [];
 /**
  * Main's own composition, no window: a real token source whose held token
  * ends `endsInMs` from now, main's inventory stream to this computer's host
- * over it, and main's renewals for that host.
+ * over it, and main's renewals for that host. Each mint answers a new bearer
+ * ending at `mintedEnd(heldEndsAt)`.
  */
-async function mainWithOpenInventory(endsInMs: number): Promise<{
+async function mainWithOpenInventory(
+  endsInMs: number,
+  mintedEnd: (heldEndsAt: number) => number,
+): Promise<{
   readonly heldEndsAt: number;
   readonly tokens: HostTokenSource;
   readonly socket: FakeNativeWebSocket;
@@ -43,6 +47,7 @@ async function mainWithOpenInventory(endsInMs: number): Promise<{
   const provider = newProvider();
   signIn(provider, USER_A, SIGN_IN_TOKEN);
   const mintedFor: string[] = [];
+  const heldEndsAt = Date.now() + endsInMs;
   const tokens = createHostTokenSource({
     persistence: createMemoryHostTokenPersistence(),
     mint: (hostId) => {
@@ -51,7 +56,7 @@ async function mainWithOpenInventory(endsInMs: number): Promise<{
         kind: "ok",
         token: {
           token: `renewed-host-token-${mintedFor.length}`,
-          expiresAtMs: Date.now() + 60 * 60_000,
+          expiresAtMs: mintedEnd(heldEndsAt),
         },
       });
     },
@@ -59,7 +64,6 @@ async function mainWithOpenInventory(endsInMs: number): Promise<{
     now: () => Date.now(),
   });
   await tokens.whenLoaded();
-  const heldEndsAt = Date.now() + endsInMs;
   await tokens.adopt(
     USER_A,
     HOST.hostId,
@@ -170,7 +174,10 @@ describe("main's host-token renewal ahead of exp", () => {
   });
 
   it("puts a renewed token on main's open stream in place before the held one ends, and again on wake", async () => {
-    const main = await mainWithOpenInventory(LEAD_MS + 10 * 60_000);
+    const main = await mainWithOpenInventory(
+      LEAD_MS + 10 * 60_000,
+      () => Date.now() + 60 * 60_000,
+    );
     // A computer main holds no connection to: its token is bought when it
     // is next opened, however close its end.
     await main.tokens.adopt(
@@ -210,5 +217,30 @@ describe("main's host-token renewal ahead of exp", () => {
     );
 
     expect(main.mintedFor).toEqual([HOST.hostId, HOST.hostId]);
+  });
+
+  it("renews a token authn cannot extend once per cooldown, and puts each mint on the stream once", async () => {
+    // Capped by the sign-in's end: every mint is a new bearer with the
+    // held token's own end, still inside the lead.
+    const main = await mainWithOpenInventory(
+      LEAD_MS + 10 * 60_000,
+      (heldEndsAt) => heldEndsAt,
+    );
+
+    await vi.advanceTimersByTimeAsync(main.heldEndsAt - LEAD_MS - Date.now());
+    expect(main.mintedFor).toEqual([HOST.hostId]);
+    expect(credentialUpdates(main.socket)).toEqual(["renewed-host-token-1"]);
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(main.mintedFor).toEqual([HOST.hostId]);
+    expect(credentialUpdates(main.socket)).toEqual(["renewed-host-token-1"]);
+
+    // The cooldown ends at 60 s; the renewal it frees runs on the next tick.
+    await vi.advanceTimersByTimeAsync(2);
+    expect(main.mintedFor).toEqual([HOST.hostId, HOST.hostId]);
+    expect(credentialUpdates(main.socket)).toEqual([
+      "renewed-host-token-1",
+      "renewed-host-token-2",
+    ]);
   });
 });

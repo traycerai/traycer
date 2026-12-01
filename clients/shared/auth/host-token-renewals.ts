@@ -14,7 +14,8 @@
  * change, so an unrelated change never pushes it back. A host is tried again
  * no sooner than `DEFAULT_REFRESH_MIN_DELAY_MS` after its own last attempt,
  * counted by a timer (elapsed time), so a wall clock set back does not
- * stretch it.
+ * stretch it, and for as long as the token's end has not moved, whatever
+ * bearer authn answered.
  * A token already past its end is left to the reactive recovery: the host has
  * closed its connections, so a renewal here would only retry forever.
  */
@@ -45,12 +46,14 @@ export interface HostTokenRenewalDeps {
 /** Starts renewing; returns the stop. Every change of who or what is open re-arms. */
 export function startHostTokenRenewals(deps: HostTokenRenewalDeps): () => void {
   const { tokens } = deps;
-  // Per person and host id, after an attempt: the token it was to replace,
-  // and the cancel of its cooldown. A host cools only while it still holds
-  // that token; a renewed one is due by its own end.
+  // Per person and host id, after an attempt: the end of the token it was to
+  // replace, and the cancel of its cooldown. A host cools while its held
+  // token, whatever its bearer, ends no later: authn may answer a new bearer
+  // with the same end (capped by the sign-in's), which is no renewal. One
+  // that ends later is due by its own end.
   const cooling = new Map<
     string,
-    { readonly token: string; readonly cancel: () => void }
+    { readonly end: number; readonly cancel: () => void }
   >();
   const keyOf = (userId: string, hostId: string): string =>
     `${userId}\u0000${hostId}`;
@@ -66,7 +69,7 @@ export function startHostTokenRenewals(deps: HostTokenRenewalDeps): () => void {
       if (
         held === null ||
         held.expiresAtMs <= now ||
-        cooling.get(keyOf(userId, hostId))?.token === held.token
+        held.expiresAtMs <= (cooling.get(keyOf(userId, hostId))?.end ?? -1)
       )
         continue;
       at.set(hostId, held.expiresAtMs - DEFAULT_REFRESH_LEAD_MS);
@@ -101,15 +104,15 @@ export function startHostTokenRenewals(deps: HostTokenRenewalDeps): () => void {
       .map(([hostId]) => hostId);
     for (const hostId of due) {
       const key = keyOf(userId, hostId);
-      const token = tokens.current(userId, hostId)?.token;
-      if (token === undefined) continue;
+      const end = tokens.current(userId, hostId)?.expiresAtMs;
+      if (end === undefined) continue;
       cooling.get(key)?.cancel();
       const handle = setTimeout(() => {
         cooling.delete(key);
         arm();
       }, DEFAULT_REFRESH_MIN_DELAY_MS);
       cooling.set(key, {
-        token,
+        end,
         cancel: () => {
           clearTimeout(handle);
         },
