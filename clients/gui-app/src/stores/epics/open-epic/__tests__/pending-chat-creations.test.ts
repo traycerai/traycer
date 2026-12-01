@@ -73,7 +73,7 @@ function chatsSlice(entries: readonly ChatProjection[]): ChatsSlice {
 }
 
 describe("chatProjectionFromPendingCreation", () => {
-  it("projects the submitted facts, with settings null and both timestamps at createdAt", () => {
+  it("projects the submitted facts, with settings null, both timestamps at createdAt and no kind the host has not stated", () => {
     const projection = chatProjectionFromPendingCreation(
       retained({
         pending: pendingCreation({
@@ -102,7 +102,6 @@ describe("chatProjectionFromPendingCreation", () => {
       docResident: false,
       settings: null,
       archivedAt: null,
-      chatKind: "bot",
     });
   });
 });

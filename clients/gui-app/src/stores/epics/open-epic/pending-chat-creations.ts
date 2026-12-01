@@ -127,11 +127,9 @@ export function chatProjectionFromPendingCreation(
     docResident: false,
     settings: null,
     archivedAt: null,
-    // The kind the host stamps on a person's `epic.createChat` that opens no
-    // thread, so a person's copy of a chat reads as a bot before its record
-    // lands. An artifact's chat, which the host leaves unstamped, still reads
-    // as the artifact's: that rule comes before the kind.
-    ...(retained.pending.thread === undefined ? { chatKind: "bot" } : {}),
+    // No kind: only the host states one, and a store that cannot hold it
+    // leaves the chat unlabelled, so the stand-in reads by its parent alone
+    // until its record lands.
     ...pendingThreadFacts(retained.pending.thread),
   };
 }

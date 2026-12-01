@@ -533,9 +533,12 @@ describe("the thread plus", () => {
 });
 
 describe("a thread the task's chat store cannot hold yet", () => {
-  it("says so in one sentence and leaves no tab, no thread row and no held click", async () => {
+  it("says so in one sentence with nothing to report, and leaves no tab, no thread row and no held click", async () => {
     const app = await boot("store-not-ready");
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    const { useDesktopDialogStore } =
+      await import("@/stores/dialogs/desktop-dialog-store");
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
     const { toast } = await import("sonner");
     vi.mocked(toast.error).mockClear();
 
@@ -543,8 +546,8 @@ describe("a thread the task's chat store cannot hold yet", () => {
     await settle();
 
     expect(app.createChatRequests).toHaveLength(1);
-    expect(vi.mocked(toast.error).mock.calls.map((call) => call[0])).toEqual([
-      "This task can't hold threads yet.",
+    expect(vi.mocked(toast.error).mock.calls).toEqual([
+      ["This task can't hold threads yet."],
     ]);
     expect(app.chatTabIds()).toEqual([]);
     expect(app.taskChatIds()).toEqual([BOT_ID]);

@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 import type {
   CreateChatRequestV16,
@@ -21,10 +22,7 @@ import {
 import type { NegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
-import {
-  toastFromHostError,
-  toastFromHostErrorWithDetail,
-} from "@/lib/host-error-toast";
+import { toastFromHostErrorWithDetail } from "@/lib/host-error-toast";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import { queryClient } from "@/lib/query-client";
 import { reportEpicCreateRefusal } from "@/lib/epics/report-epic-create-refusal";
@@ -447,9 +445,9 @@ function sendTaskChatCreate(input: {
       clearPendingChatCreation(taskId, chatId);
       const hostError = toHostRpcError(error, "epic.createChat");
       // Only a thread meets it: the host refuses a thread origin its store
-      // has no column for, and writes nothing.
+      // has no column for, and writes nothing. Expected, so nothing to report.
       if (hostError.code === "CHAT_STORE_FEATURE_UNAVAILABLE") {
-        toastFromHostError(hostError, THREADS_NOT_YET_HELD_MESSAGE);
+        toast.error(THREADS_NOT_YET_HELD_MESSAGE);
         return;
       }
       toastFromHostErrorWithDetail(hostError, input.failure);
