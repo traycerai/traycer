@@ -1,7 +1,6 @@
 import type {
   AccountCredentialDeletion,
   CredentialsMigrationOutcome,
-  CredentialRemovalNotice,
   ITokenStore,
   StoredAuthTokens,
   StoredCredentials,
@@ -99,13 +98,21 @@ export class AuthTokenStore {
   }
 
   /** Explicit sign-out of one account. One backing operation, under the lock. */
-  deleteIfAccount(accountId: string): Promise<AccountCredentialDeletion> {
-    return this.enqueue(() => this.tokenStore.deleteIfAccount(accountId));
+  deleteIfAccount(
+    accountId: string,
+    pendingToken: string | null,
+  ): Promise<AccountCredentialDeletion> {
+    return this.enqueue(
+      () =>
+        (pendingToken === null
+          ? undefined
+          : this.tokenStore.cancelPendingSignIn?.(accountId, pendingToken)) ??
+        this.tokenStore.deleteIfAccount(accountId),
+    );
   }
 
-  /** The removal main already observed. Reads do not join the mutation chain. */
-  consumeCredentialRemoval(): Promise<CredentialRemovalNotice> {
-    return this.tokenStore.consumeCredentialRemoval();
+  get retiresAccountsInMain(): boolean {
+    return this.tokenStore.retiresAccountsInMain === true;
   }
 
   /** Owned-watcher change subscription. */

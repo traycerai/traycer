@@ -277,33 +277,6 @@ export interface DesktopStateClearResult {
 }
 
 /**
- * This window retired `accountId`: an explicit sign-out or a dead credential,
- * never a failed attempt. The main process deletes the account's records and
- * ends its admission if it is current.
- */
-export interface DesktopStateRetireAccountRequest {
-  readonly requestId: string;
-  readonly accountId: string;
-  /** Captured before the outcome's await. `0` is a credential that never committed. */
-  readonly credentialVersion: number;
-}
-
-/**
- * Retire the account a locked removal named. The token is the bearer the
- * removal took, so a newer credential of the same account is not ended.
- */
-export interface DesktopStateRetireRemovedCredentialRequest {
-  readonly requestId: string;
-  readonly accountId: string;
-  readonly token: string;
-}
-
-/** Fence one pending bearer. Does not end a committed session. */
-export interface DesktopStateFenceCredentialRequest {
-  readonly token: string;
-}
-
-/**
  * Pushed to windows after every applied change. `requestId` is the request
  * that caused it, or `null` for a change the main process made itself.
  * `record` and `cleared` for a delete or a clear are sent when it is

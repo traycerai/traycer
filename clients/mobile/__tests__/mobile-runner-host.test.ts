@@ -13,6 +13,8 @@ import type {
   StoredCredentials,
   SystemSuspendCause,
 } from "@traycer-clients/shared/platform/runner-host";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import { AuthService } from "@/lib/auth/auth-service";
 import { MobileRunnerHost, type FleetHostRow } from "../src/mobile-runner-host";
 import { MobileSandboxArtifacts } from "../src/sandbox-artifacts-plugin";
 import {
@@ -746,6 +748,50 @@ describe("MobileRunnerHost", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("signs out from phone storage without a desktop acknowledgment", async () => {
+    const host = runner(null);
+    const service = new AuthService({ runnerHost: host });
+    const user = createAuthenticatedUserFixture(undefined);
+    const { id, email, name } = user.user;
+    if (email === null || name === null) {
+      throw new Error("The sign-out fixture requires a name and email.");
+    }
+    try {
+      await host.tokenStore.signIn(
+        { token: "mobile-a-token", refreshToken: "mobile-a-refresh" },
+        { id, email, name },
+      );
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(() =>
+          Promise.resolve(
+            new Response(JSON.stringify(user), {
+              status: 200,
+              headers: {
+                "x-traycer-user-record-version": "2.0",
+              },
+            }),
+          ),
+        ),
+      );
+      await service.start();
+
+      expect(service.getCurrentSessionSnapshot().token).toBe("mobile-a-token");
+      await expect(service.signOut()).resolves.toBe(true);
+      expect(service.getCurrentSessionSnapshot()).toMatchObject({
+        status: "signed-out",
+        token: null,
+      });
+      expect(await host.tokenStore.get()).toBeNull();
+      expect(nativeMocks.storage.has("traycer.credentials")).toBe(false);
+      expect(nativeMocks.storageRemove).toHaveBeenCalledWith({
+        key: "traycer.credentials",
+      });
+    } finally {
+      service.dispose();
+    }
   });
 
   it("sends each bot setup write through native HTTP with redirects disabled", async () => {

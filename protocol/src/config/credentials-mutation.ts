@@ -1,6 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readFile, unlink } from "node:fs/promises";
-import { readCredentialsFile, type StoredCredentials } from "./credentials";
+import {
+  inspectCredentialsFile,
+  readCredentialsFile,
+  type StoredCredentials,
+} from "./credentials";
 import {
   credentialsWrite,
   errorCode,
@@ -221,8 +225,7 @@ export interface CredentialsMutationStore {
    * reports an empty file. The deleted branch names the pair the lock removed.
    */
   signOutIfAccount(
-    accountId: string,
-    signal: AbortSignal | null,
+    options: AccountSignOutOptions,
   ): Promise<AccountSignOutResult>;
   /**
    * Completes any pending quarantined conditional deletes (see
@@ -273,16 +276,44 @@ export interface CredentialsMutationStore {
   dispose(): void;
 }
 
+export interface CredentialsStoreObservation {
+  readonly kind: "absent" | "present" | "unavailable";
+  readonly file: StoredCredentials | null;
+  readonly served: StoredCredentials | null;
+}
+
+export interface SignInFileChange {
+  readonly saved: StoredCredentials;
+  readonly displaced: StoredCredentials | null;
+}
+
+export interface ObservableCredentialsMutationStore extends CredentialsMutationStore {
+  observe(): Promise<CredentialsStoreObservation>;
+  signInObserved(
+    credentials: StoredCredentials,
+    onSaved: (change: SignInFileChange) => void,
+  ): Promise<MutationResult>;
+}
+
+interface AccountSignOutOptions {
+  readonly accountId: string | null;
+  readonly pendingSignIn: SignInFileChange | null;
+  readonly signal: AbortSignal | null;
+  readonly onRemoved: (removed: RemovedAccountCredentials) => void;
+}
+
+export interface RemovedAccountCredentials {
+  readonly accountId: string;
+  readonly token: string;
+  readonly legacyEmail: string;
+}
+
 /**
  * Explicit sign-out of one account, decided inside the file lock.
  * `failed` is a commit that did not land; the file is unchanged.
  */
 export type AccountSignOutResult =
-  | {
-      readonly kind: "deleted";
-      readonly accountId: string;
-      readonly token: string;
-    }
+  | ({ readonly kind: "deleted" } & RemovedAccountCredentials)
   | { readonly kind: "kept"; readonly credentials: StoredCredentials }
   | { readonly kind: "absent" }
   | { readonly kind: "failed" };
@@ -584,7 +615,7 @@ async function clearSpentBaseMarker(credentialsPath: string): Promise<void> {
 
 export function createCredentialsMutationStore(
   options: CredentialsMutationStoreOptions,
-): CredentialsMutationStore {
+): ObservableCredentialsMutationStore {
   const { paths, refresh } = options;
   const reserve = new CredentialsReserve(
     paths.credentialsPath,
@@ -954,7 +985,9 @@ export function createCredentialsMutationStore(
   }
 
   async function read(): Promise<StoredCredentials | null> {
-    const result = await readWithOverlay();
+    const result = await readWithOverlay(
+      await readCredentialsFile(paths.credentialsPath),
+    );
     if (result === null) return null;
     // Quarantine suppression: a pair whose conditional delete was requested
     // but has not provably landed is NEVER served — to this process or,
@@ -965,8 +998,26 @@ export function createCredentialsMutationStore(
     return result;
   }
 
-  async function readWithOverlay(): Promise<StoredCredentials | null> {
-    const file = await readCredentialsFile(paths.credentialsPath);
+  async function observe(): Promise<CredentialsStoreObservation> {
+    const contents = await inspectCredentialsFile(paths.credentialsPath);
+    if (contents.kind === "malformed") {
+      return { kind: "unavailable", file: null, served: null };
+    }
+    const file = contents.kind === "present" ? contents.credentials : null;
+    const served = await readWithOverlay(file);
+    const quarantined = await readQuarantinedDigests(qPath);
+    if (
+      (file !== null && quarantined.has(digestToken(file.token))) ||
+      (served !== null && quarantined.has(digestToken(served.token)))
+    ) {
+      return { kind: "unavailable", file: null, served: null };
+    }
+    return { kind: contents.kind, file, served };
+  }
+
+  async function readWithOverlay(
+    file: StoredCredentials | null,
+  ): Promise<StoredCredentials | null> {
     const p = pending;
     if (p === null) return file;
     if (p.kind === "pair") {
@@ -1132,10 +1183,11 @@ export function createCredentialsMutationStore(
     );
   }
 
-  async function signIn(
+  async function writeSignIn(
     credentials: StoredCredentials,
     preserveRefreshTokenIfBlank: boolean,
     signal: AbortSignal | null,
+    onSaved: ((change: SignInFileChange) => void) | null,
   ): Promise<MutationResult> {
     return runMutation(
       signal,
@@ -1156,6 +1208,8 @@ export function createCredentialsMutationStore(
           file.user.id !== credentials.user.id
             ? credentials
             : { ...credentials, refreshToken: file.refreshToken };
+        const displaced =
+          onSaved === null ? null : await restorableDisplacedPair(file);
         const commit = await commitMutation({
           paths: commitPaths,
           op: "signIn",
@@ -1168,6 +1222,7 @@ export function createCredentialsMutationStore(
         // session wholesale, so any spent-base marker is an orphan - clear it
         // rather than leave it to lazy cleanup.
         if (commit.kind === "committed") {
+          onSaved?.({ saved: resolved, displaced });
           await clearSpentBaseMarker(paths.credentialsPath);
           return { outcome: "applied", credentials: resolved, rejection: null };
         }
@@ -1178,6 +1233,15 @@ export function createCredentialsMutationStore(
         };
       },
     );
+  }
+
+  async function restorableDisplacedPair(
+    file: StoredCredentials | null,
+  ): Promise<StoredCredentials | null> {
+    if (file === null) return null;
+    const marker = await readSpentBaseMarker(paths.credentialsPath);
+    if (marker?.spentTokenDigest === digestToken(file.token)) return null;
+    return file;
   }
 
   async function signOut(signal: AbortSignal | null): Promise<MutationResult> {
@@ -1258,54 +1322,78 @@ export function createCredentialsMutationStore(
   }
 
   async function signOutIfAccount(
-    accountId: string,
-    signal: AbortSignal | null,
+    options: AccountSignOutOptions,
   ): Promise<AccountSignOutResult> {
-    // Written only inside the lock. An outer `let` assigned from that callback
-    // stays at its initializer for control-flow narrowing, so the decision the
-    // lock captured is a property read, not a narrowed binding.
+    const { accountId, pendingSignIn, signal, onRemoved } = options;
     const captured: { decision: AccountSignOutResult | null } = {
       decision: null,
     };
     const result = await runMutation(
       signal,
       true,
-      // See the durable pair even when a conditional delete has quarantined
-      // it: an explicit sign-out of that account has to remove it.
+      // The explicit operation must be able to remove a quarantined pair.
       true,
       false,
       async ({ state, file }): Promise<MutationBodyResult> => {
-        if (file === null) {
+        if (file === null && accountId !== null) {
           captured.decision = { kind: "absent" };
           return { outcome: "deleted", credentials: null, rejection: null };
         }
-        if (file.user.id !== accountId) {
+        if (file !== null && accountId !== null && file.user.id !== accountId) {
           captured.decision = { kind: "kept", credentials: file };
           return { outcome: "superseded", credentials: file, rejection: null };
         }
-        const removed = { accountId: file.user.id, token: file.token };
+        // A rotated pair for the same account can still be signed out.
+        // Restoration requires the exact pair written by the canceled save.
+        const displaced =
+          file !== null &&
+          pendingSignIn !== null &&
+          digestCredentials(pendingSignIn.saved) === digestCredentials(file)
+            ? pendingSignIn.displaced
+            : null;
+        const restored =
+          displaced !== null && displaced.user.id !== accountId
+            ? displaced
+            : null;
         const commit = await commitMutation({
           paths: commitPaths,
-          op: "signOut",
-          target: { kind: "delete" },
+          op: restored === null ? "signOut" : "signIn",
+          target:
+            restored === null
+              ? { kind: "delete" }
+              : { kind: "write", credentials: restored },
           currentState: state,
         });
-        if (commit.kind === "committed") {
-          await clearSpentBaseMarker(paths.credentialsPath);
-          captured.decision = {
-            kind: "deleted",
-            accountId: removed.accountId,
-            token: removed.token,
+        if (commit.kind !== "committed") {
+          captured.decision = { kind: "failed" };
+          return {
+            outcome: "commit-failed",
+            credentials: null,
+            rejection: null,
           };
-          return { outcome: "deleted", credentials: null, rejection: null };
         }
-        captured.decision = { kind: "failed" };
-        return { outcome: "commit-failed", credentials: null, rejection: null };
+        if (restored !== null) {
+          captured.decision = { kind: "kept", credentials: restored };
+        } else if (file !== null) {
+          const removed: RemovedAccountCredentials = {
+            accountId: file.user.id,
+            token: file.token,
+            legacyEmail: file.user.email,
+          };
+          captured.decision = { kind: "deleted", ...removed };
+          onRemoved(removed);
+        } else {
+          captured.decision = { kind: "absent" };
+        }
+        await clearSpentBaseMarker(paths.credentialsPath);
+        return {
+          outcome: restored === null ? "deleted" : "applied",
+          credentials: restored,
+          rejection: null,
+        };
       },
     );
     if (captured.decision !== null) return captured.decision;
-    // The body never ran (lock busy, or a pending continuation). A deleted
-    // outcome with no captured pair is an empty file.
     if (result.outcome === "deleted") return { kind: "absent" };
     return { kind: "failed" };
   }
@@ -1592,8 +1680,12 @@ export function createCredentialsMutationStore(
 
   return {
     read,
+    observe,
     rotate,
-    signIn,
+    signIn: (credentials, preserveRefreshTokenIfBlank, signal) =>
+      writeSignIn(credentials, preserveRefreshTokenIfBlank, signal, null),
+    signInObserved: (credentials, onSaved) =>
+      writeSignIn(credentials, false, null, onSaved),
     signOut,
     signOutIfToken,
     signOutIfAccount,

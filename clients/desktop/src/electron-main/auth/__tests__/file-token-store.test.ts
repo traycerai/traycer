@@ -322,11 +322,11 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     ];
     let failRead = false;
     const mutationStore = {
-      read: async () => {
+      observe: async () => {
         if (failRead) throw new Error("credential read unavailable");
-        return null;
+        return { kind: "absent", file: null, served: null } as const;
       },
-      signIn: async (credentials: StoredCredentials) => {
+      signInObserved: async (credentials: StoredCredentials) => {
         const next = outcomes.shift();
         if (next === "disk-full") {
           return {

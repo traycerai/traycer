@@ -25,7 +25,6 @@ import {
   deleteNamedPersistedBucket,
   type PersistLifecycleStore,
 } from "@/lib/persist/zustand-persist-lifecycle";
-import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import {
   admitsLocalPlane,
   useAuthStore,
@@ -110,8 +109,8 @@ const ACCOUNT_STORES: readonly AccountStore[] = [
  * interactive attempt is in flight, or the window signed out without naming
  * an account. Otherwise the account to bind (`null` for none). `retired` is
  * the display of a session that already ended: it rebinds, and on the web
- * and the phone it deletes that account's buckets. It does not ask the
- * desktop main process. The named retirement command did that.
+ * and the phone it deletes that account's buckets. Desktop main owns the
+ * durable deletion and publishes its completed retirement.
  */
 type AccountProjection =
   | { readonly kind: "held" }
@@ -226,11 +225,9 @@ function rebindAccount(
  * of its own. Every rebinding is heard whole before the next projection: the
  * stores go back to their defaults at once and move to the new account's
  * bucket, or the signed-out one. A sign-out's records are deleted by the
- * named retirement command, which asks the main process and cannot throw
- * into the auth update. This edge only rebinds. On the web and the phone the
- * stores' own buckets go with that same command, the old email-named ones
- * included. On the desktop the stores run in memory until the main process's
- * admission and this window's account agree and that admission's records
+ * credential owner. This edge rebinds the stores and handles local buckets,
+ * including the old email-named ones. On the desktop the stores run in memory
+ * until the main process's admission and this window's account agree and that admission's records
  * install. An install replaces what the stores held in memory, and a reset
  * (the two stopped agreeing, a clear, or a retirement of the account) puts
  * them back to their defaults; neither writes anything.
@@ -249,13 +246,14 @@ export function startAccountPreferenceEdge(input: {
   let started = false;
   const hear = (state: AuthState): void => {
     const bound = boundAccountPreferences();
-    // The named command deleted this account while the window was still on
-    // it. The committed sign-out is display; this is the leave it completes.
+    // Main retired this account while the window was still on it. The
+    // committed sign-out finishes leaving its local preferences.
     if (
       state.status === "signed-out" &&
+      state.signedOutCause === "retired" &&
       state.namedRetirementAccountId === null &&
       bound !== null &&
-      locallyRetiredAccounts.has(bound.accountId)
+      locallyRetiredAccounts.delete(bound.accountId)
     ) {
       leaveNamedAccount(bound, started, input.onLaterEdge);
       return;
@@ -283,39 +281,41 @@ export function startAccountPreferenceEdge(input: {
  * Local half of a named retirement. Deletes that account's staging bucket
  * whether or not it is the mounted one. When this window is still on the
  * account, the stores go back to defaults and stay on its key. When it is
- * not, they leave the account. Desktop record deletion is the caller's IPC.
+ * not, they leave the account. Desktop main owns the durable record deletion.
  */
-export function releaseRetiredAccountLocally(accountId: string): void {
+export function releaseRetiredAccountLocally(
+  target: AccountPreferenceTarget,
+): void {
+  const { accountId } = target;
+  const bound = boundAccountPreferences();
+  const sameAccount = bound?.accountId === accountId;
+  const legacyEmail =
+    target.legacyEmail ?? (sameAccount ? bound.legacyEmail : null);
+  forgetDepartingBuckets({ accountId, legacyEmail });
   locallyRetiredAccounts.add(accountId);
   emitNamedAccountRetirement(accountId);
-  try {
-    deleteNamedPersistedBucket(worktreeIntentStagingKey(accountId));
-  } catch (error) {
-    // A storage fault here must not skip the sign-out publication.
-    console.error("could not delete the retired staging bucket", error);
+  const stagingKeys = [worktreeIntentStagingKey(accountId)];
+  if (legacyEmail !== null && legacyEmail !== accountId) {
+    stagingKeys.push(worktreeIntentStagingKey(legacyEmail));
   }
-  const bound = boundAccountPreferences();
-  if (bound?.accountId !== accountId) return;
+  for (const key of stagingKeys) {
+    try {
+      deleteNamedPersistedBucket(key);
+    } catch (error) {
+      console.error("could not delete the retired staging bucket", error);
+    }
+  }
+  if (!sameAccount) return;
   const state = useAuthStore.getState();
   const still =
     state.profile?.userId === accountId && admitsLocalPlane(state.status);
   if (still) {
-    forgetAccountPreferenceBuckets(bound);
     resetAccountPreferenceStores(() => {
       for (const store of ACCOUNT_STORES) store.reset();
     });
-    const stagingKey = worktreeIntentStagingKey(accountId);
-    if (
-      useWorktreeIntentStagingStore.persist.getOptions().name === stagingKey
-    ) {
-      useWorktreeIntentStagingStore.setState(
-        useWorktreeIntentStagingStore.getInitialState(),
-      );
-    }
     return;
   }
   if (accountPreferencesServedByMainProcess()) {
-    forgetAccountPreferenceBuckets(bound);
     bindAccountPreferences(null);
     for (const store of ACCOUNT_STORES) store.retarget(null);
   } else {

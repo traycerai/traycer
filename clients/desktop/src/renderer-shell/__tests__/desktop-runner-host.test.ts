@@ -310,7 +310,6 @@ function buildFakeBridge(
             token: removed.token,
           };
         },
-        consumeCredentialRemoval: async () => ({ kind: "none" as const }),
         subscribe: () => ({ dispose: () => undefined }),
         migrateLegacyCredentials: async () => "identity-unknown" as const,
       };
@@ -597,15 +596,6 @@ function buildFakeBridge(
         throw new Error("not used by the runner host");
       },
       loadAccount: async () => {
-        throw new Error("not used by the runner host");
-      },
-      retireAccount: async () => {
-        throw new Error("not used by the runner host");
-      },
-      retireRemovedCredential: async () => {
-        throw new Error("not used by the runner host");
-      },
-      fenceCredentialToken: async () => {
         throw new Error("not used by the runner host");
       },
       onChange: (_handler) => ({ dispose: () => undefined }),

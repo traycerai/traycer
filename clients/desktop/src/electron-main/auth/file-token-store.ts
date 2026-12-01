@@ -3,7 +3,6 @@ import { basename, dirname } from "node:path";
 import type {
   AccountCredentialDeletion,
   CredentialsMigrationOutcome,
-  CredentialRemovalNotice,
   StoredAuthTokens,
   StoredCredentials,
   StoredCredentialsIdentity,
@@ -19,8 +18,11 @@ import type { Environment } from "@traycer/protocol/config/paths";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import {
   createCredentialsMutationStore,
-  type CredentialsMutationStore,
+  type CredentialsStoreObservation,
   type DiskPressure,
+  type ObservableCredentialsMutationStore,
+  type RemovedAccountCredentials,
+  type SignInFileChange,
 } from "@traycer/protocol/config/credentials-mutation";
 import { isDiskFullSignInError } from "@traycer-clients/shared/auth/sign-in-storage";
 import { runInitGate } from "@traycer/protocol/config/credentials-wal";
@@ -70,6 +72,8 @@ export interface FileTokenStoreOptions {
 
 type ChangeListener = (change: TokenStoreChange) => void;
 
+type RemovalListener = (removed: RemovedAccountCredentials) => void;
+
 // Lock hold time includes at most one bounded in-lock refresh (~10s, see
 // `refreshOnceAbortable`); a competing mutation (e.g. a sign-out click) must be
 // able to wait that out rather than fail, so the wait budget sits just above it.
@@ -114,12 +118,13 @@ const MIGRATION_DEADLINE_MS = 15_000;
 const MIGRATION_MAX_ATTEMPTS = 3;
 
 export class FileTokenStore {
-  private readonly store: CredentialsMutationStore;
+  private readonly store: ObservableCredentialsMutationStore;
   private readonly authnBaseUrl: string;
   private readonly credentialsPath: string;
   private readonly credentialsDir: string;
   private readonly credentialsBasename: string;
   private readonly listeners = new Set<ChangeListener>();
+  private readonly removalListeners = new Set<RemovalListener>();
   // In-process serialization of the owning-store mutations. The file lock is the
   // real cross-process guarantee (§3); this just keeps a single main process
   // from racing two of its own mutations onto the same lock.
@@ -131,12 +136,10 @@ export class FileTokenStore {
   private readonly recoveryGate: Promise<void>;
   // Monotonic emit counter for TokenStoreChange (dedup / WindowsBridge fence).
   private revision = 0;
-  /** Last pair a locked read or write actually served. Not `read()`'s overlay. */
-  private servedIdentity: {
-    readonly accountId: string;
-    readonly token: string;
-  } | null = null;
-  private removalNotice: CredentialRemovalNotice = { kind: "none" };
+  private nextObservation = 0;
+  private latestObservation = 0;
+  private fileIdentity: RemovedAccountCredentials | null = null;
+  private lastSignIn: SignInFileChange | null = null;
   private signInStorageLow = false;
   private diskPressureRevision = 0;
   private readonly storagePressureListeners = new Set<(low: boolean) => void>();
@@ -379,7 +382,7 @@ export class FileTokenStore {
       this.debounceTimer = null;
       const emitCredentials = this.credentialsChangePending;
       this.credentialsChangePending = false;
-      void this.emitWatchUpdate(emitCredentials);
+      void this.enqueue(() => this.emitWatchUpdate(emitCredentials));
     }, WATCHER_DEBOUNCE_MS);
   }
 
@@ -399,44 +402,33 @@ export class FileTokenStore {
       }
     }
     if (!emitCredentials || this.disposed) return;
-    let file: StoredCredentials | null;
+    let observation: CredentialsStoreObservation;
+    const revision = ++this.nextObservation;
     try {
-      // Through the store, not a raw file read: the change fan-out must be
-      // quarantine-aware — a pair whose conditional delete is pending is
-      // never advertised as present to any window.
-      file = await this.store.read();
+      observation = await this.store.observe();
     } catch (error) {
       log.warn("[file-token-store] credentials read after watch event failed", {
         error: describeLogError(error),
       });
-      // An ordinary watch event can be dropped - the next one re-reads. An
-      // outstanding reinstall catch-up cannot: it is standing in for events
-      // that already happened and will never be re-delivered.
-      if (this.catchUpPending) {
-        this.scheduleCatchUpRetry();
-      }
+      if (this.catchUpPending) this.scheduleCatchUpRetry();
       return;
     }
-    if (this.disposed) {
-      return;
-    }
-    // Any successful read satisfies the catch-up, whoever triggered it.
+    if (this.disposed) return;
     this.catchUpPending = false;
     this.catchUpRetryDelayMs = CATCH_UP_RETRY_INITIAL_MS;
     if (this.catchUpRetryTimer !== null) {
       clearTimeout(this.catchUpRetryTimer);
       this.catchUpRetryTimer = null;
     }
-    if (file === null) {
-      this.noteExternalAbsence();
-    } else {
-      this.rememberServed(file);
-      // A file that is present again is not the undo's absence. An explicit
-      // or external removal stays, so a later null read is the same outcome.
-      if (this.removalNotice.kind === "undo") {
-        this.removalNotice = { kind: "none" };
-      }
+    const previous = this.fileIdentity;
+    if (
+      this.rememberFile(observation.file, revision) &&
+      observation.kind === "absent" &&
+      previous !== null
+    ) {
+      this.publishRemoval(previous);
     }
+    const file = observation.served;
     this.revision += 1;
     const change: TokenStoreChange = {
       present: file !== null,
@@ -466,9 +458,15 @@ export class FileTokenStore {
    */
   get(): Promise<StoredCredentials | null> {
     return this.recoveryGate.then(async () => {
-      const file = await this.store.read();
-      if (file !== null) this.rememberServed(file);
-      return file;
+      const revision = ++this.nextObservation;
+      const observation = await this.store.observe();
+      if (observation.kind !== "absent") {
+        this.rememberFile(observation.file, revision);
+      }
+      if (observation.kind === "unavailable") {
+        throw new Error("credentials file is unavailable");
+      }
+      return observation.served;
     });
   }
 
@@ -510,7 +508,13 @@ export class FileTokenStore {
         user: identity,
       };
       try {
-        const result = await this.store.signIn(credentials, false, null);
+        const result = await this.store.signInObserved(
+          credentials,
+          (change) => {
+            this.lastSignIn = change;
+            this.rememberFile(change.saved, ++this.nextObservation);
+          },
+        );
         this.applyDiskPressure(result.diskPressure);
         if (result.outcome === "disk-full") {
           this.applyDiskPressure("low");
@@ -521,7 +525,6 @@ export class FileTokenStore {
             `credentials sign-in did not apply: ${result.outcome}`,
           );
         }
-        this.rememberServed(credentials);
         return "saved";
       } catch (error) {
         if (!isDiskFullSignInError(error)) throw error;
@@ -550,6 +553,13 @@ export class FileTokenStore {
       this.applyDiskPressure(
         result.outcome === "disk-full" ? "low" : result.diskPressure,
       );
+      if (
+        result.outcome === "applied" ||
+        result.outcome === "superseded" ||
+        result.outcome === "user-mismatch"
+      ) {
+        this.rememberFile(result.credentials, ++this.nextObservation);
+      }
       return {
         diskPressure: result.diskPressure,
         outcome: result.outcome,
@@ -565,19 +575,8 @@ export class FileTokenStore {
    * shared file). Rejects if the delete cannot land, so a failed sign-out stays
    * signed in rather than falsely reporting success.
    */
-  delete(): Promise<void> {
-    return this.enqueue(async () => {
-      const served = this.servedIdentity;
-      const result = await this.store.signOut(null);
-      this.applyDiskPressure(result.diskPressure);
-      if (result.outcome !== "deleted") {
-        throw new Error(`credentials sign-out did not land: ${result.outcome}`);
-      }
-      if (served !== null) {
-        this.noteRemoval("explicit", served.accountId, served.token);
-      }
-      this.servedIdentity = null;
-    });
+  async delete(): Promise<void> {
+    await this.enqueue(() => this.removeAccount(null, null));
   }
 
   /**
@@ -594,19 +593,18 @@ export class FileTokenStore {
     return this.enqueue(async () => {
       const result = await this.store.signOutIfToken(expectedToken, null);
       this.applyDiskPressure(result.diskPressure);
-      if (result.outcome === "deleted") {
-        const served = this.servedIdentity;
-        const accountId =
-          served !== null && served.token === expectedToken
-            ? served.accountId
-            : "";
-        if (accountId.length > 0) {
-          this.noteRemoval("undo", accountId, expectedToken);
+      if (result.outcome === "deleted" || result.outcome === "commit-failed") {
+        // A failed undo arms quarantine, whose retry can remove this pair.
+        // That removal belongs to the undo as well.
+        if (this.fileIdentity?.token === expectedToken) {
+          this.rememberFile(null, ++this.nextObservation);
         }
-        this.servedIdentity = null;
-        return "deleted";
       }
+      if (result.outcome === "deleted") return "deleted";
       if (result.outcome === "superseded") {
+        if (result.credentials !== null) {
+          this.rememberFile(result.credentials, ++this.nextObservation);
+        }
         return "kept";
       }
       throw new Error(
@@ -620,49 +618,79 @@ export class FileTokenStore {
    * lock deleted, not the watcher's counter and not `read()`.
    */
   deleteIfAccount(accountId: string): Promise<AccountCredentialDeletion> {
-    return this.enqueue(async () => {
-      const result = await this.store.signOutIfAccount(accountId, null);
-      if (result.kind === "failed") {
-        throw new Error("credentials sign-out did not land: failed");
-      }
-      if (result.kind === "deleted") {
-        this.noteRemoval("explicit", result.accountId, result.token);
-        this.servedIdentity = null;
-        return result;
-      }
-      if (result.kind === "kept") {
-        this.rememberServed(result.credentials);
-      }
-      return result;
+    return this.enqueue(() => this.removeAccount(accountId, null));
+  }
+
+  cancelPendingSignIn(
+    accountId: string,
+    pendingToken: string,
+  ): Promise<AccountCredentialDeletion> {
+    return this.enqueue(() => this.removeAccount(accountId, pendingToken));
+  }
+
+  private async removeAccount(
+    accountId: string | null,
+    pendingToken: string | null,
+  ): Promise<AccountCredentialDeletion> {
+    const change = this.lastSignIn;
+    const result = await this.store.signOutIfAccount({
+      accountId,
+      pendingSignIn: change?.saved.token === pendingToken ? change : null,
+      signal: null,
+      onRemoved: (removed) => {
+        this.rememberFile(null, ++this.nextObservation);
+        this.publishRemoval(removed);
+      },
     });
+    if (result.kind === "failed") {
+      throw new Error("credentials sign-out did not land");
+    }
+    if (
+      result.kind === "deleted" ||
+      (pendingToken !== null && change?.saved.token === pendingToken)
+    ) {
+      this.lastSignIn = null;
+    }
+    if (result.kind === "deleted") {
+      return {
+        kind: "deleted",
+        accountId: result.accountId,
+        token: result.token,
+      };
+    }
+    if (result.kind === "kept") {
+      this.rememberFile(result.credentials, ++this.nextObservation);
+    }
+    return result;
   }
 
-  consumeCredentialRemoval(): Promise<CredentialRemovalNotice> {
-    return Promise.resolve(this.removalNotice);
-  }
-
-  private rememberServed(credentials: StoredCredentials): void {
-    this.servedIdentity = {
-      accountId: credentials.user.id,
-      token: credentials.token,
+  onCredentialRemoved(listener: RemovalListener): () => void {
+    this.removalListeners.add(listener);
+    return () => {
+      this.removalListeners.delete(listener);
     };
   }
 
-  private noteRemoval(
-    kind: "undo" | "external" | "explicit",
-    accountId: string,
-    token: string,
-  ): void {
-    if (accountId.length === 0 || token.length === 0) return;
-    this.removalNotice = { kind, accountId, token };
+  private rememberFile(
+    file: StoredCredentials | null,
+    revision: number,
+  ): boolean {
+    if (revision <= this.latestObservation) return false;
+    this.latestObservation = revision;
+    this.fileIdentity =
+      file === null
+        ? null
+        : {
+            accountId: file.user.id,
+            token: file.token,
+            legacyEmail: file.user.email,
+          };
+    return true;
   }
 
-  /** An outside absence retires the preceding file-backed pair, once. */
-  private noteExternalAbsence(): void {
-    if (this.removalNotice.kind !== "none") return;
-    const served = this.servedIdentity;
-    if (served === null) return;
-    this.noteRemoval("external", served.accountId, served.token);
+  private publishRemoval(removed: RemovedAccountCredentials): void {
+    if (removed.accountId.length === 0 || removed.token.length === 0) return;
+    for (const listener of this.removalListeners) listener(removed);
   }
 
   /**
@@ -754,6 +782,7 @@ export class FileTokenStore {
     }
     this.store.dispose();
     this.listeners.clear();
+    this.removalListeners.clear();
     this.storagePressureListeners.clear();
   }
 }

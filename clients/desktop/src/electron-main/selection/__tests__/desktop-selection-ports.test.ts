@@ -439,10 +439,8 @@ function setVerifiedSession(
 function retireSignedIn(session: DesktopAuthSession): void {
   const current = session.get();
   const accountId = current.profile?.userId ?? null;
-  if (accountId === null) {
-    return;
-  }
-  session.retireCredential(accountId, current.credentialVersion);
+  if (accountId === null || current.token === null) return;
+  session.endRemovedToken(accountId, current.token);
 }
 
 function buildFleetSource(overrides: {

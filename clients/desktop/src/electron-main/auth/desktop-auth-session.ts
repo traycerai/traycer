@@ -1,5 +1,9 @@
 import { EventEmitter } from "node:events";
-import type { DesktopAuthSessionSnapshot } from "../../ipc-contracts/window-types";
+import type {
+  DesktopAuthAttempt,
+  DesktopAuthProjection,
+  DesktopAuthSessionSnapshot,
+} from "../../ipc-contracts/window-types";
 import { readBearerExpiryMs } from "./bearer-verifier";
 
 /**
@@ -46,6 +50,9 @@ export class DesktopAuthSession {
     credentialVersion: 0,
     verified: false,
   };
+  private activeAttempt: DesktopAuthAttempt | null = null;
+  private established = false;
+
   /**
    * Bearers a renderer revoked, each with the instant after which the
    * revocation no longer matters - the bearer's own `exp` (plus the
@@ -90,29 +97,45 @@ export class DesktopAuthSession {
   // because A's display write looked newer.
   private latestTransitionGeneration = 0;
   private nextCredentialVersion = 0;
-  private committedAccountId: string | null = null;
-  private committedCredentialVersion = 0;
   private readonly pendingCredentials = new Map<
     number,
     {
-      readonly accountId: string;
       readonly credentialVersion: number;
       readonly token: string;
     }
   >();
-  /** Credential versions whose set must not commit, including one still at JWKS. */
-  private readonly endedCredentialVersions = new Set<number>();
-  /**
-   * Per account, the highest `beginSet` generation a retirement has already
-   * passed. A local restore of that account begun at or before it must not
-   * commit. A different account is not in the map, so a pending B is not
-   * dropped, and `latestTransitionGeneration` stays where the last committed
-   * transition left it.
-   */
-  private readonly localRestoreFloor = new Map<string, number>();
+  private readonly cancelledSets = new Set<number>();
+  private readonly removedBearers = new Set<string>();
 
   get(): VerifiedDesktopAuthSessionSnapshot {
     return this.snapshotValue;
+  }
+
+  startAttempt(attempt: DesktopAuthAttempt): void {
+    this.activeAttempt = attempt;
+  }
+
+  endAttempt(attempt: DesktopAuthAttempt): boolean {
+    if (
+      this.activeAttempt?.attemptId !== attempt.attemptId ||
+      this.activeAttempt.ownerWindowId !== attempt.ownerWindowId
+    ) {
+      return false;
+    }
+    this.activeAttempt = null;
+    return true;
+  }
+
+  getProjection(): DesktopAuthProjection {
+    return {
+      ...this.snapshotValue,
+      established: this.established,
+      attempt: this.activeAttempt,
+    };
+  }
+
+  noteCredentialRetirement(): void {
+    this.established = true;
   }
 
   /**
@@ -134,108 +157,45 @@ export class DesktopAuthSession {
    */
   beginCredentialSet(snapshot: DesktopAuthSessionSnapshot): number {
     const generation = this.beginSet();
-    const accountId = snapshot.profile?.userId ?? "";
+    const live = this.snapshotValue;
     const sameCommitted =
-      this.committedCredentialVersion > 0 &&
-      this.committedAccountId === accountId &&
-      this.snapshotValue.token === snapshot.token;
+      live.credentialVersion > 0 &&
+      live.profile?.userId === snapshot.profile?.userId &&
+      live.token === snapshot.token;
     const credentialVersion = sameCommitted
-      ? this.committedCredentialVersion
+      ? live.credentialVersion
       : (this.nextCredentialVersion += 1);
     this.pendingCredentials.set(generation, {
-      accountId,
       credentialVersion,
       token: snapshot.token ?? "",
     });
     return generation;
   }
 
-  /**
-   * Deletes nothing by itself. Ends the committed session only when
-   * `credentialVersion` is the one main still holds for `accountId`. Ending it
-   * also fences a set of that account already waiting on JWKS. A set begun
-   * after this call still commits, and so does a newer committed version of
-   * the same account. A version of `0` names a credential that never
-   * committed: it fences a pending set of `accountId` only while main holds
-   * no credential. Any other account keeps its pending set.
-   *
-   * Does not move `latestTransitionGeneration`.
-   */
-  retireCredential(accountId: string, credentialVersion: number): boolean {
-    if (credentialVersion > 0) {
-      this.endedCredentialVersions.add(credentialVersion);
-    }
-    const ends =
-      this.committedAccountId === accountId &&
-      credentialVersion > 0 &&
-      this.committedCredentialVersion === credentialVersion;
-    let fencedPending = false;
-    for (const pending of this.pendingCredentials.values()) {
-      if (pending.accountId !== accountId) continue;
-      // Ending the session also drops a set of that account still at JWKS.
-      // A set that begins afterwards is not pending yet, so a later sign-in
-      // of the same account still commits. Another account's pending set is
-      // not in this loop.
-      // Ending this version does not fence a different pending version of
-      // the same account. A1's removal must leave a fresh A2, committed or
-      // still at JWKS, able to commit.
-      const fencesPending =
-        (credentialVersion === 0 && this.committedCredentialVersion === 0) ||
-        (credentialVersion > 0 &&
-          pending.credentialVersion === credentialVersion);
-      if (fencesPending) {
-        this.endedCredentialVersions.add(pending.credentialVersion);
-        fencedPending = true;
-      }
-    }
-    // A restore begun before this retirement must not resurrect the account.
-    // A newer pending version of the same account is not fenced above, and
-    // this floor is not set for it, so that set still commits.
-    if (
-      ends ||
-      fencedPending ||
-      (credentialVersion === 0 && this.committedCredentialVersion === 0)
-    ) {
-      this.localRestoreFloor.set(accountId, this.nextGeneration);
-    }
-    if (!ends) return false;
-    this.committedAccountId = null;
-    this.committedCredentialVersion = 0;
-    this.commit(
-      {
-        status: "signed-out",
-        token: null,
-        profile: null,
-        credentialVersion: 0,
-      },
-      false,
-      this.latestCommittedGeneration,
-    );
-    return true;
-  }
-
-  /**
-   * Drops one pending set, the one whose bearer is `token`. Does not end the
-   * committed session and does not fence any other pending version.
-   */
+  /** Cancels verification already in flight for a superseded save. */
   fencePendingToken(token: string): void {
-    for (const pending of this.pendingCredentials.values()) {
-      if (pending.token !== token) continue;
-      this.endedCredentialVersions.add(pending.credentialVersion);
+    for (const [generation, pending] of this.pendingCredentials) {
+      if (pending.token === token) this.cancelledSets.add(generation);
     }
   }
 
   /**
-   * Ends the committed session when it is `accountId`, whatever bearer it
-   * holds, and fences only a pending set of the removed token. A newer
-   * committed bearer is the caller's to skip; this method is the removal
-   * itself. Does not move `latestTransitionGeneration`.
+   * Refuse this bearer at the commit boundary, including a set that begins
+   * after the removal while the account's records are still queued.
    */
+  fenceRemovedToken(token: string): void {
+    this.removedBearers.add(token);
+  }
+
+  /** Ends the identified committed credential without fencing other sets. */
   endRemovedToken(accountId: string, token: string): boolean {
-    this.fencePendingToken(token);
-    if (this.snapshotValue.profile?.userId !== accountId) return false;
-    this.committedAccountId = null;
-    this.committedCredentialVersion = 0;
+    if (
+      this.snapshotValue.profile?.userId !== accountId ||
+      this.snapshotValue.token !== token
+    ) {
+      return false;
+    }
+    this.fenceRemovedToken(token);
     this.commit(
       {
         status: "signed-out",
@@ -262,7 +222,13 @@ export class DesktopAuthSession {
     // A snapshot with no bearer is presentation or an unclassified sign-out.
     // It must not replace a verified session and must not advance the fence
     // a pending verification of another account is waiting on.
-    if (snapshot.token === null || snapshot.profile === null) return;
+    if (
+      snapshot.token === null ||
+      snapshot.profile === null ||
+      this.removedBearers.has(snapshot.token)
+    ) {
+      return;
+    }
     const generation = this.beginCredentialSet(snapshot);
     this.latestTransitionGeneration = generation;
     this.finishCredentialCommit(snapshot, false, generation);
@@ -275,13 +241,11 @@ export class DesktopAuthSession {
    * cloud verification is accepted through this path.
    */
   setLocal(snapshot: DesktopAuthSessionSnapshot, generation: number): boolean {
-    const accountId = snapshot.profile?.userId ?? "";
-    const floor = this.localRestoreFloor.get(accountId) ?? 0;
     if (
       snapshot.status !== "unverified" ||
       snapshot.token === null ||
       snapshot.profile === null ||
-      generation <= floor ||
+      this.removedBearers.has(snapshot.token) ||
       generation < this.latestCommittedGeneration ||
       this.snapshotValue.status === "signing-in" ||
       (this.snapshotValue.status === "signed-in" &&
@@ -307,20 +271,14 @@ export class DesktopAuthSession {
     snapshot: DesktopAuthSessionSnapshot,
     generation: number,
   ): boolean {
-    const pending = this.pendingCredentials.get(generation);
+    const token = snapshot.token;
     if (
-      pending !== undefined &&
-      this.endedCredentialVersions.has(pending.credentialVersion)
+      this.cancelledSets.has(generation) ||
+      (token !== null && this.removedBearers.has(token))
     ) {
-      this.pendingCredentials.delete(generation);
+      this.discardCredentialSet(generation);
       return false;
     }
-    const accountId = snapshot.profile?.userId ?? "";
-    const floor = this.localRestoreFloor.get(accountId) ?? 0;
-    // A pending credential whose version was not ended is a newer session of
-    // this account, or another account's set. The floor only stops a restore
-    // that never took a version.
-    if (pending === undefined && generation <= floor) return false;
     if (generation < this.latestTransitionGeneration) {
       this.pendingCredentials.delete(generation);
       return false;
@@ -336,8 +294,7 @@ export class DesktopAuthSession {
     // A bearer revoked while its verification was in flight (see
     // `revokedBearers`) lands as the session it is, minus the verification
     // the renderer has already withdrawn for it.
-    const revoked =
-      snapshot.token !== null && this.isRevoked(snapshot.token, Date.now());
+    const revoked = token !== null && this.isRevoked(token, Date.now());
     this.latestTransitionGeneration = generation;
     this.finishCredentialCommit(snapshot, !revoked, generation);
     return true;
@@ -355,8 +312,6 @@ export class DesktopAuthSession {
       (snapshot.credentialVersion > 0
         ? snapshot.credentialVersion
         : (this.nextCredentialVersion += 1));
-    this.committedAccountId = snapshot.profile?.userId ?? null;
-    this.committedCredentialVersion = credentialVersion;
     this.commit({ ...snapshot, credentialVersion }, verified, generation);
   }
 
@@ -391,6 +346,7 @@ export class DesktopAuthSession {
    */
   /** Drops a credential set that verification refused, before it can commit. */
   discardCredentialSet(generation: number): void {
+    this.cancelledSets.delete(generation);
     this.pendingCredentials.delete(generation);
   }
 
@@ -432,6 +388,7 @@ export class DesktopAuthSession {
     verified: boolean,
     generation: number,
   ): void {
+    this.established = true;
     this.latestCommittedGeneration = Math.max(
       this.latestCommittedGeneration,
       generation,

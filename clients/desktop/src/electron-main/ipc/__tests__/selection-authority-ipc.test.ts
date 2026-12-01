@@ -1121,7 +1121,7 @@ describe("local auth-session restore", () => {
       });
       // A tokenless snapshot no longer moves the restore fence. The named
       // retirement of the pending credential does.
-      authSession.retireCredential("user-a", 0);
+      authSession.fenceRemovedToken("stored-token");
 
       resolveRead(buildStoredCredentials("user-a", "stored-token"));
       await expect(restorePending).resolves.toBe("superseded");
@@ -2484,13 +2484,10 @@ describe("selection authority IPC binding", () => {
       });
       // A tokenless snapshot does not end the session, so the fleet identity
       // generation would stay put and this read would publish. Retiring the
-      // committed version is what signs the account out.
-      expect(
-        authSession.retireCredential(
-          "user-a",
-          authSession.get().credentialVersion,
-        ),
-      ).toBe(true);
+      // committed bearer is what signs the account out.
+      const committedToken = authSession.get().token;
+      if (committedToken === null) throw new Error("missing committed bearer");
+      expect(authSession.endRemovedToken("user-a", committedToken)).toBe(true);
       releaseRead({ kind: "ok", response: { hosts: [] } });
 
       await expect(refreshing).resolves.toEqual({ kind: "superseded" });

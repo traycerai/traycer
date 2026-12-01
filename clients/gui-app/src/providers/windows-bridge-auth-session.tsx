@@ -6,6 +6,7 @@ import { authSessionRefusedToast } from "@/lib/toast/channels";
 import { onWakeReconnect } from "@/lib/host/wake-reconnect";
 import type { AuthSessionSnapshot } from "@/lib/auth/auth-service";
 import type {
+  DesktopAuthProjection,
   DesktopAuthSessionRefusalReason,
   DesktopAuthSessionSnapshot,
 } from "@/lib/windows/types";
@@ -148,18 +149,13 @@ export function WindowsBridgeAuthSessionBridge(
         // No longer the commit last written. A later confirmation of that
         // session has to be applied, not dropped as this window's own echo.
         lastWrittenSerialized = null;
-        void bridge.authSession.setPresentation?.({ kind: "signing-in" });
         return;
       }
       if (snapshot.status === "signed-out") {
         // A failed attempt is display. An unclassified sign-out says nothing.
-        // A retirement is the named command, sent by its own listener.
         // Clearing the latch lets main's confirmation of a write that was
         // still in flight land after this local sign-out.
         lastWrittenSerialized = null;
-        if (snapshot.signedOutCause === "attempt-failed") {
-          void bridge.authSession.setPresentation?.({ kind: "attempt-failed" });
-        }
         return;
       }
       if (snapshot.status === "unverified") {
@@ -187,8 +183,8 @@ export function WindowsBridgeAuthSessionBridge(
       lastWrittenSerialized = serialized;
       void bridge.authSession.set(desktopSnapshot).then(
         (result) => {
-          if (result.outcome === "accepted") {
-            auth.noteDesktopCredentialVersion(result.credentialVersion);
+          if (result.outcome === "accepted" && desktopSnapshot.token !== null) {
+            auth.acknowledgeDesktopCredential(desktopSnapshot.token);
           }
           if (result.outcome !== "refused") {
             releaseLocalHold();
@@ -270,13 +266,17 @@ export function WindowsBridgeAuthSessionBridge(
       writeOutbound(auth.getCurrentSessionSnapshot());
     };
 
-    const ingestInbound = (snapshot: DesktopAuthSessionSnapshot): void => {
-      if (snapshot.credentialVersion > 0) {
-        auth.noteDesktopCredentialVersion(snapshot.credentialVersion);
+    const ingestInbound = (
+      snapshot: DesktopAuthProjection,
+      initial: boolean,
+    ): Promise<void> | undefined => {
+      if (snapshot.established === false) return;
+      if (snapshot.token !== null && snapshot.credentialVersion > 0) {
+        auth.acknowledgeDesktopCredential(snapshot.token);
       }
-      // Main's local selection identity is neither a cloud verdict nor a
-      // sign-out. Each window restores it through its own AuthService.
-      if (snapshot.status === "unverified") return;
+      // A window normally restores the local identity from its own startup
+      // read. A joiner can use the held main projection if that read failed.
+      if (snapshot.status === "unverified" && !initial) return;
       // A signed-in session from main is one it verified: no local hold left.
       if (snapshot.status === "signed-in") releaseLocalHold();
       const serialized = serializeDesktopSnapshot(snapshot);
@@ -286,12 +286,18 @@ export function WindowsBridgeAuthSessionBridge(
       lastWrittenSerialized = serialized;
       inboundCommit = serialized;
       const projection = fromDesktopSnapshot(snapshot);
-      void auth.ingestProjectedSessionSnapshot(projection).finally(() => {
+      return auth.ingestProjectedSessionSnapshot(projection).finally(() => {
         if (inboundCommit === serialized) inboundCommit = null;
       });
     };
 
-    const inboundSubscription = bridge.authSession.onChange(ingestInbound);
+    let sessionRevision = 0;
+    let presentationRevision = 0;
+    let disposed = false;
+    const inboundSubscription = bridge.authSession.onChange((snapshot) => {
+      sessionRevision += 1;
+      void ingestInbound(snapshot, false);
+    });
     // A TERMINAL verdict loss also needs an explicit revocation.
     // Local restoration above grants no cloud verdict and does not demote
     // an existing main session, so terminal revocation travels on its own
@@ -334,30 +340,49 @@ export function WindowsBridgeAuthSessionBridge(
         },
       ) ?? null;
 
-    // HostRuntimeProvider has already awaited auth.start(), restoring the
-    // shared credentials file. Subscribing synchronously replays that session
-    // to main. Do not read main's initial projection back: its signed-in write
-    // awaits bearer verification, so a concurrent get can still return the
-    // default signed-out snapshot and undo the restore until verification ends.
-    // Listen first so subsequent cross-window transitions remain observable.
-    const sessionSubscription = auth.onSessionSnapshotChange(writeOutbound);
     const retiredFanOut =
-      bridge.authSession.onAccountRetired?.((accountId) => {
-        auth.ingestAccountRetired(accountId);
+      bridge.authSession.onAccountRetired?.((retirement) => {
+        auth.ingestAccountRetired(retirement);
       }) ?? null;
     const presentationSubscription =
       bridge.authSession.onPresentation?.((presentation) => {
+        presentationRevision += 1;
         auth.ingestPresentation(presentation);
       }) ?? null;
+
+    const readSessionRevision = sessionRevision;
+    const readPresentationRevision = presentationRevision;
+    void bridge.authSession
+      .get()
+      .then(async (snapshot) => {
+        if (disposed) return;
+        if (
+          sessionRevision === readSessionRevision &&
+          (snapshot.status !== "signed-out" || snapshot.established === true)
+        ) {
+          await ingestInbound(snapshot, true);
+        }
+        const attempt = snapshot.attempt;
+        if (
+          presentationRevision === readPresentationRevision &&
+          attempt !== null &&
+          attempt !== undefined
+        ) {
+          auth.ingestPresentation({ ...attempt, kind: "signing-in" });
+        }
+      })
+      .catch((cause: unknown) => {
+        appLogger.warn("[auth] could not read the desktop auth session", {
+          cause: cause instanceof Error ? cause.message : String(cause),
+        });
+      });
+    const sessionSubscription = auth.onSessionSnapshotChange(writeOutbound);
 
     const disposeWake = onWakeReconnect(resendWhileHeldLocally);
 
     return () => {
-      // The attempt belonged to this window. End it before the sibling
-      // unsubscribes, so the sibling can restore what it had committed.
-      if (auth.getCurrentSessionSnapshot().status === "signing-in") {
-        void bridge.authSession.setPresentation?.({ kind: "attempt-failed" });
-      }
+      disposed = true;
+      presentationRevision += 1;
       disposeWake();
       releaseLocalHold();
       sessionSubscription.dispose();
@@ -398,9 +423,9 @@ function toDesktopSnapshot(
 function fromDesktopSnapshot(
   snapshot: DesktopAuthSessionSnapshot,
 ): AuthSessionSnapshot {
-  if (snapshot.status === "signed-in") {
+  if (snapshot.status === "signed-in" || snapshot.status === "unverified") {
     return {
-      status: "signed-in",
+      status: snapshot.status,
       token: snapshot.token,
       profile: snapshot.profile,
       contextMetadata: null,

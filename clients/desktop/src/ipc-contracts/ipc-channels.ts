@@ -43,8 +43,8 @@ export const RunnerHostInvoke = {
   authTokenStoreDelete: "runnerHost:auth:tokenStore:delete",
   authTokenStoreDeleteIfToken: "runnerHost:auth:tokenStore:deleteIfToken",
   authTokenStoreDeleteIfAccount: "runnerHost:auth:tokenStore:deleteIfAccount",
-  authTokenStoreConsumeCredentialRemoval:
-    "runnerHost:auth:tokenStore:consumeCredentialRemoval",
+  authTokenStoreCancelPendingSignIn:
+    "runnerHost:auth:tokenStore:cancelPendingSignIn",
   authTokenStoreMigrateLegacy: "runnerHost:auth:tokenStore:migrateLegacy",
   // The person's host-only tokens, owned by main beside the credentials file.
   // No channel carries the sign-in token: main mints with its own copy.
@@ -240,7 +240,6 @@ export const RunnerHostInvoke = {
   authSessionSet: "runnerHost:windows:authSession:set",
   authSessionRestoreLocal: "runnerHost:windows:authSession:restoreLocal",
   authSessionRevoke: "runnerHost:windows:authSession:revoke",
-  authPresentationSet: "runnerHost:windows:authPresentation:set",
   supportSnapshotGet: "runnerHost:support:snapshot:get",
   supportRevealLog: "runnerHost:support:log:reveal",
   supportSubmitReport: "runnerHost:support:report:submit",
@@ -323,10 +322,6 @@ export const RunnerHostInvoke = {
   desktopStateClear: "runnerHost:desktopState:clear",
   desktopStateAdmission: "runnerHost:desktopState:admission",
   desktopStateLoadAccount: "runnerHost:desktopState:loadAccount",
-  desktopStateRetireAccount: "runnerHost:desktopState:retireAccount",
-  desktopStateRetireRemovedCredential:
-    "runnerHost:desktopState:retireRemovedCredential",
-  desktopStateFenceCredential: "runnerHost:desktopState:fenceCredential",
   systemPreferencesAccentColor: "runnerHost:systemPreferences:accentColor",
   systemPreferencesAppearance: "runnerHost:systemPreferences:appearance",
   systemPreferencesAccessibilityTheme:
@@ -592,11 +587,7 @@ export const RunnerHostEvent = {
    * and does not store it as the committed session.
    */
   authPresentation: "runnerHost:event:windows:authPresentation",
-  /**
-   * A named retirement. Payload is `DesktopAccountRetirement`'s account id
-   * alone: every window clears account-scoped state only when it is bound to
-   * that account. The credential version stays in main.
-   */
+  /** Main accepted retirement and names the account's renderer-local buckets. */
   authAccountRetired: "runnerHost:event:windows:authAccountRetired",
   /**
    * A terminal verdict loss, fanned to EVERY window.

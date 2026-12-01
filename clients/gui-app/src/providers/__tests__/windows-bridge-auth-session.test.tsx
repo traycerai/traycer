@@ -198,7 +198,7 @@ function renderWithFakes(
     revalidateCurrentContext: revalidate,
     ingestProjectedSessionSnapshot: ingest,
     ingestCloudAuthorizationRevoked: ingestRevoked,
-    noteDesktopCredentialVersion: () => undefined,
+    acknowledgeDesktopCredential: () => undefined,
     ingestAccountRetired: () => undefined,
     ingestPresentation: () => undefined,
   });

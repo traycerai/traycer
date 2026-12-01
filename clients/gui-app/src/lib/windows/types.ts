@@ -149,26 +149,26 @@ export interface DesktopAuthSessionSnapshot {
   readonly credentialVersion: number;
 }
 
-/**
- * Display only. `signing-in` and `attempt-failed` are relayed so every window
- * shows the attempt the acting window shows. Neither replaces main's committed
- * session, and neither deletes or retargets anything.
- */
-export type DesktopAuthPresentation =
-  | { readonly kind: "signing-in" }
-  | { readonly kind: "attempt-failed" }
-  | { readonly kind: "idle" };
+/** One device-flow presentation owned by the window that started it. */
+export interface DesktopAuthAttempt {
+  readonly ownerWindowId: string | null;
+  readonly attemptId: string;
+}
 
-/**
- * The one command that deletes an account's records. Raised where the
- * credential outcome is known, naming that account and the credential version
- * captured before the outcome's await. Main deletes that account's records
- * always. It ends the committed session only when that version is still the
- * one it holds.
- */
+export type DesktopAuthPresentation = DesktopAuthAttempt & {
+  readonly kind: "signing-in" | "idle";
+};
+
+/** Main's committed session and the attempt showing when a window joins. */
+export interface DesktopAuthProjection extends DesktopAuthSessionSnapshot {
+  readonly established?: boolean;
+  readonly attempt?: DesktopAuthAttempt | null;
+}
+
+/** Local buckets to remove after main retires a credential. */
 export interface DesktopAccountRetirement {
   readonly accountId: string;
-  readonly credentialVersion: number;
+  readonly legacyEmail: string | null;
 }
 
 /**
@@ -1017,7 +1017,7 @@ export interface DesktopWindowsBridge {
     };
   };
   authSession: {
-    get(): Promise<DesktopAuthSessionSnapshot>;
+    get(): Promise<DesktopAuthProjection>;
     /** Absent on older shells; only main's stored pair can establish local identity. */
     restoreLocal?(expected: {
       readonly userId: string;
@@ -1070,12 +1070,6 @@ export interface DesktopWindowsBridge {
     ): {
       dispose(): void;
     };
-    /**
-     * Relays signing-in and a failed attempt. Optional: a shell built before
-     * the channel has no presentation relay, and the bridge keeps those as
-     * local display only.
-     */
-    setPresentation?(presentation: DesktopAuthPresentation): Promise<void>;
     onPresentation?(handler: (presentation: DesktopAuthPresentation) => void): {
       dispose(): void;
     };
@@ -1083,7 +1077,9 @@ export interface DesktopWindowsBridge {
      * Named retirement fan-out. The payload is the account id. Optional for
      * the same reason as `onVerificationRevoked`.
      */
-    onAccountRetired?(handler: (accountId: string) => void): {
+    onAccountRetired?(
+      handler: (retirement: DesktopAccountRetirement) => void,
+    ): {
       dispose(): void;
     };
   };

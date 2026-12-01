@@ -1,4 +1,4 @@
-import { useCallback, useEffect, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { worktreeIntentStagingKey } from "@/lib/persist";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
@@ -8,7 +8,6 @@ import {
 } from "@/hooks/auth/use-auth-identity-transition";
 import { subscribeNamedAccountRetirement } from "@/lib/persist/named-account-retirement";
 import {
-  clearAndResetPersistedStore,
   deleteNamedPersistedBucket,
   retargetPersistedStore,
 } from "@/lib/persist/zustand-persist-lifecycle";
@@ -17,28 +16,13 @@ export interface WorktreeIntentStagingPersistLifecycleBridgeProps {
   readonly children: ReactNode;
 }
 
-/** Accounts whose staging bucket a retirement already removed. */
-const retiredStagingKeys = new Set<string>();
-
-function dropRetiredStaging(accountId: string): void {
-  const key = worktreeIntentStagingKey(accountId);
-  retiredStagingKeys.add(key);
+function dropRetiredStaging(key: string): void {
   try {
     deleteNamedPersistedBucket(key);
   } catch (error) {
     // The retirement fan-out still has to reach the other subscribers.
     console.error("could not delete the retired staging bucket", error);
   }
-}
-
-function resetMountedStaging(accountId: string): void {
-  const key = worktreeIntentStagingKey(accountId);
-  // The mounted name can still be the previous account: a display change and
-  // this event land in one turn, before the retarget effect runs.
-  if (useWorktreeIntentStagingStore.persist.getOptions().name !== key) return;
-  useWorktreeIntentStagingStore.setState(
-    useWorktreeIntentStagingStore.getInitialState(),
-  );
 }
 
 export function WorktreeIntentStagingPersistLifecycleBridge(
@@ -49,37 +33,43 @@ export function WorktreeIntentStagingPersistLifecycleBridge(
   // Only to name the pre-userId key for one-time adoption; NOT an identity.
   const legacyEmail = useAuthStore((state) => state.profile?.email ?? null);
 
+  const pendingRetargetReset = useRef<string | null>(null);
+
   const onTransition = useCallback(
     (transition: AuthIdentityTransition) => {
+      const pendingReset = pendingRetargetReset.current;
+      pendingRetargetReset.current = null;
       if (
         transition.kind === "signedIn" ||
         transition.kind === "userSwitched"
       ) {
+        const name = worktreeIntentStagingKey(transition.userId);
+        const retiredDuringRetarget = pendingReset === name;
+        // A retirement can arrive after the account changed but before this
+        // effect. Only remove the empty document this retarget may produce.
+        const startsEmpty =
+          retiredDuringRetarget && window.localStorage.getItem(name) === null;
         retargetPersistedStore({
           store: useWorktreeIntentStagingStore,
-          name: worktreeIntentStagingKey(transition.userId),
-          // Never the anonymous bucket: a null email must not adopt shared state into an account.
+          name,
+          // A pending retirement already discarded this account's staging.
           legacyName:
-            legacyEmail === null ? null : worktreeIntentStagingKey(legacyEmail),
+            retiredDuringRetarget || legacyEmail === null
+              ? null
+              : worktreeIntentStagingKey(legacyEmail),
         });
-        // Retarget writes the initial document when the key is empty. A
-        // retirement that landed before the retarget must stay empty.
-        const retired = worktreeIntentStagingKey(transition.userId);
-        if (!retiredStagingKeys.has(retired)) return;
-        try {
-          deleteNamedPersistedBucket(retired);
-        } catch (error) {
-          console.error("could not delete the retired staging bucket", error);
-        }
+        if (startsEmpty) dropRetiredStaging(name);
         return;
       }
-      // signedOut: wipe the current user's bucket and reset to anonymous. Staged
-      // intent carries local paths, so it must not survive a user switch on a
-      // shared install.
-      clearAndResetPersistedStore({
-        store: useWorktreeIntentStagingStore,
-        anonymousName: worktreeIntentStagingKey(null),
-      });
+      // The named retirement clears its own bucket. The mounted key can
+      // still belong to a different account if React batched the switch.
+      const store = useWorktreeIntentStagingStore;
+      store.persist.setOptions({ name: worktreeIntentStagingKey(null) });
+      try {
+        store.setState(store.getInitialState());
+      } catch (error) {
+        console.error("could not reset the signed-out staging bucket", error);
+      }
     },
     [legacyEmail],
   );
@@ -89,14 +79,20 @@ export function WorktreeIntentStagingPersistLifecycleBridge(
   useEffect(
     () =>
       subscribeNamedAccountRetirement((accountId) => {
-        // The event's account, read here, not a later look at the store: a
-        // display change can land in the same turn and move `userId`.
-        dropRetiredStaging(accountId);
+        const key = worktreeIntentStagingKey(accountId);
         const state = useAuthStore.getState();
-        const still =
-          state.profile?.userId === accountId && admitsLocalPlane(state.status);
-        if (!still) return;
-        resetMountedStaging(accountId);
+        if (
+          state.profile?.userId !== accountId ||
+          !admitsLocalPlane(state.status)
+        ) {
+          return;
+        }
+        const store = useWorktreeIntentStagingStore;
+        if (store.persist.getOptions().name !== key) {
+          pendingRetargetReset.current = key;
+          return;
+        }
+        store.setState(store.getInitialState());
       }),
     [],
   );

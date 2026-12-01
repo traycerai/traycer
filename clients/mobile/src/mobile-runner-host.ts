@@ -130,7 +130,6 @@ import type {
   IStatusBarTapHost,
   ISystemBackHost,
   AccountCredentialDeletion,
-  CredentialRemovalNotice,
   ITokenStore,
   ITrayState,
   IWorkspaceFoldersHost,
@@ -1957,10 +1956,6 @@ class MobileTokenStore implements ITokenStore {
     await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
     this.notifyAfterMutation();
     return { kind: "deleted", accountId: stored.user.id, token: stored.token };
-  }
-
-  consumeCredentialRemoval(): Promise<CredentialRemovalNotice> {
-    return Promise.resolve({ kind: "none" });
   }
 
   subscribe(listener: (change: TokenStoreChange) => void): Disposable {

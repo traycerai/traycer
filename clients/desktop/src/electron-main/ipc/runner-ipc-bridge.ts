@@ -1,3 +1,4 @@
+import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
 import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
 import {
   createHostTokenSource,
@@ -42,6 +43,8 @@ import {
 } from "./renderer-decision-requests";
 import { registerHostQuitIpc } from "./host-quit-ipc";
 import type {
+  DesktopAuthAttempt,
+  DesktopAuthProjection,
   DesktopAuthSessionSnapshot,
   MenuCommandId,
   MenuCommandPayload,
@@ -71,7 +74,6 @@ import type { DesktopNotificationForegroundDisplay } from "../../ipc-contracts/n
 import type {
   AccountCredentialDeletion,
   CredentialsMigrationOutcome,
-  CredentialRemovalNotice,
   StoredAuthTokens,
   StoredCredentials,
   StoredCredentialsIdentity,
@@ -278,7 +280,11 @@ type IpcAuthSessionChangeListener = (
 ) => void;
 
 export interface IpcDesktopAuthSession {
+  startAttempt(attempt: DesktopAuthAttempt): void;
+  endAttempt(attempt: DesktopAuthAttempt): boolean;
   get(): VerifiedDesktopAuthSessionSnapshot;
+  getProjection(): DesktopAuthProjection;
+  noteCredentialRetirement(): void;
   set(snapshot: DesktopAuthSessionSnapshot): void;
   setLocal(snapshot: DesktopAuthSessionSnapshot, generation: number): boolean;
   /**
@@ -293,14 +299,9 @@ export interface IpcDesktopAuthSession {
    * `DesktopAuthSession.beginCredentialSet`.
    */
   beginCredentialSet(snapshot: DesktopAuthSessionSnapshot): number;
-  /**
-   * Ends the committed session only when `credentialVersion` is the one held
-   * for `accountId`. Does not move the transition fence. See
-   * `DesktopAuthSession.retireCredential`.
-   */
-  retireCredential(accountId: string, credentialVersion: number): boolean;
   /** Fences one pending bearer. See `DesktopAuthSession.fencePendingToken`. */
   fencePendingToken(token: string): void;
+  fenceRemovedToken(token: string): void;
   /** Ends the session of an account the lock removed. See `DesktopAuthSession.endRemovedToken`. */
   endRemovedToken(accountId: string, token: string): boolean;
   /** Drops a set verification refused. See `DesktopAuthSession.discardCredentialSet`. */
@@ -345,7 +346,13 @@ export interface IpcAuthTokenStore {
   delete(): Promise<void>;
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept">;
   deleteIfAccount(accountId: string): Promise<AccountCredentialDeletion>;
-  consumeCredentialRemoval(): Promise<CredentialRemovalNotice>;
+  cancelPendingSignIn?(
+    accountId: string,
+    pendingToken: string,
+  ): Promise<AccountCredentialDeletion>;
+  onCredentialRemoved?(
+    listener: (removed: RemovedAccountCredentials) => void,
+  ): () => void;
   subscribe(listener: (change: TokenStoreChange) => void): () => void;
   migrateLegacyCredentials(
     legacy: StoredAuthTokens,
@@ -1543,7 +1550,7 @@ export class RunnerIpcBridge {
     this.safeSendToWindow(
       windowId,
       RunnerHostEvent.authSessionChange,
-      this.authSession.get(),
+      this.authSession.getProjection(),
     );
     this.safeSendToWindow(
       windowId,
@@ -1808,10 +1815,6 @@ class NullAuthTokenStore implements IpcAuthTokenStore {
 
   deleteIfAccount(): Promise<AccountCredentialDeletion> {
     return Promise.resolve({ kind: "absent" });
-  }
-
-  consumeCredentialRemoval(): Promise<CredentialRemovalNotice> {
-    return Promise.resolve({ kind: "none" });
   }
 
   subscribe(): () => void {

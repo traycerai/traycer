@@ -2298,19 +2298,6 @@ export type AccountCredentialDeletion =
   | { readonly kind: "absent" };
 
 /**
- * A removal main observed. `undo` is a superseded-save rollback and retires
- * nothing. `explicit` is a sign-out this process performed. `external` is
- * the preceding file-backed pair after the file vanished outside the app.
- */
-export type CredentialRemovalNotice =
-  | { readonly kind: "none" }
-  | {
-      readonly kind: "undo" | "external" | "explicit";
-      readonly accountId: string;
-      readonly token: string;
-    };
-
-/**
  * Typed credential store owned by the shell, backed by the single machine-local
  * `~/.traycer/cli/<env>/credentials` file (tech plan §3). It carries the FULL
  * identity now (the host reads `user.id` from the same file to pin its owner
@@ -2333,6 +2320,8 @@ export type CredentialRemovalNotice =
  * slot and a no-op `subscribe`.
  */
 export interface ITokenStore {
+  /** The shell publishes the retirement after it removes the credentials. */
+  readonly retiresAccountsInMain?: true;
   get(): Promise<StoredCredentials | null>;
   getSignInStorageLow(): Promise<boolean>;
   subscribeSignInStorageLow(listener: (low: boolean) => void): Disposable;
@@ -2361,12 +2350,11 @@ export interface ITokenStore {
    * delete actually took.
    */
   deleteIfAccount(accountId: string): Promise<AccountCredentialDeletion>;
-  /**
-   * The removal the store itself observed, from the locked operation or from
-   * its own watch of the preceding file-backed pair. Not cleared here: every
-   * window acknowledges the same removal. A present read clears an undo.
-   */
-  consumeCredentialRemoval(): Promise<CredentialRemovalNotice>;
+  /** Cancels an uncommitted sign-in using the shell's locked save provenance. */
+  cancelPendingSignIn?(
+    accountId: string,
+    pendingToken: string,
+  ): Promise<AccountCredentialDeletion>;
   subscribe(listener: (change: TokenStoreChange) => void): Disposable;
   /**
    * One-time migration of the legacy per-window localStorage token pair onto the

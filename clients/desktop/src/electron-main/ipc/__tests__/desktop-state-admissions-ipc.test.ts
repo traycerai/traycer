@@ -262,8 +262,8 @@ function attemptFailed(): DesktopAuthSessionSnapshot {
 function endSession(session: DesktopAuthSession): void {
   const current = session.get();
   const accountId = current.profile?.userId;
-  if (accountId === undefined) return;
-  session.retireCredential(accountId, current.credentialVersion);
+  if (accountId === undefined || current.token === null) return;
+  session.endRemovedToken(accountId, current.token);
 }
 
 function record(label: string): DesktopStateRecordValue {
@@ -757,181 +757,6 @@ describe("desktop state account ipc", () => {
     });
   });
 
-  it("a delayed retirement deletes A without changing B's admission or record", async () => {
-    await withHarness(new FsControl(), async (harness) => {
-      harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
-      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-a-for-retire");
-      await invoke(
-        harness.bridge,
-        RunnerHostInvoke.desktopStateSetItem,
-        CONTENTS_1,
-        {
-          requestId: "write-a-before-switch",
-          admissionId: harness.accounts.current().admissionId,
-          id: { key: RUN_KEY, accountId: ACCOUNT_A },
-          value: record("for-a"),
-        },
-      );
-      harness.clock.advance(BATCH_MS);
-      await harness.fs.settled();
-
-      harness.session.set(signedIn(ACCOUNT_B, EMAIL_B));
-      const bAdmission = harness.accounts.current();
-      await bindWindow(harness, CONTENTS_2, ACCOUNT_B, "bind-b-for-retire");
-      await invoke(
-        harness.bridge,
-        RunnerHostInvoke.desktopStateSetItem,
-        CONTENTS_2,
-        {
-          requestId: "write-b-before-retire",
-          admissionId: bAdmission.admissionId,
-          id: { key: RUN_KEY, accountId: ACCOUNT_B },
-          value: record("for-b"),
-        },
-      );
-      harness.clock.advance(BATCH_MS);
-      await harness.fs.settled();
-
-      await invoke(
-        harness.bridge,
-        RunnerHostInvoke.desktopStateRetireAccount,
-        CONTENTS_1,
-        {
-          requestId: "retire-late-a",
-          accountId: ACCOUNT_A,
-          credentialVersion: 0,
-        },
-      );
-      expect(harness.accounts.current()).toEqual(bAdmission);
-      await invoke(
-        harness.bridge,
-        RunnerHostInvoke.desktopStateSetItem,
-        CONTENTS_2,
-        {
-          requestId: "write-b-after-retire",
-          admissionId: bAdmission.admissionId,
-          id: { key: RUN_KEY, accountId: ACCOUNT_B },
-          value: record("for-b-after-retire"),
-        },
-      );
-      harness.clock.advance(BATCH_MS);
-      await harness.fs.settled();
-
-      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
-      expect(await reopenedLabel(harness.directory, ACCOUNT_B)).toBe(
-        "for-b-after-retire",
-      );
-    });
-  });
-
-  it("accepts A's retirement while the session is signing-in", async () => {
-    await withHarness(new FsControl(), async (harness) => {
-      harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
-      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-a-before-signout");
-      await invoke(
-        harness.bridge,
-        RunnerHostInvoke.desktopStateSetItem,
-        CONTENTS_1,
-        {
-          requestId: "write-a-before-signout",
-          admissionId: harness.accounts.current().admissionId,
-          id: { key: RUN_KEY, accountId: ACCOUNT_A },
-          value: record("a-before-signout"),
-        },
-      );
-      harness.clock.advance(BATCH_MS);
-      await harness.fs.settled();
-
-      harness.session.set(signingIn());
-      // A signing-in snapshot is presentation. It does not replace the
-      // committed session, so the retirement still names the signed-in A.
-      expect(harness.session.get().status).toBe("signed-in");
-      expect(harness.accounts.current().accountId).toBe(ACCOUNT_A);
-      const admissionBeforeRetire = harness.accounts.current().admissionId;
-      await invoke(
-        harness.bridge,
-        RunnerHostInvoke.desktopStateRetireAccount,
-        CONTENTS_1,
-        {
-          requestId: "retire-a-during-sign-in",
-          accountId: ACCOUNT_A,
-          credentialVersion: 0,
-        },
-      );
-      expect(harness.accounts.current()).toEqual({
-        admissionId: admissionBeforeRetire + 1,
-        accountId: ACCOUNT_A,
-      });
-      harness.clock.advance(BATCH_MS);
-      await harness.fs.settled();
-
-      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
-    });
-  });
-
-  it("accepts a retirement for an account never admitted this launch and tombstones all five routes", async () => {
-    await withHarnessUsingRoutes(
-      new FsControl(),
-      DESKTOP_STATE_ROUTES,
-      async (harness) => {
-        harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
-        const current = harness.accounts.current();
-        for (const route of DESKTOP_STATE_ROUTES) {
-          if (route.scope !== "account") continue;
-          const value: DesktopStateRecordValue =
-            route.key === PINS_KEY
-              ? { version: 1, state: { selections: { surface: "host-a" } } }
-              : record("saved-b");
-          await harness.service.setItem({
-            requestId: `seed-${route.file}`,
-            id: { key: route.key, accountId: ACCOUNT_B },
-            value,
-          });
-        }
-        await harness.service.flush();
-
-        await invoke(
-          harness.bridge,
-          RunnerHostInvoke.desktopStateRetireAccount,
-          CONTENTS_1,
-          {
-            requestId: "retire-never-admitted-b",
-            accountId: ACCOUNT_B,
-            credentialVersion: 0,
-          },
-        );
-        await harness.service.flush();
-        expect(harness.accounts.current()).toEqual(current);
-
-        const fresh = new DesktopStateService({
-          directory: harness.directory,
-          routes: DESKTOP_STATE_ROUTES,
-          fs: harness.fs,
-          clock: harness.clock,
-          logger: new RecordingLogger(),
-        });
-        await fresh.load();
-        const reopened = await fresh.loadAccount({
-          requestId: "reopen-retired-b",
-          accountId: ACCOUNT_B,
-          importReport: EMPTY_SCAN,
-          emailImport: null,
-          admit: () => true,
-          stillAdmitted: () => true,
-        });
-        if (reopened === null)
-          throw new Error("fresh account load was refused");
-        const accountRoutes = DESKTOP_STATE_ROUTES.filter(
-          (route) => route.scope === "account",
-        );
-        expect(accountRoutes).toHaveLength(5);
-        for (const route of accountRoutes) {
-          expect(reopened.records[route.key]?.value ?? null).toBeNull();
-        }
-      },
-    );
-  });
-
   it("accepts removeItem for the departed account after sign-out and refuses a write", async () => {
     await withHarness(new FsControl(), async (harness) => {
       harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
@@ -1178,7 +1003,10 @@ describe("desktop state account ipc", () => {
       await harness.fs.settled();
       await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-previous");
       endSession(harness.session);
-      harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      harness.session.set({
+        ...signedIn(ACCOUNT_A, EMAIL_A),
+        token: "fresh-account-a-token",
+      });
 
       // Queued before the new load, so its turn runs while the window is
       // still bound under the previous admission.
@@ -1228,7 +1056,10 @@ describe("desktop state account ipc", () => {
       await harness.fs.settled();
       await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-window-1-older");
       endSession(harness.session);
-      harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      harness.session.set({
+        ...signedIn(ACCOUNT_A, EMAIL_A),
+        token: "fresh-account-a-token",
+      });
       const currentAdmission = harness.accounts.current().admissionId;
       expect(currentAdmission).toBe(boundAdmission + 2);
       // A failed scan binds window 2 under the new admission without deciding

@@ -83,7 +83,6 @@ import type {
 import type {
   AccountCredentialDeletion,
   CredentialsMigrationOutcome,
-  CredentialRemovalNotice,
   StoredAuthTokens,
   StoredCredentials,
   StoredCredentialsIdentity,
@@ -93,7 +92,9 @@ import type {
 } from "../ipc-contracts/auth-types";
 import type {
   DesktopAuthSessionSetResult,
+  DesktopAccountRetirement,
   DesktopAuthPresentation,
+  DesktopAuthProjection,
   DesktopAuthSessionSnapshot,
   DesktopAuthVerificationRevoked,
   DesktopLocalAuthSessionRestoreResult,
@@ -751,6 +752,7 @@ export function buildAuthBridge(): AuthBridgeSurface {
  * §4). The renderer wraps this exactly as its `ITokenStore` implementation.
  */
 export interface AuthTokenStoreBridgeSurface {
+  readonly retiresAccountsInMain?: true;
   get(): Promise<StoredCredentials | null>;
   getSignInStorageLow(): Promise<boolean>;
   subscribeSignInStorageLow(handler: Listener<boolean>): Disposable;
@@ -765,7 +767,10 @@ export interface AuthTokenStoreBridgeSurface {
   delete(): Promise<void>;
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept">;
   deleteIfAccount(accountId: string): Promise<AccountCredentialDeletion>;
-  consumeCredentialRemoval(): Promise<CredentialRemovalNotice>;
+  cancelPendingSignIn?(
+    accountId: string,
+    pendingToken: string,
+  ): Promise<AccountCredentialDeletion>;
   subscribe(handler: Listener<TokenStoreChange>): Disposable;
   migrateLegacyCredentials(
     legacy: StoredAuthTokens,
@@ -774,6 +779,7 @@ export interface AuthTokenStoreBridgeSurface {
 
 export function buildAuthTokenStoreBridge(): AuthTokenStoreBridgeSurface {
   return {
+    retiresAccountsInMain: true,
     subscribeSignInStorageLow: (handler) =>
       subscribe<{ readonly low: boolean }>(
         RunnerHostEvent.authSignInStorageLowChanged,
@@ -812,10 +818,12 @@ export function buildAuthTokenStoreBridge(): AuthTokenStoreBridgeSurface {
         RunnerHostInvoke.authTokenStoreDeleteIfAccount,
         accountId,
       ) as Promise<AccountCredentialDeletion>,
-    consumeCredentialRemoval: () =>
+    cancelPendingSignIn: (accountId, pendingToken) =>
       ipcRenderer.invoke(
-        RunnerHostInvoke.authTokenStoreConsumeCredentialRemoval,
-      ) as Promise<CredentialRemovalNotice>,
+        RunnerHostInvoke.authTokenStoreCancelPendingSignIn,
+        accountId,
+        pendingToken,
+      ) as Promise<AccountCredentialDeletion>,
     subscribe: (handler) =>
       subscribe<TokenStoreChange>(
         RunnerHostEvent.authTokenStoreChange,
@@ -882,7 +890,7 @@ export function buildHostTokensBridge(): HostTokensBridgeSurface {
 }
 
 export interface AuthSessionBridgeSurface {
-  get(): Promise<DesktopAuthSessionSnapshot>;
+  get(): Promise<DesktopAuthProjection>;
   restoreLocal(expected: {
     readonly userId: string;
     readonly token: string;
@@ -914,14 +922,8 @@ export interface AuthSessionBridgeSurface {
   onVerificationRevoked(
     handler: (rejectedToken: string, revocation: "user-epoch" | null) => void,
   ): Disposable;
-  /**
-   * Relays an interactive attempt. Main does not store it and does not move
-   * the committed session.
-   */
-  setPresentation(presentation: DesktopAuthPresentation): Promise<void>;
   onPresentation(handler: Listener<DesktopAuthPresentation>): Disposable;
-  /** A named retirement, fanned out after main has accepted it. Payload is the account id. */
-  onAccountRetired(handler: Listener<string>): Disposable;
+  onAccountRetired(handler: Listener<DesktopAccountRetirement>): Disposable;
 }
 
 export function buildAuthSessionBridge(): AuthSessionBridgeSurface {
@@ -934,7 +936,7 @@ export function buildAuthSessionBridge(): AuthSessionBridgeSurface {
     get: () =>
       ipcRenderer.invoke(
         RunnerHostInvoke.authSessionGet,
-      ) as Promise<DesktopAuthSessionSnapshot>,
+      ) as Promise<DesktopAuthProjection>,
     set: (snapshot) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.authSessionSet,
@@ -958,17 +960,15 @@ export function buildAuthSessionBridge(): AuthSessionBridgeSurface {
           handler(revoked.token, revoked.revocation);
         },
       ),
-    setPresentation: (presentation) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.authPresentationSet,
-        presentation,
-      ) as Promise<void>,
     onPresentation: (handler) =>
       subscribe<DesktopAuthPresentation>(
         RunnerHostEvent.authPresentation,
         handler,
       ),
     onAccountRetired: (handler) =>
-      subscribe<string>(RunnerHostEvent.authAccountRetired, handler),
+      subscribe<DesktopAccountRetirement>(
+        RunnerHostEvent.authAccountRetired,
+        handler,
+      ),
   };
 }

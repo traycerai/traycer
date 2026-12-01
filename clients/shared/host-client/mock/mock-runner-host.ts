@@ -1492,7 +1492,6 @@ export class MockRunnerHost implements IRunnerHost {
         token: stored.token,
       };
     },
-    consumeCredentialRemoval: async () => ({ kind: "none" as const }),
     subscribe: (listener: (change: TokenStoreChange) => void): Disposable => {
       this.tokenStoreChangeListeners.add(listener);
       return {

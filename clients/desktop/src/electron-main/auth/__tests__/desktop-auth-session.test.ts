@@ -167,7 +167,7 @@ describe("DesktopAuthSession.revokeVerification", () => {
       token: BEARER_2,
       profile: { userId: "u2", userName: "Bea", email: "bea@example.com" },
     });
-    expect(session.retireCredential(SIGNED_IN.profile.userId, 0)).toBe(false);
+    session.fenceRemovedToken(SIGNED_IN.token);
 
     expect(session.setVerified(SIGNED_IN, generationA)).toBe(false);
     expect(
@@ -288,7 +288,7 @@ describe("DesktopAuthSession.revokeVerification", () => {
   it("drops a local restore overtaken by a retirement", () => {
     const session = new DesktopAuthSession();
     const restoreGeneration = session.beginSet();
-    session.retireCredential(SIGNED_IN.profile.userId, 0);
+    session.fenceRemovedToken(BEARER_2);
 
     expect(
       session.setLocal(
@@ -334,30 +334,6 @@ describe("DesktopAuthSession.revokeVerification", () => {
     });
   });
 
-  it("does not let verification undo a retirement even after a local restore", () => {
-    const session = new DesktopAuthSession();
-    const verificationGeneration = session.beginCredentialSet({
-      ...SIGNED_IN,
-      token: BEARER_2,
-    });
-    session.retireCredential(SIGNED_IN.profile.userId, 0);
-    const localSnapshot = {
-      status: "unverified" as const,
-      token: BEARER_2,
-      profile: SIGNED_IN.profile,
-      credentialVersion: 1,
-    };
-    expect(session.setLocal(localSnapshot, session.beginSet())).toBe(true);
-
-    expect(
-      session.setVerified(
-        { ...SIGNED_IN, token: BEARER_2 },
-        verificationGeneration,
-      ),
-    ).toBe(false);
-    expect(session.get()).toEqual({ ...localSnapshot, verified: false });
-  });
-
   it("does not promote verification for a different pair than the local restore", () => {
     const session = new DesktopAuthSession();
     const verificationGeneration = session.beginSet();
@@ -375,26 +351,20 @@ describe("DesktopAuthSession.revokeVerification", () => {
 });
 
 describe("DesktopAuthSession retirement", () => {
-  it("drops a same-account set still at JWKS when that session ends, and keeps a pending other account", () => {
+  it("drops a set of the removed bearer and keeps a pending other account", () => {
     const session = new DesktopAuthSession();
     session.set(SIGNED_IN);
-    const version = session.get().credentialVersion;
-    const generationA = session.beginCredentialSet({
-      ...SIGNED_IN,
-      token: BEARER_2,
-    });
+    const generationA = session.beginCredentialSet(SIGNED_IN);
     const generationB = session.beginCredentialSet({
       ...SIGNED_IN,
       token: BEARER_3,
       profile: { userId: "u2", userName: "Bea", email: "bea@example.com" },
     });
 
-    expect(session.retireCredential(SIGNED_IN.profile.userId, version)).toBe(
-      true,
-    );
     expect(
-      session.setVerified({ ...SIGNED_IN, token: BEARER_2 }, generationA),
-    ).toBe(false);
+      session.endRemovedToken(SIGNED_IN.profile.userId, SIGNED_IN.token),
+    ).toBe(true);
+    expect(session.setVerified(SIGNED_IN, generationA)).toBe(false);
     expect(
       session.setVerified(
         {
@@ -408,7 +378,7 @@ describe("DesktopAuthSession retirement", () => {
     expect(session.get().profile?.userId).toBe("u2");
   });
 
-  it("ignores a tokenless set and ends only the named credential version", () => {
+  it("ignores a tokenless set and ends only the removed bearer", () => {
     const session = new DesktopAuthSession();
     let changes = 0;
     session.on("change", () => {
@@ -436,12 +406,12 @@ describe("DesktopAuthSession retirement", () => {
     expect(freshVersion).toBeGreaterThan(firstVersion);
 
     expect(
-      session.retireCredential(SIGNED_IN.profile.userId, firstVersion),
+      session.endRemovedToken(SIGNED_IN.profile.userId, SIGNED_IN.token),
     ).toBe(false);
     expect(session.get().token).toBe(BEARER_2);
-    expect(
-      session.retireCredential(SIGNED_IN.profile.userId, freshVersion),
-    ).toBe(true);
+    expect(session.endRemovedToken(SIGNED_IN.profile.userId, BEARER_2)).toBe(
+      true,
+    );
     expect(session.get()).toEqual({
       status: "signed-out",
       token: null,

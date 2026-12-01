@@ -118,7 +118,6 @@ function makeBackingStore(initial: StoredCredentials | null): BackingStore {
         token: removed.token,
       });
     },
-    consumeCredentialRemoval: () => Promise.resolve({ kind: "none" as const }),
     subscribe: () => ({ dispose: () => undefined }),
     migrateLegacyCredentials: () =>
       Promise.reject(new Error("migration is not under test")),

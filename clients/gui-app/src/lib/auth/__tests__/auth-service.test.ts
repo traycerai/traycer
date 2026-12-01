@@ -10,7 +10,7 @@ import {
 import { QueryClient } from "@tanstack/react-query";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { createElement } from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { putConfigurationMcpServer } from "@traycer-clients/shared/environment/configuration-settings";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { DesktopAuthSession } from "../../../../../desktop/src/electron-main/auth/desktop-auth-session";
@@ -245,9 +245,6 @@ async function createAccountAWindowFixture(
       window.surface.useSurfaceHostSelectionStore.getState().selections,
     ).toEqual({ surface: "saved-a" });
   });
-  window.service.noteDesktopCredentialVersion(
-    mainSession.get().credentialVersion,
-  );
   return { main, mainSession, window };
 }
 
@@ -753,97 +750,6 @@ async function startWithRetriesElapsed(service: AuthService): Promise<void> {
   await start;
 }
 
-async function mountAccountPreferencesGate(
-  service: AuthService,
-  main: DesktopStateTestMain,
-): Promise<{
-  readonly preferences: typeof import("@/lib/persist/preference-storage");
-  readonly stopProjection: () => void;
-}> {
-  const preferences = await import("@/lib/persist/preference-storage");
-  await preferences.openDesktopPreferences(main.bridge);
-  const { AccountPreferencesGate } =
-    await import("@/providers/account-preferences-gate");
-  const projection = service.onSessionSnapshotChange((snapshot) => {
-    if (
-      (snapshot.status === "signed-in" || snapshot.status === "unverified") &&
-      snapshot.profile !== null
-    ) {
-      main.setSignedIn(snapshot.profile.userId, snapshot.profile.email);
-    } else if (snapshot.status === "signing-in") {
-      main.setSigningIn();
-    } else {
-      main.setSignedOut();
-    }
-  });
-  render(
-    createElement(AccountPreferencesGate, {
-      children: "account-preference-app",
-    }),
-  );
-  const stopProjection = (): void => projection.dispose();
-  trackedProjectionDisposers.push(stopProjection);
-  return { preferences, stopProjection };
-}
-
-async function waitForInstalledAccount(
-  preferences: typeof import("@/lib/persist/preference-storage"),
-  accountId: string,
-): Promise<void> {
-  if (preferences.installedAccountPreferences() === accountId) return;
-  await new Promise<void>((resolve) => {
-    const stop = preferences.subscribeAccountPreferences(() => {
-      if (preferences.installedAccountPreferences() !== accountId) return;
-      stop();
-      resolve();
-    });
-  });
-}
-
-async function expectFreshAccountAbsent(
-  main: DesktopStateTestMain,
-  accountId: string,
-): Promise<void> {
-  const reopened = await freshAccountRecords(main, accountId);
-  if (reopened === null)
-    throw new Error("fresh service refused the account load");
-  for (const key of ACCOUNT_PREFERENCE_KEYS) {
-    expect(reopened.records[key]?.value ?? null).toBeNull();
-  }
-}
-
-function expectStoreDataInitial(store: {
-  getState(): object;
-  getInitialState(): object;
-}): void {
-  const data = (state: object): string | undefined =>
-    JSON.stringify(state, (_key, value: unknown) =>
-      typeof value === "function" ? undefined : value,
-    );
-  expect(data(store.getState())).toBe(data(store.getInitialState()));
-}
-
-async function expectAccountStoresDefault(): Promise<void> {
-  const [
-    runSettings,
-    harnessMemory,
-    worktreeIntent,
-    surfaceSelection,
-    mentionFilters,
-  ] = await Promise.all([
-    import("@/stores/composer/composer-run-settings-store"),
-    import("@/stores/composer/composer-harness-memory-store"),
-    import("@/stores/worktree/worktree-intent-memory-store"),
-    import("@/stores/host/surface-host-selection-store"),
-    import("@/stores/composer/github-mention-filter-store"),
-  ]);
-  expectStoreDataInitial(runSettings.useComposerRunSettingsStore);
-  expectStoreDataInitial(harnessMemory.useComposerHarnessMemoryStore);
-  expectStoreDataInitial(worktreeIntent.useWorktreeIntentMemoryStore);
-  expectStoreDataInitial(surfaceSelection.useSurfaceHostSelectionStore);
-  expectStoreDataInitial(mentionFilters.useGithubMentionFilterStore);
-}
-
 describe("AuthService", () => {
   let restoreFetch: () => void = () => undefined;
 
@@ -875,108 +781,6 @@ describe("AuthService", () => {
     vi.useRealTimers();
     restoreFetch();
     for (const main of trackedDesktopMains.splice(0)) await main.close();
-  });
-
-  it("distinguishes direct A to B projection from retirement after a tombstoned rotate", async () => {
-    const { service, host } = makeService();
-    const main = await DesktopStateTestMain.create();
-    trackedDesktopMains.push(main);
-    await seedAllAccountRoutes(main, "user-1", "saved-a");
-    await seedAllAccountRoutes(main, "user-2", "saved-b");
-    await service.start();
-    const mounted = await mountAccountPreferencesGate(service, main);
-    await deviceSignIn(service, host, "account-a-token");
-    await waitForInstalledAccount(mounted.preferences, "user-1");
-
-    service.applyExternalSession(
-      externalSessionForUser("user-2", "account-b-token"),
-    );
-    await waitForInstalledAccount(mounted.preferences, "user-2");
-    expect(mounted.preferences.installedAccountPreferences()).toBe("user-2");
-    expect(main.bridge.retireCalls).toEqual([]);
-    const directSwitchA = await freshAccountRecords(main, "user-1");
-    expect(
-      directSwitchA?.records["traycer-gui-app:composer-run-settings"]?.value,
-    ).toEqual({ version: 1, state: {} });
-
-    service.applyExternalSession(
-      externalSessionForUser("user-1", "account-a-token"),
-    );
-    await waitForInstalledAccount(mounted.preferences, "user-1");
-    host.tokenStore.rotate = (): Promise<TokenRotateResult> =>
-      Promise.resolve({
-        outcome: "tombstoned",
-        pair: null,
-        rejection: null,
-        diskPressure: null,
-      });
-    restoreFetch();
-    restoreFetch = installFetch((input) => {
-      const url = typeof input === "string" ? input : String(input);
-      return url === NEGOTIATED_VALIDATION_URL ? status(401) : status(500);
-    });
-
-    await service.revalidateCurrentContext();
-    await main.flush();
-
-    expect(useAuthStore.getState().status).toBe("signed-out");
-    expect(screen.getByText("account-preference-app")).toBeTruthy();
-    expect(mounted.preferences.installedAccountPreferences()).toBeNull();
-    await expectAccountStoresDefault();
-    expect(main.bridge.retireCalls).toEqual(["user-1"]);
-    await expectFreshAccountAbsent(main, "user-1");
-    const bAfterTombstone = await freshAccountRecords(main, "user-2");
-    for (const key of ACCOUNT_PREFERENCE_KEYS) {
-      expect(bAfterTombstone?.records[key]?.value).not.toBeNull();
-    }
-    mounted.stopProjection();
-  });
-
-  it("retires A after a user-mismatch rotate while preserving B's records", async () => {
-    const { service, host } = makeService();
-    const main = await DesktopStateTestMain.create();
-    trackedDesktopMains.push(main);
-    await seedAllAccountRoutes(main, "user-1", "saved-a");
-    await seedAllAccountRoutes(main, "user-2", "saved-b");
-    await service.start();
-    const mounted = await mountAccountPreferencesGate(service, main);
-    await deviceSignIn(service, host, "account-a-token");
-    await waitForInstalledAccount(mounted.preferences, "user-1");
-    host.tokenStore.rotate = (): Promise<TokenRotateResult> =>
-      Promise.resolve({
-        outcome: "user-mismatch",
-        pair: {
-          token: "account-b-token",
-          refreshToken: "account-b-refresh",
-          savedAt: "2026-11-30T00:00:00.000Z",
-          user: {
-            id: "user-2",
-            email: "user-2@example.com",
-            name: "user-2 display",
-          },
-        },
-        rejection: null,
-        diskPressure: null,
-      });
-    restoreFetch();
-    restoreFetch = installFetch((input) => {
-      const url = typeof input === "string" ? input : String(input);
-      return url === NEGOTIATED_VALIDATION_URL ? status(401) : status(500);
-    });
-
-    await service.revalidateCurrentContext();
-    await main.flush();
-
-    expect(useAuthStore.getState().status).toBe("signed-out");
-    expect(mounted.preferences.installedAccountPreferences()).toBeNull();
-    await expectAccountStoresDefault();
-    expect(main.bridge.retireCalls).toEqual(["user-1"]);
-    await expectFreshAccountAbsent(main, "user-1");
-    const bAfterMismatch = await freshAccountRecords(main, "user-2");
-    for (const key of ACCOUNT_PREFERENCE_KEYS) {
-      expect(bAfterMismatch?.records[key]?.value).not.toBeNull();
-    }
-    mounted.stopProjection();
   });
 
   it("forwards all bot setup writes on the verified bearer and makes no signed-out call", async () => {
@@ -1272,127 +1076,6 @@ describe("AuthService", () => {
     ).toEqual({ version: 1, state: { selections: { surface: "saved-b" } } });
   });
 
-  it("does not resurrect a held A projection after a sibling retires A", async () => {
-    const host = new MockRunnerHost({
-      signInUrl:
-        "https://auth.traycer.ai/sign-in?redirect_uri=traycer%3A%2F%2Fauth",
-      authnBaseUrl: "http://localhost:5005",
-      localHost: null,
-      hosts: [],
-      workspaceFolderPickerPaths: undefined,
-      hasLocalHost: undefined,
-      traycerCli: undefined,
-    });
-    const mainSession = new DesktopAuthSession();
-    mainSession.set({
-      status: "signed-in",
-      token: "account-a-token",
-      profile: {
-        userId: "user-1",
-        userName: "user-1 display",
-        email: "user-1@example.com",
-      },
-      credentialVersion: 0,
-    });
-    const main = await DesktopStateTestMain.createWithSession(mainSession);
-    trackedDesktopMains.push(main);
-    await seedAllAccountRoutes(main, "user-1", "saved-a");
-
-    const first = await createProjectedTestWindow(host, main.bridge);
-    const secondBridge = main.openWindow("window-2");
-    const second = await createProjectedTestWindow(host, secondBridge);
-
-    await first.service.ingestProjectedSessionSnapshot(
-      projectedSignedIn("user-1", "account-a-token"),
-    );
-    await vi.waitFor(() => {
-      expect(first.storage.boundAccountPreferences()?.accountId).toBe("user-1");
-      expect(
-        first.surface.useSurfaceHostSelectionStore.getState().selections,
-      ).toEqual({ surface: "saved-a" });
-    });
-
-    const holdA = Promise.withResolvers<Response>();
-    const aStarted = Promise.withResolvers<void>();
-    restoreFetch();
-    restoreFetch = installFetch((input, init) => {
-      const url = typeof input === "string" ? input : String(input);
-      if (
-        url === NEGOTIATED_VALIDATION_URL &&
-        init?.headers?.Authorization === "Bearer account-a-token"
-      ) {
-        aStarted.resolve();
-        return holdA.promise;
-      }
-      return okWithProfile();
-    });
-
-    const inbound: Array<Promise<void>> = [];
-    const onMainChange = (snapshot: DesktopAuthSessionSnapshot): void => {
-      inbound.push(
-        second.service.ingestProjectedSessionSnapshot({
-          status: snapshot.status,
-          token: snapshot.token,
-          profile:
-            snapshot.profile === null
-              ? null
-              : {
-                  userId: snapshot.profile.userId,
-                  userName: snapshot.profile.userName,
-                  email: snapshot.profile.email,
-                },
-          contextMetadata: null,
-          signedOutCause: snapshot.status === "signed-out" ? "retired" : null,
-        }),
-      );
-    };
-    mainSession.on("change", onMainChange);
-    trackedProjectionDisposers.push(() =>
-      mainSession.off("change", onMainChange),
-    );
-    trackedProjectionDisposers.push(
-      main.onAccountRetired((accountId) => {
-        second.service.ingestAccountRetired(accountId);
-      }),
-    );
-    const stopFirstProjection = first.service.onSessionSnapshotChange(
-      (snapshot) => {
-        // A signed-out snapshot is display. Retirement is the named command,
-        // and only a signed-in set is a credential main can hold.
-        if (snapshot.status !== "signed-in") return;
-        if (snapshot.token === null || snapshot.profile === null) return;
-        mainSession.set(desktopSnapshot(snapshot));
-        first.service.noteDesktopCredentialVersion(
-          mainSession.get().credentialVersion,
-        );
-      },
-    );
-    trackedProjectionDisposers.push(() => stopFirstProjection.dispose());
-    onMainChange(mainSession.get());
-    await aStarted.promise;
-
-    await first.service.signOut();
-    await inbound[1];
-    await vi.waitFor(() => {
-      expect(main.bridge.retireCalls).toContain("user-1");
-      expect(first.storage.boundAccountPreferences()).toBeNull();
-      expect(second.storage.boundAccountPreferences()).toBeNull();
-    });
-    holdA.resolve(await okWithProfileForUser("user-1"));
-    await inbound[0];
-
-    expect(first.auth.useAuthStore.getState().status).toBe("signed-out");
-    expect(second.auth.useAuthStore.getState().status).toBe("signed-out");
-    expect(first.auth.useAuthStore.getState().profile).toBeNull();
-    expect(second.auth.useAuthStore.getState().profile).toBeNull();
-    expect(second.storage.boundAccountPreferences()).toBeNull();
-    await main.flush();
-    const reopenedA = await freshAccountRecords(main, "user-1");
-    for (const key of ACCOUNT_PREFERENCE_KEYS) {
-      expect(reopenedA?.records[key]?.value ?? null).toBeNull();
-    }
-  });
-
   it("does not sign out an unverified sibling for a failed-attempt snapshot, and does not retire A", async () => {
     vi.useFakeTimers();
     const { host } = makeService();
@@ -1430,7 +1113,6 @@ describe("AuthService", () => {
     expect(
       window.surface.useSurfaceHostSelectionStore.getState().selections,
     ).toEqual({ surface: "saved-a" });
-    expect(main.bridge.retireCalls).toEqual([]);
 
     await main.flush();
     const reopened = await freshAccountRecords(main, "user-1");
@@ -1457,18 +1139,24 @@ describe("AuthService", () => {
 
     // A sibling's signed-out snapshot is display and deletes nothing. The
     // named command is what retires the held account.
-    await main.bridge.retireAccount({
+    const removedToken = mainSession.get().token;
+    if (removedToken === null) throw new Error("missing committed bearer");
+    await main.service.retireAccount({
       requestId: "sibling-named-retirement",
       accountId: "user-1",
-      credentialVersion: mainSession.get().credentialVersion,
+      accepted: () => {
+        mainSession.endRemovedToken("user-1", removedToken);
+      },
     });
-    window.service.ingestAccountRetired("user-1");
+    window.service.ingestAccountRetired({
+      accountId: "user-1",
+      legacyEmail: null,
+    });
     await vi.waitFor(() => {
       expect(window.auth.useAuthStore.getState().signedOutCause).toBe(
         "retired",
       );
       expect(window.storage.boundAccountPreferences()).toBeNull();
-      expect(main.bridge.retireCalls).toContain("user-1");
     });
     await main.flush();
     const reopened = await freshAccountRecords(main, "user-1");
@@ -1477,36 +1165,7 @@ describe("AuthService", () => {
     }
   });
 
-  it("retires a held failed attempt when the credentials file disappears", async () => {
-    vi.useFakeTimers();
-    const { host } = makeService();
-    const { main, window } = await createAccountAWindowFixture(host);
-    // A live window ignores an inbound failed-attempt snapshot. The hold is
-    // this window's own failed attempt, which keeps the account bound.
-    await window.service.signIn();
-    host.deviceFlow.emitResult({ kind: "error" });
-    await vi.waitFor(() => {
-      expect(window.auth.useAuthStore.getState().signedOutCause).toBe(
-        "attempt-failed",
-      );
-    });
-
-    await host.tokenStore.delete();
-    await vi.waitFor(() => {
-      expect(window.auth.useAuthStore.getState().signedOutCause).toBe(
-        "retired",
-      );
-      expect(window.storage.boundAccountPreferences()).toBeNull();
-      expect(main.bridge.retireCalls).toContain("user-1");
-    });
-    await main.flush();
-    const reopened = await freshAccountRecords(main, "user-1");
-    for (const key of ACCOUNT_PREFERENCE_KEYS) {
-      expect(reopened?.records[key]?.value ?? null).toBeNull();
-    }
-  });
-
-  it("keeps two windows aligned through a failed attempt, sign-out, and account switch", async () => {
+  it("keeps two windows aligned through a failed attempt and account switch", async () => {
     vi.useFakeTimers();
     const host = new MockRunnerHost({
       signInUrl:
@@ -1594,19 +1253,19 @@ describe("AuthService", () => {
     });
     trackedProjectionDisposers.push(
       main.onAccountRetired((accountId) => {
-        second.ingestAccountRetired(accountId);
+        second.ingestAccountRetired({ accountId, legacyEmail: null });
       }),
     );
     first.onSessionSnapshotChange((snapshot) => {
       if (snapshot.status === "signing-in") {
-        second.ingestPresentation({ kind: "signing-in" });
+        void second.ingestProjectedSessionSnapshot(snapshot);
         return;
       }
       if (
         snapshot.status === "signed-out" &&
         snapshot.signedOutCause === "attempt-failed"
       ) {
-        second.ingestPresentation({ kind: "attempt-failed" });
+        void second.ingestProjectedSessionSnapshot(snapshot);
         return;
       }
       // Signed-out is not a credential write. The named retirement ends main.
@@ -1622,7 +1281,7 @@ describe("AuthService", () => {
         },
         credentialVersion: 0,
       });
-      first.noteDesktopCredentialVersion(mainSession.get().credentialVersion);
+      first.acknowledgeDesktopCredential(snapshot.token);
     });
 
     const assertWindowsMatch = (expected: {
@@ -1741,7 +1400,6 @@ describe("AuthService", () => {
     });
     expect(main.admissions.current()).toEqual(admissionA);
     const preservedA = await freshAccountRecords(main, "user-1");
-    expect(main.bridge.retireCalls).toEqual([]);
     expect(
       firstSurface.useSurfaceHostSelectionStore.getState().selections,
     ).toEqual({ surface: "saved-a" });
@@ -1789,49 +1447,12 @@ describe("AuthService", () => {
       secondSurface.useSurfaceHostSelectionStore.getState().selections,
     ).toEqual({ surface: "saved-a" });
 
-    await act(async () => {
-      await first.signOut();
-    });
-    await vi.waitFor(() => {
-      expect(secondStore.useAuthStore.getState().status).toBe("signed-out");
-      expect(secondStore.useAuthStore.getState().signedOutCause).toBe(
-        "retired",
-      );
-      expect(firstStorage.boundAccountPreferences()).toBeNull();
-      expect(secondStorage.boundAccountPreferences()).toBeNull();
-    });
-    assertWindowsMatch({
-      status: "signed-out",
-      signedOutCause: "retired",
-      userId: null,
-      boundAccount: null,
-    });
-    await vi.waitFor(() => {
-      expect(localStorage.getItem(persistedStagingKey)).toBeNull();
-      expect(firstStaging.readStagedWorktreeIntent(stagingKey)).toBeNull();
-      expect(secondStaging.readStagedWorktreeIntent(stagingKey)).toBeNull();
-    });
-    await main.flush();
-    const retiredA = await freshAccountRecords(main, "user-1");
-    expect(main.bridge.retireCalls).toContain("user-1");
-    for (const key of ACCOUNT_PREFERENCE_KEYS) {
-      expect(retiredA?.records[key]?.value ?? null).toBeNull();
-    }
-
-    await host.tokenStore.signIn(
-      { token: "account-a-token", refreshToken: "account-a-refresh" },
-      { ...DEFAULT_IDENTITY },
+    expect(firstStaging.readStagedWorktreeIntent(stagingKey)).toEqual(
+      stagingIntent,
     );
-    await first.signIn();
-    host.deviceFlow.emitResult({
-      kind: "authorized",
-      token: "account-a-retry-token",
-      refreshToken: "account-a-retry-refresh",
-    });
-    await vi.waitFor(() => {
-      expect(firstStore.useAuthStore.getState().status).toBe("signed-in");
-      expect(secondStore.useAuthStore.getState().status).toBe("signed-in");
-    });
+    expect(secondStaging.readStagedWorktreeIntent(stagingKey)).toEqual(
+      stagingIntent,
+    );
 
     restoreFetch();
     restoreFetch = installFetch((input, init) => {
@@ -2006,7 +1627,6 @@ describe("AuthService", () => {
       firstWindow.surface.useSurfaceHostSelectionStore.getState().selections,
     ).toEqual({ surface: "saved-a" });
     expect(main.admissions.current()).toEqual(admissionA);
-    expect(main.bridge.retireCalls).toEqual([]);
 
     await vi.advanceTimersByTimeAsync(1_000);
     for (let retry = 1; retry < AUTH_FETCH_MAX_ATTEMPTS; retry += 1) {
@@ -2031,7 +1651,6 @@ describe("AuthService", () => {
       expect(reopened?.records[key]?.value).not.toBeNull();
     }
     expect(main.admissions.current()).toEqual(admissionA);
-    expect(main.bridge.retireCalls).toEqual([]);
 
     expect(firstWindow.auth.useAuthStore.getState().status).toBe("unverified");
   });
@@ -4030,7 +3649,7 @@ describe("AuthService", () => {
       settled: false,
       state: "stopped",
     });
-    vi.spyOn(host.tokenStore, "delete").mockRejectedValue(
+    vi.spyOn(host.tokenStore, "deleteIfAccount").mockRejectedValue(
       new Error("EACCES: credentials locked"),
     );
     const surfaceKey = composerSurfaceKey("auth-sign-out-failed-known-create");
@@ -4690,10 +4309,12 @@ describe("AuthService", () => {
       });
 
       let tokenStoreDeletes = 0;
-      const originalDelete = host.tokenStore.delete.bind(host.tokenStore);
-      host.tokenStore.delete = async (): Promise<void> => {
+      const originalDelete = host.tokenStore.deleteIfAccount.bind(
+        host.tokenStore,
+      );
+      host.tokenStore.deleteIfAccount = (accountId) => {
         tokenStoreDeletes += 1;
-        await originalDelete();
+        return originalDelete(accountId);
       };
 
       // Replace the whole context/lease while the old AuthnV3 validation is
@@ -5231,8 +4852,9 @@ describe("AuthService", () => {
       try {
         await service.start();
         await deviceSignIn(service, host, "sticky-token");
-        host.tokenStore.delete = (): Promise<void> =>
-          Promise.reject(new Error("EACCES: credentials locked"));
+        vi.spyOn(host.tokenStore, "deleteIfAccount").mockRejectedValue(
+          new Error("EACCES: credentials locked"),
+        );
 
         await service.signOut();
 
@@ -5251,8 +4873,9 @@ describe("AuthService", () => {
       await service.start();
       await deviceSignIn(service, host, "sticky-token");
 
-      host.tokenStore.delete = (): Promise<void> =>
-        Promise.reject(new Error("EACCES: credentials locked"));
+      vi.spyOn(host.tokenStore, "deleteIfAccount").mockRejectedValue(
+        new Error("EACCES: credentials locked"),
+      );
 
       const signOutCompleted = await service.signOut();
 

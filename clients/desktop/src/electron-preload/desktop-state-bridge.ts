@@ -4,15 +4,12 @@ import type {
   DesktopStateChange,
   DesktopStateClearRequest,
   DesktopStateClearResult,
-  DesktopStateFenceCredentialRequest,
   DesktopStateLoadAccountRequest,
   DesktopStateLoadAccountResult,
   DesktopStateMarkSeenRequest,
   DesktopStateOpenRequest,
   DesktopStateRemoveItemRequest,
   DesktopStateRemoveResult,
-  DesktopStateRetireAccountRequest,
-  DesktopStateRetireRemovedCredentialRequest,
   DesktopStateSaveConfirmedRequest,
   DesktopStateSaveConfirmedResult,
   DesktopStateSetClearTimeRequest,
@@ -54,13 +51,6 @@ export interface DesktopStateBridge {
   loadAccount(
     request: DesktopStateLoadAccountRequest,
   ): Promise<DesktopStateLoadAccountResult>;
-  retireAccount(request: DesktopStateRetireAccountRequest): Promise<void>;
-  retireRemovedCredential(
-    request: DesktopStateRetireRemovedCredentialRequest,
-  ): Promise<void>;
-  fenceCredentialToken(
-    request: DesktopStateFenceCredentialRequest,
-  ): Promise<void>;
   onChange(handler: Listener<DesktopStateChange>): Disposable;
   onAdmission(handler: Listener<DesktopStateAdmission>): Disposable;
 }
@@ -116,21 +106,6 @@ export function buildDesktopStateBridge(): DesktopStateBridge {
         RunnerHostInvoke.desktopStateLoadAccount,
         request,
       ) as Promise<DesktopStateLoadAccountResult>,
-    retireAccount: (request) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.desktopStateRetireAccount,
-        request,
-      ) as Promise<void>,
-    retireRemovedCredential: (request) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.desktopStateRetireRemovedCredential,
-        request,
-      ) as Promise<void>,
-    fenceCredentialToken: (request) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.desktopStateFenceCredential,
-        request,
-      ) as Promise<void>,
     onChange: (handler) =>
       subscribe<DesktopStateChange>(
         RunnerHostEvent.desktopStateChange,
