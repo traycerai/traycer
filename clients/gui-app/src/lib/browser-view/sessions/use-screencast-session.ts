@@ -888,7 +888,6 @@ export function useScreencastSession(
     handoffTokenGeneration,
     hostId,
     networkGeneration,
-    notePresented,
     patchStreamState,
     profile,
     readControlPlaneRttMs,
