@@ -64,10 +64,17 @@ export interface BrowserViewGuestDrawingOptions {
   readonly holdWindowDrawing: (entry: BrowserViewEntry) => {
     release(): void;
   };
+  /** A monotonic clock in milliseconds: a command's deadline is read from it. */
+  readonly now: () => number;
 }
 
 interface Releasable {
   release(): unknown;
+}
+
+interface ExpiringGuestDrawing extends BrowserViewGuestDrawing {
+  /** The deadline's own release: every hold goes back at once, with no copy. */
+  expire(): void;
 }
 
 /**
@@ -133,12 +140,11 @@ export class BrowserViewGuestDrawingHolds {
     entry: BrowserViewEntry,
     command: (drawing: BrowserViewGuestDrawing) => Promise<T>,
   ): Promise<T> {
-    const endsAt = Date.now() + GUEST_DRAWING_DEADLINE_MS;
-    const drawing = this.take(entry, () => endsAt);
-    const timer = setTimeout(
-      () => drawing.release(),
-      GUEST_DRAWING_DEADLINE_MS,
+    const drawing = this.take(
+      entry,
+      this.options.now() + GUEST_DRAWING_DEADLINE_MS,
     );
+    const timer = setTimeout(() => drawing.expire(), GUEST_DRAWING_DEADLINE_MS);
     try {
       return await command(drawing);
     } finally {
@@ -152,18 +158,18 @@ export class BrowserViewGuestDrawingHolds {
    * remote device's capture holds it for its whole run.
    */
   hold(entry: BrowserViewEntry): BrowserViewGuestDrawing {
-    return this.take(entry, () => Date.now() + GUEST_SETTLE_DEADLINE_MS);
+    return this.take(entry, null);
   }
 
   /**
-   * Throws, holding nothing, when any of the three cannot be taken.
-   * `handBackEndsAt` is when, at the latest, the hand-back must have returned
-   * every hold, read at release.
+   * Throws, holding nothing, when any of the three cannot be taken. Past
+   * `expiresAt` (on the monotonic clock) the drawing is no longer held, and
+   * its hand-back has no time left for a settling copy.
    */
   private take(
     entry: BrowserViewEntry,
-    handBackEndsAt: () => number,
-  ): BrowserViewGuestDrawing {
+    expiresAt: number | null,
+  ): ExpiringGuestDrawing {
     if (entry.webContents.isDestroyed()) {
       throw new Error("The tab is closed.");
     }
@@ -176,19 +182,20 @@ export class BrowserViewGuestDrawingHolds {
       const window = takeInto(taken, () =>
         this.options.holdWindowDrawing(entry),
       );
+      const timeLeft = (): number =>
+        expiresAt === null ? Infinity : expiresAt - this.options.now();
       let released = false;
+      const releaseWithin = (settleMs: number): void => {
+        if (released) return;
+        released = true;
+        handBack(entry, drawn, unthrottled, window, settleMs);
+      };
       return {
         ready: drawn.ready,
-        isHeld: () => !released,
-        release: () => {
-          if (released) return;
-          released = true;
-          const settleMs = Math.min(
-            GUEST_SETTLE_DEADLINE_MS,
-            handBackEndsAt() - Date.now(),
-          );
-          handBack(entry, drawn, unthrottled, window, settleMs);
-        },
+        isHeld: () => !released && timeLeft() > 0,
+        release: () =>
+          releaseWithin(Math.min(GUEST_SETTLE_DEADLINE_MS, timeLeft())),
+        expire: () => releaseWithin(0),
       };
     } catch (error) {
       releaseEach(taken.reverse());

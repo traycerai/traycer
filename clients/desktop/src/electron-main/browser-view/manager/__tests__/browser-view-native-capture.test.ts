@@ -54,6 +54,7 @@ function setup() {
           },
         };
       },
+      now: () => Date.now(),
     }),
     drawSignal: { current: () => "drawing", subscribe: () => () => undefined },
     presentDialog: async () => false,

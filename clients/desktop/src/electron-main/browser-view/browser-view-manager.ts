@@ -316,6 +316,7 @@ export class BrowserViewManager {
       // in place; its compositor is the one that has to keep drawing.
       holdWindowDrawing: (entry) =>
         options.holdWindowDrawing(entry.identity.lifecycleWindowId),
+      now: () => performance.now(),
     });
     this.nativeCapture = new BrowserViewNativeCapture({
       debugSessions: this.debugSessions,
