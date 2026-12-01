@@ -207,9 +207,12 @@ export const HOST_RESTARTING_FATAL_CODE = "HOST_RESTARTING";
  * authority bounds the episode with its own ceiling, never with a peer's
  * clock.
  */
+export type HostRestartCause = "update";
+
 export type HostRestartIntent = {
   readonly tombstoneId: string;
   readonly expiresAt: number | null;
+  readonly cause?: HostRestartCause;
 };
 
 /**
@@ -478,6 +481,7 @@ export const hostRestartIntentSchema = z.object({
   // costs a wrong tooltip, never a wrong deadline. Nullable rather than
   // omitted-when-unknown: "the host did not say" is a real answer here.
   expiresAt: z.number().nullable(),
+  cause: z.literal("update").optional(),
 });
 
 /**

@@ -52,6 +52,15 @@ export const claimShutdownRequestSchemaV11 = lazySchema(() =>
   }),
 );
 
+export const claimShutdownRequestSchemaV12 = lazySchema(() =>
+  claimShutdownRequestSchemaV11.extend({
+    restartCause: z.literal("update").optional(),
+  }).refine(
+    (request) =>
+      request.restartCause === undefined || request.intent === "restart",
+  ),
+);
+
 export const claimShutdownResponseSchema = lazySchema(() =>
   z.union([
     z.object({ granted: z.object({ token: z.string().min(1) }) }),
