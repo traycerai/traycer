@@ -444,7 +444,7 @@ export function BotMessageComposer(props: {
     editorRef.current?.focusAtEnd("reveal-caret");
     quote.taken();
   }, [quote, takenQuoteId]);
-  useEndEditOnClear(edit, onEditEnd);
+  useLetGoOnClear(edit, onEditEnd, failure.clear);
   const replying = useBoxReply(keptDraft, edit, reply, editorRef);
   const emptyRef = useBoxEmptyRef(text, imageCount, edit, replying.kept);
   // Whether the box is still there to say anything.
@@ -1231,21 +1231,25 @@ function useBotBoxDocument(
 }
 
 /**
- * Ends the box's edit of a failed message when its window applies a clear:
- * the box is empty then (`boxAfterClear`), and the failed message stays
- * where it was posted, to edit again.
+ * Lets go of what the box showed of the cleared drafts when its window
+ * applies a clear, as the window that ran it shows after its reload: an edit
+ * of a failed message ends, since the box is empty then (`boxAfterClear`) and
+ * the failed message stays where it was posted, to edit again; the line
+ * saying a send failed goes, with any Restore of it.
  */
-function useEndEditOnClear(
+function useLetGoOnClear(
   edit: BotComposerEdit | null,
   onEditEnd: () => void,
+  clearFailure: () => void,
 ): void {
   const applied = useAppliedClearRevision();
   const endedRef = useRef(applied);
   useEffect(() => {
     if (applied === endedRef.current) return;
     endedRef.current = applied;
+    clearFailure();
     if (edit !== null) onEditEnd();
-  }, [applied, edit, onEditEnd]);
+  }, [applied, clearFailure, edit, onEditEnd]);
 }
 
 /**

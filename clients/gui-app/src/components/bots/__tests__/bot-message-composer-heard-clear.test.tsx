@@ -24,6 +24,7 @@ import {
   IMAGE_B64,
   OWNER_LABEL,
   TEST_USER_ID,
+  THREAD,
 } from "@/stores/bots/__tests__/bot-box-draft-persist-support";
 
 const mocks = vi.hoisted(() => ({
@@ -132,6 +133,12 @@ async function openBox(render: (owner: Owner) => ReactNode) {
     kept: () => useBotDraftsStore.getState().threadBoxes[BOT_ID]?.[CHANNEL],
     /** A failed send offered back beside the channel box's draft. */
     offered: () => useBotDraftsStore.getState().unsentBoxes[BOT_ID]?.[CHANNEL],
+    restoreOffered: () =>
+      rtl.screen.queryByTestId("bot-channel-composer-send-failed-restore") !==
+      null,
+    failureShown: () =>
+      rtl.screen.queryByTestId("bot-channel-composer-send-failed") !== null,
+    drafts: useBotDraftsStore,
     clearInAnotherWindow: () =>
       rtl.act(async () => {
         await clearing.service.clear({ requestId: "clear" });
@@ -226,4 +233,107 @@ it("places no image whose read began before its window heard another window's Cl
 
   expect(box.document()).not.toContain("imageAttachment");
   expect(box.kept()).toBeUndefined();
+});
+
+it("withdraws a failed send offered for Restore before its window heard another window's Clear", async () => {
+  const box = await openBox(({ OwnerBox }) => <OwnerBox initial={CHANNEL} />);
+  box.type("old failed text{Enter}");
+  expect(mocks.sends).toHaveLength(1);
+  box.type("newer text");
+  box.rtl.act(() => {
+    mocks.sends[0].reject(new Error("refused before the clear"));
+  });
+  await box.rtl.act(() => vi.advanceTimersByTimeAsync(1_000));
+  expect(box.offered()?.text).toBe("old failed text");
+  expect(box.restoreOffered()).toBe(true);
+
+  await box.clearInAnotherWindow();
+
+  expect(box.text()).toBe("");
+  expect(box.offered()).toBeUndefined();
+  expect(box.restoreOffered()).toBe(false);
+  expect(box.failureShown()).toBe(false);
+  box.type("after");
+  expect(box.kept()?.text).toBe("after");
+  expect(box.offered()).toBeUndefined();
+});
+
+/** The box on the thread, with an image held for the channel's box, which has no editor yet. */
+async function openBoxHoldingForChannel() {
+  const box = await openBox(({ OwnerBoxTakingImages }) => (
+    <OwnerBoxTakingImages initial={THREAD} />
+  ));
+  const bytes = Uint8Array.from(atob(IMAGE_B64), (char) => char.charCodeAt(0));
+  const image = new File([bytes], "held.png", { type: "image/png" });
+  box.rtl.act(() => {
+    const drafts = box.drafts.getState();
+    drafts.holdDrop(BOT_ID, CHANNEL, drafts.dropEpochs[BOT_ID] ?? 0, {
+      files: [image],
+      fileUrlPaths: [],
+    });
+  });
+  expect(box.drafts.getState().boxDrops[BOT_ID]?.[CHANNEL]).toHaveLength(1);
+  return box;
+}
+
+it("lands no file held, before another window's Clear, for a box with no editor yet", async () => {
+  const box = await openBoxHoldingForChannel();
+
+  await box.clearInAnotherWindow();
+  box.rtl.fireEvent.click(box.rtl.screen.getByTestId("switch-conversation"));
+  await box.rtl.act(() => vi.advanceTimersByTimeAsync(1_000));
+
+  expect(box.document()).not.toContain("imageAttachment");
+  expect(box.kept()).toBeUndefined();
+  expect(box.drafts.getState().boxDrops[BOT_ID]?.[CHANNEL]).toBeUndefined();
+});
+
+it("lands no held file its box claimed and was still preparing when its window heard another window's Clear", async () => {
+  const gate = Promise.withResolvers<void>();
+  mocks.preparationGate = gate.promise;
+  const box = await openBoxHoldingForChannel();
+  box.rtl.fireEvent.click(box.rtl.screen.getByTestId("switch-conversation"));
+  await box.rtl.act(() => vi.advanceTimersByTimeAsync(0));
+  expect(box.drafts.getState().boxDrops[BOT_ID]?.[CHANNEL]?.[0]?.claimed).toBe(
+    true,
+  );
+
+  await box.clearInAnotherWindow();
+  box.rtl.act(() => {
+    gate.resolve();
+  });
+  await box.rtl.act(() => vi.advanceTimersByTimeAsync(1_000));
+
+  expect(box.document()).not.toContain("imageAttachment");
+  expect(box.kept()).toBeUndefined();
+  expect(box.drafts.getState().boxDrops[BOT_ID]?.[CHANNEL]).toBeUndefined();
+});
+
+it("lands no card answers moved, before another window's Clear, toward a box with no editor yet, and keeps none left on a card", async () => {
+  const box = await openBox(({ OwnerBox }) => <OwnerBox initial={THREAD} />);
+  const typed = (text: string) => ({
+    chosen: [],
+    typed: text,
+    sent: null,
+    unsureSince: null,
+    heldForSettlement: null,
+  });
+  box.rtl.act(() => {
+    const drafts = box.drafts.getState();
+    drafts.setAnswer(BOT_ID, "answer-1", typed("the moved answer"));
+    drafts.setAnswer(BOT_ID, "answer-2", typed("the answer on its card"));
+    drafts.moveAnswers(BOT_ID, CHANNEL, ["answer-1"], (taken) => ({
+      block: taken.map(([, draft]) => draft.typed).join("\n"),
+      notice: "Moved.",
+    }));
+  });
+  expect(box.drafts.getState().boxCarries[BOT_ID]?.[CHANNEL]).toHaveLength(1);
+
+  await box.clearInAnotherWindow();
+  box.rtl.fireEvent.click(box.rtl.screen.getByTestId("switch-conversation"));
+  await box.rtl.act(() => vi.advanceTimersByTimeAsync(1_000));
+
+  expect(box.text()).toBe("");
+  expect(box.kept()).toBeUndefined();
+  expect(box.drafts.getState().answers[BOT_ID]).toBeUndefined();
 });
