@@ -122,14 +122,17 @@ export async function classifyPath(path: string): Promise<PathKind> {
 
 // ---- Test seam: deterministic swap-at-open ---------------------------------
 //
-// Runs immediately before the record `open()`. Exists so a test can swap a
-// symlink into the record path at exactly the instant that matters and prove
-// the open refuses it, rather than asserting the weaker "a symlink that was
-// already there is rejected". Never set in production.
-let beforeRecordOpenHook: (() => Promise<void>) | null = null;
+// Tests can replace a path just before open or publish it after an ENOENT
+// open and before the pathname is reclassified.
+type RecordOpenHook = (
+  edge: "before-open" | "after-enoent",
+  path: string,
+) => Promise<void>;
+
+let beforeRecordOpenHook: RecordOpenHook | null = null;
 
 export function __setBeforeRecordOpenHookForTest(
-  hook: (() => Promise<void>) | null,
+  hook: RecordOpenHook | null,
 ): void {
   beforeRecordOpenHook = hook;
 }
@@ -149,6 +152,10 @@ type NoFollowOpen<Handle> =
   | { readonly kind: "absent" }
   | NotRegular;
 
+type AbsentAtOpenRegularAfter = {
+  readonly kind: "absent-at-open-regular-after";
+};
+
 /**
  * Result of reading one security-sensitive sidecar through an opened,
  * no-follow descriptor.  `absent` is deliberately narrower than a failed
@@ -158,6 +165,10 @@ export type RegularFileNoFollowRead =
   | { readonly kind: "absent" }
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "unreadable"; readonly cause: string };
+
+export type RegularFileNoFollowPublicationRead =
+  | RegularFileNoFollowRead
+  | AbsentAtOpenRegularAfter;
 
 /**
  * A regular file's bytes, read through the same descriptor. `not-regular`: the
@@ -215,7 +226,9 @@ function openedVerdict(
     : { kind: "not-regular", cause: "attempt-record-swapped-at-open" };
 }
 
-async function openNoFollow(path: string): Promise<NoFollowOpen<FileHandle>> {
+async function openNoFollow(
+  path: string,
+): Promise<NoFollowOpen<FileHandle> | AbsentAtOpenRegularAfter> {
   const { safe, flags } = openFlags();
 
   // Windows Node exposes neither flag. Its fallback admits only an existing
@@ -231,7 +244,9 @@ async function openNoFollow(path: string): Promise<NoFollowOpen<FileHandle>> {
     priorStats = kind.stats;
   }
 
-  if (beforeRecordOpenHook !== null) await beforeRecordOpenHook();
+  if (beforeRecordOpenHook !== null) {
+    await beforeRecordOpenHook("before-open", path);
+  }
 
   let handle: FileHandle;
   try {
@@ -239,12 +254,16 @@ async function openNoFollow(path: string): Promise<NoFollowOpen<FileHandle>> {
   } catch (err) {
     const code = errorCode(err);
     if (code === "ENOENT") {
-      // `open` can see ENOENT after an attacker swaps a present pathname for
-      // a dangling link. Re-classify the canonical pathname before calling
-      // this absence: only a second positive absence is safe to project as
-      // missing. A visible replacement is unreadable evidence, never a
-      // licence to continue as if no file existed.
+      if (beforeRecordOpenHook !== null) {
+        await beforeRecordOpenHook("after-enoent", path);
+      }
+      // A regular entry can appear after an absent descriptor open. Only
+      // the fallback has a prior pathname identity against which to judge
+      // that entry a replacement.
       const after = await lstatKind(path);
+      if (safe && after.kind === "regular-file") {
+        return { kind: "absent-at-open-regular-after" };
+      }
       return after.kind === "absent" ? after : notRegular(after);
     }
     // `O_NOFOLLOW` reports a symlink as ELOOP on Linux and macOS; some
@@ -344,13 +363,28 @@ function openNoFollowSync(
 export async function readRegularFileNoFollow(
   path: string,
 ): Promise<RegularFileNoFollowRead> {
-  let opened: NoFollowOpen<FileHandle>;
+  const read = await readRegularFileNoFollowObservingPublication(path);
+  return read.kind === "absent-at-open-regular-after"
+    ? { kind: "unreadable", cause: "attempt-record-swapped-at-open" }
+    : read;
+}
+
+/** Reports a regular pathname observed after an absent descriptor open. */
+export async function readRegularFileNoFollowObservingPublication(
+  path: string,
+): Promise<RegularFileNoFollowPublicationRead> {
+  let opened: NoFollowOpen<FileHandle> | AbsentAtOpenRegularAfter;
   try {
     opened = await openNoFollow(path);
   } catch (err) {
     return { kind: "unreadable", cause: errorCode(err) ?? String(err) };
   }
-  if (opened.kind === "absent") return opened;
+  if (
+    opened.kind === "absent" ||
+    opened.kind === "absent-at-open-regular-after"
+  ) {
+    return opened;
+  }
   if (opened.kind === "not-regular") {
     return { kind: "unreadable", cause: opened.cause };
   }
@@ -392,7 +426,12 @@ async function readRegularFileBytes(
 ): Promise<RegularFileBytesRead> {
   const opened = await openNoFollow(path);
   if (opened.kind === "absent") return opened;
-  if (opened.kind === "not-regular") return { kind: "not-regular" };
+  if (
+    opened.kind === "not-regular" ||
+    opened.kind === "absent-at-open-regular-after"
+  ) {
+    return { kind: "not-regular" };
+  }
   try {
     if (maxBytes === undefined) {
       return { kind: "bytes", bytes: await opened.handle.readFile() };

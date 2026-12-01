@@ -1,5 +1,6 @@
 import { rmSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
   afterAll,
   afterEach,
@@ -17,6 +18,7 @@ import {
 } from "@traycer-clients/shared/host-update";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import type { HostInstallRecord } from "@traycer/protocol/config/installation-records";
+import { __setBeforeRecordOpenHookForTest } from "@traycer/protocol/config/host-update-attempt-fs";
 
 // `traycer host service start`
 // (`commands/service-start.ts:125-133`) takes its segment under admission
@@ -104,11 +106,13 @@ async function freshHome(): Promise<string> {
 }
 
 afterEach(async () => {
+  __setBeforeRecordOpenHookForTest(null);
   vi.clearAllMocks();
   await rm(hostHomeDir("production"), { recursive: true, force: true });
 });
 
 const INSTALLED_VERSION = "2.0.0";
+const isWindows = process.platform === "win32";
 const SERVICE_LABEL: ServiceLabel = {
   id: "ai.traycer.host",
   displayName: "Traycer Host",
@@ -193,7 +197,11 @@ interface FakeControllerHandle {
  * `start` really reaches the spawn edge and satisfies its own adoption proof
  * (self-supervisor style) - the same shape as the sibling suite's `startCapableController`
  * in `provision-start-over-update-attempt.test.ts`. */
-function startCapableController(): FakeControllerHandle {
+function startCapableController(
+  onGrantConsumed:
+    | ((acknowledge: () => Promise<boolean>, nonce: string) => void)
+    | undefined,
+): FakeControllerHandle {
   const calls: FakeControllerCalls = { start: 0, status: 0 };
   return {
     controller: {
@@ -220,7 +228,11 @@ function startCapableController(): FakeControllerHandle {
           nonce,
         );
         if (consumed.kind === "grant") {
-          await consumed.grant.acknowledgeSpawn();
+          if (onGrantConsumed === undefined) {
+            await consumed.grant.acknowledgeSpawn();
+          } else {
+            onGrantConsumed(() => consumed.grant.acknowledgeSpawn(), nonce);
+          }
         }
       },
       hostStartAdoptionLabel: async (label: { id: string }) => label.id,
@@ -384,13 +396,68 @@ const MATRIX = RECORD_CASES.flatMap((recordCase) =>
 );
 
 describe("buildServiceStartCommand - the explicit start, over a standing update-attempt record", () => {
+  it.skipIf(isWindows)(
+    "returns success when the registered-service ACK is published after the reader's ENOENT edge",
+    async () => {
+      const hostHomeDirPath = await freshHome();
+      const installRecord = sampleInstallRecord(INSTALLED_VERSION);
+      mocks.readHostInstallRecordMock.mockResolvedValue(installRecord);
+      mocks.serviceLabelForMock.mockReturnValue(SERVICE_LABEL);
+
+      let acknowledgementPath: string | undefined;
+      let acknowledgeSpawn: (() => Promise<boolean>) | undefined;
+      const { controller, calls } = startCapableController(
+        (acknowledge, nonce) => {
+          acknowledgementPath = join(
+            hostHomeDirPath,
+            `.host-start-adoption.${nonce}.ack`,
+          );
+          acknowledgeSpawn = acknowledge;
+        },
+      );
+      mocks.createServiceControllerMock.mockReturnValue(controller);
+      await writeAttemptRecord(hostHomeDirPath, {
+        phase: "waiting-for-work",
+        execution: "parked",
+        continuation: "resume-apply",
+        targetVersion: "9.9.9",
+      });
+
+      let acknowledgementPublishedAtMiss = 0;
+      __setBeforeRecordOpenHookForTest(async (edge, path) => {
+        if (
+          edge !== "after-enoent" ||
+          acknowledgementPath === undefined ||
+          path !== acknowledgementPath
+        ) {
+          return;
+        }
+        acknowledgementPublishedAtMiss += 1;
+        if (acknowledgeSpawn === undefined) {
+          throw new Error(
+            "the service start did not consume its adoption grant",
+          );
+        }
+        await expect(acknowledgeSpawn()).resolves.toBe(true);
+      });
+
+      const result = await buildServiceStartCommand({
+        lifecycleOrigin: "terminal",
+      })(fakeCtx([]));
+
+      expect(result.exitCode).toBe(0);
+      expect(calls.start).toBe(1);
+      expect(acknowledgementPublishedAtMiss).toBe(1);
+    },
+  );
+
   for (const { recordCase, variant } of MATRIX) {
     it(`${recordCase.name} / ${variant}: succeeds through the same supervisor-relaunch exemption host ensure uses, leaving the record untouched`, async () => {
       const hostHomeDirPath = await freshHome();
       const installRecord = sampleInstallRecord(INSTALLED_VERSION);
       mocks.readHostInstallRecordMock.mockResolvedValue(installRecord);
       mocks.serviceLabelForMock.mockReturnValue(SERVICE_LABEL);
-      const { controller, calls } = startCapableController();
+      const { controller, calls } = startCapableController(undefined);
       mocks.createServiceControllerMock.mockReturnValue(controller);
       await setUpPidVariant(hostHomeDirPath, variant);
       const installGeneration = encodeInstallGeneration(installRecord);
@@ -433,7 +500,7 @@ describe("buildServiceStartCommand - the explicit start, over a standing update-
     const installRecord = sampleInstallRecord(INSTALLED_VERSION);
     mocks.readHostInstallRecordMock.mockResolvedValue(installRecord);
     mocks.serviceLabelForMock.mockReturnValue(SERVICE_LABEL);
-    const { controller, calls } = startCapableController();
+    const { controller, calls } = startCapableController(undefined);
     mocks.createServiceControllerMock.mockReturnValue(controller);
     await writeAttemptRecord(hostHomeDirPath, {
       phase: "waiting-to-activate",
@@ -485,7 +552,7 @@ describe("buildServiceStartCommand - the explicit start, over a standing update-
       sampleInstallRecord(INSTALLED_VERSION),
     );
     mocks.serviceLabelForMock.mockReturnValue(SERVICE_LABEL);
-    const { controller, calls } = startCapableController();
+    const { controller, calls } = startCapableController(undefined);
     mocks.createServiceControllerMock.mockReturnValue(controller);
     await writeAttemptRecord(hostHomeDirPath, {
       phase: "waiting-for-work",
@@ -535,7 +602,7 @@ describe("buildServiceStartCommand - the explicit start, over a standing update-
       sampleInstallRecord(INSTALLED_VERSION),
     );
     mocks.serviceLabelForMock.mockReturnValue(SERVICE_LABEL);
-    const { controller, calls } = startCapableController();
+    const { controller, calls } = startCapableController(undefined);
     mocks.createServiceControllerMock.mockReturnValue(controller);
     await writeAttemptRecord(hostHomeDirPath, overrides);
     let err: unknown;
@@ -587,7 +654,7 @@ describe("buildServiceStartCommand - the explicit start, over a standing update-
       sampleInstallRecord(INSTALLED_VERSION),
     );
     mocks.serviceLabelForMock.mockReturnValue(SERVICE_LABEL);
-    const { controller, calls } = startCapableController();
+    const { controller, calls } = startCapableController(undefined);
     mocks.createServiceControllerMock.mockReturnValue(controller);
     await writeAttemptRecord(hostHomeDirPath, {
       phase: "preparing",

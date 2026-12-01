@@ -17,6 +17,7 @@ import {
   updateAttemptLockPath,
   withUpdateContender,
 } from "@traycer-clients/shared/host-update";
+import { __setBeforeRecordOpenHookForTest } from "@traycer/protocol/config/host-update-attempt-fs";
 import {
   readLockHolder,
   type LockHolderProbe,
@@ -62,6 +63,7 @@ const options = (hostHomeDir: string) => ({
   admission: "recovery-maintenance" as const,
 });
 const serviceLabel = "com.traycer.host";
+const isWindows = process.platform === "win32";
 
 async function expectPresentEntryNotAbsent(): Promise<void> {
   const result = await consumeHostStartAdoption("production", null, null);
@@ -76,6 +78,7 @@ async function readAdoptionNonce(hostHomeDir: string): Promise<string> {
 }
 
 afterEach(async () => {
+  __setBeforeRecordOpenHookForTest(null);
   __setBeforeHostStartAdoptionClaimHookForTest(null);
   __setBeforeHostStartAdoptionReadHookForTest(null);
   homeRef.current = "";
@@ -85,6 +88,80 @@ afterEach(async () => {
 });
 
 describe("host-start parent adoption", () => {
+  it.skipIf(isWindows)(
+    "resolves the lease with the ACK writer's PID after an ENOENT open",
+    async () => {
+      const hostHomeDir = await freshHome();
+      homeRef.current = hostHomeDir;
+      await mkdir(hostHomeDir, { recursive: true });
+
+      const outcome = await withUpdateContender(
+        {
+          hostHomeDir,
+          reason: "parent-service-restart",
+          waitMs: 0,
+          pollIntervalMs: 10,
+          admission: "recovery-maintenance",
+        },
+        async (capability) => {
+          const lease = await publishHostStartAdoption(
+            capability,
+            options(hostHomeDir),
+            serviceLabel,
+            "terminal",
+          );
+          const nonce = await readAdoptionNonce(hostHomeDir);
+          const acknowledgementPath = join(
+            hostHomeDir,
+            `.host-start-adoption.${nonce}.ack`,
+          );
+          let serviceStarted = false;
+          __setBeforeRecordOpenHookForTest(async (edge, path) => {
+            if (edge !== "after-enoent" || path !== acknowledgementPath) return;
+            const admission = await defaultRunHostStartDeps.admitHostStartSpawn(
+              {
+                environment: "production",
+                cwd: null,
+                serviceLabel,
+                adoptionNonce: nonce,
+              },
+              async () => {
+                const child = spawn(process.execPath, [
+                  "-e",
+                  "process.exit(0)",
+                ]);
+                child.unref();
+                return child;
+              },
+              () => undefined,
+              {
+                attemptId: "fixture-adoption-publication-race",
+                consumed: null,
+                onGranted: () => undefined,
+              },
+            );
+            if (admission.kind !== "ran") {
+              throw new Error("registered-service supervisor did not run");
+            }
+            serviceStarted = true;
+          });
+
+          const acknowledgedPid = await lease.waitForSpawn();
+          if (!serviceStarted) {
+            throw new Error("the nonce ACK publication edge was not exercised");
+          }
+          return { acknowledgedPid };
+        },
+      );
+
+      expect(outcome.kind).toBe("ran");
+      if (outcome.kind !== "ran") {
+        throw new Error("the lease contender did not run");
+      }
+      expect(outcome.result.acknowledgedPid).toBe(process.pid);
+    },
+  );
+
   it("lets the service-launched supervisor consume one live parent proof without reacquiring", async () => {
     const hostHomeDir = await freshHome();
     homeRef.current = hostHomeDir;

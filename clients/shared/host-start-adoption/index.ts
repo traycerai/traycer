@@ -8,6 +8,7 @@ import {
   type UpdateMutationCapability,
   type UpdateMutationCapabilityAdoption,
 } from "@traycer-clients/shared/host-update";
+import { readRegularFileNoFollowObservingPublication } from "@traycer/protocol/config/host-update-attempt-fs";
 import {
   HOST_START_ADOPTION_ACK_WAIT_MS,
   HOST_START_ADOPTION_MAX_AGE_MS,
@@ -624,12 +625,18 @@ function readProofState(
 async function readAcknowledgement(
   path: string,
 ): Promise<HostStartAdoptionAcknowledgement | null> {
-  const read = await readRegularFileNoFollow(path);
-  if (read.kind === "absent") return null;
-  if (read.kind === "unreadable") {
-    throw new Error("host-start adoption acknowledgement could not be read");
+  const read = await readRegularFileNoFollowObservingPublication(path);
+  switch (read.kind) {
+    case "absent":
+    case "absent-at-open-regular-after":
+      return null;
+    case "unreadable":
+      throw new Error(
+        `host-start adoption acknowledgement could not be read: ${read.cause}`,
+      );
+    case "text":
+      return parseAcknowledgement(read.text);
   }
-  return parseAcknowledgement(read.text);
 }
 
 async function removeAdoptionIfNonce(
