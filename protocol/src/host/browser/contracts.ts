@@ -1484,6 +1484,21 @@ const browserSessionsServerFrameV23Arms = [
   lazySchema(() =>
     z
       .object({
+        // Close this window's guest for the tab, whichever registration it
+        // has, unless the guest was born or restored on this connection. Sent
+        // only to a route that sent `nativeGuestReleaseRouteCapability`, for a
+        // tab whose page lives headless and of which the host holds no
+        // registration, and always ahead of any create for the same tab.
+        kind: z.literal("releaseStaleElectronGuest"),
+        ...textFrameFields,
+        sessionId: z.string(),
+        tabId: z.string(),
+      })
+      .strict(),
+  ),
+  lazySchema(() =>
+    z
+      .object({
         // The host's verdict on one reported dialog: sent promptly for every
         // `electronDialogOpened`, and again with `desktop` when the remote
         // owner disconnects, expires or is taken over. The desktop presents the
@@ -1553,6 +1568,17 @@ const browserSessionsClientFrameV23Arms = [
         kind: z.literal("nativeCaptureRouteCapability"),
         ...textFrameFields,
         nativeCapture: nativeCaptureCapabilitySchema,
+      })
+      .strict(),
+  ),
+  lazySchema(() =>
+    z
+      .object({
+        // This route takes `releaseStaleElectronGuest`. Sent right after
+        // `electronTabLifecycleReady` / `...OnDemand`, so ahead of the
+        // identity attest, where the host registers the route.
+        kind: z.literal("nativeGuestReleaseRouteCapability"),
+        ...textFrameFields,
       })
       .strict(),
   ),
@@ -1648,6 +1674,7 @@ export const BROWSER_SESSIONS_V23_SERVER_FRAME_KINDS = [
   "resetNativeInput",
   "electronDialogOwner",
   "answerElectronDialog",
+  "releaseStaleElectronGuest",
 ] as const satisfies readonly BrowserSessionsServerFrame["kind"][];
 
 /** The client frame kinds `@2.3` added; a 2.2 peer is sent none of them. */
@@ -1659,6 +1686,7 @@ export const BROWSER_SESSIONS_V23_CLIENT_FRAME_KINDS = [
   "electronTabTakeover",
   "electronDialogOpened",
   "electronDialogClosed",
+  "nativeGuestReleaseRouteCapability",
 ] as const satisfies readonly BrowserSessionsClientFrame["kind"][];
 
 /**
@@ -1676,6 +1704,7 @@ export function projectBrowserSessionsServerFrameToV22(
     case "resetNativeInput":
     case "electronDialogOwner":
     case "answerElectronDialog":
+    case "releaseStaleElectronGuest":
       return null;
     case "cdpRequest": {
       const command = projectBrowserCdpCommandToV20(frame.command);
@@ -1702,6 +1731,7 @@ export function projectBrowserSessionsClientFrameToV22(
     case "electronTabTakeover":
     case "electronDialogOpened":
     case "electronDialogClosed":
+    case "nativeGuestReleaseRouteCapability":
       return null;
     case "cdpResult": {
       const result = projectBrowserCdpResultToV20(frame.result);
@@ -1735,13 +1765,14 @@ export const BROWSER_SESSIONS_JAR_SERVER_FRAME_KINDS = [
   "desktopIdentityChallenge",
   "primaryProfileCaptureAck",
   "primaryProfileForgetLedgerAck",
-  // 2.3: native capture, input reset and dialog control are produced and
-  // consumed in main.
+  // 2.3: native capture, input reset, dialog control and the stale-guest
+  // release are produced and consumed in main.
   "startNativeCapture",
   "stopNativeCapture",
   "resetNativeInput",
   "electronDialogOwner",
   "answerElectronDialog",
+  "releaseStaleElectronGuest",
 ] as const;
 
 export type BrowserSessionsJarServerFrame = Extract<
