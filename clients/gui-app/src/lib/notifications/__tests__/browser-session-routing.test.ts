@@ -438,6 +438,65 @@ describe("parked browser session notification routing", () => {
     expect(getPipSnapshot("epic-1").target).toBeNull();
   });
 
+  it("dismisses the claimed float but lets another tab's pending conversion finish", () => {
+    useSettingsStore.getState().setTilePlacement({ browser: "pip" });
+    const target = makeBrowserSessionTileRef({
+      hostId: "host-a",
+      sessionId: "session-9",
+      tabId: "browser-tab-3",
+    });
+    seedCanvasWithTile(target, "host-a");
+    completePipConversion(
+      "epic-1",
+      convertBrowserTabToPipAndGetSelectionId({
+        hostId: "host-a",
+        sessionId: "session-9",
+        tabId: "browser-tab-3",
+      }),
+    );
+    const onReady = vi.fn();
+    convertBrowserTabToPip({
+      epicId: "epic-1",
+      hostId: "host-a",
+      sessionId: "session-pending",
+      tabId: "browser-tab-pending",
+      origin: "manual",
+      onReady,
+      onError: vi.fn(),
+    });
+    const pending = getPipSnapshot("epic-1").pendingTarget;
+    if (pending === null) throw new Error("expected pending conversion");
+
+    const { navigate } = navigateRecorder();
+    routeNotificationForHost(
+      navigate,
+      {
+        kind: "browserSession",
+        epicId: "epic-1",
+        sessionId: "session-9",
+        tabId: "browser-tab-3",
+      },
+      1_000,
+      { originHostId: "host-a", effectiveHostId: "host-a" },
+    );
+
+    assertActiveBrowserTile(
+      "view-tab-1",
+      "browser-session:session-9:browser-tab-3",
+      "host-a",
+    );
+    expect(getPipSnapshot("epic-1")).toMatchObject({
+      target: null,
+      pendingTarget: pending,
+    });
+    completePipConversion("epic-1", pending.selectionId);
+    expect(getPipSnapshot("epic-1").target).toMatchObject({
+      sessionId: "session-pending",
+      tabId: "browser-tab-pending",
+    });
+    expect(onReady).toHaveBeenCalledOnce();
+  });
+
   it("still floats an ordinary browser open when PiP placement is selected", () => {
     useSettingsStore.getState().setTilePlacement({ browser: "pip" });
     const bystander = makeBrowserSessionTileRef({

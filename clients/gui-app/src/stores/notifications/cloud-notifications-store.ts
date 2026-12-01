@@ -22,9 +22,21 @@ import {
   type HostReconnectEngine,
 } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 
+/**
+ * `queued`: never sent. `sending`: awaiting the server's answer. `failed`: the
+ * server did not apply it, so it waits for the lane to serve anew. `retry`:
+ * the lane served anew after a failure, so it goes out again.
+ */
+export type CloudOccurrenceReadDelivery =
+  | "queued"
+  | "sending"
+  | "failed"
+  | "retry";
+
 export interface CloudOccurrenceRead {
-  readonly accountId: string;
-  readonly sentInEpoch: number | null;
+  /** `null` when the click was made before any account was known. */
+  readonly accountId: string | null;
+  readonly delivery: CloudOccurrenceReadDelivery;
 }
 
 export type CloudNotificationsConnectionState =
@@ -105,15 +117,22 @@ export interface CloudNotificationsState {
    * tapped before its row reached this window), by entry id. Each waits for
    * the lane to serve the account the click was made in and goes only to that
    * account; an entry for another account is dropped once a different one is
-   * served. Not cleared by `reset`: the stream opening for the click's own
-   * account resets the store first. `sentInEpoch` is the session it last went
-   * out in, so a reconnect sends it again until its row reads as read.
+   * served. A click made before any account was known owes its mark to no
+   * account until the served feed holds its row. Not cleared by `reset`: the
+   * stream opening for the click's own account resets the store first. A mark
+   * settles only on the server applying it; a row arriving read settles one
+   * this window has not sent.
    */
   readonly occurrenceReads: Readonly<
     Partial<Record<string, CloudOccurrenceRead>>
   >;
-  queueOccurrenceRead(entryId: string, accountId: string): void;
-  recordOccurrenceReadSent(entryId: string, sessionEpoch: number): void;
+  queueOccurrenceRead(entryId: string, accountId: string | null): void;
+  setOccurrenceReadDelivery(
+    entryId: string,
+    delivery: CloudOccurrenceReadDelivery,
+  ): void;
+  /** Sends every failed mark again: the lane is serving anew. */
+  rearmFailedOccurrenceReads(): void;
   dropOccurrenceReads(entryIds: ReadonlyArray<string>): void;
   applySnapshot(input: {
     readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV18>;
@@ -341,19 +360,33 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
       set((state) => ({
         occurrenceReads: {
           ...state.occurrenceReads,
-          [entryId]: { accountId, sentInEpoch: null },
+          [entryId]: { accountId, delivery: "queued" },
         },
       })),
-    recordOccurrenceReadSent: (entryId, sessionEpoch) =>
+    setOccurrenceReadDelivery: (entryId, delivery) =>
       set((state) => {
         const read = state.occurrenceReads[entryId];
-        if (read === undefined) return state;
+        if (read === undefined || read.delivery === delivery) return state;
         return {
           occurrenceReads: {
             ...state.occurrenceReads,
-            [entryId]: { ...read, sentInEpoch: sessionEpoch },
+            [entryId]: { ...read, delivery },
           },
         };
+      }),
+    rearmFailedOccurrenceReads: () =>
+      set((state) => {
+        const failed = Object.entries(state.occurrenceReads).filter(
+          ([, read]) => read?.delivery === "failed",
+        );
+        if (failed.length === 0) return state;
+        const occurrenceReads = { ...state.occurrenceReads };
+        for (const [entryId, read] of failed) {
+          if (read !== undefined) {
+            occurrenceReads[entryId] = { ...read, delivery: "retry" };
+          }
+        }
+        return { occurrenceReads };
       }),
     dropOccurrenceReads: (entryIds) =>
       set((state) => {

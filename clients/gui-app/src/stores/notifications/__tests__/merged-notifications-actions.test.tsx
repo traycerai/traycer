@@ -1853,50 +1853,73 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     expect(hostRequestMock).not.toHaveBeenCalled();
   });
 
-  it("marks an absent cloud entry by occurrence id for its signed-in account", async () => {
+  it("marks an absent cloud entry by occurrence id and resolves the server applying it", async () => {
     bindHostClient();
     notificationFeedMode.value = "cloud";
+    hostRequestMock.mockImplementation((method: string) =>
+      method === "host.notifications.cloudFeed.markRead"
+        ? Promise.resolve({ status: "applied", version: 12 })
+        : defaultHostRequest(method),
+    );
     const { result } = renderHook(() => useMergedNotificationsActions(), {
       wrapper: createWrapper(),
     });
 
+    let outcome: Promise<"applied" | "failed"> | null = null;
     act(() => {
-      result.current.markCloudEntryRead("push-entry", "user-actions");
+      outcome = result.current.markCloudEntryRead("push-entry", "user-actions");
     });
 
-    await waitFor(() => {
-      const calls = hostRequestMock.mock.calls.filter(
-        (call) => call[0] === "host.notifications.cloudFeed.markRead",
-      );
-      expect(calls).toHaveLength(1);
-      expect(calls[0]?.[1]).toEqual({ entryId: "push-entry" });
-    });
+    await expect(outcome).resolves.toBe("applied");
+    const calls = hostRequestMock.mock.calls.filter(
+      (call) => call[0] === "host.notifications.cloudFeed.markRead",
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.[1]).toEqual({ entryId: "push-entry" });
   });
 
-  it("does not mark an absent cloud entry for a different account", () => {
+  it("resolves an occurrence mark the cloud answers unavailable as failed", async () => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    hostRequestMock.mockImplementation((method: string) =>
+      method === "host.notifications.cloudFeed.markRead"
+        ? Promise.resolve({ status: "unavailable", version: null })
+        : defaultHostRequest(method),
+    );
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    let outcome: Promise<"applied" | "failed"> | null = null;
+    act(() => {
+      outcome = result.current.markCloudEntryRead("push-entry", "user-actions");
+    });
+
+    await expect(outcome).resolves.toBe("failed");
+  });
+
+  it("does not mark an absent cloud entry for a different account", async () => {
     bindHostClient();
     notificationFeedMode.value = "cloud";
     const { result } = renderHook(() => useMergedNotificationsActions(), {
       wrapper: createWrapper(),
     });
 
-    act(() => {
-      result.current.markCloudEntryRead("push-entry", "user-other");
-    });
-
+    await expect(
+      result.current.markCloudEntryRead("push-entry", "user-other"),
+    ).resolves.toBe("failed");
     expect(hostRequestMock).not.toHaveBeenCalled();
   });
 
-  it("does not mark an absent cloud entry when the feed is not cloud", () => {
+  it("does not mark an absent cloud entry when the feed is not cloud", async () => {
     bindHostClient();
     const { result } = renderHook(() => useMergedNotificationsActions(), {
       wrapper: createWrapper(),
     });
 
-    act(() => {
-      result.current.markCloudEntryRead("push-entry", "user-actions");
-    });
-
+    await expect(
+      result.current.markCloudEntryRead("push-entry", "user-actions"),
+    ).resolves.toBe("failed");
     expect(hostRequestMock).not.toHaveBeenCalled();
   });
 

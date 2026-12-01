@@ -192,12 +192,13 @@ export interface MergedNotificationsActions {
    * window holds the row (a push tapped while its row is still in flight). An
    * entry id names one occurrence, so the mark cannot reach another. Goes out
    * only while `originatingAccountId` is the live account and the feed is
-   * cloud; the row, once it arrives, carries the server's marker.
+   * cloud. Resolves `"applied"` only when the server applied the mark, and
+   * `"failed"` for anything else, a mark never sent included.
    */
   readonly markCloudEntryRead: (
     entryId: string,
     originatingAccountId: string | null,
-  ) => void;
+  ) => Promise<"applied" | "failed">;
   readonly clear: (row: MergedNotificationRow) => void;
   readonly clearAll: () => void;
   readonly markAllAsRead: () => void;
@@ -2314,24 +2315,30 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         if (!cloudAuthorizedNow()) return;
         globalMarkAsRead(parsed.sourceId);
       },
-      markCloudEntryRead: (entryId, clickAccountId) => {
+      markCloudEntryRead: async (entryId, clickAccountId) => {
         if (
           liveFeedMode.current !== "cloud" ||
           !cloudFeedAuthorizedNow(clickAccountId)
-        )
-          return;
+        ) {
+          return "failed";
+        }
         useCloudNotificationsStore
           .getState()
           .markReadLocally(entryId, Date.now());
-        cloudMarkRead.mutate({
-          entryId,
-          bulkFeed: null,
-          byOccurrence: true,
-          mutationContext: {
-            originatingAccountId: clickAccountId,
-            current: null,
-          },
-        });
+        try {
+          const result = await cloudMarkRead.mutateAsync({
+            entryId,
+            bulkFeed: null,
+            byOccurrence: true,
+            mutationContext: {
+              originatingAccountId: clickAccountId,
+              current: null,
+            },
+          });
+          return result.status === "applied" ? "applied" : "failed";
+        } catch {
+          return "failed";
+        }
       },
       markAllAsRead: () => {
         if (!isCurrentFeed(renderedFeed)) return;
