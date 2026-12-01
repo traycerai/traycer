@@ -136,16 +136,16 @@ export interface CloudNotificationsState {
   /** Marks the entry sending; the attempt's id, `null` if it is not queued. */
   beginOccurrenceReadAttempt(entryId: string): number | null;
   /**
-   * Settles an attempt begun while the lane served `servingKey`. A stale
-   * attempt is ignored. Applied drops the entry; a failure sends again at
-   * once when the lane already serves a newer generation, and otherwise waits
-   * for it to.
+   * Settles an attempt. A stale attempt is ignored. Applied drops the entry;
+   * a failure goes back to pending when `sendAgain` (the sender has seen the
+   * lane serve anew since the attempt went out), and otherwise waits for a
+   * re-arm.
    */
   finishOccurrenceReadAttempt(input: {
     readonly entryId: string;
     readonly attempt: number;
-    readonly servingKey: string;
     readonly applied: boolean;
+    readonly sendAgain: boolean;
   }): void;
   /** Sends every failed mark again: the lane is serving anew. */
   rearmFailedOccurrenceReads(): void;
@@ -414,7 +414,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
       }));
       return attempt;
     },
-    finishOccurrenceReadAttempt: ({ entryId, attempt, servingKey, applied }) =>
+    finishOccurrenceReadAttempt: ({ entryId, attempt, applied, sendAgain }) =>
       set((state) => {
         const read = state.occurrenceReads[entryId];
         if (read?.delivery !== "sending" || read.attempt !== attempt) {
@@ -425,13 +425,9 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           delete occurrenceReads[entryId];
           return { occurrenceReads };
         }
-        const servingNow = selectCloudServingKey(state);
         occurrenceReads[entryId] = {
           ...read,
-          delivery:
-            servingNow !== null && servingNow !== servingKey
-              ? "pending"
-              : "failed",
+          delivery: sendAgain ? "pending" : "failed",
         };
         return { occurrenceReads };
       }),

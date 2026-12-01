@@ -159,6 +159,16 @@ function renderBridge(): RenderResult {
   );
 }
 
+function rerenderBridge(view: RenderResult): void {
+  act(() => {
+    view.rerender(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <NotificationFocusBridge />
+      </QueryClientProvider>,
+    );
+  });
+}
+
 function hostDoneEntry(id: string): HostNotificationEntry {
   return {
     id,
@@ -448,6 +458,7 @@ describe("NotificationFocusBridge", () => {
     recordSuccessfulCloudClick("wrong-account-row");
     expect(markCloudEntryRead).not.toHaveBeenCalled();
 
+    act(() => setSignedInUser("user-b"));
     serveCloudLane("user-b", []);
 
     expect(markCloudEntryRead).not.toHaveBeenCalled();
@@ -543,6 +554,55 @@ describe("NotificationFocusBridge", () => {
       "same-epoch-row",
       "user-a",
     );
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({});
+  });
+
+  it("holds a mark while the feed is not cloud and sends it once it is, without a reconnect", async () => {
+    notificationFeedModeRef.value = "cloud";
+    setSignedInUser("user-a");
+    const view = renderBridge();
+    recordSuccessfulCloudClick("gated-row");
+    notificationFeedModeRef.value = "local";
+    rerenderBridge(view);
+    serveCloudLane("user-a", []);
+    expect(markCloudEntryRead).not.toHaveBeenCalled();
+
+    notificationFeedModeRef.value = "cloud";
+    rerenderBridge(view);
+    await settleMarks();
+
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+    expect(markCloudEntryRead).toHaveBeenCalledWith("gated-row", "user-a");
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({});
+  });
+
+  it("sends a failure answered after the feed left cloud and came back again at once", async () => {
+    notificationFeedModeRef.value = "cloud";
+    setSignedInUser("user-a");
+    let answerFirst: (outcome: "applied" | "failed") => void = () => {
+      throw new Error("expected the first mark to be in flight");
+    };
+    markCloudEntryRead.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerFirst = resolve;
+        }),
+    );
+    const view = renderBridge();
+    recordSuccessfulCloudClick("gate-flip-row");
+    serveCloudLane("user-a", []);
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+
+    notificationFeedModeRef.value = "local";
+    rerenderBridge(view);
+    notificationFeedModeRef.value = "cloud";
+    rerenderBridge(view);
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+
+    answerFirst("failed");
+    await settleMarks();
+
+    expect(markCloudEntryRead).toHaveBeenCalledTimes(2);
     expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({});
   });
 

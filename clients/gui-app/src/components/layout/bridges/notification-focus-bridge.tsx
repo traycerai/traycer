@@ -29,7 +29,11 @@ import {
 } from "@/stores/notifications/notification-events-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { activationResultHandler } from "@/lib/notifications/notification-activation-result";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
+import { useNotificationFeedMode } from "@/lib/notifications/notification-feed-mode";
 import {
   cloudNotificationFeedId,
   selectCloudServingKey,
@@ -248,7 +252,10 @@ function leaveToOccurrenceQueue(): void {
  * applying it. Each attempt records the serving generation it went out in: a
  * failure answered after the lane already serves a newer one goes out again
  * at once, and any other failure waits for the lane to serve anew (it stops
- * serving, or serves another session or account). One owed to another
+ * serving, or serves another session or account). Marks go out only while
+ * the feed is cloud and the lane's account is the one signed in and
+ * authorized, the gate `markCloudEntryRead` applies: one that failed while
+ * that gate was closed goes out again once it opens. One owed to another
  * account is dropped once a different account is served, and one owed to no
  * known account goes only once the served feed holds its row, which is the
  * proof the entry is that account's.
@@ -260,17 +267,39 @@ function useOccurrenceReadDelivery(
     (state) => state.occurrenceReads,
   );
   const rows = useCloudNotificationsStore((state) => state.rows);
-  const servingKey = useCloudNotificationsStore(selectCloudServingKey);
+  const laneKey = useCloudNotificationsStore(selectCloudServingKey);
   const servedAccountId = useCloudNotificationsStore(
     (state) => state.accountId,
   );
-  const servedKeyRef = useRef<string | null>(null);
+  const feedMode = useNotificationFeedMode();
+  const authorizedAccountId = useAuthStore((state) =>
+    authorizesCloudCapability(state.status)
+      ? (state.contextMetadata?.userId ?? null)
+      : null,
+  );
+  const servingKey =
+    feedMode === "cloud" &&
+    servedAccountId !== null &&
+    authorizedAccountId === servedAccountId
+      ? laneKey
+      : null;
+  // Every change of `servingKey` the effect sees, to null included, is a new
+  // delivery generation; an attempt's failure is sent again at once when a
+  // newer one is serving by the time it is answered.
+  const deliveryRef = useRef<{
+    readonly key: string | null;
+    readonly generation: number;
+  }>({ key: null, generation: 0 });
   useEffect(() => {
-    if (servedKeyRef.current !== servingKey) {
-      servedKeyRef.current = servingKey;
+    if (deliveryRef.current.key !== servingKey) {
+      deliveryRef.current = {
+        key: servingKey,
+        generation: deliveryRef.current.generation + 1,
+      };
       useCloudNotificationsStore.getState().rearmFailedOccurrenceReads();
     }
     if (servingKey === null || servedAccountId === null) return;
+    const generation = deliveryRef.current.generation;
     const store = useCloudNotificationsStore.getState();
     const settled: string[] = [];
     for (const [entryId, read] of Object.entries(store.occurrenceReads)) {
@@ -286,11 +315,12 @@ function useOccurrenceReadDelivery(
       const attempt = store.beginOccurrenceReadAttempt(entryId);
       if (attempt === null) continue;
       void markCloudEntryRead(entryId, servedAccountId).then((outcome) => {
+        const now = deliveryRef.current;
         useCloudNotificationsStore.getState().finishOccurrenceReadAttempt({
           entryId,
           attempt,
-          servingKey,
           applied: outcome === "applied",
+          sendAgain: now.key !== null && now.generation !== generation,
         });
       });
     }
