@@ -1131,6 +1131,34 @@ describe("settings-save callers", () => {
     expect(records()[0]?.expectedLiveRevision).toBe(3);
   });
 
+  it("remembers a save made once the service went down, from an editor whose reads answered before", async () => {
+    const harness = makeSaveHarness({ rows: [row("macos", "old-value", 3)] });
+    const { result } = renderHook(() => useEnvOverrideEditor(), {
+      wrapper: harness.wrapper,
+    });
+    await waitForPreparedReads(harness, "env_override");
+    harness.state.failHosts = true;
+    harness.state.failItems = true;
+    const readsBefore = harness.authnRequests.length;
+
+    await act(async () => {
+      await result.current.mutateAsync(setTarget("saved-offline"));
+    });
+
+    expect(harness.authnRequests).toHaveLength(readsBefore);
+    expect(harness.saveRequests).toEqual(["providers.setEnvOverride"]);
+    expect(records()).toEqual([
+      expect.objectContaining({
+        kind: "env_override",
+        key: ITEM_KEY,
+        os: "macos",
+        operation: "put",
+        expectedLiveRevision: 3,
+        valueDigest: await settingValueDigest({ value: "saved-offline" }),
+      }),
+    ]);
+  });
+
   it.each([
     {
       label: "falls back to the any row",
@@ -2121,7 +2149,7 @@ describe("settings-save callers", () => {
     });
   });
 
-  it("applies a proposal on connect using the revision from the reopened editor", async () => {
+  it("applies its own hold while the host cannot be read, at the revision from the reopened editor", async () => {
     const proposal: EnvironmentProposalsResponse = {
       proposals: [
         {
@@ -2192,32 +2220,11 @@ describe("settings-save callers", () => {
     await act(async () => {
       await reopenedEditor.result.current.mutateAsync(setTarget("new-value"));
     });
-    const remembered = records()[0];
-    expect(remembered.expectedLiveRevision).toBe(4);
-    expect(harness.hostRequests).not.toContain("environment.proposals");
+    expect(harness.recordsAtSend[0]?.expectedLiveRevision).toBe(4);
 
-    act(() => harness.connectHost());
-    await waitFor(() => {
-      expect(harness.hostRequests).toContain("environment.proposals");
-      expect(
-        harness.authnRequests.some(
-          (request) =>
-            request.method === "POST" && request.url.includes("/review/"),
-        ),
-      ).toBe(true);
-    });
-    const saveIndex = harness.hostRequests.indexOf("providers.setEnvOverride");
-    const proposalsIndex = harness.hostRequests.indexOf(
-      "environment.proposals",
-    );
-    expect(proposalsIndex).toBeGreaterThan(saveIndex);
-    const applyRequest = harness.authnRequests.find(
-      (request) =>
-        request.method === "POST" && request.url.includes("/review/"),
-    );
-    const applyBody =
-      applyRequest === undefined ? undefined : requestBody(applyRequest);
-    expect(applyBody).toMatchObject({
+    await waitFor(() => expect(reviewApplyRequests(harness)).toHaveLength(1));
+    expect(harness.hostRequests).not.toContain("environment.proposals");
+    expect(requestBody(reviewApplyRequests(harness)[0])).toMatchObject({
       revision: 9,
       expectedLiveRevision: 4,
     });
@@ -2532,15 +2539,14 @@ describe("settings-save callers", () => {
       ).length;
     const readsAtOpen = itemReadCount();
 
+    // The computer has not proposed the save yet: authn holds nothing for it.
     harness.state.proposals = proposalForEdit(
       "00000000-0000-4000-8000-000000000011",
     );
-    harness.state.reviewAnswer = reviewAnswerForEdit(
-      "held-first-edit",
-      "first-value",
-      3,
-      "old-value",
-    );
+    harness.state.reviewAnswer = {
+      status: 200,
+      text: JSON.stringify({ review: null }),
+    };
     harness.state.revisionAfterApply = 4;
     harness.state.valueAfterApply = "first-value";
     act(() => harness.disconnectHost());

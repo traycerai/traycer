@@ -429,7 +429,13 @@ describe("settings save origin through the real AuthService", () => {
       key: "pack-a",
       operation: "put",
     });
-    expect(harness.authnRequests).toHaveLength(readsBeforeSend);
+    // No press reads its base again; the remembered save is then matched
+    // against authn's holds, which is a review read.
+    expect(
+      harness.authnRequests
+        .slice(readsBeforeSend)
+        .filter((request) => !request.url.includes("/review?")),
+    ).toEqual([]);
   });
 
   it("abandons an active press after the same account signs in again", async () => {

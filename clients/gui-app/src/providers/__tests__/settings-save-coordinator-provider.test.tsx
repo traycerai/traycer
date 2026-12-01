@@ -46,8 +46,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsSaveMemoryStore } from "@/stores/settings/settings-save-memory-store";
 import {
   createReviewServiceFixture,
-  type ReviewServiceHold,
   type ReviewServiceFixture,
+  type ReviewServiceProposal,
 } from "@/lib/environment/__tests__/review-service-fixture";
 import { recordsGone } from "@/lib/environment/__tests__/settings-save-test-support";
 import { QueryClient } from "@tanstack/react-query";
@@ -66,6 +66,7 @@ const HOUR = 60 * MINUTE;
 const SAVED_ON_HOST_ID = "host-elsewhere";
 
 const VARIABLE_VALUE = { value: "https://api.example" };
+const LATER_VALUE = { value: "https://api-two.example" };
 const VARIABLE_PUT: SettingsSaveMapping = {
   kind: "proposal",
   edit: {
@@ -75,6 +76,15 @@ const VARIABLE_PUT: SettingsSaveMapping = {
     operation: "put",
     value: VARIABLE_VALUE,
     canonicalValue: canonicalSettingValue(VARIABLE_VALUE),
+  },
+};
+
+const LATER_VARIABLE_PUT: SettingsSaveMapping = {
+  kind: "proposal",
+  edit: {
+    ...VARIABLE_PUT.edit,
+    value: LATER_VALUE,
+    canonicalValue: canonicalSettingValue(LATER_VALUE),
   },
 };
 
@@ -88,12 +98,11 @@ function contextFor(accountId: string): SettingsSaveContext {
   };
 }
 
-function reviewHold(
-  overrides: Partial<ReviewServiceHold> | undefined,
-): ReviewServiceHold {
+/** The computer's proposal of the person's own save, or one differing from it in `overrides`. */
+function ownProposal(
+  overrides: Partial<ReviewServiceProposal> | undefined,
+): ReviewServiceProposal {
   return {
-    heldId: "held-own",
-    revision: 4,
     kind: "variable",
     key: "API_URL",
     os: "linux",
@@ -328,9 +337,10 @@ async function memoryOf(accountId: string): Promise<void> {
   await vi.advanceTimersByTimeAsync(0);
 }
 
-/** The service while unreachable, with only the saving person allowed to change the environment. */
+/** The service while unreachable, with the saving person a member allowed to change the environment. */
 function serviceDown(): ReviewServiceFixture {
   const service = createReviewServiceFixture(ENVIRONMENT_ID);
+  service.members.add(ACCOUNT_A);
   service.mayChange.add(ACCOUNT_A);
   service.reachable = false;
   return service;
@@ -371,7 +381,7 @@ async function saveWhileServiceDown(
 
 /** A hold that differs from the person's own save in one field. */
 const HOLDS_THE_PERSON_DID_NOT_SAVE: ReadonlyArray<
-  readonly [string, Partial<ReviewServiceHold>]
+  readonly [string, Partial<ReviewServiceProposal>]
 > = [
   ["another computer", { hostId: "host-other" }],
   ["another sharing generation", { sharingGeneration: SHARING_GENERATION + 1 }],
@@ -416,20 +426,21 @@ describe("SettingsSaveCoordinatorProvider", () => {
       false,
       EMPTY_PROPOSALS,
     );
-    service.propose(reviewHold(undefined));
+    const hold = service.propose(ownProposal(undefined));
     service.reachable = true;
     await vi.advanceTimersByTimeAsync(2 * SECOND);
     await service.whenApplied(1);
     await recordsGone();
 
     expect(service.applies).toEqual([
-      { userId: ACCOUNT_A, heldId: "held-own" },
+      { userId: ACCOUNT_A, heldId: hold.heldId },
     ]);
     expect(applied).toHaveBeenCalledTimes(1);
   });
 
   it("never applies a save once its person signed out and another signed in before the service returned", async () => {
     const service = serviceDown();
+    service.members.add(ACCOUNT_B);
     service.mayChange.add(ACCOUNT_B);
     const { probe } = await saveWhileServiceDown(
       service,
@@ -440,28 +451,34 @@ describe("SettingsSaveCoordinatorProvider", () => {
     await recordsGone();
     act(() => setAccount(ACCOUNT_B));
     await memoryOf(ACCOUNT_B);
-    service.propose(reviewHold(undefined));
+    const hold = service.propose(ownProposal(undefined));
     service.reachable = true;
     await probe.held().reconcile(HOST_ID);
     await vi.advanceTimersByTimeAsync(HOUR);
 
     expect(service.applyAttempts).toEqual([]);
-    expect(service.holds()).toEqual([reviewHold(undefined)]);
+    expect(service.holds()).toEqual([hold]);
   });
 
   it("leaves the hold for Review once the person lost the right to change it, and does not try again", async () => {
     const service = serviceDown();
     await saveWhileServiceDown(service, false, EMPTY_PROPOSALS);
+    // Still a member, so the review reads; no longer allowed to change it.
     service.mayChange.delete(ACCOUNT_A);
-    service.propose(reviewHold(undefined));
+    const hold = service.propose(ownProposal(undefined));
     service.reachable = true;
     await vi.advanceTimersByTimeAsync(2 * SECOND);
     await recordsGone();
 
     expect(service.applyAttempts).toEqual([
-      { userId: ACCOUNT_A, heldId: "held-own", status: 403 },
+      {
+        userId: ACCOUNT_A,
+        heldId: hold.heldId,
+        status: 403,
+        replayed: false,
+      },
     ]);
-    expect(service.holds()).toEqual([reviewHold(undefined)]);
+    expect(service.holds()).toEqual([hold]);
     await vi.advanceTimersByTimeAsync(HOUR);
     expect(service.applyAttempts).toHaveLength(1);
   });
@@ -472,15 +489,20 @@ describe("SettingsSaveCoordinatorProvider", () => {
     const address = { kind: "variable", key: "API_URL", os: "linux" } as const;
     service.writeLive(address, { value: "https://other.example" });
     const changedElsewhere = service.live(address);
-    service.propose(reviewHold(undefined));
+    const hold = service.propose(ownProposal(undefined));
     service.reachable = true;
     await vi.advanceTimersByTimeAsync(2 * SECOND);
     await recordsGone();
 
     expect(service.applyAttempts).toEqual([
-      { userId: ACCOUNT_A, heldId: "held-own", status: 409 },
+      {
+        userId: ACCOUNT_A,
+        heldId: hold.heldId,
+        status: 409,
+        replayed: false,
+      },
     ]);
-    expect(service.holds()).toEqual([reviewHold(undefined)]);
+    expect(service.holds()).toEqual([hold]);
     expect(service.live(address)).toEqual(changedElsewhere);
   });
 
@@ -493,12 +515,12 @@ describe("SettingsSaveCoordinatorProvider", () => {
         true,
         proposedReceipt(),
       );
-      service.propose(reviewHold(mismatch));
+      const hold = service.propose(ownProposal(mismatch));
       service.reachable = true;
       await probe.held().reconcile(HOST_ID);
 
       expect(service.applyAttempts).toEqual([]);
-      expect(service.holds()).toEqual([reviewHold(mismatch)]);
+      expect(service.holds()).toEqual([hold]);
     },
   );
 
@@ -511,12 +533,12 @@ describe("SettingsSaveCoordinatorProvider", () => {
         false,
         EMPTY_PROPOSALS,
       );
-      service.propose(reviewHold(mismatch));
+      const hold = service.propose(ownProposal(mismatch));
       service.reachable = true;
       await probe.held().reconcile(HOST_ID);
 
       expect(service.applyAttempts).toEqual([]);
-      expect(service.holds()).toEqual([reviewHold(mismatch)]);
+      expect(service.holds()).toEqual([hold]);
       expect(
         Object.keys(useSettingsSaveMemoryStore.getState().records),
       ).toHaveLength(1);
@@ -547,7 +569,7 @@ describe("SettingsSaveCoordinatorProvider", () => {
     const followedUp = service.requestCount();
     expect(followedUp).toBeGreaterThan(before);
 
-    service.propose(reviewHold(undefined));
+    const hold = service.propose(ownProposal(undefined));
     service.reachable = true;
     await vi.advanceTimersByTimeAsync(10 * SECOND);
     expect(service.requestCount()).toBe(followedUp);
@@ -558,7 +580,72 @@ describe("SettingsSaveCoordinatorProvider", () => {
 
     expect(Date.now() - confirmedAt).toBeLessThan(10 * SECOND);
     expect(service.applies).toEqual([
-      { userId: ACCOUNT_A, heldId: "held-own" },
+      { userId: ACCOUNT_A, heldId: hold.heldId },
+    ]);
+  });
+
+  it("applies the person's later save once the computer replaced the earlier one's hold", async () => {
+    const service = serviceDown();
+    const { probe } = await saveWhileServiceDown(
+      service,
+      false,
+      EMPTY_PROPOSALS,
+    );
+    const later = await probe.held().begin(
+      LATER_VARIABLE_PUT,
+      { ...contextFor(ACCOUNT_A), expectedLiveRevision: null },
+      vi.fn<() => void>(),
+    );
+    if (later.kind !== "remembered") {
+      throw new Error(`Expected a remembered save, got ${later.kind}`);
+    }
+    const earlier = service.propose(ownProposal(undefined));
+    const replaced = service.propose(ownProposal({ value: LATER_VALUE }));
+    expect(replaced.heldId).toBe(earlier.heldId);
+    expect(replaced.revision).toBeGreaterThan(earlier.revision);
+    service.reachable = true;
+    await probe.held().reconcile(HOST_ID);
+
+    expect(service.applies).toEqual([
+      { userId: ACCOUNT_A, heldId: replaced.heldId },
+    ]);
+    expect(service.live(replaced)?.value).toEqual(LATER_VALUE);
+  });
+
+  it("takes the replayed answer when two windows apply the same hold", async () => {
+    const service = serviceDown();
+    const { probe } = await saveWhileServiceDown(
+      service,
+      false,
+      EMPTY_PROPOSALS,
+    );
+    const otherWindow = coordinatorProbe();
+    render(
+      tree(
+        bindingHarness(false, signedInServiceCloud(service), EMPTY_PROPOSALS)
+          .binding,
+        otherWindow,
+      ),
+    );
+    const hold = service.propose(ownProposal(undefined));
+    const gate = Promise.withResolvers<void>();
+    service.applyGate = gate.promise;
+    service.reachable = true;
+    const both = Promise.all([
+      probe.held().reconcile(HOST_ID),
+      otherWindow.held().reconcile(HOST_ID),
+    ]);
+    await service.whenApplyArrives(2);
+    gate.resolve();
+    await both;
+    await recordsGone();
+
+    expect(service.applies).toEqual([
+      { userId: ACCOUNT_A, heldId: hold.heldId },
+    ]);
+    expect(service.applyAttempts).toEqual([
+      { userId: ACCOUNT_A, heldId: hold.heldId, status: 200, replayed: false },
+      { userId: ACCOUNT_A, heldId: hold.heldId, status: 200, replayed: true },
     ]);
   });
 
@@ -609,9 +696,7 @@ describe("SettingsSaveCoordinatorProvider", () => {
   });
 
   it("applies the person's own save once the service returns, in a window reopened after every window closed, that never opened the save's computer", async () => {
-    const service = createReviewServiceFixture(ENVIRONMENT_ID);
-    service.mayChange.add(ACCOUNT_A);
-    service.reachable = false;
+    const service = serviceDown();
     const probe = coordinatorProbe();
     const saving = render(
       tree(
@@ -632,6 +717,13 @@ describe("SettingsSaveCoordinatorProvider", () => {
     if (saved.kind !== "remembered") throw new Error("Expected a remembered save");
     await probe.held().settle(saved.ticket, true);
     saving.unmount();
+    // A new window starts with no memory of its own: the store is pointed away
+    // from the account's storage and emptied, and only the reopened window's
+    // sign-in reads the account's remembered save back from storage.
+    useSettingsSaveMemoryStore.persist.setOptions({
+      name: settingsSaveMemoryKey(null),
+    });
+    useSettingsSaveMemoryStore.setState({ records: {}, inFlight: {} });
 
     const reopened = coordinatorProbe();
     render(
@@ -641,22 +733,17 @@ describe("SettingsSaveCoordinatorProvider", () => {
       ),
     );
     await memoryOf(ACCOUNT_A);
+    expect(
+      Object.values(useSettingsSaveMemoryStore.getState().records),
+    ).toEqual([expect.objectContaining({ hostId: SAVED_ON_HOST_ID })]);
     service.reachable = true;
-    service.propose({
-      heldId: "held-own",
-      revision: 4,
-      kind: "variable",
-      key: "API_URL",
-      os: "linux",
-      hostId: SAVED_ON_HOST_ID,
-      sharingGeneration: SHARING_GENERATION,
-      op: "put",
-      value: VARIABLE_VALUE,
-    });
+    const hold = service.propose(ownProposal({ hostId: SAVED_ON_HOST_ID }));
     await vi.advanceTimersByTimeAsync(10 * MINUTE);
     await service.whenApplied(1);
 
-    expect(service.applies).toEqual([{ userId: ACCOUNT_A, heldId: "held-own" }]);
+    expect(service.applies).toEqual([
+      { userId: ACCOUNT_A, heldId: hold.heldId },
+    ]);
     expect(service.holds()).toEqual([]);
   });
 });
