@@ -198,12 +198,15 @@ describe("BrowserPromptCard", () => {
     open("p1", REGISTRATION, "Ada");
     expect(document.activeElement).toBe(input());
 
+    close("p1");
+
+    expect(focusPage).toHaveBeenCalledOnce();
+    expect(document.activeElement?.tagName).toBe("WEBVIEW");
+
     act(() => {
-      close("p1");
       bridge.emitGuestInputHeld({ registrationId: REGISTRATION, held: true });
     });
 
-    expect(focusPage).toHaveBeenCalledOnce();
     expect(isBrowserGuestFocused(REGISTRATION)).toBe(true);
     expect(document.activeElement?.tagName).not.toBe("WEBVIEW");
   });
