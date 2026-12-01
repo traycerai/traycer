@@ -336,7 +336,7 @@ describe("logoutCommand runner contract", () => {
   it("JSON mode: a failed cache clear now exits 1 (not signed-in failure), data.loggedOut still true, chatCache reports cleared=false with the error, and the alias agrees", async () => {
     mockLogoutStore({ hadSession: true, signOut: DELETED });
     vi.doMock("../../store/chat-part-cache", () => ({
-      retireCliChatPartCache: async () =>
+      clearDiskChatPartCache: async () =>
         new Error("EACCES: permission denied"),
     }));
     const { cliChatPartCacheDir } = await import("../../store/paths");
@@ -366,7 +366,7 @@ describe("logoutCommand runner contract", () => {
   it("human mode: names the directory to delete by hand when the cache clear fails, exits 1, and still leads with 'Logged out.'", async () => {
     mockLogoutStore({ hadSession: true, signOut: DELETED });
     vi.doMock("../../store/chat-part-cache", () => ({
-      retireCliChatPartCache: async () =>
+      clearDiskChatPartCache: async () =>
         new Error("EACCES: permission denied"),
     }));
     const { cliChatPartCacheDir } = await import("../../store/paths");

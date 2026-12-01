@@ -1,23 +1,6 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { ChatPartCache } from "@traycer-clients/shared/cloud-chat/part-cache";
-import { readCredentialsFile } from "@traycer/protocol/config/credentials";
-import { withCredentialsLock } from "@traycer/protocol/config/credentials-lock";
-import {
-  acknowledgeChatCacheRetirement,
-  chatCacheRetirementIsOwed,
-  readChatCacheRetirement,
-} from "@traycer/protocol/config/credentials-chat-cache";
-import {
-  readSidecar,
-  writeSidecarState,
-} from "@traycer/protocol/config/credentials-wal";
-import { config } from "../config";
-import {
-  CREDENTIALS_LOCK_POLL_INTERVAL_MS,
-  CREDENTIALS_LOCK_WAIT_MS,
-} from "./credentials-store";
-import { cliChatPartCacheDir, cliCredentialsPath } from "./paths";
 
 /**
  * The CLI's content-addressed store for published chat parts: one file per
@@ -131,68 +114,6 @@ export async function clearDiskChatPartCache(
   try {
     await rm(rootDir, { recursive: true, force: true });
     return null;
-  } catch (error) {
-    return error instanceof Error ? error : new Error(String(error));
-  }
-}
-
-/** Clears owed account data and acknowledges the obligation under one lock. */
-export async function retireCliChatPartCache(
-  force: boolean,
-): Promise<Error | null> {
-  const credentialsPath = cliCredentialsPath(config.environment);
-  const metaPath = `${credentialsPath}.meta.json`;
-  try {
-    if (!force) {
-      const meta = await readSidecar(metaPath);
-      if (
-        (meta.kind !== "present" ||
-          meta.state.chatCacheRetirementFallback !== true) &&
-        (await readChatCacheRetirement(credentialsPath)) === null
-      )
-        return null;
-    }
-    const result = await withCredentialsLock(
-      {
-        lockPath: `${credentialsPath}.lock`,
-        reason: "chat-cache-retirement",
-        waitMs: CREDENTIALS_LOCK_WAIT_MS,
-        pollIntervalMs: CREDENTIALS_LOCK_POLL_INTERVAL_MS,
-        signal: null,
-      },
-      async () => {
-        const meta = await readSidecar(metaPath).catch((error: unknown) => {
-          if (!force) throw error;
-          return null;
-        });
-        const state = meta?.kind === "present" ? meta.state : null;
-        const fallback = state?.chatCacheRetirementFallback === true;
-        if (!force && !fallback) {
-          const retirement = await readChatCacheRetirement(credentialsPath);
-          if (retirement === null) return null;
-          const currentUserId =
-            (await readCredentialsFile(credentialsPath))?.user.id ?? null;
-          if (!chatCacheRetirementIsOwed(retirement, currentUserId))
-            return null;
-        }
-        const error = await clearDiskChatPartCache(cliChatPartCacheDir());
-        if (error !== null) return error;
-        // Failed acknowledgments leave the obligation for a later command.
-        await acknowledgeChatCacheRetirement(credentialsPath).catch(
-          () => undefined,
-        );
-        if (fallback) {
-          const { chatCacheRetirementFallback: _cleared, ...settled } = state;
-          await writeSidecarState(metaPath, settled).catch(() => undefined);
-        }
-        return null;
-      },
-    );
-    return result.acquired
-      ? result.value
-      : new Error(
-          "The credentials lock stayed busy; cached chat content was not cleared",
-        );
   } catch (error) {
     return error instanceof Error ? error : new Error(String(error));
   }

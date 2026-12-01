@@ -23,6 +23,7 @@ import { validateAuthTokenIdentityAccessOnly } from "../../../../shared/auth/aut
 import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
 import { runDeviceAuthFlow } from "../../auth/login-flow";
 import { buildLoginCommand, loginCommand } from "../login";
+import { logoutCommand } from "../logout";
 import * as cliHostTokens from "../../internal/cli-host-tokens";
 import { runHostStart } from "../host-start";
 import { runHostStartCommand } from "../host-start-command";
@@ -33,14 +34,13 @@ import type { CommandContext, CommandResult } from "../../runner/runner";
 import type { RuntimeContext } from "../../runner/runtime";
 import { isProcessAlive } from "../../store/cli-lock";
 import { cliChatPartCacheDir, hostPidMetadataPath } from "../../store/paths";
-import { createDiskChatPartCache } from "../../store/chat-part-cache";
-import { createCliCredentialsStore } from "../../store/credentials-store";
 import {
   createHostTokenFilePersistence,
   hostTokensPath,
 } from "@traycer-clients/shared/auth/host-token-file";
 import type { HostTokenTable } from "@traycer-clients/shared/auth/host-token-store";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
+import { readCredentialsFile } from "@traycer/protocol/config/credentials";
 
 // `traycer login` persists the sign-in, then hands a host that is already
 // running its credential. The device poll, the access-token probe, and the
@@ -57,19 +57,19 @@ const mocks = vi.hoisted(() => ({
   home: { path: null as string | null },
   rejectNextCredentialsRead: false,
   refuseSidecarFinalize: "",
-  refuseCredentialApply: "",
   refuseCacheRemoval: "",
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   const rename: typeof actual.rename = async (from, to) => {
-    if (to === mocks.refuseCredentialApply) {
-      throw new Error("credential apply refused");
-    }
     if (to === mocks.refuseSidecarFinalize) {
       const contents: unknown = JSON.parse(await actual.readFile(from, "utf8"));
-      if (Reflect.get(Object(contents), "pending") === null) {
+      if (
+        contents !== null &&
+        typeof contents === "object" &&
+        Reflect.get(contents, "pending") === null
+      ) {
         throw new Error("sidecar finalization refused");
       }
     }
@@ -332,6 +332,12 @@ async function runTokenLogin(): Promise<CommandResult> {
   return buildLoginCommand({ token: "-" })(makeCtx());
 }
 
+async function seedCacheResidue(): Promise<void> {
+  const prefix = join(cliChatPartCacheDir(), "aa");
+  await mkdir(prefix, { recursive: true });
+  await writeFile(join(prefix, "a".repeat(64)), "cached chat part");
+}
+
 beforeEach(async () => {
   vi.clearAllMocks();
   mocks.rejectNextCredentialsRead = false;
@@ -503,9 +509,7 @@ describe("traycer login credentials a host already running", () => {
   it("retires the previous account's disk state without a standalone credential read during host setup", async () => {
     await writeHostPid(process.pid);
     await runDeviceLogin();
-    const digest = "a".repeat(64);
-    const chatCache = createDiskChatPartCache(cliChatPartCacheDir());
-    await chatCache.put(digest, new Uint8Array([1, 2, 3, 4]));
+    await seedCacheResidue();
     identityMock.mockResolvedValue({
       kind: "valid",
       user: userWith("new-user", "new@traycer.ai", "New"),
@@ -519,201 +523,92 @@ describe("traycer login credentials a host already running", () => {
       await readFile(hostTokensPath(config.environment), "utf8"),
     );
     expect.soft(stored).not.toHaveProperty(["users", signedInIdentity.id]);
-    expect(await chatCache.get(digest)).toBeNull();
+    expect(existsSync(cliChatPartCacheDir())).toBe(false);
   });
 
   it.each([
     {
-      action: "retires",
-      phase: "finalize",
-      landed: true,
-      legacyRecovery: false,
+      account: "another",
+      userId: "new-user",
+      email: "new@traycer.ai",
+      name: "New",
     },
     {
-      action: "retires",
-      phase: "finalize and legacy recovery",
-      landed: true,
-      legacyRecovery: true,
+      account: "the same",
+      userId: signedInIdentity.id,
+      email: signedInIdentity.email,
+      name: signedInIdentity.name,
     },
-    { action: "keeps", phase: "apply", landed: false, legacyRecovery: false },
   ])(
-    "$action the previous account's cache after a credential $phase fault",
-    async ({ landed, legacyRecovery }) => {
+    "removes cache residue before signing in as $account account",
+    async ({ userId, email, name }) => {
       await runDeviceLogin();
-      const digest = "a".repeat(64);
-      const chatCache = createDiskChatPartCache(cliChatPartCacheDir());
-      const oldPart = new Uint8Array([1, 2, 3, 4]);
-      await chatCache.put(digest, oldPart);
-      const next = userWith("new-user", "new@traycer.ai", "New");
-      const store = createCliCredentialsStore();
-      const path = cliCredentialsPath(config.environment);
-      if (landed) mocks.refuseSidecarFinalize = `${path}.meta.json`;
-      else mocks.refuseCredentialApply = path;
-      try {
-        const result = await store.signIn(
-          {
-            user: { id: next.user.id, email: "new@traycer.ai", name: "New" },
-            token: "new-sign-in-token",
-            refreshToken: "new-refresh-token",
-            savedAt: new Date().toISOString(),
-          },
-          false,
-          null,
-        );
-        expect(result.outcome).toBe("commit-failed");
-        expect((await store.read())?.user.id).toBe(
-          landed ? next.user.id : signedInIdentity.id,
-        );
-        expect(await chatCache.get(digest)).toEqual(oldPart);
-      } finally {
-        store.dispose();
-        mocks.refuseSidecarFinalize = "";
-        mocks.refuseCredentialApply = "";
-      }
+      await seedCacheResidue();
+      identityMock.mockResolvedValue({
+        kind: "valid",
+        user: userWith(userId, email, name),
+      });
 
-      if (legacyRecovery) {
-        // A released client recovers the landed write using the original WAL
-        // schema, which only writes these committed fields.
-        const pending = JSON.parse(
-          await readFile(`${path}.meta.json`, "utf8"),
-        ).pending;
-        await writeFile(
-          `${path}.meta.json`,
-          JSON.stringify({
-            epoch: pending.nextEpoch,
-            lastMutation: pending.op,
-            mtimeFloorMs: pending.floorCandidate,
-            pending: null,
-          }),
-        );
-      }
-      if (landed) identityMock.mockResolvedValue({ kind: "valid", user: next });
-      await runDeviceLogin();
+      const { result } = await runDeviceLogin();
 
-      expect(await chatCache.get(digest)).toEqual(landed ? null : oldPart);
+      expect(result.exitCode).toBe(0);
+      expect(
+        (await readCredentialsFile(cliCredentialsPath(config.environment)))
+          ?.user.id,
+      ).toBe(userId);
+      expect(existsSync(cliChatPartCacheDir())).toBe(false);
     },
   );
 
-  it.each(["malformed", "unreadable"])(
-    "retries the cache after a sign-out with a %s retirement record",
-    async (fault) => {
-      await runDeviceLogin();
-      const cache = createDiskChatPartCache(cliChatPartCacheDir());
-      const digest = "a".repeat(64);
-      await cache.put(digest, new Uint8Array([1, 2, 3, 4]));
-      const path = `${cliCredentialsPath(config.environment)}.chat-cache-retirement.json`;
-      if (fault === "malformed") await writeFile(path, "{");
-      else await mkdir(path);
-      const store = createCliCredentialsStore();
-      try {
-        expect((await store.signOut(null)).outcome).toBe("deleted");
-        expect(await store.read()).toBeNull();
-      } finally {
-        store.dispose();
-        if (fault === "unreadable") await rm(path, { recursive: true });
-      }
-      await runDeviceLogin();
-      expect(await cache.get(digest)).toBeNull();
-    },
-  );
-
-  it.each(["none", "apply", "finalize"])(
-    "keeps account switching available with an unreadable retirement record and %s credential fault",
-    async (fault) => {
-      await runDeviceLogin();
-      const cache = createDiskChatPartCache(cliChatPartCacheDir());
-      const digest = "a".repeat(64);
-      const oldPart = new Uint8Array([1, 2, 3, 4]);
-      await cache.put(digest, oldPart);
-      const path = cliCredentialsPath(config.environment);
-      const retirementPath = `${path}.chat-cache-retirement.json`;
-      await mkdir(retirementPath);
-      const incoming = userWith("new-user", "new@traycer.ai", "New");
-      identityMock.mockResolvedValue({ kind: "valid", user: incoming });
-
-      if (fault === "none") {
-        expect((await runDeviceAuthFlow(makeCtx())).user.id).toBe(
-          incoming.user.id,
-        );
-      } else {
-        const store = createCliCredentialsStore();
-        if (fault === "apply") mocks.refuseCredentialApply = path;
-        else mocks.refuseSidecarFinalize = `${path}.meta.json`;
-        try {
-          expect(
-            (
-              await store.signIn(
-                {
-                  user: {
-                    id: incoming.user.id,
-                    email: "new@traycer.ai",
-                    name: "New",
-                  },
-                  token: "new-sign-in-token",
-                  refreshToken: "new-refresh-token",
-                  savedAt: new Date().toISOString(),
-                },
-                false,
-                null,
-              )
-            ).outcome,
-          ).toBe("commit-failed");
-          expect((await store.read())?.user.id).toBe(
-            fault === "apply" ? signedInIdentity.id : incoming.user.id,
-          );
-          expect(await cache.get(digest)).toEqual(oldPart);
-        } finally {
-          store.dispose();
-          mocks.refuseCredentialApply = "";
-          mocks.refuseSidecarFinalize = "";
-        }
-        await rm(retirementPath, { recursive: true });
-        if (fault === "apply") {
-          identityMock.mockResolvedValue({
-            kind: "valid",
-            user: userWith(
-              signedInIdentity.id,
-              signedInIdentity.email,
-              signedInIdentity.name,
-            ),
-          });
-        }
-        await runDeviceAuthFlow(makeCtx());
-      }
-      expect(await cache.get(digest)).toEqual(
-        fault === "apply" ? oldPart : null,
-      );
-    },
-  );
-
-  it("retries an owed cache retirement and acknowledges it only after removal succeeds", async () => {
+  it("removes the residue even when the credentials apply but sidecar finalization fails", async () => {
     await runDeviceLogin();
-    const digest = "a".repeat(64);
-    const oldPart = new Uint8Array([1, 2, 3, 4]);
-    const chatCache = createDiskChatPartCache(cliChatPartCacheDir());
-    await chatCache.put(digest, oldPart);
+    await seedCacheResidue();
     identityMock.mockResolvedValue({
       kind: "valid",
       user: userWith("new-user", "new@traycer.ai", "New"),
     });
+    const path = cliCredentialsPath(config.environment);
+    mocks.refuseSidecarFinalize = `${path}.meta.json`;
+    try {
+      await expect(loginCommand(makeCtx())).rejects.toThrow(
+        "sidecar finalization refused",
+      );
+      expect((await readCredentialsFile(path))?.user.id).toBe("new-user");
+      expect(existsSync(cliChatPartCacheDir())).toBe(false);
+    } finally {
+      mocks.refuseSidecarFinalize = "";
+    }
+  });
+
+  it("keeps the sign-in result when cache removal fails and tries again on the next login", async () => {
+    const { result: expected } = await runDeviceLogin();
+    await seedCacheResidue();
     mocks.refuseCacheRemoval = cliChatPartCacheDir();
     try {
-      await runDeviceLogin();
-      expect(await chatCache.get(digest)).toEqual(oldPart);
+      const { result } = await runDeviceLogin();
+      expect(result).toEqual(expected);
+      expect(existsSync(cliChatPartCacheDir())).toBe(true);
     } finally {
       mocks.refuseCacheRemoval = "";
     }
-
     await runDeviceLogin();
-    expect(await chatCache.get(digest)).toBeNull();
-
-    const newPart = new Uint8Array([5, 6]);
-    await chatCache.put(digest, newPart);
-    await runDeviceLogin();
-    expect(await chatCache.get(digest)).toEqual(newPart);
+    expect(existsSync(cliChatPartCacheDir())).toBe(false);
   });
 
-  it("retries obsolete-token cleanup on same-account login without dropping that account's cache", async () => {
+  it("removes the whole cache root when signing out", async () => {
+    await runDeviceLogin();
+    await seedCacheResidue();
+
+    const result = await logoutCommand(makeCtx());
+
+    expect(result.exitCode).toBe(0);
+    expect(
+      await readCredentialsFile(cliCredentialsPath(config.environment)),
+    ).toBeNull();
+    expect(existsSync(cliChatPartCacheDir())).toBe(false);
+  });
+
+  it("retries obsolete-token cleanup on same-account login", async () => {
     await writeHostPid(process.pid);
     identityMock.mockResolvedValue({
       kind: "valid",
@@ -747,11 +642,6 @@ describe("traycer login credentials a host already running", () => {
     await runDeviceLogin();
 
     expect(sweep).toHaveBeenCalledTimes(1);
-    const digest = "b".repeat(64);
-    const chatPart = new Uint8Array([1, 2, 3, 4]);
-    const chatCache = createDiskChatPartCache(cliChatPartCacheDir());
-    await chatCache.put(digest, chatPart);
-
     await runDeviceLogin();
 
     expect(sweep).toHaveBeenCalledTimes(2);
@@ -763,7 +653,6 @@ describe("traycer login credentials a host already running", () => {
       "users.user-b.host-1.token",
       "login-host-token",
     );
-    expect(await chatCache.get(digest)).toEqual(chatPart);
   });
 
   it("stays quiet when the running host already holds a credential", async () => {

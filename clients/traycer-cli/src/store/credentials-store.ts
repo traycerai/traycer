@@ -36,7 +36,7 @@ import { cliCredentialsPath } from "./paths";
 // `refreshOnceAbortable`); the wait budget sits just above it so a competing
 // mutation waits it out rather than failing (matches the desktop store).
 export const CREDENTIALS_LOCK_WAIT_MS = 12_000;
-export const CREDENTIALS_LOCK_POLL_INTERVAL_MS = 50;
+const LOCK_POLL_INTERVAL_MS = 50;
 const CONTINUATION_RETRY_MS = 1_000;
 // Bounded synchronous re-drive of a commit-failed continuation before exit.
 const COMMIT_RETRY_ATTEMPTS = 3;
@@ -60,7 +60,7 @@ export function createCliCredentialsStore(): CredentialsMutationStore {
         clientKind: "cli",
       }),
     lockWaitMs: CREDENTIALS_LOCK_WAIT_MS,
-    lockPollIntervalMs: CREDENTIALS_LOCK_POLL_INTERVAL_MS,
+    lockPollIntervalMs: LOCK_POLL_INTERVAL_MS,
     continuationRetryMs: CONTINUATION_RETRY_MS,
   });
 }

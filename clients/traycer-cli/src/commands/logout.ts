@@ -1,6 +1,6 @@
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
-import { retireCliChatPartCache } from "../store/chat-part-cache";
+import { clearDiskChatPartCache } from "../store/chat-part-cache";
 import { runWithCliStore, withCommitRetry } from "../store/credentials-store";
 import { cliChatPartCacheDir } from "../store/paths";
 import { forgetCliHostTokens } from "../internal/cli-host-tokens";
@@ -53,7 +53,7 @@ export const logoutCommand: CommandFn = async (ctx): Promise<CommandResult> => {
   }
   // The person's host-only tokens leave with their sign-in. A failure leaves
   // tokens no host-bound command can use without that sign-in, and the next
-  // successful sign-in removes them; it does not undo the sign-out.
+  // sign-in of another account removes them; it does not undo the sign-out.
   if (signedOutUserId !== null)
     await forgetCliHostTokens(signedOutUserId).catch(() => undefined);
   // Published chat bytes do not survive leaving the account.
@@ -83,7 +83,7 @@ export const logoutCommand: CommandFn = async (ctx): Promise<CommandResult> => {
   // sign-out failed - `data.loggedOut` still reports it landed, and the human
   // line still leads with "Logged out."
   const cachePath = cliChatPartCacheDir();
-  const cacheClearError = await retireCliChatPartCache(true);
+  const cacheClearError = await clearDiskChatPartCache(cachePath);
   const loggedOutLine = hadSession ? "Logged out." : "Not logged in.";
   return {
     data: {

@@ -753,7 +753,6 @@ export function createCredentialsMutationStore(
       op: "signIn",
       target: { kind: "write", credentials: p.credentials },
       currentState: state,
-      previousUserId: file?.user.id ?? null,
     });
     if (commit.kind === "committed") {
       pending = null;
@@ -832,7 +831,6 @@ export function createCredentialsMutationStore(
     body: (ctx: {
       state: SidecarState;
       file: StoredCredentials | null;
-      storedUserId: string | null;
       assertPreflight: () => void;
       markRefreshStarted: () => void;
     }) => Promise<MutationBodyResult>,
@@ -871,7 +869,6 @@ export function createCredentialsMutationStore(
                 };
               }
               let file = await readCredentialsFile(paths.credentialsPath);
-              const storedUserId = file?.user.id ?? null;
               if (!servesQuarantined && file !== null) {
                 const quarantined = await readQuarantinedDigests(qPath);
                 if (quarantined.has(digestToken(file.token))) {
@@ -881,7 +878,6 @@ export function createCredentialsMutationStore(
               return body({
                 state,
                 file,
-                storedUserId,
                 assertPreflight: () => {
                   if (preflightError !== null) throw preflightError;
                 },
@@ -1123,7 +1119,7 @@ export function createCredentialsMutationStore(
       true,
       false,
       false,
-      async ({ state, file, storedUserId }): Promise<MutationBodyResult> => {
+      async ({ state, file }): Promise<MutationBodyResult> => {
         // Resolved under the same lock that performs the write: a caller that
         // built `credentials` from a pre-lock read (or omits the refresh token
         // entirely) never races a concurrent rotate for this decision. Only
@@ -1142,7 +1138,6 @@ export function createCredentialsMutationStore(
           op: "signIn",
           target: { kind: "write", credentials: resolved },
           currentState: state,
-          previousUserId: storedUserId,
         });
         // Interactive intent: on a persistent local failure the caller surfaces
         // the error and the user retries - the device-flow pair is re-obtainable,
@@ -1151,11 +1146,7 @@ export function createCredentialsMutationStore(
         // rather than leave it to lazy cleanup.
         if (commit.kind === "committed") {
           await clearSpentBaseMarker(paths.credentialsPath);
-          return {
-            outcome: "applied",
-            credentials: resolved,
-            rejection: null,
-          };
+          return { outcome: "applied", credentials: resolved, rejection: null };
         }
         return {
           outcome: "commit-failed",
@@ -1333,7 +1324,7 @@ export function createCredentialsMutationStore(
       false,
       false,
       false,
-      async ({ state, file, storedUserId }): Promise<MutationBodyResult> => {
+      async ({ state, file }): Promise<MutationBodyResult> => {
         // Never resurrect a signed-out session, and never overwrite a newer
         // state. The snapshot guard is a full-file digest, so a same-token
         // content change (e.g. a sibling profile merge) still supersedes.
@@ -1352,7 +1343,6 @@ export function createCredentialsMutationStore(
           op: "signIn",
           target: { kind: "write", credentials: args.credentials },
           currentState: state,
-          previousUserId: storedUserId,
         });
         if (commit.kind === "committed") {
           // Same rationale as `signIn`: a landed first-write replaces the
@@ -1400,7 +1390,6 @@ export function createCredentialsMutationStore(
       async ({
         state,
         file,
-        storedUserId,
         assertPreflight,
         markRefreshStarted,
       }): Promise<MutationBodyResult> => {
@@ -1502,7 +1491,6 @@ export function createCredentialsMutationStore(
           op: "signIn",
           target: { kind: "write", credentials: next },
           currentState: state,
-          previousUserId: storedUserId,
         });
         if (commit.kind === "committed") {
           await clearSpentBaseMarker(paths.credentialsPath);

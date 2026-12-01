@@ -19,9 +19,10 @@ import { config } from "../config";
 import { forgetOtherCliHostTokens } from "../internal/cli-host-tokens";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CommandContext } from "../runner/runner";
-import { retireCliChatPartCache } from "../store/chat-part-cache";
+import { clearDiskChatPartCache } from "../store/chat-part-cache";
 import type { StoredCredentials } from "../store/credentials";
 import { runWithCliStore, withCommitRetry } from "../store/credentials-store";
+import { cliChatPartCacheDir } from "../store/paths";
 
 interface LoginSuccess {
   readonly token: string;
@@ -157,6 +158,9 @@ export async function persistLoginCredentials(
   credentials: StoredCredentials,
   keepStoredRefreshToken: boolean,
 ): Promise<MutationResult> {
+  // The CLI no longer uses these cache files. Remove them before replacing
+  // credentials so an interrupted commit leaves no cleanup step behind.
+  await clearDiskChatPartCache(cliChatPartCacheDir());
   const persisted = await runWithCliStore((store) =>
     withCommitRetry(
       () => store.signIn(credentials, keepStoredRefreshToken, null),
@@ -168,7 +172,6 @@ export async function persistLoginCredentials(
   // The locked sweep also repairs a failed cleanup from another CLI process.
   const currentUserId = credentials.user.id;
   await forgetOtherCliHostTokens(currentUserId).catch(() => undefined);
-  await retireCliChatPartCache(false);
   return persisted;
 }
 
