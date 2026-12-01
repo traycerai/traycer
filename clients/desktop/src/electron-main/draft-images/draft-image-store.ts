@@ -21,6 +21,7 @@ import type {
   DesktopStateClock,
   DesktopStateTimer,
 } from "../desktop-state/desktop-state-service";
+import { loggableError } from "../desktop-state/loggable-error";
 
 /**
  * The folder, inside `<userData>/desktop-state`, holding the bytes of the
@@ -465,7 +466,7 @@ export class DraftImageStore {
         collected.push(hash);
       } catch (error) {
         this.logger.warn("[draft-images] could not delete an image", {
-          error,
+          error: loggableError(error),
         });
         await this.restore(aside, path);
       }
@@ -473,7 +474,7 @@ export class DraftImageStore {
     if (collected.length > 0) {
       await syncDirectory(this.directory).catch((error: unknown) => {
         this.logger.warn("[draft-images] could not sync after collection", {
-          error,
+          error: loggableError(error),
         });
       });
     }
@@ -536,7 +537,7 @@ export class DraftImageStore {
           this.reconciling = false;
           this.logger.warn(
             "[draft-images] could not delete the images a clear retired; retrying",
-            { error },
+            { error: loggableError(error) },
           );
           for (let index = this.waiters.length - 1; index >= 0; index -= 1) {
             const waiter = this.waiters[index];
@@ -588,7 +589,7 @@ export class DraftImageStore {
         if (errorCode(error) === "ENOENT") continue;
         failed += 1;
         this.logger.warn("[draft-images] could not delete an entry", {
-          error,
+          error: loggableError(error),
         });
       }
     }
@@ -683,7 +684,7 @@ export class DraftImageStore {
     await rename(aside, path).catch((error: unknown) => {
       // `load` puts it back at the next start.
       this.logger.warn("[draft-images] could not restore a set-aside image", {
-        error,
+        error: loggableError(error),
       });
     });
   }
@@ -695,7 +696,9 @@ export class DraftImageStore {
         for (const hash of source()) roots.add(hash);
       }
     } catch (error) {
-      this.logger.warn("[draft-images] persisted roots unreadable", { error });
+      this.logger.warn("[draft-images] persisted roots unreadable", {
+        error: loggableError(error),
+      });
       return null;
     }
     return roots;

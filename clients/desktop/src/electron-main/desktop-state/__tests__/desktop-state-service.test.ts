@@ -1,6 +1,15 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { inspect } from "node:util";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type {
@@ -3770,6 +3779,56 @@ describe("DesktopStateService", () => {
     expect((await readEnvelope(join(dir, `${stem}.json`))).body).toEqual(
       pinRecord("host-after-clear"),
     );
+  });
+
+  it("logs no account hash when an account file cannot be read or saved", async () => {
+    const dir = requireDirectory();
+    const unreadable = accountHash("acct-unreadable");
+    const unsaved = accountHash("acct-unsaved");
+    const unreadablePath = join(
+      dir,
+      `surface-host-selection.${unreadable}.json`,
+    );
+    await writeFile(unreadablePath, "{}");
+    await chmod(unreadablePath, 0o000);
+    // Node's own error: its message names both files.
+    const renameFailure: unknown = await rename(
+      join(dir, "missing.tmp"),
+      join(dir, `surface-host-selection.${unsaved}.json`),
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    if (!(renameFailure instanceof Error)) throw new Error("rename succeeded");
+    expect(renameFailure.message).toContain(unsaved);
+    const control = new FsControl();
+    control.renameError = (_from, to) =>
+      basename(to) === `surface-host-selection.${unsaved}.json`
+        ? renameFailure
+        : null;
+    const { service, logger } = start(dir, control);
+    try {
+      await service.load();
+      await service.setPins({
+        requestId: "pins-that-cannot-save",
+        clearRevision: 0,
+        id: { key: PINS_KEY, accountId: "acct-unsaved" },
+        version: 1,
+        changes: [{ surfaceKey: "composer", hostId: "host-a" }],
+      });
+      await service.flush().catch(() => undefined);
+      const warned = logger.records.filter(
+        (record) =>
+          record.level === "warn" && metaStore(record.meta) === PINS_KEY,
+      );
+      // The read and the save each warned, naming the route.
+      expect(warned.length).toBeGreaterThanOrEqual(2);
+      const logged = inspect(logger.records, { depth: 10 });
+      expect(logged).not.toContain(unreadable);
+      expect(logged).not.toContain(unsaved);
+    } finally {
+      await chmod(unreadablePath, 0o600);
+    }
   });
 
   it("a clear folds a pending retirement into the ledger it recovers", async () => {

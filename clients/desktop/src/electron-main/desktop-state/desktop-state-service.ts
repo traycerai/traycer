@@ -51,6 +51,7 @@ import { parseJsonValue } from "../../ipc-contracts/window-state-parsers";
 import { syncDirectory, writeFileDurably } from "../app/durable-file-write";
 import { DRAFT_IMAGES_DIRECTORY_NAME } from "../draft-images/draft-image-store";
 import { UNDELIVERED_SENDS_CLEARED_BY_STORE } from "./undelivered-sends-store";
+import { loggableError } from "./loggable-error";
 
 export const DESKTOP_STATE_DIRECTORY_NAME = "desktop-state";
 
@@ -592,7 +593,7 @@ export class DesktopStateService {
       void this.refreshAccountRetirements("join").catch((error: unknown) => {
         this.options.logger.warn(
           "[desktop-state] could not reconcile account retirements",
-          { error },
+          { error: loggableError(error) },
         );
       });
     }
@@ -1313,7 +1314,7 @@ export class DesktopStateService {
           "[desktop-state] confirmed change remains after rollback failed",
           {
             store: unit.route.key,
-            error: outcome.error,
+            error: loggableError(outcome.error),
           },
         );
       }
@@ -1666,7 +1667,7 @@ export class DesktopStateService {
         void this.refreshAccountRetirements("retry").catch((error: unknown) => {
           this.options.logger.warn(
             "[desktop-state] could not reconcile account retirements",
-            { error },
+            { error: loggableError(error) },
           );
         });
       },
@@ -2121,7 +2122,7 @@ export class DesktopStateService {
       await this.ensureDirectoryEntry();
     } catch (error) {
       this.options.logger.warn("[desktop-state] could not create the folder", {
-        error,
+        error: loggableError(error),
       });
     }
     let names: readonly string[] = [];
@@ -2132,7 +2133,7 @@ export class DesktopStateService {
       // cannot be found, so their buckets are not written this launch.
       this.accountsUndiscovered = true;
       this.options.logger.warn("[desktop-state] could not list the folder", {
-        error,
+        error: loggableError(error),
       });
     }
     this.startupNames = names;
@@ -2386,7 +2387,7 @@ export class DesktopStateService {
     } else {
       this.options.logger.warn(
         "[desktop-state] could not read this store; using defaults",
-        { store, error: result.error },
+        { store, error: loggableError(result.error) },
       );
     }
   }
@@ -2420,7 +2421,7 @@ export class DesktopStateService {
     } catch (error) {
       this.options.logger.warn(
         "[desktop-state] could not set an unreadable store aside; using defaults",
-        { store, reason, error },
+        { store, reason, error: loggableError(error) },
       );
       return false;
     }
@@ -2920,10 +2921,9 @@ export class DesktopStateService {
       streak.retryAttempt = 0;
       return;
     }
+    const error = loggableError(outcome.error);
     const detail =
-      outcome.kind === "failed"
-        ? { error: outcome.error }
-        : { error: outcome.error, commit: "uncertain" };
+      outcome.kind === "failed" ? { error } : { error, commit: "uncertain" };
     if (pending === "nothing") {
       this.options.logger.warn(
         "[desktop-state] could not save a confirmed change; it was refused",
@@ -3588,7 +3588,7 @@ export class DesktopStateService {
       } catch (error) {
         this.options.logger.error("[desktop-state] a change listener failed", {
           kind: change.kind,
-          error,
+          error: loggableError(error),
         });
       }
     }
@@ -3698,7 +3698,7 @@ export class DesktopStateService {
   private runTurn(job: () => Promise<void>): void {
     this.turn(job).catch((error: unknown) => {
       this.options.logger.error("[desktop-state] a scheduled write failed", {
-        error,
+        error: loggableError(error),
       });
     });
   }
