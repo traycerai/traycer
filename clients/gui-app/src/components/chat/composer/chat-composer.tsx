@@ -104,7 +104,10 @@ import {
 import { useBoundSandboxRemedies } from "@/hooks/sandboxes/use-bound-sandbox-remedies";
 import type { SandboxAgentRemedies } from "@/lib/sandboxes/sandbox-agent-refusal";
 import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
-import { hasLandingImageBytes } from "@/lib/composer/landing-image-store";
+import {
+  hasLandingImageBytes,
+  landingImageWithheld,
+} from "@/lib/composer/landing-image-store";
 import { useChatComposerDraftAuthority } from "@/hooks/drafts/use-chat-composer-draft-authority";
 
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
@@ -644,7 +647,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const hasPastedImageBytes = useCallback(
     (hash: string) => {
       if (hasLandingImageBytes(hash)) return true;
-      if (epicImagePresence === null) return true;
+      if (epicImagePresence === null) return !landingImageWithheld(hash);
       return epicImagePresence(hash);
     },
     [epicImagePresence],

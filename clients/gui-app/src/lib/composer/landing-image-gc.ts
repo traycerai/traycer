@@ -25,6 +25,8 @@
  *   delete every restored image's bytes moments before the drafts arrive.
  */
 
+import type { DraftImagesBridge } from "@traycer-clients/shared/platform/draft-images";
+import { desktopDraftImages } from "@/lib/composer/draft-images-bridge";
 import {
   ensureMeasuredImageSizes,
   flushReclaimCustody,
@@ -32,8 +34,11 @@ import {
   reclaimImageBytes,
   releaseSession,
   sessionHashKeys,
+  settleLandingImagePresence,
+  withholdLandingImagePresence,
 } from "@/lib/composer/landing-image-store";
 import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
+import { addStoredImageHashes } from "@/lib/composer/stored-image-hashes";
 import { appLogger, describeLogError } from "@/lib/logger";
 
 const RECONCILE_DEBOUNCE_MS = 250;
@@ -140,6 +145,11 @@ export function landingDraftsReady(): boolean {
  */
 export async function reconcile(): Promise<void> {
   if (!draftsReady) return;
+  const desktop = desktopDraftImages();
+  if (desktop !== null) {
+    await reconcileDesktop(desktop);
+    return;
+  }
   // Read the persisted keys FIRST, then snapshot the roots. Both root reads are
   // synchronous, so capturing them AFTER the `await` means a paste that completed
   // DURING the IndexedDB read — writing its bytes and (per `putImage`) seeding the
@@ -227,6 +237,61 @@ export async function reconcile(): Promise<void> {
   // releasing nothing new.
   if (releasedUnreferenced) scheduleLandingImageReconcile();
 }
+
+/**
+ * Desktop: release what this window's session no longer needs, then ask main
+ * to collect. Main deletes only what no window roots (`answerCollection`).
+ */
+async function reconcileDesktop(desktop: DraftImagesBridge): Promise<void> {
+  await ensureMeasuredImageSizes();
+  // Throws where a root source cannot be read: nothing is released.
+  const liveRoots = landingLiveImageRootHashes();
+  for (const hash of sessionHashKeys()) {
+    if (!liveRoots.has(hash)) releaseSession(hash);
+  }
+  await desktop.collect();
+}
+
+/**
+ * Which of `candidates` this window roots: its live roots, its session and
+ * every row in Chromium storage. `null` when any of them cannot be read.
+ */
+function rootedCandidates(
+  candidates: ReadonlyArray<string>,
+): ReadonlySet<string> | null {
+  try {
+    const roots = landingLiveImageRootHashes();
+    for (const hash of sessionHashKeys()) roots.add(hash);
+    addStoredImageHashes(roots);
+    return new Set(candidates.filter((hash) => roots.has(hash)));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Answers main's collection polls. Computing the roots, withholding presence
+ * and sending the answer happen in one tick: nothing this window does after
+ * its answer can name a candidate without stripping, putting or reading it,
+ * and every put it sent before the answer reaches main first.
+ */
+function answerCollection(desktop: DraftImagesBridge): void {
+  const withheldByPass = new Map<number, ReadonlyArray<string>>();
+  desktop.onPrepare(({ id, candidates }) => {
+    const rooted = rootedCandidates(candidates);
+    if (rooted !== null) {
+      withheldByPass.set(id, withholdLandingImagePresence(candidates, rooted));
+    }
+    desktop.answer({ id, rooted: rooted === null ? null : [...rooted] });
+  });
+  desktop.onSettled(({ id, collected }) => {
+    settleLandingImagePresence(withheldByPass.get(id) ?? [], collected);
+    withheldByPass.delete(id);
+  });
+}
+
+const desktopAtLoad = desktopDraftImages();
+if (desktopAtLoad !== null) answerCollection(desktopAtLoad);
 
 let reconcileTimer: Parameters<typeof clearTimeout>[0] | null = null;
 

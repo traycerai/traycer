@@ -61,6 +61,11 @@ export class PerWindowState {
     return this.snapshots.get(windowId) ?? createEmptyPerWindowSnapshot();
   }
 
+  /** Every window's snapshot as main holds it, written to disk or not. */
+  allSnapshots(): readonly PerWindowSnapshot[] {
+    return [...this.snapshots.values()];
+  }
+
   capabilities(): PerWindowStateCapabilities {
     return PER_WINDOW_STATE_CAPABILITIES;
   }

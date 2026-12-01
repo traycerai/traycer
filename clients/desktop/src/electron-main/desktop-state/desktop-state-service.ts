@@ -40,6 +40,7 @@ import type {
 } from "../../ipc-contracts/desktop-state-types";
 import { parseJsonValue } from "../../ipc-contracts/window-state-parsers";
 import { syncDirectory, writeFileDurably } from "../app/durable-file-write";
+import { DRAFT_IMAGES_DIRECTORY_NAME } from "../draft-images/draft-image-store";
 
 export const DESKTOP_STATE_DIRECTORY_NAME = "desktop-state";
 
@@ -2123,7 +2124,11 @@ export class DesktopStateService {
         cause: error,
       });
     }
-    return names.filter((name) => name !== IMPORT_FILE_NAME);
+    // The draft image folder is not a record and has its own clear.
+    return names.filter(
+      (name) =>
+        name !== IMPORT_FILE_NAME && name !== DRAFT_IMAGES_DIRECTORY_NAME,
+    );
   }
 
   /** Retry cleanup of the accepted clear, comparing every file to its cutoff. */

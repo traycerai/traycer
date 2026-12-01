@@ -13,6 +13,10 @@ import {
   type DesktopStateLogger,
 } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import { DESKTOP_STATE_ROUTES } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-routes";
+import {
+  DRAFT_IMAGES_DIRECTORY_NAME,
+  DraftImageStore,
+} from "../../../../../desktop/src/electron-main/draft-images/draft-image-store";
 import { DesktopStateAdmissions } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-admissions";
 import {
   DesktopStateTestAuthSession,
@@ -1299,6 +1303,48 @@ describe("clearAllPersistedStores — preference files", () => {
     const next = await launchNext(directory);
     expectDefaultReads(next.preferenceStorage);
     expect(await routedFileNames(directory)).toEqual([]);
+  });
+
+  it("deletes every draft image main holds and leaves no clear work owed", async () => {
+    const images = new DraftImageStore({
+      directory: join(directory, DRAFT_IMAGES_DIRECTORY_NAME),
+      logger: { info: vi.fn(), warn: vi.fn() },
+    });
+    await images.load();
+    const bytes = new Uint8Array(new TextEncoder().encode("pasted"));
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    const hash = Array.from(new Uint8Array(digest), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+    await images.put(hash, bytes);
+    const none = { dispose: () => undefined };
+    Reflect.set(globalThis, "runnerHost", {
+      draftImages: {
+        put: (h: string, b: Uint8Array) => images.put(h, b),
+        get: (h: string) => images.get(h),
+        list: () => images.list(),
+        importedPartitions: () => images.importedPartitions(),
+        markImported: (partition: string) => images.markImported(partition),
+        clear: () => images.clear(),
+        collect: () => Promise.resolve(),
+        onPrepare: () => none,
+        answer: () => undefined,
+        onSettled: () => none,
+        onCleared: () => none,
+      },
+    });
+    const { service, gui } = await openWindow(
+      directory,
+      nodeDesktopStateFs,
+      systemDesktopStateClock,
+    );
+
+    await gui.clearAllPersistedStores({ hostClear: null });
+    await service.flush();
+
+    expect(await images.list()).toEqual([]);
+    expect(service.unsavedStores()).toEqual([]);
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
   });
 
   it("never imports a Local Storage value an interrupted sweep left behind", async () => {
