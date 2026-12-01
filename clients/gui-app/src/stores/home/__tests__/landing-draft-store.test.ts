@@ -684,6 +684,22 @@ describe("useLandingDraftStore", () => {
       expect(useLandingDraftStore.getState().drafts).toBe(before);
     });
 
+    it("is not reseeded once a picked folder is removed", () => {
+      const id = useLandingDraftStore.getState().createDraft(null);
+      const { addDraftResolvedFolders, removeDraftFolder } =
+        useLandingDraftStore.getState();
+      addDraftResolvedFolders(id, [WORKSPACE_A]);
+      removeDraftFolder(id, WORKSPACE_A.path);
+      expect(row(id).workspace.folders).toEqual([]);
+      remember(null, [WORKSPACE_B]);
+      const before = useLandingDraftStore.getState().drafts;
+
+      expect(
+        useLandingDraftStore.getState().seedUnseededDraft(id, HOST_B),
+      ).toBe(false);
+      expect(useLandingDraftStore.getState().drafts).toBe(before);
+    });
+
     it("takes the host's settings and folders in one edit, and asks to publish", () => {
       const id = useLandingDraftStore.getState().createDraft(null);
       const edits: string[] = [];
