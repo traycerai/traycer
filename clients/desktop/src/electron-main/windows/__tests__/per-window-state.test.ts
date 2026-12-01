@@ -100,9 +100,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     await store.load();
     const perWindowState = new PerWindowState(store);
     const failure = new Error("disk unavailable");
-    const write = vi
-      .spyOn(store, "setWindowSnapshot")
-      .mockRejectedValueOnce(failure);
+    vi.spyOn(store, "setWindowSnapshots").mockRejectedValueOnce(failure);
 
     await expect(
       perWindowState.update("window-a", { activeRoute: "/epics" }),
@@ -112,8 +110,13 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       activeRoute: "/settings",
     });
     expect(acknowledgement.revision).toBe(2);
-    await expect(store.flush()).resolves.toBeUndefined();
-    expect(write).toHaveBeenCalledTimes(2);
+    await store.flush();
+    const reopened = new DesktopStateStore({ filePath, logger });
+    await reopened.load();
+    expect(reopened.getWindowSnapshots()["window-a"]).toMatchObject({
+      revision: 2,
+      activeRoute: "/settings",
+    });
   });
 
   it("persists per-window snapshots and ownership in the desktop state file", async () => {
