@@ -97,6 +97,13 @@ export function hostListedOffline(host: HostScopeOption): boolean {
   return !host.isLocalMachine && host.health.state === "offline";
 }
 
+/** The away notice's title, also the status line of a row that read nothing. */
+export function unreachableNoticeTitle(
+  host: Pick<HostScopeOption, "name">,
+): string {
+  return `Can't reach ${host.name} from here`;
+}
+
 /** One host list's outcome, reduced to what the scope needs from it. */
 export interface HostListOutcome {
   /** The query has produced data at least once. */

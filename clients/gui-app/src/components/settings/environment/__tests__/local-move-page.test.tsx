@@ -249,7 +249,7 @@ describe("LocalMovePageOr", () => {
     async (_label, status) => {
       pickerModelMock.statuses = new Map([[HOST_ID, status]]);
       pickerModelMock.current = environmentPickerModel({
-        hosts: [{ hostId: HOST_ID, name: "Old laptop" }],
+        hosts: [{ hostId: HOST_ID, name: "Old laptop", teamOwned: false }],
         statuses: new Map([[HOST_ID, status]]),
         versions: new Map([[HOST_ID, { major: 1, minor: 1 }]]),
         windowHostId: null,

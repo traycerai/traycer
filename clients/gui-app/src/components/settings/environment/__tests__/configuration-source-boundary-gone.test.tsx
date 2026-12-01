@@ -1382,11 +1382,13 @@ describe("configuration access after the team-computer lift", () => {
 
     await waitFor(() => expect(listQuery.state.status).toBe("error"));
     expect(probe.getAttribute("data-can-edit")).toBe("false");
+    // The role is unknown, not lost: the page says the read failed.
     expect(
-      await screen.findByText(
-        "You can see Acme's settings but not change them.",
-      ),
+      await screen.findByText("Couldn't read these settings."),
     ).toBeTruthy();
+    expect(
+      screen.queryByText("You can see Acme's settings but not change them."),
+    ).toBeNull();
   });
 
   it("makes the approval policy read-only when its cached Admin role read fails", async () => {

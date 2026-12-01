@@ -10,6 +10,7 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import {
   hostScopeNeedsUpdate,
   isHostScopeUsable,
+  unreachableNoticeTitle,
 } from "@/components/settings/host-scope/host-scope-status";
 import { HOST_UPDATE_REQUIRED_DETAIL } from "@/components/settings/host-scope/host-health";
 import { HostUpdateRequiredAction } from "@/components/settings/host-scope/host-update-required-action";
@@ -342,11 +343,6 @@ export function UnreachableNotice(props: {
       testId="host-scope-unreachable"
     />
   );
-}
-
-/** The away notice's title, also the status line of a row that read nothing. */
-function unreachableNoticeTitle(host: HostScopeOption): string {
-  return `Can't reach ${host.name} from here`;
 }
 
 type HostReadFailureForm = "notice" | "line";

@@ -681,6 +681,76 @@ describe("<EnvironmentPicker />", () => {
     expect(surface.setSection).not.toHaveBeenCalled();
   });
 
+  describe("a computer known only from the account's host list", () => {
+    function renderWith(old: Parameters<typeof hostScopeOptionFixture>[0]) {
+      const hosts = [
+        hostScopeOptionFixture({ hostId: "mac", name: "MacBook Pro" }),
+        hostScopeOptionFixture({
+          isLocalMachine: false,
+          isActive: false,
+          ...old,
+        }),
+      ];
+      return render(
+        <EnvironmentPicker
+          scope={hostScopeFixture({
+            hosts,
+            host: hosts[0],
+            activeHostId: "mac",
+          })}
+        />,
+      );
+    }
+
+    it("lists an away computer that never answered and has not moved, and picks it", () => {
+      answer("mac", running, V11);
+      runningOn(["mac"], {});
+      renderWith({ hostId: "old", name: "Old laptop", connectable: false });
+      openMenu();
+
+      const row = screen.getByTestId("environment-picker-local-old");
+      expect(row.textContent).toContain("Can't reach Old laptop from here");
+      expect(within(row).queryByText("Move to Personal")).toBeNull();
+      act(() => {
+        fireEvent.click(row);
+      });
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "local",
+        hostId: "old",
+        hostName: "Old laptop",
+      });
+    });
+
+    it("lists no away computer that runs Personal, or while Personal's list is unread", () => {
+      answer("mac", running, V11);
+      runningOn(["mac", "old"], {});
+      const view = renderWith({
+        hostId: "old",
+        name: "Old laptop",
+        connectable: false,
+      });
+      openMenu();
+      expect(screen.queryByTestId("environment-picker-local-old")).toBeNull();
+      view.unmount();
+
+      runningOn([], { state: "loading" });
+      renderWith({ hostId: "old", name: "Old laptop", connectable: false });
+      openMenu();
+      expect(screen.queryByTestId("environment-picker-local-old")).toBeNull();
+    });
+
+    it("offers no Move to Personal for a team's computer whose status does not name the team yet", () => {
+      answer("mac", running, V11);
+      answer("old", awaiting, V11);
+      runningOn(["mac"], {});
+      renderWith({ hostId: "old", name: "Old laptop", kind: "machine" });
+      openMenu();
+
+      expect(screen.queryByTestId("environment-picker-local-old")).toBeNull();
+      expect(screen.queryByText("Move to Personal")).toBeNull();
+    });
+  });
+
   // The invitations read is account-wide. The only thing that needs it before
   // the dropdown opens is the trigger with a pick no membership can name, so
   // a trigger naming a team the person is in must not ask for it: otherwise

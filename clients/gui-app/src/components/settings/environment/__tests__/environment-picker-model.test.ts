@@ -19,7 +19,7 @@ import {
 const V11 = { major: 1, minor: 1 } as const;
 const V10 = { major: 1, minor: 0 } as const;
 
-const OLD_LAPTOP = { hostId: "old", name: "Old laptop" };
+const OLD_LAPTOP = { hostId: "old", name: "Old laptop", teamOwned: false };
 
 const awaiting = environmentStatusFixture({
   principal: null,
@@ -194,10 +194,10 @@ describe("environmentPickerModel", () => {
   it("gives a computer that has a Local row its own row", () => {
     const model = environmentPickerModel({
       hosts: [
-        { hostId: "a", name: "MacBook Pro" },
-        { hostId: "b", name: "dev-box" },
-        { hostId: "c", name: "nas" },
-        { hostId: "old", name: "Old laptop" },
+        { hostId: "a", name: "MacBook Pro", teamOwned: false },
+        { hostId: "b", name: "dev-box", teamOwned: false },
+        { hostId: "c", name: "nas", teamOwned: false },
+        { hostId: "old", name: "Old laptop", teamOwned: false },
       ],
       statuses: statusMap([
         ["a", personalHost],
@@ -218,7 +218,7 @@ describe("environmentPickerModel", () => {
 
   it("defaults to the Local row only for this window's own host", () => {
     const input = {
-      hosts: [OLD_LAPTOP, { hostId: "other", name: "Other" }],
+      hosts: [OLD_LAPTOP, { hostId: "other", name: "Other", teamOwned: false }],
       statuses: statusMap([
         ["old", awaiting],
         ["other", awaiting],

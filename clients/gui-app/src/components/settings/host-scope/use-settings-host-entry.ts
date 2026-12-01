@@ -1,4 +1,12 @@
-import { useCallback, useLayoutEffect, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useSyncExternalStore,
+} from "react";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { isHostTransportFailure } from "@/lib/host-error-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import { useEnvironmentStatusModel } from "@/components/settings/environment/use-environment-status-model";
@@ -72,6 +80,7 @@ export function useSettingsHostEntry(): {
   // Advertised or unnegotiated status methods hold a reachable target.
   // Offline and known-legacy targets keep their existing entry paths.
   const statusState = useSyncExternalStore(subscribe, readStatusState);
+  useRereadLostStatusOnReturn(targetHostId, target);
   const statusFailed = statusState !== "ready";
   const unread = settingsHostEntryUnread(
     target,
@@ -119,10 +128,14 @@ export function useSettingsHostEntry(): {
       return;
     }
     if (store.pendingHostId !== resolved.host.hostId) return;
-    // The entry's request was the person's act; a later act keeps its pick.
-    useSettingsEnvironmentPickStore
-      .getState()
-      .followPick(store.pendingAct, resolved.pick);
+    // The entry's request was the person's act. A later act keeps its pick
+    // and its page: the entry writes neither, and ends.
+    const picks = useSettingsEnvironmentPickStore.getState();
+    if (picks.acts !== store.pendingAct) {
+      store.abandonHostEntry(resolved.host.hostId);
+      return;
+    }
+    picks.followPick(store.pendingAct, resolved.pick);
     store.completeHostEntry(resolved.host, resolved.pick);
   }, [resolved]);
   const retryStatus = (): void => {
@@ -149,6 +162,45 @@ export function useSettingsHostEntry(): {
     undecided: resolved === null,
     defaultResolved: status.picker.defaultPick.kind !== "unresolved",
   };
+}
+
+function statusQueryKey(hostId: string) {
+  return queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
+    hostId,
+    "environment.status",
+    {},
+  );
+}
+
+/**
+ * A named computer's status read that the connection lost is read again,
+ * once, when the entry sees that computer become dialable again: its "Can't
+ * reach" was about a connection that is back. A failure on the connection it
+ * has, and a refusal, stay for Try again, or until the authority that refused
+ * changes.
+ */
+function useRereadLostStatusOnReturn(
+  hostId: string | null,
+  target: HostScopeOption | undefined,
+): void {
+  const connectable = target?.connectable === true;
+  const queryClient = useQueryClient();
+  const seen = useRef({ hostId, connectable });
+  useEffect(() => {
+    const previous = seen.current;
+    seen.current = { hostId, connectable };
+    if (hostId === null || !connectable) return;
+    if (previous.hostId !== hostId || previous.connectable) return;
+    const state = queryClient.getQueryState(statusQueryKey(hostId));
+    if (state?.status !== "error" || state.fetchStatus !== "idle") return;
+    const { error } = state;
+    if (!(error instanceof HostRpcError) || !isHostTransportFailure(error))
+      return;
+    void queryClient.refetchQueries(
+      { queryKey: statusQueryKey(hostId) },
+      { cancelRefetch: false },
+    );
+  }, [connectable, hostId, queryClient]);
 }
 
 /** Only a completed handshake can release the legacy host from a status wait. */

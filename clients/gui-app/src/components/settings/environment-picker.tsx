@@ -1,10 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { EnvironmentInvitation } from "@traycer/protocol/host/environment/contracts";
 import { ChevronDown } from "lucide-react";
+import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import {
+  isEnvironmentComputer,
   isStaleLocalPick,
   LOCAL_BADGE_TOOLTIP,
   personalSubtitle,
+  teamOwnsHost,
   type EnvironmentPickerModel,
   type LocalPickerRow,
 } from "@/components/settings/environment/environment-picker-model";
@@ -26,6 +29,11 @@ import {
   WINDOW_HOST_SELECTION,
   type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import {
+  hostListedOffline,
+  unreachableNoticeTitle,
+} from "@/components/settings/host-scope/host-scope-status";
 import { InviteAcceptDialog } from "@/components/settings/members/invite-accept-dialog";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
@@ -64,7 +72,10 @@ import {
  * can be another computer's Local row: a pick never changes to a different
  * computer by itself.
  */
-function useEnvironmentPickerModel(scope: HostScope): EnvironmentPickerModel {
+function useEnvironmentPickerModel(scope: HostScope): {
+  readonly picker: EnvironmentPickerModel;
+  readonly statuses: ReadonlyMap<string, EnvironmentStatusResponseV11 | null>;
+} {
   const model = useEnvironmentStatusModel(scope);
   const pick = useSettingsEnvironmentPickStore((state) => state.pick);
   const setPickUnprompted = useSettingsEnvironmentPickStore(
@@ -84,7 +95,43 @@ function useEnvironmentPickerModel(scope: HostScope): EnvironmentPickerModel {
   useEffect(() => {
     if (stale) setPickUnprompted(PERSONAL_PICK);
   }, [stale, setPickUnprompted]);
-  return model.picker;
+  return model;
+}
+
+/**
+ * A computer that is away and has not answered since the app opened, so its
+ * own status is unknown, still has a row the person can pick: it says the
+ * computer cannot be reached, offers no move, and its pages show it away.
+ * Only while Personal's host list has answered without it (its settings have
+ * not moved), and never for a team's computer.
+ */
+function awayPickerRows(input: {
+  readonly hosts: readonly HostScopeOption[];
+  readonly statuses: ReadonlyMap<string, EnvironmentStatusResponseV11 | null>;
+  readonly localRows: readonly LocalPickerRow[];
+  readonly running: HostsRunningConfiguration;
+}): readonly LocalPickerRow[] {
+  if (input.running.state !== "ready") return [];
+  const runningIds = new Set(input.running.hosts.map((host) => host.hostId));
+  return input.hosts
+    .filter(
+      (host) =>
+        isEnvironmentComputer(host) &&
+        !teamOwnsHost(host) &&
+        (!host.connectable || hostListedOffline(host)) &&
+        (input.statuses.get(host.hostId) ?? null) === null &&
+        !runningIds.has(host.hostId) &&
+        !input.localRows.some((row) => row.hostId === host.hostId),
+    )
+    .map((host) => ({
+      kind: "local",
+      hostId: host.hostId,
+      name: host.name,
+      subtitle: unreachableNoticeTitle(host),
+      verb: null,
+      needsUpdate: false,
+      defaultsToLocal: false,
+    }));
 }
 
 /**
@@ -109,8 +156,20 @@ export function EnvironmentPickUpkeep(): ReactNode {
 export function EnvironmentPicker(props: {
   readonly scope: HostScope;
 }): ReactNode {
-  const model = useEnvironmentPickerModel(props.scope);
+  const status = useEnvironmentPickerModel(props.scope);
   const running = useHostsRunningPersonal(true);
+  const model: EnvironmentPickerModel = {
+    ...status.picker,
+    localRows: [
+      ...status.picker.localRows,
+      ...awayPickerRows({
+        hosts: props.scope.hosts,
+        statuses: status.statuses,
+        localRows: status.picker.localRows,
+        running,
+      }),
+    ],
+  };
   const openAddHost = useAddHostDialogStore((state) => state.openDialog);
   const pick = useSettingsEnvironmentPickStore(
     (state) => state.pick ?? model.defaultPick,

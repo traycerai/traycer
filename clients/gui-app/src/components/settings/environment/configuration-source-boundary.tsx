@@ -192,18 +192,52 @@ export function ConfigurationSourceBoundary(props: {
       key={JSON.stringify([viewerId, descriptor.environmentId])}
       value={source}
     >
-      {source.kind === "pool" &&
-      !(
-        props.section === "providers" && canManageTeamProviderAccounts(source)
-      ) &&
-      (!mayChangeConfiguration(source.effectiveRole) ||
-        source.transportReadOnly) ? (
-        <p className="px-5 pt-5 text-ui-sm text-muted-foreground">
-          {seeButNotChangeLine(descriptor.label)}
-        </p>
-      ) : null}
+      <ConfigurationAuthorityLine
+        source={source}
+        section={props.section}
+        label={descriptor.label}
+        readFailed={listFailed}
+        onRetry={() => void list.refetch()}
+      />
       {props.children}
     </ConfigurationSourceContext.Provider>
+  );
+}
+
+/**
+ * The line above a page whose configuration the person may not change. A
+ * team role that a failed re-read made unknown is the read failure with its
+ * Retry, not a claim that the person can only see: writes stay fenced until
+ * the role is read again.
+ */
+function ConfigurationAuthorityLine(props: {
+  readonly source: ConfigurationSource;
+  readonly section: SettingsSectionId | null;
+  readonly label: string;
+  /** The configuration list's last re-read failed. */
+  readonly readFailed: boolean;
+  readonly onRetry: () => void;
+}): ReactNode {
+  const { source } = props;
+  if (source.kind !== "pool") return null;
+  if (props.section === "providers" && canManageTeamProviderAccounts(source))
+    return null;
+  if (mayChangeConfiguration(source.effectiveRole) && !source.transportReadOnly)
+    return null;
+  if (props.readFailed && source.configuration === "team") {
+    return (
+      <div className="px-5 pt-5">
+        <TeamReadFailed
+          message="Couldn't read these settings."
+          onRetry={props.onRetry}
+        />
+      </div>
+    );
+  }
+  return (
+    <p className="px-5 pt-5 text-ui-sm text-muted-foreground">
+      {seeButNotChangeLine(props.label)}
+    </p>
   );
 }
 

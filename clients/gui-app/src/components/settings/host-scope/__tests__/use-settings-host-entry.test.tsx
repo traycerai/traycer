@@ -248,7 +248,10 @@ import {
   clearHostDoorState,
   noteHostDoorState,
 } from "@/stores/host/host-door-state-store";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRpcError,
+  RetryableTransportError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 
@@ -1253,6 +1256,96 @@ describe("Settings entry host resolution", () => {
     expect(rendered.result.current.retryEntryStatus).not.toBeNull();
   });
 
+  describe("a failed status read when the computer comes back", () => {
+    /** The named computer's status read, failing with `error` until `answer` is set. */
+    async function failedEntry(error: Error) {
+      entryClient = makeClient();
+      const target = targetOption("returning-computer", "remote");
+      recordNegotiatedHostManifest(target.hostId, {
+        "environment.status": { major: 1, minor: 2 },
+      });
+      const { rendered, queryClient } = requestEntry(target);
+      const reads = {
+        count: 0,
+        answer: null as EnvironmentStatusResponseV13 | null,
+      };
+      await act(async () => {
+        await queryClient
+          .fetchQuery(
+            queryOptions({
+              queryKey: queryKeys.hostMethod<
+                HostRpcRegistry,
+                "environment.status"
+              >(target.hostId, "environment.status", {}),
+              queryFn: () => {
+                reads.count += 1;
+                return reads.answer === null
+                  ? Promise.reject(error)
+                  : Promise.resolve(reads.answer);
+              },
+            }),
+          )
+          .catch(() => undefined);
+      });
+      expect(rendered.result.current.retryEntryStatus).not.toBeNull();
+      reads.answer = environmentStatusFixture({});
+      const reconnect = (): void => {
+        act(() => {
+          harness.hosts = [{ ...target, connectable: false }];
+          rendered.rerender();
+        });
+        act(() => {
+          harness.hosts = [target];
+          rendered.rerender();
+        });
+      };
+      return { rendered, reads, reconnect };
+    }
+
+    it("reads a connection-lost status again once, by itself, when the computer is back", async () => {
+      const entry = await failedEntry(
+        new RetryableTransportError({
+          replaySafetyFromKey: false,
+          code: "RPC_ERROR",
+          message: "The relay did not answer.",
+          requestId: "req-returning",
+          method: "environment.status",
+          fatalDetails: null,
+        }),
+      );
+      expect(entry.reads.count).toBe(1);
+
+      entry.reconnect();
+
+      await waitFor(() => expect(entry.reads.count).toBe(2));
+      await waitFor(() =>
+        expect(entry.rendered.result.current.retryEntryStatus).toBeNull(),
+      );
+      act(() => entry.rendered.rerender());
+      expect(entry.reads.count).toBe(2);
+    });
+
+    it("leaves a refused status for Try again when the computer is back", async () => {
+      const entry = await failedEntry(
+        new HostRpcError({
+          code: "UNAUTHORIZED",
+          message: "refused",
+          requestId: "req-refused",
+          method: "environment.status",
+          fatalDetails: null,
+        }),
+      );
+
+      entry.reconnect();
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(entry.reads.count).toBe(1);
+      expect(entry.rendered.result.current.retryEntryStatus).not.toBeNull();
+    });
+  });
+
   it("redials the remote computer whose failed status read a person retries", async () => {
     entryClient = makeClient();
     const target = targetOption("retried-status", "remote");
@@ -1620,5 +1713,35 @@ describe("Settings entry host resolution after a later pick in the sidebar", () 
       expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
     });
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(sparePick);
+  });
+});
+
+describe("Settings entry host resolution after a later pick of the same configuration", () => {
+  it("leaves the page's computer alone when a named entry resolves after a later pick", async () => {
+    entryClient = makeClient();
+    const target = targetOption("late-entry", "remote");
+    harness.membershipState = "loading";
+    harness.resolvedBindingHostIds = [target.hostId];
+    harness.personalMembershipHostIds = [target.hostId];
+    const { rendered } = requestEntry({ ...target, connectable: false });
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(
+      target.hostId,
+    );
+
+    act(() => {
+      useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
+    });
+    harness.membershipState = "ready";
+    act(() => rendered.rerender());
+
+    await waitFor(() =>
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull(),
+    );
+    expect(
+      useSettingsHostScopeStore.getState().hostByEnvironment.personal,
+    ).toBeUndefined();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
   });
 });

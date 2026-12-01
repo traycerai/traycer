@@ -321,6 +321,48 @@ describe("ConfigurationSourceBoundary", () => {
     expect(screen.queryByTestId("probe")).toBeNull();
   });
 
+  it("says the settings could not be read, not that a writer can only see them, when a re-read fails", async () => {
+    const failed = { current: false };
+    const { Wrapper, queryClient } = mountClient(() =>
+      failed.current
+        ? Promise.reject(new Error("Environment list unavailable"))
+        : Promise.resolve({
+            environments: [personal, team("a", "Acme", "editor")],
+          }),
+    );
+    render(
+      <ConfigurationSourceBoundary
+        section={null}
+        target={{ kind: "team", environmentId: "env-a" }}
+      >
+        <Probe />
+      </ConfigurationSourceBoundary>,
+      { wrapper: Wrapper },
+    );
+    expect((await screen.findByTestId("probe")).textContent).toBe(
+      "env-a|room-a|handle-a|editor|team",
+    );
+
+    failed.current = true;
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.list"),
+      });
+    });
+
+    expect(
+      await screen.findByText("Couldn't read these settings."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(
+      screen.queryByText("You can see Acme's settings but not change them."),
+    ).toBeNull();
+    // Writes stay fenced while the role cannot be read.
+    expect(screen.getByTestId("probe").textContent).toBe(
+      "env-a|room-a|handle-a|null|team",
+    );
+  });
+
   it.each(["admin", "editor"] as const)(
     "gives the child the pool context for a resolved team (role %s)",
     async (role) => {
