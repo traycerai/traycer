@@ -42,10 +42,11 @@ import org.json.JSONObject;
  * dying: the journaled sign-out removes, and the active account's switch set
  * when the app is stopped with an edit authn has not acknowledged. Both go
  * through PushBindingJobService, one job id per kind; a request that gets no
- * definitive answer is sent at most eight times between lifecycle resets, with
- * the OS's backoff (from 30 seconds, doubling). An Android force-stop can
- * still cancel a handed-off send (owner ruling D1). No network call runs under
- * the store's lock, and everything else does.
+ * definitive answer gets at most eight charged sends between lifecycle resets
+ * (MAX_ATTEMPTS has the one exception), with the OS's backoff (from 30
+ * seconds, doubling). An Android force-stop can still cancel a handed-off send
+ * (owner ruling D1). No network call runs under the store's lock, and
+ * everything else does.
  *
  * A run the OS stops starts no request after that (Run); it looks one last
  * time right before a request starts. Runs of one job may still overlap, by
@@ -75,20 +76,32 @@ final class PushBindingStore {
 
     private static final Logger LOG = Logger.getLogger("PushBindingStore");
     private static final int MAX_PENDING_REGISTERS = 32;
-    /** The sends a request gets; once spent, no job sends it until a lifecycle reset. */
+    /**
+     * The sends a request gets; once spent, no job sends it until a lifecycle
+     * reset. A remove whose last one had its kept bearer rejected gets one
+     * more, for the signature alone (settle).
+     */
     private static final int MAX_ATTEMPTS = 8;
     /**
-     * authn's 2xx outcomes that settle a remove for good (BindingOutcome in
+     * authn's 2xx outcomes that settle a write for good (BindingOutcome in
      * push-binding-registry.ts, traycerai/traycer-internal#10895). "not-yet"
      * and "not-enrolled" are decided on their own; "forbidden" and "conflict"
      * are answered 403 and 409 (push-binding-answer.ts).
      */
-    private static final List<String> DEFINITIVE_REMOVE_OUTCOMES = Arrays.asList(
+    private static final List<String> DEFINITIVE_OUTCOMES = Arrays.asList(
         "applied",
         "replay",
         "superseded",
         "closed"
     );
+    /**
+     * The non-2xx statuses authn itself answers on these routes, and so
+     * decides: an invalid stamp (400), a forbidden one (403), a revision
+     * conflict (409), a body too large or of the wrong type (413, 415). Any
+     * other status (a redirect, 404, 421, a 401 to a copy without a bearer)
+     * came from something between, and the request goes again.
+     */
+    private static final List<Integer> DECIDED_STATUSES = Arrays.asList(400, 403, 409, 413, 415);
     /** For connecting, and again for each read; a request has no limit in total. */
     private static final int TIMEOUT_MS = 10_000;
 
@@ -923,9 +936,14 @@ final class PushBindingStore {
             Verdict verdict;
             if (transientFailure) {
                 verdict = Verdict.RETRY;
-            } else if (status == 401 || status == 403) {
+            } else if (status == 403 || (sentWithBearer && status == 401)) {
                 if (sentWithBearer) {
-                    // The kept bearer no longer verifies: the signature alone goes on.
+                    // The kept bearer no longer verifies: the signature alone
+                    // goes on, with one more send if this was the last. The
+                    // bearer is dropped in the same save, so once per remove.
+                    if (hasBearer && remove.optInt("attempts") >= MAX_ATTEMPTS) {
+                        put(remove, "attempts", MAX_ATTEMPTS - 1);
+                    }
                     remove.remove("bearer");
                     verdict = Verdict.RETRY;
                 } else {
@@ -951,7 +969,7 @@ final class PushBindingStore {
                     } else {
                         verdict = Verdict.KEEP;
                     }
-                } else if (DEFINITIVE_REMOVE_OUTCOMES.contains(outcome)) {
+                } else if (DEFINITIVE_OUTCOMES.contains(outcome)) {
                     verdict = Verdict.DONE;
                 } else {
                     // No answer the phone can read (a body cut off, say):
@@ -959,7 +977,7 @@ final class PushBindingStore {
                     verdict = Verdict.RETRY;
                 }
             } else {
-                verdict = Verdict.DONE;
+                verdict = DECIDED_STATUSES.contains(status) ? Verdict.DONE : Verdict.RETRY;
             }
             // The binding may be closed, but only an authenticated answer
             // settles the legacy cleanup the kept bearer is for.
@@ -989,8 +1007,9 @@ final class PushBindingStore {
             }
             return Verdict.DONE;
         }
-        if (status < 200 || status >= 300 || answer == null) return Verdict.DONE;
-        if ("applied".equals(answer.outcome) || "replay".equals(answer.outcome)) {
+        if (status < 200 || status >= 300) return DECIDED_STATUSES.contains(status) ? Verdict.DONE : Verdict.RETRY;
+        String outcome = answer == null ? null : answer.outcome;
+        if ("applied".equals(outcome) || "replay".equals(outcome)) {
             JSONObject active = s.optJSONObject("active");
             if (active != null && active.optLong("incarnation") == incarnation) {
                 JSONObject prefs = users(s).optJSONObject(active.optString("userId"));
@@ -1002,8 +1021,9 @@ final class PushBindingStore {
             }
             return Verdict.DONE;
         }
-        if ("not-yet".equals(answer.outcome) || "not-enrolled".equals(answer.outcome)) return Verdict.RETRY;
-        return Verdict.DONE;
+        // Anything else says nothing final: an incarnation authn has not seen
+        // yet, or no answer the phone can read.
+        return DEFINITIVE_OUTCOMES.contains(outcome) ? Verdict.DONE : Verdict.RETRY;
     }
 
     // --------------------------------------------------------------- stamps

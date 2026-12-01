@@ -887,7 +887,7 @@ public class PushBindingStoreTest {
     }
 
     @Test
-    public void anUnchargedEditWhoseAnswerIsUnreadableIsRunAgain() throws Exception {
+    public void anUnchargedEditWhoseAnswerIsARefusalIsRunAgain() throws Exception {
         signIn();
         store.appStopped();
         store.edit(1, "user-a", set("done"));
@@ -895,7 +895,7 @@ public class PushBindingStoreTest {
         // The first run saves the stamp, so the next one's only write is its charge.
         transport.status = 503;
         assertTrue(runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot));
-        transport.status = 200;
+        transport.status = 409;
         transport.answer = null;
 
         disk.failWrites = 1;
@@ -907,6 +907,446 @@ public class PushBindingStoreTest {
         assertFalse(runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot));
         assertEquals(3, transport.sent.size());
         assertEquals(2, disk.json().getInt("prefsAttempts"));
+    }
+
+    private void stageAndCloseAuthenticatedCleanup() throws Exception {
+        String bootId = signIn();
+        store.stageCleanup("user-a", "family-a", "bearer-a");
+        store.transition(bootId, 2, false, null, null);
+    }
+
+    private void stageAndCloseUnauthenticatedCleanup() throws Exception {
+        String bootId = signIn();
+        store.transition(bootId, 2, false, null, null);
+    }
+
+    private void reachSignatureOnlyRetryAfterBearerUnauthorized() throws Exception {
+        stageAndCloseAuthenticatedCleanup();
+        transport.status = 503;
+        for (int i = 0; i < 7; i++) assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        transport.status = 401;
+
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(8, transport.sent.size());
+        assertEquals("bearer-a", transport.sent.get(7).bearer);
+        JSONObject remove = disk.json().getJSONArray("removes").getJSONObject(0);
+        assertFalse(remove.has("bearer"));
+        assertEquals(7, remove.getInt("attempts"));
+    }
+
+    @Test
+    public void anEighthBearerUnauthorizedRemoveGetsOneSignatureOnlyAttempt() throws Exception {
+        stageAndCloseAuthenticatedCleanup();
+        transport.status = 503;
+        for (int i = 0; i < 7; i++) assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        transport.status = 401;
+
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(8, transport.sent.size());
+        assertEquals("bearer-a", transport.sent.get(7).bearer);
+
+        transport.status = 200;
+        transport.answer = answer("applied");
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(9, transport.sent.size());
+        assertNull(transport.sent.get(8).bearer);
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void anEighthBearerForbiddenRemoveGetsOneSignatureOnlyAttempt() throws Exception {
+        stageAndCloseAuthenticatedCleanup();
+        transport.status = 503;
+        for (int i = 0; i < 7; i++) assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        transport.status = 403;
+
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(8, transport.sent.size());
+        assertEquals("bearer-a", transport.sent.get(7).bearer);
+        JSONObject remove = disk.json().getJSONArray("removes").getJSONObject(0);
+        assertFalse(remove.has("bearer"));
+        assertEquals(7, remove.getInt("attempts"));
+
+        transport.status = 200;
+        transport.answer = answer("applied");
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(9, transport.sent.size());
+        assertNull(transport.sent.get(8).bearer);
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void nonDecisionRemoveStatusesRetryAndAppliedSettlesEachCopy() throws Exception {
+        int[] statuses = {301, 302, 307, 404, 405, 421, 425, 401};
+        for (int status : statuses) {
+            setUp();
+            stageAndCloseUnauthenticatedCleanup();
+            transport.status = status;
+
+            assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+            assertEquals(1, disk.json().getJSONArray("removes").length());
+            assertNull(transport.sent.get(0).bearer);
+            transport.status = 200;
+            transport.answer = answer("applied");
+            assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+            assertEquals(0, disk.json().getJSONArray("removes").length());
+            assertEquals(2, transport.sent.size());
+        }
+    }
+
+    @Test
+    public void eightNonDecisionRemoveStatusesExhaustTheRetryBudget() throws Exception {
+        int[] statuses = {301, 302, 307, 404, 405, 421, 425, 401};
+        stageAndCloseUnauthenticatedCleanup();
+        for (int i = 0; i < statuses.length; i++) {
+            transport.status = statuses[i];
+            assertEquals(i < 7, runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        }
+
+        assertEquals(8, transport.sent.size());
+        assertEquals(8, removeAttempts(0));
+        assertEquals(1, disk.json().getJSONArray("removes").length());
+        for (Request request : transport.sent) assertNull(request.bearer);
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(8, transport.sent.size());
+    }
+
+    @Test
+    public void decidedRemoveStatusesSettleWithoutABearer() throws Exception {
+        int[] statuses = {400, 403, 409, 413, 415};
+        for (int status : statuses) {
+            setUp();
+            stageAndCloseUnauthenticatedCleanup();
+            transport.status = status;
+
+            assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+            assertEquals(0, disk.json().getJSONArray("removes").length());
+            assertEquals(1, transport.sent.size());
+            assertNull(transport.sent.get(0).bearer);
+        }
+    }
+
+    @Test
+    public void aDecidedSignatureOnlyAnswerKeepsTheRowForItsAuthenticatedCopy() throws Exception {
+        stageAndCloseAuthenticatedCleanup();
+        keys.openFailure = new PushBindingStore.BindingException("keystore busy");
+        transport.status = 409;
+
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(1, transport.sent.size());
+        assertNull(transport.sent.get(0).bearer);
+        assertEquals(1, disk.json().getJSONArray("removes").length());
+        assertEquals(1, removeAttempts(0));
+        assertTrue(disk.json().getJSONArray("removes").getJSONObject(0).has("bearer"));
+
+        keys.openFailure = null;
+        transport.status = 200;
+        transport.answer = answer("applied");
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(2, transport.sent.size());
+        assertEquals("bearer-a", transport.sent.get(1).bearer);
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void aSignatureOnlyTransientFailureAfterBearerGivebackHasNoFurtherAttempt() throws Exception {
+        reachSignatureOnlyRetryAfterBearerUnauthorized();
+        transport.status = 503;
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(9, transport.sent.size());
+        assertNull(transport.sent.get(8).bearer);
+        assertEquals(8, removeAttempts(0));
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(9, transport.sent.size());
+    }
+
+    @Test
+    public void aSignatureOnlyUnauthorizedAnswerRetriesUntilItsBudgetIsSpent() throws Exception {
+        reachSignatureOnlyRetryAfterBearerUnauthorized();
+        transport.status = 401;
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(9, transport.sent.size());
+        assertNull(transport.sent.get(8).bearer);
+        assertEquals(1, disk.json().getJSONArray("removes").length());
+        assertEquals(8, removeAttempts(0));
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(9, transport.sent.size());
+    }
+
+    @Test
+    public void aSignatureOnlyForbiddenAnswerSettlesAfterBearerGiveback() throws Exception {
+        reachSignatureOnlyRetryAfterBearerUnauthorized();
+        transport.status = 403;
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(9, transport.sent.size());
+        assertNull(transport.sent.get(8).bearer);
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void aFailedSaveOfBearerGivebackKeepsTheLastAuthenticatedAttemptForResume() throws Exception {
+        stageAndCloseAuthenticatedCleanup();
+        transport.status = 503;
+        for (int i = 0; i < 7; i++) assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        transport.status = 401;
+        transport.duringNextPost = () -> disk.failWrites = 1;
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        JSONObject remove = disk.json().getJSONArray("removes").getJSONObject(0);
+        assertTrue(remove.has("bearer"));
+        assertEquals(8, remove.getInt("attempts"));
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(8, transport.sent.size());
+
+        store.appResumed();
+        transport.status = 503;
+        for (int i = 0; i < 7; i++) assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        transport.status = 401;
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(16, transport.sent.size());
+        for (int i = 8; i < 16; i++) assertEquals("bearer-a", transport.sent.get(i).bearer);
+        assertFalse(disk.json().getJSONArray("removes").getJSONObject(0).has("bearer"));
+
+        transport.status = 200;
+        transport.answer = answer("applied");
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(17, transport.sent.size());
+        assertNull(transport.sent.get(16).bearer);
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void anEighthUnauthorizedAnswerAfterResumeDoesNotGiveBackAnotherAttempt() throws Exception {
+        stageAndCloseAuthenticatedCleanup();
+        transport.status = 503;
+        for (int i = 0; i < 7; i++) assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        transport.status = 401;
+        transport.duringNextPost = () -> store.appResumed();
+
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        JSONObject remove = disk.json().getJSONArray("removes").getJSONObject(0);
+        assertFalse(remove.has("bearer"));
+        assertEquals(0, remove.getInt("attempts"));
+
+        transport.status = 503;
+        for (int i = 1; i <= 8; i++) assertEquals(i < 8, runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(16, transport.sent.size());
+        for (int i = 0; i < 8; i++) assertEquals("bearer-a", transport.sent.get(i).bearer);
+        for (int i = 8; i < 16; i++) assertNull(transport.sent.get(i).bearer);
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(16, transport.sent.size());
+    }
+
+    @Test
+    public void aGivenBackSendStoppedDuringItsChargeWaitsForResume() throws Exception {
+        reachSignatureOnlyRetryAfterBearerUnauthorized();
+        disk.duringNextWrite = () -> store.stopRun("schedule-x");
+        PushBindingStore.Run stopped = store.startRun("schedule-x");
+
+        assertFalse(store.runJob(PushBindingStore.REMOVE_JOB_ID, null, stopped));
+        assertEquals(8, transport.sent.size());
+        assertEquals(8, removeAttempts(0));
+        assertEquals(1, disk.json().getJSONArray("removes").length());
+        assertFalse(store.runJob(PushBindingStore.REMOVE_JOB_ID, null, store.startRun("schedule-x")));
+        assertEquals(8, transport.sent.size());
+
+        store.appResumed();
+        transport.status = 200;
+        transport.answer = answer("applied");
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(9, transport.sent.size());
+        assertNull(transport.sent.get(8).bearer);
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void appResumeDoesNotGiveBackAnAlreadyDroppedBearerAgain() throws Exception {
+        reachSignatureOnlyRetryAfterBearerUnauthorized();
+        store.appResumed();
+        transport.status = 503;
+
+        for (int i = 1; i <= 8; i++) assertEquals(i < 8, runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(16, transport.sent.size());
+        for (int i = 8; i < 16; i++) assertNull(transport.sent.get(i).bearer);
+        assertFalse(disk.json().getJSONArray("removes").getJSONObject(0).has("bearer"));
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(16, transport.sent.size());
+    }
+
+    @Test
+    public void overlappingBearerUnauthorizedAnswersGiveBackOnlyOnce() throws Exception {
+        stageAndCloseAuthenticatedCleanup();
+        transport.status = 503;
+        for (int i = 0; i < 6; i++) assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        transport.status = 401;
+        transport.duringNextPost = () -> {
+            assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+            transport.status = 503;
+            assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+            transport.status = 401;
+        };
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(9, transport.sent.size());
+        for (int i = 0; i < 8; i++) assertEquals("bearer-a", transport.sent.get(i).bearer);
+        assertNull(transport.sent.get(8).bearer);
+        JSONObject remove = disk.json().getJSONArray("removes").getJSONObject(0);
+        assertFalse(remove.has("bearer"));
+        assertEquals(8, remove.getInt("attempts"));
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(9, transport.sent.size());
+    }
+
+    @Test
+    public void aFirstSendUnauthorizedDropsTheBearerWithoutGivingBackAnAttempt() throws Exception {
+        stageAndCloseAuthenticatedCleanup();
+        transport.status = 401;
+
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(1, transport.sent.size());
+        assertEquals("bearer-a", transport.sent.get(0).bearer);
+        JSONObject remove = disk.json().getJSONArray("removes").getJSONObject(0);
+        assertFalse(remove.has("bearer"));
+        assertEquals(1, remove.getInt("attempts"));
+
+        transport.status = 503;
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(2, transport.sent.size());
+        assertNull(transport.sent.get(1).bearer);
+        assertEquals(2, removeAttempts(0));
+    }
+
+    @Test
+    public void aNullPreferenceAnswerRetriesThenAnAppliedAnswerClearsTheEdit() throws Exception {
+        signIn();
+        store.appStopped();
+        store.edit(1, "user-a", set("done"));
+        Job job = jobs.last(PushBindingStore.PREFS_JOB_ID);
+        transport.status = 200;
+        transport.answer = null;
+
+        assertTrue(runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot));
+        assertTrue(disk.json().getJSONObject("users").getJSONObject("user-a").getBoolean("dirty"));
+
+        transport.answer = answer("applied");
+        assertFalse(runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot));
+        assertFalse(disk.json().getJSONObject("users").getJSONObject("user-a").getBoolean("dirty"));
+        assertEquals(2, transport.sent.size());
+    }
+
+    @Test
+    public void nonDecisionPreferenceStatusesRetryAndKeepTheEditDirty() throws Exception {
+        int[] statuses = {301, 405, 421, 425, 401};
+        for (int status : statuses) {
+            setUp();
+            signIn();
+            store.appStopped();
+            store.edit(1, "user-a", set("done"));
+            Job job = jobs.last(PushBindingStore.PREFS_JOB_ID);
+            transport.status = status;
+
+            assertTrue(runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot));
+            assertEquals(1, transport.sent.size());
+            assertTrue(disk.json().getJSONObject("users").getJSONObject("user-a").getBoolean("dirty"));
+        }
+    }
+
+    @Test
+    public void decidedPreferenceStatusesFinishWithoutClearingTheDirtyEdit() throws Exception {
+        int[] statuses = {400, 403, 409, 413, 415};
+        for (int status : statuses) {
+            setUp();
+            signIn();
+            store.appStopped();
+            store.edit(1, "user-a", set("done"));
+            Job job = jobs.last(PushBindingStore.PREFS_JOB_ID);
+            transport.status = status;
+
+            assertFalse(runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot));
+            assertEquals(1, transport.sent.size());
+            assertTrue(disk.json().getJSONObject("users").getJSONObject("user-a").getBoolean("dirty"));
+        }
+    }
+
+    @Test
+    public void aReplayPreferenceAnswerClearsTheEdit() throws Exception {
+        signIn();
+        store.appStopped();
+        store.edit(1, "user-a", set("done"));
+        Job job = jobs.last(PushBindingStore.PREFS_JOB_ID);
+        transport.status = 200;
+        transport.answer = answer("replay");
+
+        assertFalse(runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot));
+
+        assertFalse(disk.json().getJSONObject("users").getJSONObject("user-a").getBoolean("dirty"));
+        assertEquals(1, transport.sent.size());
+    }
+
+    @Test
+    public void eightNullPreferenceAnswersExhaustTheRetryBudget() throws Exception {
+        signIn();
+        store.appStopped();
+        store.edit(1, "user-a", set("done"));
+        Job job = jobs.last(PushBindingStore.PREFS_JOB_ID);
+        transport.status = 200;
+        transport.answer = null;
+
+        for (int i = 1; i <= 8; i++) assertEquals(i < 8, runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot));
+        assertEquals(8, transport.sent.size());
+        assertTrue(disk.json().getJSONObject("users").getJSONObject("user-a").getBoolean("dirty"));
+        assertFalse(runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot));
+        assertEquals(8, transport.sent.size());
+    }
+
+    @Test
+    public void unknownAndNotYetPreferenceAnswersRetryWithinTheBudget() throws Exception {
+        signIn();
+        store.appStopped();
+        store.edit(1, "user-a", set("done"));
+        Job job = jobs.last(PushBindingStore.PREFS_JOB_ID);
+        transport.status = 200;
+
+        for (String outcome : new String[] {"someday", "not-yet", "not-enrolled"}) {
+            transport.answer = answer(outcome);
+            assertTrue(runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot));
+        }
+        assertEquals(3, transport.sent.size());
+    }
+
+    @Test
+    public void aSupersededPreferenceAnswerIsDone() throws Exception {
+        signIn();
+        store.appStopped();
+        store.edit(1, "user-a", set("done"));
+        Job job = jobs.last(PushBindingStore.PREFS_JOB_ID);
+        transport.status = 200;
+        transport.answer = answer("superseded");
+
+        assertFalse(runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot));
+        assertEquals(1, transport.sent.size());
+    }
+
+    @Test
+    public void aClosedPreferenceAnswerIsDone() throws Exception {
+        signIn();
+        store.appStopped();
+        store.edit(1, "user-a", set("done"));
+        Job job = jobs.last(PushBindingStore.PREFS_JOB_ID);
+        transport.status = 200;
+        transport.answer = answer("closed");
+
+        assertFalse(runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot));
+        assertEquals(1, transport.sent.size());
     }
 
     private int removeAttempts(int index) throws JSONException {

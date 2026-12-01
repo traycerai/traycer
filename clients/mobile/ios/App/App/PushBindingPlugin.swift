@@ -1164,7 +1164,7 @@ final class PushBindingStore {
             let hasBearer = account != nil
             var released: String?
             var verdict: Verdict
-            if status == 401 || status == 403 {
+            if status == 403 || (sentWithBearer && status == 401) {
                 if sentWithBearer {
                     // The kept bearer no longer verifies: the signature alone goes on.
                     released = account
@@ -1204,7 +1204,7 @@ final class PushBindingStore {
                     verdict = .retry
                 }
             } else {
-                verdict = .done
+                verdict = [400, 403, 409, 413, 415].contains(status) ? .done : .retry
             }
             // The binding may be closed, but only an authenticated answer
             // settles the legacy cleanup the kept bearer is for.
@@ -1229,8 +1229,8 @@ final class PushBindingStore {
             if let active = state.active, active.incarnation == incarnation { prefsStoppedOrigin = active.origin }
             return .done
         }
-        guard (200..<300).contains(status), let answer else { return .done }
-        switch answer.outcome {
+        guard (200..<300).contains(status) else { return [400, 403, 409, 413, 415].contains(status) ? .done : .retry }
+        switch answer?.outcome ?? "" {
         case "applied", "replay":
             if let active = state.active, active.incarnation == incarnation, var prefs = state.users[active.userId],
                prefs.prefSeq == prefSeq
@@ -1241,10 +1241,12 @@ final class PushBindingStore {
                 try save(state)
             }
             return .done
-        case "not-yet", "not-enrolled":
-            return .retry
-        default:
+        case "superseded", "closed":
             return .done
+        default:
+            // Anything else says nothing final: an incarnation authn has not
+            // seen yet, or no answer the phone can read.
+            return .retry
         }
     }
 
