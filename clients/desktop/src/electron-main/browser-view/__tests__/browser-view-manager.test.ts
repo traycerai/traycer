@@ -7550,12 +7550,15 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
   it("releases the PiP hold when the tab is released", async () => {
     const harness = createHarness();
     const { capability, view } = await attach(harness);
+    const firstFrame = Promise.withResolvers<void>();
     await harness.manager.startPipCapture(
       "window-1",
       { ...capability, ...PIP_INPUT },
-      () => undefined,
+      ({ frame }) => {
+        if (frame.kind === "frame") firstFrame.resolve();
+      },
     );
-    await view.untilLifecycle((steps) => steps.includes("capturePage"));
+    await firstFrame.promise;
 
     // The first frame has been read, so only the stream's own hold is left.
     expect(view.lifecycle).not.toContain("drawHoldReleased");
