@@ -232,6 +232,16 @@ async function rejectBuiltinPresentation(
   expect(vi.mocked(log.warn)).toHaveBeenCalledTimes(warningsBefore + 1);
 }
 
+/** A confirm on Electron's fallback box that a remote device then takes. */
+async function remoteTakesFallback(h: DialogHarness) {
+  h.relay.engage();
+  const answers = emitDialog(h, "confirm", "Sure?", undefined);
+  const dialogId = h.opened[0]?.dialogId ?? "";
+  await failDesktopPresentation(h, dialogId);
+  h.relay.setOwner(dialogId, "remote");
+  return { answers, dialogId };
+}
+
 async function pendingRetry() {
   const h = setup(1);
   h.relay.engage();
@@ -543,17 +553,14 @@ describe("NativeDialogRelay", () => {
 
   it("closes Electron's fallback box for a dialog a remote device takes, and shows it again on the desktop when the capture ends", async () => {
     const h = setup(1);
-    h.relay.engage();
-    const answers = emitDialog(h, "confirm", "Sure?", undefined);
-    const dialogId = h.opened[0]?.dialogId ?? "";
-    await failDesktopPresentation(h, dialogId);
-
-    h.relay.setOwner(dialogId, "remote");
+    const { answers } = await remoteTakesFallback(h);
 
     expect(h.builtinCalls[0]?.aborted).toBe(true);
     expect(h.remoteHeld).toEqual([true]);
     expect(answers).toEqual([]);
     expect(h.closed).toEqual([]);
+    h.builtinCalls[0]?.resolve();
+    await h.builtinCalls[0]?.promise;
 
     h.relay.disengage();
 
@@ -562,6 +569,107 @@ describe("NativeDialogRelay", () => {
     h.presentations[1]?.resolve(true);
     await h.presentations[1]?.promise;
     expect(answers).toEqual([[true, ""]]);
+  });
+
+  it.each<{
+    readonly back: string;
+    readonly run: (h: DialogHarness, dialogId: string) => void;
+  }>([
+    {
+      back: "the desktop takes over",
+      run: (h, dialogId) => h.relay.setOwner(dialogId, "desktop"),
+    },
+    { back: "the capture ends", run: (h) => h.relay.disengage() },
+  ])(
+    "shows no second Electron box while the one a remote device took is closing, when $back and the desktop's box fails",
+    async ({ run }) => {
+      const h = setup(1);
+      const { dialogId } = await remoteTakesFallback(h);
+
+      run(h, dialogId);
+      await rejectDesktopPresentation(h, 1);
+
+      expect(h.builtinCalls).toHaveLength(1);
+      h.builtinCalls[0]?.resolve();
+      await h.builtinCalls[0]?.promise;
+      expect(h.presentations).toHaveLength(3);
+      expect(h.presentations[2]?.dialogId).toBe(dialogId);
+    },
+  );
+
+  it("keeps a remote-owned dialog off the desktop when its moved fallback box fails late, and frees Electron's slot", async () => {
+    vi.useFakeTimers();
+    const h = setup(1);
+    const { answers, dialogId } = await remoteTakesFallback(h);
+
+    h.builtinCalls[0]?.reject(new Error("fixture late failure"));
+    await h.builtinCalls[0]?.promise.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(DIALOG_PRESENT_RETRY_MS);
+
+    expect(h.presentations).toHaveLength(1);
+    expect(h.remoteHeld).toEqual([true]);
+    h.relay.setOwner(dialogId, "desktop");
+    await rejectDesktopPresentation(h, 1);
+    expect(h.builtinCalls).toHaveLength(2);
+    h.builtinCalls[1]?.answer(true, "");
+    expect(answers).toEqual([[true, ""]]);
+  });
+
+  it.each<{ readonly gap: string; readonly run: (h: DialogHarness) => void }>([
+    { gap: "is up", run: () => undefined },
+    {
+      gap: "is closing after a capture began and ended",
+      run: (h) => {
+        h.relay.engage();
+        h.relay.disengage();
+      },
+    },
+  ])(
+    "shows a second alert on the desktop while Electron's box for the first $gap",
+    async ({ run }) => {
+      const h = setup(1);
+      h.relay.install();
+      emitDialog(h, "alert", "First", undefined);
+      run(h);
+
+      const secondAnswers = emitDialog(h, "alert", "Second", undefined);
+
+      expect(h.builtinCalls).toHaveLength(1);
+      expect(h.presentations).toHaveLength(1);
+      h.presentations[0]?.resolve(true);
+      await h.presentations[0]?.promise;
+      expect(secondAnswers).toEqual([[true, ""]]);
+    },
+  );
+
+  it("hands an alert whose box closes after the relay is gone back to Electron's own listener", async () => {
+    const h = setup(1);
+    h.relay.install();
+    const answers = emitDialog(h, "alert", "Opened in the gap", undefined);
+    h.relay.engage();
+    h.relay.dispose();
+
+    h.builtinCalls[0]?.resolve();
+    await h.builtinCalls[0]?.promise;
+
+    expect(h.builtinCalls[1]?.info).toBe(h.builtinCalls[0]?.info);
+    h.builtinCalls[1]?.answer(true, "");
+    expect(answers).toEqual([[true, ""]]);
+    expect(h.opened).toEqual([]);
+  });
+
+  it("drops an alert whose box closes after the relay and its guest are gone", async () => {
+    const h = setup(1);
+    h.relay.install();
+    emitDialog(h, "alert", "Opened in the gap", undefined);
+    h.relay.engage();
+    h.relay.dispose();
+    h.source.destroyed = true;
+
+    h.builtinCalls[0]?.resolve();
+    await h.builtinCalls[0]?.promise;
+
+    expect(h.builtinCalls).toHaveLength(1);
   });
 
   it("tries a prompt again that could not be shown, and never hands it to Electron", async () => {
