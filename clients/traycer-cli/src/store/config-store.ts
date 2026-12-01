@@ -20,6 +20,7 @@ export {
   listEnvOverrides,
   listShells,
   loadEffectiveShellConfig,
+  pickedShellArgs,
   probeShellPath,
   readCliConfig,
   removeShell,

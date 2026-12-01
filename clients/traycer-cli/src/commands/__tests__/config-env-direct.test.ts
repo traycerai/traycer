@@ -2,6 +2,8 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
+import { defaultShellArgs } from "@traycer/protocol/config/store";
+import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -47,11 +49,19 @@ import {
   cliCredentialsPath,
 } from "../../store/paths";
 import { config } from "../../config";
-import { getEnvOverride, setEnvOverride } from "../../store/config-store";
+import {
+  getEnvOverride,
+  readCliConfig,
+  setEnvOverride,
+  setShell,
+} from "../../store/config-store";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
 import { buildConfigEnvDeleteCommand } from "../config-env-delete";
 import { buildConfigEnvListCommand } from "../config-env-list";
 import { buildConfigEnvSetCommand } from "../config-env-set";
+import { configShellGetCommand } from "../config-shell-get";
+import { configShellResetCommand } from "../config-shell-reset";
+import { buildConfigShellSetCommand } from "../config-shell-set";
 import { makeCtx } from "./hook-test-helpers";
 
 interface FetchCall {
@@ -62,6 +72,7 @@ interface FetchCall {
 
 let calls: FetchCall[];
 let variableRows: readonly Record<string, unknown>[];
+let shellRows: readonly Record<string, unknown>[];
 let hostPlacements: readonly Record<string, unknown>[];
 let responseOverrides: Map<string, Response>;
 
@@ -88,6 +99,7 @@ beforeEach(async () => {
   h.callHostRpcAtResolvedEndpoint.mockReset();
   calls = [];
   variableRows = [];
+  shellRows = [];
   hostPlacements = [{ hostId: "host-test-1", environmentId: "env-test-1" }];
   responseOverrides = new Map();
   vi.stubGlobal(
@@ -112,7 +124,10 @@ beforeEach(async () => {
         );
       }
       if (url.pathname.endsWith("/items") && method === "GET") {
-        return Response.json({ items: variableRows });
+        return Response.json({
+          items:
+            url.searchParams.get("kind") === "shell" ? shellRows : variableRows,
+        });
       }
       return Response.json({ ok: true });
     }),
@@ -347,5 +362,154 @@ describe("config env direct environment storage", () => {
       );
     }
     expect(await configFileContents()).toBeNull();
+  });
+});
+
+describe("config shell direct environment storage", () => {
+  it("sets an environment shell with family defaults and preserves the file selection", async () => {
+    await signInAndEnroll();
+    const filePath = join(h.home, "bin", "file-shell");
+    const selectedPath = join(h.home, "bin", "zsh");
+    await setShell(filePath, ["--file-arg"]);
+    const before = (await readCliConfig()).shell;
+
+    await buildConfigShellSetCommand({ path: selectedPath, args: null })(
+      makeCtx(),
+    );
+
+    expect(lastCall("PUT", "/items/shell")?.body).toEqual({
+      key: "shell",
+      os: null,
+      value: { path: selectedPath, args: [...defaultShellArgs(selectedPath)] },
+      revision: null,
+      upload: null,
+    });
+    expect((await readCliConfig()).shell).toEqual(before);
+  });
+
+  it("sets args on the environment shell and keeps the file selection while remembering the local entry", async () => {
+    await signInAndEnroll();
+    const filePath = join(h.home, "bin", "file-shell");
+    const environmentPath = join(h.home, "bin", "environment-shell");
+    await setShell(filePath, ["--file-arg"]);
+    const before = (await readCliConfig()).shell;
+    shellRows = [
+      {
+        key: "shell",
+        os: null,
+        value: { path: environmentPath, args: ["--environment-arg"] },
+        revision: 23,
+      },
+    ];
+
+    await buildConfigShellSetCommand({ path: null, args: ["--requested-arg"] })(
+      makeCtx(),
+    );
+
+    expect(lastCall("PUT", "/items/shell")?.body).toEqual({
+      key: "shell",
+      os: null,
+      value: { path: environmentPath, args: ["--requested-arg"] },
+      revision: 23,
+      upload: null,
+    });
+    const after = (await readCliConfig()).shell;
+    expect(after.path).toBe(before.path);
+    expect(after.args).toEqual(before.args);
+    expect(after.entries).toContainEqual({
+      path: filePath,
+      args: ["--requested-arg"],
+    });
+  });
+
+  it("resets the environment shell with its revision and preserves the file selection", async () => {
+    await signInAndEnroll();
+    const filePath = join(h.home, "bin", "file-shell");
+    await setShell(filePath, ["--file-arg"]);
+    const before = (await readCliConfig()).shell;
+    shellRows = [
+      {
+        key: "shell",
+        os: null,
+        value: { path: "/env/shell", args: ["--environment-arg"] },
+        revision: 31,
+      },
+    ];
+
+    await configShellResetCommand(makeCtx());
+
+    expect(lastCall("DELETE", "/items/shell")?.body).toEqual({
+      key: "shell",
+      os: null,
+      revision: 31,
+      upload: null,
+    });
+    expect((await readCliConfig()).shell).toEqual(before);
+  });
+
+  it("gets the environment shell with this computer's OS row taking precedence", async () => {
+    await signInAndEnroll();
+    const ownOs = hostOsOfPlatform(process.platform);
+    if (ownOs === null) throw new Error("test platform has no environment OS");
+    shellRows = [
+      {
+        key: "shell",
+        os: "any",
+        value: { path: "/env/any-shell", args: ["--any"] },
+        revision: 1,
+      },
+      {
+        key: "shell",
+        os: ownOs,
+        value: { path: "/env/os-shell", args: ["--os"] },
+        revision: 2,
+      },
+    ];
+    const result = await configShellGetCommand(makeCtx());
+
+    expect(result.data).toEqual({
+      path: "/env/os-shell",
+      args: ["--os"],
+      synthesised: false,
+    });
+    expect(lastCall("GET", "/items?kind=shell")).toBeDefined();
+  });
+
+  it("leaves the config bytes untouched when authn rejects a shell update as stale", async () => {
+    await signInAndEnroll();
+    const filePath = join(h.home, "bin", "file-shell");
+    await setShell(filePath, ["--remembered"]);
+    const before = await configFileContents();
+    responseOverrides.set(
+      "PUT /api/v3/environments/env-test-1/items/shell",
+      Response.json({}, { status: 409 }),
+    );
+
+    const error = await buildConfigShellSetCommand({
+      path: "/env/new-shell",
+      args: null,
+    })(makeCtx()).catch((value: unknown) => value);
+
+    expect(error).toMatchObject({
+      code: CLI_ERROR_CODES.UNEXPECTED,
+      message: "This setting was changed somewhere else just now.",
+    });
+    expect(await configFileContents()).toBe(before);
+  });
+
+  it("uses the shared file selection for Local placement without an item request", async () => {
+    await signInAndEnroll();
+    hostPlacements = [{ hostId: "host-test-1", environmentId: null }];
+    const selectedPath = join(h.home, "bin", "local-shell");
+
+    await buildConfigShellSetCommand({ path: selectedPath, args: null })(
+      makeCtx(),
+    );
+
+    expect((await readCliConfig()).shell.path).toBe(selectedPath);
+    expect((await readCliConfig()).shell.args).toEqual([
+      ...defaultShellArgs(selectedPath),
+    ]);
+    expect(calls.some((call) => call.path.includes("/items"))).toBe(false);
   });
 });

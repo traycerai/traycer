@@ -2,6 +2,10 @@ import { isAbsolute } from "node:path";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { setShell } from "../store/config-store";
+import {
+  directConfigEnv,
+  saveEnvironmentShell,
+} from "../internal/config-env-direct";
 import { writeConfigViaRunningHost } from "../internal/config-host-write";
 
 // Runner-aware `traycer config shell set`. The entrypoint validates the
@@ -12,6 +16,19 @@ import { writeConfigViaRunningHost } from "../internal/config-host-write";
 export interface ConfigShellSetArgs {
   readonly path: string | null;
   readonly args: readonly string[] | null;
+}
+
+async function setShellWithoutHost(args: ConfigShellSetArgs): Promise<{
+  readonly path: string | null;
+  readonly args: readonly string[] | null;
+}> {
+  const target = await directConfigEnv();
+  if (target.kind === "file") return setShell(args.path, args.args);
+  return saveEnvironmentShell(
+    target,
+    { op: "set", path: args.path, args: args.args },
+    () => setShell(args.path, args.args),
+  );
 }
 
 export function buildConfigShellSetCommand(
@@ -55,7 +72,7 @@ export function buildConfigShellSetCommand(
             executableWriteGrant: null,
           },
     );
-    const next = response ?? (await setShell(args.path, args.args));
+    const next = response ?? (await setShellWithoutHost(args));
     return {
       data: { path: next.path, args: next.args },
       human: ctx.runtime.json

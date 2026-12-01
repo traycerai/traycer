@@ -1,7 +1,8 @@
-// When no host answers, a signed-in command line writes the environment this
-// computer is in. A running host, Desktop, an agent session, Local, and a
+// When no host answers, a signed-in command line writes the variables and the
+// selected shell of the environment this computer is in. A running host, Desktop, an agent session, Local, and a
 // command line that was never signed in stay on the shared file.
 import { readFile } from "node:fs/promises";
+import { defaultShellArgs } from "@traycer/protocol/config/store";
 import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
 import {
   environmentPath,
@@ -22,6 +23,12 @@ import {
   cliError,
   isErrnoException,
 } from "../runner/errors";
+import {
+  pickedShellArgs,
+  readCliConfig,
+  writeCliConfig,
+  type CliConfig,
+} from "../store/config-store";
 import { readCredentials } from "../store/credentials";
 import { hostEnrollmentRecordPath } from "../store/paths";
 import {
@@ -56,29 +63,40 @@ const hostPlacementSchema = z.object({
   ),
 });
 
-const variableRowSchema = z.object({
+const itemRowSchema = z.object({
   key: z.string().min(1),
   os: z.enum(["any", "linux", "macos", "windows"]).nullable(),
   value: z.unknown(),
   revision: z.number().int().nonnegative(),
 });
 
-const variableRowsSchema = z.object({
-  items: z.array(variableRowSchema),
+const itemRowsSchema = z.object({
+  items: z.array(itemRowSchema),
 });
 
 const variableValueSchema = z.object({ value: z.string() });
 
-type VariableRow = z.infer<typeof variableRowSchema>;
+const shellValueSchema = z.object({
+  path: z.string().min(1),
+  args: z.array(z.string()),
+});
 
-export interface EnvironmentVariableTarget {
+type ItemRow = z.infer<typeof itemRowSchema>;
+
+/** The kinds the `config` commands write, as the host's own saves do. */
+type ItemKind = "variable" | "shell";
+
+/** The shell item's one key. */
+const SHELL_KEY = "shell";
+
+export interface EnvironmentTarget {
   readonly environmentId: string;
   readonly session: CliEnvironmentCloud;
 }
 
 export type DirectConfigEnv =
   | { readonly kind: "file" }
-  | ({ readonly kind: "environment" } & EnvironmentVariableTarget);
+  | ({ readonly kind: "environment" } & EnvironmentTarget);
 
 function environmentRefused(): CliError {
   return cliError({
@@ -250,24 +268,25 @@ export async function directConfigEnv(): Promise<DirectConfigEnv> {
   return { kind: "environment", environmentId, session };
 }
 
-function variablePath(environmentId: string): string {
-  return `${environmentPath(environmentId)}/items/${encodeURIComponent("variable")}`;
+function itemPath(environmentId: string, kind: ItemKind): string {
+  return `${environmentPath(environmentId)}/items/${encodeURIComponent(kind)}`;
 }
 
-async function readVariableRows(
-  target: EnvironmentVariableTarget,
-): Promise<readonly VariableRow[]> {
+async function readItemRows(
+  target: EnvironmentTarget,
+  kind: ItemKind,
+): Promise<readonly ItemRow[]> {
   const answer = await ask(
     target.session,
     "GET",
-    `${environmentPath(target.environmentId)}/items?kind=${encodeURIComponent("variable")}`,
+    `${environmentPath(target.environmentId)}/items?kind=${encodeURIComponent(kind)}`,
     null,
   );
-  return parseAnswer(target.session, answer, variableRowsSchema).items;
+  return parseAnswer(target.session, answer, itemRowsSchema).items;
 }
 
 /** The `any` row's revision. Null means there is no row, so a put creates one. */
-function anyRevision(rows: readonly VariableRow[], key: string): number | null {
+function anyRevision(rows: readonly ItemRow[], key: string): number | null {
   const matches = rows.filter(
     (row) => row.key === key && (row.os === "any" || row.os === null),
   );
@@ -278,61 +297,209 @@ function anyRevision(rows: readonly VariableRow[], key: string): number | null {
   return revision;
 }
 
-export async function putEnvironmentVariable(
-  target: EnvironmentVariableTarget,
+/** Writes the `any` row (`os: null`), the row the host's own save writes. */
+async function putItem(
+  target: EnvironmentTarget,
+  rows: readonly ItemRow[],
+  kind: ItemKind,
   key: string,
-  value: string,
+  value: unknown,
 ): Promise<void> {
-  const revision = anyRevision(await readVariableRows(target), key);
   const answer = await ask(
     target.session,
     "PUT",
-    variablePath(target.environmentId),
-    {
-      key,
-      os: null,
-      value: { value },
-      revision,
-      upload: null,
-    },
+    itemPath(target.environmentId, kind),
+    { key, os: null, value, revision: anyRevision(rows, key), upload: null },
   );
   accept(target.session, answer);
 }
 
-/** False when the environment has no `any` row for the key. The file is untouched. */
-export async function deleteEnvironmentVariable(
-  target: EnvironmentVariableTarget,
+/** False when the environment has no `any` row for the key. */
+async function deleteItem(
+  target: EnvironmentTarget,
+  rows: readonly ItemRow[],
+  kind: ItemKind,
   key: string,
 ): Promise<boolean> {
-  const revision = anyRevision(await readVariableRows(target), key);
+  const revision = anyRevision(rows, key);
   if (revision === null) return false;
   const answer = await ask(
     target.session,
     "DELETE",
-    variablePath(target.environmentId),
+    itemPath(target.environmentId, kind),
     { key, os: null, revision, upload: null },
   );
   accept(target.session, answer);
   return true;
 }
 
-/** `any`, then this computer's OS. A value that is not `{ value: string }` is skipped. */
-export async function listEnvironmentVariables(
-  target: EnvironmentVariableTarget,
-): Promise<ReadonlyMap<string, string>> {
-  const rows = await readVariableRows(target);
+/** `any`, then this computer's OS: each row whose value parses, keyed by item key. */
+function rowsInForce<T>(
+  rows: readonly ItemRow[],
+  schema: ZodType<T>,
+): ReadonlyMap<string, T> {
   const ownOs = hostOsOfPlatform(process.platform);
-  const merged = new Map<string, string>();
-  const apply = (os: VariableRow["os"]): void => {
+  const merged = new Map<string, T>();
+  const apply = (os: ItemRow["os"]): void => {
     for (const row of rows) {
       if (row.os !== os) continue;
-      const parsed = variableValueSchema.safeParse(row.value);
+      const parsed = schema.safeParse(row.value);
       if (!parsed.success) continue;
-      merged.set(row.key, parsed.data.value);
+      merged.set(row.key, parsed.data);
     }
   };
   apply("any");
   apply(null);
   if (ownOs !== null) apply(ownOs);
   return merged;
+}
+
+export async function putEnvironmentVariable(
+  target: EnvironmentTarget,
+  key: string,
+  value: string,
+): Promise<void> {
+  const rows = await readItemRows(target, "variable");
+  await putItem(target, rows, "variable", key, { value });
+}
+
+/** False when the environment has no `any` row for the key. The file is untouched. */
+export async function deleteEnvironmentVariable(
+  target: EnvironmentTarget,
+  key: string,
+): Promise<boolean> {
+  const rows = await readItemRows(target, "variable");
+  return deleteItem(target, rows, "variable", key);
+}
+
+/** A value that is not `{ value: string }` is skipped. */
+export async function listEnvironmentVariables(
+  target: EnvironmentTarget,
+): Promise<ReadonlyMap<string, string>> {
+  const rows = await readItemRows(target, "variable");
+  const merged = new Map<string, string>();
+  for (const [key, { value }] of rowsInForce(rows, variableValueSchema)) {
+    merged.set(key, value);
+  }
+  return merged;
+}
+
+interface ShellSelection {
+  readonly path: string | null;
+  readonly args: readonly string[] | null;
+}
+
+/** The environment's selected shell, or null when it has none. */
+export async function readEnvironmentShell(
+  target: EnvironmentTarget,
+): Promise<{ readonly path: string; readonly args: readonly string[] } | null> {
+  const rows = await readItemRows(target, "shell");
+  return rowsInForce(rows, shellValueSchema).get(SHELL_KEY) ?? null;
+}
+
+function sameSelection(a: ShellSelection, b: ShellSelection): boolean {
+  if (a.path !== b.path) return false;
+  if (a.args === null || b.args === null) return a.args === b.args;
+  return (
+    a.args.length === b.args.length &&
+    a.args.every((arg, i) => arg === b.args?.[i])
+  );
+}
+
+/**
+ * The remembered shells are this computer's own, so the store's operation
+ * still runs on the shared file; the file's selection is put back as it was,
+ * because the selection is the environment's.
+ */
+async function keepingFileSelection<T>(
+  applyLocally: () => Promise<T>,
+): Promise<T> {
+  const { shell: before } = await readCliConfig();
+  const result = await applyLocally();
+  const current = await readCliConfig();
+  if (!sameSelection(current.shell, before)) {
+    await writeCliConfig({
+      ...current,
+      shell: {
+        ...current.shell,
+        path: before.path,
+        args:
+          before.path === null
+            ? null
+            : [...(before.args ?? defaultShellArgs(before.path))],
+      },
+    });
+  }
+  return result;
+}
+
+type ShellOperation =
+  | {
+      readonly op: "set";
+      readonly path: string | null;
+      readonly args: readonly string[] | null;
+    }
+  | { readonly op: "reset" };
+
+/**
+ * The selection `operation` leaves, from the one in force: the environment's
+ * shell while it has one, else the file's. The store's own rules.
+ */
+function nextShellSelection(
+  file: CliConfig,
+  inForce: ShellSelection,
+  operation: ShellOperation,
+): ShellSelection {
+  if (operation.op === "reset") return { path: null, args: null };
+  if (operation.args !== null) {
+    const selection = operation.path ?? inForce.path;
+    return selection === null
+      ? { path: null, args: null }
+      : { path: selection, args: [...operation.args] };
+  }
+  if (operation.path === null) return inForce;
+  return {
+    path: operation.path,
+    args: pickedShellArgs(
+      {
+        ...file,
+        shell: {
+          ...file.shell,
+          path: inForce.path,
+          args: inForce.args === null ? null : [...inForce.args],
+        },
+      },
+      operation.path,
+    ),
+  };
+}
+
+/**
+ * A shell operation in the environment: the selection it leaves is written
+ * there (a put, or a delete when it leaves the system default), then the
+ * store's operation runs on the file with the file's selection kept. Nothing
+ * is written when authn does not accept the change. Returns the selection now
+ * in force.
+ */
+export async function saveEnvironmentShell(
+  target: EnvironmentTarget,
+  operation: ShellOperation,
+  applyLocally: () => Promise<unknown>,
+): Promise<ShellSelection> {
+  const rows = await readItemRows(target, "shell");
+  const environment =
+    rowsInForce(rows, shellValueSchema).get(SHELL_KEY) ?? null;
+  const file = await readCliConfig();
+  const inForce: ShellSelection = environment ?? file.shell;
+  const next = nextShellSelection(file, inForce, operation);
+  if (!sameSelection(next, inForce)) {
+    if (next.path === null) await deleteItem(target, rows, "shell", SHELL_KEY);
+    else
+      await putItem(target, rows, "shell", SHELL_KEY, {
+        path: next.path,
+        args: [...(next.args ?? [])],
+      });
+  }
+  await keepingFileSelection(applyLocally);
+  return next;
 }

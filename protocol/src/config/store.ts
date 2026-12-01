@@ -789,6 +789,15 @@ function materialisedArgs(
   return deviation != null ? [...deviation] : [...defaultShellArgs(path)];
 }
 
+/** The args `setShell(path, null)` would select for `config`, without writing it. */
+export function pickedShellArgs(config: CliConfig, path: string): string[] {
+  return materialisedArgs(
+    withSeededShellEntries(config),
+    path,
+    osPlatform() === "win32",
+  );
+}
+
 /**
  * Upsert `{ path, args }` into `entries`, replacing any spec for the same path.
  * This is the single canonicalisation choke point: args deeply equal to the
