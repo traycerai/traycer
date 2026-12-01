@@ -247,6 +247,14 @@ class SwitchableFs implements UndeliveredSendsFs {
   mkdir(path: string): string | undefined {
     return nodeUndeliveredSendsFs.mkdir(path);
   }
+
+  readdir(path: string): readonly string[] {
+    return nodeUndeliveredSendsFs.readdir(path);
+  }
+
+  link(existing: string, path: string): void {
+    nodeUndeliveredSendsFs.link(existing, path);
+  }
 }
 
 const mains: UndeliveredSendsTestMain[] = [];
@@ -580,6 +588,33 @@ describe("undelivered sends on the desktop", () => {
     await main.close();
     const relaunched = await start(main.directory, nodeUndeliveredSendsFs);
     expect(stored(relaunched, SENDS, id)).toMatchObject({ dispatch: null });
+  });
+
+  it("tells a writer when main could neither save nor put back its change", async () => {
+    vi.resetModules();
+    const port = await import("@/lib/persist/undelivered-sends-port");
+    port.installDesktopUndeliveredSends({
+      call: (request) =>
+        request.kind === "import"
+          ? { kind: "imported" }
+          : { kind: "undecided", reason: "not settled" },
+      onChange: () => ({ dispose: () => undefined }),
+    });
+    const write = (): unknown =>
+      port.writeUndeliveredSends(
+        [
+          {
+            kind: "put",
+            key: recordKey(SENDS, "s1"),
+            value: "{}",
+            expected: null,
+          },
+        ],
+        0,
+      );
+    expect(write).toThrow(port.UndeliveredSendsUndecidedError);
+    // Every caller that builds nothing on an unsaved write builds nothing here.
+    expect(write).toThrow(port.UndeliveredSendsUnavailableError);
   });
 
   it("holds image collection while the sends cannot be read, then serves them", async () => {

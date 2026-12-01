@@ -1,8 +1,11 @@
+import { randomUUID } from "node:crypto";
 import {
   closeSync,
   fsyncSync,
+  linkSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   renameSync,
   unlinkSync,
@@ -16,6 +19,7 @@ import {
   undeliveredSendStoreOf,
   UNDELIVERED_SEND_STORE_NAMES,
   UNDELIVERED_SEND_TOMBSTONE,
+  type UndeliveredSendStoreName,
   type UndeliveredSendsRequest,
   type UndeliveredSendsResponse,
 } from "@traycer-clients/shared/undelivered-sends-operations";
@@ -38,6 +42,15 @@ export const UNDELIVERED_SENDS_CLEARED_BY_STORE: ReadonlySet<string> = new Set([
   UNDELIVERED_SENDS_FILE_NAME,
   TMP_FILE_NAME,
 ]);
+/**
+ * Sends windows wrote while the ledger was unread, one file per launch. Not
+ * in `UNDELIVERED_SENDS_CLEARED_BY_STORE`: written under generation zero, a
+ * journal a clear lists is removed by the service's clear like any file from
+ * before it, so a clear accepted before a journal is replayed takes its sends.
+ * The store names its journal to every clear before the file exists, so one
+ * created after the clear listed the folder is still the clear's.
+ */
+const HELD_JOURNAL_PREFIX = "undelivered-sends.held-";
 /** The record envelope `DesktopStateService` writes, so its clear keeps a current file. */
 const FORMAT_VERSION = 1;
 const RETRY_BASE_MS = 1_000;
@@ -54,6 +67,10 @@ export interface UndeliveredSendsFs {
   unlink(path: string): void;
   /** The first directory this call created, or `undefined` when it was there. */
   mkdir(path: string): string | undefined;
+  /** Throws `ENOENT` when there is no directory. */
+  readdir(path: string): readonly string[];
+  /** A second name for the file at `existing`. */
+  link(existing: string, path: string): void;
 }
 
 export const nodeUndeliveredSendsFs: UndeliveredSendsFs = {
@@ -80,6 +97,8 @@ export const nodeUndeliveredSendsFs: UndeliveredSendsFs = {
   },
   unlink: (path) => unlinkSync(path),
   mkdir: (path) => mkdirSync(path, { recursive: true, mode: 0o700 }),
+  readdir: (path) => readdirSync(path),
+  link: (existing, path) => linkSync(existing, path),
 };
 
 /**
@@ -104,21 +123,58 @@ export const UNDELIVERED_SENDS_IMPORT_KEY = "undelivered-sends:imported";
 /** What the store needs from `DesktopStateService`. */
 export interface UndeliveredSendsLedger {
   clearFence(): UndeliveredSendsClearFence | null;
+  /** Names every clear accepts beside the files it lists, present or not. */
+  removeOnClear(names: () => readonly string[]): () => void;
+  /** The live clear revision, known before the ledger is read. */
+  liveClearRevision(): number;
+  /** An accepted clear has yet to remove this file. */
+  clearOwes(name: string): boolean;
   retireImportKey(key: string): void;
   importKeyRetired(key: string): boolean;
   onChange(listener: (change: { readonly kind: string }) => void): () => void;
 }
 
+/** What windows wrote while the store could not be judged, for replay. */
+interface HeldJournal {
+  readonly name: string;
+  /**
+   * Acceptance order across launches, above every journal on disk when this
+   * one was first written; `0` until then. Replay runs in this order: a wall
+   * clock can be set back between launches.
+   */
+  readonly seq: number;
+  /** Each key's last value; `null` when it was removed. Replayed as written. */
+  readonly writes: ReadonlyMap<string, string | null>;
+  /** Local Storage's copies; taken at replay only into an unimported store. */
+  readonly imported: Readonly<Record<string, string>> | null;
+  /**
+   * Each store's last delivered cap. Replayed over the whole store: judged
+   * on the held view alone it can trim nothing the file holds.
+   */
+  readonly caps: ReadonlyMap<UndeliveredSendStoreName, number>;
+}
+
+type ReadyState = {
+  readonly kind: "ready";
+  readonly entries: ReadonlyMap<string, string>;
+  readonly imported: boolean;
+};
+
 type StoreState =
   | { readonly kind: "unread" }
-  /** The ledger is unread: a file cannot be told apart from a cleared one. */
-  | { readonly kind: "awaiting-ledger" }
   | { readonly kind: "held"; readonly reason: string; readonly retry: boolean }
+  /**
+   * The ledger is unread, so the file cannot be told apart from a cleared
+   * one, or the journal's replay did not reach disk. Windows see and write
+   * only the sends of this launch's journal; the file's stay hidden.
+   */
   | {
-      readonly kind: "ready";
+      readonly kind: "journaling";
       readonly entries: ReadonlyMap<string, string>;
-      readonly imported: boolean;
-    };
+      readonly journal: HeldJournal;
+      readonly retry: boolean;
+    }
+  | ReadyState;
 
 type WriteOutcome =
   | { readonly kind: "committed" }
@@ -165,6 +221,32 @@ export class UndeliveredSendsStore {
     (keys: readonly string[]) => void
   >();
   private readonly stopLedger: () => void;
+  private readonly stopClearNames: () => void;
+  /** This launch's journal, named to every clear before it is written. */
+  private journalName: string;
+  /**
+   * The journals the file already holds, written in the same rename as their
+   * entries: a journal whose removal did not reach disk is not replayed over
+   * what came after it.
+   */
+  private replayedJournals: readonly string[] = [];
+  /** Journals removed since the folder was last proven synced. */
+  private readonly unprovenUnlinks = new Set<string>();
+  /**
+   * A journal write that reached the folder unproven and could not be
+   * rolled back: the window was told it was not saved, so nothing is served
+   * until the journal it was told of is proven on disk again.
+   */
+  private undecidedJournal: HeldJournal | null = null;
+  /** Held files no longer needed whose removal is not proven yet, across batches. */
+  private readonly owedRemovals = new Set<string>();
+  /**
+   * Journals the file names as merged that go only once a folder sync proves
+   * that file: until then the merged write it names may not be durable.
+   */
+  private readonly owedProof = new Set<string>();
+  private cleanup: DesktopStateTimer | null = null;
+  private cleanupAttempt = 0;
 
   constructor(
     private readonly options: {
@@ -177,11 +259,16 @@ export class UndeliveredSendsStore {
   ) {
     this.path = join(options.directory, UNDELIVERED_SENDS_FILE_NAME);
     this.tmpPath = join(options.directory, TMP_FILE_NAME);
+    this.journalName = this.newJournalName();
+    this.stopClearNames = options.ledger.removeOnClear(() => [
+      this.journalName,
+      `${this.journalName}.prev`,
+    ]);
     this.stopLedger = options.ledger.onChange((change) => {
       if (change.kind === "cleared") this.acceptClear();
       else if (
         change.kind === "ledger-ready" &&
-        this.state.kind === "awaiting-ledger"
+        this.state.kind === "journaling"
       ) {
         this.load();
       }
@@ -192,7 +279,7 @@ export class UndeliveredSendsStore {
   load(): void {
     const fence = this.options.ledger.clearFence();
     if (fence === null) {
-      this.state = { kind: "awaiting-ledger" };
+      if (this.state.kind !== "journaling") this.startJournal();
       return;
     }
     const wasServing = this.state.kind === "ready";
@@ -202,11 +289,13 @@ export class UndeliveredSendsStore {
       return;
     }
     const parsed = parseFile(read.text, fence.cutoff);
+    let base: ReadyState;
     switch (parsed.kind) {
       case "ok":
         this.text = read.text;
+        this.replayedJournals = parsed.replayed;
         if (parsed.imported) this.retireImport();
-        this.state = {
+        base = {
           kind: "ready",
           // No window can have seen a record from before this load, so a
           // tombstone has nothing left to fence.
@@ -215,8 +304,6 @@ export class UndeliveredSendsStore {
             UNDELIVERED_SENDS_IMPORT_KEY,
           ),
         };
-        // A clear's rewrite that never landed: the cleared bytes still leave.
-        if (parsed.cleared) this.rewriteCleared(fence.generation);
         break;
       case "newer":
         this.hold("a newer build wrote this file", false, null);
@@ -226,9 +313,15 @@ export class UndeliveredSendsStore {
         this.text = null;
         // The file is written only after the import, so it was imported.
         this.retireImport();
-        this.state = { kind: "ready", entries: new Map(), imported: true };
+        base = { kind: "ready", entries: new Map(), imported: true };
         break;
     }
+    const replayed = this.replayJournals(base, fence);
+    if (replayed === null) return;
+    this.state = replayed;
+    // A clear's rewrite that never landed: the cleared bytes still leave.
+    if (replayed === base && parsed.kind === "ok" && parsed.cleared)
+      this.rewriteCleared(fence.generation);
     cancelTimer(this.retry);
     this.retry = null;
     this.retryAttempt = 0;
@@ -237,6 +330,9 @@ export class UndeliveredSendsStore {
 
   dispose(): void {
     this.stopLedger();
+    this.stopClearNames();
+    cancelTimer(this.cleanup);
+    this.cleanup = null;
     cancelTimer(this.retry);
     this.retry = null;
     this.settleRewrite();
@@ -261,7 +357,13 @@ export class UndeliveredSendsStore {
   }
 
   call(request: UndeliveredSendsRequest): UndeliveredSendsAnswer {
-    if (this.state.kind === "held" && this.state.retry) this.load();
+    if (
+      (this.state.kind === "held" || this.state.kind === "journaling") &&
+      this.state.retry
+    )
+      this.load();
+    if (this.state.kind === "journaling")
+      return this.callJournaling(this.state, request);
     const fence = this.options.ledger.clearFence();
     const ready = this.state;
     if (fence === null || ready.kind !== "ready") {
@@ -340,14 +442,454 @@ export class UndeliveredSendsStore {
   }
 
   /**
+   * Serve this launch's journal. A change is answered once the journal file
+   * holds it, so a replay brings back exactly what windows were told.
+   */
+  private callJournaling(
+    held: Extract<StoreState, { kind: "journaling" }>,
+    request: UndeliveredSendsRequest,
+  ): UndeliveredSendsAnswer {
+    if (!this.settleUndecidedJournal())
+      return undecided("an earlier held change is not settled yet");
+    const revision = this.options.ledger.liveClearRevision();
+    switch (request.kind) {
+      case "list": {
+        const prefix = undeliveredSendRecordPrefix(request.name);
+        const entries: Record<string, string> = {};
+        for (const [key, value] of held.entries) {
+          if (key === request.name || key.startsWith(prefix))
+            entries[key] = value;
+        }
+        return {
+          response: { kind: "list", revision, entries },
+          changedKeys: [],
+        };
+      }
+      case "get":
+        return {
+          response: {
+            kind: "value",
+            revision,
+            value: held.entries.get(request.key) ?? null,
+          },
+          changedKeys: [],
+        };
+      case "import": {
+        if (held.journal.imported !== null)
+          return { response: { kind: "imported" }, changedKeys: [] };
+        // Not served: whether the file already took an import is unknown
+        // until the ledger reads, and copies of an import must not come back.
+        const offered: Record<string, string> = {};
+        for (const [key, value] of Object.entries(request.entries)) {
+          if (undeliveredSendStoreOf(key) !== null) offered[key] = value;
+        }
+        const seq = this.journalSeq(held.journal);
+        if (seq === null) return unavailable("could not order the held sends");
+        const journal = { ...held.journal, seq, imported: offered };
+        const failure = this.writeJournal(held.journal, journal);
+        if (failure !== null) return failure;
+        this.state = { ...held, journal };
+        return { response: { kind: "imported" }, changedKeys: [] };
+      }
+      case "write": {
+        if (request.clearRevision < revision) {
+          return { response: { kind: "fenced", revision }, changedKeys: [] };
+        }
+        const applied = applyUndeliveredSendWrites(
+          held.entries,
+          request.writes,
+        );
+        const written = {
+          response: { kind: "written", revision, outcomes: applied.outcomes },
+          changedKeys: applied.changedKeys,
+        } as const;
+        const caps = new Map(held.journal.caps);
+        for (const write of request.writes) {
+          if (write.kind === "cap-delivered") caps.set(write.name, write.keep);
+        }
+        const capsChanged = [...caps].some(
+          ([name, keep]) => held.journal.caps.get(name) !== keep,
+        );
+        if (applied.changedKeys.length === 0 && !capsChanged) return written;
+        const writes = new Map(held.journal.writes);
+        for (const key of applied.changedKeys) {
+          writes.set(key, applied.entries.get(key) ?? null);
+        }
+        const seq = this.journalSeq(held.journal);
+        if (seq === null) return unavailable("could not order the held sends");
+        const journal = { ...held.journal, seq, writes, caps };
+        const failure = this.writeJournal(held.journal, journal);
+        if (failure !== null) return failure;
+        this.state = { ...held, entries: applied.entries, journal };
+        return written;
+      }
+    }
+  }
+
+  /** Begin this launch's journal; nothing is on disk until a window writes. */
+  private startJournal(): void {
+    this.state = {
+      kind: "journaling",
+      entries: new Map(),
+      journal: {
+        name: this.journalName,
+        seq: 0,
+        writes: new Map(),
+        imported: null,
+        caps: new Map(),
+      },
+      retry: false,
+    };
+  }
+
+  private newJournalName(): string {
+    const stamp = String(this.options.clock.now()).padStart(16, "0");
+    return `${HELD_JOURNAL_PREFIX}${stamp}-${randomUUID()}.json`;
+  }
+
+  /**
+   * Apply every journal on disk to `base`, oldest first, and remove them.
+   * Answers the state to serve, or `null` when it stays journaling: a
+   * journal is removed only once the file holds what it carried, and nothing
+   * is served from the file until then, so a replay can run again.
+   */
+  private replayJournals(
+    base: ReadyState,
+    fence: UndeliveredSendsClearFence,
+  ): ReadyState | null {
+    const own = this.state.kind === "journaling" ? this.state.journal : null;
+    // One listing: what it shows is replayed or cleaned, never lost to a
+    // second listing that fails.
+    let files: readonly string[];
+    try {
+      files = this.heldFileNames();
+    } catch (error) {
+      this.keepJournaling("could not list the held sends", error);
+      return null;
+    }
+    const names = files.filter((name) => name.endsWith(".json")).sort();
+    if (!this.settleUndecidedJournal()) {
+      this.keepJournaling("held sends are not proven saved yet", null);
+      return null;
+    }
+    // A journal stays named until its removal is proven on disk.
+    const replayed = this.replayedJournals.filter(
+      (name) => names.includes(name) || this.unprovenUnlinks.has(name),
+    );
+    this.replayedJournals = replayed;
+    // The file holds these; once the folder is proven synced it is durable
+    // and they can go.
+    const held = replayed.filter((name) => names.includes(name));
+    if (held.length > 0)
+      this.removeHeldFiles(held.flatMap(withBackup), "after-proof");
+    // A journal's kept copy is never replayed; one left by an earlier launch goes.
+    const backups = files.filter((name) => name.endsWith(".prev"));
+    if (backups.length > 0) this.removeHeldFiles(backups, "now");
+    const journals: HeldJournal[] = [];
+    for (const name of names) {
+      // An accepted clear removes it: its sends came before the clear.
+      if (this.options.ledger.clearOwes(name)) continue;
+      // The file holds it already.
+      if (replayed.includes(name)) continue;
+      if (name === own?.name) {
+        journals.push(own);
+        continue;
+      }
+      const read = this.readJournal(name);
+      if (read.kind === "error") {
+        this.keepJournaling("could not read the held sends", read.error);
+        return null;
+      }
+      if (read.kind === "journal") journals.push(read.journal);
+    }
+    if (journals.length === 0) return base;
+    journals.sort(
+      (left, right) =>
+        left.seq - right.seq || left.name.localeCompare(right.name),
+    );
+    let entries = new Map(base.entries);
+    let imported = base.imported;
+    for (const journal of journals) {
+      if (journal.imported !== null && !imported) {
+        for (const [key, value] of Object.entries(journal.imported)) {
+          if (!entries.has(key)) entries.set(key, value);
+        }
+        imported = true;
+      }
+      for (const [key, value] of journal.writes) {
+        if (value === null) entries.delete(key);
+        else entries.set(key, value);
+      }
+      entries = new Map(
+        applyUndeliveredSendWrites(
+          entries,
+          [...journal.caps].map(([name, keep]) => ({
+            kind: "cap-delivered",
+            name,
+            keep,
+          })),
+        ).entries,
+      );
+    }
+    const next: ReadyState = { kind: "ready", entries, imported };
+    const replayedAfter = [...replayed, ...journals.map(({ name }) => name)];
+    // Proven before any journal goes: one only renamed into place can still
+    // be lost with the folder.
+    const text = fileText(next, fence.generation, replayedAfter);
+    const outcome = this.writeText(text);
+    if (outcome.kind !== "committed") {
+      this.keepJournaling(
+        "could not prove the replayed held sends saved",
+        outcome.error,
+      );
+      return null;
+    }
+    this.text = text;
+    this.replayedJournals = replayedAfter;
+    this.settleRewrite();
+    if (imported) this.retireImport();
+    this.removeHeldFiles(
+      journals.flatMap(({ name }) => withBackup(name)),
+      "now",
+    );
+    return next;
+  }
+
+  /**
+   * Remove held files nothing needs any more: journals the proven file
+   * holds, and kept copies. `after-proof` files wait for a folder sync that
+   * proves the file naming them. Every file owed so far is retried with
+   * backoff, that proof sync included, until its removal and the folder sync
+   * are proven. A journal that comes back meanwhile is not replayed: the file
+   * names it.
+   */
+  private removeHeldFiles(
+    files: readonly string[],
+    when: "now" | "after-proof",
+  ): void {
+    const owed = when === "now" ? this.owedRemovals : this.owedProof;
+    for (const file of files) owed.add(file);
+    cancelTimer(this.cleanup);
+    this.cleanup = null;
+    let failure: unknown = null;
+    if (this.owedProof.size > 0) {
+      try {
+        this.options.fs.syncDirectory(this.options.directory);
+        this.unprovenUnlinks.clear();
+        for (const file of this.owedProof) this.owedRemovals.add(file);
+        this.owedProof.clear();
+      } catch (error) {
+        failure = error;
+      }
+    }
+    const removed: string[] = [];
+    for (const file of this.owedRemovals) {
+      try {
+        this.unlinkIfPresent(join(this.options.directory, file));
+        if (file.endsWith(".json")) this.unprovenUnlinks.add(file);
+        removed.push(file);
+      } catch (error) {
+        failure = error;
+      }
+    }
+    try {
+      this.options.fs.syncDirectory(this.options.directory);
+      this.unprovenUnlinks.clear();
+      for (const file of removed) this.owedRemovals.delete(file);
+    } catch (error) {
+      failure = error;
+    }
+    if (failure === null) {
+      this.cleanupAttempt = 0;
+      return;
+    }
+    if (this.cleanupAttempt === 0)
+      this.options.logger.warn(
+        "[desktop-state] could not prove the replayed held sends removed; will retry",
+        { error: failure },
+      );
+    const delay = Math.min(
+      RETRY_MAX_MS,
+      RETRY_BASE_MS * 2 ** Math.min(this.cleanupAttempt, 5),
+    );
+    this.cleanupAttempt += 1;
+    this.cleanup = this.options.clock.schedule(delay, () => {
+      this.cleanup = null;
+      this.removeHeldFiles([], "now");
+    });
+  }
+
+  /** Stay on the held view and retry; a send is never refused for this. */
+  private keepJournaling(reason: string, error: unknown): void {
+    if (this.state.kind !== "journaling") this.startJournal();
+    this.hold(reason, true, error);
+  }
+
+  private journalNames(): readonly string[] {
+    return this.heldFileNames()
+      .filter((name) => name.endsWith(".json"))
+      .sort();
+  }
+
+  /** Every journal and kept copy in the folder. */
+  private heldFileNames(): readonly string[] {
+    let names: readonly string[];
+    try {
+      names = this.options.fs.readdir(this.options.directory);
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") return [];
+      throw error;
+    }
+    return names.filter((name) => name.startsWith(HELD_JOURNAL_PREFIX));
+  }
+
+  private readJournal(
+    name: string,
+  ):
+    | { readonly kind: "journal"; readonly journal: HeldJournal }
+    | { readonly kind: "unreadable" }
+    | { readonly kind: "error"; readonly error: unknown } {
+    let text: string;
+    try {
+      text = this.options.fs.readFile(join(this.options.directory, name));
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") return { kind: "unreadable" };
+      return { kind: "error", error };
+    }
+    const journal = parseJournal(name, text);
+    if (journal === null) {
+      // Kept on disk, not replayed: its bytes may still be recovered by hand.
+      this.options.logger.warn(
+        "[desktop-state] held undelivered sends were unreadable and were kept",
+        { name },
+      );
+      return { kind: "unreadable" };
+    }
+    return { kind: "journal", journal };
+  }
+
+  /**
+   * The journal's acceptance order: its own once written, else one above
+   * every other journal on disk. `null` when they could not all be read.
+   */
+  private journalSeq(journal: HeldJournal): number | null {
+    if (journal.seq !== 0) return journal.seq;
+    let highest = 0;
+    try {
+      for (const name of this.journalNames()) {
+        if (name === journal.name) continue;
+        const read = this.readJournal(name);
+        if (read.kind === "error") return null;
+        if (read.kind === "journal")
+          highest = Math.max(highest, read.journal.seq);
+      }
+    } catch {
+      return null;
+    }
+    return highest + 1;
+  }
+
+  /**
+   * Put `next` on disk in place of `previous`, answering `null` once its
+   * folder is proven synced. Otherwise the journal windows were last told of
+   * is put back by a rename of its kept name, which needs no new bytes, and
+   * the change is refused once that is synced. When it cannot be put back or
+   * synced the answer is `undecided`, and every call waits until the journal
+   * is settled.
+   */
+  private writeJournal(
+    previous: HeldJournal,
+    next: HeldJournal,
+  ): UndeliveredSendsAnswer | null {
+    const path = join(this.options.directory, next.name);
+    const kept = `${path}.prev`;
+    const existed = !isEmptyJournal(previous);
+    try {
+      this.unlinkIfPresent(kept);
+      if (existed) this.options.fs.link(path, kept);
+    } catch (error) {
+      this.options.logger.warn(
+        "[desktop-state] could not keep the held sends before a change; refused",
+        { error },
+      );
+      return unavailable("the change could not be saved");
+    }
+    const outcome = this.writeTextAt(path, journalText(next));
+    if (
+      outcome.kind === "committed" ||
+      (outcome.kind === "uncertain" && this.syncFolder())
+    ) {
+      this.unlinkQuietly(kept);
+      return null;
+    }
+    this.options.logger.warn(
+      "[desktop-state] could not save a held undelivered send; refused",
+      { error: outcome.error },
+    );
+    if (outcome.kind === "failed") {
+      this.unlinkQuietly(kept);
+      return unavailable("the change could not be saved");
+    }
+    try {
+      if (existed) this.options.fs.rename(kept, path);
+      else this.unlinkIfPresent(path);
+    } catch (error) {
+      this.options.logger.warn(
+        "[desktop-state] could not put the held sends back; waiting to settle",
+        { error },
+      );
+      this.undecidedJournal = previous;
+      return undecided("the change could be neither saved nor put back");
+    }
+    // The failed sync may still have kept the change; only a synced
+    // rollback makes the refusal hold across a power loss.
+    if (!this.syncFolder()) {
+      this.undecidedJournal = previous;
+      return undecided("the change could not be proven put back");
+    }
+    return unavailable("the change could not be saved");
+  }
+
+  /** Put back the journal windows were last told of. Answers whether it is on disk. */
+  private settleUndecidedJournal(): boolean {
+    const previous = this.undecidedJournal;
+    if (previous === null) return true;
+    const path = join(this.options.directory, previous.name);
+    const outcome = isEmptyJournal(previous)
+      ? this.unlinkAt(path)
+      : this.writeTextAt(path, journalText(previous));
+    if (outcome.kind !== "committed") return false;
+    this.undecidedJournal = null;
+    return true;
+  }
+
+  private syncFolder(): boolean {
+    try {
+      this.options.fs.syncDirectory(this.options.directory);
+    } catch {
+      return false;
+    }
+    this.unprovenUnlinks.clear();
+    return true;
+  }
+
+  private unlinkIfPresent(path: string): void {
+    try {
+      this.options.fs.unlink(path);
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") throw error;
+    }
+  }
+
+  /**
    * Make `next` the store's state once it is on disk. Answers `null` when it
    * is, or why it is not; then memory holds what the disk holds.
    */
   private commit(
-    next: Extract<StoreState, { kind: "ready" }>,
+    next: ReadyState,
     fence: UndeliveredSendsClearFence,
   ): string | null {
-    const text = fileText(next, fence.generation);
+    const text = fileText(next, fence.generation, this.replayedJournals);
     const outcome = this.writeText(text);
     if (outcome.kind === "committed") {
       this.state = next;
@@ -366,7 +908,7 @@ export class UndeliveredSendsStore {
     // back, then serve what is there, as a confirmed save does.
     const previous = this.text;
     const rollback =
-      previous === null ? this.unlinkText() : this.writeText(previous);
+      previous === null ? this.unlinkAt(this.path) : this.writeText(previous);
     const live = this.readLive();
     let liveText = live.kind === "text" ? live.text : previous;
     if (live.kind === "error" && rollback.kind === "failed") liveText = text;
@@ -414,6 +956,10 @@ export class UndeliveredSendsStore {
     this.retry = null;
     this.retryAttempt = 0;
     this.retireImport();
+    // The clear owns the journal it was told of, written or not: a later one
+    // takes a name no clear has.
+    this.journalName = this.newJournalName();
+    this.undecidedJournal = null;
     this.state = next;
     this.settleRewrite();
     this.rewriteCleared(fence.generation);
@@ -427,7 +973,7 @@ export class UndeliveredSendsStore {
   /** Write the store under the clear's generation; until it lands, retry. */
   private rewriteCleared(generation: number): void {
     if (this.state.kind !== "ready") return;
-    const text = fileText(this.state, generation);
+    const text = fileText(this.state, generation, this.replayedJournals);
     const outcome = this.writeText(text);
     if (outcome.kind === "committed") {
       this.text = text;
@@ -460,14 +1006,19 @@ export class UndeliveredSendsStore {
   }
 
   private writeText(text: string): WriteOutcome {
+    return this.writeTextAt(this.path, text);
+  }
+
+  private writeTextAt(path: string, text: string): WriteOutcome {
     const { fs } = this.options;
+    const tmpPath = path === this.path ? this.tmpPath : `${path}.tmp`;
     try {
       const created = fs.mkdir(this.options.directory);
       if (created !== undefined) fs.syncDirectory(dirname(created));
-      fs.writeFile(this.tmpPath, text);
-      fs.rename(this.tmpPath, this.path);
+      fs.writeFile(tmpPath, text);
+      fs.rename(tmpPath, path);
     } catch (error) {
-      this.unlinkQuietly(this.tmpPath);
+      this.unlinkQuietly(tmpPath);
       return { kind: "failed", error };
     }
     try {
@@ -475,12 +1026,13 @@ export class UndeliveredSendsStore {
     } catch (error) {
       return { kind: "uncertain", error };
     }
+    this.unprovenUnlinks.clear();
     return { kind: "committed" };
   }
 
-  private unlinkText(): WriteOutcome {
+  private unlinkAt(path: string): WriteOutcome {
     try {
-      this.options.fs.unlink(this.path);
+      this.options.fs.unlink(path);
     } catch (error) {
       if (errorCode(error) !== "ENOENT") return { kind: "failed", error };
     }
@@ -523,7 +1075,10 @@ export class UndeliveredSendsStore {
 
   /** Serve nothing until the file reads. Only a transient failure retries. */
   private hold(reason: string, retry: boolean, error: unknown): void {
-    this.state = { kind: "held", reason, retry };
+    this.state =
+      this.state.kind === "journaling"
+        ? { ...this.state, retry }
+        : { kind: "held", reason, retry };
     this.options.logger.warn("[desktop-state] undelivered sends are held", {
       reason,
       error,
@@ -536,7 +1091,8 @@ export class UndeliveredSendsStore {
     this.retryAttempt += 1;
     this.retry = this.options.clock.schedule(delay, () => {
       this.retry = null;
-      if (this.state.kind === "held") this.load();
+      if (this.state.kind === "held" || this.state.kind === "journaling")
+        this.load();
     });
   }
 
@@ -573,6 +1129,8 @@ type ParsedFile =
       readonly imported: boolean;
       /** Written before the clear cutoff: its entries are not served. */
       readonly cleared: boolean;
+      /** The held journals its entries already hold. */
+      readonly replayed: readonly string[];
     }
   | { readonly kind: "newer" }
   | { readonly kind: "unreadable"; readonly reason: string };
@@ -580,7 +1138,13 @@ type ParsedFile =
 /** A missing file is an empty, unimported store; one below the clear cutoff is cleared. */
 function parseFile(text: string | null, cutoff: number): ParsedFile {
   if (text === null) {
-    return { kind: "ok", entries: new Map(), imported: false, cleared: false };
+    return {
+      kind: "ok",
+      entries: new Map(),
+      imported: false,
+      cleared: false,
+      replayed: [],
+    };
   }
   let parsed: unknown;
   try {
@@ -601,6 +1165,11 @@ function parseFile(text: string | null, cutoff: number): ParsedFile {
     return { kind: "unreadable", reason: "bad envelope" };
   }
   const imported = parsed.imported === true;
+  const replayed = Array.isArray(parsed.replayedJournals)
+    ? parsed.replayedJournals.filter(
+        (name): name is string => typeof name === "string",
+      )
+    : [];
   const generation =
     typeof parsed.generation === "number" &&
     Number.isSafeInteger(parsed.generation) &&
@@ -608,7 +1177,13 @@ function parseFile(text: string | null, cutoff: number): ParsedFile {
       ? parsed.generation
       : 0;
   if (generation < cutoff) {
-    return { kind: "ok", entries: new Map(), imported, cleared: true };
+    return {
+      kind: "ok",
+      entries: new Map(),
+      imported,
+      cleared: true,
+      replayed,
+    };
   }
   const entries = new Map<string, string>();
   for (const [key, value] of Object.entries(body.entries)) {
@@ -617,19 +1192,84 @@ function parseFile(text: string | null, cutoff: number): ParsedFile {
     }
     entries.set(key, value);
   }
-  return { kind: "ok", entries, imported, cleared: false };
+  return { kind: "ok", entries, imported, cleared: false, replayed };
 }
 
 function fileText(
-  state: Extract<StoreState, { kind: "ready" }>,
+  state: ReadyState,
   generation: number,
+  replayedJournals: readonly string[],
 ): string {
   return `${JSON.stringify({
     formatVersion: FORMAT_VERSION,
     generation,
     imported: state.imported,
+    ...(replayedJournals.length === 0 ? {} : { replayedJournals }),
     body: { entries: Object.fromEntries(state.entries) },
   })}\n`;
+}
+
+/**
+ * A journal is a record envelope under generation zero, so the service's
+ * clear reads it as written before any clear.
+ */
+function journalText(journal: HeldJournal): string {
+  return `${JSON.stringify({
+    formatVersion: FORMAT_VERSION,
+    generation: 0,
+    body: {
+      seq: journal.seq,
+      writes: Object.fromEntries(journal.writes),
+      imported: journal.imported,
+      caps: Object.fromEntries(journal.caps),
+    },
+  })}\n`;
+}
+
+function parseJournal(name: string, text: string): HeldJournal | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (
+    !isRecord(parsed) ||
+    parsed.formatVersion !== FORMAT_VERSION ||
+    !isRecord(parsed.body) ||
+    !isRecord(parsed.body.writes)
+  )
+    return null;
+  const writes = new Map<string, string | null>();
+  for (const [key, value] of Object.entries(parsed.body.writes)) {
+    if (undeliveredSendStoreOf(key) === null) return null;
+    if (value !== null && typeof value !== "string") return null;
+    writes.set(key, value);
+  }
+  const rawImported = parsed.body.imported;
+  let imported: Record<string, string> | null = null;
+  if (rawImported !== null) {
+    if (!isRecord(rawImported)) return null;
+    imported = {};
+    for (const [key, value] of Object.entries(rawImported)) {
+      if (typeof value !== "string" || undeliveredSendStoreOf(key) === null)
+        return null;
+      imported[key] = value;
+    }
+  }
+  const caps = new Map<UndeliveredSendStoreName, number>();
+  const rawCaps = parsed.body.caps;
+  if (!isRecord(rawCaps)) return null;
+  for (const [key, keep] of Object.entries(rawCaps)) {
+    const name = undeliveredSendStoreOf(key);
+    if (name !== key || typeof keep !== "number" || !Number.isSafeInteger(keep))
+      return null;
+    caps.set(name, keep);
+  }
+  const seq = parsed.body.seq;
+  if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1)
+    return null;
+  return { name, seq, writes, imported, caps };
 }
 
 function withoutTombstones(
@@ -642,6 +1282,23 @@ function withoutTombstones(
 
 function unavailable(reason: string): UndeliveredSendsAnswer {
   return { response: { kind: "unavailable", reason }, changedKeys: [] };
+}
+
+function undecided(reason: string): UndeliveredSendsAnswer {
+  return { response: { kind: "undecided", reason }, changedKeys: [] };
+}
+
+function withBackup(name: string): readonly string[] {
+  return [name, `${name}.prev`];
+}
+
+/** Nothing written yet: there is no file to put back. */
+function isEmptyJournal(journal: HeldJournal): boolean {
+  return (
+    journal.writes.size === 0 &&
+    journal.imported === null &&
+    journal.caps.size === 0
+  );
 }
 
 function cancelTimer(timer: DesktopStateTimer | null): void {

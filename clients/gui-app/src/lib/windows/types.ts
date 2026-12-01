@@ -207,6 +207,12 @@ export interface DesktopCredentialEnd {
 
 /** Main's committed session and the attempt showing when a window joins. */
 export interface DesktopAuthProjection extends DesktopAuthSessionSnapshot {
+  /**
+   * Main's own verdict on the bearer: a signed-in session whose verification
+   * was revoked stays signed-in with this false. Absent from a shell that
+   * predates it, which counts as unverified.
+   */
+  readonly verified?: boolean;
   readonly credentialEnd?: DesktopCredentialEnd;
   readonly established?: boolean;
   readonly attempt?: DesktopAuthAttempt | null;

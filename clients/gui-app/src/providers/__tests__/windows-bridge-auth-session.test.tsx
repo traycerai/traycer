@@ -196,6 +196,7 @@ function renderWithFakes(
     getIdentityGeneration: () => 0,
     getCurrentSessionSnapshot: () => currentSession,
     revalidateCurrentContext: revalidate,
+    observeMainSession: () => undefined,
     ingestProjectedSessionSnapshot: ingest,
     ingestCloudAuthorizationRevoked: ingestRevoked,
     acknowledgeDesktopCredential: () => undefined,

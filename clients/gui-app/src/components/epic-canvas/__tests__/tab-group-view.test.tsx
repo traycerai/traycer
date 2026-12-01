@@ -48,6 +48,7 @@ import {
   type WorkspaceFileRef,
 } from "@/stores/epics/canvas/types";
 import { useFileTreeRevealStore } from "@/stores/file-tree/file-tree-reveal-store";
+import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
 import { makeSimulatorTileRef } from "@/stores/epics/canvas/tile-schema/simulator-tile";
 import { useSidebarNodeRevealStore } from "@/stores/epics/sidebar-node-reveal-store";
 import { useEpicLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -2421,6 +2422,8 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
     );
 
+    // A reveal request carries the account-write lifetime it was made under,
+    // so a request that outlives its account is not acted on.
     expect(
       useFileTreeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
     ).toEqual({
@@ -2428,6 +2431,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       workspacePath: "/repo",
       filePath: "src/lib/a.ts",
       nonce: 1,
+      lifetime: captureAccountWriteLifetime(),
     });
     expect(
       useEpicLeftPanelStore.getState().activePanelIdByTabId[VIEW_TAB_ID],

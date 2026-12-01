@@ -49,13 +49,20 @@ function persistSnapshot(
   );
 }
 
-function resetAuthSignedOut(): void {
-  useAuthStore.setState({
-    status: "signed-out",
-    profile: null,
-    contextMetadata: null,
-    shareableTeams: [],
-  });
+/**
+ * The launch default: signed out, naming no account. A case starts from it
+ * whatever the case before it did.
+ */
+function resetAuthToLaunchDefault(): void {
+  useAuthStore.getState().setSignedOutUnclassified();
+}
+
+/**
+ * A sign-out retires only the account it names; a signed-out status with no
+ * name is held and retires nothing. `setSignedOut` names the profile's account.
+ */
+function signOut(): void {
+  useAuthStore.getState().setSignedOut();
 }
 
 function resetAuthSignedIn(userId: string, email: string): void {
@@ -64,20 +71,22 @@ function resetAuthSignedIn(userId: string, email: string): void {
     profile: { userId, userName: userId, email },
     contextMetadata: { userId, username: userId },
     shareableTeams: [],
+    signedOutCause: null,
+    namedRetirementAccountId: null,
   });
 }
 
 describe("<AppLocalNotificationsPersistLifecycleBridge />", () => {
   beforeEach(() => {
     window.localStorage.clear();
-    resetAuthSignedOut();
+    resetAuthToLaunchDefault();
     __resetAppLocalNotificationsStoreForTests();
   });
 
   afterEach(() => {
     cleanup();
     window.localStorage.clear();
-    resetAuthSignedOut();
+    resetAuthToLaunchDefault();
     __resetAppLocalNotificationsStoreForTests();
   });
 
@@ -218,7 +227,7 @@ describe("<AppLocalNotificationsPersistLifecycleBridge />", () => {
     });
 
     act(() => {
-      resetAuthSignedOut();
+      signOut();
     });
 
     await waitFor(() => {

@@ -66,10 +66,26 @@ function resetAuth(
       status,
       profile: { userId, userName: email, email },
       contextMetadata: { userId, username: email },
+      signedOutCause: null,
+      namedRetirementAccountId: null,
     });
     return;
   }
+  if (status === "signed-out") {
+    // The launch default: signed out, naming no account. A case starts from it
+    // whatever the case before it did.
+    useAuthStore.getState().setSignedOutUnclassified();
+    return;
+  }
   useAuthStore.setState({ status, profile: null, contextMetadata: null });
+}
+
+/**
+ * A sign-out retires only the account it names; a signed-out status with no
+ * name is held and retires nothing. `setSignedOut` names the profile's account.
+ */
+function signOut(): void {
+  useAuthStore.getState().setSignedOut();
 }
 
 function resetEpicCanvasStore(): void {
@@ -276,7 +292,7 @@ describe("<EpicCanvasPersistLifecycleBridge />", () => {
     setOptionsSpy.mockClear();
 
     act(() => {
-      resetAuth("signed-out", null);
+      signOut();
     });
 
     await waitFor(() => {
@@ -325,7 +341,7 @@ describe("<EpicCanvasPersistLifecycleBridge />", () => {
       });
 
     act(() => {
-      resetAuth("signed-out", null);
+      signOut();
     });
 
     await waitFor(() => {

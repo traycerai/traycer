@@ -44,21 +44,30 @@ function resetAuth(
     const userId = `user:${email}`;
     useAuthStore.setState({
       status,
-      namedRetirementAccountId: null,
       profile: { userId, userName: email, email },
       contextMetadata: { userId, username: email },
+      signedOutCause: null,
+      namedRetirementAccountId: null,
     });
     return;
   }
-  useAuthStore.setState({
-    status,
-    namedRetirementAccountId:
-      status === "signed-out"
-        ? (useAuthStore.getState().profile?.userId ?? null)
-        : null,
-    profile: null,
-    contextMetadata: null,
-  });
+  if (status === "signed-out") {
+    // The launch default: signed out, naming no account, and no account bound
+    // to the preference backend. A case starts from it whatever the case
+    // before it did.
+    useAuthStore.getState().setSignedOutUnclassified();
+    bindAccountPreferences(null);
+    return;
+  }
+  useAuthStore.setState({ status, profile: null, contextMetadata: null });
+}
+
+/**
+ * A sign-out retires only the account it names; a signed-out status with no
+ * name is held and retires nothing. `setSignedOut` names the profile's account.
+ */
+function signOut(): void {
+  useAuthStore.getState().setSignedOut();
 }
 
 function resetComposerRunSettingsStore(): void {
@@ -116,7 +125,6 @@ function persistHostBucketSnapshot(
 
 describe("<AccountPreferencesGate />", () => {
   beforeEach(() => {
-    bindAccountPreferences(null);
     window.localStorage.clear();
     resetAuth("signed-out", null);
     resetComposerRunSettingsStore();
@@ -124,7 +132,6 @@ describe("<AccountPreferencesGate />", () => {
 
   afterEach(() => {
     cleanup();
-    bindAccountPreferences(null);
     window.localStorage.clear();
     resetAuth("signed-out", null);
     resetComposerRunSettingsStore();
@@ -255,7 +262,7 @@ describe("<AccountPreferencesGate />", () => {
     clearStorageSpy.mockClear();
 
     act(() => {
-      resetAuth("signed-out", null);
+      signOut();
     });
 
     await waitFor(() => {

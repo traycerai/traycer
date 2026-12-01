@@ -11,7 +11,6 @@ import {
 } from "react";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import type { WindowsBridgeContextValue } from "@/providers/windows-bridge-context";
-import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { appLogger } from "@/lib/logger";
 import {
   applyEpicCanvasDesktopProjection,
@@ -26,6 +25,7 @@ import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-owners
 import { installCrossWindowEpicVisibility } from "@/lib/epics/cross-window-epic-visibility";
 import { installDesktopWindowVisibility } from "@/lib/epics/desktop-window-visibility";
 import { installDesktopBackgroundRendering } from "@/lib/browser-view/tiles/desktop-background-rendering";
+import { resolveDesktopWindowsBridge } from "@/lib/windows/desktop-capabilities";
 import {
   createDesktopPerWindowProjectionBridge,
   setActiveDesktopPerWindowProjectionBridge,
@@ -474,63 +474,4 @@ function uniqueLandingDrafts(
     seen.add(draft.id);
     return [draft];
   });
-}
-
-function resolveDesktopWindowsBridge(
-  runnerHost: IRunnerHost,
-): DesktopWindowsBridge | null {
-  const value: unknown = Reflect.get(runnerHost, "windows");
-  return isDesktopWindowsBridge(value) ? value : null;
-}
-
-function hasFunctions(
-  value: Record<string, unknown>,
-  keys: ReadonlyArray<string>,
-): boolean {
-  for (const key of keys) {
-    if (typeof value[key] !== "function") return false;
-  }
-  return true;
-}
-
-// `requestOpenDraftInNewWindow` is intentionally NOT listed: it is optional and
-// capability-probed at its call site (`use-draft-open-in-new-window`), for the
-// same skew reason as `perWindowState.clear` below - requiring it would fail
-// the whole bridge guard against a preload built before draft moves existed.
-const ROOT_FN_KEYS = [
-  "list",
-  "onChange",
-  "requestNew",
-  "requestFocus",
-  "requestClose",
-  "requestOpenEpicInNewWindow",
-] as const;
-const OWNERSHIP_FN_KEYS = ["snapshot", "claim", "release", "onChange"] as const;
-// `clear` is intentionally NOT listed here. It is an optional, capability-probed
-// method (see `DesktopWindowsBridge.perWindowState.clear?` in lib/windows/types).
-// Requiring it in this guard would make an older preload (built before the
-// per-window `clear` RPC existed) fail the WHOLE bridge guard on a
-// renderer/preload version skew -> silent fallback to web-mode localStorage,
-// reverting canvas/landing-draft persistence. It is probed at the wipe call site
-// (`typeof perWindowState.clear === "function"`) instead.
-const PER_WINDOW_FN_KEYS = ["get", "update", "onChange"] as const;
-const AUTH_FN_KEYS = ["get", "set", "onChange"] as const;
-
-function isDesktopWindowsBridge(value: unknown): value is DesktopWindowsBridge {
-  if (!isRecord(value)) return false;
-  if (typeof value.windowId !== "string") return false;
-  if (!hasFunctions(value, ROOT_FN_KEYS)) return false;
-  if (!isRecord(value.ownership) || !isRecord(value.perWindowState)) {
-    return false;
-  }
-  if (!isRecord(value.authSession)) return false;
-  return (
-    hasFunctions(value.ownership, OWNERSHIP_FN_KEYS) &&
-    hasFunctions(value.perWindowState, PER_WINDOW_FN_KEYS) &&
-    hasFunctions(value.authSession, AUTH_FN_KEYS)
-  );
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }

@@ -134,7 +134,13 @@ export type UndeliveredSendsResponse =
   /** The window loaded before a clear main has since accepted. Nothing changed. */
   | { readonly kind: "fenced"; readonly revision: number }
   /** Unread, held, or the write did not reach disk. Nothing changed. */
-  | { readonly kind: "unavailable"; readonly reason: string };
+  | { readonly kind: "unavailable"; readonly reason: string }
+  /**
+   * The write reached the folder but could be neither proven saved nor put
+   * back: whether it stays is not known yet. Nothing may be built on it, and
+   * every call waits until it is settled.
+   */
+  | { readonly kind: "undecided"; readonly reason: string };
 
 export interface UndeliveredSendsApplied {
   readonly entries: ReadonlyMap<string, string>;

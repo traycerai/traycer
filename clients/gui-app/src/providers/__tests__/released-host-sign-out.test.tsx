@@ -124,16 +124,24 @@ function setSignedIn(): void {
     },
     contextMetadata: { userId: USER_ID, username: "person@example.com" },
     signedOutCause: null,
+    namedRetirementAccountId: null,
   });
 }
 
+/**
+ * A sign-out retires only the account it names; a signed-out status with no
+ * name is held and retires nothing. `setSignedOut` names the profile's account.
+ */
 function setSignedOut(): void {
-  useAuthStore.setState({
-    status: "signed-out",
-    profile: null,
-    contextMetadata: null,
-    signedOutCause: null,
-  });
+  useAuthStore.getState().setSignedOut();
+}
+
+/**
+ * The launch default: signed out, naming no account. A case starts from it
+ * whatever the case before it did.
+ */
+function resetAuthToLaunchDefault(): void {
+  useAuthStore.getState().setSignedOutUnclassified();
 }
 
 describe("released host memory across a gui sign-out", () => {
@@ -147,7 +155,7 @@ describe("released host memory across a gui sign-out", () => {
     for (const client of clients.splice(0)) client.close("test-done");
     processReleasedHosts.forgetAll();
     cleanup();
-    setSignedOut();
+    resetAuthToLaunchDefault();
     resetNegotiatedStreamVersions();
     resetNegotiatedManifests();
     vi.useRealTimers();

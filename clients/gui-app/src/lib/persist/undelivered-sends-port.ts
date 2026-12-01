@@ -27,6 +27,18 @@ export class UndeliveredSendsUnavailableError extends Error {
   }
 }
 
+/**
+ * Main could neither prove the change saved nor put it back. As with any
+ * unavailable answer, nothing is built on it; unlike one, it may still be
+ * on disk after a restart, and the store is reloaded from main then.
+ */
+export class UndeliveredSendsUndecidedError extends UndeliveredSendsUnavailableError {
+  constructor(reason: string) {
+    super(reason);
+    this.name = "UndeliveredSendsUndecidedError";
+  }
+}
+
 let bridge: UndeliveredSendsBridge | null = null;
 let imported = false;
 const loadedStores = new Set<string>();
@@ -89,6 +101,8 @@ function requireBridge(): UndeliveredSendsBridge {
 function unavailable(
   answer: UndeliveredSendsResponse,
 ): UndeliveredSendsUnavailableError {
+  if (answer.kind === "undecided")
+    return new UndeliveredSendsUndecidedError(answer.reason);
   return new UndeliveredSendsUnavailableError(
     answer.kind === "unavailable" ? answer.reason : `answered ${answer.kind}`,
   );

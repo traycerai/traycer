@@ -81,6 +81,17 @@ export interface PerWindowStateUpdateAcknowledgement {
   readonly revision: number;
 }
 
+/**
+ * Main applied the change and keeps it, but cannot write it while the window
+ * state file cannot be read. The preload answers it as a rejection; main
+ * answers it without throwing, so an unreadable file costs no error line per
+ * change.
+ */
+export interface PerWindowStateUnwritten {
+  readonly unwritten: true;
+  readonly reason: string;
+}
+
 export interface PerWindowLandingDraft {
   readonly id: string;
   /** Main-issued incarnation of a row that moved between windows. */
