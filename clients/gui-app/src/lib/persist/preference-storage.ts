@@ -710,8 +710,12 @@ function observeDesktopAdmission(admission: PreferenceAdmission): void {
   if (previous !== null && previous.admissionId >= admission.admissionId)
     return;
   observedDesktopAdmission = admission;
+  // An admission made while the ledger was unread (`stagingCutoffs: null`)
+  // names no receipt, so the next one's receipt is the ledger's, not a new
+  // retirement.
   if (
     previous !== null &&
+    previous.stagingCutoffs !== null &&
     admission.accountId !== null &&
     previous.accountId === admission.accountId &&
     typeof admission.retirementReceipt === "string" &&

@@ -2058,7 +2058,7 @@ describe("account preferences on the desktop", () => {
       },
     ]);
 
-    await act(async () => {
+    act(() => {
       session.main.releaseWrite(freshAt);
     });
     await vi.waitFor(() =>
@@ -2092,7 +2092,7 @@ describe("account preferences on the desktop", () => {
       },
     ]);
 
-    await act(async () => {
+    act(() => {
       session.main.releaseWrite(unpinAt);
     });
     await vi.waitFor(() =>

@@ -865,7 +865,7 @@ export async function openWindow(
   vi.doMock("@/providers/windows-bridge-context", () => ({
     useWindowsBridge: () => windowsBridge,
   }));
-  return mountWindow(host, preferenceBridge, slot, true);
+  return mountWindow(host, preferenceBridge, slot, authSession);
 }
 
 export async function openWebWindow(
@@ -879,15 +879,16 @@ export async function openWebWindow(
       return slot.service;
     },
   }));
-  return mountWindow(host, null, slot, false);
+  return mountWindow(host, null, slot, null);
 }
 
 export async function mountWindow(
   host: MockRunnerHost,
   preferenceBridge: DesktopStateTestBridge | null,
   slot: { service: AuthService | null },
-  desktop: boolean,
+  mainSession: WindowAuthSession | null,
 ): Promise<OpenedWindow> {
+  const desktop = mainSession !== null;
   const authModule = await import("@/lib/auth/auth-service");
   const auth = await import("@/stores/auth/auth-store");
   const storage = await import("@/lib/persist/preference-storage");
@@ -901,7 +902,9 @@ export async function mountWindow(
   const windows = await import("@/providers/windows-bridge-auth-session");
   const service = new authModule.AuthService({ runnerHost: host });
   slot.service = service;
-  await service.start();
+  await service.startWithMainSession(
+    mainSession === null ? null : () => mainSession.get(),
+  );
   if (desktop && preferenceBridge !== null) {
     await storage.openDesktopPreferences(preferenceBridge);
   }
@@ -2295,7 +2298,8 @@ export async function lateHeldBridgeGetCannotOverwriteNewerSession(): Promise<Pa
     return staleGet.promise;
   };
   const first = await openWindow(host, main.bridge, firstAuth);
-  expect(getCalls).toBe(1);
+  // Startup and the bridge each read main; both reads are held.
+  expect(getCalls).toBe(2);
   const second = await openWindow(host, main.openWindow("window-2"), bus.api());
   const pair: Pair = {
     host,

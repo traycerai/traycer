@@ -7,8 +7,24 @@ import {
   createEmptyPerWindowSnapshot,
   type PerWindowStateChange,
 } from "../windows/per-window-state";
+import { DesktopStateFileUnreadableError } from "../windows/desktop-state-store";
+import type { PerWindowStateUnwritten } from "../../ipc-contracts/window-types";
+
 import { parsePerWindowStatePatch } from "./ipc-parsers";
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
+
+/** A write the unreadable state file holds back is answered, not thrown. */
+async function answerUnwritten<T>(
+  write: T | Promise<T>,
+): Promise<T | PerWindowStateUnwritten> {
+  try {
+    return await write;
+  } catch (error) {
+    if (error instanceof DesktopStateFileUnreadableError)
+      return { unwritten: true, reason: error.message };
+    throw error;
+  }
+}
 
 export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
   // A window authors its own per-window state, so it already holds whatever it
@@ -68,9 +84,11 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
       }
       beginEchoSuppression(windowId);
       try {
-        return await bridge.perWindowState.update(
-          windowId,
-          parsePerWindowStatePatch(patch),
+        return await answerUnwritten(
+          bridge.perWindowState.update(
+            windowId,
+            parsePerWindowStatePatch(patch),
+          ),
         );
       } finally {
         endEchoSuppression(windowId);
@@ -92,7 +110,10 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
     // Clearing local data leaves the native window open and restorable.
     beginEchoSuppression(windowId);
     try {
-      await bridge.perWindowState.update(windowId, { ...empty, canvasByTabId });
+      const answer = await answerUnwritten(
+        bridge.perWindowState.update(windowId, { ...empty, canvasByTabId }),
+      );
+      return answer !== undefined && "unwritten" in answer ? answer : undefined;
     } finally {
       endEchoSuppression(windowId);
     }

@@ -63,8 +63,8 @@ export function resolvePreferredHostFilePath(): string {
  * write, never a hot path.
  *
  * The desktop preferences ledger makes entries from older retirement cutoffs
- * ineligible. Sign-out can leave those entries on disk until the account saves
- * a new choice. Switching accounts keeps both buckets eligible.
+ * ineligible, and `pruneRetired` deletes them from the file once the cutoff
+ * is known. Switching accounts keeps both buckets eligible.
  */
 export class DesktopPreferredHostStore implements PreferredHostStore {
   private readonly filePath: string;
@@ -159,13 +159,48 @@ export class DesktopPreferredHostStore implements PreferredHostStore {
       next.set(identityKey, hostId);
       if (cutoff > 0) cutoffs.set(identityKey, cutoff);
     }
-    const written = this.write(next, cutoffs, identityKey, cutoff);
+    const written = this.write(next, cutoffs, () =>
+      this.sameLifetime(identityKey, cutoff),
+    );
     if (!written.ok) {
       if (hostId === null) this.pendingWipes.set(identityKey, cutoff);
       return written;
     }
     this.pendingWipes.delete(identityKey);
     return written;
+  }
+
+  /**
+   * Delete every entry saved under an account lifetime a sign-out has since
+   * ended. Reads the live record, so a choice saved under the current
+   * lifetime stays; an account whose cutoff is not known yet is left alone.
+   * Answers `false` when the file could not be read or written, so the
+   * caller tries again.
+   */
+  pruneRetired(cutoff: (identityKey: string) => number | null): boolean {
+    const current = this.read();
+    if (current === null) return false;
+    const retired = new Map<string, number>();
+    for (const identityKey of current.keys()) {
+      const known = cutoff(identityKey);
+      if (
+        known !== null &&
+        (this.retirementCutoffs.get(identityKey) ?? 0) !== known
+      )
+        retired.set(identityKey, known);
+    }
+    if (retired.size === 0) return true;
+    const next = new Map(current);
+    const cutoffs = new Map(this.retirementCutoffs);
+    for (const identityKey of retired.keys()) {
+      next.delete(identityKey);
+      cutoffs.delete(identityKey);
+    }
+    return this.write(next, cutoffs, () =>
+      [...retired].every(
+        ([identityKey, known]) => cutoff(identityKey) === known,
+      ),
+    ).ok;
   }
 
   /** A queued automatic clear can only finish for its originating account lifetime. */
@@ -183,10 +218,15 @@ export class DesktopPreferredHostStore implements PreferredHostStore {
     cutoffs.delete(identityKey);
     if (
       next.delete(identityKey) &&
-      !this.write(next, cutoffs, identityKey, cutoff).ok
+      !this.write(next, cutoffs, () => this.sameLifetime(identityKey, cutoff))
+        .ok
     )
       return;
     this.pendingWipes.delete(identityKey);
+  }
+
+  private sameLifetime(identityKey: string, cutoff: number): boolean {
+    return this.retirementCutoff(identityKey) === cutoff;
   }
 
   private lifetimeChanged(): PreferredHostSaveResult {
@@ -310,8 +350,7 @@ export class DesktopPreferredHostStore implements PreferredHostStore {
   private write(
     entries: Map<string, string>,
     cutoffs: Map<string, number>,
-    identityKey: string,
-    cutoff: number,
+    stillCurrent: () => boolean,
   ): PreferredHostSaveResult {
     const payload = JSON.stringify({
       version: PREFERRED_HOST_STATE_VERSION,
@@ -326,8 +365,7 @@ export class DesktopPreferredHostStore implements PreferredHostStore {
       // preference" on the next launch.
       const temporaryPath = `${this.filePath}.tmp`;
       writeFileSync(temporaryPath, payload, "utf8");
-      if (this.retirementCutoff(identityKey) !== cutoff)
-        return this.lifetimeChanged();
+      if (!stillCurrent()) return this.lifetimeChanged();
       renameSync(temporaryPath, this.filePath);
       this.byIdentity = entries;
       this.retirementCutoffs = cutoffs;

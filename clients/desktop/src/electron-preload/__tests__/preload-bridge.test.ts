@@ -1135,6 +1135,27 @@ describe("preload new-capability wiring", () => {
     );
   });
 
+  it("rejects a window-state write that main kept but could not save", async () => {
+    const invokeFn = vi.fn(async () => ({
+      unwritten: true,
+      reason: "EACCES",
+    }));
+    const bridge = await loadPreload({
+      authnApiUrl: undefined,
+      desktopDev: undefined,
+      initialRouteArg: undefined,
+      invokeFn,
+      sendSyncFn: undefined,
+    });
+
+    await expect(
+      bridge.windows.perWindowState.update({ activeTabId: "tab-a" }),
+    ).rejects.toThrow("the window state was not saved: EACCES");
+    await expect(bridge.windows.perWindowState.clear()).rejects.toThrow(
+      "the window state was not saved: EACCES",
+    );
+  });
+
   it("carries the revocation scope both ways over the auth-session revoke channels", async () => {
     const invokeFn = vi.fn((_channel: string, ..._args: unknown[]) =>
       Promise.resolve<unknown>(undefined),

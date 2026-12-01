@@ -143,7 +143,6 @@
       "clients/gui-app/src/lib/windows/desktop-window-id.ts": 1,
       "clients/gui-app/src/lib/workspace/file-edit-recovery-store.ts": 1,
       "clients/gui-app/src/providers/host-trust-alert-bridge.tsx": 1,
-      "clients/gui-app/src/providers/windows-bridge-provider.tsx": 1,
       "clients/gui-app/src/stores/bots/tracy-surface-store.ts": 1,
       "clients/gui-app/src/stores/chats/chat-tab-state-cache.ts": 1,
       "clients/gui-app/src/stores/composer/__tests__/composer-draft-store-browser-annotations.test.ts": 1,

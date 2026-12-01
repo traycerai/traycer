@@ -230,10 +230,14 @@ export class DesktopAuthSession {
   }
 
   /**
-   * Restores main's file-backed identity for local host selection. A sibling's
-   * verified session or an interactive transition wins over this offline read.
-   * The caller reads the stored pair after beginSet; no renderer profile or
-   * cloud verification is accepted through this path.
+   * Restores main's file-backed identity for local host selection. A verified
+   * session, a signed-in session of the same account or an interactive
+   * transition wins over this offline read. So when the file switches to an
+   * account that cannot be verified yet, main keeps the verified account and
+   * publishes nothing until the new one verifies; with no verified session
+   * held, the file's account is restored. The caller reads the stored pair
+   * after beginSet; no renderer profile or cloud verification is accepted
+   * through this path.
    */
   setLocal(snapshot: DesktopAuthSessionSnapshot, generation: number): boolean {
     if (
@@ -244,7 +248,8 @@ export class DesktopAuthSession {
       generation < this.latestCommittedGeneration ||
       this.snapshotValue.status === "signing-in" ||
       (this.snapshotValue.status === "signed-in" &&
-        this.snapshotValue.profile?.userId === snapshot.profile?.userId)
+        (this.snapshotValue.verified ||
+          this.snapshotValue.profile?.userId === snapshot.profile.userId))
     ) {
       return false;
     }

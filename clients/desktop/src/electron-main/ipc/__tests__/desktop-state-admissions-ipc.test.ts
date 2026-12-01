@@ -810,6 +810,24 @@ describe("surface pin IPC", () => {
       });
     },
   );
+  it("tells a window admitted while the ledger was unread what the ledger holds, once it reads", async () => {
+    await withHeldLedger(async (harness, recover) => {
+      const { bridge, session, accounts, service } = harness;
+      session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-while-unread");
+      expect(accounts.current().stagingCutoffs).toBeNull();
+      const before = accounts.current().admissionId;
+
+      recover();
+      await service.flush();
+
+      const latest = admissionFans(bridge).at(-1);
+      expect(latest?.admissionId).toBeGreaterThan(before);
+      expect(latest?.accountId).toBe(ACCOUNT_A);
+      expect(latest?.stagingCutoffs).not.toBeNull();
+    });
+  });
+
   it("rechecks membership when a held prune finally applies", async () => {
     await withHeldLedger(async (harness, recover) => {
       const { bridge, session, accounts, service, directory } = harness;

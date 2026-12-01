@@ -10,6 +10,7 @@ import type {
   DesktopStateRoute,
   JsonValue,
 } from "../../../ipc-contracts/desktop-state-types";
+import type { CredentialAccountRetirement } from "@traycer/protocol/config/credentials-wal";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
 import {
   DesktopStateService,
@@ -1958,7 +1959,372 @@ describe("account records", () => {
     );
     expect(valueOf(again, RUN_KEY)).toEqual(own);
   });
+
+  it("keeps every account's records and the ledger when import.json reads again after a launch it could not, with sign-out receipts in the WAL", async () => {
+    const dir = requireDirectory();
+    const receipts: CredentialAccountRetirement[] = [];
+    const startWithReceipts = (fs: TrackedFs): Harness =>
+      startReadingReceipts(dir, fs, receipts);
+    const pins = (
+      selections: Record<string, string>,
+    ): DesktopStateRecordValue => ({
+      version: 1,
+      state: { selections },
+    });
+
+    // Launch 1: A and B each signed out once, then signed in again and saved.
+    const first = startWithReceipts(createTrackedFs(new FsControl()));
+    await first.service.load();
+    for (const accountId of [ACCOUNT_A, ACCOUNT_B]) {
+      receipts.push({
+        accountHash: accountHash(accountId),
+        id: `signed-out-${accountId}`,
+        epoch: receipts.length + 1,
+      });
+      await first.service.observeAccountRetirements([...receipts]);
+      await first.service.flush();
+      await first.service.setItem({
+        requestId: `saved-run-${accountId}`,
+        id: { key: RUN_KEY, accountId },
+        value: record(`saved-${accountId}`),
+      });
+      await first.service.setItem({
+        requestId: `saved-pins-${accountId}`,
+        id: { key: PINS_KEY, accountId },
+        value: pins({ saved: `host-${accountId}` }),
+      });
+    }
+    await first.service.flush();
+    const ledgerBefore = await ledgerFields(dir);
+    expect(ledgerBefore.accountRetirements).toEqual({
+      [accountHash(ACCOUNT_A)]: `signed-out-${ACCOUNT_A}`,
+      [accountHash(ACCOUNT_B)]: `signed-out-${ACCOUNT_B}`,
+    });
+
+    // Launch 2: import.json cannot be read; each of A's two windows picks.
+    const ledger = unreadableLedger();
+    const second = startWithReceipts(ledger.fs);
+    const fences: string[] = [];
+    second.service.onAccountFence((fence) => fences.push(fence.kind));
+    await second.service.load();
+    await load(second.service, "window-1-a", ACCOUNT_A, scan({}));
+    await load(second.service, "window-2-a", ACCOUNT_A, scan({}));
+    for (const windowId of ["window-1", "window-2"]) {
+      const answer = await second.service.setPins({
+        requestId: `fault-pick-${windowId}`,
+        id: { key: PINS_KEY, accountId: ACCOUNT_A },
+        version: 1,
+        changes: [{ surfaceKey: windowId, hostId: `fault-${windowId}` }],
+        clearRevision: 0,
+      });
+      expect(answer.outcome).toBe("held");
+    }
+
+    ledger.recover();
+    await second.service.flush();
+    // Windows are told of no sign-out: none happened.
+    expect(fences).not.toContain("retirement");
+
+    const expected = {
+      [ACCOUNT_A]: {
+        run: record(`saved-${ACCOUNT_A}`),
+        pins: pins({
+          saved: `host-${ACCOUNT_A}`,
+          "window-1": "fault-window-1",
+          "window-2": "fault-window-2",
+        }),
+      },
+      [ACCOUNT_B]: {
+        run: record(`saved-${ACCOUNT_B}`),
+        pins: pins({ saved: `host-${ACCOUNT_B}` }),
+      },
+    };
+    const expectKept = async (service: DesktopStateService): Promise<void> => {
+      expect(await ledgerFields(dir)).toEqual(ledgerBefore);
+      for (const [accountId, kept] of Object.entries(expected)) {
+        const loaded = await load(
+          service,
+          `reopen-${accountId}`,
+          accountId,
+          scan({}),
+        );
+        expect(valueOf(loaded, RUN_KEY)).toEqual(kept.run);
+        expect(valueOf(loaded, PINS_KEY)).toEqual(kept.pins);
+      }
+    };
+    await expectKept(second.service);
+    await expectKept(
+      startWithReceipts(createTrackedFs(new FsControl())).service,
+    );
+  });
+
+  it("keeps an account a sign-out notice names with a receipt the unread ledger already holds", async () => {
+    const dir = requireDirectory();
+    const receipt: CredentialAccountRetirement = {
+      accountHash: accountHash(ACCOUNT_A),
+      id: "signed-out-once",
+      epoch: 1,
+    };
+    const first = start(dir, new FsControl());
+    await first.service.load();
+    await first.service.observeAccountRetirements([receipt]);
+    await first.service.flush();
+    await first.service.setItem({
+      requestId: "saved-after-sign-in",
+      id: { key: RUN_KEY, accountId: ACCOUNT_A },
+      value: record("saved-after-sign-in"),
+    });
+    await first.service.flush();
+    const ledgerBefore = await ledgerFields(dir);
+
+    const ledger = unreadableLedger();
+    const second = startWithFs(dir, ledger.fs, routes);
+    await second.service.load();
+    await load(second.service, "window-a", ACCOUNT_A, scan({}));
+    expect(
+      await second.service.setPins({
+        requestId: "pick-before-notice",
+        id: { key: PINS_KEY, accountId: ACCOUNT_A },
+        version: 1,
+        changes: [{ surfaceKey: "window-1", hostId: "picked" }],
+        clearRevision: 0,
+      }),
+    ).toMatchObject({ outcome: "held" });
+    const fences: string[] = [];
+    second.service.onAccountFence((fence) => fences.push(fence.kind));
+    const firstNotices: boolean[] = [];
+    await second.service.retireAccount({
+      requestId: receipt.id,
+      accountId: ACCOUNT_A,
+      retirementId: receipt.id,
+      accepted: (firstNotice) => firstNotices.push(firstNotice),
+    });
+    // The credential ends at once; its windows hear of no sign-out.
+    expect(firstNotices).toEqual([false]);
+    ledger.recover();
+    await second.service.flush();
+
+    expect(fences).not.toContain("retirement");
+    expect(await ledgerFields(dir)).toEqual(ledgerBefore);
+    const fresh = start(dir, new FsControl());
+    const loaded = await load(fresh.service, "reopen-a", ACCOUNT_A, scan({}));
+    expect(valueOf(loaded, RUN_KEY)).toEqual(record("saved-after-sign-in"));
+    expect(valueOf(loaded, PINS_KEY)).toEqual({
+      version: 1,
+      state: { selections: { "window-1": "picked" } },
+    });
+  });
+
+  it("removes an account a sign-out notice names with a new receipt while import.json cannot be read, once it reads", async () => {
+    const dir = requireDirectory();
+    const first = start(dir, new FsControl());
+    await first.service.load();
+    await first.service.setItem({
+      requestId: "saved-run",
+      id: { key: RUN_KEY, accountId: ACCOUNT_A },
+      value: record("saved-before-sign-out"),
+    });
+    await first.service.flush();
+
+    const ledger = unreadableLedger();
+    const second = startWithFs(dir, ledger.fs, routes);
+    await second.service.load();
+    const fences: string[] = [];
+    second.service.onAccountFence((fence) => fences.push(fence.kind));
+    await second.service.retireAccount({
+      requestId: "new-sign-out",
+      accountId: ACCOUNT_A,
+      retirementId: "new-sign-out",
+      accepted: () => undefined,
+    });
+    ledger.recover();
+    await second.service.flush();
+
+    expect(fences).toContain("retirement");
+    expect((await ledgerFields(dir)).accountRetirements).toEqual({
+      [accountHash(ACCOUNT_A)]: "new-sign-out",
+    });
+    expect(await fileExists(accountPath(dir, RUN_FILE, ACCOUNT_A))).toBe(false);
+  });
+
+  it("removes an account signed out while import.json could not be read, with the pick its window made meanwhile", async () => {
+    const dir = requireDirectory();
+    const receipts: CredentialAccountRetirement[] = [];
+    const first = startReadingReceipts(
+      dir,
+      createTrackedFs(new FsControl()),
+      receipts,
+    );
+    await first.service.load();
+    await first.service.setItem({
+      requestId: "saved-run",
+      id: { key: RUN_KEY, accountId: ACCOUNT_A },
+      value: record("saved-before-sign-out"),
+    });
+    await first.service.flush();
+
+    // Signed out by the CLI while import.json cannot be read.
+    receipts.push({
+      accountHash: accountHash(ACCOUNT_A),
+      id: "cli-sign-out",
+      epoch: 1,
+    });
+    const ledger = unreadableLedger();
+    const second = startReadingReceipts(dir, ledger.fs, receipts);
+    await second.service.load();
+    await load(second.service, "window-a", ACCOUNT_A, scan({}));
+    const held = await second.service.setPins({
+      requestId: "pick-before-recovery",
+      id: { key: PINS_KEY, accountId: ACCOUNT_A },
+      version: 1,
+      changes: [{ surfaceKey: "window-1", hostId: "picked" }],
+      clearRevision: 0,
+    });
+    expect(held.outcome).toBe("held");
+
+    ledger.recover();
+    await second.service.flush();
+
+    await expect(
+      second.service.awaitDurable({ requestId: "pick-before-recovery" }),
+    ).resolves.toMatchObject({ outcome: "refused" });
+    expect((await ledgerFields(dir)).accountRetirements).toEqual({
+      [accountHash(ACCOUNT_A)]: "cli-sign-out",
+    });
+    for (const file of [RUN_FILE, PINS_FILE]) {
+      expect(await fileExists(accountPath(dir, file, ACCOUNT_A))).toBe(false);
+    }
+    const fresh = startReadingReceipts(
+      dir,
+      createTrackedFs(new FsControl()),
+      receipts,
+    );
+    const loaded = await load(fresh.service, "reopen-a", ACCOUNT_A, scan({}));
+    expect(valueOf(loaded, RUN_KEY)).toBeNull();
+    expect(valueOf(loaded, PINS_KEY)).toBeNull();
+  });
+
+  it("judges a sign-out that arrives while recovery commits another, before the held picks replay", async () => {
+    const dir = requireDirectory();
+    const receipts: CredentialAccountRetirement[] = [];
+    const first = startReadingReceipts(
+      dir,
+      createTrackedFs(new FsControl()),
+      receipts,
+    );
+    await first.service.load();
+    for (const accountId of [ACCOUNT_A, ACCOUNT_B]) {
+      await first.service.setItem({
+        requestId: `saved-${accountId}`,
+        id: { key: RUN_KEY, accountId },
+        value: record("saved"),
+      });
+    }
+    await first.service.flush();
+
+    const ledger = unreadableLedger();
+    const second = startReadingReceipts(dir, ledger.fs, receipts);
+    await second.service.load();
+    await load(second.service, "window-b", ACCOUNT_B, scan({}));
+    expect(
+      await second.service.setPins({
+        requestId: "pick-of-b",
+        id: { key: PINS_KEY, accountId: ACCOUNT_B },
+        version: 1,
+        changes: [{ surfaceKey: "window-b", hostId: "picked" }],
+        clearRevision: 0,
+      }),
+    ).toMatchObject({ outcome: "held" });
+    receipts.push({
+      accountHash: accountHash(ACCOUNT_A),
+      id: "sign-out-a",
+      epoch: 1,
+    });
+    await second.service.observeAccountRetirements([...receipts]);
+    // B is signed out while A's cutoff is being written.
+    const writeFile = ledger.fs.writeFile;
+    let observedB = false;
+    ledger.fs.writeFile = async (path, text) => {
+      if (!observedB && basename(path).startsWith("import.")) {
+        observedB = true;
+        receipts.push({
+          accountHash: accountHash(ACCOUNT_B),
+          id: "sign-out-b",
+          epoch: 2,
+        });
+        await second.service.observeAccountRetirements([...receipts]);
+      }
+      await writeFile(path, text);
+    };
+    ledger.recover();
+    await second.service.flush();
+
+    expect(observedB).toBe(true);
+    expect((await ledgerFields(dir)).accountRetirements).toEqual({
+      [accountHash(ACCOUNT_A)]: "sign-out-a",
+      [accountHash(ACCOUNT_B)]: "sign-out-b",
+    });
+    await expect(
+      second.service.awaitDurable({ requestId: "pick-of-b" }),
+    ).resolves.toMatchObject({ outcome: "refused" });
+    for (const accountId of [ACCOUNT_A, ACCOUNT_B]) {
+      for (const file of [RUN_FILE, PINS_FILE]) {
+        expect(await fileExists(accountPath(dir, file, accountId))).toBe(false);
+      }
+    }
+  });
 });
+
+function startReadingReceipts(
+  directory: string,
+  fs: TrackedFs,
+  receipts: readonly CredentialAccountRetirement[],
+): Harness {
+  const clock = new FakeClock(START_MS);
+  const service = new DesktopStateService({
+    directory,
+    routes,
+    fs,
+    clock,
+    logger: new RecordingLogger(),
+    readAccountRetirements: async () => [...receipts],
+  });
+  return { clock, fs, service };
+}
+
+/** A folder whose import.json cannot be read until `recover`. */
+function unreadableLedger(): { readonly fs: TrackedFs; recover(): void } {
+  const fs = createTrackedFs(new FsControl());
+  const readFile = fs.readFile;
+  let unavailable = true;
+  fs.readFile = async (path) => {
+    if (unavailable && basename(path) === "import.json") {
+      throw transientIoError();
+    }
+    return readFile(path);
+  };
+  return {
+    fs,
+    recover: () => {
+      unavailable = false;
+    },
+  };
+}
+
+/** The ledger's cutoffs and receipts, without the list of retired keys. */
+async function ledgerFields(
+  directory: string,
+): Promise<Record<string, unknown>> {
+  const parsed: unknown = JSON.parse(
+    await readFile(join(directory, "import.json"), "utf8"),
+  );
+  if (typeof parsed !== "object" || parsed === null) {
+    throw new Error("import.json is not an object");
+  }
+  const fields: Record<string, unknown> = { ...parsed };
+  delete fields.body;
+  return fields;
+}
 
 async function clockAdvance(clock: FakeClock, fs: TrackedFs): Promise<void> {
   clock.advance(100);
