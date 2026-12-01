@@ -64,14 +64,28 @@ vi.mock("@/lib/host", async (importOriginal) => {
   return { ...actual, useHostBinding: () => hostBindingMock.current };
 });
 
-vi.mock("sonner", () => ({
-  toast: {
-    success: vi.fn(),
-    error: vi.fn(),
-    info: vi.fn(),
-    message: vi.fn(),
-  },
-}));
+vi.mock("sonner", () => {
+  // `toast` is CALLABLE as well as a namespace: a pre-send transport notice
+  // uses the plain `toast(...)` rather than `toast.error(...)`. A namespace-
+  // only mock would throw on that path rather than fail an assertion.
+  const base = vi.fn();
+  return {
+    toast: Object.assign(base, {
+      success: vi.fn(),
+      error: vi.fn(),
+      info: vi.fn(),
+      message: vi.fn(),
+    }),
+  };
+});
+vi.mock("@/lib/reportable-error-toast", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/reportable-error-toast")>();
+  return {
+    ...actual,
+    reportableErrorToast: vi.fn(actual.reportableErrorToast),
+  };
+});
 
 import type { ReactElement } from "react";
 import {
@@ -84,6 +98,7 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { toast } from "sonner";
+import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -105,7 +120,12 @@ import {
   HOST_UPDATE_KNOWN_INDETERMINATE_DISPATCH_REASONS,
 } from "@traycer/protocol/config/host-update-bound-dispatch-reasons";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRequestAbortedError,
+  HostRpcError,
+  HostTransportFailureError,
+  RetryableTransportError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostQueryKeys } from "@/lib/query-keys";
 import type { BoundDispatchResponse } from "@/components/settings/panels/host-overview-rpc";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
@@ -2224,29 +2244,42 @@ describe("HostOverviewPanel — a manual activate open during the held gate spen
 });
 
 /**
- * An update dispatch's `onError` released the
- * page-wide accepted latch for EVERY error, transport drops included.
+ * The error path of `host.update.install`, `host.update.activate` and
+ * `host.update.continue`.
  *
- * A `HostTransportFailureError` is not a refusal — it is the answer going
- * missing, and for an update that is the likeliest shape there is: the swap is
- * detached and outlives the request by design, and the process that would have
- * answered is the one being replaced. Releasing there re-enables Restart and
- * the service verbs over a swap that is already running, and no observation is
- * coming to correct it, because the socket the page would observe over is the
- * one that just dropped.
+ * A transport failure is not one class of outcome. The three verbs share one
+ * mutation key and one settle, so each case is parameterized over the call.
  *
- * The same file already holds its latch on exactly this error for
- * `host.service.register` and `host.service.deregister`, whose comment states
- * the rule these two sites were breaking: "Only an error that definitively
- * PRECEDED execution refutes the dispatch."
+ * - Unknown outcome (plain `HostTransportFailureError`, `fatalDetails: null`,
+ *   what a response timeout raises): latch stays armed, `host.status` is
+ *   re-read, watching info toast. Not "Couldn't start the update." and not
+ *   the generic "No reply came back…" notice.
+ * - Pre-send (`RetryableTransportError`, `replaySafetyFromKey: false`): latch
+ *   released; "That didn't go through — the Traycer host never received it."
+ * - Terminal verdict (plain `HostTransportFailureError`, non-null
+ *   `fatalDetails`): latch released; today's reportable toast.
+ * - Ordinary host error (not transport): latch released; "Couldn't start the
+ *   update."
+ * - `HostRequestAbortedError`: silent. `mayHaveDispatched: true` keeps the
+ *   latch; `false` releases it. One call covers both.
  *
- * BOTH sites get their own case, not just the flagged one. The bound
- * dispatch's `onError` was copied from the install's, which is how they came
- * to share the defect — and an install-only pin stays green when the bound
- * guard is deleted, which is measured, not assumed: removing the bound guard
- * with only the INSTALL cases present left all 22 tests passing.
+ * THE BARRIER is the mutation cache. `onMutate` arms the latch before the
+ * request goes out, so "still armed" is true until `onError` has run —
+ * `status === "error"` is set after that. A toast is not the barrier: an
+ * abort is silent, and the unknown-outcome path toasts info rather than
+ * error.
  */
-describe("update dispatch onError — a transport drop keeps the accepted latch armed", () => {
+describe("update dispatch onError — outcome class decides the latch and the toast", () => {
+  const WATCHING_TOAST =
+    "Couldn't confirm the update started on host-a. Watching for progress.";
+  const UNKNOWN_OUTCOME_NOTICE =
+    "No reply came back from the Traycer host, so this may or may not have gone through.";
+  const PRE_SEND_TOAST =
+    "That didn't go through — the Traycer host never received it.";
+  const START_FAILED_TOAST = "Couldn't start the update.";
+  const TERMINAL_VERDICT_TOAST = "Host access was revoked";
+  const HOST_STATUS_KEY = hostQueryKeys.methodScope("host-a", "host.status");
+
   function latch(): number | null {
     return (
       useHostServiceWriteLatchStore.getState().byHost["host-a"]
@@ -2254,164 +2287,415 @@ describe("update dispatch onError — a transport drop keeps the accepted latch 
     );
   }
 
-  const transportDrop = (): never => {
-    throw new HostTransportFailureError({
-      code: "RPC_ERROR",
-      message: "socket closed before the response arrived",
-      requestId: "req-1",
-      method: "host.update.install",
-      fatalDetails: null,
-    });
-  };
-  const plainFailure = (): never => {
-    throw new Error("host refused the request");
-  };
-
-  for (const scenario of [
-    { label: "transport drop", handler: transportDrop, armed: true },
-    { label: "ordinary error", handler: plainFailure, armed: false },
-  ] as const) {
-    it(`INSTALL — ${scenario.label}: latch ${scenario.armed ? "stays armed" : "releases"}`, async () => {
-      const fixture = buildOverviewHostFixture({
-        hostId: "host-a",
-        isLocalMachine: true,
-        hostVersion: "1.2.0",
-        installation: managedInstallation(installRecord("1.2.0"), null),
-        overrideHandlers: {
-          "host.update.check": () => ({
-            outcome: "ok" as const,
-            effectiveIncludePreReleases: false,
-            includePreReleasesSource: "stable-default" as const,
-            manifest: updateCheckManifest("1.3.0"),
-          }),
-          "host.update.install": scenario.handler,
-        },
-      });
-      record("host-a", METHODS_WITHOUT_BOUND);
-      hostBindingMock.current = bindingWith(fixture.client);
-      scopeOverrides.current = scopeFrom("host-a", fixture);
-      const panel = renderPanel();
-      await selectHostOverviewTab("updates");
-
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Update now" }),
-      );
-
-      // THE BARRIER, and the whole pin turns on it. `onMutate` arms the latch
-      // before the request goes out, so "still armed" is trivially true until
-      // the error has actually settled — an earlier draft asserted it straight
-      // after the click and passed under BOTH ablations, proving nothing. The
-      // The MUTATION CACHE is the barrier, not the error toast: a transport
-      // drop is deliberately not toasted (`host-error-toast.ts` treats it as
-      // the expected shape of a host going away), so a toast barrier would
-      // hang on exactly the case this pin is about. `status === "error"` is
-      // set after the hook-level `onError` has run, which is the decision
-      // under test.
-      await waitFor(() => {
-        expect(
-          panel.queryClient
-            .getMutationCache()
-            .getAll()
-            .some(
-              (mutation) =>
-                // SCOPED to the dispatch under test, not "something errored".
-                // All three update dispatches share this one mutation key, so
-                // it covers the install and both bound methods and nothing
-                // else. Unscoped, a future fixture that lets any other
-                // mutation fail would satisfy the barrier before this one
-                // settled and restore the vacuity this pin already had once.
-                mutation.options.mutationKey?.[0] === "host.update.install" &&
-                mutation.state.status === "error",
-            ),
-        ).toBe(true);
-      });
-      if (scenario.armed) {
-        expect(latch()).not.toBeNull();
-      } else {
-        expect(latch()).toBeNull();
-      }
-    });
-  }
-
-  for (const scenario of [
-    { label: "transport drop", handler: transportDrop, armed: true },
-    { label: "ordinary error", handler: plainFailure, armed: false },
-  ] as const) {
-    it(`BOUND — ${scenario.label}: latch ${scenario.armed ? "stays armed" : "releases"}`, async () => {
-      const fixture = buildOverviewHostFixture({
-        hostId: "host-a",
-        isLocalMachine: true,
-        overrideHandlers: {
-          "host.status": () => ({
-            ready: true,
-            hostVersion: "1.5.0",
-            protocolVersion: { major: 1, minor: 3 },
-            busy: false,
-            busySessionCount: 2,
-            updateProgress: null,
-            busyBreakdown: null,
-            updateOperation: attempt({
-              phase: "waiting-to-activate",
-              execution: "parked",
-              busySessionCount: 2,
-            }),
-            updateTransaction: {
+  function overviewStatus(input: {
+    readonly hostVersion: string;
+    readonly busy: boolean;
+    readonly busySessionCount: number;
+    readonly updateOperation: HostStatusUpdateOperationV2 | null;
+  }) {
+    return {
+      ready: true,
+      hostVersion: input.hostVersion,
+      protocolVersion: { major: 1, minor: 3 },
+      busy: input.busy,
+      busySessionCount: input.busySessionCount,
+      updateProgress: null,
+      busyBreakdown: null,
+      updateOperation: input.updateOperation,
+      updateTransaction:
+        input.updateOperation === null
+          ? null
+          : {
               recordSchemaVersion: 2 as const,
               authority: "attempt" as const,
             },
-            storeFormats: null,
-            install: null,
-            processMemory: null,
-            crossHostMessaging: null,
-            sessions: null,
-            updatesExternallyManaged: null,
-            previousExit: null,
-          }),
-          "host.update.check": () => ({
-            outcome: "ok" as const,
-            effectiveIncludePreReleases: false,
-            includePreReleasesSource: "stable-default" as const,
-            manifest: updateCheckManifest("1.6.0"),
-          }),
-          "host.update.activate": scenario.handler,
-        },
-      });
-      record("host-a", METHODS_WITH_BOUND);
-      hostBindingMock.current = bindingWith(fixture.client);
-      scopeOverrides.current = scopeFrom("host-a", fixture);
-      const panel = renderPanel();
+      storeFormats: null,
+      install: null,
+      processMemory: null,
+      crossHostMessaging: null,
+      sessions: null,
+      updatesExternallyManaged: null,
+      previousExit: null,
+    };
+  }
 
-      fireEvent.click(
-        await screen.findByTestId("host-overview-operation-restart"),
-      );
-      await screen.findByTestId("host-busy-force-defer-dialog");
-      fireEvent.click(screen.getByTestId("host-busy-force"));
+  type UpdateCall = {
+    readonly method:
+      "host.update.install" | "host.update.activate" | "host.update.continue";
+    readonly negotiated: readonly string[];
+    readonly hostVersion: string;
+    readonly installation: HostGetInstallationInfoResponseV11 | undefined;
+    readonly busy: boolean;
+    readonly busySessionCount: number;
+    readonly updateOperation: HostStatusUpdateOperationV2 | null;
+    readonly checkVersion: string;
+    readonly armUi: () => Promise<void>;
+    readonly commit: () => void;
+  };
 
-      await waitFor(() => {
-        expect(
-          panel.queryClient
-            .getMutationCache()
-            .getAll()
-            .some(
-              (mutation) =>
-                // SCOPED to the dispatch under test, not "something errored".
-                // All three update dispatches share this one mutation key, so
-                // it covers the install and both bound methods and nothing
-                // else. Unscoped, a future fixture that lets any other
-                // mutation fail would satisfy the barrier before this one
-                // settled and restore the vacuity this pin already had once.
-                mutation.options.mutationKey?.[0] === "host.update.install" &&
-                mutation.state.status === "error",
-            ),
-        ).toBe(true);
-      });
-      if (scenario.armed) {
-        expect(latch()).not.toBeNull();
-      } else {
-        expect(latch()).toBeNull();
-      }
+  const UPDATE_CALLS: readonly UpdateCall[] = [
+    {
+      method: "host.update.install",
+      negotiated: METHODS_WITHOUT_BOUND,
+      hostVersion: "1.2.0",
+      installation: managedInstallation(installRecord("1.2.0"), null),
+      busy: false,
+      busySessionCount: 0,
+      updateOperation: null,
+      checkVersion: "1.3.0",
+      armUi: async () => {
+        await selectHostOverviewTab("updates");
+        await screen.findByRole("button", { name: "Update now" });
+      },
+      commit: () => {
+        fireEvent.click(screen.getByRole("button", { name: "Update now" }));
+      },
+    },
+    {
+      method: "host.update.activate",
+      negotiated: METHODS_WITH_BOUND,
+      hostVersion: "1.5.0",
+      installation: undefined,
+      busy: false,
+      busySessionCount: 2,
+      updateOperation: attempt({
+        phase: "waiting-to-activate",
+        execution: "parked",
+        busySessionCount: 2,
+      }),
+      checkVersion: "1.6.0",
+      armUi: async () => {
+        fireEvent.click(
+          await screen.findByTestId("host-overview-operation-restart"),
+        );
+        await screen.findByTestId("host-busy-force-defer-dialog");
+      },
+      commit: () => {
+        fireEvent.click(screen.getByTestId("host-busy-force"));
+      },
+    },
+    {
+      method: "host.update.continue",
+      negotiated: METHODS_WITH_BOUND,
+      hostVersion: "1.5.0",
+      installation: { status: "unmanaged" as const },
+      busy: true,
+      busySessionCount: 2,
+      updateOperation: attempt({
+        phase: "waiting-for-work",
+        execution: "parked",
+        targetVersion: "1.6.0",
+        busySessionCount: 2,
+      }),
+      checkVersion: "1.6.0",
+      armUi: async () => {
+        fireEvent.click(
+          await screen.findByTestId("host-overview-operation-force-update"),
+        );
+        await screen.findByTestId("host-busy-force-defer-dialog");
+      },
+      commit: () => {
+        fireEvent.click(screen.getByTestId("host-busy-force"));
+      },
+    },
+  ];
+
+  function failingHandler(
+    method: UpdateCall["method"],
+    error: HostRpcError,
+  ): {
+    readonly "host.update.install"?: () => never;
+    readonly "host.update.activate"?: () => never;
+    readonly "host.update.continue"?: () => never;
+  } {
+    const fail = (): never => {
+      throw error;
+    };
+    if (method === "host.update.install") {
+      return { "host.update.install": fail };
+    }
+    if (method === "host.update.activate") {
+      return { "host.update.activate": fail };
+    }
+    return { "host.update.continue": fail };
+  }
+
+  function unknownOutcomeError(method: string): HostTransportFailureError {
+    return new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "socket closed before the response arrived",
+      requestId: "req-1",
+      method,
+      fatalDetails: null,
     });
   }
+
+  function preSendError(method: string): RetryableTransportError {
+    return new RetryableTransportError({
+      code: "RPC_ERROR",
+      message: "Remote session is not ready",
+      requestId: "req-1",
+      method,
+      fatalDetails: null,
+      replaySafetyFromKey: false,
+    });
+  }
+
+  function terminalVerdictError(method: string): HostTransportFailureError {
+    // `hostErrorToastMessage` uses `fatalDetails.reason` for this shape, so
+    // no fatal code yields the "Couldn't start the update." fallback while
+    // the reason is non-empty. Assert the copy it really shows.
+    return new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "Remote session is closed",
+      requestId: "req-1",
+      method,
+      fatalDetails: {
+        code: "UNAUTHORIZED",
+        reason: TERMINAL_VERDICT_TOAST,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+    });
+  }
+
+  function ordinaryHostError(method: string): HostRpcError {
+    return new HostRpcError({
+      code: "RPC_ERROR",
+      message: "host refused the request",
+      requestId: "req-1",
+      method,
+      fatalDetails: null,
+    });
+  }
+
+  function raisedToastMessages(): readonly string[] {
+    const from = (calls: readonly unknown[][]): string[] =>
+      calls
+        .map((entry) => entry[0])
+        .filter((message): message is string => typeof message === "string");
+    return [
+      ...from(vi.mocked(toast).mock.calls),
+      ...from(vi.mocked(toast.info).mock.calls),
+      ...from(vi.mocked(toast.error).mock.calls),
+      ...from(vi.mocked(reportableErrorToast).mock.calls),
+    ];
+  }
+
+  function queryKeyOfInvalidation(
+    args: readonly unknown[],
+  ): readonly unknown[] | null {
+    const filters = args[0];
+    if (typeof filters !== "object" || filters === null) return null;
+    if (!("queryKey" in filters)) return null;
+    const queryKey = Reflect.get(filters, "queryKey");
+    return Array.isArray(queryKey) ? queryKey : null;
+  }
+
+  function invalidatedHostStatus(
+    spy: { readonly mock: { readonly calls: readonly unknown[][] } },
+    from: number,
+  ): boolean {
+    return spy.mock.calls.slice(from).some((args) => {
+      const queryKey = queryKeyOfInvalidation(args);
+      if (queryKey === null) return false;
+      return HOST_STATUS_KEY.every((part, index) => queryKey[index] === part);
+    });
+  }
+
+  async function dispatchAndSettle(
+    call: UpdateCall,
+    error: HostRpcError,
+  ): Promise<{
+    readonly settledError: unknown;
+    readonly hostStatusInvalidatedAfterDispatch: boolean;
+    readonly statusCalls: () => number;
+    readonly statusCallsBeforeDispatch: number;
+  }> {
+    const status = { count: 0 };
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: true,
+      hostVersion: call.hostVersion,
+      ...(call.installation === undefined
+        ? {}
+        : { installation: call.installation }),
+      overrideHandlers: {
+        "host.status": () => {
+          status.count += 1;
+          return overviewStatus({
+            hostVersion: call.hostVersion,
+            busy: call.busy,
+            busySessionCount: call.busySessionCount,
+            updateOperation: call.updateOperation,
+          });
+        },
+        "host.update.check": () => ({
+          outcome: "ok" as const,
+          effectiveIncludePreReleases: false,
+          includePreReleasesSource: "stable-default" as const,
+          manifest: updateCheckManifest(call.checkVersion),
+        }),
+        ...failingHandler(call.method, error),
+      },
+    });
+    record("host-a", call.negotiated);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    const panel = renderPanel();
+    const invalidateSpy = vi.spyOn(panel.queryClient, "invalidateQueries");
+    await call.armUi();
+    const statusCallsBeforeDispatch = status.count;
+    const invalidationsBefore = invalidateSpy.mock.calls.length;
+    call.commit();
+
+    // THE BARRIER. `onMutate` arms the latch before the request goes out, so
+    // latch/toast assertions only count after the hook-level `onError` has
+    // run. All three update dispatches share this mutation key.
+    await waitFor(() => {
+      expect(
+        panel.queryClient
+          .getMutationCache()
+          .getAll()
+          .some(
+            (mutation) =>
+              mutation.options.mutationKey?.[0] === "host.update.install" &&
+              mutation.state.status === "error",
+          ),
+      ).toBe(true);
+    });
+    const settled = panel.queryClient
+      .getMutationCache()
+      .getAll()
+      .find(
+        (mutation) =>
+          mutation.options.mutationKey?.[0] === "host.update.install" &&
+          mutation.state.status === "error",
+      );
+    return {
+      settledError: settled?.state.error,
+      hostStatusInvalidatedAfterDispatch: invalidatedHostStatus(
+        invalidateSpy,
+        invalidationsBefore,
+      ),
+      statusCalls: () => status.count,
+      statusCallsBeforeDispatch,
+    };
+  }
+
+  function expectDeliveredClass(settled: unknown, thrown: HostRpcError): void {
+    // The mock restamps `HostTransportFailureError` / `RetryableTransportError`
+    // / `HostRpcError` into a new instance of the same class (fields kept).
+    // `HostRequestAbortedError` is thrown unchanged. Wrapping as a plain
+    // `HostRpcError` would drop the class the settle branches on.
+    expect(settled).toBeInstanceOf(thrown.constructor);
+    if (settled instanceof HostRpcError) {
+      expect(settled.code).toBe(thrown.code);
+      expect(settled.fatalDetails).toEqual(thrown.fatalDetails);
+    }
+    if (thrown instanceof RetryableTransportError) {
+      expect(settled).toBeInstanceOf(RetryableTransportError);
+      expect(
+        settled instanceof RetryableTransportError &&
+          settled.replaySafetyFromKey === thrown.replaySafetyFromKey,
+      ).toBe(true);
+    }
+    if (thrown instanceof HostRequestAbortedError) {
+      expect(settled).toBe(thrown);
+    }
+  }
+
+  for (const call of UPDATE_CALLS) {
+    it(`${call.method} — unknown outcome: watching toast, latch armed, host.status re-read`, async () => {
+      const thrown = unknownOutcomeError(call.method);
+      const result = await dispatchAndSettle(call, thrown);
+      expectDeliveredClass(result.settledError, thrown);
+      expect(latch()).not.toBeNull();
+      expect(toast.info).toHaveBeenCalledWith(WATCHING_TOAST);
+      expect(raisedToastMessages()).not.toContain(START_FAILED_TOAST);
+      expect(raisedToastMessages()).not.toContain(UNKNOWN_OUTCOME_NOTICE);
+      expect(vi.mocked(reportableErrorToast).mock.calls).toEqual([]);
+      expect(result.hostStatusInvalidatedAfterDispatch).toBe(true);
+      await waitFor(() => {
+        expect(result.statusCalls()).toBeGreaterThan(
+          result.statusCallsBeforeDispatch,
+        );
+      });
+    });
+
+    it(`${call.method} — pre-send RetryableTransportError: latch released, never-received toast`, async () => {
+      const thrown = preSendError(call.method);
+      const result = await dispatchAndSettle(call, thrown);
+      expectDeliveredClass(result.settledError, thrown);
+      expect(latch()).toBeNull();
+      expect(toast).toHaveBeenCalledWith(PRE_SEND_TOAST, {
+        id: "host-transport-notice",
+      });
+      expect(raisedToastMessages()).not.toContain(WATCHING_TOAST);
+      expect(raisedToastMessages()).not.toContain(START_FAILED_TOAST);
+      expect(result.hostStatusInvalidatedAfterDispatch).toBe(false);
+    });
+
+    it(`${call.method} — terminal verdict: latch released, reportable toast`, async () => {
+      const thrown = terminalVerdictError(call.method);
+      const result = await dispatchAndSettle(call, thrown);
+      expectDeliveredClass(result.settledError, thrown);
+      expect(latch()).toBeNull();
+      expect(vi.mocked(reportableErrorToast).mock.calls[0]?.[0]).toBe(
+        TERMINAL_VERDICT_TOAST,
+      );
+      expect(raisedToastMessages()).not.toContain(WATCHING_TOAST);
+      expect(raisedToastMessages()).not.toContain(UNKNOWN_OUTCOME_NOTICE);
+      expect(result.hostStatusInvalidatedAfterDispatch).toBe(false);
+    });
+
+    it(`${call.method} — ordinary host error: latch released, couldn't-start toast`, async () => {
+      const thrown = ordinaryHostError(call.method);
+      const result = await dispatchAndSettle(call, thrown);
+      expectDeliveredClass(result.settledError, thrown);
+      expect(result.settledError).not.toBeInstanceOf(HostTransportFailureError);
+      expect(latch()).toBeNull();
+      const expected =
+        call.method === "host.update.install"
+          ? `${START_FAILED_TOAST} host refused the request`
+          : START_FAILED_TOAST;
+      expect(vi.mocked(reportableErrorToast).mock.calls[0]?.[0]).toBe(expected);
+      expect(raisedToastMessages()).not.toContain(WATCHING_TOAST);
+      expect(result.hostStatusInvalidatedAfterDispatch).toBe(false);
+    });
+  }
+
+  it("host.update.install — dispatched abort keeps the latch and stays silent; pre-send abort releases it", async () => {
+    const install = UPDATE_CALLS[0];
+    const dispatched = new HostRequestAbortedError({
+      message: "authority replaced after send",
+      requestId: "req-abort-dispatched",
+      method: install.method,
+      mayHaveDispatched: true,
+    });
+    const dispatchedResult = await dispatchAndSettle(install, dispatched);
+    expectDeliveredClass(dispatchedResult.settledError, dispatched);
+    expect(latch()).not.toBeNull();
+    expect(raisedToastMessages()).toEqual([]);
+
+    cleanup();
+    resetHostServiceWriteLatchesForTest();
+    resetNegotiatedManifests();
+    scopeOverrides.current = {};
+    hostBindingMock.current = null;
+    vi.clearAllMocks();
+
+    const preSend = new HostRequestAbortedError({
+      message: "authority replaced before send",
+      requestId: "req-abort-presend",
+      method: install.method,
+      mayHaveDispatched: false,
+    });
+    const preSendResult = await dispatchAndSettle(install, preSend);
+    expectDeliveredClass(preSendResult.settledError, preSend);
+    expect(latch()).toBeNull();
+    expect(raisedToastMessages()).toEqual([]);
+  });
 });
 
 /**

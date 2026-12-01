@@ -7,6 +7,7 @@ import {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   HostTransportFailureError,
+  mayHaveReachedHost,
   type HostRpcError,
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -718,28 +719,8 @@ export function useHostUpdateInstall(
           classifyInstallOutcome(response),
         );
       },
-      onError: (error, _variables, context) => {
-        if (context === undefined || context.hostId === null) return;
-        // A transport DROP is this dispatch's probable-success shape, exactly
-        // as it is register's and deregister's — and the strongest instance of
-        // it: the swap is DETACHED and outlives the request by design, and the
-        // process that would have answered is the one being replaced.
-        // Releasing re-enables Restart and the service verbs over a swap that
-        // is already running. The bounded 60s timer backstops the case where
-        // nothing was dispatched at all. Only an error that definitively
-        // PRECEDED execution refutes the dispatch.
-        //
-        // NOT the same call as `dispatch-indeterminate`, which also cannot
-        // attribute its dispatch and DOES release (O3): there the socket is
-        // healthy and the release is paired with a `host.status` refresh, so
-        // observation corrects the page within one poll. Here the socket is
-        // down — the reason register's arm invalidates with
-        // `refetchType: "none"` — and no observation is coming.
-        if (error instanceof HostTransportFailureError) return;
-        useHostServiceWriteLatchStore
-          .getState()
-          .releaseUpdateInstallAccepted(context.hostId);
-      },
+      onError: (error, _variables, context) =>
+        settleUpdateDispatchError(queryClient, context, error),
     },
   });
 }
@@ -857,28 +838,8 @@ function boundDispatchOptions(
         classifyBoundDispatchOutcome(response),
       );
     },
-    onError: (error, _variables, context) => {
-      if (context === undefined || context.hostId === null) return;
-      // A transport DROP is this dispatch's probable-success shape, exactly
-      // as it is register's and deregister's — and the strongest instance of
-      // it: the swap is DETACHED and outlives the request by design, and the
-      // process that would have answered is the one being replaced.
-      // Releasing re-enables Restart and the service verbs over a swap that
-      // is already running. The bounded 60s timer backstops the case where
-      // nothing was dispatched at all. Only an error that definitively
-      // PRECEDED execution refutes the dispatch.
-      //
-      // NOT the same call as `dispatch-indeterminate`, which also cannot
-      // attribute its dispatch and DOES release (O3): there the socket is
-      // healthy and the release is paired with a `host.status` refresh, so
-      // observation corrects the page within one poll. Here the socket is
-      // down — the reason register's arm invalidates with
-      // `refetchType: "none"` — and no observation is coming.
-      if (error instanceof HostTransportFailureError) return;
-      useHostServiceWriteLatchStore
-        .getState()
-        .releaseUpdateInstallAccepted(context.hostId);
-    },
+    onError: (error, _variables, context) =>
+      settleUpdateDispatchError(queryClient, context, error),
   };
 }
 
@@ -1085,6 +1046,39 @@ function settleUpdateDispatch(
     });
   }
   invalidateUpdateReads(queryClient, hostId);
+}
+
+/**
+ * The settle for a dispatch that ended in an error instead of an answer.
+ *
+ * A transport failure after the request may have reached the host is this
+ * dispatch's probable-success shape, exactly as it is register's and
+ * deregister's: the swap is DETACHED and outlives the request by design, and
+ * the process that would have answered may be the one being replaced. Releasing
+ * would re-enable Restart and the service verbs over a swap that is already
+ * running, so the latch stays armed, with its bounded 60s timer as the backstop,
+ * and the reads are refreshed because the session can be healthy (a slow relay,
+ * a reply past the response timeout). Only an error that definitively PRECEDED
+ * execution refutes the dispatch, and a transport failure can be one: a request
+ * never sent, one the host attested it never dispatched, a session already
+ * closed for good.
+ *
+ * NOT the same call as a host-answered `dispatch-indeterminate`, which releases
+ * the latch (O3): this settle has no answer to release it on.
+ */
+function settleUpdateDispatchError(
+  queryClient: QueryClient,
+  context: HostUpdateDispatchContext | undefined,
+  error: unknown,
+): void {
+  if (context === undefined || context.hostId === null) return;
+  if (error instanceof HostTransportFailureError && mayHaveReachedHost(error)) {
+    invalidateUpdateReads(queryClient, context.hostId);
+    return;
+  }
+  useHostServiceWriteLatchStore
+    .getState()
+    .releaseUpdateInstallAccepted(context.hostId);
 }
 
 /**
