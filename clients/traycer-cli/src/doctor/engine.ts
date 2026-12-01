@@ -61,6 +61,7 @@ import {
   earlierRefusalOf,
   finalRefusalOf,
 } from "../../../shared/host-transport/retrying-messenger";
+import { isRpcRequestTimeout } from "../../../shared/host-transport/rpc-request-timeout";
 import type { HostTransportEndpoint } from "../../../shared/host-transport/ws-rpc-client";
 import {
   readHostInstallRecord,
@@ -441,6 +442,7 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
           websocketUrl: pidMetadata.websocketUrl,
         },
         opts.environment,
+        pidMetadata.pid,
       );
       if (rpcIssue !== null) {
         issues.push(rpcIssue);
@@ -1704,6 +1706,10 @@ function hostRejectedCredentialsIssue(
 
 const HOST_RPC_PROBE_FAILED_TITLE = "Host RPC probe failed";
 
+// Local transport timers share their error class with socket errors.
+const LOCAL_RPC_TIMEOUT_REASON =
+  /^WebSocket (?:dial|frame) timed out after \d+ms$/;
+
 // Exercise the *real* authenticated RPC path (the cheap, no-arg
 // `host.status`) so doctor catches the WS-handshake / auth / protocol
 // failures a TCP probe is blind to - the layer where "Desktop can't
@@ -1713,6 +1719,7 @@ const HOST_RPC_PROBE_FAILED_TITLE = "Host RPC probe failed";
 async function probeHostRpc(
   endpoint: HostTransportEndpoint,
   environment: Environment,
+  pid: number,
 ): Promise<DoctorIssue | null> {
   const { websocketUrl } = endpoint;
   const auth = await resolveHostAuth();
@@ -1730,6 +1737,7 @@ async function probeHostRpc(
       details: { websocketUrl },
     };
   }
+  const startedAt = performance.now();
   try {
     const status = await retryWhileHostNotYet(() =>
       callHostRpcAtEndpoint("host.status", {}, endpoint),
@@ -1771,7 +1779,23 @@ async function probeHostRpc(
       if (err.code === "INCOMPATIBLE" || err.code === "DOWNGRADE_UNSUPPORTED") {
         return incompatibleRpcIssue(websocketUrl, err, environment);
       }
-      // A failed probe cannot establish that restarting the host is safe.
+      if (
+        err instanceof HostTransportFailureError &&
+        (err.fatalDetails === null
+          ? LOCAL_RPC_TIMEOUT_REASON.test(err.message)
+          : isRpcRequestTimeout(err.fatalDetails))
+      ) {
+        const seconds = Math.floor((performance.now() - startedAt) / 1_000);
+        return {
+          code: DOCTOR_ISSUE_CODES.PORT_UNREACHABLE,
+          severity: "error",
+          title: "Host did not answer in time",
+          message: `The host (pid=${String(pid)}) is running but did not answer this check within ${String(seconds)} seconds. Run 'traycer host doctor' again. If it still does not answer, restart it with 'traycer host restart --force' (running terminal sessions and in-flight agent work will be killed).`,
+          fixAction: null,
+          terminalCommand: null,
+          details: { websocketUrl, rpcCode: err.code, reason: err.message },
+        };
+      }
       if (err instanceof HostTransportFailureError || earlier !== null) {
         return {
           code: DOCTOR_ISSUE_CODES.PORT_UNREACHABLE,

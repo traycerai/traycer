@@ -71,15 +71,19 @@ afterEach(async () => {
   vi.doUnmock("../../internal/host-rpc");
 });
 
-type ProbeFailure =
-  | { readonly kind: "current-host-timeout" }
-  | { readonly kind: "legacy-host-timeout" }
-  | "client-timeout"
-  | "envelope";
+type ProbeFailure = "envelope" | HostStatusScript;
 type HostStatusScript = (
   attempt: number,
   notYet: (method: string) => unknown,
 ) => Promise<unknown>;
+
+function createReleaseGate(): {
+  readonly wait: Promise<void>;
+  readonly release: () => void;
+} {
+  const { promise: wait, resolve } = Promise.withResolvers<void>();
+  return { wait, release: () => resolve() };
+}
 
 /** A function scripts successive host.status outcomes for the probe tests. */
 function stageWedgedHost(
@@ -157,10 +161,8 @@ function stageWedgedHost(
     const actual = await vi.importActual<
       typeof import("../../internal/host-rpc")
     >("../../internal/host-rpc");
-    const { HostRpcError, HostTransportFailureError, RetryableTransportError } =
+    const { HostRpcError, RetryableTransportError } =
       await import("../../../../shared/host-transport/host-messenger");
-    const FailureError =
-      failure === "client-timeout" ? HostTransportFailureError : HostRpcError;
     let attempt = 0;
     return {
       ...actual,
@@ -189,27 +191,7 @@ function stageWedgedHost(
               }),
           );
         }
-        if (typeof failure === "object") {
-          const { hostFatalError } =
-            await import("../../../../shared/host-transport/ws-rpc-client");
-          const legacy = failure.kind === "legacy-host-timeout";
-          throw hostFatalError(
-            {
-              kind: "fatalError",
-              details: {
-                code: legacy ? "UNAUTHORIZED" : "RPC_REQUEST_TIMEOUT",
-                reason:
-                  "Timed out waiting for 'request' frame after openAck (30000ms)",
-                incompatibleMethods: null,
-                upgradeGuidance: null,
-              },
-            },
-            "r1",
-            "host.status",
-            "afterRequest",
-          );
-        }
-        throw new FailureError({
+        throw new HostRpcError({
           code: "RPC_ERROR",
           message: "frame timeout",
           requestId: "r1",
@@ -227,39 +209,75 @@ describe("runDoctor when an RPC status probe times out", () => {
     {
       host: "current",
       version: "1.2.0",
-      failure: { kind: "current-host-timeout" } as const,
+      timeoutCode: "RPC_REQUEST_TIMEOUT",
     },
     {
       host: "legacy",
       version: "1.1.9",
-      failure: { kind: "legacy-host-timeout" } as const,
+      timeoutCode: "UNAUTHORIZED",
     },
   ])(
     "does not call a $host host unresponsive from a post-open timeout",
-    async ({ version, failure }) => {
-      stageWedgedHost(`ws://127.0.0.1:${port}/rpc`, failure, version);
+    async ({ version, timeoutCode }) => {
+      const timeoutReason =
+        "Timed out waiting for 'request' frame after openAck (30000ms)";
+      const failureGate = createReleaseGate();
+      const secondAttempt = Promise.withResolvers<void>();
+      const startTime = 37_000;
+      const elapsed = { now: startTime };
+      const elapsedMs = 17_999;
+      vi.spyOn(performance, "now").mockImplementation(() => elapsed.now);
+      const firstAttempt = stageWedgedHost(
+        `ws://127.0.0.1:${port}/rpc`,
+        async (attempt, notYet) => {
+          if (attempt === 0) throw notYet("host.status");
+          secondAttempt.resolve();
+          await failureGate.wait;
+          const { hostFatalError } =
+            await import("../../../../shared/host-transport/ws-rpc-client");
+          throw hostFatalError(
+            {
+              kind: "fatalError",
+              details: {
+                code: timeoutCode,
+                reason: timeoutReason,
+                incompatibleMethods: null,
+                upgradeGuidance: null,
+              },
+            },
+            "r1",
+            "host.status",
+            "afterRequest",
+          );
+        },
+        version,
+      );
       const { runDoctor } = await import("../engine");
-      const result = await runDoctor({
+      const pending = runDoctor({
         environment: "production",
         portConflictDeps: {
           platform: "darwin",
           runCommand: async () => null,
         },
       });
+      await firstAttempt;
+      await secondAttempt.promise;
+      elapsed.now += elapsedMs;
+      failureGate.release();
+      const result = await pending;
 
       const issue = result.issues.find(
-        (candidate) => candidate.title === "Host RPC probe failed",
+        (candidate) => candidate.title === "Host did not answer in time",
       );
       expect(issue).toMatchObject({
         code: "PORT_UNREACHABLE",
         severity: "error",
-        title: "Host RPC probe failed",
+        title: "Host did not answer in time",
+        message: `The host (pid=${String(process.pid)}) is running but did not answer this check within ${String(Math.floor(elapsedMs / 1_000))} seconds. Run 'traycer host doctor' again. If it still does not answer, restart it with 'traycer host restart --force' (running terminal sessions and in-flight agent work will be killed).`,
         fixAction: null,
         terminalCommand: null,
+        details: { reason: timeoutReason },
       });
-      expect(issue?.message).toBe(
-        "Timed out waiting for 'request' frame after openAck (30000ms)",
-      );
       expect(
         result.issues.some(
           (candidate) => candidate.code === "HOST_RPC_UNRESPONSIVE",
@@ -268,8 +286,72 @@ describe("runDoctor when an RPC status probe times out", () => {
     },
   );
 
-  it("keeps a plain client timeout distinct from a host fatal", async () => {
-    stageWedgedHost(`ws://127.0.0.1:${port}/rpc`, "client-timeout", "1.2.0");
+  it("uses the elapsed-time report for a real client frame timeout", async () => {
+    const timeoutReason = "WebSocket frame timed out after 15000ms";
+    const failureGate = createReleaseGate();
+    const startTime = 51_000;
+    const elapsed = { now: startTime };
+    const elapsedMs = 12_999;
+    vi.spyOn(performance, "now").mockImplementation(() => elapsed.now);
+    const firstAttempt = stageWedgedHost(
+      `ws://127.0.0.1:${port}/rpc`,
+      async () => {
+        await failureGate.wait;
+        const { HostTransportFailureError } =
+          await import("../../../../shared/host-transport/host-messenger");
+        throw new HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: timeoutReason,
+          requestId: "r1",
+          method: "host.status",
+          fatalDetails: null,
+        });
+      },
+      "1.2.0",
+    );
+    const { runDoctor } = await import("../engine");
+    const pending = runDoctor({
+      environment: "production",
+      portConflictDeps: {
+        platform: "darwin",
+        runCommand: async () => null,
+      },
+    });
+    await firstAttempt;
+    elapsed.now += elapsedMs;
+    failureGate.release();
+    const result = await pending;
+    const issue = result.issues.find(
+      (candidate) => candidate.title === "Host did not answer in time",
+    );
+    expect(issue).toMatchObject({
+      code: "PORT_UNREACHABLE",
+      severity: "error",
+      title: "Host did not answer in time",
+      message: `The host (pid=${String(process.pid)}) is running but did not answer this check within ${String(Math.floor(elapsedMs / 1_000))} seconds. Run 'traycer host doctor' again. If it still does not answer, restart it with 'traycer host restart --force' (running terminal sessions and in-flight agent work will be killed).`,
+      fixAction: null,
+      terminalCommand: null,
+      details: { reason: timeoutReason },
+    });
+  });
+
+  it("keeps a non-timeout transport error separate from the elapsed-time report", async () => {
+    const transportMessage = "socket reset during request";
+    const { HostTransportFailureError } =
+      await import("../../../../shared/host-transport/host-messenger");
+    stageWedgedHost(
+      `ws://127.0.0.1:${port}/rpc`,
+      async () => {
+        throw new HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: transportMessage,
+          requestId: "r1",
+          method: "host.status",
+          fatalDetails: null,
+        });
+      },
+      "1.2.0",
+    );
     const { runDoctor } = await import("../engine");
     const result = await runDoctor({
       environment: "production",
@@ -281,7 +363,7 @@ describe("runDoctor when an RPC status probe times out", () => {
     const issue = result.issues.find(
       (candidate) => candidate.title === "Host RPC probe failed",
     );
-    expect(issue?.message).toBe("frame timeout");
+    expect(issue?.message).toBe(transportMessage);
     expect(issue?.fixAction).toBeNull();
     expect(issue?.terminalCommand).toBeNull();
   });
