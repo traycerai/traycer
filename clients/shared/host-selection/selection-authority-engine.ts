@@ -363,6 +363,8 @@ export type DialDisposition =
   | "suppressed-live-session"
   /** The host is not in the answered fleet. */
   | "dropped-outside-fleet"
+  /** The parked connection no longer describes the host's fleet entry. */
+  | "dropped-retired-park"
   /** This (incarnation, attemptId) was already ingested. */
   | "dropped-duplicate-attempt";
 
@@ -495,12 +497,12 @@ interface AttachmentRecord {
    */
   readonly seenAttemptIds: BoundedIdSet;
   /**
-   * Per host, the parked relay connections of THIS instance that found it
-   * absent ("no leg attached") before the host had ever answered this
-   * process.
+   * Per host, the parked relay connections of this instance that found it
+   * absent ("no leg attached"). Even a park suppressed by proof of life is
+   * tracked so it can be retired if the host leaves the fleet.
    *
-   * It takes those hosts out of the engine's OWN automatic pick at once, and
-   * does nothing else: the lease still waits for the full refusal streak, so
+   * It takes a host that has never answered this process out of the engine's
+   * automatic pick at once. The lease still waits for the full refusal streak, so
    * the target, a pin, a tab or a named draft reads the host exactly as before.
    * The relay's answer is definitive about the present - the host is not
    * connected to it - so a host that has never answered gains nothing from
@@ -513,10 +515,13 @@ interface AttachmentRecord {
    * goes (`host-absence-ended` with its park id), or the instance itself goes
    * (a reload, a closed window, an attach rotation, an identity change), so
    * does its answer; once a host has none left it is a candidate again for
-   * whoever dials next. The refusals counted stay counted. Proof of life from
-   * anywhere outranks it (see `isAbsentBeforeServing`).
+   * whoever dials next. Fleet removal or an ownership or direct-route change
+   * retires that connection's answer. Proof of life from anywhere outranks it
+   * (see `isAbsentBeforeServing`).
    */
   readonly absentParks: Map<string, Set<string>>;
+  /** Park ids invalidated by a fleet change, held until their connection ends. */
+  readonly retiredAbsenceParks: Set<string>;
   /**
    * hostId -> sessionId -> the authority's observation ordinal, scoped to
    * THIS incarnation because that is the scope in which `sessionId` is unique.
@@ -1036,6 +1041,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       tombstonedSessionIds: new BoundedIdSet(SESSION_TOMBSTONE_WINDOW),
       seenAttemptIds: new BoundedIdSet(ATTEMPT_DEDUP_WINDOW),
       absentParks: new Map<string, Set<string>>(),
+      retiredAbsenceParks: new Set<string>(),
       sessionOrdinals: new Map<string, Map<string, number>>(),
       evictedOrdinalFloor: new Map<string, number>(),
     };
@@ -1534,8 +1540,21 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     report: Extract<SelectionEvidenceReport, { kind: "dial" }>,
   ): void {
     const hostId = report.hostId;
+    const parkId = report.absentParkId;
     if (this.dropsAsOutsideFleet(hostId, report.kind)) {
+      if (parkId !== null) attachment.retiredAbsenceParks.add(parkId);
       this.recordDialDisposition(report, "dropped-outside-fleet");
+      return;
+    }
+    if (
+      parkId !== null &&
+      (attachment.retiredAbsenceParks.has(parkId) ||
+        this.fleet.hosts.some(
+          (host) => host.hostId === hostId && host.route === "direct",
+        ))
+    ) {
+      attachment.retiredAbsenceParks.add(parkId);
+      this.recordDialDisposition(report, "dropped-retired-park");
       return;
     }
     const key = attemptKey(attachment.incarnationId, report.attemptId);
@@ -1555,6 +1574,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.recordDialDisposition(report, "inert-indeterminate");
       return;
     }
+    if (parkId !== null) {
+      const parks = attachment.absentParks.get(hostId) ?? new Set<string>();
+      parks.add(parkId);
+      attachment.absentParks.set(hostId, parks);
+    }
     const evidence = this.hostEvidence(hostId);
     if (this.hasLiveSession(hostId)) {
       // Recorded for diagnostics, never accumulated: a live session anywhere
@@ -1564,11 +1588,6 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     evidence.refusalStreak += 1;
-    if (report.absentParkId !== null && !evidence.provedAliveAtLeastOnce) {
-      const parks = attachment.absentParks.get(hostId) ?? new Set<string>();
-      parks.add(report.absentParkId);
-      attachment.absentParks.set(hostId, parks);
-    }
     this.recordDialDisposition(
       report,
       // Equality, not `>=`: this names the ONE report that crossed, which is
@@ -1833,12 +1852,13 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     if (snapshot.revision <= this.appliedFleetRevision) return;
+    const previous = this.fleet;
     this.appliedFleetRevision = snapshot.revision;
     this.fleet = snapshot;
     if (source === "published" || snapshot.hosts.length > 0) {
       this.hasFleetAnswer = true;
     }
-    this.pruneEvidenceOutsideFleet();
+    this.pruneEvidenceOutsideFleet(previous);
     this.commit(
       this.clearPreferredOutsideFleet() ? "deregister-clear" : "fleet-shift",
     );
@@ -1901,8 +1921,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * whether the port has ANSWERED at all rather than whether the fleet is
    * empty.
    */
-  private pruneEvidenceOutsideFleet(): void {
-    const present = new Set(this.fleet.hosts.map((entry) => entry.hostId));
+  private pruneEvidenceOutsideFleet(previous: HostFleetSnapshot): void {
+    const present = new Map(
+      this.fleet.hosts.map((entry) => [entry.hostId, entry]),
+    );
     for (const hostId of Array.from(this.evidence.keys())) {
       if (!present.has(hostId)) this.evidence.delete(hostId);
     }
@@ -1912,11 +1934,23 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     for (const hostId of Array.from(this.dialStalls.keys())) {
       if (!present.has(hostId)) this.dialStalls.delete(hostId);
     }
-    for (const record of this.reporters.values()) {
-      const parks = record.attachment?.absentParks;
-      if (parks === undefined) continue;
-      for (const hostId of Array.from(parks.keys())) {
-        if (!present.has(hostId)) parks.delete(hostId);
+    const previousEntries = new Map(
+      previous.hosts.map((entry) => [entry.hostId, entry]),
+    );
+    for (const { attachment } of this.reporters.values()) {
+      if (attachment === null) continue;
+      for (const [hostId, parkIds] of attachment.absentParks) {
+        const entry = present.get(hostId);
+        const old = previousEntries.get(hostId);
+        if (
+          entry !== undefined &&
+          entry.route !== "direct" &&
+          (old === undefined || old.teamOwned === entry.teamOwned)
+        )
+          continue;
+        for (const parkId of parkIds)
+          attachment.retiredAbsenceParks.add(parkId);
+        attachment.absentParks.delete(hostId);
       }
     }
   }
@@ -2589,7 +2623,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   private isAbsentBeforeServing(hostId: string): boolean {
     if (this.hasProvedAliveAtLeastOnce(hostId)) return false;
     for (const record of this.reporters.values()) {
-      if (record.attachment?.absentParks.has(hostId) === true) return true;
+      if (record.attachment?.absentParks.has(hostId) === true) {
+        // A live session can survive a fleet removal that reset the proof latch.
+        return !this.hasLiveSession(hostId);
+      }
     }
     return false;
   }
@@ -2600,6 +2637,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     hostId: string,
     parkId: string,
   ): void {
+    attachment.retiredAbsenceParks.delete(parkId);
     const parks = attachment.absentParks.get(hostId);
     if (parks === undefined) return;
     parks.delete(parkId);
