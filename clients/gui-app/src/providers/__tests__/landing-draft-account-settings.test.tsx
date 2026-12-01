@@ -21,9 +21,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { landingComposerSettingsSeedForDraft } from "@/components/home/composer/landing-composer-settings-seed";
 import {
+  DesktopStateTestAuthSession,
   DesktopStateTestMain,
   freshAccountRecords,
 } from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import { nodeDesktopStateFs } from "../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import {
   bindAccountPreferences,
   installedAccountPreferences,
@@ -461,6 +463,7 @@ describe("landing draft settings", () => {
     async ({ profileId }) => {
       const settings: ChatRunSettings = { ...ALICE_DRAFT, profileId };
       const main = await DesktopStateTestMain.create();
+      let running = main;
       const filePath = join(main.directory, "desktop-windows.json");
       const logger = { warn: vi.fn(), error: vi.fn() };
       const disk = new DesktopStateStore({ filePath, logger });
@@ -489,25 +492,33 @@ describe("landing draft settings", () => {
         );
         expect(shownPick()).toEqual(settings);
         await projection.flush();
-        await main.service.flush();
+        await main.quit();
 
+        // The next launch: a main process and a window that hold only what
+        // the last one wrote.
         setLandingDraftDesktopProjectionBridge(null);
         cleanup();
         bindAccountPreferences(null);
         useLandingDraftStore.setState(useLandingDraftStore.getInitialState());
         useComposerRunSettingsStore.getState().resetForTests();
+        running = await DesktopStateTestMain.createIn(
+          main.directory,
+          new DesktopStateTestAuthSession(),
+          nodeDesktopStateFs,
+        );
         const restarted = new DesktopStateStore({ filePath, logger });
         await restarted.load();
-        const reopened = new PerWindowState(restarted).landingProjection(
-          "window-1",
-        );
+        const reopenedWindows = new PerWindowState(restarted);
+        running.attachSavedLandingWindows(reopenedWindows);
+        await openDesktopPreferences(running.bridge);
+        const reopened = reopenedWindows.landingProjection("window-1");
         // The window row holds no pick: it comes back from the account.
         expect(reopened.landingDrafts.map((row) => row.settings)).toEqual([
           null,
         ]);
         applyLandingDraftDesktopProjection(reopened);
         render(tree(draftId));
-        await switchAccount(main, ALICE);
+        await switchAccount(running, ALICE);
 
         await waitFor(() => expect(shownPick()).toEqual(settings));
       } finally {
@@ -515,7 +526,7 @@ describe("landing draft settings", () => {
         projection.dispose();
         cleanup();
         bindAccountPreferences(null);
-        await main.close();
+        await running.close();
       }
     },
   );
