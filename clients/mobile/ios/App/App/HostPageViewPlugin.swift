@@ -380,6 +380,10 @@ final class HostPageViewController: UIViewController, WKNavigationDelegate {
         firstLoadSettled = true
     }
 
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        close(reason: "failed")
+    }
+
     func close(reason: String) {
         guard !closed else { return }
         closed = true

@@ -273,7 +273,7 @@ final class HostPageProxy {
             started = true
             if isConnect {
                 nw.send(content: Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8), completion: .contentProcessed { [weak self] error in
-                    guard let self else { return }
+                    guard let self, !self.finished else { return }
                     if error != nil { self.reset() } else { self.process(self.takeInitial(), isComplete: false) }
                 })
             } else {
@@ -470,6 +470,8 @@ struct RequestHead {
 /// without the credentials, fails the connection. A CONNECT, or a request that
 /// upgrades, turns the rest of the connection into a raw pipe.
 struct RequestRewriter {
+    private static let maxChunkLineBytes = 8192
+
     private enum Phase {
         case head
         case body(remaining: Int)
@@ -528,10 +530,7 @@ struct RequestRewriter {
                 pending = Data(pending.dropFirst(take))
                 phase = remaining == take ? .head : .body(remaining: remaining - take)
             case .chunkSize:
-                guard let line = takeLine() else {
-                    if pending.count > 8192 { throw Failure() }
-                    return out
-                }
+                guard let line = try takeLine() else { return out }
                 out.append(line)
                 let text = String(decoding: line.dropLast(2), as: UTF8.self)
                 let sizeText = text.split(separator: ";", maxSplits: 1).first.map(String.init) ?? ""
@@ -548,10 +547,7 @@ struct RequestRewriter {
                 pending = Data(pending.dropFirst(take))
                 phase = remaining == take ? .chunkSize : .chunkData(remaining: remaining - take)
             case .trailer:
-                guard let line = takeLine() else {
-                    if pending.count > 8192 { throw Failure() }
-                    return out
-                }
+                guard let line = try takeLine() else { return out }
                 out.append(line)
                 if line.count == 2 { phase = .head }
             }
@@ -559,8 +555,12 @@ struct RequestRewriter {
     }
 
     /// The next line, CRLF included, or nil until it has fully arrived.
-    private mutating func takeLine() -> Data? {
-        guard let end = pending.range(of: Data("\r\n".utf8)) else { return nil }
+    private mutating func takeLine() throws -> Data? {
+        guard let end = pending.range(of: Data("\r\n".utf8)) else {
+            if pending.count >= Self.maxChunkLineBytes { throw Failure() }
+            return nil
+        }
+        guard end.upperBound - pending.startIndex <= Self.maxChunkLineBytes else { throw Failure() }
         let line = Data(pending[pending.startIndex..<end.upperBound])
         pending = Data(pending[end.upperBound...])
         return line
