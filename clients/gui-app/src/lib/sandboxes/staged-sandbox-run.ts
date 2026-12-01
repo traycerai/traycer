@@ -1,3 +1,4 @@
+import { stagedSandboxCreateRequest } from "@traycer-clients/shared/sandboxes/staged-sandbox-request";
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { stageProviderForShape } from "@/lib/sandboxes/sandbox-stage-model";
 import { sandboxReadinessContext } from "@/lib/sandboxes/sandbox-readiness";
@@ -556,26 +557,13 @@ async function startTarget(
   if (name !== target.name) {
     useStagedSandboxStore.getState().setTarget(surfaceKey, { ...target, name });
   }
-  const request: SandboxCreateRequest = {
-    os: target.shape.os,
-    cpus: target.shape.cpus,
-    memoryMb: target.shape.memoryMb,
-    diskMb: target.shape.diskMb,
-    region: target.shape.region,
-    displayName: name,
-    idleMinutes: target.shape.idleMinutes,
-    burst: false,
-    createdByHostId: null,
-    createdByAgentId: null,
+  const request = stagedSandboxCreateRequest(
+    target.shape,
+    name,
     environmentId,
-    // The shape's `null` is "never"; on a create `null` is the configuration's
-    // default and `0` is never.
-    destroyAfterRestingMinutes: target.shape.destroyAfterRestingMinutes ?? 0,
-    // The task that owns the run. A pending landing send already created it
-    // on its placement host; a landing terminal ask may have no task yet.
-    createdByTaskId: taskId,
+    taskId,
     clientRequestId,
-  };
+  );
   if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
   const result = await createSandbox(run, request, deps);
   if (!stillCurrent(surfaceKey, clientRequestId)) {

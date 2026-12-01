@@ -109,6 +109,8 @@ const production = {
   cloud: {
     authnApiUrl: "https://authn.traycer.ai",
     cloudUiBaseUrl: "https://traycer.ai",
+    traycerServerBaseUrl: "https://server.traycer.ai",
+    relayAttachUrl: "wss://relay.traycer.ai/attach",
   },
   hostDiscoveryTag: "released-host-versions",
   cliFeedTag: "cli-manifest",
@@ -126,6 +128,21 @@ runConfigTargetCli({
       dev: production.cloud.authnApiUrl,
       staging: targetInput === null ? "" : targetInput.cloud.authnApiUrl,
       production: production.cloud.authnApiUrl,
+    },
+    serverBaseUrl: {
+      dev: production.cloud.traycerServerBaseUrl,
+      staging: targetInput?.cloud.traycerServerBaseUrl ?? "",
+      production: production.cloud.traycerServerBaseUrl,
+    },
+    relayBaseUrl: {
+      dev: production.cloud.relayAttachUrl,
+      staging: targetInput?.cloud.relayAttachUrl ?? "",
+      production: production.cloud.relayAttachUrl,
+    },
+    iapAudience: {
+      dev: "",
+      staging: targetInput?.cloud.iapAudience ?? "",
+      production: "",
     },
     cloudUiBaseUrl: {
       dev: production.cloud.cloudUiBaseUrl,

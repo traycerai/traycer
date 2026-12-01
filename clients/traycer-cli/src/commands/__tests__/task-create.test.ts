@@ -280,6 +280,9 @@ interface Flags {
   readonly permissionMode: string | null;
   readonly profile: string | null;
   readonly idempotencyKey: string | null;
+  readonly host: string | null;
+  readonly sandbox: boolean;
+  readonly team: string | null;
 }
 
 const FLAGS: Flags = {
@@ -293,6 +296,9 @@ const FLAGS: Flags = {
   permissionMode: null,
   profile: null,
   idempotencyKey: null,
+  host: null,
+  sandbox: false,
+  team: null,
 };
 
 function run(overrides: Partial<Flags>) {
@@ -504,6 +510,23 @@ describe("task create: refusals that create nothing", () => {
       expect(rpcMock).not.toHaveBeenCalled();
     },
   );
+
+  it("refuses --sandbox together with --host before reading the sign-in", async () => {
+    const error = await rejection(run({ sandbox: true, host: "box" }));
+    expect(error.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
+    expect(error.message).toContain("--sandbox");
+    expect(error.message).toContain("--host");
+    expect(authMock).not.toHaveBeenCalled();
+    expect(rpcMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses --team without --sandbox before reading the sign-in", async () => {
+    const error = await rejection(run({ team: "acme" }));
+    expect(error.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
+    expect(error.message).toContain("--sandbox --team");
+    expect(authMock).not.toHaveBeenCalled();
+    expect(rpcMock).not.toHaveBeenCalled();
+  });
 
   it("requires --harness and --model", async () => {
     expect((await rejection(run({ harness: null }))).code).toBe(

@@ -28,22 +28,59 @@ export const TASK_CREATE_KEY_TTL_MS = 24 * 60 * 60 * 1000;
 
 const LOCK_POLL_INTERVAL_MS = 50;
 
-const taskCreateKeyRecordSchema = z.object({
-  state: z.enum(["intent", "done"]),
+const taskSandboxPlanSchema = z.object({
+  name: z.string().min(1),
+  quote: z.string().min(1),
+  environmentId: z.string().min(1).nullable(),
+  teamId: z.string().min(1).nullable(),
+  shape: z.object({
+    os: z.enum(["linux", "windows"]),
+    cpus: z.number().positive(),
+    memoryMb: z.number().int().positive(),
+    diskMb: z.number().int().positive().nullable(),
+    region: z.string().min(1),
+    idleMinutes: z.number().int().positive(),
+    destroyAfterRestingMinutes: z.number().int().positive().nullable(),
+  }),
+});
+export type TaskSandboxPlan = z.infer<typeof taskSandboxPlanSchema>;
+
+const taskCreateKeyCommon = z.object({
   taskId: z.string().min(1),
   agentId: z.string().min(1),
-  /** Of the person's inputs, never of the ids or timestamps a run mints. */
   fingerprint: z.string().min(1),
   writtenAt: z.number(),
 });
+const taskCreateKeyRecordSchema = z.discriminatedUnion("state", [
+  taskCreateKeyCommon.extend({
+    state: z.literal("sandbox"),
+    plan: taskSandboxPlanSchema,
+    hostId: z.string().min(1).nullable(),
+  }),
+  taskCreateKeyCommon.extend({ state: z.literal("intent") }),
+  taskCreateKeyCommon.extend({
+    state: z.literal("done"),
+    sandboxName: z.string().min(1).optional(),
+  }),
+]);
 export type TaskCreateKeyRecord = z.infer<typeof taskCreateKeyRecordSchema>;
 
 export type TaskCreateKeyRead =
   | { readonly kind: "absent" }
   | { readonly kind: "expired" }
   | { readonly kind: "damaged" }
-  | { readonly kind: "intent"; readonly record: TaskCreateKeyRecord }
-  | { readonly kind: "done"; readonly record: TaskCreateKeyRecord };
+  | {
+      readonly kind: "sandbox";
+      readonly record: Extract<TaskCreateKeyRecord, { state: "sandbox" }>;
+    }
+  | {
+      readonly kind: "intent";
+      readonly record: Extract<TaskCreateKeyRecord, { state: "intent" }>;
+    }
+  | {
+      readonly kind: "done";
+      readonly record: Extract<TaskCreateKeyRecord, { state: "done" }>;
+    };
 
 /**
  * One file per signed-in person and key. Named by a hash so the file name
@@ -118,9 +155,14 @@ export async function readTaskCreateKey(
   if (now - record.data.writtenAt > TASK_CREATE_KEY_TTL_MS) {
     return { kind: "expired" };
   }
-  return record.data.state === "intent"
-    ? { kind: "intent", record: record.data }
-    : { kind: "done", record: record.data };
+  switch (record.data.state) {
+    case "sandbox":
+      return { kind: "sandbox", record: record.data };
+    case "intent":
+      return { kind: "intent", record: record.data };
+    case "done":
+      return { kind: "done", record: record.data };
+  }
 }
 
 /** Durable: on disk, with the rename flushed, when this resolves. */

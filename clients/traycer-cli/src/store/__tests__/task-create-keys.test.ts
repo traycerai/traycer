@@ -53,6 +53,50 @@ describe("task create key record", () => {
     expect(await readTaskCreateKey(path, 2_000)).toEqual({ kind: "absent" });
   });
 
+  it("reads back a sandbox plan, then the intent that replaces it", async () => {
+    const path = taskCreateKeyRecordPath(dir, "u", "k");
+    const sandbox = {
+      state: "sandbox" as const,
+      ...RECORD,
+      hostId: null,
+      plan: {
+        name: "sandbox-plan",
+        quote: "Linux, 2 vCPU, 4 GB memory, 20 GB disk · 0.08 credits/hour",
+        environmentId: null,
+        teamId: "team-acme",
+        shape: {
+          os: "linux" as const,
+          cpus: 2,
+          memoryMb: 4096,
+          diskMb: 20480,
+          region: "us-east",
+          idleMinutes: 30,
+          destroyAfterRestingMinutes: 10_080,
+        },
+      },
+    };
+    await writeTaskCreateKey(path, sandbox);
+    expect(await readTaskCreateKey(path, 2_000)).toEqual({
+      kind: "sandbox",
+      record: sandbox,
+    });
+    await writeTaskCreateKey(path, {
+      state: "sandbox",
+      ...RECORD,
+      hostId: "host-sbx-1",
+      plan: sandbox.plan,
+    });
+    expect(await readTaskCreateKey(path, 2_000)).toEqual({
+      kind: "sandbox",
+      record: { ...sandbox, hostId: "host-sbx-1" },
+    });
+    await writeTaskCreateKey(path, { state: "intent", ...RECORD });
+    expect(await readTaskCreateKey(path, 2_000)).toEqual({
+      kind: "intent",
+      record: { state: "intent", ...RECORD },
+    });
+  });
+
   it("reads back an intent, then the done that replaces it, leaving no temp file", async () => {
     const path = taskCreateKeyRecordPath(join(dir, "nested"), "u", "k");
     await writeTaskCreateKey(path, { state: "intent", ...RECORD });

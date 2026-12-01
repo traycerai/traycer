@@ -125,14 +125,25 @@ async function main() {
   seaBundle = `"use strict";${versionShim}\n${seaBundle}`;
   fs.writeFileSync(bundleFile, seaBundle);
 
-  buildSingleSeaExecutable({
-    workDir: workspaceRoot,
-    bundleFile,
-    configFile,
-    blobFile,
-    outputBinary,
-    assets: null,
-  });
+  const keyFile = process.env.TRAYCER_CLI_IAP_KEY_FILE;
+  const staging = /environment: "staging" as Environment/.test(
+    fs.readFileSync(path.join(workspaceRoot, "src", "config.ts"), "utf8"),
+  );
+  if (staging && (!keyFile || !fs.existsSync(keyFile))) {
+    throw new Error("Staging CLI builds require the packaged IAP key");
+  }
+  try {
+    buildSingleSeaExecutable({
+      workDir: workspaceRoot,
+      bundleFile,
+      configFile,
+      blobFile,
+      outputBinary,
+      assets: staging ? { "iap-service-account.json": keyFile } : null,
+    });
+  } finally {
+    if (staging) fs.rmSync(blobFile, { force: true });
+  }
 
   const { platform, arch } = currentPlatformArch();
   const bundleSize = fs.statSync(bundleFile).size;
