@@ -12,6 +12,8 @@ const FOLDERS_KEY = "traycer-gui-app:workspace-folders";
 const NUDGE_KEY = "traycer-gui-app:share-on-x-nudge";
 const ANNOUNCEMENTS_KEY = "traycer-gui-app:feature-announcements";
 const THEME_KEY = "traycer-gui-app:theme-library";
+const FILE_TREE_KEY = "traycer-gui-app:file-tree";
+const PALETTE_KEY = "traycer-gui-app:command-palette";
 const HOST_ID = "host-1";
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
@@ -238,5 +240,141 @@ describe("named preference operations across windows", () => {
     const library = await reopenedState(main, THEME_KEY);
     expect(library.selected).toEqual({ light: "light-from-b", dark: preset });
     expect(library.themes).toEqual([lightTheme("light-from-b")]);
+  });
+
+  it("a claim whose answer was lost is asked again and still wins", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    const first = await import("@/stores/settings/feature-announcements-store");
+    const bridge = main.bridge;
+    const answered = bridge.saveConfirmed;
+    let sends = 0;
+    vi.spyOn(bridge, "saveConfirmed").mockImplementation(async (request) => {
+      sends += 1;
+      const answer = await answered(request);
+      // Main applied the claim; the answer never reached the window.
+      if (sends === 1) throw new Error("the answer was lost");
+      return answer;
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    const claimed = first.useFeatureAnnouncementsStore
+      .getState()
+      .claim("login-import");
+    await vi.waitFor(() => {
+      expect(sends).toBe(1);
+    });
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(await claimed).toBe(true);
+    expect(sends).toBe(2);
+    vi.useRealTimers();
+    await openWindow(main, "window-2");
+    const second =
+      await import("@/stores/settings/feature-announcements-store");
+    expect(
+      await second.useFeatureAnnouncementsStore
+        .getState()
+        .claim("login-import"),
+    ).toBe(false);
+  });
+
+  it("a theme save main holds is asked again with no notice and saves", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    const themes = await import("@/stores/settings/theme-library-store");
+    const bridge = main.bridge;
+    const answered = bridge.saveConfirmed;
+    let sends = 0;
+    vi.spyOn(bridge, "saveConfirmed").mockImplementation((request) => {
+      sends += 1;
+      if (sends > 1) return answered(request);
+      // The record could not take the write yet; nothing was applied.
+      return Promise.resolve({
+        requestId: request.requestId,
+        saved: false,
+        held: true,
+        record: { value: null, revision: 0 },
+      });
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    const saved = themes.useThemeLibraryStore
+      .getState()
+      .saveTheme(lightTheme("held-then-saved"));
+    await vi.waitFor(() => {
+      expect(sends).toBe(1);
+    });
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(await saved).toBe(true);
+    vi.useRealTimers();
+    const library = await reopenedState(main, THEME_KEY);
+    expect(library.themes).toEqual([lightTheme("held-then-saved")]);
+  });
+
+  it("a directory one window prunes stays pruned while another window expands a sibling", async () => {
+    const main = await createMain();
+    const scope = ["epic-1", HOST_ID, "/repo"].join("\u0000");
+    await seed(main, FILE_TREE_KEY, {
+      version: 1,
+      state: {
+        selectedWorkspaceByEpicAndHost: {},
+        expandedPathsByScope: { [scope]: ["d/", "d/x/"] },
+      },
+    });
+    await openWindow(main, "window-1");
+    const first = await import("@/stores/file-tree/file-tree-store");
+    await openWindow(main, "window-2");
+    const second = await import("@/stores/file-tree/file-tree-store");
+    expect(
+      second.useFileTreeStore.getState().expandedPathsByScope[scope],
+    ).toEqual(["d/", "d/x/"]);
+
+    first.useFileTreeStore
+      .getState()
+      .pruneExpandedPaths("epic-1", HOST_ID, "/repo", ["d/"]);
+    second.useFileTreeStore
+      .getState()
+      .setExpandedPaths("epic-1", HOST_ID, "/repo", ["d/", "d/x/", "e/"]);
+    await settle();
+
+    const state = await reopenedState(main, FILE_TREE_KEY);
+    expect(state.expandedPathsByScope).toEqual({ [scope]: ["e/"] });
+  });
+
+  it("of two windows pinning into the last slot, one is refused and shows the other's pins", async () => {
+    const main = await createMain();
+    await seed(main, PALETTE_KEY, {
+      version: 1,
+      state: { recentIds: [], pinnedIds: ["p1", "p2", "p3", "p4"] },
+    });
+    await openWindow(main, "window-1");
+    const first =
+      await import("@/stores/command-palette/command-palette-store");
+    await openWindow(main, "window-2");
+    const storage = await import("@/lib/persist/preference-storage");
+    const second =
+      await import("@/stores/command-palette/command-palette-store");
+    const refusals: string[] = [];
+    storage.preferenceStorage.subscribeRefusals(PALETTE_KEY, (_op, reason) => {
+      refusals.push(reason);
+    });
+
+    expect(first.useCommandPaletteStore.getState().togglePin("p5")).toBe(true);
+    expect(second.useCommandPaletteStore.getState().togglePin("p6")).toBe(true);
+
+    await vi.waitFor(() => {
+      expect(refusals).toEqual(["list-full"]);
+      expect(second.useCommandPaletteStore.getState().pinnedIds).toEqual([
+        "p1",
+        "p2",
+        "p3",
+        "p4",
+        "p5",
+      ]);
+    });
+    const state = await reopenedState(main, PALETTE_KEY);
+    expect(state.pinnedIds).toEqual(["p1", "p2", "p3", "p4", "p5"]);
   });
 });
