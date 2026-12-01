@@ -71,10 +71,15 @@ import { draftRuntimeRegistry } from "./draft-runtime-registry";
 import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import {
+  parseSandboxSetupStage,
+  sameSandboxSetupStage,
+  sandboxSetupStageAfterPick,
+  sandboxSetupStageToJson,
+  type SandboxSetupDraftStage,
+} from "@/lib/sandboxes/sandbox-setup-draft-stage";
+import {
   parseReturnedSandbox,
-  parseStagedTarget,
   returnedSandboxToJson,
-  stagedTargetToJson,
   sameStoredReturnedSandbox,
   storeReturnedSandbox,
   type ReturnedSandbox,
@@ -107,12 +112,6 @@ export interface SandboxSetupDraftOrigin {
   readonly environmentId: string;
   readonly repository: { readonly owner: string; readonly repo: string };
 }
-
-/** The new sandbox the app opened a setup draft staged for. */
-export type SandboxSetupDraftStage = Extract<
-  StagedSandboxTarget,
-  { readonly kind: "new" }
->;
 
 /**
  * In-flight "new epic" draft shown in the global tab strip. Multiple drafts
@@ -188,13 +187,13 @@ export interface LandingDraftTab {
    */
   readonly sandboxSetupOrigin?: SandboxSetupDraftOrigin;
   /**
-   * The new sandbox the app opened this draft staged for, to set up an
+   * Set when the app opened this draft staged for a new sandbox to set up an
    * environment. Saved with the draft: whenever the draft is shown with no
-   * stage of its own, its composer stages this again, fresh, for whoever is
-   * signed in (`useSandboxSetupDraftStage`), so it never sends as an ordinary
-   * task. Dropped once the person's own pick, a send or a handoff takes the
-   * stage off the draft. Kept as the opener resolved it: a later catalogue or
-   * default change does not reshape it.
+   * stage of its own, its composer stages it again with a fresh create key
+   * (`useLandingReturnedSandbox`), so it never sends as an ordinary task.
+   * Follows the person's pick of another sandbox; dropped once a pick of a
+   * computer, a send or a handoff takes the stage off the draft, and a send
+   * carries it to the draft a given-back message returns to.
    */
   readonly sandboxSetupStage?: SandboxSetupDraftStage;
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
@@ -674,8 +673,8 @@ function parseSetupOriginField(
 function parseSetupStageField(
   value: unknown,
 ): Pick<LandingDraftTab, "sandboxSetupStage"> {
-  const target = parseStagedTarget(value);
-  return target?.kind === "new" ? { sandboxSetupStage: target } : {};
+  const record = parseSandboxSetupStage(value);
+  return record === null ? {} : { sandboxSetupStage: record };
 }
 
 function parsePersistedActiveDraftId(
@@ -1496,8 +1495,7 @@ function sameSandboxSetupFields(
     left.sandboxSetupFixFile?.nodeId === right.sandboxSetupFixFile?.nodeId &&
     JSON.stringify(left.sandboxSetupOrigin) ===
       JSON.stringify(right.sandboxSetupOrigin) &&
-    JSON.stringify(left.sandboxSetupStage) ===
-      JSON.stringify(right.sandboxSetupStage)
+    sameSandboxSetupStage(left.sandboxSetupStage, right.sandboxSetupStage)
   );
 }
 
@@ -1581,7 +1579,9 @@ function projectLandingDraftForDesktop(
         }),
     ...(draft.sandboxSetupStage === undefined
       ? {}
-      : { sandboxSetupStage: stagedTargetToJson(draft.sandboxSetupStage) }),
+      : {
+          sandboxSetupStage: sandboxSetupStageToJson(draft.sandboxSetupStage),
+        }),
   };
 }
 
@@ -2279,22 +2279,30 @@ export function deleteLandingDraftOnHost(
 }
 
 /**
- * The person's pick, a send or a handoff took the setup draft's stage: the
- * sandbox it was opened staged for no longer comes back to it.
+ * The setup draft's stage moved while it was shown: `target` is the sandbox
+ * the person picked, which the draft keeps for `userId`'s account. `null` is a
+ * pick of a computer, a send or a handoff taking the stage, after which the
+ * draft no longer comes back staged for setup.
  */
-export function forgetSandboxSetupStage(draftId: string): void {
+export function followSandboxSetupStage(
+  draftId: string,
+  target: StagedSandboxTarget | null,
+  userId: string | null,
+): void {
   const { drafts } = useLandingDraftStore.getState();
-  if (
-    !drafts.some(
-      (draft) => draft.id === draftId && draft.sandboxSetupStage !== undefined,
-    )
-  )
-    return;
+  const record = drafts.find((draft) => draft.id === draftId)
+    ?.sandboxSetupStage;
+  if (record === undefined) return;
+  const next =
+    target === null
+      ? undefined
+      : sandboxSetupStageAfterPick(record, target, userId);
+  if (sameSandboxSetupStage(record, next)) return;
   useLandingDraftStore.setState({
     drafts: drafts.map((draft) => {
       if (draft.id !== draftId) return draft;
-      const { sandboxSetupStage: _forgotten, ...rest } = draft;
-      return rest;
+      const { sandboxSetupStage: _previous, ...rest } = draft;
+      return next === undefined ? rest : { ...rest, sandboxSetupStage: next };
     }),
   });
 }

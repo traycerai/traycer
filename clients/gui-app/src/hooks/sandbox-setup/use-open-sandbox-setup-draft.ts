@@ -22,8 +22,8 @@ import {
   emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
   type SandboxSetupDraftOrigin,
-  type SandboxSetupDraftStage,
 } from "@/stores/home/landing-draft-store";
+import type { SandboxSetupDraftStage } from "@/lib/sandboxes/sandbox-setup-draft-stage";
 
 type OfferOrigin = Omit<SandboxSetupDraftOrigin, "environmentId">;
 
@@ -83,7 +83,7 @@ export function useOpenSandboxSetupDraft(
     const provider = stageProviderForShape(catalogue, shape);
     if (provider === null) return null;
 
-    const target: SandboxSetupDraftStage = {
+    const target: SandboxSetupDraftStage["opened"] = {
       kind: "new",
       configuration,
       shape,
@@ -122,7 +122,7 @@ export function useOpenSandboxSetupDraft(
         closed: false,
         returnedSandbox: null,
         namedHostId: null,
-        sandboxSetupStage: target,
+        sandboxSetupStage: { opened: target, picked: null },
         ...(attachment === null
           ? {}
           : { sandboxSetupFixFile: attachment.source }),

@@ -93,6 +93,7 @@ import {
   landingRowIsForeign,
   useLandingDraftNamedHostId,
   useLandingDraftStore,
+  type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import { watchLandingDraftOpen } from "@/stores/home/landing-draft-owner-watch";
 import {
@@ -125,10 +126,7 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { ComposerModeSwitcher } from "@/components/home/composer/composer-mode-switcher";
 import { useComposerPlacement } from "@/hooks/host/use-composer-placement";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
-import {
-  useLandingDraftSandboxSurfaceKey,
-  useSandboxSetupDraftStage,
-} from "@/hooks/sandboxes/use-landing-draft-sandbox-surface-key";
+import { useLandingDraftSandboxSurfaceKey } from "@/hooks/sandboxes/use-landing-draft-sandbox-surface-key";
 import {
   useStagedSandboxHandoff,
   useStagedSandboxSend,
@@ -451,7 +449,6 @@ export function LandingComposer(props: LandingComposerProps) {
   );
   const windowSurfaceKey = useComposerSurfaceHostKey();
   useLandingReturnedSandbox(composerSurfaceKey, draftId, activityEnabled);
-  useSandboxSetupDraftStage(draftId, activityEnabled);
   const settingsSeed = useMemo(
     () =>
       landingComposerSettingsSeedForDraft(
@@ -1062,10 +1059,7 @@ export function LandingComposer(props: LandingComposerProps) {
                 fromSurfaceKey: composerSurfaceKey,
                 epicId,
                 content,
-                sandboxSetupFixFile: useLandingDraftStore
-                  .getState()
-                  .drafts.find((draft) => draft.id === draftId)
-                  ?.sandboxSetupFixFile,
+                ...landingDraftSetupFields(draftId),
                 text,
                 settings,
                 now: Date.now(),
@@ -1485,6 +1479,32 @@ function resolveLandingSubmitBlock(args: {
 }
 
 function noopSwitchProfileForTask(): void {}
+
+/**
+ * What a setup draft's send carries, so the draft a given-back message
+ * returns to is the same setup draft: its fix file, offer and sandbox.
+ */
+function landingDraftSetupFields(
+  draftId: string | null,
+): Pick<
+  LandingDraftTab,
+  "sandboxSetupFixFile" | "sandboxSetupOrigin" | "sandboxSetupStage"
+> {
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === draftId);
+  return {
+    ...(draft?.sandboxSetupFixFile === undefined
+      ? {}
+      : { sandboxSetupFixFile: draft.sandboxSetupFixFile }),
+    ...(draft?.sandboxSetupOrigin === undefined
+      ? {}
+      : { sandboxSetupOrigin: draft.sandboxSetupOrigin }),
+    ...(draft?.sandboxSetupStage === undefined
+      ? {}
+      : { sandboxSetupStage: draft.sandboxSetupStage }),
+  };
+}
 
 /**
  * Exported for its test only. The byte source below is the whole subject of

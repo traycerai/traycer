@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import {
   markReturnedSandboxRestored,
@@ -11,15 +11,20 @@ import {
   type StoredReturnedSandbox,
 } from "@/lib/sandboxes/returned-sandbox";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { sandboxSetupStageTarget } from "@/lib/sandboxes/sandbox-setup-draft-stage";
 import {
   readStagedSandbox,
   useStagedSandbox,
   useStagedSandboxStore,
   type StagedSandbox,
+  type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { newConversationSurfaceKey } from "@/stores/host/surface-host-selection-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  followSandboxSetupStage,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 
 function signedInUserId(): string | null {
   return useAuthStore.getState().contextMetadata?.userId ?? null;
@@ -64,7 +69,7 @@ export function useNewConversationReturnedSandbox(
       useNewConversationModalStore.getState().setReturnedSandbox(epicId, null),
     [epicId],
   );
-  useReturnedSandboxStage(surfaceKey, returned, read, forget);
+  useReturnedSandboxStage(surfaceKey, { returned, read, forget, setup: null });
 }
 
 function landingReturnedSandbox(
@@ -83,8 +88,32 @@ function landingReturnedSandbox(
 }
 
 /**
- * The landing composer: stages its open draft's returned sandbox. Only the
- * `active` one acts: retained drafts share the window's surface.
+ * A draft the app opened to set up an environment (`sandboxSetupStage`): the
+ * restore's fallback when no returned sandbox applies. It stages for any
+ * signed-in account with a fresh create key, and follows the person's pick.
+ */
+interface SetupStageFallback {
+  readonly target: StagedSandboxTarget;
+  readonly read: () => StagedSandboxTarget | null;
+  /** The stage moved to `target` while shown; `null` when it left. */
+  readonly follow: (target: StagedSandboxTarget | null) => void;
+}
+
+function landingSetupTarget(
+  draftId: string | null,
+  userId: string | null,
+): StagedSandboxTarget | null {
+  if (draftId === null) return null;
+  const record = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === draftId)?.sandboxSetupStage;
+  return record === undefined ? null : sandboxSetupStageTarget(record, userId);
+}
+
+/**
+ * The landing composer: stages its open draft's returned sandbox, or a setup
+ * draft's sandbox when none applies. Only the `active` one acts: retained
+ * drafts share the window's surface.
  */
 export function useLandingReturnedSandbox(
   surfaceKey: string,
@@ -110,12 +139,37 @@ export function useLandingReturnedSandbox(
     if (draftId !== null)
       useLandingDraftStore.getState().setDraftReturnedSandbox(draftId, null);
   }, [draftId]);
-  useReturnedSandboxStage(active ? surfaceKey : null, returned, read, forget);
+  const setupTarget = useLandingDraftStore((state) => {
+    const record =
+      draftId === null
+        ? undefined
+        : state.drafts.find((draft) => draft.id === draftId)?.sandboxSetupStage;
+    return record === undefined ? null : sandboxSetupStageTarget(record, userId);
+  });
+  const setup = useMemo(
+    (): SetupStageFallback | null =>
+      draftId === null || setupTarget === null
+        ? null
+        : {
+            target: setupTarget,
+            read: () => landingSetupTarget(draftId, signedInUserId()),
+            follow: (target) =>
+              followSandboxSetupStage(draftId, target, signedInUserId()),
+          },
+    [draftId, setupTarget],
+  );
+  useReturnedSandboxStage(active ? surfaceKey : null, {
+    returned,
+    read,
+    forget,
+    setup,
+  });
 }
 
 /**
- * The only thing that stages a draft's returned sandbox: a give-back writes
- * the draft's record and nothing else. Puts it on the composer when the
+ * The only thing that stages a draft's returned sandbox, or a setup draft's
+ * sandbox (`setup`) when no returned sandbox applies: a give-back writes the
+ * draft's record and nothing else. Puts it on the composer when the
  * draft is shown (opened, or after a reload) and the composer holds no
  * stage: its Send goes to that sandbox again, with the same create key. A
  * stage of the composer's own always wins. Any pick in the composer's picker
@@ -128,10 +182,14 @@ export function useLandingReturnedSandbox(
  */
 function useReturnedSandboxStage(
   surfaceKey: string | null,
-  returned: StoredReturnedSandbox | null,
-  read: () => StoredReturnedSandbox | null,
-  forget: () => void,
+  destination: {
+    readonly returned: StoredReturnedSandbox | null;
+    readonly read: () => StoredReturnedSandbox | null;
+    readonly forget: () => void;
+    readonly setup: SetupStageFallback | null;
+  },
 ): void {
+  const { returned, read, forget, setup } = destination;
   useEffect(() => {
     if (surfaceKey === null) return;
     return onReturnedSandboxSuperseded(surfaceKey, forget);
@@ -161,15 +219,17 @@ function useReturnedSandboxStage(
   // after this composer installed: the install runs again after it.
   const teardowns = useStagedSandboxStore((state) => state.teardowns);
   useEffect(() => {
-    if (surfaceKey === null || returned === null) return;
     // The live stores, not this render's: another composer or a pick may
     // have moved since.
-    if (
-      readStagedSandbox(surfaceKey) !== null ||
-      !sameReturnedSandbox(read(), returned)
-    )
-      return;
+    if (surfaceKey === null || readStagedSandbox(surfaceKey) !== null) return;
     const staged = useStagedSandboxStore.getState();
+    if (returned === null) {
+      // A setup draft's sandbox, fresh: its create key is the next send's.
+      const target = setup?.read() ?? null;
+      if (target !== null) staged.stage(surfaceKey, target);
+      return;
+    }
+    if (!sameReturnedSandbox(read(), returned)) return;
     staged.stage(surfaceKey, returned.target);
     if (returned.clientRequestId !== null)
       staged.report(surfaceKey, {
@@ -177,24 +237,35 @@ function useReturnedSandboxStage(
         keptCreateRequestId: returned.clientRequestId,
       });
     markReturnedSandboxRestored(surfaceKey, returned);
-  }, [read, returned, surfaceKey, teardowns]);
+  }, [read, returned, setup, surfaceKey, teardowns]);
 
   const stage = useStagedSandbox(surfaceKey ?? "");
   const previousRef = useRef<{
+    readonly surfaceKey: string | null;
     readonly stage: StagedSandbox | null;
     readonly teardowns: number;
-  }>({ stage: null, teardowns });
+  }>({ surfaceKey, stage: null, teardowns });
   useEffect(() => {
     const previous = previousRef.current;
-    previousRef.current = { stage, teardowns };
-    if (surfaceKey === null || returned === null) return;
+    previousRef.current = { surfaceKey, stage, teardowns };
     // A stage a teardown took was neither sent nor replaced: the draft keeps
     // its destination, and the install above puts it back.
-    if (previous.teardowns !== teardowns) return;
+    if (surfaceKey === null || previous.teardowns !== teardowns) return;
     if (
+      returned !== null &&
       stageIsReturnedSandbox(previous.stage, returned) &&
       !stageIsReturnedSandbox(stage, returned)
     )
       forget();
-  }, [forget, returned, stage, surfaceKey, teardowns]);
+    // A setup draft follows the person's pick of another sandbox, and stops
+    // coming back staged once a pick of a computer, a send or a handoff takes
+    // its stage. A stage put on an empty surface is a restore, not a pick.
+    if (
+      setup !== null &&
+      previous.surfaceKey === surfaceKey &&
+      previous.stage !== null &&
+      previous.stage.target !== stage?.target
+    )
+      setup.follow(stage?.target ?? null);
+  }, [forget, returned, setup, stage, surfaceKey, teardowns]);
 }
