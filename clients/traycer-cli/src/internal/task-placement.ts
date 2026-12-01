@@ -1,3 +1,4 @@
+import { resolveHostSelector } from "@traycer/protocol/common/resolve-host-selector";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -100,11 +101,8 @@ export function selectTaskHost(
   hosts: readonly HostListItem[],
   requested: string,
 ): HostListItem {
-  const exact = hosts.find((row) => row.hostId === requested);
-  if (exact !== undefined) return exact;
-  const matches = hosts.filter((row) => row.displayName === requested);
-  const [match] = matches;
-  if (match === undefined) {
+  const selected = resolveHostSelector(hosts, requested);
+  if (selected.kind === "missing") {
     throw cliError({
       code: CLI_ERROR_CODES.NOT_FOUND,
       message: "traycer: the requested computer isn't in your computer list.",
@@ -112,8 +110,8 @@ export function selectTaskHost(
       exitCode: 1,
     });
   }
-  if (matches.length > 1) {
-    const ids = matches.map((row) => row.hostId).sort();
+  if (selected.kind === "ambiguous") {
+    const ids = selected.hostIds;
     const listedIds = ids.map((id) => JSON.stringify(id)).join(", ");
     throw cliError({
       code: CLI_ERROR_CODES.INVALID_ARGUMENT,
@@ -122,7 +120,7 @@ export function selectTaskHost(
       exitCode: 1,
     });
   }
-  return match;
+  return selected.host;
 }
 
 export async function waitForTaskHost(
