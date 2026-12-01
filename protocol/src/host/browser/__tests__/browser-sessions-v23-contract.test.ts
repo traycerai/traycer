@@ -56,6 +56,12 @@ const serverFrames = [
     promptText: null,
   },
   { kind: "resetNativeInput", ...address },
+  {
+    kind: "releaseStaleElectronGuest",
+    hasBinaryPayload: false,
+    sessionId: "session",
+    tabId: "tab",
+  },
 ] as const;
 const clientFrames = [
   {
@@ -88,6 +94,7 @@ const clientFrames = [
     answeredBy: "desktop",
   },
   { kind: "desktopDevToolsPort", hasBinaryPayload: false, port: 5173 },
+  { kind: "nativeGuestReleaseRouteCapability", hasBinaryPayload: false },
 ] as const;
 
 describe("browser.sessions@2.3 contract", () => {
@@ -392,3 +399,27 @@ function commandForKind(
       return { kind, ignoreCache: false };
   }
 }
+
+describe("releaseElectronTab registration", () => {
+  const frame = {
+    kind: "releaseElectronTab",
+    hasBinaryPayload: false,
+    sessionId: "session",
+    tabId: "tab",
+  };
+
+  it("takes a registration id and rejects a null one", () => {
+    expect(
+      browserSessionsServerFrameSchema.safeParse({
+        ...frame,
+        registrationId: "registration",
+      }).success,
+    ).toBe(true);
+    expect(
+      browserSessionsServerFrameSchema.safeParse({
+        ...frame,
+        registrationId: null,
+      }).success,
+    ).toBe(false);
+  });
+});
