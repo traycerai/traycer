@@ -128,6 +128,72 @@ describe("main owns retirement: sign-out lifecycle", () => {
     shared.TEST_TIMEOUT_MS,
   );
 
+  it.each(["the same store", "another store"] as const)(
+    "a set that starts after pending A1 cancellation cannot restore the principal after %s saves A2",
+    async (writer) => {
+      const key = createSigningKey("cancelled-pending-a1", "bearer");
+      const a1 = key.sign(
+        userBearerClaims("user-1", Date.now() + 60 * 60 * 1_000),
+      );
+      const pair = await shared.bootPair(null, null, null, {
+        realWatcher: false,
+      });
+      shared.mutableHarness.restoreFetch();
+      shared.mutableHarness.restoreFetch = shared.installMainBearerFetch(key);
+      const disposeRemoval = shared.registerDesktopStateRemovalIpc(pair);
+      const mainIpc = shared.registerMainAuthIpc(pair, false);
+      pair.file.gate.open = false;
+      try {
+        await expect(
+          mainIpc.invoke(
+            RunnerHostInvoke.authTokenStoreSignIn,
+            { token: a1, refreshToken: "pending-a1-refresh" },
+            shared.ACCOUNT_A,
+          ),
+        ).resolves.toBe("saved");
+
+        const replacement =
+          writer === "the same store"
+            ? pair.file.store
+            : await shared.openFileStore(pair.file.environment, false);
+        const a2 = {
+          token: "account-a2-token",
+          refreshToken: "account-a2-refresh",
+        };
+        await expect(replacement.signIn(a2, shared.ACCOUNT_A)).resolves.toBe(
+          "saved",
+        );
+        await expect(
+          mainIpc.invoke(
+            RunnerHostInvoke.authTokenStoreCancelPendingSignIn,
+            "user-1",
+            a1,
+          ),
+        ).resolves.toEqual({
+          kind: "deleted",
+          accountId: "user-1",
+          token: a2.token,
+        });
+        await pair.main.flush();
+        expect(await pair.file.store.get()).toBeNull();
+
+        await expect(
+          mainIpc.invoke(
+            RunnerHostInvoke.authSessionSet,
+            shared.signedInSnapshot(a1, shared.PROFILE_A),
+          ),
+        ).resolves.toEqual({ outcome: "superseded" });
+        expect(shared.browserPrincipal(pair.session)).toBeNull();
+        expect(await shared.accountPresent(pair.main, "user-1")).toBe(false);
+        expect(await shared.accountPresent(pair.main, "user-2")).toBe(true);
+      } finally {
+        mainIpc.dispose();
+        disposeRemoval();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
   it(
     "3d. cancelling B restores the latest displaced A refresh pair",
     async () => {

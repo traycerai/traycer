@@ -539,15 +539,25 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     2 * WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
   );
 
-  it(
-    "a watcher observing the undo unlink before finalization publishes no retirement",
-    async () => {
+  it.each(["before", "after"] as const)(
+    "a second store observing the undo unlink %s finalization publishes no retirement",
+    async (delivery) => {
       const writer = makeStore();
       await writer.signIn(
         { token: "undo-token", refreshToken: "undo-refresh" },
         IDENTITY,
       );
-      const watcher = makeStore();
+      const deliver = Promise.withResolvers<void>();
+      if (delivery === "before") deliver.resolve();
+      const watcher = new FileTokenStore({
+        environment: ENVIRONMENT,
+        authnBaseUrl: AUTHN_BASE_URL,
+        watchImpl: (directory, listener) =>
+          watch(directory, (event, filename) => {
+            void deliver.promise.then(() => listener(event, filename));
+          }),
+      });
+      stores.push(watcher);
       expect((await watcher.get())?.token).toBe("undo-token");
 
       const applied = Promise.withResolvers<void>();
@@ -570,10 +580,16 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       try {
         await applied.promise;
         expect(existsSync(credentialsPath())).toBe(false);
+        if (delivery === "after") {
+          finalize.resolve();
+          await expect(undo).resolves.toBe("deleted");
+          deliver.resolve();
+        }
         await expect(absent.promise).resolves.toMatchObject({ present: false });
         expect(removed).toEqual([]);
       } finally {
         finalize.resolve();
+        deliver.resolve();
         await undo;
         stopWatch();
         stopRemoval();

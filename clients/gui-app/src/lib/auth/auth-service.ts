@@ -1180,32 +1180,28 @@ export class AuthService
     const generation = this.identityGeneration;
     const end = snapshot.credentialEnd;
     const heldToken = this.currentBearer ?? this.pendingSignIn?.token ?? null;
+    const heldAccountId =
+      this.currentProfile?.userId ?? this.pendingSignIn?.accountId;
     const holdsEndedToken =
       heldToken !== null &&
       end !== undefined &&
       (heldToken === end.token ||
         heldToken === end.committedToken ||
-        (heldToken === end.cancelledToken &&
-          (this.currentProfile?.userId ?? this.pendingSignIn?.accountId) ===
-            end.accountId));
+        (heldToken === end.cancelledToken && heldAccountId === end.accountId));
     const holdsDiscardedToken = end?.retired === false && holdsEndedToken;
-    if (
-      snapshot.status === "signed-out" &&
-      snapshot.signedOutCause === "retired" &&
-      heldToken !== null &&
-      !holdsEndedToken
-    ) {
-      return;
+    if (snapshot.status === "signed-out") {
+      if (end !== undefined) {
+        await this.ingestTerminalCredentialEnd(
+          end,
+          heldToken,
+          heldAccountId,
+          holdsEndedToken,
+        );
+        return;
+      }
+      if (snapshot.signedOutCause === "retired" && heldToken !== null) return;
     }
     if (end !== undefined) this.clearPendingSignIn(end.token);
-    if (snapshot.status === "signed-out" && end?.retired === false) {
-      if (holdsDiscardedToken) {
-        this.inboundSnapshotGeneration += 1;
-        this.reconcileGeneration += 1;
-        this.clearUiSession();
-      }
-      return;
-    }
     // A signed-out no window classified - main's launch baseline, or a
     // sibling whose credentials store could not be read - says nothing about
     // the identity: it changes nothing here, not even a validation in flight.
@@ -1234,13 +1230,8 @@ export class AuthService
         this.endRelayedAttempt();
         return;
       }
-      // Local cleanup was authorized by the named retirement. Only an end
-      // for the exact held credential can finish leaving that account.
       if (useAuthStore.getState().status !== "signed-out") {
-        this.applySignedOut(
-          "retired",
-          end?.retired === true && holdsEndedToken,
-        );
+        this.applySignedOut("retired", false);
       }
       return;
     }
@@ -1299,6 +1290,44 @@ export class AuthService
     if (this.relayedAttempt !== null && this.activeAttempt === null) {
       this.startRelayedAttempt();
     }
+  }
+
+  private async ingestTerminalCredentialEnd(
+    end: DesktopCredentialEnd,
+    heldToken: string | null,
+    heldAccountId: string | undefined,
+    holdsEndedToken: boolean,
+  ): Promise<void> {
+    // Even a window that has no local bearer can be validating an older
+    // projection. Fence that continuation before checking the local session.
+    const inbound = ++this.inboundSnapshotGeneration;
+    this.reconcileGeneration += 1;
+    this.clearPendingSignIn(end.token);
+    if (end.cancelledToken !== undefined)
+      this.clearPendingSignIn(end.cancelledToken);
+    if (!holdsEndedToken) {
+      if (
+        !end.retired ||
+        heldToken === null ||
+        heldAccountId !== end.accountId
+      ) {
+        return;
+      }
+      // A window can still hold A1 when main retires A2. A same-account
+      // replacement already on disk or adopted during this read takes precedence.
+      const generation = this.identityGeneration;
+      if (
+        (await this.storedSessionStillOnDisk(heldToken)) ||
+        !this.isIdentityCurrent(generation) ||
+        inbound !== this.inboundSnapshotGeneration ||
+        heldToken !== (this.currentBearer ?? this.pendingSignIn?.token ?? null)
+      ) {
+        return;
+      }
+    }
+    if (useAuthStore.getState().status === "signed-out") return;
+    if (end.retired) this.applySignedOut("retired", true);
+    else this.clearUiSession();
   }
 
   private async initializeSignInStorageStatus(): Promise<void> {

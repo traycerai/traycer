@@ -14,7 +14,7 @@ import {
 interface AuthTokenStoreIpcBridge {
   readonly authSession: Pick<
     DesktopAuthSession,
-    "fencePendingToken" | "get" | "getProjection" | "recordCredentialEnd"
+    "get" | "getProjection" | "recordCredentialEnd"
   >;
   readonly disposeFns: Array<() => void>;
   fanOut(channel: string, payload: unknown): void;
@@ -119,7 +119,6 @@ export function registerAuthTokenStoreIpc(
         pendingToken,
         "authTokenStoreCancelPendingSignIn.pendingToken",
       );
-      bridge.authSession.fencePendingToken(pendingToken);
       return (
         bridge.authTokenStore.cancelPendingSignIn?.(accountId, pendingToken) ??
         bridge.authTokenStore.deleteIfAccount(accountId)

@@ -144,7 +144,9 @@ export class FileTokenStore {
   private nextObservation = 0;
   private latestObservation = 0;
   private fileIdentity: RemovedAccountCredentials | null = null;
-  private undoneFileToken: string | null = null;
+  // Another save can supersede the rollback pair while the original window
+  // still has an outstanding cancellation for its own saved bearer.
+  private readonly signInOwners = new Map<string, StoredCredentialsIdentity>();
   private lastSignIn: SignInFileChange | null = null;
   private signInStorageLow = false;
   private diskPressureRevision = 0;
@@ -427,13 +429,11 @@ export class FileTokenStore {
       this.catchUpRetryTimer = null;
     }
     const previous = this.fileIdentity;
-    const undoneToken = this.undoneFileToken;
     if (
       observation.kind !== "unavailable" &&
       this.rememberFile(observation.file, revision) &&
       observation.kind === "absent" &&
-      previous !== null &&
-      previous.token !== undoneToken
+      previous !== null
     ) {
       this.publishRemoval(previous, null);
     }
@@ -520,6 +520,7 @@ export class FileTokenStore {
         const result = await this.store.signInObserved(
           credentials,
           (change) => {
+            this.signInOwners.set(change.saved.token, change.saved.user);
             this.lastSignIn = change;
             this.rememberFile(change.saved, ++this.nextObservation);
           },
@@ -603,12 +604,8 @@ export class FileTokenStore {
       const result = await this.store.signOutIfTokenObserved(
         expectedToken,
         (removed) => {
-          // The matched undo owns this unlink, including a quarantine retry.
-          // Fence older reads before its unlink can become visible.
-          if (this.fileIdentity?.token === expectedToken) {
-            this.undoneFileToken = expectedToken;
-            this.latestObservation = ++this.nextObservation;
-          }
+          // Fence older file reads before the matched unlink can become visible.
+          this.latestObservation = ++this.nextObservation;
           this.publishDiscard(removed);
         },
       );
@@ -645,26 +642,31 @@ export class FileTokenStore {
     accountId: string | null,
     pendingToken: string | null,
   ): Promise<AccountCredentialDeletion> {
+    const owner =
+      pendingToken === null ? undefined : this.signInOwners.get(pendingToken);
+    const cancellation =
+      pendingToken !== null && owner !== undefined && owner.id === accountId
+        ? { accountId: owner.id, token: pendingToken, legacyEmail: owner.email }
+        : null;
     const change = this.lastSignIn;
+    const pendingSave =
+      cancellation !== null && change?.saved.token === cancellation.token
+        ? change
+        : null;
     const result = await this.store.signOutIfAccount({
       accountId,
-      pendingSignIn: change?.saved.token === pendingToken ? change : null,
+      pendingSignIn: pendingSave,
+      cancellation,
       signal: null,
       onRemoved: (removed) => {
         this.rememberFile(null, ++this.nextObservation);
         // A rotation may have replaced the bearer the window is cancelling.
-        this.publishRemoval(removed, pendingToken);
+        this.publishRemoval(removed, cancellation?.token ?? null);
       },
       onDiscarded: (removed) => this.publishDiscard(removed),
     });
     if (result.kind === "failed") {
       throw new Error("credentials sign-out did not land");
-    }
-    if (
-      result.kind === "deleted" ||
-      (pendingToken !== null && change?.saved.token === pendingToken)
-    ) {
-      this.lastSignIn = null;
     }
     if (result.kind === "deleted") {
       return {
@@ -699,7 +701,6 @@ export class FileTokenStore {
   ): boolean {
     if (revision <= this.latestObservation) return false;
     this.latestObservation = revision;
-    this.undoneFileToken = null;
     this.fileIdentity =
       file === null
         ? null
@@ -712,6 +713,8 @@ export class FileTokenStore {
   }
 
   private publishDiscard(removed: RemovedAccountCredentials): void {
+    this.signInOwners.delete(removed.token);
+    if (this.lastSignIn?.saved.token === removed.token) this.lastSignIn = null;
     for (const listener of this.discardListeners) listener(removed);
   }
 
@@ -720,6 +723,11 @@ export class FileTokenStore {
     cancelledToken: string | null,
   ): void {
     if (removed.accountId.length === 0 || removed.token.length === 0) return;
+    if (this.lastSignIn?.saved.user.id === removed.accountId)
+      this.lastSignIn = null;
+    for (const [token, owner] of this.signInOwners) {
+      if (owner.id === removed.accountId) this.signInOwners.delete(token);
+    }
     for (const listener of this.removalListeners)
       listener(removed, cancelledToken);
   }
@@ -815,6 +823,8 @@ export class FileTokenStore {
     this.listeners.clear();
     this.removalListeners.clear();
     this.discardListeners.clear();
+    this.signInOwners.clear();
+    this.lastSignIn = null;
     this.storagePressureListeners.clear();
   }
 }

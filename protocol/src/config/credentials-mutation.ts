@@ -302,6 +302,7 @@ export interface ObservableCredentialsMutationStore extends CredentialsMutationS
 interface AccountSignOutOptions {
   readonly accountId: string | null;
   readonly pendingSignIn: SignInFileChange | null;
+  readonly cancellation: RemovedAccountCredentials | null;
   readonly signal: AbortSignal | null;
   readonly onRemoved: (removed: RemovedAccountCredentials) => void;
   readonly onDiscarded: (removed: RemovedAccountCredentials) => void;
@@ -1019,14 +1020,19 @@ export function createCredentialsMutationStore(
     ) {
       return { kind: "unavailable", file: null, served: null };
     }
-    // The conditional undo arms quarantine under the lock before unlinking.
-    // A watcher in the apply/finalize gap can see the absence and its cause.
-    if (
-      contents.kind === "absent" &&
-      precedingToken !== null &&
-      quarantined.has(digestToken(precedingToken))
-    ) {
-      return { kind: "undo-absent", file: null, served };
+    if (contents.kind === "absent" && precedingToken !== null) {
+      const digest = digestToken(precedingToken);
+      const meta = await readSidecar(paths.metaPath);
+      const state = meta.kind === "present" ? meta.state : null;
+      // Undo provenance follows the deletion from WAL prepare through
+      // finalization, including recovery by a different process.
+      const undoDigest =
+        state?.pending?.op === "signOut"
+          ? state.pending.undoTokenDigest
+          : state?.undoTokenDigest;
+      if (undoDigest === digest || quarantined.has(digest)) {
+        return { kind: "undo-absent", file: null, served };
+      }
     }
     return { kind: contents.kind, file, served };
   }
@@ -1324,7 +1330,7 @@ export function createCredentialsMutationStore(
         const commit = await commitMutation({
           paths: commitPaths,
           op: "signOut",
-          target: { kind: "delete" },
+          target: { kind: "delete", undoTokenDigest: digest },
           currentState: state,
         });
         // Same interactive-intent contract as `signOut`: a failed conditional
@@ -1346,8 +1352,14 @@ export function createCredentialsMutationStore(
   async function signOutIfAccount(
     options: AccountSignOutOptions,
   ): Promise<AccountSignOutResult> {
-    const { accountId, pendingSignIn, signal, onRemoved, onDiscarded } =
-      options;
+    const {
+      accountId,
+      pendingSignIn,
+      cancellation,
+      signal,
+      onRemoved,
+      onDiscarded,
+    } = options;
     const captured: { decision: AccountSignOutResult | null } = {
       decision: null,
     };
@@ -1358,11 +1370,14 @@ export function createCredentialsMutationStore(
       true,
       false,
       async ({ state, file }): Promise<MutationBodyResult> => {
-        if (file === null && accountId !== null) {
-          captured.decision = { kind: "absent" };
-          return { outcome: "deleted", credentials: null, rejection: null };
-        }
-        if (file !== null && accountId !== null && file.user.id !== accountId) {
+        if (accountId !== null && file?.user.id !== accountId) {
+          // A sibling already displaced the pending save. Its own pair stays
+          // on disk, and the canceled save can no longer be adopted.
+          if (cancellation !== null) onDiscarded(cancellation);
+          if (file === null) {
+            captured.decision = { kind: "absent" };
+            return { outcome: "deleted", credentials: null, rejection: null };
+          }
           captured.decision = { kind: "kept", credentials: file };
           return { outcome: "superseded", credentials: file, rejection: null };
         }
@@ -1448,7 +1463,7 @@ export function createCredentialsMutationStore(
         const commit = await commitMutation({
           paths: commitPaths,
           op: "signOut",
-          target: { kind: "delete" },
+          target: { kind: "delete", undoTokenDigest: digestToken(file.token) },
           currentState: state,
         });
         if (commit.kind === "committed") {

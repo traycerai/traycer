@@ -98,14 +98,7 @@ export class DesktopAuthSession {
   // because A's display write looked newer.
   private latestTransitionGeneration = 0;
   private nextCredentialVersion = 0;
-  private readonly pendingCredentials = new Map<
-    number,
-    {
-      readonly credentialVersion: number;
-      readonly token: string;
-    }
-  >();
-  private readonly cancelledSets = new Set<number>();
+  private readonly pendingCredentials = new Map<number, number>();
   private readonly removedBearers = new Set<string>();
   private credentialEnd: DesktopCredentialEnd | null = null;
 
@@ -166,18 +159,8 @@ export class DesktopAuthSession {
     const credentialVersion = sameCommitted
       ? live.credentialVersion
       : (this.nextCredentialVersion += 1);
-    this.pendingCredentials.set(generation, {
-      credentialVersion,
-      token: snapshot.token ?? "",
-    });
+    this.pendingCredentials.set(generation, credentialVersion);
     return generation;
-  }
-
-  /** Cancels verification already in flight for a superseded save. */
-  fencePendingToken(token: string): void {
-    for (const [generation, pending] of this.pendingCredentials) {
-      if (pending.token === token) this.cancelledSets.add(generation);
-    }
   }
 
   /**
@@ -284,10 +267,7 @@ export class DesktopAuthSession {
     generation: number,
   ): boolean {
     const token = snapshot.token;
-    if (
-      this.cancelledSets.has(generation) ||
-      (token !== null && this.removedBearers.has(token))
-    ) {
+    if (token !== null && this.removedBearers.has(token)) {
       this.discardCredentialSet(generation);
       return false;
     }
@@ -317,10 +297,10 @@ export class DesktopAuthSession {
     verified: boolean,
     generation: number,
   ): void {
-    const pending = this.pendingCredentials.get(generation);
+    const pendingVersion = this.pendingCredentials.get(generation);
     this.pendingCredentials.delete(generation);
     const credentialVersion =
-      pending?.credentialVersion ??
+      pendingVersion ??
       (snapshot.credentialVersion > 0
         ? snapshot.credentialVersion
         : (this.nextCredentialVersion += 1));
@@ -358,7 +338,6 @@ export class DesktopAuthSession {
    */
   /** Drops a credential set that verification refused, before it can commit. */
   discardCredentialSet(generation: number): void {
-    this.cancelledSets.delete(generation);
     this.pendingCredentials.delete(generation);
   }
 

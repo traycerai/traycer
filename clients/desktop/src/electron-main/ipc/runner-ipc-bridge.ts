@@ -300,8 +300,6 @@ export interface IpcDesktopAuthSession {
    * `DesktopAuthSession.beginCredentialSet`.
    */
   beginCredentialSet(snapshot: DesktopAuthSessionSnapshot): number;
-  /** Fences one pending bearer. See `DesktopAuthSession.fencePendingToken`. */
-  fencePendingToken(token: string): void;
   fenceRemovedToken(token: string): void;
   /** Drops a set verification refused. See `DesktopAuthSession.discardCredentialSet`. */
   discardCredentialSet(generation: number): void;

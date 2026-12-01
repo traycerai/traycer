@@ -277,6 +277,8 @@ export function registerDesktopStateIpc(
     cancelledToken: string | null,
   ): Promise<void> => {
     bridge.authSession.fenceRemovedToken(token);
+    if (cancelledToken !== null)
+      bridge.authSession.fenceRemovedToken(cancelledToken);
     const live = bridge.authSession.get();
     const endingToken = live.profile?.userId === accountId ? live.token : null;
     return service.retireAccount({
