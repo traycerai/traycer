@@ -11,6 +11,7 @@ import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-di
 import { useHostQuery, useHostMutation } from "@/hooks/host/use-host-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLocalSnapshotClearStore } from "@/stores/settings/local-snapshot-clear-store";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { hostQueryKeys, snapshotsMutationKeys } from "@/lib/query-keys";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -20,6 +21,8 @@ const SNAPSHOTS_LOCAL_STORAGE_PARAMS = {};
 interface ClearLocalSnapshotsMutationContext {
   readonly hostId: string | null;
   readonly userId: string | null;
+  /** The preference clear the snapshot clear began after. */
+  readonly clearRevision: number;
 }
 
 /** The host's saved Undo snapshots and the one confirmed clear for them. */
@@ -85,6 +88,7 @@ function ClearFileEditSnapshotsRow(props: {
       onMutate: () => ({
         hostId: client === null ? null : client.getActiveHostId(),
         userId: currentUserId,
+        clearRevision: preferenceStorage.writeClearRevision(),
       }),
       onSuccess: (result, _variables, context) => {
         if (context.hostId !== null) {
@@ -102,7 +106,12 @@ function ClearFileEditSnapshotsRow(props: {
         if (context.hostId !== null && context.userId !== null) {
           useLocalSnapshotClearStore
             .getState()
-            .markCleared(context.userId, context.hostId, Date.now());
+            .markCleared(
+              context.userId,
+              context.hostId,
+              Date.now(),
+              context.clearRevision,
+            );
         }
         setConfirmOpen(false);
         toast.success("Cleared file edit snapshots", {

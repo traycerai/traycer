@@ -578,6 +578,7 @@ class ServiceBridge implements DesktopPreferenceBridge {
     this.removedKeys.push(request.id.key);
     const result = await this.service.removeItem({
       requestId: request.requestId,
+      clearRevision: 0,
       id: { key: request.id.key, accountId: request.id.accountId },
     });
     return {
@@ -605,6 +606,7 @@ class ServiceBridge implements DesktopPreferenceBridge {
     const result = await Promise.resolve(
       this.service.setClearTime({
         requestId: request.requestId,
+        clearRevision: 0,
         id: { key: request.id.key, accountId: request.id.accountId },
         version: request.version,
         scopeKey: request.scopeKey,
@@ -621,6 +623,7 @@ class ServiceBridge implements DesktopPreferenceBridge {
     const result = await Promise.resolve(
       this.service.markSeen({
         requestId: request.requestId,
+        clearRevision: 0,
         id: { key: request.id.key, accountId: request.id.accountId },
         version: request.version,
         markKey: request.markKey,
@@ -641,6 +644,7 @@ class ServiceBridge implements DesktopPreferenceBridge {
   setPins: DesktopPreferenceBridge["setPins"] = async (request) => {
     const result = await this.service.setPins({
       requestId: request.requestId,
+      clearRevision: 0,
       id: { key: request.id.key, accountId: request.id.accountId },
       version: request.version,
       changes: request.changes,
@@ -738,7 +742,7 @@ async function seedInstall(): Promise<void> {
   const clears = await import("@/stores/settings/local-snapshot-clear-store");
   clears.useLocalSnapshotClearStore
     .getState()
-    .markCleared("user-1", "host-1", CLEARED_AT);
+    .markCleared("user-1", "host-1", CLEARED_AT, 0);
 }
 
 async function readInstall(): Promise<SeededInstall> {
@@ -895,7 +899,9 @@ async function loadMemberWindow(): Promise<MemberWindow> {
         () => seenNow(viewer, host),
       ),
     markCleared: (user, host, at) => {
-      clears.useLocalSnapshotClearStore.getState().markCleared(user, host, at);
+      clears.useLocalSnapshotClearStore
+        .getState()
+        .markCleared(user, host, at, 0);
     },
     clearedAt: clearedNow,
     whenCleared: (user, host, at) =>
@@ -1179,6 +1185,7 @@ describe("desktop preference import", () => {
     const held = fs.holdNextWrite();
     const removal = service.removeItem({
       requestId: "preceding-turn",
+      clearRevision: 0,
       id: { key: LAYOUT_KEY, accountId: null },
     });
     await held.started;
@@ -1229,6 +1236,7 @@ describe("desktop preference import", () => {
     const held = fs.holdNextWrite();
     const removal = service.removeItem({
       requestId: "preceding-turn",
+      clearRevision: 0,
       id: { key: LAYOUT_KEY, accountId: null },
     });
     await held.started;
@@ -1403,6 +1411,7 @@ describe("desktop preference import", () => {
     await openWindow(earlier, new SaveGate());
     await earlier.removeItem({
       requestId: "earlier-delete",
+      clearRevision: 0,
       id: { key: HISTORY_KEY, accountId: null },
     });
     // A window which was closed for the delete can still report the old bucket.
@@ -2272,6 +2281,7 @@ describe("desktop preference import", () => {
     await expect(
       service.removeItem({
         requestId: "remove-newer-settings",
+        clearRevision: 0,
         id: { key: SETTINGS_KEY, accountId: null },
       }),
     ).rejects.toThrow(/cannot save retired keys/);
@@ -2442,6 +2452,7 @@ describe("desktop preference import", () => {
     await expect(
       service.removeItem({
         requestId: "delete-marked-layout",
+        clearRevision: 0,
         id: { key: LAYOUT_KEY, accountId: null },
       }),
     ).rejects.toThrow(/cannot save retired keys/);

@@ -211,6 +211,7 @@ describe("installed desktop account consumers", () => {
         admissionId: admission.admissionId,
         version: 1,
         changes: [{ surfaceKey: LANDING, hostId: "sibling-host" }],
+        clearRevision: 0,
       });
     });
     expect(useSurfaceHostSelectionStore.getState().selections[LANDING]).toBe(

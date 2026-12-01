@@ -159,6 +159,10 @@ import {
   systemDesktopStateClock,
 } from "../desktop-state/desktop-state-service";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state/desktop-state-routes";
+import {
+  nodeUndeliveredSendsFs,
+  UndeliveredSendsStore,
+} from "../desktop-state/undelivered-sends-store";
 import { QUIT_STATE_FLUSH_TIMEOUT_MS, QuitGate } from "./quit-gate";
 import { DesktopStateAdmissions } from "../desktop-state/desktop-state-admissions";
 import {
@@ -272,18 +276,18 @@ import { retireCompetingCliRegistrationWithContender } from "../host/launch-repa
 import { DESKTOP_APP_NAME } from "../../config";
 
 // Per-window fresh-snapshot query budget during `before-quit`. Each renderer,
-// on receiving `getFreshUnsyncedSnapshot`, first AWAITS its debounced per-window
+// on receiving `getFreshUnsyncedSnapshot`, first AWAITS its per-window
 // projection flush (open epic tabs / pane layout / drafts -> main's
-// `PerWindowState`) and only then replies. So by the time this query resolves,
-// main's per-window state - and thus the subsequent `desktopStateStore.flush()`
-// - already reflects the latest layout. 200ms comfortably covers the two local
-// IPC round-trips (projection `update`, then the fresh-snapshot reply) a
-// responsive renderer needs - they are same-machine calls over a small JSON
-// payload, typically well under ~20ms combined. It is deliberately NOT larger:
-// the ceiling exists to bound how long quit hangs when a renderer is frozen
-// (where no timeout would help), and the cached ambient snapshot is the
-// fail-safe fallback on timeout.
-const QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS = 200;
+// `PerWindowState`) and only then replies. Main applies a projected patch as
+// it arrives, so the `desktopStateStore.flush()` that follows writes the latest
+// layout whether or not the reply makes this budget. A flush that sends
+// something answers after main's write batch (at most 100ms) and one write
+// with two fsyncs (a few ms on a local disk), plus two local IPC round-trips
+// over a small JSON payload; 300ms leaves room for that. It is deliberately
+// NOT larger: the ceiling exists to bound how long quit hangs when a renderer
+// is frozen (where no timeout would help), and the cached ambient snapshot is
+// the fail-safe fallback on timeout.
+const QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS = 300;
 
 // How long the quit waits to learn whether a local host is running before it
 // asks what to do with it. A pid.json read and a loopback presence probe
@@ -743,6 +747,18 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   await draftImageStore.load().catch((error: unknown) => {
     log.warn("[draft-images] could not load the store", { error });
   });
+  const undeliveredSends = new UndeliveredSendsStore({
+    directory: join(app.getPath("userData"), DESKTOP_STATE_DIRECTORY_NAME),
+    fs: nodeUndeliveredSendsFs,
+    clock: systemDesktopStateClock,
+    logger: log,
+    ledger: desktopStateService,
+  });
+  undeliveredSends.load();
+  // A send not yet delivered keeps its images; unread or held, collection holds.
+  draftImageStore.registerPersistedImageRootSource(() =>
+    undeliveredSends.rootHashes(),
+  );
 
   const launchDisplay =
     readResolutionTestDisplay(process.env) ??
@@ -1083,6 +1099,10 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   });
   bridge.installDesktopState(desktopStateService, desktopStateAdmissions);
   bridge.installDraftImages(draftImageStore);
+  bridge.installUndeliveredSends(undeliveredSends);
+  bridge.disposeFns.push(() => {
+    undeliveredSends.dispose();
+  });
   // Before any window loads: the preload reads `localHostCapability`
   // synchronously at load.
   bridge.installHostLifecycle(hostLifecycle, localHostCapability);

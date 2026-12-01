@@ -26,6 +26,7 @@ const SEEN_KEY = "team-host-disclosure-seen";
 const CLEARS_KEY = "local-snapshot-clears";
 const PINS_KEY = "surface-host-selection";
 const HELD_IMPORT = "held-value";
+const BATCH_MS = 100;
 
 const routes: readonly DesktopStateRoute[] = [
   {
@@ -760,11 +761,13 @@ describe("DesktopStateService", () => {
     });
     expect(warningsFor(logger, LAYOUT_KEY)).toHaveLength(1);
 
-    await service.setItem({
-      requestId: "write-newer",
-      id: layoutId,
-      value: themeRecord("local-edit"),
-    });
+    await expect(
+      service.setItem({
+        requestId: "write-newer",
+        id: layoutId,
+        value: themeRecord("local-edit"),
+      }),
+    ).rejects.toThrow(/cannot be saved this launch/);
     await service.flush();
     await advanceSettled(clock, fs, 100);
     expect(await readFile(join(dir, "layout.json"), "utf8")).toBe(bytes);
@@ -924,12 +927,14 @@ describe("DesktopStateService", () => {
     const id: DesktopStateRecordId = { key: PINS_KEY, accountId };
     await service.setPins({
       requestId: "window-a",
+      clearRevision: 0,
       id,
       version: 3,
       changes: [{ surfaceKey: "composer", hostId: "host-a" }],
     });
     await service.setPins({
       requestId: "window-b",
+      clearRevision: 0,
       id,
       version: 3,
       changes: [{ surfaceKey: "terminal", hostId: "host-b" }],
@@ -1063,6 +1068,7 @@ describe("DesktopStateService", () => {
     const held = await hold.wait();
     const removedPromise = service.removeItem({
       requestId: "remove-import",
+      clearRevision: 0,
       id: layoutId,
     });
     held.finish(null);
@@ -1108,6 +1114,7 @@ describe("DesktopStateService", () => {
     clock.advance(100);
     const removedPromise = service.removeItem({
       requestId: "remove-layout",
+      clearRevision: 0,
       id: layoutId,
     });
     const afterPromise = service.setItem({
@@ -1383,6 +1390,7 @@ describe("DesktopStateService", () => {
     await expect(
       blockedImport.service.removeItem({
         requestId: "remove-ledger-fails",
+        clearRevision: 0,
         id: layoutId,
       }),
     ).rejects.toThrow(/retired keys/);
@@ -1417,6 +1425,7 @@ describe("DesktopStateService", () => {
     await expect(
       unlinkHarness.service.removeItem({
         requestId: "remove-unlink-fails",
+        clearRevision: 0,
         id: layoutId,
       }),
     ).rejects.toThrow(/could not delete/);
@@ -1439,15 +1448,18 @@ describe("DesktopStateService", () => {
     await newer.service.load();
     const removed = await newer.service.removeItem({
       requestId: "remove-newer",
+      clearRevision: 0,
       id: layoutId,
     });
     expect(removed.removeLocalStorage).toBe(true);
     expect(await readFile(join(dir, "layout.json"), "utf8")).toBe(bytes);
-    await newer.service.setItem({
-      requestId: "rewrite-newer",
-      id: layoutId,
-      value: themeRecord("should-not-replace"),
-    });
+    await expect(
+      newer.service.setItem({
+        requestId: "rewrite-newer",
+        id: layoutId,
+        value: themeRecord("should-not-replace"),
+      }),
+    ).rejects.toThrow(/cannot be saved this launch/);
     await newer.service.flush();
     expect(await readFile(join(dir, "layout.json"), "utf8")).toBe(bytes);
   });
@@ -1472,6 +1484,7 @@ describe("DesktopStateService", () => {
     const held = await hold.wait();
     const removed = service.removeItem({
       requestId: "remove-during-clear",
+      clearRevision: 0,
       id: seenId,
     });
     const written = service.setItem({
@@ -1614,6 +1627,7 @@ describe("DesktopStateService", () => {
     await expect(
       service.removeItem({
         requestId: "remove-still-allowed",
+        clearRevision: 0,
         id: layoutId,
       }),
     ).resolves.toMatchObject({ removeLocalStorage: true });
@@ -1627,6 +1641,7 @@ describe("DesktopStateService", () => {
     await service.load();
     await service.setPins({
       requestId: "pins-unlisted",
+      clearRevision: 0,
       id: { key: PINS_KEY, accountId: "acct-unlisted" },
       version: 3,
       changes: [{ surfaceKey: "composer", hostId: "host-a" }],
@@ -1644,6 +1659,7 @@ describe("DesktopStateService", () => {
     await scanEmpty(service);
     await service.markSeen({
       requestId: "seen-old",
+      clearRevision: 0,
       id: seenId,
       version: 1,
       markKey: "old",
@@ -1651,6 +1667,7 @@ describe("DesktopStateService", () => {
     });
     const kept = await service.markSeen({
       requestId: "seen-mid",
+      clearRevision: 0,
       id: seenId,
       version: 1,
       markKey: "mid",
@@ -1658,6 +1675,7 @@ describe("DesktopStateService", () => {
     });
     const dropped = await service.markSeen({
       requestId: "seen-older",
+      clearRevision: 0,
       id: seenId,
       version: 1,
       markKey: "older",
@@ -1671,6 +1689,7 @@ describe("DesktopStateService", () => {
 
     const evicted = await service.markSeen({
       requestId: "seen-new",
+      clearRevision: 0,
       id: seenId,
       version: 1,
       markKey: "new",
@@ -1688,6 +1707,7 @@ describe("DesktopStateService", () => {
     await scanEmpty(service);
     await service.markSeen({
       requestId: "seen-tie-old",
+      clearRevision: 0,
       id: seenId,
       version: 1,
       markKey: "old",
@@ -1695,6 +1715,7 @@ describe("DesktopStateService", () => {
     });
     await service.markSeen({
       requestId: "seen-tie-mid",
+      clearRevision: 0,
       id: seenId,
       version: 1,
       markKey: "mid",
@@ -1702,6 +1723,7 @@ describe("DesktopStateService", () => {
     });
     const tied = await service.markSeen({
       requestId: "seen-tie-new",
+      clearRevision: 0,
       id: seenId,
       version: 1,
       markKey: "tied",
@@ -2006,6 +2028,7 @@ describe("DesktopStateService", () => {
         await expect(
           service.removeItem({
             requestId: "remove-unlisted",
+            clearRevision: 0,
             id: { key: PINS_KEY, accountId: "account-a" },
           }),
         ).rejects.toThrow(/could not delete/);
@@ -2284,9 +2307,12 @@ describe("DesktopStateService", () => {
     const control = new FsControl();
     const first = start(dir, control);
     await first.service.load();
-    await first.service.clear({ requestId: "clear-before-hold" });
+    const cleared = await first.service.clear({
+      requestId: "clear-before-hold",
+    });
     await first.service.markSeen({
       requestId: "before-hold",
+      clearRevision: cleared.revision,
       id: seenId,
       version: 1,
       markKey: "before",
@@ -2307,6 +2333,7 @@ describe("DesktopStateService", () => {
     expect(held.localStorageKeys).toEqual([]);
     await blocked.service.markSeen({
       requestId: "held-edit",
+      clearRevision: 0,
       id: seenId,
       version: 1,
       markKey: "after",
@@ -2501,6 +2528,7 @@ describe("DesktopStateService", () => {
     await expect(
       newer.service.removeItem({
         requestId: "remove-newer-ledger",
+        clearRevision: 0,
         id: layoutId,
       }),
     ).rejects.toThrow(/cannot save retired keys/);
@@ -2549,6 +2577,7 @@ describe("DesktopStateService", () => {
     await expect(
       unreadable.service.removeItem({
         requestId: "remove-unreadable-ledger",
+        clearRevision: 0,
         id: layoutId,
       }),
     ).rejects.toThrow(/cannot save retired keys/);
@@ -2588,6 +2617,7 @@ describe("DesktopStateService", () => {
     await expect(
       syncing.service.removeItem({
         requestId: "remove-sync-after-unlink",
+        clearRevision: 0,
         id: layoutId,
       }),
     ).rejects.toThrow(/could not delete/);
@@ -2870,6 +2900,7 @@ describe("DesktopStateService", () => {
     await expect(
       first.service.removeItem({
         requestId: "remove-rejects",
+        clearRevision: 0,
         id: layoutId,
       }),
     ).rejects.toThrow(/could not delete/);
@@ -3005,6 +3036,7 @@ describe("DesktopStateService", () => {
     });
     await service.removeItem({
       requestId: "remove-before-batch",
+      clearRevision: 0,
       id: layoutId,
     });
     const writesAfterRemove = fs.layoutWrites;
@@ -3026,6 +3058,7 @@ describe("DesktopStateService", () => {
     failWrite = false;
     await service.removeItem({
       requestId: "remove-before-retry",
+      clearRevision: 0,
       id: layoutId,
     });
     await service.flush();
@@ -3141,6 +3174,7 @@ describe("DesktopStateService", () => {
 
     const removing = service.removeItem({
       requestId: "remove-local-only",
+      clearRevision: 0,
       id: layoutId,
     });
     await expect(removing).resolves.toMatchObject({
@@ -3298,6 +3332,7 @@ describe("DesktopStateService", () => {
     const id: DesktopStateRecordId = { key: PINS_KEY, accountId };
     await service.setPins({
       requestId: "later-bucket-edit",
+      clearRevision: 0,
       id,
       version: 3,
       changes: [{ surfaceKey: "composer", hostId: "host-new" }],
@@ -3328,6 +3363,7 @@ describe("DesktopStateService", () => {
     expect(await directoryHasText(dir, "host-new")).toBe(false);
     const served = await restarted.service.setPins({
       requestId: "served-after-restart",
+      clearRevision: 0,
       id,
       version: 3,
       changes: [{ surfaceKey: "terminal", hostId: "host-other" }],
@@ -3418,6 +3454,7 @@ describe("DesktopStateService", () => {
     await expect(
       service.removeItem({
         requestId: "remove-ledger-fails",
+        clearRevision: 0,
         id: layoutId,
       }),
     ).rejects.toThrow(/retired keys/);
@@ -3515,7 +3552,7 @@ describe("DesktopStateService", () => {
     expect(await directoryHasText(dir, asideBody)).toBe(false);
   });
 
-  it("an edit of an undiscovered account bucket stays in memory through a clear and is absent after a reopen", async () => {
+  it("holds an edit of an undiscovered account bucket until its file is read by name, and a clear refuses the held one", async () => {
     const dir = requireDirectory();
     const accountId = "acct-memory";
     const control = new FsControl();
@@ -3525,36 +3562,46 @@ describe("DesktopStateService", () => {
       if (listings === 1) return errno("EIO");
       return null;
     };
-    const { clock, fs, service } = start(dir, control);
+    const { service } = start(dir, control);
     await service.load();
     const id: DesktopStateRecordId = { key: PINS_KEY, accountId };
-    await service.setPins({
+    const beforeClear = await service.setPins({
       requestId: "pins-before-clear",
       id,
       version: 3,
       changes: [{ surfaceKey: "composer", hostId: "host-before-clear" }],
+      clearRevision: 0,
     });
-    await service.clear({ requestId: "clear-undiscovered" });
-    const edited = await service.setPins({
+    expect(beforeClear.outcome).toBe("held");
+    const cleared = await service.clear({ requestId: "clear-undiscovered" });
+    expect(
+      await service.awaitDurable({ requestId: "pins-before-clear" }),
+    ).toMatchObject({ outcome: "refused" });
+    const afterClear = await service.setPins({
       requestId: "pins-after-clear",
       id,
       version: 3,
       changes: [{ surfaceKey: "composer", hostId: "host-after-clear" }],
+      clearRevision: cleared.revision,
     });
-    expect(edited.record.value).toEqual(pinRecord("host-after-clear"));
-    expect(await shownPins(service, "memory-after-clear", accountId)).toEqual(
+    expect(afterClear).toMatchObject({
+      outcome: "held",
+      record: { value: null },
+    });
+    expect(await shownPins(service, "read-by-name", accountId)).toEqual(
       pinRecord("host-after-clear"),
     );
 
     await service.flush();
-    await advanceSettled(clock, fs, 100);
-
+    expect(
+      await service.awaitDurable({ requestId: "pins-after-clear" }),
+    ).toMatchObject({ outcome: "durable" });
     const restarted = start(dir, new FsControl());
     await restarted.service.load();
     expect(
       await shownPins(restarted.service, "reopen-undiscovered", accountId),
-    ).toBeNull();
-    expect(await directoryHasText(dir, "host-after-clear")).toBe(false);
+    ).toEqual(pinRecord("host-after-clear"));
+    expect(await directoryHasText(dir, "host-before-clear")).toBe(false);
   });
 
   it("isDrained is true when idle, false while a write is held, and true again after it lands", async () => {
@@ -3617,6 +3664,7 @@ describe("DesktopStateService", () => {
     await expect(
       blocked.service.removeItem({
         requestId: "remove-while-ledger-unreadable",
+        clearRevision: 0,
         id: layoutId,
       }),
     ).rejects.toThrow(/cannot save retired keys/);
@@ -3685,9 +3733,12 @@ describe("DesktopStateService", () => {
     expect(await fileExists(join(dir, `${stem}.json`))).toBe(false);
     expect(await retiredKeys(dir)).toEqual([`${PINS_KEY}@${hash}`]);
 
-    await service.clear({ requestId: "clear-before-account-write" });
+    const cleared = await service.clear({
+      requestId: "clear-before-account-write",
+    });
     await service.setPins({
       requestId: "account-write-after-clear",
+      clearRevision: cleared.revision,
       id: { key: PINS_KEY, accountId },
       version: 3,
       changes: [{ surfaceKey: "composer", hostId: "host-after-clear" }],
@@ -3724,6 +3775,7 @@ describe("DesktopStateService", () => {
     await expect(
       service.removeItem({
         requestId: "delete-while-unreadable",
+        clearRevision: 0,
         id: layoutId,
       }),
     ).rejects.toThrow(/cannot save retired keys/);
@@ -3750,5 +3802,245 @@ describe("DesktopStateService", () => {
     expect(snapshot.retiredKeys).toContain(LAYOUT_KEY);
     expect(snapshot.records[LAYOUT_KEY].value).toBeNull();
     expect(snapshot.localStorageKeys).not.toContain(LAYOUT_KEY);
+  });
+
+  describe("durability of an answered write", () => {
+    /** Reads whether `promise` has settled by the time it is asked. */
+    function settlement(promise: Promise<unknown>): () => boolean {
+      let settled = false;
+      const mark = (): void => {
+        settled = true;
+      };
+      void promise.then(mark, mark);
+      return () => settled;
+    }
+
+    async function reopenedLayout(
+      dir: string,
+    ): Promise<DesktopStateRecordValue | null> {
+      const reopened = start(dir, new FsControl());
+      const snapshot = await reopened.service.open({
+        requestId: "reopen-layout",
+        importReport: { kind: "failed" },
+      });
+      return snapshot.records[LAYOUT_KEY]?.value ?? null;
+    }
+
+    it("answers a write applied at once, and awaitDurable answers durable only once the rename lands", async () => {
+      const dir = requireDirectory();
+      await writeMarkedStore(dir, "layout", 1, themeRecord("on-disk"));
+      const control = new FsControl();
+      const hold = holdFirstWrite(control, isLayoutTemp);
+      const { clock, service } = start(dir, control);
+      await service.load();
+
+      const answer = await service.setItem({
+        requestId: "applied-not-saved",
+        id: layoutId,
+        value: themeRecord("edited"),
+      });
+      expect(answer).toMatchObject({
+        outcome: "applied",
+        record: { value: themeRecord("edited") },
+      });
+      const durable = service.awaitDurable({
+        requestId: "applied-not-saved",
+      });
+      const durableSettled = settlement(durable);
+      clock.advance(BATCH_MS);
+      const held = await hold.wait();
+      // Main stops here: the answered edit was never on disk.
+      expect(await reopenedLayout(dir)).toEqual(themeRecord("on-disk"));
+      expect(durableSettled()).toBe(false);
+
+      held.finish(null);
+      await expect(durable).resolves.toMatchObject({
+        outcome: "durable",
+        record: { value: themeRecord("edited") },
+      });
+      expect(await reopenedLayout(dir)).toEqual(themeRecord("edited"));
+    });
+
+    it("answers owed while a failed write is retried, then durable once the retry lands", async () => {
+      const dir = requireDirectory();
+      await writeMarkedStore(dir, "layout", 1, themeRecord("on-disk"));
+      const control = new FsControl();
+      let failures = 1;
+      control.writeFileError = (path) => {
+        if (!isLayoutTemp(path) || failures === 0) return null;
+        failures -= 1;
+        return errno("ENOSPC");
+      };
+      const { clock, fs, service } = start(dir, control);
+      await service.load();
+      await service.setItem({
+        requestId: "owed-write",
+        id: layoutId,
+        value: themeRecord("after-full-disk"),
+      });
+      const waiting = service.awaitDurable({ requestId: "owed-write" });
+      await advanceSettled(clock, fs, BATCH_MS);
+
+      await expect(waiting).resolves.toMatchObject({ outcome: "owed" });
+      await expect(
+        service.awaitDurable({ requestId: "owed-write" }),
+      ).resolves.toMatchObject({ outcome: "owed" });
+      expect(await reopenedLayout(dir)).toEqual(themeRecord("on-disk"));
+
+      await advanceSettled(clock, fs, 1_000);
+      await expect(
+        service.awaitDurable({ requestId: "owed-write" }),
+      ).resolves.toMatchObject({ outcome: "durable" });
+      expect(await reopenedLayout(dir)).toEqual(themeRecord("after-full-disk"));
+      await expect(
+        service.awaitDurable({ requestId: "never-sent" }),
+      ).resolves.toEqual({ requestId: "never-sent", outcome: "unknown" });
+    });
+
+    it("holds an edit of a record whose read failed, rereads it, and lands the edit on the record it read", async () => {
+      const dir = requireDirectory();
+      await writeMarkedStore(dir, "team-host-disclosure-seen", 1, {
+        version: 1,
+        state: { seen: { "mark-on-disk": 1 } },
+      });
+      const control = new FsControl();
+      let failRead = true;
+      control.readFileError = (path) =>
+        failRead && basename(path) === "team-host-disclosure-seen.json"
+          ? errno("EIO")
+          : null;
+      const { clock, fs, service } = start(dir, control);
+      await service.load();
+      const changes = listen(service);
+
+      const marked = await service.markSeen({
+        requestId: "mark-while-unread",
+        id: seenId,
+        version: 1,
+        markKey: "mark-new",
+        seenAt: 2,
+        clearRevision: 0,
+      });
+      expect(marked).toMatchObject({
+        outcome: "held",
+        record: { value: null },
+      });
+      const confirmed = await service.saveConfirmed({
+        requestId: "confirm-while-unread",
+        id: seenId,
+        value: { version: 1, state: { seen: {} } },
+        baseRevision: 0,
+      });
+      expect(confirmed.saved).toBe(false);
+
+      failRead = false;
+      await advanceSettled(clock, fs, 1_000);
+      const both = {
+        version: 1,
+        state: { seen: { "mark-on-disk": 1, "mark-new": 2 } },
+      };
+      expect(
+        changes.find(
+          (change) =>
+            change.kind === "record" &&
+            change.requestId === "mark-while-unread",
+        ),
+      ).toMatchObject({
+        applied: { outcome: "applied" },
+        record: { value: both },
+      });
+      await expect(
+        service.awaitDurable({ requestId: "mark-while-unread" }),
+      ).resolves.toMatchObject({ outcome: "durable" });
+
+      const reopened = start(dir, new FsControl());
+      const snapshot = await reopened.service.open({
+        requestId: "reopen-seen",
+        importReport: { kind: "failed" },
+      });
+      expect(snapshot.records[SEEN_KEY]?.value).toEqual(both);
+    });
+
+    it("imports the Local Storage value of a record whose reread finds no file", async () => {
+      const dir = requireDirectory();
+      const local = themeRecord("from-local-storage");
+      const control = new FsControl();
+      let failRead = true;
+      control.readFileError = (path) =>
+        failRead && basename(path) === "layout.json" ? errno("EIO") : null;
+      const { clock, fs, service } = start(dir, control);
+      await service.load();
+      const opened = await service.open({
+        requestId: "open-while-unread",
+        importReport: {
+          kind: "complete",
+          values: { [LAYOUT_KEY]: JSON.stringify(local) },
+        },
+      });
+      expect(opened.records[LAYOUT_KEY]?.value).toBeNull();
+
+      failRead = false;
+      await advanceSettled(clock, fs, 1_000);
+      expect(await fileImported(join(dir, "layout.json"))).toBe(true);
+      expect(await reopenedLayout(dir)).toEqual(local);
+    });
+
+    it("refuses member writes and a delete made before a clear, and keeps what was written after it", async () => {
+      const dir = requireDirectory();
+      const { clock, fs, service } = start(dir, new FsControl());
+      await service.load();
+      await scanEmpty(service);
+      const cleared = await service.clear({ requestId: "clear-first" });
+      const fresh = themeRecord("after-clear");
+      await service.setItem({
+        requestId: "fresh-after-clear",
+        id: layoutId,
+        value: fresh,
+        clearRevision: cleared.revision,
+      });
+
+      const lateMark = await service.markSeen({
+        requestId: "late-mark",
+        id: seenId,
+        version: 1,
+        markKey: "before-clear",
+        seenAt: 1,
+        clearRevision: 0,
+      });
+      const lateTime = await service.setClearTime({
+        requestId: "late-clear-time",
+        id: { key: CLEARS_KEY, accountId: null },
+        version: 1,
+        scopeKey: "user::host",
+        clearedAt: 1,
+        clearRevision: 0,
+      });
+      const lateDelete = await service.removeItem({
+        requestId: "late-delete",
+        id: layoutId,
+        clearRevision: 0,
+      });
+      for (const answer of [lateMark, lateTime]) {
+        expect(answer).toMatchObject({
+          outcome: "refused",
+          refusal: "lifetime",
+        });
+      }
+      expect(lateDelete).toMatchObject({
+        refused: "lifetime",
+        record: { value: fresh },
+      });
+      await advanceSettled(clock, fs, BATCH_MS);
+      await service.flush();
+
+      const reopened = start(dir, new FsControl());
+      const snapshot = await reopened.service.open({
+        requestId: "reopen-after-clear",
+        importReport: { kind: "failed" },
+      });
+      expect(snapshot.records[LAYOUT_KEY]?.value).toEqual(fresh);
+      expect(snapshot.records[SEEN_KEY]?.value).toBeNull();
+      expect(snapshot.records[CLEARS_KEY]?.value).toBeNull();
+    });
   });
 });

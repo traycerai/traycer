@@ -18,7 +18,16 @@ export const LOCAL_SNAPSHOT_CLEAR_PERSIST_KEY = persistKey(
 
 interface LocalSnapshotClearState {
   readonly clearedAtByScope: Readonly<Record<string, number>>;
-  markCleared: (userId: string, hostId: string, clearedAt: number) => void;
+  /**
+   * `clearRevision`: `preferenceStorage.writeClearRevision()` when the clear
+   * began. A time from before a later reset of the preferences is dropped.
+   */
+  markCleared: (
+    userId: string,
+    hostId: string,
+    clearedAt: number,
+    clearRevision: number,
+  ) => void;
 }
 
 type PersistedLocalSnapshotClearState = Pick<
@@ -30,9 +39,10 @@ export const useLocalSnapshotClearStore = create<LocalSnapshotClearState>()(
   persist(
     (set, get) => ({
       clearedAtByScope: {},
-      markCleared: (userId, hostId, clearedAt) => {
+      markCleared: (userId, hostId, clearedAt, clearRevision) => {
         const key = localSnapshotClearScopeKey(userId, hostId);
         if ((get().clearedAtByScope[key] ?? null) === clearedAt) return;
+        if (clearRevision < preferenceStorage.writeClearRevision()) return;
         // The marker is in memory before the write, so a write that throws
         // (a full Local Storage) still hides the cleared snapshots here.
         set((state) => ({
@@ -45,6 +55,7 @@ export const useLocalSnapshotClearStore = create<LocalSnapshotClearState>()(
           version: CURRENT_PERSIST_VERSION,
           scopeKey: key,
           clearedAt,
+          clearRevision,
         });
       },
     }),
