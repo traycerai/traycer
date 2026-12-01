@@ -1,3 +1,8 @@
+import {
+  applyAccountWrite,
+  captureAccountWriteLifetime,
+  type AccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { stageProviderForShape } from "@/lib/sandboxes/sandbox-stage-model";
 import { sandboxReadinessContext } from "@/lib/sandboxes/sandbox-readiness";
@@ -147,6 +152,7 @@ const running = new Map<string, string>();
 interface SandboxSession {
   readonly userId: string | null;
   readonly sessionGeneration: number;
+  readonly lifetime: AccountWriteLifetime;
 }
 
 function sandboxSessionCurrent(
@@ -211,6 +217,7 @@ export async function runStagedSandbox(
   }
   const session: SandboxSession = {
     userId: signedInUserId(),
+    lifetime: captureAccountWriteLifetime(),
     sessionGeneration: deps.auth.getSandboxSessionGeneration(),
   };
   const clientRequestId = useStagedSandboxStore
@@ -273,7 +280,13 @@ async function drivePreparedRun(
     });
   }
   await settle(
-    { surfaceKey, clientRequestId, started, deps },
+    {
+      surfaceKey,
+      clientRequestId,
+      started,
+      deps,
+      lifetime: run.session.lifetime,
+    },
     stage.target.kind === "existing" ? deps.now() : budgetFrom,
     prepared.budgetMs,
   );
@@ -831,6 +844,7 @@ export function createErrorNeedsFreshKey(error: Error): boolean {
 }
 
 interface SandboxSettlement {
+  readonly lifetime: AccountWriteLifetime;
   readonly surfaceKey: string;
   readonly clientRequestId: string;
   readonly started: StartedSandbox;
@@ -954,7 +968,7 @@ async function settleSettings(
   )
     return "waiting";
   report(surfaceKey, "delivering", deps.now());
-  handOff(surfaceKey, started.hostId, deps.windowSurfaceKey());
+  handOff(surfaceKey, started.hostId, deps.windowSurfaceKey(), input.lifetime);
   return "finished";
 }
 
@@ -1067,10 +1081,13 @@ function handOff(
   surfaceKey: string,
   hostId: string,
   windowSurfaceKey: string,
+  lifetime: AccountWriteLifetime,
 ): void {
   const pinKey = stagedSandboxPinSurfaceKey(surfaceKey, windowSurfaceKey);
   markStagedSandboxInUse(surfaceKey, hostId);
-  useSurfaceHostSelectionStore.getState().setSelection(pinKey, hostId);
+  applyAccountWrite(lifetime, () => {
+    useSurfaceHostSelectionStore.getState().setSelection(pinKey, hostId);
+  });
   const stage = readStagedSandbox(surfaceKey);
   if (
     stage !== null &&

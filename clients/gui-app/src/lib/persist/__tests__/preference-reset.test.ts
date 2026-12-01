@@ -154,23 +154,36 @@ async function openPreferences(bridge: ScriptedBridge): Promise<void> {
   await preferences.openDesktopPreferences(bridge);
 }
 
-async function untilHydrated(hasHydrated: () => boolean): Promise<void> {
-  for (let step = 0; step < 20; step += 1) {
-    if (hasHydrated()) return;
-    await Promise.resolve();
-  }
-  throw new Error("the store did not hydrate");
+async function untilHydrated(
+  hasHydrated: () => boolean,
+  onFinishHydration: (listener: () => void) => () => void,
+): Promise<void> {
+  if (hasHydrated()) return;
+  await new Promise<void>((resolve) => {
+    let unsubscribe = (): void => undefined;
+    const finish = (): void => {
+      unsubscribe();
+      resolve();
+    };
+    unsubscribe = onFinishHydration(finish);
+    if (hasHydrated()) finish();
+  });
 }
 
 async function untilTheme(theme: string): Promise<void> {
   const settings = await import("@/stores/settings/settings-store");
-  for (let step = 0; step < 20; step += 1) {
-    if (settings.useSettingsStore.getState().theme === theme) return;
-    await Promise.resolve();
-  }
-  throw new Error(
-    `settings theme stayed ${settings.useSettingsStore.getState().theme}`,
-  );
+  const store = settings.useSettingsStore;
+  if (store.getState().theme === theme) return;
+  await new Promise<void>((resolve) => {
+    let unsubscribe = (): void => undefined;
+    const check = (): void => {
+      if (store.getState().theme !== theme) return;
+      unsubscribe();
+      resolve();
+    };
+    unsubscribe = store.subscribe(check);
+    check();
+  });
 }
 
 function lastSettingsState(bridge: ScriptedBridge): Record<string, unknown> {
@@ -208,7 +221,11 @@ describe("preference reset", () => {
     );
     await openPreferences(bridge);
     const settings = await import("@/stores/settings/settings-store");
-    await untilHydrated(() => settings.useSettingsStore.persist.hasHydrated());
+    await untilHydrated(
+      () => settings.useSettingsStore.persist.hasHydrated(),
+      (listener) =>
+        settings.useSettingsStore.persist.onFinishHydration(listener),
+    );
     expect(settings.useSettingsStore.getState().theme).toBe("dark");
     expect(settings.useSettingsStore.getState().showGreeting).toBe(false);
     expect(settings.useSettingsStore.getState().workspaceFileWordWrap).toBe(
@@ -289,7 +306,11 @@ describe("preference reset", () => {
     ];
     await openPreferences(bridge);
     const settings = await import("@/stores/settings/settings-store");
-    await untilHydrated(() => settings.useSettingsStore.persist.hasHydrated());
+    await untilHydrated(
+      () => settings.useSettingsStore.persist.hasHydrated(),
+      (listener) =>
+        settings.useSettingsStore.persist.onFinishHydration(listener),
+    );
     expect(settings.useSettingsStore.getState().theme).toBe("system");
     expect(window.localStorage.getItem(LAYOUT_KEY)).toBeNull();
     expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
@@ -304,7 +325,10 @@ describe("preference reset", () => {
     bridge.rejectRemoves = true;
     await openPreferences(bridge);
     const layout = await import("@/stores/layout/layout-store");
-    await untilHydrated(() => layout.useLayoutStore.persist.hasHydrated());
+    await untilHydrated(
+      () => layout.useLayoutStore.persist.hasHydrated(),
+      (listener) => layout.useLayoutStore.persist.onFinishHydration(listener),
+    );
     const storage = layout.useLayoutStore.persist.getOptions().storage;
     if (storage === undefined) throw new Error("layout store has no storage");
     storage.removeItem(LAYOUT_KEY);

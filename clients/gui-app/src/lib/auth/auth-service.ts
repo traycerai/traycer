@@ -204,6 +204,7 @@ import {
 import type {
   DesktopAccountRetirement,
   DesktopAuthAttempt,
+  DesktopProvisionalAvatar,
   DesktopAuthPresentation,
   DesktopCredentialEnd,
 } from "@/lib/windows/types";
@@ -389,6 +390,7 @@ export interface AuthSessionSnapshot {
    */
   readonly signedOutCause: SignedOutCause | null;
   readonly credentialEnd?: DesktopCredentialEnd;
+  readonly desktopAvatar?: DesktopProvisionalAvatar | null;
 }
 
 /**
@@ -783,7 +785,6 @@ export class AuthService
     new Set<AuthSessionSnapshotListener>();
   private localPreferenceAccount: AccountPreferenceTarget | null = null;
   /** Status to restore when a relayed attempt fails over a live session. */
-  private presentationReturn: AuthStatus | null = null;
   private relayedAttempt: DesktopAuthAttempt | null = null;
   /**
    * The sign-in save still in flight, plus the pair it displaced. Sign-out
@@ -793,9 +794,11 @@ export class AuthService
     readonly token: string;
     readonly accountId: string;
   } | null = null;
-  /** Last committed signed-in projection, for a joiner whose store was cleared. */
+  /** Account presentation to resume when a sign-in attempt ends. */
   private committedPresentation: {
+    readonly status: "signed-in" | "unverified";
     readonly profile: AuthProfile;
+    readonly desktopAvatar?: null;
     readonly contextMetadata: AuthContextMetadata;
     readonly shareableTeams: ReadonlyArray<EpicShareableTeam>;
   } | null = null;
@@ -1243,13 +1246,18 @@ export class AuthService
     }
     if (snapshot.status === "unverified") {
       if (holdsDiscardedToken) this.clearUiSession();
-      if (this.currentBearer === null && this.activeAttempt === null) {
+      if (
+        this.activeAttempt === null &&
+        (this.currentBearer === null ||
+          (this.currentBearer === snapshot.token &&
+            snapshot.desktopAvatar !== undefined))
+      ) {
         const { userId, userName, email } = snapshot.profile;
         this.applyUnverifiedSession({
           token: snapshot.token,
           user: { id: userId, name: userName, email },
+          desktopAvatar: snapshot.desktopAvatar,
         });
-        if (this.relayedAttempt !== null) this.startRelayedAttempt();
         this.scheduleSessionRecovery("desktop-local-session");
       }
       return;
@@ -1290,9 +1298,6 @@ export class AuthService
     }
 
     this.applySignedIn(inboundToken, outcome.user, snapshot.profile);
-    if (this.relayedAttempt !== null && this.activeAttempt === null) {
-      this.startRelayedAttempt();
-    }
   }
 
   private async ingestTerminalCredentialEnd(
@@ -1817,7 +1822,11 @@ export class AuthService
       // hold the local plane rather than tearing it down mid-use. The error
       // copy is what tells them to sign in again.
       this.setLastError(AUTH_ERROR_SESSION_EXPIRED);
-      this.applyUnverifiedSession({ token: pair.token, user: stored.user });
+      this.applyUnverifiedSession({
+        token: pair.token,
+        user: stored.user,
+        desktopAvatar: null,
+      });
       this.setSessionRecoveryTerminallyRejected("session-rejected");
       this.settleSessionRecovery("rotated-pair-rejected");
       return;
@@ -1871,7 +1880,7 @@ export class AuthService
           refreshRejectionRevocation(rejection) === "user-epoch"
             ? stored.token
             : null;
-        this.applyUnverifiedSession(stored);
+        this.applyUnverifiedSession({ ...stored, desktopAvatar: null });
         this.setSessionRecoveryTerminallyRejected("session-rejected");
         this.settleSessionRecovery("refresh-rejected-credential");
         return;
@@ -1897,7 +1906,7 @@ export class AuthService
         // both of which were keyed on `signed-out` until this arm started
         // holding.
         this.setLastError(AUTH_ERROR_ACCOUNT_UNAVAILABLE);
-        this.applyUnverifiedSession(stored);
+        this.applyUnverifiedSession({ ...stored, desktopAvatar: null });
         this.setSessionRecoveryTerminallyRejected("account-unavailable");
         this.settleSessionRecovery(outcome);
         return;
@@ -2656,19 +2665,38 @@ export class AuthService
     if (
       committed === null ||
       this.currentBearer === null ||
-      this.currentProfile === null
+      this.currentProfile?.userId !== committed.profile.userId
     ) {
       return false;
     }
-    this.presentationReturn = null;
-    useAuthStore
-      .getState()
-      .setSignedIn(
+    const state = useAuthStore.getState();
+    if (committed.status === "unverified") {
+      state.setUnverifiedSession(committed.profile, committed.contextMetadata);
+      this.noteHostRefusedHeldBearer();
+    } else {
+      state.setSignedIn(
         committed.profile,
         committed.contextMetadata,
         committed.shareableTeams,
       );
+    }
     return true;
+  }
+
+  private projectSignedInPresentation(
+    profile: AuthProfile,
+    contextMetadata: AuthContextMetadata,
+    shareableTeams: ReadonlyArray<EpicShareableTeam>,
+  ): void {
+    this.committedPresentation = {
+      status: "signed-in",
+      profile,
+      contextMetadata,
+      shareableTeams,
+    };
+    useAuthStore
+      .getState()
+      .setSignedIn(profile, contextMetadata, shareableTeams);
   }
 
   /**
@@ -2699,6 +2727,9 @@ export class AuthService
       status: state.status,
       token: this.currentBearer,
       profile: this.currentProfile,
+      ...(this.committedPresentation?.desktopAvatar === null
+        ? { desktopAvatar: null }
+        : {}),
       contextMetadata: state.contextMetadata,
       signedOutCause:
         state.status === "signed-out" ? state.signedOutCause : null,
@@ -2782,31 +2813,17 @@ export class AuthService
   private startRelayedAttempt(): void {
     const state = useAuthStore.getState();
     if (state.status === "signing-in") return;
-    this.presentationReturn = state.status;
     state.setSigningIn("device");
   }
 
-  private endRelayedAttempt(): void {
-    const back = this.presentationReturn;
-    this.presentationReturn = null;
-    const state = useAuthStore.getState();
-    if (state.status !== "signing-in") return;
-    if (
-      state.profile !== null &&
-      state.contextMetadata !== null &&
-      this.currentBearer !== null
-    ) {
-      if (back === "unverified") {
-        state.setUnverifiedSession(state.profile, state.contextMetadata);
-      } else {
-        state.setSignedIn(
-          state.profile,
-          state.contextMetadata,
-          state.shareableTeams,
-        );
-      }
-      return;
+  private restoreRelayedAttemptDisplay(): void {
+    if (this.relayedAttempt !== null && this.activeAttempt === null) {
+      this.startRelayedAttempt();
     }
+  }
+
+  private endRelayedAttempt(): void {
+    if (useAuthStore.getState().status !== "signing-in") return;
     if (this.restoreCommittedPresentation()) return;
     this.applySignedOut("attempt-failed", false);
     this.scheduleSessionRecovery("interactive-failure");
@@ -2915,13 +2932,11 @@ export class AuthService
       const contextMetadata =
         useAuthStore.getState().contextMetadata ??
         this.contextMetadataFromUser(session.user);
-      useAuthStore
-        .getState()
-        .setSignedIn(
-          session.profile,
-          contextMetadata,
-          projectShareableTeams(session.user),
-        );
+      this.projectSignedInPresentation(
+        session.profile,
+        contextMetadata,
+        projectShareableTeams(session.user),
+      );
       this.emitSessionSnapshot();
       this.refreshScheduler.start();
       // The post-commit verdict announcement, exactly as `applySignedIn`
@@ -4589,6 +4604,7 @@ export class AuthService
     this.commitLiveCredential(bearerToken, this.currentProfile);
     this.contextProvider.rotateCurrentBearer({ userId, bearerToken });
     this.emitSessionSnapshot();
+    this.restoreRelayedAttemptDisplay();
     this.refreshScheduler.start();
   }
 
@@ -5990,7 +6006,11 @@ export class AuthService
     this.setDeviceProgress(null);
     this.setLinkLoginProgress(null);
     const liveContext = this.contextProvider.current();
-    const profile = profileOverride ?? this.profileFromUser(user);
+    const sourceProfile = profileOverride ?? this.profileFromUser(user);
+    const profile: AuthProfile =
+      entitlement === "defer"
+        ? { ...sourceProfile, displayCachedAvatar: true }
+        : sourceProfile;
     const contextMetadata = this.contextMetadataFromUser(user);
     // COMMIT BEFORE EMIT — the ordering contract for this whole class of bug.
     //
@@ -6068,10 +6088,7 @@ export class AuthService
       });
     }
     const shareableTeams = projectShareableTeams(user);
-    this.committedPresentation = { profile, contextMetadata, shareableTeams };
-    useAuthStore
-      .getState()
-      .setSignedIn(profile, contextMetadata, shareableTeams);
+    this.projectSignedInPresentation(profile, contextMetadata, shareableTeams);
     // A server-confirmed session clears the terminal-rejection latch: whatever
     // authn refused before, it has just accepted something now, so wake
     // recovery is meaningful again.
@@ -6083,6 +6100,7 @@ export class AuthService
     // VALIDATED, not merely where one is stored.
     this.setSessionRecoveryTerminallyRejected("unreachable");
     this.emitSessionSnapshot();
+    this.restoreRelayedAttemptDisplay();
     this.refreshScheduler.start();
     // THE POST-STORE VERDICT EDGE, and it is LAST for the same reason
     // `commitLiveCredential` is first: its listeners act by reading whether
@@ -6309,6 +6327,14 @@ export class AuthService
     Analytics.getInstance().track(AnalyticsEvent.SignInFailed, {
       blocker: SIGN_IN_FAILURE_BLOCKERS[error] ?? "unknown",
     });
+    this.setDeviceProgress(null);
+    this.setLinkLoginProgress(null);
+    if (this.restoreCommittedPresentation()) {
+      if (this.committedPresentation?.status === "unverified") {
+        this.scheduleSessionRecovery("interactive-failure");
+      }
+      return;
+    }
     this.applySignedOut("attempt-failed", false);
     // A failed interactive attempt says nothing about the SHARED file - a
     // recoverable stored session may still be sitting there (the entry to
@@ -6390,6 +6416,7 @@ export class AuthService
       current.profile.userName === profile.userName &&
       current.profile.email === profile.email &&
       current.profile.avatarUrl === profile.avatarUrl &&
+      current.profile.displayCachedAvatar !== true &&
       current.contextMetadata.userId === contextMetadata.userId &&
       current.contextMetadata.username === contextMetadata.username &&
       current.shareableTeams.length === shareableTeams.length &&
@@ -6417,9 +6444,7 @@ export class AuthService
     // identity, it does not mint a token, and the pair must be written
     // together rather than one field at a time.
     this.commitLiveCredential(this.currentBearer, profile);
-    useAuthStore
-      .getState()
-      .setSignedIn(profile, contextMetadata, shareableTeams);
+    this.projectSignedInPresentation(profile, contextMetadata, shareableTeams);
     // The windows bridge holds a PUSHED copy of the same snapshot, so fixing
     // only the pull-side read would leave every other window on the old
     // identity. Reached only past the gate above, so an unchanged identity
@@ -6469,6 +6494,7 @@ export class AuthService
   private applyUnverifiedSession(session: {
     readonly token: string;
     readonly user: StoredCredentials["user"];
+    readonly desktopAvatar?: DesktopProvisionalAvatar | null;
   }): boolean {
     // Never downgrade a live session. A network blip while signed in leaves
     // the signed-in projection alone (`applyReconciledOutcome` documents the
@@ -6479,7 +6505,11 @@ export class AuthService
     // this guard protects the far more common "we just could not reach authn"
     // caller, and loosening it to serve the rare terminal one would silently
     // let a blip tear down a signed-in session.
-    if (this.hasVerifiedSession()) {
+    const withdrawsProvisionalAvatar =
+      session.desktopAvatar === null &&
+      this.currentBearer === session.token &&
+      this.currentProfile?.displayCachedAvatar === true;
+    if (this.hasVerifiedSession() && !withdrawsProvisionalAvatar) {
       return false;
     }
     // `unverified` is a claim that there is a LOCAL PLANE worth holding the
@@ -6641,7 +6671,7 @@ export class AuthService
     // destroy local state - on the shell where the rest of that fix (holding
     // the plane) has nothing to act on.
     const projected = this.shellServesLocalPlane()
-      ? this.projectUnverifiedSession(session)
+      ? this.projectUnverifiedSession({ ...session, desktopAvatar: null })
       : this.projectSignedOutOnVerdictLossWithoutLocalPlane();
     if (!projected || !heldVerdict) {
       return projected;
@@ -6717,9 +6747,43 @@ export class AuthService
     return true;
   }
 
+  private unverifiedProfile(
+    user: StoredCredentials["user"],
+    desktopAvatar: DesktopProvisionalAvatar | null | undefined,
+  ): AuthProfile {
+    if (desktopAvatar !== undefined && desktopAvatar !== null) {
+      return {
+        userId: user.id,
+        userName: desktopAvatar.userName,
+        email: user.email,
+        avatarUrl: desktopAvatar.avatarUrl,
+        displayCachedAvatar: true,
+      };
+    }
+    // The credentials file carries no avatar and can omit the display name.
+    const verified = readVerifiedProfile(user.id);
+    return {
+      userId: user.id,
+      userName:
+        user.name.length > 0 ? user.name : (verified?.displayName ?? user.name),
+      email: user.email,
+      avatarUrl: verified?.avatarUrl ?? null,
+    };
+  }
+
+  private hasNewDesktopAvatarEvidence(
+    avatar: DesktopProvisionalAvatar | null | undefined,
+  ): boolean {
+    if (avatar === undefined) return false;
+    const withdrawn = this.committedPresentation?.desktopAvatar === null;
+    if (avatar === null) return !withdrawn;
+    return !withdrawn && this.currentProfile?.displayCachedAvatar !== true;
+  }
+
   private projectUnverifiedSession(session: {
     readonly token: string;
     readonly user: StoredCredentials["user"];
+    readonly desktopAvatar?: DesktopProvisionalAvatar | null;
   }): boolean {
     if (this.disposed) {
       return false;
@@ -6731,22 +6795,12 @@ export class AuthService
     // step.
     if (
       this.currentBearer === session.token &&
-      useAuthStore.getState().status === "unverified"
+      this.committedPresentation?.status === "unverified" &&
+      !this.hasNewDesktopAvatarEvidence(session.desktopAvatar)
     ) {
       return false;
     }
-    // The credentials file carries no avatar, and may carry no name: both come
-    // from the last time this account was verified here, when it has been.
-    const verified = readVerifiedProfile(session.user.id);
-    const profile: AuthProfile = {
-      userId: session.user.id,
-      userName:
-        session.user.name.length > 0
-          ? session.user.name
-          : (verified?.displayName ?? session.user.name),
-      email: session.user.email,
-      avatarUrl: verified?.avatarUrl ?? null,
-    };
+    const profile = this.unverifiedProfile(session.user, session.desktopAvatar);
     const identity = {
       userId: session.user.id,
       username:
@@ -6827,15 +6881,24 @@ export class AuthService
       });
     }
     this.rememberLocalPreferenceAccount(identity.userId, profile.email);
-    useAuthStore.getState().setUnverifiedSession(profile, {
+    const contextMetadata = {
       userId: identity.userId,
       username: identity.username,
-    });
+    };
+    this.committedPresentation = {
+      status: "unverified",
+      profile,
+      contextMetadata,
+      shareableTeams: [],
+      ...(session.desktopAvatar === null ? { desktopAvatar: null } : {}),
+    };
+    useAuthStore.getState().setUnverifiedSession(profile, contextMetadata);
     // The projection reset the refusal; re-derive it for the bearer just
     // projected, so re-admitting an expired, refused bearer (recovery after a
     // cancelled sign-in) goes straight back to the sign-in page.
     this.noteHostRefusedHeldBearer();
     this.emitSessionSnapshot();
+    this.restoreRelayedAttemptDisplay();
     // THE WITHDRAWAL, ON THE WIRE. The in-place branch above deliberately does
     // not mint or abort a context, so nothing tears down and nothing redials -
     // which is what keeps local work alive across a demotion, and is also why

@@ -1433,7 +1433,7 @@ describe("reveal in sidebar", () => {
     expect(scrollToPathCalls).toEqual([]);
     expect(
       useFileTreeRevealStore.getState().requestsByViewTabId[REVEAL_TAB_ID],
-    ).toEqual({
+    ).toMatchObject({
       hostId: HOST_ID,
       workspacePath: "/other",
       filePath: "a.ts",

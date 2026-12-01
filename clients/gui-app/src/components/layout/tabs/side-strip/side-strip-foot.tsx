@@ -28,7 +28,7 @@ import { useHostCrossHostMessaging } from "@/hooks/host/use-host-cross-host-mess
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { cn } from "@/lib/utils";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { showsAccountMenu, useAuthStore } from "@/stores/auth/auth-store";
 import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import type { SideTabRowVariant } from "./side-tab-row";
 import { NavRowButton } from "./side-strip-nav-rows";
@@ -159,8 +159,8 @@ function SideStripAccount(props: {
   readonly variant: SideTabRowVariant;
 }): ReactNode {
   const profile = useAuthStore((state) => state.profile);
-  const isSignedIn = useAuthStore((state) => state.status === "signed-in");
-  if (!isSignedIn || profile === null) {
+  const showAccount = useAuthStore(showsAccountMenu);
+  if (!showAccount || profile === null) {
     return props.variant === "collapsed" ? (
       <RailSignIn />
     ) : (

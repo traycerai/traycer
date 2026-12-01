@@ -49,6 +49,8 @@ import {
   legacyLeftPanelRecord,
   legacyRecordsPresent,
   legacySettingsRecord,
+  MISSING_LAYOUT_VERSION,
+  SHIPPED_LAYOUT_VERSION,
 } from "@/lib/layout/legacy-layout-records";
 import type {
   LayoutSnapshot,
@@ -137,8 +139,6 @@ const LAYOUT_PERSIST_KEY = persistKey(STORE_KEYS.layout);
  * equals the current one, so reusing one would load a development record
  * as-is.
  */
-const MISSING_LAYOUT_VERSION = 0;
-const SHIPPED_LAYOUT_VERSION = 1;
 const EARLIER_DEFAULTS_LAYOUT_VERSION = 7;
 const FILE_TREE_ON_LAYOUT_VERSION = 8;
 const LAYOUT_PERSIST_VERSION = 9;

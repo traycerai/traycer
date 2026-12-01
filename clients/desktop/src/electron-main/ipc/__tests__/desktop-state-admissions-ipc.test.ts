@@ -896,6 +896,39 @@ describe("desktop state account ipc", () => {
     );
   });
 
+  it("preserves the last clear revision when a receipt renews the admission", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      const { accounts, bridge, service, session } = harness;
+      session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "before-clear");
+      const cleared = await invoke(
+        bridge,
+        RunnerHostInvoke.desktopStateClear,
+        CONTENTS_1,
+        { requestId: "clear-before-receipt" },
+      );
+      const afterClear = accounts.current();
+      expect(afterClear).toMatchObject({ clearRevision: expect.any(Number) });
+      expect(cleared).toMatchObject({ revision: afterClear.clearRevision });
+
+      await service.observeAccountRetirements([
+        {
+          accountHash: createHash("sha256")
+            .update(ACCOUNT_A)
+            .digest("hex")
+            .slice(0, 16),
+          id: "8b5fd151-a0a6-4c44-b7f8-fefa61ed8bbb",
+          epoch: 1,
+        },
+      ]);
+
+      expect(admissionFans(bridge).at(-1)).toEqual({
+        ...afterClear,
+        admissionId: afterClear.admissionId + 1,
+      });
+    });
+  });
+
   it("a loadAccount for an admission that is not current writes nothing", async () => {
     await withHarness(
       new FsControl(),
@@ -1027,8 +1060,10 @@ describe("desktop state account ipc", () => {
         CONTENTS_1,
         { requestId: "clear-before-old-write" },
       );
+      const renewed = admissionFans(harness.bridge).at(-1);
       expect(clearAnswer).toMatchObject({
         requestId: "clear-before-old-write",
+        revision: renewed?.clearRevision,
         admission: { admissionId: oldAdmission + 1, accountId: ACCOUNT_A },
       });
 

@@ -41,12 +41,11 @@ export function AccountPreferencesGate(
       ? userId
       : null;
   });
-  const [launchWaitOver, setLaunchWaitOver] = useState(false);
 
   useEffect(() => {
     if (launchAccount === null) return;
     const timer = window.setTimeout(() => {
-      setLaunchWaitOver(true);
+      setLaunchAccount(null);
     }, ACCOUNT_LAUNCH_WAIT_MS);
     return () => {
       window.clearTimeout(timer);
@@ -67,10 +66,12 @@ export function AccountPreferencesGate(
     subscribeAccountPreferences,
     installedAccountPreferences,
   );
+  if (launchAccount !== null && installed === launchAccount) {
+    setLaunchAccount(null);
+  }
   // Local Storage serves every bucket at once: only the desktop waits.
   if (
     launchAccount !== null &&
-    !launchWaitOver &&
     accountPreferencesServedByMainProcess() &&
     installed !== launchAccount
   ) {

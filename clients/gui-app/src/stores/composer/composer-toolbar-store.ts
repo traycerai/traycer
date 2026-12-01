@@ -1,3 +1,8 @@
+import {
+  applyAccountWrite,
+  captureAccountWriteLifetime,
+  type AccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
@@ -370,6 +375,23 @@ export function createComposerToolbarStore(
     keepsUnavailablePick: false,
   };
   return createStore<ComposerToolbarStoreState>((set, get) => {
+    let pendingSettingsLifetime: AccountWriteLifetime | null = null;
+    const publishDeferredSettings = (
+      state: ComposerToolbarStoreState,
+      derived: ComposerToolbarDerived,
+      lifetime: AccountWriteLifetime | null,
+    ): void => {
+      const publish = (): void => {
+        const settings = withoutDefaultAccount(
+          settingsFromDerived(derived),
+          get(),
+        );
+        state.onSettingsChange?.(settings);
+        state.onUserSettingsChange?.(settings);
+      };
+      if (purpose === "setting") publish();
+      else if (lifetime !== null) applyAccountWrite(lifetime, publish);
+    };
     const update = (patch: Partial<ComposerToolbarValues>): void => {
       const state = get();
       const values = { ...state.values, ...patch };
@@ -418,6 +440,7 @@ export function createComposerToolbarStore(
               !state.catalog.modelsLoaded &&
               (purpose === "setting" || !state.catalog.modelsFailed))))
       ) {
+        pendingSettingsLifetime = captureAccountWriteLifetime();
         set({ values, ...derived, pendingSettingsEmit: true });
         return;
       }
@@ -431,6 +454,7 @@ export function createComposerToolbarStore(
           release: state.pendingSettingsEmit,
           account: presentedAccount(state),
         });
+      pendingSettingsLifetime = null;
       set({
         values: releasedValues,
         ...releasedDerived,
@@ -538,6 +562,7 @@ export function createComposerToolbarStore(
           state,
           policyFor(state),
         );
+        pendingSettingsLifetime = null;
         set({
           seedKey,
           values,
@@ -594,6 +619,8 @@ export function createComposerToolbarStore(
         const keptSettings = keptPickOwed
           ? keptPickSettings(releasedValues, releasedDerived)
           : null;
+        const lifetime = pendingSettingsLifetime;
+        if (emit || kept !== null) pendingSettingsLifetime = null;
         set({
           catalog,
           values: releasedValues,
@@ -604,14 +631,7 @@ export function createComposerToolbarStore(
             emit || kept !== null ? false : state.pendingSettingsEmit,
           keptPickUnwritten: keptPickOwed && keptSettings === null,
         });
-        if (emit) {
-          const settings = withoutDefaultAccount(
-            settingsFromDerived(releasedDerived),
-            get(),
-          );
-          state.onSettingsChange?.(settings);
-          state.onUserSettingsChange?.(settings);
-        }
+        if (emit) publishDeferredSettings(state, releasedDerived, lifetime);
         if (keptSettings !== null) state.onShownPickKept?.(keptSettings);
       },
 

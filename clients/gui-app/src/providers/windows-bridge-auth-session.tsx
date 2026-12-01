@@ -1,3 +1,4 @@
+import { accountPlacementUnavailable } from "@/lib/persist/preference-storage";
 import { useEffect, useState, type ReactNode } from "react";
 import { accountBucketHash } from "@traycer-clients/shared/auth/account-bucket-hash";
 import { appLogger } from "@/lib/logger";
@@ -106,11 +107,20 @@ export function WindowsBridgeAuthSessionBridge(
         snapshot.profile === null
       ) {
         onSettled?.(false);
+        if (snapshot.profile !== null)
+          accountPlacementUnavailable(snapshot.profile.userId);
         return;
       }
+      const { userId, userName, avatarUrl, displayCachedAvatar } =
+        snapshot.profile;
+      const provisionalAvatar =
+        displayCachedAvatar === true
+          ? { userName, avatarUrl: avatarUrl ?? null }
+          : snapshot.desktopAvatar;
       const expected = {
-        userId: snapshot.profile.userId,
+        userId,
         token: snapshot.token,
+        ...(provisionalAvatar === undefined ? {} : { provisionalAvatar }),
       };
       const serialized = JSON.stringify(expected);
       // A caller that waits on the answer (the fallback) keys itself, and a
@@ -118,13 +128,21 @@ export function WindowsBridgeAuthSessionBridge(
       if (onSettled === null && lastLocalRestoreSerialized === serialized)
         return;
       lastLocalRestoreSerialized = serialized;
+      const finishFailedRestore = (unavailable: boolean): void => {
+        if (disposed || lastLocalRestoreSerialized !== serialized) return;
+        lastLocalRestoreSerialized = null;
+        if (
+          unavailable &&
+          auth.getCurrentSessionSnapshot().token === expected.token
+        ) {
+          accountPlacementUnavailable(expected.userId);
+        }
+      };
       void bridge.authSession.restoreLocal(expected).then(
         (result) => {
           onSettled?.(result === "restored");
           if (result === "restored") return;
-          if (lastLocalRestoreSerialized === serialized) {
-            lastLocalRestoreSerialized = null;
-          }
+          finishFailedRestore(result === "unavailable");
           if (result === "unavailable") {
             authSessionRefusedToast.warning(
               "Traycer could not read your local session. Reload the window to try again.",
@@ -133,9 +151,7 @@ export function WindowsBridgeAuthSessionBridge(
         },
         () => {
           onSettled?.(false);
-          if (lastLocalRestoreSerialized === serialized) {
-            lastLocalRestoreSerialized = null;
-          }
+          finishFailedRestore(true);
           appLogger.warn(
             "[auth] could not restore the desktop local session",
             {},
@@ -165,10 +181,14 @@ export function WindowsBridgeAuthSessionBridge(
         lastWrittenSerialized = null;
         return;
       }
-      if (snapshot.status === "unverified") {
+      if (
+        snapshot.status === "unverified" ||
+        (snapshot.profile?.displayCachedAvatar === true &&
+          bridge.authSession.restoreLocal !== undefined)
+      ) {
         // Main needs a local identity to select the already-running host.
-        // It reads that identity from disk rather than trusting this profile;
-        // siblings still derive their own offline session independently.
+        // It matches the exact file-backed pair before accepting the local
+        // identity and its optional cached presentation.
         // Clear the verified echo latch so a same-token promotion is published.
         lastWrittenSerialized = null;
         restoreLocal(snapshot, null);
@@ -286,6 +306,7 @@ export function WindowsBridgeAuthSessionBridge(
       if (
         snapshot.status === "unverified" &&
         !initial &&
+        snapshot.profile?.provisionalAvatar === undefined &&
         snapshot.credentialEnd === undefined
       )
         return;
@@ -393,14 +414,8 @@ export function WindowsBridgeAuthSessionBridge(
     const readPresentationRevision = presentationRevision;
     void bridge.authSession
       .get()
-      .then(async (snapshot) => {
+      .then((snapshot) => {
         if (disposed) return;
-        if (
-          sessionRevision === readSessionRevision &&
-          (snapshot.status !== "signed-out" || snapshot.established === true)
-        ) {
-          await ingestInbound(snapshot, true);
-        }
         const attempt = snapshot.attempt;
         if (
           presentationRevision === readPresentationRevision &&
@@ -409,6 +424,13 @@ export function WindowsBridgeAuthSessionBridge(
         ) {
           auth.ingestPresentation({ ...attempt, kind: "signing-in" });
         }
+        if (
+          sessionRevision === readSessionRevision &&
+          (snapshot.status !== "signed-out" || snapshot.established === true)
+        ) {
+          return ingestInbound(snapshot, true);
+        }
+        return undefined;
       })
       .catch((cause: unknown) => {
         appLogger.warn("[auth] could not read the desktop auth session", {
@@ -479,6 +501,7 @@ function fromDesktopSnapshot(
       contextMetadata: null,
       signedOutCause: null,
       credentialEnd: snapshot.credentialEnd,
+      desktopAvatar: snapshot.profile?.provisionalAvatar,
     };
   }
   if (snapshot.status === "signing-in") {
@@ -528,6 +551,7 @@ function serializeDesktopSnapshot(snapshot: DesktopAuthProjection): string {
     status: snapshot.status,
     token: snapshot.token,
     profileUserId: snapshot.profile?.userId ?? null,
+    provisionalAvatar: snapshot.profile?.provisionalAvatar,
     credentialEnd: snapshot.credentialEnd,
   });
 }

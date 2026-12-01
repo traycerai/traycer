@@ -13,6 +13,7 @@ import {
   EMAIL_BUCKETED_ACCOUNT_KEYS,
 } from "@/lib/persist/routed-preference-keys";
 import { emitNamedAccountRetirement } from "@/lib/persist/named-account-retirement";
+import { publishWorktreeStagingScope } from "@/lib/worktree/worktree-staging-lifetime";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   holdStagingAccount,
@@ -25,13 +26,16 @@ export const DesktopStagingReadyContext = createContext(true);
 
 const stagingPrefix = worktreeIntentStagingKeyPrefix();
 const accountPrefixes = ACCOUNT_PREFERENCE_KEYS.map((key) => `${key}:`);
-const emailPrefixes = EMAIL_BUCKETED_ACCOUNT_KEYS.map((key) => `${key}:`);
+const emailPrefixes = new Set(
+  EMAIL_BUCKETED_ACCOUNT_KEYS.map((key) => `${key}:`),
+);
 const bucketPrefixes = [stagingPrefix, ...accountPrefixes];
 
 function removeRetiredBuckets(receipt: RendererAccountRetirementStatus): void {
   const storage = window.localStorage;
   const marker = rendererAccountRetirementKey(receipt.accountHash);
   if (storage.getItem(marker) === receipt.id) return;
+  const emailHashes = new Set(receipt.emailHashes);
   const keys = Array.from({ length: storage.length }, (_, index) =>
     storage.key(index),
   );
@@ -44,8 +48,8 @@ function removeRetiredBuckets(receipt: RendererAccountRetirementStatus): void {
     const hash = accountBucketHash(bucket);
     if (
       hash === receipt.accountHash ||
-      ((prefix === stagingPrefix || emailPrefixes.includes(prefix)) &&
-        receipt.emailHashes.includes(hash))
+      ((prefix === stagingPrefix || emailPrefixes.has(prefix)) &&
+        emailHashes.has(hash))
     ) {
       storage.removeItem(key);
     }
@@ -60,12 +64,14 @@ function refreshMountedBucket(hash: string): void {
   if (name?.startsWith(stagingPrefix) === true) {
     const mounted = name.slice(stagingPrefix.length);
     if (mounted !== "anon" && accountBucketHash(mounted) === hash) {
+      publishWorktreeStagingScope(mounted);
       reloadMountedStaging(() => emitNamedAccountRetirement(mounted));
       return;
     }
   }
   const account = useAuthStore.getState().profile?.userId;
   if (account !== undefined && accountBucketHash(account) === hash) {
+    publishWorktreeStagingScope(account);
     emitNamedAccountRetirement(account);
   }
 }

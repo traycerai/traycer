@@ -1,3 +1,8 @@
+import {
+  applyAccountWrite,
+  captureAccountWriteLifetime,
+  type AccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
@@ -59,7 +64,7 @@ import {
 import {
   readStagedWorktreeIntent,
   stagedWorktreeIntentIsSuspended,
-  useWorktreeIntentStagingStore,
+  applyWorktreeStagingWrite,
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
@@ -821,12 +826,16 @@ export function useLandingComposerActions(
       const lastRunSettings = toolbar.showsDefaultAccount
         ? { ...settings, profileId: null }
         : settings;
-      useComposerRunSettingsStore
-        .getState()
-        .setGlobalRunSettings(activeHostId, lastRunSettings, now);
-      useComposerRunSettingsStore
-        .getState()
-        .setEpicRunSettings(epicId, activeHostId, lastRunSettings, now);
+      applyAccountWrite(workspaceContext.lifetime, () => {
+        const preferences = useComposerRunSettingsStore.getState();
+        preferences.setGlobalRunSettings(activeHostId, lastRunSettings, now);
+        preferences.setEpicRunSettings(
+          epicId,
+          activeHostId,
+          lastRunSettings,
+          now,
+        );
+      });
       rememberLandingWorktreeIntent(workspaceContext, epicId, now);
       useInitialChatHandoffStore.getState().register({
         hostId: activeHostId,
@@ -2206,6 +2215,7 @@ function settleUnlandedLandingEpic(input: {
 }
 
 interface LandingWorkspaceContext {
+  readonly lifetime: AccountWriteLifetime;
   readonly workspaceFolders: ReadonlyArray<string>;
   readonly workspaceFolderInfoByPath: Readonly<
     Record<string, WorkspaceFolderInfo>
@@ -2226,6 +2236,7 @@ function readLandingWorkspaceContext(
   queryClient: QueryClient,
   hostId: string | null,
 ): LandingWorkspaceContext {
+  const lifetime = captureAccountWriteLifetime();
   const draftState = useLandingDraftStore.getState();
   const activeDraft =
     draftId === null
@@ -2242,6 +2253,7 @@ function readLandingWorkspaceContext(
     stagedWorktreeIntentIsSuspended(landingStagingKey);
   if (activeDraft !== null) {
     return {
+      lifetime,
       ...canonicalLaunchWorkspace(
         activeDraft.workspace,
         stagedWorktreeIntent,
@@ -2269,6 +2281,7 @@ function readLandingWorkspaceContext(
     primaryPath: globalBucket.primaryPath,
   };
   return {
+    lifetime,
     ...canonicalLaunchWorkspace(
       globalWorkspace,
       stagedWorktreeIntent,
@@ -2339,9 +2352,11 @@ function rememberLandingWorktreeIntent(
   // paths and branches that only exist on that machine.
   const { worktreeIntent } = workspaceContext;
   if (worktreeIntent === null) return;
-  useWorktreeIntentMemoryStore
-    .getState()
-    .setEpicIntent(epicId, workspaceContext.hostId, worktreeIntent, now);
+  applyAccountWrite(workspaceContext.lifetime, () => {
+    useWorktreeIntentMemoryStore
+      .getState()
+      .setEpicIntent(epicId, workspaceContext.hostId, worktreeIntent, now);
+  });
 }
 
 function clearConsumedLandingWorktreeIntent(
@@ -2360,7 +2375,9 @@ function clearConsumedLandingWorktreeIntent(
   // landing session (null draft) or linger against the staging cap (minted
   // draft). This only runs once a create has actually succeeded, so there is
   // no retry left that needs the staged intent.
-  useWorktreeIntentStagingStore.getState().clearForAllHosts(stagingKey);
+  applyWorktreeStagingWrite(workspaceContext.lifetime, (staging) => {
+    staging.clearForAllHosts(stagingKey);
+  });
 }
 
 /**

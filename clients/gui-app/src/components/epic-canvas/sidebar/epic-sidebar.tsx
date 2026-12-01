@@ -1,3 +1,4 @@
+import { applyAccountWrite } from "@/lib/persist/preference-storage";
 import { isCommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
 /**
@@ -472,14 +473,24 @@ function useFileTreeRevealRouting(args: {
     });
     switch (step.kind) {
       case "pin-host":
-        setSelection(step.hostId);
+        if (
+          !applyAccountWrite(request.lifetime, () => setSelection(step.hostId))
+        ) {
+          clearFileTreeRevealRequest(tabId, request.nonce);
+        }
         return;
       case "drop":
         clearFileTreeRevealRequest(tabId, request.nonce);
         return;
       case "select-workspace":
-        latchOnFirstUse();
-        setSelectedWorkspacePath(step.workspacePath);
+        if (
+          !applyAccountWrite(request.lifetime, () => {
+            latchOnFirstUse();
+            setSelectedWorkspacePath(step.workspacePath);
+          })
+        ) {
+          clearFileTreeRevealRequest(tabId, request.nonce);
+        }
         return;
       case "wait":
       case "ready":

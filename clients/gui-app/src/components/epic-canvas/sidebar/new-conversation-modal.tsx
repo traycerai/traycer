@@ -1,3 +1,8 @@
+import {
+  applyAccountWrite,
+  captureAccountWriteLifetime,
+  type AccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
@@ -280,6 +285,7 @@ import {
   anyHostHasStagedWorktreeIntent,
   newConversationModalStagingKey,
   readStagedWorktreeIntent,
+  applyWorktreeStagingWrite,
   useWorktreeIntentStagingStore,
   worktreeStagingKeyString,
 } from "@/stores/worktree/worktree-intent-staging-store";
@@ -1600,22 +1606,26 @@ export function NewConversationModalBody(props: {
   }, [clearStagedIntent, composerFollowsEffective, hostLabelFor, stagingKey]);
   const mirrorLineShown = mirrorLine.notice !== null;
   const markMirrorLineSeen = mirrorLine.markSeen;
-  const cleanupAfterSubmit = useCallback((): void => {
-    if (mirrorLineShown) markMirrorLineSeen();
-    clearDraft(epicId);
-    useNewConversationAnnotationStore.getState().clear(epicId);
-    clearStagedIntent(stagingKey);
-    editorRef.current?.clear();
-    onSubmitted();
-  }, [
-    clearDraft,
-    clearStagedIntent,
-    epicId,
-    markMirrorLineSeen,
-    mirrorLineShown,
-    onSubmitted,
-    stagingKey,
-  ]);
+  const cleanupAfterSubmit = useCallback(
+    (lifetime: AccountWriteLifetime): void => {
+      if (mirrorLineShown) markMirrorLineSeen();
+      clearDraft(epicId);
+      useNewConversationAnnotationStore.getState().clear(epicId);
+      applyWorktreeStagingWrite(lifetime, (staging) => {
+        staging.clearForAllHosts(stagingKey);
+      });
+      editorRef.current?.clear();
+      onSubmitted();
+    },
+    [
+      clearDraft,
+      epicId,
+      markMirrorLineSeen,
+      mirrorLineShown,
+      onSubmitted,
+      stagingKey,
+    ],
+  );
   const worktreeIntentForSubmit = useCallback(
     (): WorktreeIntent | null =>
       effectiveWorktreeIntent({
@@ -1649,6 +1659,7 @@ export function NewConversationModalBody(props: {
        * unresolved, and the two look identical from inside this function.
        */
       attachmentsByHash: boolean,
+      lifetime: AccountWriteLifetime,
     ) => {
       if (!canSubmit) return;
       // The document arrives as an argument now, but a surface with no editor
@@ -1702,7 +1713,7 @@ export function NewConversationModalBody(props: {
         return;
       }
       const { browserAnnotations } = sidecar;
-      recordPlacement(activeHostId);
+      applyAccountWrite(lifetime, () => recordPlacement(activeHostId));
       const content = buildSubmittedChatJSONContent(
         appendImageAttachmentAtoms(liveContent, sidecar.atoms),
         pickerStore.getState().knownSlashCommands,
@@ -1717,8 +1728,10 @@ export function NewConversationModalBody(props: {
       // (`activeHostId`: the pinned host, else the active one resolved above).
       // A default account is nobody's last choice, so it is not remembered.
       const lastRunSettings = withoutDefaultAccount(settings, toolbar);
-      setGlobalRunSettings(activeHostId, lastRunSettings, now);
-      setEpicRunSettings(epicId, activeHostId, lastRunSettings, now);
+      applyAccountWrite(lifetime, () => {
+        setGlobalRunSettings(activeHostId, lastRunSettings, now);
+        setEpicRunSettings(epicId, activeHostId, lastRunSettings, now);
+      });
       const profile = useAuthStore.getState().profile;
       const userId = profile?.userId ?? null;
       const worktreeIntent = worktreeIntentForSubmit();
@@ -1727,7 +1740,9 @@ export function NewConversationModalBody(props: {
         worktreeIntent,
       );
       if (worktreeIntent !== null) {
-        rememberEpicIntent(epicId, activeHostId, worktreeIntent, now);
+        applyAccountWrite(lifetime, () =>
+          rememberEpicIntent(epicId, activeHostId, worktreeIntent, now),
+        );
       }
       useInitialChatHandoffStore.getState().register({
         hostId: activeHostId,
@@ -1909,7 +1924,7 @@ export function NewConversationModalBody(props: {
         });
       // The toast (with the host's reason) is the shared create hook's, which
       // is mutation-level and so survives this close.
-      cleanupAfterSubmit();
+      cleanupAfterSubmit(lifetime);
     },
     [
       canSubmit,
@@ -1994,6 +2009,7 @@ export function NewConversationModalBody(props: {
     ): Promise<void> => {
       if (stagedSubmitAttempt.current !== null) return Promise.resolve();
       const attempt = Symbol();
+      const lifetime = captureAccountWriteLifetime();
       stagedSubmitAttempt.current = attempt;
       const account = signedInUserId();
       const settings = pickedRunSettings(toolbarStore.getState());
@@ -2039,7 +2055,7 @@ export function NewConversationModalBody(props: {
               epicConfirmed: true,
               now: Date.now(),
             });
-            if (handed !== null) cleanupAfterSubmit();
+            if (handed !== null) cleanupAfterSubmit(lifetime);
           });
           return;
         })
@@ -2087,6 +2103,7 @@ export function NewConversationModalBody(props: {
    * it changes about ordering is confined to the branch that has one.
    */
   const handleSubmit = useCallback((): void => {
+    const lifetime = captureAccountWriteLifetime();
     // THE ATTEMPT COUNT BELONGS TO ONE PRESS OF SEND, so it is reset here
     // rather than on the way out.
     //
@@ -2198,7 +2215,7 @@ export function NewConversationModalBody(props: {
       return draftImageInliningNeeded(live.getJSON(), liveHostHeld());
     };
     if (pending.length === 0) {
-      submitPreparedDraft(editorContent, false);
+      submitPreparedDraft(editorContent, false, lifetime);
       return;
     }
     // One preparation at a time. A second Enter during resolution would
@@ -2377,7 +2394,11 @@ export function NewConversationModalBody(props: {
             // means "this request carries hash-only nodes the host must
             // resolve", and reading it off `inlined` makes it impossible to
             // claim that of a document a late paste left fully inline.
-            submitPreparedDraftRef.current(inlined, wireHashes.length > 0);
+            submitPreparedDraftRef.current(
+              inlined,
+              wireHashes.length > 0,
+              lifetime,
+            );
           },
         });
       },
@@ -2521,7 +2542,7 @@ export function NewConversationModalBody(props: {
       if (worktreeIntent !== null) {
         rememberEpicIntent(epicId, activeHostId, worktreeIntent, Date.now());
       }
-      cleanupAfterSubmit();
+      cleanupAfterSubmit(captureAccountWriteLifetime());
       void terminalAgentCreate
         .create({
           epicId,

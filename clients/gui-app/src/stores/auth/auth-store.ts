@@ -208,6 +208,8 @@ export interface AuthProfile {
   readonly userName: string;
   readonly email: string;
   readonly avatarUrl?: string | null;
+  /** A cached account picture admitted for local display only. */
+  readonly displayCachedAvatar?: true;
 }
 
 /**
@@ -438,6 +440,14 @@ function coalesceUserName(
   email: string | undefined,
 ): string {
   return userName ?? email ?? "";
+}
+
+export function showsAccountMenu(state: AuthState): boolean {
+  return (
+    state.status === "signed-in" ||
+    (state.status === "unverified" &&
+      state.profile?.displayCachedAvatar === true)
+  );
 }
 
 export const useAuthStore = create<AuthState>()((set) => ({
