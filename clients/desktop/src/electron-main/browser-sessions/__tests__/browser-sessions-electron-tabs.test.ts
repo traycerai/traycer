@@ -337,8 +337,9 @@ describe("createElectronTabs", () => {
       key,
       dialog: {
         dialogId: "dialog-1",
-        type: "confirm",
+        type: "prompt",
         message: "m".repeat(BROWSER_DIALOG_MESSAGE_MAX_CHARS + 1),
+        defaultPrompt: "d".repeat(BROWSER_DIALOG_MESSAGE_MAX_CHARS + 1),
         url: "https://example.test/".repeat(BROWSER_DIALOG_URL_MAX_CHARS),
       },
     });
@@ -346,7 +347,8 @@ describe("createElectronTabs", () => {
     expect(opened).toMatchObject({
       kind: "electronDialogOpened",
       message: "m".repeat(BROWSER_DIALOG_MESSAGE_MAX_CHARS),
-      defaultPrompt: "",
+      type: "prompt",
+      defaultPrompt: "d".repeat(BROWSER_DIALOG_MESSAGE_MAX_CHARS),
     });
     if (opened?.kind !== "electronDialogOpened")
       throw new Error("expected an opened dialog");
@@ -1151,7 +1153,7 @@ describe("createElectronTabs", () => {
     ]);
   });
 
-  it("lets an aimed pointer event go only while its capture still shows the document and view its frame named, read at the send", async () => {
+  it("lets an aimed pointer, key or text go only while its capture still shows the document and view its frame named, read at the send", async () => {
     const recorder = createTabRecorder();
     const inputs: BrowserViewElectronTabCdpDispatch[] = [];
     const h = setupWithNativeCapture(
@@ -1236,7 +1238,73 @@ describe("createElectronTabs", () => {
         viewGeneration: 2,
       }),
     );
-    await vi.waitFor(() => expect(inputs).toHaveLength(4));
+    const nativeKey = (
+      requestId: string,
+      type: "keyDown" | "keyUp",
+      frameDocument: {
+        captureGeneration: number;
+        navigationGeneration: number;
+        viewGeneration: number | null;
+      } | null,
+    ): CdpRequestFrame => ({
+      kind: "cdpRequest",
+      hasBinaryPayload: false,
+      requestId,
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      target: { kind: "root" },
+      command: {
+        kind: "cdpDispatchNativeKeyEvent",
+        type,
+        key: "a",
+        code: "KeyA",
+        text: type === "keyDown" ? "a" : null,
+        modifiers: 0,
+        unmodifiedText: "a",
+        windowsVirtualKeyCode: 65,
+        location: 0,
+        isKeypad: false,
+        autoRepeat: false,
+        commands: null,
+        frameDocument,
+      },
+    });
+    const nativeText = (
+      requestId: string,
+      frameDocument: {
+        captureGeneration: number;
+        navigationGeneration: number;
+        viewGeneration: number | null;
+      } | null,
+    ): CdpRequestFrame => ({
+      kind: "cdpRequest",
+      hasBinaryPayload: false,
+      requestId,
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      target: { kind: "root" },
+      command: { kind: "cdpInsertNativeText", text: "a", frameDocument },
+    });
+    const currentDocument = {
+      captureGeneration: 4,
+      navigationGeneration: 7,
+      viewGeneration: null,
+    };
+    h.electronTabs.handleFrame(
+      nativeKey("cdp-5", "keyDown", {
+        ...currentDocument,
+        navigationGeneration: 6,
+      }),
+    );
+    h.electronTabs.handleFrame(
+      nativeText("cdp-6", {
+        ...currentDocument,
+        navigationGeneration: 6,
+      }),
+    );
+    h.electronTabs.handleFrame(nativeKey("cdp-7", "keyUp", null));
+    h.electronTabs.handleFrame(nativeText("cdp-8", currentDocument));
+    await vi.waitFor(() => expect(inputs).toHaveLength(8));
     const [aimed, earlierCapture, unaimed, aimedAtView] = inputs.map(
       (input) => input.refusal,
     );
@@ -1252,6 +1320,13 @@ describe("createElectronTabs", () => {
     expect(earlierCapture()).toBe(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
     expect(unaimed()).toBeNull();
     expect(aimedAtView()).toBeNull();
+    const [staleKey, staleText, keyUp, currentText] = inputs
+      .slice(4)
+      .map((input) => input.refusal);
+    expect(staleKey?.()).toBe(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    expect(staleText?.()).toBe(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    expect(keyUp?.()).toBeNull();
+    expect(currentText?.()).toBeNull();
 
     // The page scrolls in place after the request arrived: only a press that
     // named a view is refused, and the send reads it then.

@@ -5035,6 +5035,25 @@ export const providersStartLoginUpgradeV14ToV15 = defineUpgradePath<
   upgradeResponse: (response) => ({ ...response, targetRefusal: null }),
 });
 
+// v1.6 advertises claim-time validation for a listed sign-in. Its selected
+// ID and environment destination already fit the v1.5 request shape.
+export const providersStartLoginV16 = defineRpcContract({
+  method: "providers.startLogin",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  requestSchema: providersStartLoginRequestSchemaV15,
+  responseSchema: providersStartLoginResponseSchemaV15,
+});
+
+export const providersStartLoginUpgradeV15ToV16 = defineUpgradePath<
+  typeof providersStartLoginV15,
+  typeof providersStartLoginV16
+>({
+  from: { major: 1, minor: 5 },
+  to: { major: 1, minor: 6 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const providersAwaitLoginV10 = defineRpcContract({
   method: "providers.awaitLogin",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -13701,7 +13720,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
   },
   "providers.startLogin": {
     1: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         0: {
           contract: providersStartLoginV10,
@@ -13726,6 +13745,10 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
         5: {
           contract: providersStartLoginV15,
           upgradeFromPreviousVersion: providersStartLoginUpgradeV14ToV15,
+        },
+        6: {
+          contract: providersStartLoginV16,
+          upgradeFromPreviousVersion: providersStartLoginUpgradeV15ToV16,
         },
       },
       downgradePathsFromLatest: {},

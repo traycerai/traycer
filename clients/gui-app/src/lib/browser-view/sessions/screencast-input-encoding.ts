@@ -219,7 +219,7 @@ export function buildScreencastPointerFrame(
  */
 export function nextPointerClickCount(
   previous: PointerClickCount | null,
-  event: PointerLike,
+  event: Pick<PointerLike, "button" | "clientX" | "clientY">,
   at: number,
 ): PointerClickCount {
   const continuesPrevious =

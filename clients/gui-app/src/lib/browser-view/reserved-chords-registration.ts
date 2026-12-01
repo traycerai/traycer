@@ -277,6 +277,16 @@ export function browserScopedChordLabel(chord: ChordString): string | null {
   return command === null ? null : BROWSER_SCOPED_CHORD_LABELS[command];
 }
 
+/** The chords last pushed to main, which its guest seam claims. */
+let registeredChords: readonly BrowserViewReservedChord[] = [];
+
+/** Whether a focused guest's `chord` is replayed into the app. */
+export function isAppForwardedChord(chord: ChordString): boolean {
+  return registeredChords.some(
+    (row) => row.command === null && row.token === chord,
+  );
+}
+
 export function browserScopedCommandForChord(
   chord: ChordString,
 ): BrowserViewReservedChord["command"] {
@@ -324,10 +334,9 @@ export function registerReservedBrowserChords(
       : [];
   // Guest key events cannot reach the menubar's renderer listener. Reuse the
   // existing app-forwarding path while preserving macOS/page Option shortcuts.
-  void browserView
-    .setReservedChords([
-      ...reservedBrowserChordsFor(bindings, surfaces),
-      ...menuChords,
-    ])
-    .catch(ignoreError);
+  registeredChords = [
+    ...reservedBrowserChordsFor(bindings, surfaces),
+    ...menuChords,
+  ];
+  void browserView.setReservedChords(registeredChords).catch(ignoreError);
 }

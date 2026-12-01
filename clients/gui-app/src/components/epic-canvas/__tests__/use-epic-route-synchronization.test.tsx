@@ -53,6 +53,7 @@ import {
 import {
   HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
   HOSTED_TILE_PANE_ID_ATTRIBUTE,
+  HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE,
 } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 
 type CanvasStoreSlice = Pick<
@@ -2822,6 +2823,88 @@ describe("useEpicRouteSynchronization", () => {
       paneEl.remove();
     }
   });
+
+  it.each([
+    { route: "its tile", focusTileInstanceId: "tile-hosted" },
+    { route: "its pane", focusTileInstanceId: undefined },
+  ])(
+    "keeps focus on a field drawn over a hosted tile's page while applying a route to $route",
+    async ({ focusTileInstanceId }) => {
+      testState.nestedFocusEnabled = true;
+      setSinglePaneCanvas(
+        "pane-hosted",
+        [specTile("browser-hosted", "tile-hosted", "Hosted browser")],
+        "tile-hosted",
+      );
+
+      const hostedRecord = document.createElement("div");
+      hostedRecord.setAttribute(
+        HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
+        "tile-hosted",
+      );
+      hostedRecord.setAttribute(HOSTED_TILE_PANE_ID_ATTRIBUTE, "pane-hosted");
+      hostedRecord.setAttribute(HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE, TAB_ID);
+      hostedRecord.tabIndex = -1;
+      const paneEl = document.createElement("div");
+      paneEl.setAttribute("data-group-id", "pane-hosted");
+      paneEl.setAttribute("data-active", "true");
+      paneEl.tabIndex = -1;
+      document.body.append(hostedRecord, paneEl);
+
+      // The page and what is drawn over it live in the guest layer, outside the
+      // tile's record; only the page's own element names the record's owners.
+      const guestWrapper = document.createElement("div");
+      guestWrapper.setAttribute(
+        HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
+        "tile-hosted",
+      );
+      guestWrapper.setAttribute(HOSTED_TILE_PANE_ID_ATTRIBUTE, "pane-hosted");
+      guestWrapper.setAttribute(HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE, TAB_ID);
+      const overlayField = document.createElement("input");
+      overlayField.setAttribute("aria-label", "Page dialog answer");
+      document.body.append(guestWrapper, overlayField);
+
+      const activation = renderHook(() =>
+        usePaneActivationOwnership({
+          active: false,
+          activate: () => undefined,
+        }),
+      );
+
+      try {
+        activation.result.current.claimPointerDown({
+          defaultPrevented: false,
+          scope: guestWrapper,
+          target: overlayField,
+        });
+        overlayField.focus();
+
+        renderHook(
+          (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+          {
+            initialProps: {
+              epicId: EPIC_ID,
+              tabId: TAB_ID,
+              focusedAt: undefined,
+              focusArtifactId: undefined,
+              focusThreadId: undefined,
+              focusPaneId: "pane-hosted",
+              focusTileInstanceId,
+            },
+          },
+        );
+
+        await flushFocusRestore();
+        expect(document.activeElement).toBe(overlayField);
+      } finally {
+        activation.unmount();
+        overlayField.remove();
+        guestWrapper.remove();
+        paneEl.remove();
+        hostedRecord.remove();
+      }
+    },
+  );
 
   it("ticket 21 slice 4: falls back to the physical selected wrapper when no hosted record exists (switch-off parity)", async () => {
     testState.nestedFocusEnabled = true;

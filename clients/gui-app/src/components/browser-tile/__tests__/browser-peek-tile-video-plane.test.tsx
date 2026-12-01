@@ -600,6 +600,100 @@ describe("BrowserPeekTile video plane", () => {
     expect(pointerFrames()[0]?.viewportEpoch).toBe(9);
   });
 
+  it("drops a queued video tap when the painted plane's epoch changes", async () => {
+    renderTile();
+    await offer(1, "video");
+    const video = attachTrack(0);
+    giveSurfaceABox(video);
+    markDecodedSize(video, 800, 600);
+    act(() => {
+      fireEvent.loadedMetadata(video);
+    });
+    decodeFrame(video);
+    expect(video.className).not.toContain("opacity-0");
+
+    const button = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    });
+    giveSurfaceABox(button);
+    fireEvent.pointerDown(button, {
+      pointerId: 7,
+      pointerType: "touch",
+      clientX: 400,
+      clientY: 300,
+      button: 0,
+      buttons: 1,
+      detail: 0,
+    });
+    fireEvent.pointerUp(button, {
+      pointerId: 7,
+      pointerType: "touch",
+      clientX: 400,
+      clientY: 300,
+      button: 0,
+      buttons: 0,
+      detail: 0,
+    });
+    expect(pointerFrames()).toEqual([]);
+
+    act(() => {
+      liveStream().emit(
+        { kind: "viewportEpoch", hasBinaryPayload: false, epoch: 10 },
+        null,
+      );
+    });
+    act(() => {
+      liveStream().emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+        null,
+      );
+    });
+
+    expect(pointerFrames()).toEqual([]);
+  });
+
+  it("drops an armed video tap when the viewport epoch changes before release", async () => {
+    renderTile();
+    await offer(1, "video");
+    const video = attachTrack(0);
+    giveSurfaceABox(video);
+    markDecodedSize(video, 800, 600);
+    act(() => {
+      fireEvent.loadedMetadata(video);
+    });
+    decodeFrame(video);
+    expect(video.className).not.toContain("opacity-0");
+
+    const button = armTile();
+    giveSurfaceABox(button);
+    const touch = {
+      pointerId: 7,
+      pointerType: "touch",
+      clientX: 400,
+      clientY: 300,
+      button: 0,
+      detail: 0,
+    };
+    fireEvent.pointerDown(button, { ...touch, buttons: 1 });
+    fireEvent.pointerUp(button, { ...touch, buttons: 0 });
+    expect(pointerFrames()).toMatchObject([
+      { type: "down", viewportEpoch: 9 },
+      { type: "up", viewportEpoch: 9 },
+    ]);
+
+    const frameCount = pointerFrames().length;
+    fireEvent.pointerDown(button, { ...touch, buttons: 1 });
+    act(() => {
+      liveStream().emit(
+        { kind: "viewportEpoch", hasBinaryPayload: false, epoch: 10 },
+        null,
+      );
+    });
+    fireEvent.pointerUp(button, { ...touch, buttons: 0 });
+
+    expect(pointerFrames()).toHaveLength(frameCount);
+  });
+
   it("falls back to the loader, then to JPEG once frames actually arrive", async () => {
     renderTile();
     await offer(1, "video");
@@ -1816,6 +1910,26 @@ describe("BrowserPeekTile video plane", () => {
     clickTile(button);
     expect(pointerFrames()).toEqual([]);
 
+    // A complete but broken image, or an element still showing the previous
+    // source, cannot supply the new frame's coordinates.
+    for (const [currentSrc, naturalWidth] of [
+      [image.src, 0],
+      ["blob:previous", 800],
+    ] as const) {
+      Object.defineProperties(image, {
+        currentSrc: { configurable: true, value: currentSrc },
+        naturalWidth: { configurable: true, value: naturalWidth },
+      });
+      setVisibility("visible");
+      clickTile(button);
+      expect(pointerFrames()).toEqual([]);
+      setVisibility("hidden");
+    }
+
+    Object.defineProperties(image, {
+      currentSrc: { configurable: true, value: image.src },
+      naturalWidth: { configurable: true, value: 800 },
+    });
     // Coming back reads the sequence off the element that already decoded,
     // rather than waiting on a load event that has been and gone.
     setVisibility("visible");

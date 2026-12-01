@@ -20,6 +20,8 @@ import type {
   BrowserViewElectronTabControl,
   BrowserViewAgentFocusReport,
   BrowserViewGuestDrawHoldApplied,
+  BrowserViewGuestHeldInputReport,
+  BrowserViewPagePromptAnswer,
   BrowserViewGuestViewportResult,
   BrowserViewFindRequest,
   BrowserViewFindStop,
@@ -103,6 +105,39 @@ const guestDrawHoldAppliedSchema: z.ZodType<BrowserViewGuestDrawHoldApplied> = z
     holdId: nonEmptyStringSchema,
     registrationId: nonEmptyStringSchema,
     applied: z.boolean(),
+  })
+  .strict();
+const guestHeldInputReportSchema: z.ZodType<BrowserViewGuestHeldInputReport> =
+  z.discriminatedUnion("kind", [
+    z
+      .object({
+        kind: z.enum(["pointer", "wheel", "focused", "blurred", "handBack"]),
+        registrationId: nonEmptyStringSchema,
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("key"),
+        registrationId: nonEmptyStringSchema,
+        input: z
+          .object({
+            key: z.string(),
+            code: z.string(),
+            control: z.boolean(),
+            meta: z.boolean(),
+            shift: z.boolean(),
+            alt: z.boolean(),
+            isAutoRepeat: z.boolean(),
+          })
+          .strict(),
+      })
+      .strict(),
+  ]);
+const pagePromptAnswerSchema: z.ZodType<BrowserViewPagePromptAnswer> = z
+  .object({
+    promptId: nonEmptyStringSchema,
+    accepted: z.boolean(),
+    text: z.string(),
   })
   .strict();
 const agentFocusReportSchema: z.ZodType<BrowserViewAgentFocusReport> =
@@ -301,6 +336,8 @@ export const browserViewIpcPayload = {
   downloadCancel: downloadCancelSchema,
   electronTabControl: electronTabControlSchema,
   guestDrawHoldApplied: guestDrawHoldAppliedSchema,
+  guestHeldInputReport: guestHeldInputReportSchema,
+  pagePromptAnswer: pagePromptAnswerSchema,
   agentFocusReport: agentFocusReportSchema,
   guestViewportResult: guestViewportResultSchema,
   findRequest: findRequestSchema,

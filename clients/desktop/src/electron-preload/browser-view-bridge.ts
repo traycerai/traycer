@@ -22,6 +22,8 @@ import type {
   BrowserViewGuestViewportRequested,
   BrowserViewGuestDrawHoldRequested,
   BrowserViewGuestDrawHoldReleased,
+  BrowserViewGuestInputHeld,
+  BrowserViewPagePromptChange,
   LoginImportResult,
   LoginImportScan,
   LoginImportSource,
@@ -273,6 +275,26 @@ export function buildBrowserViewBridge(): { browserView: BrowserViewBridge } {
       reportGuestDrawHoldApplied: (input) =>
         ipcRenderer.invoke(
           RunnerHostInvoke.browserViewGuestDrawHoldApplied,
+          input,
+        ) as Promise<void>,
+      onPagePromptChange: (handler) =>
+        subscribe<BrowserViewPagePromptChange>(
+          RunnerHostEvent.browserViewPagePromptChange,
+          handler,
+        ),
+      answerPagePrompt: (input) =>
+        ipcRenderer.invoke(
+          RunnerHostInvoke.browserViewPagePromptAnswer,
+          input,
+        ) as Promise<void>,
+      onGuestInputHeld: (handler) =>
+        subscribe<BrowserViewGuestInputHeld>(
+          RunnerHostEvent.browserViewGuestInputHeld,
+          handler,
+        ),
+      reportGuestHeldInput: (input) =>
+        ipcRenderer.invoke(
+          RunnerHostInvoke.browserViewGuestHeldInputReport,
           input,
         ) as Promise<void>,
       onAgentFocusSignal: (handler) =>

@@ -19,6 +19,10 @@ import type {
   BrowserViewGuestDrawHoldApplied,
   BrowserViewGuestDrawHoldReleased,
   BrowserViewGuestDrawHoldRequested,
+  BrowserViewGuestHeldInputReport,
+  BrowserViewGuestInputHeld,
+  BrowserViewPagePromptAnswer,
+  BrowserViewPagePromptChange,
   BrowserViewGuestMountRequested,
   BrowserViewGuestReleaseRequested,
   BrowserViewGuestViewportRequested,
@@ -56,6 +60,14 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
   readonly sendSessionsFrameCalls: BrowserSessionsStreamSend[] = [];
   readonly guestViewportResultCalls: BrowserViewGuestViewportResult[] = [];
   readonly guestDrawHoldAppliedCalls: BrowserViewGuestDrawHoldApplied[] = [];
+  readonly pagePromptAnswers: BrowserViewPagePromptAnswer[] = [];
+  private readonly pagePromptHandlers = new Set<
+    (change: BrowserViewPagePromptChange) => void
+  >();
+  readonly guestHeldInputReports: BrowserViewGuestHeldInputReport[] = [];
+  private readonly guestInputHeldHandlers = new Set<
+    (change: BrowserViewGuestInputHeld) => void
+  >();
   private readonly guestDrawHoldRequestedHandlers = new Set<
     (request: BrowserViewGuestDrawHoldRequested) => void
   >();
@@ -433,6 +445,46 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
   ): Promise<void> {
     this.guestDrawHoldAppliedCalls.push(input);
     return Promise.resolve();
+  }
+
+  onPagePromptChange(handler: (change: BrowserViewPagePromptChange) => void): {
+    dispose: () => void;
+  } {
+    this.pagePromptHandlers.add(handler);
+    return {
+      dispose: () => {
+        this.pagePromptHandlers.delete(handler);
+      },
+    };
+  }
+
+  answerPagePrompt(input: BrowserViewPagePromptAnswer): Promise<void> {
+    this.pagePromptAnswers.push(input);
+    return Promise.resolve();
+  }
+
+  emitPagePromptChange(change: BrowserViewPagePromptChange): void {
+    for (const handler of this.pagePromptHandlers) handler(change);
+  }
+
+  onGuestInputHeld(handler: (change: BrowserViewGuestInputHeld) => void): {
+    dispose: () => void;
+  } {
+    this.guestInputHeldHandlers.add(handler);
+    return {
+      dispose: () => {
+        this.guestInputHeldHandlers.delete(handler);
+      },
+    };
+  }
+
+  reportGuestHeldInput(input: BrowserViewGuestHeldInputReport): Promise<void> {
+    this.guestHeldInputReports.push(input);
+    return Promise.resolve();
+  }
+
+  emitGuestInputHeld(change: BrowserViewGuestInputHeld): void {
+    for (const handler of this.guestInputHeldHandlers) handler(change);
   }
 
   onAgentFocusSignal(handler: (signal: BrowserViewAgentFocusSignal) => void): {

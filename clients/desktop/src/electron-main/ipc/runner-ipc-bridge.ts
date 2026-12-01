@@ -140,6 +140,8 @@ import { registerGlobalShortcutsIpc } from "./global-shortcuts-ipc";
 import { registerZoomIpc } from "./zoom-ipc";
 import { zoomPercentToFactor } from "../windows/window-zoom";
 import { registerBrowserViewIpc } from "./browser-view-ipc";
+import { relaysPagePrompts } from "../browser-view/capture/native-dialog-relay";
+import { GUEST_PROMPT_RELAYED_CHANNEL } from "../../ipc-contracts/guest-prompt-channel";
 import type { BrowserSessionsRegistry } from "../browser-sessions/browser-sessions-owner";
 import { registerPipCaptureIpc } from "./pip-capture-ipc";
 import type { BrowserViewManager } from "../browser-view/browser-view-manager";
@@ -814,6 +816,7 @@ export class RunnerIpcBridge {
     registerGlobalShortcutsIpc(this);
     registerZoomIpc(this);
     const browserView = registerBrowserViewIpc(this);
+    this.answerGuestPromptChecks();
     this.browserViewManager = browserView.manager;
     this.browserSessions = browserView.sessions;
     this.browserPreparation = browserView.preparation;
@@ -1293,6 +1296,21 @@ export class RunnerIpcBridge {
     return (
       this.windowRegistry.getRecordByWebContentsId(event.sender.id) !== null
     );
+  }
+
+  /**
+   * Answers a browser guest's own preload, so it is not a trusted sender: the
+   * answer says only whether that guest's prompts have a relay.
+   */
+  private answerGuestPromptChecks(): void {
+    const listener = (event: IpcMainEvent): void => {
+      event.returnValue = relaysPagePrompts(event.sender);
+    };
+    ipcMain.on(GUEST_PROMPT_RELAYED_CHANNEL, listener);
+    this.syncListeners.push({
+      channel: GUEST_PROMPT_RELAYED_CHANNEL,
+      listener,
+    });
   }
 
   handleSync(

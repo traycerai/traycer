@@ -844,7 +844,6 @@ describe("sandbox setup task transcript projection", () => {
               stamp={sandboxSetupProposalStamp}
               nextStepActions={{ canSend: true, onSend }}
               findUnitId="released-proposal"
-              toolRow={null}
             />
           </ChatTranscriptProvider>
         </QueryClientProvider>
@@ -920,7 +919,6 @@ describe("sandbox setup task transcript projection", () => {
               stamp={sandboxSetupProposalStamp}
               nextStepActions={{ canSend: true, onSend: () => true }}
               findUnitId="find-proposal"
-              toolRow={null}
             />
           </ChatTranscriptProvider>
         </QueryClientProvider>
@@ -1012,7 +1010,6 @@ describe("sandbox setup task transcript projection", () => {
             stamp={sandboxSetupProposalStamp}
             nextStepActions={null}
             findUnitId="failed-proposal"
-            toolRow={null}
           />
         </QueryClientProvider>
       </TestRouterProvider>,
