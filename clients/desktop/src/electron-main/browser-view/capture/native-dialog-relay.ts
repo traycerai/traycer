@@ -146,12 +146,6 @@ interface PassedThroughDialog {
    * that a box it closed answered nothing and hold the dialog in its place.
    */
   endObserved: boolean;
-  /**
-   * Once the relay is gone, Chromium cancelled the page's dialogs or a
-   * main-frame navigation became ready to commit: a box that ends unanswered
-   * shows it nowhere again.
-   */
-  abandoned: boolean;
 }
 
 /** A box Electron's own listener shows for the guest, from its start until it is gone. */
@@ -210,7 +204,7 @@ export class NativeDialogRelay {
   private passedThrough: PassedThroughDialog | null = null;
   /**
    * Disposed with a passed-through dialog still open: the listeners that
-   * mark it abandoned, until its box ends.
+   * end it when the old page's dialogs are gone, until its box ends.
    */
   private abandonFence: ListenerTable = [];
   /** The guest's one Electron box slot (see `presentWithElectron`). */
@@ -382,18 +376,27 @@ export class NativeDialogRelay {
     const { passedThrough } = this;
     // Only a box whose end Electron reports can show it again.
     if (passedThrough === null || !passedThrough.endObserved) return;
+    // Chromium cancelled the dialog itself: nobody answers it, and a box
+    // that ends unanswered shows it nowhere again.
     const abandon = (): void => {
-      passedThrough.abandoned = true;
+      this.passedThrough = null;
+      this.liftAbandonFence();
     };
-    // A navigation that has only started may never commit: the page keeps
-    // its dialog until the old page is really leaving.
-    const onReadyToCommit = (...args: unknown[]): void => {
-      if (leavesPage(args)) abandon();
-    };
-    this.abandonFence = [
-      [CANCEL_DIALOGS_EVENT, abandon],
-      [READY_TO_COMMIT_EVENT, onReadyToCommit],
-    ];
+    this.abandonFence = [[CANCEL_DIALOGS_EVENT, abandon]];
+    // The old page is leaving, and its commit waits on the dialog. A box
+    // still up answers it; one the relay already closed never will, so the
+    // page has it dismissed, as a live relay's navigation does. A navigation
+    // that has only started may never commit, and leaves the dialog alone.
+    if (this.electronBox?.aborted === true) {
+      const onReadyToCommit = (...args: unknown[]): void => {
+        if (leavesPage(args))
+          this.answerPassedThrough(passedThrough, false, "");
+      };
+      this.abandonFence = [
+        ...this.abandonFence,
+        [READY_TO_COMMIT_EVENT, onReadyToCommit],
+      ];
+    }
     this.listen(this.abandonFence);
   }
 
@@ -430,7 +433,6 @@ export class NativeDialogRelay {
         info,
         answer,
         endObserved: false,
-        abandoned: false,
       });
       return;
     }
@@ -525,13 +527,13 @@ export class NativeDialogRelay {
    * (a page's cancel forgets its dialogs first): the page still waits, so
    * the relay holds the dialog in the box's place - or, once the relay is
    * gone, whatever listens for the guest's dialogs now shows it again,
-   * unless it was `abandoned` meanwhile.
+   * unless the old page's dialogs were cancelled or it began leaving meanwhile.
    */
   private passedThroughEnded(passedThrough: PassedThroughDialog): void {
     if (this.passedThrough !== passedThrough) return;
     this.passedThrough = null;
     this.liftAbandonFence();
-    if (this.source.isDestroyed() || passedThrough.abandoned) return;
+    if (this.source.isDestroyed()) return;
     if (this.builtin === null) {
       const shown = this.source.emit(
         RUN_DIALOG_EVENT,
