@@ -1344,10 +1344,22 @@ interface OutcomeWaiter {
   readonly listener: OutcomeListener | null;
 }
 
-/** What a confirmed save was asked under: the clear notices and the key's resets heard. */
+/**
+ * What a confirmed save was asked under: the clear it was made under, which
+ * every attempt sends so main refuses it once a later clear is accepted, and
+ * the clear notices and the key's resets heard, which end it here.
+ */
 interface ConfirmLifetime {
+  readonly clearRevision: number;
   readonly notices: number;
   readonly reset: number;
+}
+
+/** A write, and the clear it was made under, which every send of it carries. */
+interface BornWrite {
+  readonly edit: PreferenceEdit | undefined;
+  readonly listener: OutcomeListener | null;
+  readonly clearRevision: number;
 }
 
 /** A device write made before the open attached, sent once it has. */
@@ -1636,7 +1648,11 @@ class DesktopPreferences implements PreferenceBackend {
         return;
       edit = { ...edit, initialize: parsed.state };
     }
-    this.writeDevice(key, edit, parsed, listener);
+    this.writeDevice(
+      key,
+      { edit, listener, clearRevision: this.clearRevision },
+      parsed,
+    );
   };
 
   sendEdit = (
@@ -1646,17 +1662,21 @@ class DesktopPreferences implements PreferenceBackend {
     if (this.localKeys.has(key))
       return Promise.resolve(sendLocalEdit(key, edit));
     return new Promise((resolve) => {
-      this.writeDevice(key, edit, null, resolve);
+      this.writeDevice(
+        key,
+        { edit, listener: resolve, clearRevision: this.clearRevision },
+        null,
+      );
     });
   };
 
   /** Apply to the copy now; send now, or once the open attaches. */
   private writeDevice(
     key: string,
-    edit: PreferenceEdit | undefined,
+    write: BornWrite,
     value: PreferenceRecordValue | null,
-    listener: OutcomeListener | null,
   ): void {
+    const { edit, listener, clearRevision } = write;
     if (this.localKeys.has(key)) {
       // Replayed after an open that left the key in Local Storage.
       const result = writeLocalRecord(key, edit, value);
@@ -1668,13 +1688,12 @@ class DesktopPreferences implements PreferenceBackend {
     if (!this.attached) {
       this.holdDeviceWrite(
         () => {
-          this.writeDevice(key, edit, value, listener);
+          this.writeDevice(key, write, value);
         },
         () => listener?.(DROPPED),
       );
       return;
     }
-    const clearRevision = this.clearRevision;
     const local: LocalWrite = (current) => withEdit(current, edit, value);
     this.sendWrite({ key, copy, edit, local, listener }, (requestId) =>
       this.bridge.setItem({
@@ -1689,6 +1708,10 @@ class DesktopPreferences implements PreferenceBackend {
   }
 
   removeItem = (key: string): void => {
+    this.removeDevice(key, this.writeClearRevision());
+  };
+
+  private removeDevice(key: string, clearRevision: number): void {
     if (this.resetting) return;
     if (this.localKeys.has(key)) {
       removeFromLocalStorage(key);
@@ -1703,7 +1726,7 @@ class DesktopPreferences implements PreferenceBackend {
     if (!this.attached) {
       this.holdDeviceWrite(
         () => {
-          this.removeItem(key);
+          this.removeDevice(key, clearRevision);
         },
         () => undefined,
       );
@@ -1716,12 +1739,19 @@ class DesktopPreferences implements PreferenceBackend {
           requestId,
           id: deviceId(key),
           admissionId: null,
-          clearRevision: this.writeClearRevision(),
+          clearRevision,
         }),
     );
-  };
+  }
 
   markSeen = (mark: PreferenceSeenMark): void => {
+    this.markDeviceSeen(mark, this.writeClearRevision());
+  };
+
+  private markDeviceSeen(
+    mark: PreferenceSeenMark,
+    clearRevision: number,
+  ): void {
     if (this.resetting) return;
     if (this.localKeys.has(mark.key)) {
       localStorageBackend.markSeen(mark);
@@ -1734,7 +1764,7 @@ class DesktopPreferences implements PreferenceBackend {
     if (!this.attached) {
       this.holdDeviceWrite(
         () => {
-          this.markSeen(mark);
+          this.markDeviceSeen(mark, clearRevision);
         },
         () => undefined,
       );
@@ -1750,10 +1780,10 @@ class DesktopPreferences implements PreferenceBackend {
           version: mark.version,
           markKey: mark.markKey,
           seenAt: mark.seenAt,
-          clearRevision: this.writeClearRevision(),
+          clearRevision,
         }),
     );
-  };
+  }
 
   setClearTime = (time: PreferenceClearTime): void => {
     if (this.resetting) return;
@@ -1802,6 +1832,7 @@ class DesktopPreferences implements PreferenceBackend {
     // The save belongs to the lifetime it was asked under: a clear or reset
     // heard while it waits behind an earlier save of the key ends it.
     const asked: ConfirmLifetime = {
+      clearRevision: this.clearRevision,
       notices: this.clearNotices,
       reset: this.resets.get(key) ?? 0,
     };
@@ -1833,6 +1864,10 @@ class DesktopPreferences implements PreferenceBackend {
         resolve({ saved: false, refusal: LIFETIME_ENDED });
       };
       const attempt = (tries: number): void => {
+        if (lifetimeEnded()) {
+          ended();
+          return;
+        }
         if (!this.attached) {
           this.holdDeviceWrite(() => {
             attempt(tries);
@@ -1843,9 +1878,10 @@ class DesktopPreferences implements PreferenceBackend {
           resolve(saveLocalOperation(key, version, operation));
           return;
         }
-        const clearRevision = this.clearRevision;
+        const { clearRevision } = asked;
         // Held, failed or unanswered: nothing applied, so the same
-        // operation is asked again until a clear or reset ends it.
+        // operation is asked again, under the clear it was asked under,
+        // until a clear or reset ends it.
         const retry = (): void => {
           if (lifetimeEnded() || clearRevision !== this.clearRevision) {
             ended();
@@ -2354,11 +2390,15 @@ class DesktopPreferences implements PreferenceBackend {
     return Math.max(this.clearRevision, this.admission?.clearRevision ?? 0);
   }
 
-  private holdAccountEdit(run: () => void, drop: () => void): void {
+  private holdAccountEdit(
+    run: () => void,
+    drop: () => void,
+    clearRevision: number,
+  ): void {
     this.pendingAccountEdits.push({
       accountId: this.owner.accountId,
       writeAdmissionId: this.lastWriteAdmission,
-      clearRevision: this.writeClearRevision(),
+      clearRevision,
       run,
       drop,
     });
@@ -2370,6 +2410,24 @@ class DesktopPreferences implements PreferenceBackend {
     queuedEdit: PreferenceEdit | undefined,
     queuedListener: OutcomeListener | null,
   ): void {
+    this.writeAccountItem(name, value, {
+      edit: queuedEdit,
+      listener: queuedListener,
+      clearRevision: this.writeClearRevision(),
+    });
+  }
+
+  /** As {@link setAccountItem}; `queued.edit` is a held edit replayed. */
+  private writeAccountItem(
+    name: AccountName,
+    value: string,
+    queued: BornWrite,
+  ): void {
+    const {
+      edit: queuedEdit,
+      listener: queuedListener,
+      clearRevision,
+    } = queued;
     if (name.bucket === ANONYMOUS_BUCKET) {
       window.localStorage.setItem(name.name, value);
       (queuedEdit === undefined ? currentOutcome : queuedListener)?.({
@@ -2399,13 +2457,13 @@ class DesktopPreferences implements PreferenceBackend {
       }
       this.holdAccountEdit(
         () => {
-          this.setAccountItem(name, value, edit, listener);
+          this.writeAccountItem(name, value, { edit, listener, clearRevision });
         },
         () => listener?.(DROPPED),
+        clearRevision,
       );
       return;
     }
-    const clearRevision = this.writeClearRevision();
     this.sendWrite(
       {
         key: name.name,
@@ -2426,6 +2484,10 @@ class DesktopPreferences implements PreferenceBackend {
   }
 
   removeAccountItem(name: AccountName): void {
+    this.removeAccountRecord(name, this.writeClearRevision());
+  }
+
+  private removeAccountRecord(name: AccountName, clearRevision: number): void {
     // Gone from Local Storage before anything is sent, whatever main answers.
     removeFromLocalStorage(name.name);
     // Another account's file is only ever deleted by its retirement, which
@@ -2439,9 +2501,10 @@ class DesktopPreferences implements PreferenceBackend {
     if (admissionId === null) {
       this.holdAccountEdit(
         () => {
-          this.removeAccountItem(name);
+          this.removeAccountRecord(name, clearRevision);
         },
         () => undefined,
+        clearRevision,
       );
       return;
     }
@@ -2460,12 +2523,20 @@ class DesktopPreferences implements PreferenceBackend {
           requestId,
           id: accountIdOf(name),
           admissionId,
-          clearRevision: this.writeClearRevision(),
+          clearRevision,
         }),
     );
   }
 
   setAccountPins(name: AccountName, pins: AccountPreferencePins): void {
+    this.writeAccountPins(name, pins, this.writeClearRevision());
+  }
+
+  private writeAccountPins(
+    name: AccountName,
+    pins: AccountPreferencePins,
+    clearRevision: number,
+  ): void {
     if (name.bucket === ANONYMOUS_BUCKET) {
       localStorageAccountBackend.setPins(name, pins);
       return;
@@ -2479,9 +2550,10 @@ class DesktopPreferences implements PreferenceBackend {
     if (admissionId === null) {
       this.holdAccountEdit(
         () => {
-          this.setAccountPins(name, pins);
+          this.writeAccountPins(name, pins, clearRevision);
         },
         () => undefined,
+        clearRevision,
       );
       return;
     }
@@ -2494,7 +2566,7 @@ class DesktopPreferences implements PreferenceBackend {
           admissionId,
           version: pins.version,
           changes: pins.changes,
-          clearRevision: this.writeClearRevision(),
+          clearRevision,
         }),
     );
   }

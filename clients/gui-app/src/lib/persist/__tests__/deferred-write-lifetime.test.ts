@@ -122,9 +122,7 @@ describe("a write sent later than it was made", () => {
     const opening = storage.openDesktopPreferences(bridge);
     await parked;
     const seen = await import("@/stores/hosts/team-host-disclosure-seen-store");
-    seen.useTeamHostDisclosureSeenStore
-      .getState()
-      .markSeen("user-1", HOST_ID);
+    seen.useTeamHostDisclosureSeenStore.getState().markSeen("user-1", HOST_ID);
 
     // Main renews the window's admission at the new clear before its notice.
     await main.bridge.clear({ requestId: "clear-before-open-answers" });
