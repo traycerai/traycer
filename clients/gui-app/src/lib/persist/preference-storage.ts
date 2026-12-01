@@ -732,7 +732,7 @@ interface AccountCopiesOwner {
   readonly accountId: string | null;
   readonly admissionId: number | null;
   readonly awaitingFirstAdmission: boolean;
-  readonly folderSeedScope: object;
+  folderSeedScope: object;
 }
 
 /** Continue restored folder work only across this binding's first matching admission. */
@@ -785,6 +785,7 @@ interface PreferenceCopy {
 class DesktopPreferences implements PreferenceBackend {
   private readonly bridge: DesktopPreferenceBridge;
   private readonly snapshotRevision: number;
+  private latestClearRevision: number;
   private readonly copies = new Map<string, PreferenceCopy>();
   /**
    * Keys the snapshot left in Local Storage (a scan failed this launch): read
@@ -816,6 +817,7 @@ class DesktopPreferences implements PreferenceBackend {
   ) {
     this.bridge = bridge;
     this.snapshotRevision = snapshot.revision;
+    this.latestClearRevision = snapshot.revision;
     for (const key of snapshot.localStorageKeys) {
       if (DEVICE_KEYS.has(key)) this.localKeys.add(key);
     }
@@ -1002,10 +1004,13 @@ class DesktopPreferences implements PreferenceBackend {
    * clear and stays; a repeated clear changes nothing. The account copies
    * are not touched: the clear's admission, through `hearAdmission`, is what
    * ends the records the window holds, so a late notice cannot reset a load
-   * the clear's admission already answered.
+   * the clear's admission already answered. Pending folder seeds have their
+   * own scope because a clear can leave this window waiting on admission.
    */
   private receiveCleared(revision: number): void {
-    if (revision <= this.snapshotRevision) return;
+    if (revision <= this.latestClearRevision) return;
+    this.latestClearRevision = revision;
+    this.owner.folderSeedScope = {};
     const advanced: string[] = [];
     for (const key of DEVICE_PREFERENCE_KEYS) {
       // The clear retired every key: one this window served from Local
@@ -1528,15 +1533,10 @@ export async function openDesktopPreferences(
   // Changes heard before the snapshot is installed are replayed into it; the
   // snapshot's revision drops the ones it already holds.
   const early: PreferenceChange[] = [];
-  let preferences: DesktopPreferences | null = null;
-  let opening = true;
-  bridge.onChange((change) => {
-    if (preferences !== null) {
-      preferences.receive(change);
-    } else if (opening) {
-      early.push(change);
-    }
-  });
+  let receiveChange = (change: PreferenceChange): void => {
+    early.push(change);
+  };
+  bridge.onChange((change) => receiveChange(change));
   let snapshot: PreferenceSnapshot;
   try {
     snapshot = await bridge.open({ requestId: newRequestId(), importReport });
@@ -1544,9 +1544,12 @@ export async function openDesktopPreferences(
     // Account records live only in the main process on the desktop: without
     // it they run in memory for this window, never from Local Storage, and
     // follow its admissions like any window.
-    opening = false;
-    early.length = 0;
     const opened = memoryAccountPreferences(bridge);
+    receiveChange = (change) => {
+      if (change.kind === "cleared") opened.hearClear(change.revision);
+    };
+    for (const change of early) receiveChange(change);
+    early.length = 0;
     memoryAccount = opened;
     accountBackend = opened.backend;
     hearAdmissions(bridge, opened);
@@ -1557,10 +1560,9 @@ export async function openDesktopPreferences(
     return;
   }
   const opened = new DesktopPreferences(bridge, snapshot, importReport);
-  for (const change of early) opened.receive(change);
+  receiveChange = (change) => opened.receive(change);
+  for (const change of early) receiveChange(change);
   early.length = 0;
-  opening = false;
-  preferences = opened;
   backend = opened;
   accountBackend = desktopAccountBackend(opened);
   opened.receive({ kind: "retired", keys: snapshot.retiredKeys });
@@ -1625,6 +1627,7 @@ interface MemoryAccountPreferences {
   readonly backend: AccountPreferenceBackend;
   /** As `DesktopPreferences.hearAdmission`: each admission applies once. */
   readonly hearAdmission: (admission: PreferenceAdmission) => void;
+  readonly hearClear: (revision: number) => void;
 }
 
 /**
@@ -1640,6 +1643,7 @@ function memoryAccountPreferences(
   let target: AccountPreferenceTarget | null = null;
   let admission: PreferenceAdmission | null = null;
   let owner = nextAccountCopiesOwner(null, null, null);
+  let latestClearRevision = 0;
   const values = new Map<string, string>();
   const reconcile = (): void => {
     const accountId = target?.accountId ?? null;
@@ -1706,6 +1710,11 @@ function memoryAccountPreferences(
   };
   return {
     backend,
+    hearClear: (revision) => {
+      if (revision <= latestClearRevision) return;
+      latestClearRevision = revision;
+      owner.folderSeedScope = {};
+    },
     hearAdmission: (next) => {
       if (admission !== null && next.admissionId <= admission.admissionId) {
         return;
@@ -1800,6 +1809,7 @@ export async function clearDesktopPreferences(): Promise<void> {
     backend.receive({ kind: "cleared", requestId, revision: result.revision });
     backend.hearAdmission(result.admission);
   } else if (memoryAccount !== null) {
+    memoryAccount.hearClear(result.revision);
     memoryAccount.hearAdmission(result.admission);
   }
 }

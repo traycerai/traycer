@@ -221,7 +221,17 @@ describe("installed desktop account consumers", () => {
     expect(mirror).toHaveBeenLastCalledWith("saved-host");
   });
 
-  it("stages a restored folder whose metadata arrives after the first matching admission", async () => {
+  it.each([
+    {
+      clear: false,
+      outcome: "stages the restored folder after its first matching admission",
+    },
+    {
+      clear: true,
+      outcome:
+        "drops the restored folder when a sibling clears before its first matching admission",
+    },
+  ])("$outcome", async ({ clear }) => {
     await openWithSavedPin(main);
     main.setSignedOut();
     useAuthStore.setState({ status: "unverified" });
@@ -287,12 +297,28 @@ describe("installed desktop account consumers", () => {
       expect(installedAccountPreferences()).toBeNull();
       expect(localStorage.getItem(persisted)).toBeNull();
 
+      if (clear) {
+        const sibling = main.openWindow("window-2");
+        await act(async () => {
+          const result = await sibling.clear({
+            requestId: "clear-while-folder-metadata-is-pending",
+          });
+          expect(result.admission.accountId).toBeNull();
+        });
+        expect(screen.getByText("restored workspace")).toBeTruthy();
+        expect(installedAccountPreferences()).toBeNull();
+      }
+
       await act(async () => {
         main.setUnverified(ACCOUNT, "alice@example.com");
         await nextInstalled();
       });
       view.rerender(tree(true));
-      expect(localStorage.getItem(persisted) ?? "").toContain(workspacePath);
+      if (clear) {
+        expect(localStorage.getItem(persisted)).toBeNull();
+      } else {
+        expect(localStorage.getItem(persisted) ?? "").toContain(workspacePath);
+      }
     } finally {
       cleanup();
       localStorage.removeItem(persisted);
