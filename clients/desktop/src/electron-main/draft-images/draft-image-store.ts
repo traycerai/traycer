@@ -354,23 +354,43 @@ export class DraftImageStore {
   /**
    * The images legacy's import put: kept, whatever roots them, while the
    * drafts or the stash an earlier build kept are undecided. Pinning again
-   * changes nothing. Resolves once the pins are on disk.
+   * changes nothing. Resolves once the pins are on disk; refused at once
+   * while the store is not ready, so a recovery never waits on it.
    */
   pinLegacy(hashes: readonly string[]): Promise<void> {
     for (const hash of hashes) assertHash(hash);
-    return this.serialized(async () => {
-      const pinned = this.legacyPinned ?? (await this.readLegacyPinned());
-      if (hashes.every((hash) => pinned.has(hash))) {
-        this.legacyPinned = pinned;
-        return;
+    return this.legacyTurn(() => this.writePins(hashes));
+  }
+
+  /**
+   * Before the images' import is staged: pins `hashes` when the store holds
+   * every one, in the turn a collection decides in, so none it pinned is
+   * collected after. Answers `false`, pinning nothing, when one is missing:
+   * a collection took it since its put, and the source keeps it.
+   */
+  pinPresent(hashes: readonly string[]): Promise<boolean> {
+    for (const hash of hashes) assertHash(hash);
+    return this.legacyTurn(async () => {
+      for (const hash of hashes) {
+        if (!(await this.exists(this.pathOf(hash)))) return false;
       }
-      const next = new Set([...pinned, ...hashes]);
-      await this.writeDurably(
-        join(this.directory, IMPORTED_FILE_NAME),
-        JSON.stringify({ legacyPinned: [...next] }),
-      );
-      this.legacyPinned = next;
+      await this.writePins(hashes);
+      return true;
     });
+  }
+
+  private async writePins(hashes: readonly string[]): Promise<void> {
+    const pinned = this.legacyPinned ?? (await this.readLegacyPinned());
+    if (hashes.every((hash) => pinned.has(hash))) {
+      this.legacyPinned = pinned;
+      return;
+    }
+    const next = new Set([...pinned, ...hashes]);
+    await this.writeDurably(
+      join(this.directory, IMPORTED_FILE_NAME),
+      JSON.stringify({ legacyPinned: [...next] }),
+    );
+    this.legacyPinned = next;
   }
 
   /** Throws when the file is there and cannot be read. */
@@ -445,6 +465,9 @@ export class DraftImageStore {
     collecting: Collecting,
     answer: DraftImagePollAnswer,
   ): Promise<DraftImageCollectOutcome> {
+    if (this.ledger.legacyImageCollection().held) {
+      return { kind: "held", reason: "legacy source unreadable" };
+    }
     const persisted = this.persistedRoots();
     if (persisted === null) return { kind: "held", reason: "roots unreadable" };
     const collected: string[] = [];
@@ -510,6 +533,19 @@ export class DraftImageStore {
     }
   }
 
+  /**
+   * `work` in the store's turn, or refused: one readiness attempt, so a
+   * folder that keeps failing never holds the caller.
+   */
+  private async legacyTurn<T>(work: () => Promise<T>): Promise<T> {
+    await this.readyOrRefuse();
+    const done = await this.mutex.run(async () =>
+      this.reconciled() ? { value: await work() } : null,
+    );
+    if (done === null) throw new Error("a clear's image deletion is owed");
+    return done.value;
+  }
+
   private reconciled(): boolean {
     const fence = this.ledger.clearFence();
     return this.loaded && fence !== null && this.savedCutoff === fence.cutoff;
@@ -519,6 +555,18 @@ export class DraftImageStore {
     if (this.reconciled()) return Promise.resolve();
     return new Promise((resolve) => {
       this.waiters.push({ resolve, reject: null });
+      this.reconcile();
+    });
+  }
+
+  /** Rejects when this attempt to get ready fails, or one already failed and waits for its retry. */
+  private readyOrRefuse(): Promise<void> {
+    if (this.reconciled()) return Promise.resolve();
+    if (this.ledger.clearFence() === null || this.retry !== null) {
+      return Promise.reject(new Error("draft images are not ready"));
+    }
+    return new Promise((resolve, reject) => {
+      this.waiters.push({ resolve, reject });
       this.reconcile();
     });
   }

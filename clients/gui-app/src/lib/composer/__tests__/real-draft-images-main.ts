@@ -6,11 +6,11 @@
  */
 import { join } from "node:path";
 import type { DraftImagesBridge } from "@traycer-clients/shared/platform/draft-images";
-import {
-  legacyBatchSchemas,
-  type LegacyImportAnswer,
-  type LegacyImportRequest,
+import type {
+  LegacyImportAnswer,
+  LegacyImportRequest,
 } from "@traycer-clients/shared/legacy-import";
+import { imagesLegacyApplier } from "../../../../../desktop/src/electron-main/desktop-state/legacy-appliers";
 import {
   systemDesktopStateClock,
   type DesktopStateService,
@@ -52,10 +52,7 @@ export async function realDraftImagesMain(
   });
   await store.load();
   // As desktop startup registers it.
-  service.registerLegacyFamily("images", {
-    apply: (batch) =>
-      store.pinLegacy(legacyBatchSchemas.images.parse(batch).hashes),
-  });
+  service.registerLegacyFamily("images", imagesLegacyApplier(store));
   const none = { dispose: () => undefined };
   const main: RealDraftImagesMain = {
     store,

@@ -23,11 +23,13 @@ import {
   UndeliveredSendsStore,
   type UndeliveredSendsFs,
 } from "../undelivered-sends-store";
-import { FakeClock, RecordingLogger } from "./desktop-state-test-support";
 import {
-  legacyBatchSchemas,
-  type LegacyImportAnswer,
-} from "@traycer-clients/shared/legacy-import";
+  FakeClock,
+  RecordingLogger,
+  writeLegacyStage,
+} from "./desktop-state-test-support";
+import type { LegacyImportAnswer } from "@traycer-clients/shared/legacy-import";
+import { sendsLegacyApplier } from "../legacy-appliers";
 
 const SENDS: UndeliveredSendStoreName = "traycer-gui-app:pending-sandbox-sends";
 const HANDOFFS: UndeliveredSendStoreName =
@@ -144,12 +146,7 @@ async function launchAt(now: number): Promise<Launch> {
     ledger: service,
   });
   store.load();
-  service.registerLegacyFamily("sends", {
-    apply: (batch) => {
-      store.applyLegacy(legacyBatchSchemas.sends.parse(batch).entries);
-      return Promise.resolve();
-    },
-  });
+  service.registerLegacyFamily("sends", sendsLegacyApplier(store));
   await service.recoverLegacy();
   const changes: (readonly string[])[] = [];
   store.onChange((keys) => changes.push(keys));
@@ -299,6 +296,23 @@ describe("UndeliveredSendsStore", () => {
     expect(read(second, sendKey("s2"))).toBeNull();
   });
 
+  it("takes in none of a store's legacy sends once a window removed the store whole before the import, even with nothing in it", async () => {
+    const first = await launch();
+    expect(
+      first.call({
+        kind: "write",
+        clearRevision: revisionOf(first),
+        writes: [{ kind: "remove-store", name: SENDS }],
+      }),
+    ).toMatchObject({ kind: "written" });
+
+    const second = await launch();
+    expect(
+      await importSends(second, { [sendKey("s1")]: send("s1", {}) }),
+    ).toEqual({ kind: "done" });
+    expect(read(second, sendKey("s1"))).toBeNull();
+  });
+
   it("keeps the import in the ledger, so a lost file imports nothing again", async () => {
     const first = await launch();
     await importSends(first, { [sendKey("s1")]: send("s1", {}) });
@@ -337,13 +351,11 @@ describe("UndeliveredSendsStore", () => {
     const ledger = JSON.parse(
       await readFile(join(directory, "import.json"), "utf8"),
     );
-    await writeFile(
-      join(directory, "legacy-sends.staged.json"),
-      JSON.stringify({
-        formatVersion: 1,
-        generation: ledger.legacyMarks.sends.generation,
-        body: { batch: { entries } },
-      }),
+    await writeLegacyStage(
+      directory,
+      "sends",
+      ledger.legacyMarks.sends.generation,
+      { entries },
     );
 
     const second = await launch();

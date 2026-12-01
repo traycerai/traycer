@@ -15,6 +15,7 @@ import { join } from "node:path";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import { writeLegacyStage } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/desktop-state-test-support";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import type {
   DesktopPerWindowLandingDraft,
@@ -788,14 +789,7 @@ describe("drafts an earlier build left in Local Storage", () => {
   async function putBackStage(batch: unknown): Promise<void> {
     const mark = await draftsMark();
     if (mark === undefined) throw new Error("the drafts are not marked");
-    await writeFile(
-      join(directory, "legacy-drafts.staged.json"),
-      JSON.stringify({
-        formatVersion: 1,
-        generation: mark.generation,
-        body: { batch },
-      }),
-    );
+    await writeLegacyStage(directory, "drafts", mark.generation, batch);
   }
 
   it("never takes in drafts an older build wrote after the drafts were taken in, and deletes them unread", async () => {

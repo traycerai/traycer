@@ -1,15 +1,27 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { LegacyImportRequest } from "@traycer-clients/shared/legacy-import";
+import type {
+  LegacyBatch,
+  LegacyFamily,
+  LegacyImportRequest,
+} from "@traycer-clients/shared/legacy-import";
+import { parseJsonValue } from "../../../ipc-contracts/window-state-parsers";
+import { DesktopStateStore } from "../../windows/desktop-state-store";
+import { PerWindowState } from "../../windows/per-window-state";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
+import { stashLegacyApplier } from "../legacy-appliers";
 import {
   DesktopStateService,
   nodeDesktopStateFs,
   type DesktopStateFs,
 } from "../desktop-state-service";
-import { FakeClock, RecordingLogger } from "./desktop-state-test-support";
+import {
+  FakeClock,
+  RecordingLogger,
+  writeLegacyStage,
+} from "./desktop-state-test-support";
 
 const COMPOSER_KEY = "traycer-gui-app:composer-drafts-by-task";
 const STAGE = "legacy-drafts.staged.json";
@@ -41,6 +53,7 @@ const fs: DesktopStateFs = {
 };
 
 let directory = "";
+let windowsDirectory = "";
 let clock: FakeClock;
 
 async function launch(): Promise<DesktopStateService> {
@@ -54,6 +67,82 @@ async function launch(): Promise<DesktopStateService> {
   await service.load();
   await service.recoverLegacy();
   return service;
+}
+
+interface WindowsLaunch {
+  readonly service: DesktopStateService;
+  readonly windows: DesktopStateStore;
+}
+
+/** As desktop startup builds it: the service, then the windows' file and the stash's applier. */
+async function launchWithWindows(): Promise<WindowsLaunch> {
+  const service = new DesktopStateService({
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs,
+    clock,
+    logger: new RecordingLogger(),
+  });
+  await service.load();
+  const windows = new DesktopStateStore({
+    filePath: join(windowsDirectory, "desktop-windows.json"),
+    logger: new RecordingLogger(),
+  });
+  await windows.load();
+  service.registerLegacyFamily(
+    "stash",
+    stashLegacyApplier(new PerWindowState(windows)),
+  );
+  await service.recoverLegacy();
+  return { service, windows };
+}
+
+type StashRow = LegacyBatch<"stash">["rows"][number];
+
+function landingRow(id: string, content: StashRow): StashRow {
+  return {
+    id,
+    content,
+    selection: null,
+    lastTouchedAt: 0,
+    settings: null,
+    runSettingsKey: null,
+    composerMode: null,
+    workspace: null,
+    closed: null,
+  };
+}
+
+function stash(rows: readonly StashRow[]): LegacyImportRequest {
+  return {
+    family: "stash",
+    scan: { kind: "complete", batch: { windowId: "w1", rows: [...rows] } },
+  };
+}
+
+function status(family: LegacyFamily): LegacyImportRequest {
+  return { family, scan: { kind: "status" } };
+}
+
+/** The ids of `w1`'s saved landing drafts, as the file on disk holds them. */
+async function savedStashIds(): Promise<string[]> {
+  const file = JSON.parse(
+    await readFile(join(windowsDirectory, "desktop-windows.json"), "utf8"),
+  );
+  return (file.windows?.w1?.landingDrafts ?? []).map(
+    (row: { id: string }) => row.id,
+  );
+}
+
+/** Content as deep as a stash batch the import admits may carry. */
+function deepestAdmittedContent(): StashRow {
+  let content: StashRow = { type: "doc" };
+  for (;;) {
+    const deeper: StashRow = { type: "doc", content: [content] };
+    if (parseJsonValue(stash([landingRow("deep", deeper)]).scan) === undefined)
+      return content;
+    content = deeper;
+  }
 }
 
 function drafts(text: string): LegacyImportRequest {
@@ -96,6 +185,8 @@ async function passTime(service: DesktopStateService): Promise<void> {
 
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), "legacy-import-"));
+  windowsDirectory = join(directory, "windows");
+  await mkdir(windowsDirectory);
   clock = new FakeClock(1_000);
   faults.sync = false;
   faults.syncAfter = null;
@@ -103,6 +194,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  await chmod(windowsDirectory, 0o700);
   await rm(directory, { recursive: true, force: true });
 });
 
@@ -110,14 +202,7 @@ describe("the legacy import's publication", () => {
   it("deletes unread a stage no mark names, and takes the family in at the next ask", async () => {
     await launch();
     // Main stopped after the stage, before the mark's rename.
-    await writeFile(
-      join(directory, STAGE),
-      JSON.stringify({
-        formatVersion: 1,
-        generation: 0,
-        body: { batch: { records: [] } },
-      }),
-    );
+    await writeLegacyStage(directory, "drafts", 0, { records: [] });
 
     const next = await launch();
     expect(await readdir(directory)).not.toContain(STAGE);
@@ -228,5 +313,104 @@ describe("the legacy import's publication", () => {
     const next = await launch();
     expect(composerDrafts(next)).toEqual({ drafts: { "epic:chat": "1.5.x" } });
     expect(await readdir(directory)).not.toContain(STAGE);
+  });
+});
+
+describe("the legacy import's destinations and cutoffs", () => {
+  it("keeps the source of a family a Clear retired until the Clear's sync is proven, so a power loss before it loses nothing", async () => {
+    const service = await launch();
+    // A first launch: no ledger yet.
+    expect(await readdir(directory)).not.toContain("import.json");
+    // The Clear's ledger rename lands; its folder sync fails.
+    faults.syncAfter = /^import\./u;
+    await service.clear({ requestId: "clear" });
+    expect(await service.importLegacy(status("drafts"))).toMatchObject({
+      kind: "kept",
+    });
+
+    // Power is lost: the folder is as it was before the Clear, with no ledger.
+    faults.syncAfter = null;
+    await rm(join(directory, "import.json"));
+    const next = await launch();
+    expect(await next.importLegacy(drafts("1.5.x"))).toEqual({ kind: "done" });
+    expect(composerDrafts(next)).toEqual({ drafts: { "epic:chat": "1.5.x" } });
+  });
+
+  it("takes none of a scan in for a record removed whole before its publication, even one that held nothing", async () => {
+    const service = await launch();
+    // The renderer's scan is read; the whole record is removed before it
+    // reaches main.
+    const scanned = drafts("1.5.x");
+    await service.removeItem({
+      requestId: "remove-composer",
+      id: { key: COMPOSER_KEY, accountId: null },
+      clearRevision: service.acceptedClearRevision(),
+    });
+    expect(await service.importLegacy(scanned)).toEqual({ kind: "done" });
+    expect(composerDrafts(service)).toBeNull();
+
+    const next = await launch();
+    expect(composerDrafts(next)).toBeNull();
+  });
+
+  it("keeps the stash staged and its source kept while its window file cannot be saved, however many tries fail", async () => {
+    const { service } = await launchWithWindows();
+    await chmod(windowsDirectory, 0o500);
+    expect(
+      await service.importLegacy(
+        stash([landingRow("stash-a", { type: "doc" })]),
+      ),
+    ).toMatchObject({ kind: "kept" });
+    await passTime(service);
+    expect(await service.importLegacy(status("stash"))).toMatchObject({
+      kind: "kept",
+    });
+    expect(await readdir(directory)).toContain("legacy-stash.staged.json");
+
+    await chmod(windowsDirectory, 0o700);
+    await passTime(service);
+    expect(await service.importLegacy(status("stash"))).toEqual({
+      kind: "done",
+    });
+    expect(await savedStashIds()).toEqual(["stash-a"]);
+  });
+
+  it("recovers a staged stash row as deep as the import admits after main stopped before applying it", async () => {
+    const { service } = await launchWithWindows();
+    await chmod(windowsDirectory, 0o500);
+    await service.importLegacy(
+      stash([
+        landingRow("deep", deepestAdmittedContent()),
+        landingRow("plain", { type: "doc" }),
+      ]),
+    );
+    // Main stops with the mark on disk and the apply owed.
+    await chmod(windowsDirectory, 0o700);
+
+    const next = await launchWithWindows();
+    expect(await savedStashIds()).toEqual(["deep", "plain"]);
+    expect(await next.service.importLegacy(status("stash"))).toEqual({
+      kind: "done",
+    });
+  });
+
+  it("takes back the mark of a stage it cannot read, keeping the source for the next ask", async () => {
+    const service = await launch();
+    faults.write = /^composer-drafts/u;
+    await service.importLegacy(drafts("1.5.x"));
+    faults.write = null;
+    // The marked stage holds bytes this build cannot read as a batch.
+    const mark = (await marks()).drafts as { generation: number };
+    await writeLegacyStage(directory, "drafts", mark.generation, {
+      records: "not records",
+    });
+
+    const next = await launch();
+    expect(composerDrafts(next)).toBeNull();
+    expect(await next.importLegacy(status("drafts"))).toMatchObject({
+      kind: "kept",
+    });
+    expect(await next.importLegacy(drafts("1.5.x"))).toEqual({ kind: "done" });
+    expect(composerDrafts(next)).toEqual({ drafts: { "epic:chat": "1.5.x" } });
   });
 });

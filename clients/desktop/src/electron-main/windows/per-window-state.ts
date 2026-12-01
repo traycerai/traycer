@@ -323,10 +323,11 @@ export class PerWindowState {
   /**
    * The legacy prompt stash's apply: each converted row is put into
    * `windowId`'s landing drafts where none has its id, with the window file's
-   * receipt for `generation`, in one write. A file holding that receipt
-   * takes nothing; one this launch could not read is not known not to, and
-   * takes nothing yet. Resolves once the write is on disk; the window hears
-   * the rows as restored ones.
+   * receipt for `generation`, in one write. A file holding that receipt on
+   * disk takes nothing; one this launch could not read is not known not to,
+   * and takes nothing yet. Resolves once the write is on disk, and only then
+   * does the window hear the rows, as restored ones; a failed write throws
+   * and is asked again.
    */
   async takeLegacyStash(
     windowId: string,
@@ -337,7 +338,7 @@ export class PerWindowState {
     if (store !== null && !store.loadedAuthoritatively()) {
       throw new Error("the window file has not been read");
     }
-    if (store?.getLegacyStash() === generation) return;
+    if (store?.getDurableLegacyStash() === generation) return;
     const current = this.get(windowId);
     const present = new Set(current.landingDrafts.map(({ id }) => id));
     const added = rows.filter(
@@ -353,12 +354,16 @@ export class PerWindowState {
       store.recordLegacyStash(generation);
       await store.setWindowSnapshots({ [windowId]: next }, [], null);
     }
-    if (added.length === 0) return;
+    // Rows an attempt whose write failed put are announced by the one that
+    // saves them.
+    const ids = new Set(rows.map(({ id }) => id));
+    const restored = next.landingDrafts.filter(({ id }) => ids.has(id));
+    if (restored.length === 0) return;
     this.events.emit("change", {
       windowId,
       snapshot: {
         ...this.landingProjection(windowId),
-        landingDraftsRestored: added.map(({ id }) => id),
+        landingDraftsRestored: restored.map(({ id }) => id),
       },
       origin: "landing-restore",
     });

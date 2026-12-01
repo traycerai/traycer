@@ -1,4 +1,6 @@
-import { basename } from "node:path";
+import { writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
+import type { LegacyFamily } from "@traycer-clients/shared/legacy-import";
 import { nodeDesktopStateFs } from "../desktop-state-service";
 import type {
   DesktopStateClock,
@@ -6,6 +8,26 @@ import type {
   DesktopStateLogger,
   DesktopStateTimer,
 } from "../desktop-state-service";
+
+/**
+ * What main leaves when it stops after a family's mark and before its
+ * stage's proven removal: the stage, at the mark's generation.
+ */
+export async function writeLegacyStage(
+  directory: string,
+  family: LegacyFamily,
+  generation: number,
+  batch: unknown,
+): Promise<void> {
+  await writeFile(
+    join(directory, `legacy-${family}.staged.json`),
+    JSON.stringify({
+      formatVersion: 1,
+      generation,
+      body: { batch: JSON.stringify(batch) },
+    }),
+  );
+}
 
 interface ScheduledTimer {
   readonly id: number;

@@ -1,0 +1,51 @@
+import { legacyBatchSchemas } from "@traycer-clients/shared/legacy-import";
+import { parseLandingDraft } from "../../ipc-contracts/window-state-parsers";
+import type { DraftImageStore } from "../draft-images/draft-image-store";
+import type { PerWindowState } from "../windows/per-window-state";
+import type { LegacyFamilyApplier } from "./desktop-state-service";
+import type { UndeliveredSendsStore } from "./undelivered-sends-store";
+
+/** The sends file takes the legacy sends with its receipt. */
+export function sendsLegacyApplier(
+  store: UndeliveredSendsStore,
+): LegacyFamilyApplier {
+  return {
+    admit: () => Promise.resolve(true),
+    apply: (batch) => {
+      store.applyLegacy(legacyBatchSchemas.sends.parse(batch).entries);
+      return Promise.resolve();
+    },
+  };
+}
+
+/** The image store pins the legacy images, admitted only while it holds every one. */
+export function imagesLegacyApplier(
+  store: DraftImageStore,
+): LegacyFamilyApplier {
+  return {
+    admit: (batch) =>
+      store.pinPresent(legacyBatchSchemas.images.parse(batch).hashes),
+    apply: (batch) =>
+      store.pinLegacy(legacyBatchSchemas.images.parse(batch).hashes),
+  };
+}
+
+/** The converting window's saved landing drafts take the stash's rows. */
+export function stashLegacyApplier(
+  windows: PerWindowState,
+): LegacyFamilyApplier {
+  return {
+    admit: () => Promise.resolve(true),
+    apply: (batch, generation) => {
+      const { windowId, rows } = legacyBatchSchemas.stash.parse(batch);
+      return windows.takeLegacyStash(
+        windowId,
+        rows.flatMap((row) => {
+          const draft = parseLandingDraft(row);
+          return draft === null ? [] : [{ ...draft, settings: null }];
+        }),
+        generation,
+      );
+    },
+  };
+}

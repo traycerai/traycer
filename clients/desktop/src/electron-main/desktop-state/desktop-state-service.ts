@@ -410,23 +410,33 @@ interface LegacyMark {
 }
 
 /**
- * A family takes its legacy data in through this: `apply` puts the batch into
- * the family's destination where it holds nothing, set-if-absent, and writes,
+ * A family takes its legacy data in through this. `admit` answers, before
+ * anything is staged, whether the destination can take the batch now; a
+ * batch it refuses is kept at its source. `apply` puts the batch into the
+ * family's destination where it holds nothing, set-if-absent, and writes,
  * in the same rename, the destination's receipt that it took the family. A
  * destination whose receipt is on disk is skipped. Resolves once every
  * destination holds the batch and its receipt durably; throws otherwise, and
  * is asked again.
  */
 export interface LegacyFamilyApplier {
+  admit(batch: JsonValue): Promise<boolean>;
   apply(batch: JsonValue, generation: number): Promise<void>;
 }
 
 /**
- * A family whose mark is committed and whose stage is not yet proven gone.
- * `batch` is `null` while a fault keeps the stage from being read.
+ * A pending family's stage: its batch once read; `unread` while a fault
+ * keeps it from being read; `undecodable` when it is there and holds no
+ * batch this build can read, so its mark is taken back and the source kept.
  */
+type LegacyStage =
+  | { readonly kind: "read"; readonly batch: JsonValue }
+  | { readonly kind: "unread" }
+  | { readonly kind: "undecodable" };
+
+/** A family whose mark is committed and whose stage is not yet proven gone. */
 interface LegacyPending {
-  readonly batch: JsonValue | null;
+  readonly stage: LegacyStage;
   readonly generation: number;
 }
 
@@ -664,6 +674,7 @@ export class DesktopStateService {
       }
     }
     this.legacyAppliers.set("drafts", {
+      admit: () => Promise.resolve(true),
       apply: (batch) => this.applyLegacyDrafts(batch),
     });
   }
@@ -2205,14 +2216,16 @@ export class DesktopStateService {
   /**
    * The one way legacy data is taken in, for every family, in this lane:
    *
-   * 1. A family the ledger holds a mark for is decided: `done`, its source
-   *    is deleted unread. A status request, a source that could not be read
-   *    whole, and an empty batch (#4404: an empty view is no proof) decide
-   *    nothing.
-   * 2. The batch is staged privately, synced, then the mark is committed in
+   * 1. A family the ledger holds a proven mark for is decided: `done`, its
+   *    source is deleted unread. A status request, a source that could not
+   *    be read whole, and an empty batch (#4404: an empty view is no proof)
+   *    decide nothing.
+   * 2. The destination admits the batch, and the batch is staged privately,
+   *    synced, as the text a replay reads; then the mark is committed in
    *    the ledger. A mark whose sync is not proven, a failed apply and an
    *    unproven stage removal leave the family pending and retried; nothing
-   *    of the family is applied before its mark is proven.
+   *    of the family is applied before its mark is proven. A marked stage
+   *    this build cannot read gives its mark back.
    * 3. The applier writes the batch into the destination, set-if-absent,
    *    with its receipt, durably. Then the stage is unlinked and the folder
    *    sync proven, and only then is the answer `done`.
@@ -2232,13 +2245,18 @@ export class DesktopStateService {
       const { family, scan } = request;
       if (this.ledger.cutoffs.legacyMarks.has(family)) {
         if (this.legacyPending.has(family)) await this.finishPendingLegacy();
-        return this.legacyPending.has(family) ? kept : { kind: "done" };
+        // A mark, or a clear's retirement, whose sync is unproven can still
+        // be lost with the folder: the source stays until it is proven.
+        return this.legacyPending.has(family) || this.ledger.syncOwed !== null
+          ? kept
+          : { kind: "done" };
       }
       if (scan.kind === "unavailable") this.legacyScanUnavailable = true;
       if (scan.kind !== "complete" || legacyBatchEmpty(request)) return kept;
       const batch = parseJsonValue(scan.batch) ?? null;
-      if (batch === null || !this.legacyAppliers.has(family)) return kept;
-      return (await this.publishLegacy(family, batch))
+      const applier = this.legacyAppliers.get(family);
+      if (batch === null || applier === undefined) return kept;
+      return (await this.publishLegacy(family, batch, applier))
         ? { kind: "done" }
         : kept;
     });
@@ -2247,14 +2265,30 @@ export class DesktopStateService {
   /** Steps 2 and 3 of `importLegacy`; answers whether the family is done. */
   private async publishLegacy(
     family: LegacyFamily,
-    batch: JsonValue,
+    admitted: JsonValue,
+    applier: LegacyFamilyApplier,
   ): Promise<boolean> {
+    // What is staged is what a replay reads: the batch as its stage holds it.
+    const body = stagedBatchBody(admitted);
+    const batch = stagedBatch(body);
+    if (batch === null) return false;
+    try {
+      if (!(await applier.admit(batch))) return false;
+    } catch (error) {
+      this.noteOutcome(
+        this.legacyWork,
+        `legacy-${family}`,
+        { kind: "failed", error },
+        "retry",
+      );
+      return false;
+    }
     const previous = this.ledger.cutoffs;
     const generation = previous.clearGeneration;
     const stem = legacyStem(family);
     const staged = await this.writeStemFile(
       stem,
-      envelopeText({ batch }, false, null, generation),
+      envelopeText(body, false, null, generation),
     );
     if (staged.kind !== "committed") {
       await this.unlinkQuietly(this.pathOf(stem));
@@ -2266,7 +2300,10 @@ export class DesktopStateService {
       [],
       { ...previous, legacyMarks: marks },
       () => {
-        this.legacyPending.set(family, { batch, generation });
+        this.legacyPending.set(family, {
+          stage: { kind: "read", batch },
+          generation,
+        });
         if (family === "drafts") this.oweDraftApply(batch, generation);
       },
     );
@@ -2276,7 +2313,7 @@ export class DesktopStateService {
     }
     // An unproven mark is finished once the ledger's sync is proven.
     await this.finishPendingLegacy();
-    return !this.legacyPending.has(family);
+    return !this.legacyPending.has(family) && this.ledger.syncOwed === null;
   }
 
   /** Apply each pending family and unlink its stage, retrying what is owed. */
@@ -2296,12 +2333,20 @@ export class DesktopStateService {
         owed = true;
         continue;
       }
-      if (pending.batch === null) {
-        this.legacyPending.delete(family);
+      if (pending === "gone") {
+        this.settleLegacy(family);
+        continue;
+      }
+      if (pending.stage.kind === "undecodable") {
+        if (!(await this.unmarkLegacy(family))) owed = true;
+        continue;
+      }
+      if (pending.stage.kind === "unread") {
+        owed = true;
         continue;
       }
       try {
-        await applier.apply(pending.batch, pending.generation);
+        await applier.apply(pending.stage.batch, pending.generation);
       } catch (error) {
         owed = true;
         this.noteOutcome(
@@ -2322,7 +2367,7 @@ export class DesktopStateService {
         this.noteOutcome(this.legacyWork, `legacy-${family}`, removed, "retry");
         continue;
       }
-      this.legacyPending.delete(family);
+      this.settleLegacy(family);
     }
     if (owed) {
       this.scheduleRetry(this.legacyWork, () => this.finishPendingLegacy());
@@ -2338,33 +2383,58 @@ export class DesktopStateService {
   }
 
   /**
-   * The pending family with its batch read: `null` while the stage cannot
-   * be read, and `batch: null` once it is found gone, which only its proven
+   * The pending family with its stage read: `null` while the stage cannot
+   * be read, and `gone` once it is found missing, which only its proven
    * removal after a finished apply leaves.
    */
   private async readPendingStage(
     family: LegacyFamily,
     pending: LegacyPending,
-  ): Promise<LegacyPending | null> {
-    if (pending.batch !== null) return pending;
+  ): Promise<LegacyPending | "gone" | null> {
+    if (pending.stage.kind !== "unread") return pending;
     const read = await this.readEnvelope(this.pathOf(legacyStem(family)));
-    if (read.kind === "missing") return pending;
+    if (read.kind === "missing") return "gone";
     if (read.kind === "error") return null;
-    const batch =
-      read.kind === "ok" ? asRecordValue(read.body)?.batch : undefined;
-    if (
-      read.kind !== "ok" ||
-      batch === undefined ||
-      read.generation !== pending.generation
-    ) {
-      // Not the stage this mark names: nothing of it is taken in.
-      await this.unlinkQuietly(this.pathOf(legacyStem(family)));
-      return { batch: null, generation: pending.generation };
-    }
-    const next = { batch, generation: pending.generation };
+    const next: LegacyPending = {
+      stage: decodedStage(family, read, pending.generation),
+      generation: pending.generation,
+    };
     this.legacyPending.set(family, next);
-    if (family === "drafts") this.oweDraftApply(batch, pending.generation);
+    if (family === "drafts" && next.stage.kind === "read") {
+      this.oweDraftApply(next.stage.batch, pending.generation);
+    }
     return next;
+  }
+
+  /** The family's stage is proven gone after its apply: it holds nothing back. */
+  private settleLegacy(family: LegacyFamily): void {
+    this.legacyPending.delete(family);
+    if (family !== "drafts") return;
+    for (const unit of this.deviceRecords()) unit.legacyApplyOwed = false;
+  }
+
+  /**
+   * Take back the mark of a family whose stage holds no batch this build can
+   * read: its source is kept and taken in again. The stage, unmarked, is
+   * deleted unread at the next load or replaced by the next publication.
+   * Answers whether the ledger write was not refused.
+   */
+  private async unmarkLegacy(family: LegacyFamily): Promise<boolean> {
+    const previous = this.ledger.cutoffs;
+    const marks = new Map(previous.legacyMarks);
+    marks.delete(family);
+    const outcome = await this.commitCutoff(
+      [],
+      { ...previous, legacyMarks: marks },
+      () => {
+        this.settleLegacy(family);
+      },
+    );
+    if (outcome.kind === "failed") {
+      this.noteOutcome(this.legacyWork, `legacy-${family}`, outcome, "retry");
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -2396,10 +2466,10 @@ export class DesktopStateService {
    * whose file could not be read is not known to.
    */
   private legacyDraftReceipt(unit: RecordUnit, generation: number): boolean {
-    if (
-      (this.ledger.cutoffs.recordCutoffs.get(unit.retireKey) ?? 0) > generation
-    )
-      return true;
+    // A delete at or after the publication's generation removed the whole
+    // record: one before its mark came after the scan it holds.
+    const cutoff = this.ledger.cutoffs.recordCutoffs.get(unit.retireKey);
+    if (cutoff !== undefined && cutoff >= generation) return true;
     return (
       unit.marked &&
       !unit.blocked &&
@@ -2507,29 +2577,26 @@ export class DesktopStateService {
       const read = await this.readEnvelope(this.pathOf(stem));
       if (read.kind === "missing") continue;
       const mark = this.ledger.cutoffs.legacyMarks.get(family);
-      const batch =
-        read.kind === "ok" ? asRecordValue(read.body)?.batch : undefined;
-      if (read.kind === "error" && mark?.state === "imported") {
-        // A read fault is no proof the stage is gone: it is read again.
-        this.legacyPending.set(family, {
-          batch: null,
-          generation: mark.generation,
-        });
-        if (family === "drafts") this.oweDraftApply(null, mark.generation);
-        continue;
-      }
       if (
-        read.kind === "ok" &&
-        batch !== undefined &&
-        mark?.state === "imported" &&
-        read.generation === mark.generation &&
-        read.generation >= this.ledger.cutoffs.clearCutoff
+        mark === undefined ||
+        mark.state !== "imported" ||
+        mark.generation < this.ledger.cutoffs.clearCutoff
       ) {
-        this.legacyPending.set(family, { batch, generation: mark.generation });
-        if (family === "drafts") this.oweDraftApply(batch, mark.generation);
+        await this.unlinkQuietly(this.pathOf(stem));
         continue;
       }
-      await this.unlinkQuietly(this.pathOf(stem));
+      // A read fault is no proof the stage is gone: it is read again.
+      const stage: LegacyStage =
+        read.kind === "error"
+          ? { kind: "unread" }
+          : decodedStage(family, read, mark.generation);
+      this.legacyPending.set(family, { stage, generation: mark.generation });
+      if (family === "drafts") {
+        this.oweDraftApply(
+          stage.kind === "read" ? stage.batch : null,
+          mark.generation,
+        );
+      }
     }
   }
 
@@ -4317,6 +4384,35 @@ function envelopeGeneration(envelope: DesktopStateRecordValue): number {
     return generation;
   }
   return 0;
+}
+
+/** A stage's body: the batch as text, so its depth is the batch's own. */
+function stagedBatchBody(batch: JsonValue): DesktopStateRecordValue {
+  return { batch: JSON.stringify(batch) };
+}
+
+/** The batch a stage's body holds, read by the parser admission used. */
+function stagedBatch(body: JsonValue): JsonValue | null {
+  const text = asRecordValue(body)?.batch;
+  return typeof text === "string" ? parseJsonText(text) : null;
+}
+
+/**
+ * A marked stage as read: its batch, when it is the stage the mark names and
+ * holds a batch of its family.
+ */
+function decodedStage(
+  family: LegacyFamily,
+  read: ReadResult,
+  generation: number,
+): LegacyStage {
+  const batch =
+    read.kind === "ok" && read.generation === generation
+      ? stagedBatch(read.body)
+      : null;
+  return batch !== null && legacyBatchSchemas[family].safeParse(batch).success
+    ? { kind: "read", batch }
+    : { kind: "undecodable" };
 }
 
 function parseJsonText(raw: string): JsonValue | null {

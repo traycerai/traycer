@@ -165,6 +165,8 @@ export class DesktopStateStore {
   /** Set while the file on disk holds windows this process could not read. */
   private unread: UnreadChanges | null = null;
   private durableLandingDraftLineage: LandingDraftLineage = {};
+  /** The stash import's receipt as the file on disk holds it. */
+  private durableLegacyStash: number | null = null;
   private readonly landingLineageListeners = new Set<() => void>();
   private clearFence: LandingClearFence | null = null;
   private heldLanding: HeldLandingRows | null = null;
@@ -202,6 +204,7 @@ export class DesktopStateStore {
       case "payload":
         this.payload = read.payload;
         this.durableLandingDraftLineage = this.getLandingDraftLineage();
+        this.durableLegacyStash = read.payload.legacyStash ?? null;
         this.authoritative = true;
         if (read.settledUndo) void this.scheduleWrite().catch(() => undefined);
         break;
@@ -348,9 +351,12 @@ export class DesktopStateStore {
     };
   }
 
-  /** The generation of the stash import the file holds; `null` without one. */
-  getLegacyStash(): number | null {
-    return this.payload.legacyStash ?? null;
+  /**
+   * The generation of the stash import the file on disk holds; `null`
+   * without one. A receipt only carried by a write still owed is not one.
+   */
+  getDurableLegacyStash(): number | null {
+    return this.durableLegacyStash;
   }
 
   /** Carried by the next write, with the rows the stash import put. */
@@ -592,6 +598,7 @@ export class DesktopStateStore {
       throw err;
     }
     await syncDirectory(directory);
+    this.durableLegacyStash = written.legacyStash ?? null;
     const lineage = written.landingDraftLineage;
     if (lineage !== undefined && lineage !== this.durableLandingDraftLineage) {
       this.durableLandingDraftLineage = lineage;

@@ -4,12 +4,13 @@
  * version pin and its refusal to CREATE the database are exercised for real;
  * the landing image partition is the usual `idb-keyval` fake.
  */
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LegacyImportRequest } from "@traycer-clients/shared/legacy-import";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import { writeLegacyStage } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/desktop-state-test-support";
 import { realDraftImagesMain } from "@/lib/composer/__tests__/real-draft-images-main";
 import { stashDraftId } from "@/lib/drafts/draft-ids";
 import {
@@ -534,15 +535,14 @@ describe("the local stash on desktop, taken in through main", () => {
         request.family === "stash" && request.scan.kind === "complete",
     );
     const mark = await readLegacyMark(desktop.main.directory, "stash");
-    await writeFile(
-      join(desktop.main.directory, "legacy-stash.staged.json"),
-      JSON.stringify({
-        formatVersion: 1,
-        generation: mark?.generation,
-        body: {
-          batch: staged?.scan.kind === "complete" ? staged.scan.batch : null,
-        },
-      }),
+    if (mark === undefined || staged?.scan.kind !== "complete") {
+      throw new Error("the stash was not published");
+    }
+    await writeLegacyStage(
+      desktop.main.directory,
+      "stash",
+      mark.generation,
+      staged.scan.batch,
     );
 
     const next = await openStashWindow(desktop.windowsFolder);

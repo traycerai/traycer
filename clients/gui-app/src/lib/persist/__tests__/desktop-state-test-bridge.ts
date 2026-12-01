@@ -3,13 +3,12 @@ import type { PerWindowState } from "../../../../../desktop/src/electron-main/wi
 import { landingStagingShownElsewhere } from "../../../../../desktop/src/electron-main/windows/landing-staging-shown";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { z } from "zod";
-import {
-  legacyBatchSchemas,
-  type LegacyFamily,
-  type LegacyImportAnswer,
-  type LegacyImportRequest,
+import type {
+  LegacyFamily,
+  LegacyImportAnswer,
+  LegacyImportRequest,
 } from "@traycer-clients/shared/legacy-import";
-import { parseLandingDraft } from "../../../../../desktop/src/ipc-contracts/window-state-parsers";
+import { stashLegacyApplier } from "../../../../../desktop/src/electron-main/desktop-state/legacy-appliers";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -179,19 +178,7 @@ export class DesktopStateTestMain {
   attachSavedLandingWindows(windows: PerWindowState): void {
     this.landingWindows = windows;
     // As desktop startup registers it, over the same window state.
-    this.service.registerLegacyFamily("stash", {
-      apply: (batch, generation) => {
-        const { windowId, rows } = legacyBatchSchemas.stash.parse(batch);
-        return windows.takeLegacyStash(
-          windowId,
-          rows.flatMap((row) => {
-            const draft = parseLandingDraft(row);
-            return draft === null ? [] : [{ ...draft, settings: null }];
-          }),
-          generation,
-        );
-      },
-    });
+    this.service.registerLegacyFamily("stash", stashLegacyApplier(windows));
     for (const window of this.windows) window.landingWindows = windows;
     this.bridge.landingMigration?.dispose();
     this.stopLandingLineage?.();
