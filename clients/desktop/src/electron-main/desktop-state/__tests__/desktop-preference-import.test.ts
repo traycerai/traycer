@@ -1362,83 +1362,52 @@ describe("desktop preference import", () => {
     }
   });
 
-  it("keeps both windows on local storage when a clear on an unreadable ledger is refused", async () => {
-    const historyRecord = JSON.stringify({
+  it("holds both windows off a retired legacy bucket when a clear is refused", async () => {
+    const history = JSON.stringify({
       state: { recent: ["before"] },
-      version: 0,
-    });
-    const editedHistory = JSON.stringify({
-      state: { recent: ["edited-in-a"] },
       version: 0,
     });
     const fs = new MemoryFs();
     const clock = new FakeClock();
-    // An earlier launch imported history, then deleted it: retired, no file.
-    window.localStorage.setItem(HISTORY_KEY, historyRecord);
+    window.localStorage.setItem(HISTORY_KEY, history);
     const earlier = createService(fs, clock);
     await openWindow(earlier, new SaveGate());
     await earlier.removeItem({
       requestId: "earlier-delete",
       id: { key: HISTORY_KEY, accountId: null },
     });
-    expect(fs.hasFile("import.json")).toBe(true);
-    expect(fs.hasFile("history-search.json")).toBe(false);
+    // A window which was closed for the delete can still report the old bucket.
+    window.localStorage.setItem(HISTORY_KEY, history);
 
-    // This launch cannot read the ledger, so A serves both keys from Local
-    // Storage and edits them there.
     vi.resetModules();
     fs.unreadableFile = "import.json";
     const service = createService(fs, clock);
-    const bridgeA = await openWindow(service, new SaveGate());
+    await openWindow(service, new SaveGate());
     const preferencesA = await import("@/lib/persist/preference-storage");
-    const settingsA = await import("@/stores/settings/settings-store");
-    expect(
-      preferencesA.preferenceStorage.servesFromLocalStorage(HISTORY_KEY),
-    ).toBe(true);
-    expect(
-      preferencesA.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
-    ).toBe(true);
-    preferencesA.preferenceStorage.setItem(HISTORY_KEY, editedHistory);
-    settingsA.useSettingsStore.getState().setTheme("light");
+    expect(preferencesA.preferenceStorage.getItem(HISTORY_KEY)).toBeNull();
 
-    // The ledger reads again, but the folder cannot be listed: refused, and
-    // nothing it read is kept.
     fs.unreadableFile = null;
     fs.listingFails = true;
     const changes: DesktopStateChange[] = [];
-    service.onChange((change) => {
-      changes.push(change);
-    });
+    service.onChange((change) => changes.push(change));
     await expect(service.clear({ requestId: "refused-clear" })).rejects.toThrow(
       /not cleared/,
     );
     expect(changes).toEqual([]);
 
     vi.resetModules();
-    const bridgeB = await openWindow(service, new SaveGate());
+    await openWindow(service, new SaveGate());
     const preferencesB = await import("@/lib/persist/preference-storage");
-    expect(window.localStorage.getItem(HISTORY_KEY)).toBe(editedHistory);
-    expect(
-      preferencesB.preferenceStorage.servesFromLocalStorage(HISTORY_KEY),
-    ).toBe(true);
-    expect(preferencesB.preferenceStorage.getItem(HISTORY_KEY)).toBe(
-      editedHistory,
-    );
-    expect(preferencesB.preferenceStorage.getItem(SETTINGS_KEY)).toContain(
-      "light",
-    );
-    expect(preferencesA.preferenceStorage.getItem(SETTINGS_KEY)).toContain(
-      "light",
-    );
-    expect(bridgeA.removedKeys).toEqual([]);
-    expect(bridgeB.removedKeys).toEqual([]);
+    expect(window.localStorage.getItem(HISTORY_KEY)).toBe(history);
+    expect(preferencesB.preferenceStorage.getItem(HISTORY_KEY)).toBeNull();
 
-    // The next launch reads the ledger and imports A's last settings edit.
     fs.listingFails = false;
+    await service.flush();
     vi.resetModules();
     await openWindow(createService(fs, clock), new SaveGate());
-    expect(await rehydratedTheme()).toBe("light");
-    expect(fs.hasFile("settings.json")).toBe(true);
+    const fresh = await import("@/lib/persist/preference-storage");
+    expect(fresh.preferenceStorage.getItem(HISTORY_KEY)).toBeNull();
+    expect(window.localStorage.getItem(HISTORY_KEY)).toBeNull();
   });
 
   it("serves filed records when a later scan fails", async () => {
@@ -1653,7 +1622,7 @@ describe("desktop preference import", () => {
     expect(await ledgerKeys(fs)).toContain(ONBOARDING_KEY);
   });
 
-  it("keeps edits of a marked record when the ledger write was lost and the next launch cannot read it", async () => {
+  it("holds edits of a marked record until the next launch can read the ledger", async () => {
     await seedInstall();
     vi.resetModules();
     const fs = new MemoryFs();
@@ -1677,18 +1646,24 @@ describe("desktop preference import", () => {
     await settings.useSettingsStore.persist.rehydrate();
     settings.useSettingsStore.getState().setTheme("light");
     await degraded.flush();
-    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("light");
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
     expect(await fileImported(fs, "settings")).toBe(true);
 
     const themes = await import("@/stores/settings/theme-library-store");
-    const saved = await themes.useThemeLibraryStore
-      .getState()
-      .setAppearancePreference({ contrast: 80 });
-    expect(saved).toBe(true);
-    expect(contrastOf(await fileBody(fs, "theme-library"))).toBe(80);
-    expect(await fileImported(fs, "theme-library")).toBe(true);
+    expect(
+      await themes.useThemeLibraryStore.getState().setAppearancePreference({
+        contrast: 80,
+      }),
+    ).toBe(false);
+    expect(contrastOf(await fileBody(fs, "theme-library"))).not.toBe(80);
 
     fs.unreadableFile = null;
+    await degraded.flush();
+    expect(
+      await themes.useThemeLibraryStore.getState().setAppearancePreference({
+        contrast: 80,
+      }),
+    ).toBe(true);
     const settingsRenames = fs.renameCount("settings");
     const themeRenames = fs.renameCount("theme-library");
     vi.resetModules();
@@ -1812,8 +1787,8 @@ describe("desktop preference import", () => {
     fs.unreadableFile = "import.json";
     vi.resetModules();
     await openWindow(createService(fs, new FakeClock()), new SaveGate());
-    expect(await servesLocal(SETTINGS_KEY)).toBe(true);
-    expect(await rehydratedTheme()).toBe("dark");
+    expect(await servesLocal(SETTINGS_KEY)).toBe(false);
+    expect(await rehydratedTheme()).toBe("system");
     expect(fs.hasFile("settings.json")).toBe(false);
     expect(fs.renameCount("settings")).toBe(writesAfterClear);
 
@@ -2014,7 +1989,7 @@ describe("desktop preference import", () => {
     expect(await fileImported(fs, "settings")).toBe(false);
   });
 
-  it("newer ledger: removeItem unlinks a marked settings file at once, and a fresh service imports nothing", async () => {
+  it("a newer ledger holds the file and Local Storage out of a fresh window", async () => {
     const fs = new MemoryFs();
     await plant(
       fs,
@@ -2034,7 +2009,7 @@ describe("desktop preference import", () => {
         id: { key: SETTINGS_KEY, accountId: null },
       }),
     ).rejects.toThrow(/cannot save retired keys/);
-    expect(fs.hasFile("settings.json")).toBe(false);
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
     const served = await service.open({
       requestId: "served-newer-settings",
       importReport: { kind: "failed" },
@@ -2053,21 +2028,21 @@ describe("desktop preference import", () => {
         values: { [SETTINGS_KEY]: light },
       },
     });
-    expect(fs.hasFile("settings.json")).toBe(false);
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
     expect(await fileText(fs, "import.json")).toContain('"formatVersion": 2');
-    expect(snapshot.records[SETTINGS_KEY]).toBeUndefined();
-    expect(snapshot.localStorageKeys).toContain(SETTINGS_KEY);
+    expect(snapshot.records[SETTINGS_KEY].value).toBeNull();
+    expect(snapshot.localStorageKeys).toEqual([]);
     expect(JSON.stringify(snapshot.records)).not.toContain("light");
     expect(JSON.stringify(snapshot.records)).not.toContain("dark");
 
     await openWindow(fresh, new SaveGate());
-    expect(fs.hasFile("settings.json")).toBe(false);
-    expect(await servesLocal(SETTINGS_KEY)).toBe(true);
-    expect(await rehydratedTheme()).toBe("light");
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
+    expect(await servesLocal(SETTINGS_KEY)).toBe(false);
+    expect(await rehydratedTheme()).toBe("system");
     expect(window.localStorage.getItem(SETTINGS_KEY)).toBe(light);
   });
 
-  it("keeps a Local Storage edit when a second window opens after the ledger recovers", async () => {
+  it("serves a held edit to both windows after the ledger recovers", async () => {
     const fs = new MemoryFs();
     const clock = new FakeClock();
     await plant(
@@ -2088,10 +2063,10 @@ describe("desktop preference import", () => {
     await settingsA.useSettingsStore.persist.rehydrate();
     expect(
       preferencesA.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
-    ).toBe(true);
-    expect(settingsA.useSettingsStore.getState().theme).toBe("dark");
+    ).toBe(false);
+    expect(settingsA.useSettingsStore.getState().theme).toBe("system");
     settingsA.useSettingsStore.getState().setTheme("light");
-    expect(window.localStorage.getItem(SETTINGS_KEY)).toContain("light");
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toContain("dark");
     expect(
       preferencesA.preferenceStorage.servesFromLocalStorage(LAYOUT_KEY),
     ).toBe(false);
@@ -2119,7 +2094,7 @@ describe("desktop preference import", () => {
     const preferencesB = await import("@/lib/persist/preference-storage");
     const settingsB = await import("@/stores/settings/settings-store");
     await settingsB.useSettingsStore.persist.rehydrate();
-    expect(window.localStorage.getItem(SETTINGS_KEY)).toContain("light");
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
     expect(preferencesA.preferenceStorage.getItem(SETTINGS_KEY)).toContain(
       "light",
     );
@@ -2128,10 +2103,10 @@ describe("desktop preference import", () => {
     );
     expect(
       preferencesA.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       preferencesB.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
-    ).toBe(true);
+    ).toBe(false);
     expect(settingsA.useSettingsStore.getState().theme).toBe("light");
     expect(settingsB.useSettingsStore.getState().theme).toBe("light");
 

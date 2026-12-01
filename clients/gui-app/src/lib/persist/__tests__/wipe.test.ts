@@ -995,7 +995,7 @@ class SettingsUnlinkFs implements DesktopStateFs {
     this.failSettingsUnlink = false;
   }
 
-  mkdir(path: string): Promise<void> {
+  mkdir(path: string): Promise<string | undefined> {
     return nodeDesktopStateFs.mkdir(path);
   }
 
@@ -1059,7 +1059,7 @@ class RefusingFs implements DesktopStateFs {
     this.ledgerReadsRefused = false;
   }
 
-  mkdir(path: string): Promise<void> {
+  mkdir(path: string): Promise<string | undefined> {
     return nodeDesktopStateFs.mkdir(path);
   }
 
@@ -1431,11 +1431,13 @@ describe("clearAllPersistedStores — preference files", () => {
     expect(await routedFileNames(directory)).toEqual([]);
   });
 
-  it("keeps a copy-served device preference in Local Storage across a ledger recovery", async () => {
+  it("holds a retired Local Storage preference and delivers the queued edit after ledger recovery", async () => {
     await writeFile(
       join(directory, "import.json"),
       `${JSON.stringify({ formatVersion: 1, body: [SETTINGS_KEY] }, null, 2)}\n`,
     );
+    const legacy = JSON.stringify({ version: 1, state: { theme: "system" } });
+    localStorageMock.setItem(SETTINGS_KEY, legacy);
     const fs = new RefusingFs("ledger");
     const service = await loadedService(directory, fs, systemDesktopStateClock);
     const windowA = await loadPreferenceWindow();
@@ -1443,11 +1445,12 @@ describe("clearAllPersistedStores — preference files", () => {
     await windowA.openDesktopPreferences(bridgeA);
 
     expect(windowA.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY)).toBe(
-      true,
+      false,
     );
+    expect(windowA.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
     const edit = routedChoice(SETTINGS_KEY);
     windowA.preferenceStorage.setItem(SETTINGS_KEY, edit);
-    expect(localStorageMock.getItem(SETTINGS_KEY)).toBe(edit);
+    expect(localStorageMock.getItem(SETTINGS_KEY)).toBe(legacy);
 
     await service.retireAccount({
       requestId: "retire-account-while-ledger-blocked",
@@ -1471,16 +1474,18 @@ describe("clearAllPersistedStores — preference files", () => {
     });
     await windowB.openDesktopPreferences(bridgeB);
 
-    expect(localStorageMock.getItem(SETTINGS_KEY)).toBe(edit);
+    expect(localStorageMock.getItem(SETTINGS_KEY)).toBeNull();
+    expect(windowA.preferenceStorage.getItem(SETTINGS_KEY)).toBe(edit);
+    expect(windowB.preferenceStorage.getItem(SETTINGS_KEY)).toBe(edit);
     expect(windowB.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY)).toBe(
-      true,
+      false,
     );
     const secondSnapshot = snapshots.at(0);
     if (secondSnapshot === undefined) {
       throw new Error("window B did not receive a preference snapshot");
     }
-    expect(secondSnapshot.localStorageKeys).toContain(SETTINGS_KEY);
-    expect(secondSnapshot.retiredKeys).not.toContain(SETTINGS_KEY);
+    expect(secondSnapshot.localStorageKeys).not.toContain(SETTINGS_KEY);
+    expect(secondSnapshot.retiredKeys).toContain(SETTINGS_KEY);
   });
 
   it("rejects and does not sweep when deleting a preference file fails", async () => {
