@@ -8,6 +8,7 @@ import { join } from "node:path";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import { BOT_BOX_DRAFTS_ROUTE_KEY } from "@traycer-clients/shared/bot-box-draft-operations";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import type {
   DesktopPerWindowLandingDraft,
@@ -1912,6 +1913,86 @@ describe("Clear local app state", () => {
         ?.content,
     ).toEqual(inline("after the clear"));
     reopened.store.dispose();
+  });
+
+  /**
+   * A window types into a bot box, its write still waiting, while main
+   * accepts a clear whose notice to that window is late, and another
+   * window's box written after the clear reaches it first.
+   */
+  async function typedBeforeALateClear() {
+    const main = await launchMain();
+    const late = await openDraftWindowLateAttach(
+      main,
+      "late-clear-writer",
+      (bridge) => {
+        bridge.holdCleared = true;
+      },
+    );
+    await late.attach();
+    const writer = late.window;
+    await readAccountBoxes(writer, ACCOUNT_A);
+    writer.bots.useBotDraftsStore.getState().typeThreadBox(BOT, ANCHOR, {
+      text: "before Clear",
+      content: null,
+      held: [],
+    });
+    const { revision } = await main.service.clear({
+      requestId: "clear-notice-late",
+    });
+    await main.service.setItem({
+      requestId: "sibling-box-after-the-clear",
+      id: { key: BOT_BOX_DRAFTS_ROUTE_KEY, accountId: null },
+      clearRevision: revision,
+      edit: {
+        version: 1,
+        fields: [],
+        operation: {
+          kind: "bot-box-write",
+          account: ACCOUNT_A,
+          forgetBots: [],
+          boxes: [
+            {
+              botId: BOT,
+              key: "after",
+              next: JSON.stringify({
+                text: "after Clear",
+                content: null,
+                seedId: 0,
+                replyTo: null,
+              }),
+              when: { kind: "always" },
+            },
+          ],
+        },
+      },
+    });
+    late.bridge.releaseCleared();
+    return { main, writer };
+  }
+
+  it("refuses a queued bot draft from before the clear when the notice arrives after a newer record", async () => {
+    const { main, writer } = await typedBeforeALateClear();
+    await vi.advanceTimersByTimeAsync(
+      writer.storage.BOT_BOX_DRAFT_WRITE_DEBOUNCE_MS,
+    );
+    await main.flush();
+
+    const reopened = await relaunchAfterChromiumLoss(
+      main,
+      "late-clear-reopened",
+    );
+    const boxes = await readAccountBoxes(reopened.window, ACCOUNT_A);
+    expect(boxes[BOT]?.after?.text).toBe("after Clear");
+    expect(boxes[BOT]?.[ANCHOR]).toBeUndefined();
+  });
+
+  it("empties a window's bot boxes on a late clear notice, though a newer record reached it first", async () => {
+    const { writer } = await typedBeforeALateClear();
+
+    expect(
+      writer.bots.useBotDraftsStore.getState().threadBoxes[BOT]?.[ANCHOR],
+    ).toBeUndefined();
   });
 
   it("empties every window's bot boxes, and a window's next keystroke brings none back", async () => {

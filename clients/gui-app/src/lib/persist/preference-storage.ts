@@ -490,9 +490,20 @@ export interface PreferenceStorage {
   ): Promise<SavedOperation>;
   /**
    * Send `edit` for `key` outside a store's diff: applied to this window's
-   * copy at once and by main to the live record. Answers what main did.
+   * copy at once and by main to the live record, under `clearRevision`, the
+   * clear the edit was made under ({@link editClearRevision} when it was
+   * made). Answers what main did.
    */
-  sendEdit(key: string, edit: PreferenceEdit): Promise<PreferenceSendResult>;
+  sendEdit(
+    key: string,
+    edit: PreferenceEdit,
+    clearRevision: number,
+  ): Promise<PreferenceSendResult>;
+  /**
+   * The clear a device edit made now is under: an edit sent later than it
+   * was made captures this when it is made and sends it with the edit.
+   */
+  editClearRevision(): number;
   /**
    * The record this window serves, with its own edits applied. Throws while
    * the window cannot know the record yet: before the desktop open answered,
@@ -545,7 +556,9 @@ interface PreferenceBackend {
   readonly sendEdit: (
     key: string,
     edit: PreferenceEdit,
+    clearRevision: number,
   ) => Promise<PreferenceSendResult>;
+  readonly editClearRevision: () => number;
   /** Whether the served copy of `key` is the record, not a placeholder. */
   readonly knows: (key: string) => boolean;
   /** Also whether Local Storage's `storage` event reports another window's change to `key`. */
@@ -583,6 +596,7 @@ const localStorageBackend: PreferenceBackend = {
   saveOperation: (key, version, operation) =>
     Promise.resolve(saveLocalOperation(key, version, operation)),
   sendEdit: (key, edit) => Promise.resolve(sendLocalEdit(key, edit)),
+  editClearRevision: () => 0,
   knows: () => true,
   servesFromLocalStorage: () => true,
 };
@@ -809,10 +823,11 @@ export const preferenceStorage: PreferenceStorage = {
     requireRouted(key);
     return backend.saveOperation(key, version, operation);
   },
-  sendEdit: (key, edit) => {
+  sendEdit: (key, edit, clearRevision) => {
     requireRouted(key);
-    return backend.sendEdit(key, edit);
+    return backend.sendEdit(key, edit, clearRevision);
   },
+  editClearRevision: () => backend.editClearRevision(),
   servedItem: (key) => {
     requireRouted(key);
     if (!backend.knows(key)) {
@@ -1520,8 +1535,7 @@ class DesktopPreferences implements PreferenceBackend {
     const missedClear =
       this.clearRevision > this.knownClear ? this.clearRevision : null;
     if (missedClear !== null) this.retireBeforeClear(missedClear);
-    // Each replays through its public entry, so a key the snapshot left in
-    // Local Storage takes it there.
+    // A key the snapshot left in Local Storage takes its replay there.
     for (const write of this.heldDeviceWrites.splice(0)) {
       if (write.clearRevision >= this.clearRevision) write.run();
       else write.drop();
@@ -1658,17 +1672,16 @@ class DesktopPreferences implements PreferenceBackend {
   sendEdit = (
     key: string,
     edit: PreferenceEdit,
+    clearRevision: number,
   ): Promise<PreferenceSendResult> => {
     if (this.localKeys.has(key))
       return Promise.resolve(sendLocalEdit(key, edit));
     return new Promise((resolve) => {
-      this.writeDevice(
-        key,
-        { edit, listener: resolve, clearRevision: this.clearRevision },
-        null,
-      );
+      this.writeDevice(key, { edit, listener: resolve, clearRevision }, null);
     });
   };
+
+  editClearRevision = (): number => this.clearRevision;
 
   /** Apply to the copy now; send now, or once the open attaches. */
   private writeDevice(
@@ -2010,8 +2023,15 @@ class DesktopPreferences implements PreferenceBackend {
    */
   private receiveCleared(revision: number): void {
     if (revision <= this.latestClearRevision) return;
-    this.heardReset(this.retireBeforeClear(revision));
+    const advanced = this.retireBeforeClear(revision);
+    // Every store resets, one whose record a write after the clear reached
+    // before this notice too: what it holds was built before the clear, and
+    // it then reads that record afresh.
+    this.heardReset(DEVICE_PREFERENCE_KEYS);
     this.announceClear(revision);
+    for (const key of DEVICE_PREFERENCE_KEYS) {
+      if (!advanced.includes(key)) notify(key, "changed");
+    }
     this.releaseLedger();
   }
 
