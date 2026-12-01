@@ -171,9 +171,17 @@ export class DesktopStateStore {
       case "missing":
         this.authoritative = true;
         break;
-      case "unparsable":
-        if (!(await this.setAside())) this.unread = emptyUnreadChanges();
+      case "unparsable": {
+        const failed = await this.setAside();
+        if (failed !== null) {
+          this.logger.error(
+            "[desktop-state] could not set the unreadable state file aside",
+            { err: failed.error },
+          );
+          this.unread = emptyUnreadChanges();
+        }
         break;
+      }
       case "error":
         this.logger.error(
           "[desktop-state] could not read the state file; keeping it until it can be read",
@@ -342,11 +350,14 @@ export class DesktopStateStore {
     await waiter.promise;
   }
 
-  /** Answer once a write that holds every change so far is on disk. */
+  /**
+   * Answer once a write that holds every change so far is on disk. While the
+   * file cannot be read, the retry chain owns the write: a change is kept for
+   * it and answered at once, and starts no read of its own.
+   */
   private scheduleWrite(): Promise<void> {
     this.dirty = true;
-    if (this.unreadable !== null && this.retryTimer !== null)
-      return Promise.reject(this.unreadable);
+    if (this.unreadable !== null) return Promise.reject(this.unreadable);
     const waiter = Promise.withResolvers<void>();
     this.queued.push(waiter);
     this.startBatch();
@@ -405,7 +416,13 @@ export class DesktopStateStore {
     );
     void this.inFlight.finally(() => {
       this.inFlight = null;
-      if (this.queued.length > 0) this.startBatch();
+      const unreadable = this.unreadable;
+      if (unreadable === null) {
+        if (this.queued.length > 0) this.startBatch();
+        return;
+      }
+      // Changes made during the failed read wait for the retry with the rest.
+      for (const waiter of this.queued.splice(0)) waiter.reject(unreadable);
     });
   }
 
@@ -483,15 +500,16 @@ export class DesktopStateStore {
       case "missing":
         disk = { version: DESKTOP_STATE_VERSION, windows: {}, ownership: [] };
         break;
-      case "unparsable":
-        if (!(await this.setAside())) {
-          throw new Error(
-            "the state file is unreadable and could not be set aside",
-          );
-        }
+      case "unparsable": {
+        // Bytes that cannot be moved aside are kept, like a file that cannot
+        // be read: the same retry chain owns the write.
+        const failed = await this.setAside();
+        if (failed !== null)
+          throw new DesktopStateFileUnreadableError(failed.error);
         disk = { version: DESKTOP_STATE_VERSION, windows: {}, ownership: [] };
         authoritative = false;
         break;
+      }
       case "error":
         throw new DesktopStateFileUnreadableError(read.error);
     }
@@ -574,21 +592,16 @@ export class DesktopStateStore {
   }
 
   /** Rename an unparsable file aside, so the empty payload owns the name. */
-  private async setAside(): Promise<boolean> {
+  /** Move unparsable bytes aside. Answers why it could not, or `null`. */
+  private async setAside(): Promise<{ readonly error: unknown } | null> {
     const aside = join(
       dirname(this.filePath),
       `${basename(this.filePath, ".json")}.unreadable-${Date.now()}.json`,
     );
     try {
       await rename(this.filePath, aside);
-    } catch (err) {
-      this.logger.error(
-        "[desktop-state] could not set the unreadable state file aside",
-        {
-          err,
-        },
-      );
-      return false;
+    } catch (error) {
+      return { error };
     }
     this.logger.warn(
       "[desktop-state] state file was unreadable and was set aside",
@@ -596,7 +609,7 @@ export class DesktopStateStore {
         aside,
       },
     );
-    return true;
+    return null;
   }
 }
 

@@ -15,8 +15,10 @@ import { DesktopStateStore } from "../desktop-state-store";
 const faults = vi.hoisted(() => ({
   tempOpenFailures: 0,
   readFailures: 0,
+  setAsideFailures: 0,
   tempOpens: 0,
   reads: 0,
+  holdRead: null as Promise<void> | null,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -40,6 +42,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       faults.readFailures -= 1;
       const error: NodeJS.ErrnoException = new Error("injected EIO");
       error.code = "EIO";
+      if (faults.holdRead !== null)
+        return faults.holdRead.then(() => {
+          throw error;
+        });
       return Promise.reject(error);
     }
     return actual.readFile(path, options);
@@ -47,7 +53,19 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   // Mirror the stubs onto `default` too - vite/esbuild CJS interop can read
   // `default.open`, and a spread of the real namespace would otherwise leave
   // the un-mocked implementation reachable there.
-  const mocked = { ...actual, open, readFile: readFileWithFaults };
+  const rename: typeof actual.rename = (from, to) => {
+    if (
+      String(to).includes("desktop-windows.unreadable-") &&
+      faults.setAsideFailures > 0
+    ) {
+      faults.setAsideFailures -= 1;
+      const error: NodeJS.ErrnoException = new Error("injected EACCES");
+      error.code = "EACCES";
+      return Promise.reject(error);
+    }
+    return actual.rename(from, to);
+  };
+  const mocked = { ...actual, open, readFile: readFileWithFaults, rename };
   return { ...mocked, default: mocked };
 });
 
@@ -105,8 +123,10 @@ let filePath: string;
 beforeEach(async () => {
   faults.tempOpenFailures = 0;
   faults.readFailures = 0;
+  faults.setAsideFailures = 0;
   faults.tempOpens = 0;
   faults.reads = 0;
+  faults.holdRead = null;
   tempDir = await mkdtemp(join(tmpdir(), "traycer-desktop-state-store-"));
   filePath = join(tempDir, "desktop-windows.json");
   logger.warn.mockClear();
@@ -343,6 +363,74 @@ describe("DesktopStateStore with a file it could not read", () => {
       "window-a": "Alpha",
       "window-b": "Bravo 29",
     });
+  });
+
+  it("keeps a change made during a failed reread on the retry's schedule", async () => {
+    const seeded = new DesktopStateStore({ filePath, logger });
+    await seeded.load();
+    await afterBatch(
+      seeded.setWindowSnapshot("window-a", snapshotWithTab("tab-a", "Alpha")),
+    );
+
+    faults.readFailures = Number.MAX_SAFE_INTEGER;
+    faults.reads = 0;
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    await expect(
+      afterBatch(
+        store.setWindowSnapshot("window-b", snapshotWithTab("tab-b", "Bravo")),
+      ),
+    ).rejects.toThrow("injected EIO");
+    expect(faults.reads).toBe(2);
+
+    const held = Promise.withResolvers<void>();
+    faults.holdRead = held.promise;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(faults.reads).toBe(3);
+    const during = store.setWindowSnapshot(
+      "window-b",
+      snapshotWithTab("tab-b", "Latest"),
+    );
+    during.catch(() => undefined);
+    held.resolve();
+    await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS);
+    await expect(during).rejects.toThrow("injected EIO");
+    // The next read waits for the five-second retry.
+    expect(faults.reads).toBe(3);
+
+    faults.holdRead = null;
+    faults.readFailures = 0;
+    await store.flush();
+    expect(await reopenedNames(filePath)).toEqual({
+      "window-a": "Alpha",
+      "window-b": "Latest",
+    });
+  });
+
+  it("keeps an unparsable file it cannot set aside on one retry chain, then sets it aside", async () => {
+    await writeFile(filePath, "{ not json");
+    faults.setAsideFailures = Number.MAX_SAFE_INTEGER;
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    logger.error.mockClear();
+    for (const name of ["Beta", "Latest"]) {
+      await expect(
+        afterBatch(
+          store.setWindowSnapshot("window-a", snapshotWithTab("tab-a", name)),
+        ),
+      ).rejects.toThrow("injected EACCES");
+    }
+    // The load and the first write; the second change waits for the retry.
+    expect(faults.reads).toBe(2);
+    expect(logger.error).toHaveBeenCalledTimes(1);
+
+    faults.setAsideFailures = 0;
+    await store.flush();
+    expect(await reopenedNames(filePath)).toEqual({ "window-a": "Latest" });
+    const aside = (await readdir(tempDir)).filter((name) =>
+      name.startsWith("desktop-windows.unreadable-"),
+    );
+    expect(aside).toHaveLength(1);
   });
 
   it("sets an unparsable file aside and starts from no windows", async () => {

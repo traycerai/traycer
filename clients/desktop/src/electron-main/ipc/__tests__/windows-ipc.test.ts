@@ -802,6 +802,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       ]);
     } finally {
       bridge.dispose();
+      // The store's retry would otherwise write into the folder after it goes.
+      await rm(filePath, { recursive: true, force: true });
+      await store.flush();
       await rm(directory, { recursive: true, force: true });
     }
   });
