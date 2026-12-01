@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Command } from "commander";
 import { A2A_PERMISSION_MODE_INSTRUCTION } from "@traycer/protocol/agent/agent-selection-guide-format";
-import { agentCreateDowngradeV32ToV20 } from "@traycer/protocol/host/agent/contracts";
+import { agentCreateDowngradeV33ToV20 } from "@traycer/protocol/host/agent/contracts";
 import {
   AGENT_CONFIGURE_SERVICE_TIER_REQUIRED_HOST_VERSION,
   AGENT_CREATE_SERVICE_TIER_REQUIRED_HOST_VERSION,
+  AGENT_CREATE_TARGET_HOST_REQUIRED_HOST_VERSION,
 } from "@traycer/protocol/host/registry";
 import { createAgentRequestSchemaV32 } from "@traycer/protocol/host/agent/shared";
 import { buildProgram } from "../../index";
@@ -87,6 +88,7 @@ function makeCtx(): CommandContext {
 function createOpts(profile: string | null) {
   return {
     epicId: "epic_1",
+    host: null,
     senderAgentId: "agent_parent",
     name: null,
     surface: "gui",
@@ -249,6 +251,28 @@ describe("agent create profile selection", () => {
       expect.objectContaining({
         requiredHostMethodVersion:
           AGENT_CREATE_SERVICE_TIER_REQUIRED_HOST_VERSION,
+      }),
+    );
+    expect(rpcMock).not.toHaveBeenCalled();
+  });
+
+  it("sends --host as targetHost and requires create@3.3", async () => {
+    dispatchMock.mockResolvedValue({ agentId: "agent_child", warnings: [] });
+
+    await buildAgentCreateCommand({
+      ...createOpts(null),
+      host: "Build box",
+    })(makeCtx());
+
+    expect(dispatchMock).toHaveBeenCalledWith(
+      "agent.create",
+      expect.objectContaining({
+        targetHost: "Build box",
+        targetDefaultProfile: true,
+      }),
+      expect.objectContaining({
+        requiredHostMethodVersion:
+          AGENT_CREATE_TARGET_HOST_REQUIRED_HOST_VERSION,
       }),
     );
     expect(rpcMock).not.toHaveBeenCalled();
@@ -649,7 +673,7 @@ describe("version skew", () => {
   }
 
   it("refuses to downgrade an omitted --profile onto an old host", () => {
-    const downgraded = agentCreateDowngradeV32ToV20.downgradeRequest(
+    const downgraded = agentCreateDowngradeV33ToV20.downgradeRequest(
       cliCreateRequest(null),
     );
 
@@ -660,7 +684,7 @@ describe("version skew", () => {
   });
 
   it("refuses to downgrade an explicit --profile ambient onto an old host", () => {
-    const downgraded = agentCreateDowngradeV32ToV20.downgradeRequest(
+    const downgraded = agentCreateDowngradeV33ToV20.downgradeRequest(
       cliCreateRequest("ambient"),
     );
 
@@ -670,7 +694,7 @@ describe("version skew", () => {
   });
 
   it("refuses to drop full-access permissions on an old host even for a managed profile", () => {
-    const downgraded = agentCreateDowngradeV32ToV20.downgradeRequest(
+    const downgraded = agentCreateDowngradeV33ToV20.downgradeRequest(
       cliCreateRequest("prof_work"),
     );
 
