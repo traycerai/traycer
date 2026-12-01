@@ -376,23 +376,18 @@ describe("landing drafts while the import ledger cannot be read", () => {
       expect(windows.get("window-a").landingDrafts).toEqual([]);
       await afterBatch(windows.update("window-a", { activeRoute: "/home" }));
       expect(await readFile(filePath, "utf8")).toContain('"held"');
-      // No generation can be given to a draft written now, so it is not
-      // answered until the ledger can say.
-      let answered = false;
-      const answer = windows
-        .update("window-a", {
-          landingDraftEdits: [
-            { kind: "create", draft: draft("fresh"), clearRevision: 0 },
-          ],
-        })
-        .then(() => {
-          answered = true;
-        });
-      await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS);
-      await store.flush();
-      await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS);
+      // No generation can be given to a draft written now: it lands, but is
+      // not answered as saved.
+      await expect(
+        afterBatch(
+          windows.update("window-a", {
+            landingDraftEdits: [
+              { kind: "create", draft: draft("fresh"), clearRevision: 0 },
+            ],
+          }),
+        ),
+      ).rejects.toThrow("not proven saved");
       expect(await readFile(filePath, "utf8")).toContain('"fresh"');
-      expect(answered).toBe(false);
 
       const changed: string[] = [];
       windows.on("change", ({ windowId }) => changed.push(windowId));
@@ -401,7 +396,8 @@ describe("landing drafts while the import ledger cannot be read", () => {
         kept ? ["fresh", "held"] : ["fresh"],
       );
       expect(changed).toEqual(kept ? ["window-a"] : []);
-      await afterBatch(answer);
+      // Once the ledger can say, the window's next write is answered.
+      await afterBatch(windows.update("window-a", {}));
 
       const reopened = new DesktopStateStore({ filePath, logger });
       await reopened.load();
@@ -413,4 +409,35 @@ describe("landing drafts while the import ledger cannot be read", () => {
       ).toEqual(kept ? ["fresh", "held"] : ["fresh"]);
     },
   );
+
+  it("answers no landing write as saved while the ledger is unknown, though the window file is unread too", async () => {
+    await writeFile(filePath, JSON.stringify({ version: 2, windows: {} }));
+    faults.readFailures = 1;
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    expect(store.loadedAuthoritatively()).toBe(false);
+    const ledger = unreadLedger();
+    store.bindClearFence(ledger);
+    const windows = new PerWindowState(store);
+    await expect(
+      afterBatch(
+        windows.update("window-a", {
+          landingDraftEdits: [
+            { kind: "create", draft: draft("fresh"), clearRevision: 0 },
+          ],
+        }),
+      ),
+    ).rejects.toThrow("not proven saved");
+
+    ledger.read({ generation: 2, cutoff: 1 });
+    await afterBatch(windows.update("window-a", {}));
+    const reopened = new DesktopStateStore({ filePath, logger });
+    await reopened.load();
+    reopened.bindClearFence(ledger);
+    expect(
+      reopened
+        .getWindowSnapshots()
+        ["window-a"]?.landingDrafts.map(({ id }) => id),
+    ).toEqual(["fresh"]);
+  });
 });

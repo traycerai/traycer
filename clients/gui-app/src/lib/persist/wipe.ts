@@ -39,7 +39,7 @@ import {
   clearAppearanceCache,
 } from "@/lib/appearance/appearance-cache";
 import { desktopDraftImages } from "@/lib/composer/draft-images-bridge";
-import { flushActiveDesktopPerWindowProjection } from "@/lib/windows/per-window-projection-debounce";
+import { drainActiveDesktopPerWindowProjection } from "@/lib/windows/per-window-projection-debounce";
 import { stopBotBoxDraftWrites } from "@/lib/bots/bot-box-draft-storage";
 import { drainDesktopTabsPersistence } from "@/stores/tabs/desktop-tabs-persistence";
 import { appLogger, describeLogError } from "@/lib/logger";
@@ -225,8 +225,9 @@ export async function clearAllPersistedStores(args: {
   // 1. Drain any pending projection push FIRST. This flushes it to the host
   //    and leaves nothing owed, so the beforeunload/pagehide flush
   //    fired during the reload below can't re-push pre-wipe state and re-create
-  //    the snapshot we're about to clear.
-  await flushActiveDesktopPerWindowProjection();
+  //    the snapshot we're about to clear. A push main applied but has not
+  //    proven written does not stop the clear: nothing resends it.
+  await drainActiveDesktopPerWindowProjection();
   await drainDesktopTabsPersistence().catch((error: unknown) => {
     // The wipe continues either way, but this is the only signal that the
     // pre-wipe drain failed - every other failure path here logs too.

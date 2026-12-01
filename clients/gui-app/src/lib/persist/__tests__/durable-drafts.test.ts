@@ -1401,6 +1401,67 @@ describe("Clear local app state", () => {
     landing.setLandingDraftDesktopProjectionBridge(null);
   });
 
+  it("empties every window's card answers, offered sends, moves and box notices", async () => {
+    const main = await launchMain();
+    const sibling = await openDraftWindow(main, "w2");
+    await readAccountBoxes(sibling, ACCOUNT_A);
+    const bots = sibling.bots.useBotDraftsStore.getState();
+    const answer = {
+      chosen: [],
+      typed: "card answer",
+      sent: null,
+      unsureSince: null,
+      heldForSettlement: null,
+    };
+    for (const card of ["card-1", "card-2", "card-3"])
+      bots.setAnswer(BOT, card, answer);
+    const move = () => ({ block: "moved answer", notice: "moved" });
+    // One move the box takes into its draft, one still waiting for a box.
+    bots.moveAnswers(BOT, ANCHOR, ["card-1"], move);
+    bots.moveAnswers(BOT, "anchor-2", ["card-2"], move);
+    const taken =
+      sibling.bots.useBotDraftsStore.getState().boxCarries[BOT]?.[ANCHOR];
+    bots.typeThreadBox(BOT, ANCHOR, {
+      text: "holds a move",
+      content: null,
+      held: (taken ?? []).map(({ id }) => id),
+    });
+    bots.offerUnsent(BOT, ANCHOR, {
+      text: "failed send",
+      wire: "failed send",
+      supersedes: null,
+      content: doc("failed send"),
+      held: [],
+      replyTo: null,
+    });
+    const before = sibling.bots.useBotDraftsStore.getState();
+    expect([
+      before.answers,
+      before.unsentBoxes,
+      before.boxCarries,
+      before.draftMoves,
+      before.boxNotices,
+    ]).not.toContainEqual({});
+
+    await main.service.clear({ requestId: "clear" });
+    const after = sibling.bots.useBotDraftsStore.getState();
+    expect({
+      answers: after.answers,
+      threadBoxes: after.threadBoxes,
+      unsentBoxes: after.unsentBoxes,
+      boxCarries: after.boxCarries,
+      draftMoves: after.draftMoves,
+      boxNotices: after.boxNotices,
+    }).toEqual({
+      answers: {},
+      threadBoxes: {},
+      unsentBoxes: {},
+      boxCarries: {},
+      draftMoves: {},
+      boxNotices: {},
+    });
+  });
+
   it("empties every window's bot boxes, and a window's next keystroke brings none back", async () => {
     const main = await launchMain();
     const sibling = await openDraftWindow(main, "w2");

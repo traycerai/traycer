@@ -20,8 +20,11 @@ import type { DesktopStateStore } from "./desktop-state-store";
 export interface PerWindowStateChange {
   readonly windowId: string;
   readonly snapshot: PerWindowSnapshot;
-  /** Only renderer-authored updates can be echoes. */
-  readonly origin: "update" | "clear" | "landing-transfer";
+  /**
+   * Only renderer-authored updates can be echoes; `landing-restore` is main
+   * letting back drafts it held while the import ledger could not be read.
+   */
+  readonly origin: "update" | "clear" | "landing-transfer" | "landing-restore";
 }
 
 type PerWindowStateListener = (change: PerWindowStateChange) => void;
@@ -99,7 +102,7 @@ export class PerWindowState {
           this.events.emit("change", {
             windowId,
             snapshot: this.landingProjection(windowId),
-            origin: "update",
+            origin: "landing-restore",
           });
         }
       });

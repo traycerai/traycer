@@ -23,10 +23,10 @@ import {
   DesktopStateTestBridge,
 } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 
-// Mock the projection-debounce module so `flushActiveDesktopPerWindowProjection`
+// Mock the projection-debounce module so `drainActiveDesktopPerWindowProjection`
 // is observable; the real implementation would no-op without an active bridge,
 // but the spy lets us assert the `hostClear === null` fallback path.
-const flushActiveDesktopPerWindowProjection = vi.fn<() => Promise<void>>(() =>
+const drainActiveDesktopPerWindowProjection = vi.fn<() => Promise<void>>(() =>
   Promise.resolve(),
 );
 const drainDesktopTabsPersistence = vi.fn<() => Promise<void>>(() =>
@@ -36,8 +36,8 @@ const resetTabRecoveryHistory = vi.fn<() => Promise<void>>(() =>
   Promise.resolve(),
 );
 vi.mock("@/lib/windows/per-window-projection-debounce", () => ({
-  flushActiveDesktopPerWindowProjection: () =>
-    flushActiveDesktopPerWindowProjection(),
+  drainActiveDesktopPerWindowProjection: () =>
+    drainActiveDesktopPerWindowProjection(),
 }));
 vi.mock("@/stores/tabs/desktop-tabs-persistence", () => ({
   drainDesktopTabsPersistence: () => drainDesktopTabsPersistence(),
@@ -200,7 +200,7 @@ let sessionStorageMock: Storage;
 let reloadSpy: Mock<() => void>;
 
 beforeEach(() => {
-  flushActiveDesktopPerWindowProjection.mockClear();
+  drainActiveDesktopPerWindowProjection.mockClear();
   drainDesktopTabsPersistence.mockClear();
   resetTabRecoveryHistory.mockReset();
   resetTabRecoveryHistory.mockResolvedValue(undefined);
@@ -256,7 +256,7 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
 
   it("drains source and tabs projections BEFORE the provided `hostClear`", async () => {
     const order: string[] = [];
-    flushActiveDesktopPerWindowProjection.mockImplementation(() => {
+    drainActiveDesktopPerWindowProjection.mockImplementation(() => {
       order.push("source-drain");
       return Promise.resolve();
     });
@@ -271,7 +271,7 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
 
     await clearAllPersistedStores({ hostClear });
 
-    expect(flushActiveDesktopPerWindowProjection).toHaveBeenCalledTimes(1);
+    expect(drainActiveDesktopPerWindowProjection).toHaveBeenCalledTimes(1);
     expect(drainDesktopTabsPersistence).toHaveBeenCalledTimes(1);
     expect(hostClear).toHaveBeenCalledTimes(1);
     // Drain MUST precede the clear so the unload-time flush can't re-push
@@ -279,10 +279,10 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
     expect(order).toEqual(["source-drain", "tabs-drain", "hostClear"]);
   });
 
-  it("falls back to `flushActiveDesktopPerWindowProjection` when `hostClear` is null", async () => {
+  it("falls back to `drainActiveDesktopPerWindowProjection` when `hostClear` is null", async () => {
     await clearAllPersistedStores({ hostClear: null });
 
-    expect(flushActiveDesktopPerWindowProjection).toHaveBeenCalledTimes(1);
+    expect(drainActiveDesktopPerWindowProjection).toHaveBeenCalledTimes(1);
   });
 
   it("reloads the window LAST — after the awaited clear and the sweep", async () => {
@@ -1254,6 +1254,75 @@ describe("clearAllPersistedStores — preference files", () => {
     closeBridges();
     if (directory !== "") {
       await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("reaches main's clear while a landing draft written with the ledger unreadable is not proven saved", async () => {
+    const fs = new RefusingFs("ledger");
+    const { service, gui, bridge } = await openWindow(
+      directory,
+      fs,
+      systemDesktopStateClock,
+    );
+    const clear = vi.spyOn(bridge, "clear");
+    const { DesktopStateStore } =
+      await import("../../../../../desktop/src/electron-main/windows/desktop-state-store");
+    const { PerWindowState } =
+      await import("../../../../../desktop/src/electron-main/windows/per-window-state");
+    const projection = await vi.importActual<
+      typeof import("@/lib/windows/per-window-projection-debounce")
+    >("@/lib/windows/per-window-projection-debounce");
+    const windowsDirectory = await mkdtemp(join(tmpdir(), "traycer-windows-"));
+    const disk = new DesktopStateStore({
+      filePath: join(windowsDirectory, "desktop-windows.json"),
+      logger: { warn: vi.fn(), error: vi.fn() },
+    });
+    await disk.load();
+    disk.bindClearFence(service);
+    const windows = new PerWindowState(disk);
+    const writer = projection.createDesktopPerWindowProjectionBridge({
+      update: (patch) => windows.update("w1", patch),
+    });
+    projection.setActiveDesktopPerWindowProjectionBridge(writer);
+    drainActiveDesktopPerWindowProjection.mockImplementation(() =>
+      projection.drainActiveDesktopPerWindowProjection(),
+    );
+    try {
+      const sent = writer.update({
+        landingDraftEdits: [
+          {
+            kind: "create",
+            clearRevision: 0,
+            draft: {
+              id: "fresh",
+              content: { type: "doc" },
+              selection: null,
+              lastTouchedAt: 0,
+              settings: null,
+              composerMode: null,
+              workspace: null,
+              closed: null,
+            },
+          },
+        ],
+      });
+
+      // Main still cannot read the ledger, so it refuses the clear itself.
+      await expectPreferenceClearHidesItsReason(
+        gui.clearAllPersistedStores({ hostClear: null }),
+        "not cleared",
+      );
+      expect(clear).toHaveBeenCalledTimes(1);
+      await expect(sent).rejects.toThrow("not proven saved");
+      expect(windows.get("w1").landingDrafts.map(({ id }) => id)).toEqual([
+        "fresh",
+      ]);
+    } finally {
+      projection.setActiveDesktopPerWindowProjectionBridge(null);
+      fs.recoverLedgerReads();
+      await service.flush();
+      await disk.flush().catch(() => undefined);
+      await rm(windowsDirectory, { recursive: true, force: true });
     }
   });
 
