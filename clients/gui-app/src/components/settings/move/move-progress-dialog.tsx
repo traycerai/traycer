@@ -17,6 +17,7 @@ import {
 } from "@/components/settings/move/move-progress-line";
 import {
   hostSettingsCardState,
+  type HostSettingsCardState,
   moveItemCounts,
   moveProgressText,
   moveStoppedText,
@@ -31,8 +32,27 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  HostScopeGate,
+  UnreachableNotice,
+} from "@/components/settings/host-scope/host-scope-gate";
+import {
+  unreachableNoticeTitle,
+  vanishedNoticeTitle,
+} from "@/components/settings/host-scope/host-scope-status";
+import {
+  useHostReadRefusal,
+  type HostReadRefusal,
+} from "@/components/settings/host-scope/use-host-read-refusal";
+import {
+  useNamedHostScope,
+  type HostScope,
+} from "@/components/settings/host-scope/use-host-scope";
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
+import { isHostTransportFailure } from "@/lib/host-error-toast";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { answerCount } from "@/components/settings/move/answered-this-opening";
 import { useHostQueryEntryHash } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
@@ -79,6 +99,7 @@ function MoveProgressDialogBody(props: {
 }): ReactNode {
   const { target, onClose } = props;
   const client = useHostClientForHostId(target.hostId);
+  const scope = useNamedHostScope(target.hostId);
   const status = useEnvironmentStatusRead(client, target.hostId, true);
   const queryClient = useQueryClient();
   const statusHash = useHostQueryEntryHash<
@@ -94,7 +115,7 @@ function MoveProgressDialogBody(props: {
   // finish, a stop or a count is read only from an answer since.
   const data = useAnsweredSinceMount(queryClient, statusHash, status.data);
   const state = data === null ? null : hostSettingsCardState(data);
-  const moved = state?.kind === "moved";
+  const moved = useFinishSeen(state?.kind === "moved");
   const finishedAt = useRef<number | null>(null);
   // Opened only after the accept, on a computer that had not moved: `moved`
   // turning true is this move finishing. A close before the timer fires
@@ -107,8 +128,9 @@ function MoveProgressDialogBody(props: {
       clearTimeout(timer);
     };
   }, [moved, onClose]);
-  const completedCount = moved ? completedMoveCount(data) : null;
-  const awaitingCount = moved && completedCount === null;
+  const allApplied =
+    state?.kind === "moved" && data !== null ? completedMoveCount(data) : null;
+  const awaitingCount = moved && allApplied === null;
   // While the finished view waits on its count, this host's status is asked
   // again, until MOVE_DONE_LAST_REREAD_MS after the finish, and never over a
   // read in flight.
@@ -162,28 +184,18 @@ function MoveProgressDialogBody(props: {
           hostName: target.hostName,
           status: data,
         };
-  let view: ReactNode;
-  if (moved) {
-    view = (
-      <MoveDoneView
-        hostName={target.hostName}
-        allApplied={completedCount}
-        onDone={onClose}
-      />
-    );
-  } else if (state?.kind === "move_stopped") {
-    view = (
-      <MoveStoppedView
-        hostId={target.hostId}
-        hostName={target.hostName}
-        text={moveStoppedText(state.reason, state.left)}
-        client={client}
-        lineProps={lineProps}
-      />
-    );
-  } else {
-    view = <MovingView hostName={target.hostName} lineProps={lineProps} />;
-  }
+  const readError = statusReadError(queryClient, statusHash, status.isError);
+  const refusal = useHostReadRefusal(target.hostId);
+  const view = moveDialogView({
+    target,
+    state,
+    finished: moved,
+    allApplied,
+    away: moveAway({ scope, readError, refusal }),
+    client,
+    lineProps,
+    onClose,
+  });
   return (
     <DialogContent
       className="sm:max-w-lg"
@@ -195,10 +207,78 @@ function MoveProgressDialogBody(props: {
   );
 }
 
+interface MoveAway {
+  readonly scope: HostScope;
+  /** Reads the computer again. */
+  readonly retry: () => void;
+}
+
+/** The finished move, then the away notice, the stopped move and, failing all three, the moving view. */
+function moveDialogView(input: {
+  readonly target: MoveSheetTarget;
+  readonly state: HostSettingsCardState | null;
+  readonly finished: boolean;
+  readonly allApplied: number | null;
+  readonly away: MoveAway | null;
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly lineProps: OverviewCardLineProps | null;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { target, state, away } = input;
+  if (input.finished) {
+    return (
+      <MoveDoneView
+        hostName={target.hostName}
+        allApplied={input.allApplied}
+        onDone={input.onClose}
+      />
+    );
+  }
+  if (away !== null) {
+    return <MoveAwayView hostName={target.hostName} away={away} />;
+  }
+  if (state?.kind === "move_stopped") {
+    return (
+      <MoveStoppedView
+        hostId={target.hostId}
+        hostName={target.hostName}
+        text={moveStoppedText(state.reason, state.left)}
+        client={input.client}
+        lineProps={input.lineProps}
+      />
+    );
+  }
+  return <MovingView hostName={target.hostName} lineProps={input.lineProps} />;
+}
+
+/**
+ * A computer the app cannot reach, whose last read the connection lost, or
+ * that refuses this app (a sign-out there, after which an accepted move still
+ * finishes) is not shown as moving or stopped: its last answer is no longer
+ * news.
+ */
+function moveAway(input: {
+  readonly scope: HostScope;
+  readonly readError: HostRpcError | null;
+  readonly refusal: HostReadRefusal;
+}): MoveAway | null {
+  const { scope, readError, refusal } = input;
+  const lost = readError !== null && isHostTransportFailure(readError);
+  if (
+    refusal.refused ||
+    lost ||
+    scope.status === "unreachable" ||
+    scope.status === "vanished"
+  ) {
+    return { scope, retry: refusal.retryStatus };
+  }
+  return null;
+}
+
+/** The finished move's count, or every item applied once all are; `null` before. */
 function completedMoveCount(
-  status: EnvironmentStatusResponseV13 | null,
+  status: EnvironmentStatusResponseV13,
 ): number | null {
-  if (status === null) return null;
   const move = status.move;
   if (move?.state === "done" && move.movedItemCount !== undefined)
     return move.movedItemCount;
@@ -206,9 +286,26 @@ function completedMoveCount(
   return applied === total && total > 0 ? total : null;
 }
 
-/** The answers a cache entry has taken; 0 for none. A refusal is not one: the entry keeps the data it held before it. */
-function answerCount(queryClient: QueryClient, hash: string): number {
-  return queryClient.getQueryCache().get(hash)?.state.dataUpdateCount ?? 0;
+/**
+ * Whether this dialog has seen the move finish, kept for its lifetime: a
+ * computer that leaves the account after it, or stops answering, takes its
+ * read away, not the finish.
+ */
+function useFinishSeen(finishedNow: boolean): boolean {
+  const [seen, setSeen] = useState(false);
+  if (finishedNow && !seen) setSeen(true);
+  return seen || finishedNow;
+}
+
+/** The status read's failure while it stands, or null. */
+function statusReadError(
+  queryClient: QueryClient,
+  hash: string,
+  isError: boolean,
+): HostRpcError | null {
+  if (!isError) return null;
+  const error = queryClient.getQueryCache().get(hash)?.state.error ?? null;
+  return error instanceof HostRpcError ? error : null;
 }
 
 /** `data`, once the entry `hash` names has answered since this component first read it; null before. */
@@ -252,6 +349,44 @@ function MovingView(props: {
         {props.lineProps === null ? null : (
           <OverviewCardDetailsLine {...props.lineProps} />
         )}
+        <MoveProgressDialogClose />
+      </DialogFooter>
+    </>
+  );
+}
+
+/** The scope's own away notice for this computer, in place of the move. */
+function MoveAwayView(props: {
+  readonly hostName: string;
+  readonly away: MoveAway;
+}): ReactNode {
+  const { scope, retry } = props.away;
+  // The notice below is the dialog's heading: its name makes the same claim.
+  const title =
+    scope.status === "vanished"
+      ? vanishedNoticeTitle(scope.hostLabel)
+      : unreachableNoticeTitle(scope.host ?? { name: props.hostName });
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle className="sr-only">{title}</DialogTitle>
+      </DialogHeader>
+      {scope.status !== "vanished" && scope.host !== null ? (
+        <UnreachableNotice
+          scope={scope}
+          host={scope.host}
+          retry={
+            <Button type="button" variant="outline" size="sm" onClick={retry}>
+              Try again
+            </Button>
+          }
+        />
+      ) : (
+        <HostScopeGate scope={scope} skeleton={null}>
+          {null}
+        </HostScopeGate>
+      )}
+      <DialogFooter>
         <MoveProgressDialogClose />
       </DialogFooter>
     </>

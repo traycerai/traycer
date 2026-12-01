@@ -15,6 +15,7 @@ import { useHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useScopedHostBinding } from "@/components/settings/host-scope/use-scoped-host-binding";
 import { useScopedStreamBinding } from "@/components/settings/host-scope/use-scoped-stream-binding";
 import { HostOverviewPanel } from "@/components/settings/panels/host-overview-panel";
+import { HostOverviewOpening } from "@/components/settings/panels/host-overview-settings-card";
 import type { HostOverviewTab } from "@/components/settings/panels/host-overview.definitions";
 import {
   useHostOverviewTabSelection,
@@ -92,9 +93,16 @@ export function HostSettingsPanel() {
   // An open intent naming another machine moves the scope before paint; until
   // it has, nothing mounts - and starts a read - against the machine the page
   // is about to leave.
-  if (scopePending) return null;
   return (
-    <HostSettingsPanelInner key={scopeKey} tab={tab} onSelectTab={selectTab} />
+    <HostOverviewOpening>
+      {scopePending ? null : (
+        <HostSettingsPanelInner
+          key={scopeKey}
+          tab={tab}
+          onSelectTab={selectTab}
+        />
+      )}
+    </HostOverviewOpening>
   );
 }
 

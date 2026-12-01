@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import {
   queryOptions,
   useQuery,
@@ -17,7 +23,10 @@ import {
   giveNotFinishedLine,
   TEAM_TRANSFER_NOT_CONFIRMED,
 } from "@/components/settings/panels/team-give-copy";
-import { answeredThisOpening } from "@/components/settings/move/answered-this-opening";
+import {
+  answerCount,
+  answeredThisOpening,
+} from "@/components/settings/move/answered-this-opening";
 import { ClaimRunningWork } from "@/components/settings/team/claim-running-work";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -29,7 +38,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useEnvironmentMoveStartMutation } from "@/hooks/environment/use-environment-move-start-mutation";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import {
+  useHostQuery,
+  useHostQueryEntryHash,
+} from "@/hooks/host/use-host-query";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
@@ -88,9 +100,9 @@ export function TeamGiveDialog(props: {
     }
     press.onStarted(press.team);
     // `done` reads like `running` through the status. The re-read cancels one in flight,
-    // so every answer after `startedAt` was asked after the start.
-    setAttempt({ attemptId: answer.attemptId, startedAt: Date.now(), press });
-    reread();
+    // so every answer past `answersBefore` was asked after the start.
+    const answersBefore = reread();
+    setAttempt({ attemptId: answer.attemptId, answersBefore, press });
   };
   const confirm = (planHash: string): void => {
     if (runtime === null) return;
@@ -250,7 +262,7 @@ interface GivePress {
 
 interface GiveAttempt {
   readonly attemptId: string;
-  readonly startedAt: number;
+  readonly answersBefore: number;
   readonly press: GivePress;
 }
 
@@ -351,14 +363,30 @@ function useGiveOwnership(
 function useGiveAttempt(
   client: HostClient<HostRpcRegistry>,
   attempt: GiveAttempt | null,
-): { readonly given: boolean; readonly ended: boolean; reread: () => void } {
-  const status = useHostQuery<HostRpcRegistry, "environment.status">({
+): {
+  readonly given: boolean;
+  readonly ended: boolean;
+  /** Reads the status again; returns the answers it had taken before. */
+  reread: () => number;
+} {
+  const entry = {
     cacheKeyIdentity: undefined,
     client: attempt?.press.client ?? client,
     method: "environment.status",
     params: {},
+  } as const;
+  const status = useHostQuery<HostRpcRegistry, "environment.status">({
+    ...entry,
     options: { enabled: attempt !== null, poll: true },
   });
+  const queryClient = useQueryClient();
+  const hash = useHostQueryEntryHash<HostRpcRegistry, "environment.status">(
+    entry,
+  );
+  const answers = useSyncExternalStore(
+    (onChange) => queryClient.getQueryCache().subscribe(onChange),
+    () => answerCount(queryClient, hash),
+  );
   const move = status.data?.move ?? null;
   const own =
     attempt !== null && move?.attemptId === attempt.attemptId ? move : null;
@@ -366,11 +394,15 @@ function useGiveAttempt(
     attempt !== null &&
     own === null &&
     status.data !== undefined &&
-    status.dataUpdatedAt > attempt.startedAt;
+    answers > attempt.answersBefore;
   return {
     given: own?.state === "done",
     ended: own?.state === "needs_person" || notHeld,
-    reread: () => void status.refetch().catch(ignoreError),
+    reread: () => {
+      const before = answerCount(queryClient, hash);
+      void status.refetch().catch(ignoreError);
+      return before;
+    },
   };
 }
 

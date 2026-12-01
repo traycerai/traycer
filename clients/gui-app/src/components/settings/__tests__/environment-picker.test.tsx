@@ -10,6 +10,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EnvironmentPicker } from "@/components/settings/environment-picker";
 import type {
@@ -41,6 +42,9 @@ const reads = vi.hoisted(
     }>;
     acceptOutcome: "accepted" | "not_found";
     accepted: string[];
+    /** While set, an Accept's answer waits until a test calls it. */
+    holdAccept: boolean;
+    heldAccept: (() => void) | null;
     /** The account's configurations, as `environment.list` answers them. */
     environments: Array<{
       environmentId: string;
@@ -56,6 +60,8 @@ const reads = vi.hoisted(
     invitations: [],
     acceptOutcome: "accepted",
     accepted: [],
+    holdAccept: false,
+    heldAccept: null,
     environments: [],
     invitationReads: 0,
   }),
@@ -91,7 +97,11 @@ vi.mock("@/hooks/environment/use-environment-invitations", () => ({
       },
     ) => {
       reads.accepted.push(variables.environmentId);
-      options.onSuccess({ outcome: reads.acceptOutcome });
+      const answer = (): void => {
+        options.onSuccess({ outcome: reads.acceptOutcome });
+      };
+      if (reads.holdAccept) reads.heldAccept = answer;
+      else answer();
     },
   }),
 }));
@@ -228,6 +238,8 @@ beforeEach(() => {
   reads.invitations = [];
   reads.acceptOutcome = "accepted";
   reads.accepted = [];
+  reads.holdAccept = false;
+  reads.heldAccept = null;
   reads.environments = [];
   reads.invitationReads = 0;
   runningOn([], {});
@@ -450,6 +462,59 @@ describe("<EnvironmentPicker />", () => {
     expect(screen.getByTestId("environment-picker-trigger").textContent).toBe(
       "Personal",
     );
+  });
+
+  it("keeps the window's own computer as the default while its running move has planes left on it", () => {
+    const macLocal = {
+      kind: "local",
+      hostId: "mac",
+      hostName: "MacBook Pro",
+    } as const;
+    answer(
+      "mac",
+      environmentStatusFixture({
+        principal: null,
+        planes: { records: "local", broker: "local", room: "local" },
+        setup: { stage: "moving_settings", state: "running" },
+      }),
+      V11,
+    );
+    const view = renderPicker("mac");
+    expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual(
+      macLocal,
+    );
+
+    answer("mac", partlyMoved, V11);
+    view.rerender(pickerElement("mac"));
+
+    expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual(
+      macLocal,
+    );
+    expect(
+      screen.getByTestId("environment-picker-trigger").textContent,
+    ).toContain("MacBook Pro");
+  });
+
+  it("keeps a pick made in the same commit that found the Local pick's computer moved", () => {
+    const later = { kind: "team", environmentId: "env-later" } as const;
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: "old", hostName: "Old laptop" },
+    });
+    answer("old", running, V11);
+    function LaterPick(): null {
+      useLayoutEffect(() => {
+        useSettingsEnvironmentPickStore.getState().setPick(later);
+      }, []);
+      return null;
+    }
+    render(
+      <>
+        {pickerElement("mac")}
+        <LaterPick />
+      </>,
+    );
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(later);
   });
 
   it("drops a Local pick only once that host has answered and moved", () => {
@@ -681,6 +746,130 @@ describe("<EnvironmentPicker />", () => {
     expect(surface.setSection).not.toHaveBeenCalled();
   });
 
+  describe("a computer known only from the account's host list", () => {
+    function renderWith(old: Parameters<typeof hostScopeOptionFixture>[0]) {
+      const hosts = [
+        hostScopeOptionFixture({ hostId: "mac", name: "MacBook Pro" }),
+        hostScopeOptionFixture({
+          isLocalMachine: false,
+          isActive: false,
+          ...old,
+        }),
+      ];
+      return render(
+        <EnvironmentPicker
+          scope={hostScopeFixture({
+            hosts,
+            host: hosts[0],
+            activeHostId: "mac",
+          })}
+        />,
+      );
+    }
+
+    it("lists an away computer that never answered and has not moved, and picks it", () => {
+      answer("mac", running, V11);
+      runningOn(["mac"], {});
+      renderWith({ hostId: "old", name: "Old laptop", connectable: false });
+      openMenu();
+
+      const row = screen.getByTestId("environment-picker-local-old");
+      expect(row.textContent).toContain("Can't reach Old laptop from here");
+      expect(within(row).queryByText("Move to Personal")).toBeNull();
+      act(() => {
+        fireEvent.click(row);
+      });
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "local",
+        hostId: "old",
+        hostName: "Old laptop",
+      });
+    });
+
+    it("lists no away computer that runs Personal, or while Personal's list is unread", () => {
+      answer("mac", running, V11);
+      runningOn(["mac", "old"], {});
+      const view = renderWith({
+        hostId: "old",
+        name: "Old laptop",
+        connectable: false,
+      });
+      openMenu();
+      expect(screen.queryByTestId("environment-picker-local-old")).toBeNull();
+      view.unmount();
+
+      runningOn([], { state: "loading" });
+      renderWith({ hostId: "old", name: "Old laptop", connectable: false });
+      openMenu();
+      expect(screen.queryByTestId("environment-picker-local-old")).toBeNull();
+    });
+
+    it("lists an away computer that the host list shows offline while it still has a route", () => {
+      answer("mac", running, V11);
+      runningOn(["mac"], {});
+      renderWith({
+        hostId: "old",
+        name: "Old laptop",
+        connectable: true,
+        health: {
+          state: "offline",
+          label: "Offline",
+          detail: null,
+          tone: "idle",
+          live: false,
+        },
+      });
+      openMenu();
+
+      expect(
+        screen.getByTestId("environment-picker-local-old").textContent,
+      ).toContain("Can't reach Old laptop from here");
+    });
+
+    it("offers no Local row for a computer whose account row names a team owner", () => {
+      answer("mac", running, V11);
+      answer("old", awaiting, V11);
+      runningOn(["mac"], {});
+      renderWith({
+        hostId: "old",
+        name: "Old laptop",
+        kind: "personal",
+        item: {
+          hostId: "old",
+          displayName: "Old laptop",
+          platform: "darwin-arm64",
+          kind: "personal",
+          publicKey: "made-up-public-key",
+          createdAt: "2026-10-20T12:00:00.000Z",
+          status: {
+            connectivity: "connectable",
+            viewerReachability: "unknown",
+            clientCloud: "ok",
+            updateState: "current",
+            appVersion: null,
+            lastSeenAt: null,
+          },
+          owner: { kind: "team", id: "team-a", name: "Team A" },
+          updatePolicy: "manual",
+        },
+      });
+      openMenu();
+
+      expect(screen.queryByTestId("environment-picker-local-old")).toBeNull();
+    });
+
+    it("offers no Move to Personal for a team's computer whose status does not name the team yet", () => {
+      answer("mac", running, V11);
+      answer("old", awaiting, V11);
+      runningOn(["mac"], {});
+      renderWith({ hostId: "old", name: "Old laptop", kind: "machine" });
+      openMenu();
+
+      expect(screen.queryByTestId("environment-picker-local-old")).toBeNull();
+      expect(screen.queryByText("Move to Personal")).toBeNull();
+    });
+  });
+
   // The invitations read is account-wide. The only thing that needs it before
   // the dropdown opens is the trigger with a pick no membership can name, so
   // a trigger naming a team the person is in must not ask for it: otherwise
@@ -767,6 +956,27 @@ describe("<EnvironmentPicker />", () => {
         environmentId: "env-beta",
       });
       expect(screen.queryByTestId("invite-accept-dialog")).toBeNull();
+    });
+
+    it("joins the team but keeps a pick made while its Accept was answering", async () => {
+      reads.holdAccept = true;
+      inviteTo("env-beta", "Beta");
+      fireEvent.click(
+        screen.getByTestId("environment-invitation-review-env-beta"),
+      );
+      fireEvent.click(await screen.findByTestId("invite-accept"));
+      act(() => {
+        useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
+      });
+
+      act(() => {
+        reads.heldAccept?.();
+      });
+
+      expect(reads.accepted).toEqual(["env-beta"]);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        PERSONAL_PICK,
+      );
     });
 
     it("says the invitation is gone, and keeps the pick, when it was withdrawn", async () => {

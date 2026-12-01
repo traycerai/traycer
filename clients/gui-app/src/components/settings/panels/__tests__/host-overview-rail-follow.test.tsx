@@ -207,6 +207,78 @@ describe("the Overview row and the Environment dropdown on a stopped move", () =
   });
 });
 
+describe("the Overview row and the Environment dropdown during a move", () => {
+  const moving = { setup: { stage: "moving_settings", state: "running" } };
+
+  it("keeps the computer's own settings while its planes are still its own", async () => {
+    const localPick = {
+      kind: "local" as const,
+      hostId: "old",
+      hostName: "Old laptop",
+    };
+    useSettingsEnvironmentPickStore.getState().setPick(localPick);
+    mount(
+      environmentStatusFixture({
+        ...moving,
+        planes: { records: "local", broker: "local", room: "local" },
+      }),
+    );
+    await flushEffects();
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(localPick);
+    expect(
+      screen.getByTestId("environment-picker-trigger").textContent,
+    ).toContain("Old laptop");
+    expect(
+      within(screen.getByRole("combobox", { name: "Environment" })).getByText(
+        "Old laptop",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("keeps the computer's own settings while only some of its planes have moved", async () => {
+    const localPick = {
+      kind: "local" as const,
+      hostId: "old",
+      hostName: "Old laptop",
+    };
+    useSettingsEnvironmentPickStore.getState().setPick(localPick);
+    mount(
+      environmentStatusFixture({
+        ...moving,
+        planes: { records: "moved", broker: "local", room: "local" },
+      }),
+    );
+    await flushEffects();
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(localPick);
+    expect(
+      within(screen.getByRole("combobox", { name: "Environment" })).getByText(
+        "Old laptop",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("follows Personal once no plane is the computer's own", async () => {
+    useSettingsEnvironmentPickStore.getState().setPick({
+      kind: "local",
+      hostId: "old",
+      hostName: "Old laptop",
+    });
+    mount(environmentStatusFixture(moving));
+    await flushEffects();
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
+    expect(
+      within(screen.getByRole("combobox", { name: "Environment" })).getByText(
+        "Personal",
+      ),
+    ).toBeTruthy();
+  });
+});
+
 describe("the Overview row when the rail already shows the host source", () => {
   it("keeps a later environment pick", async () => {
     mount(environmentStatusFixture({}));

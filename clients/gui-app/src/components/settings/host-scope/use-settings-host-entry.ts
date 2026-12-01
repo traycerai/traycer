@@ -1,4 +1,12 @@
-import { useCallback, useLayoutEffect, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useSyncExternalStore,
+} from "react";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { isHostTransportFailure } from "@/lib/host-error-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import { useEnvironmentStatusModel } from "@/components/settings/environment/use-environment-status-model";
@@ -18,6 +26,7 @@ import { queryKeys } from "@/lib/query-keys";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 
@@ -35,6 +44,9 @@ export function useSettingsHostEntry(): {
   readonly defaultResolved: boolean;
 } {
   const targetHostId = useSettingsHostScopeStore((s) => s.pendingHostId);
+  // The request this render resolves: a reopen of the same computer is a new
+  // request, and an answer read for the old one never acts on it.
+  const targetAct = useSettingsHostScopeStore((s) => s.pendingAct);
   const statusAbsent = useTargetStatusAbsent(targetHostId);
   const options = useHostOptions();
   const scope = useHostScopeFor(WINDOW_HOST_SELECTION);
@@ -72,6 +84,7 @@ export function useSettingsHostEntry(): {
   // Advertised or unnegotiated status methods hold a reachable target.
   // Offline and known-legacy targets keep their existing entry paths.
   const statusState = useSyncExternalStore(subscribe, readStatusState);
+  useRereadLostStatusOnReturn(targetHostId, target);
   const statusFailed = statusState !== "ready";
   const unread = settingsHostEntryUnread(
     target,
@@ -114,17 +127,22 @@ export function useSettingsHostEntry(): {
   useLayoutEffect(() => {
     if (resolved === null) return;
     const store = useSettingsHostScopeStore.getState();
+    if (store.pendingAct !== targetAct) return;
     if (resolved.kind === "abandon") {
       store.abandonHostEntry(resolved.hostId);
       return;
     }
     if (store.pendingHostId !== resolved.host.hostId) return;
-    // The entry's request was the person's act; a later act keeps its pick.
-    useSettingsEnvironmentPickStore
-      .getState()
-      .followPick(store.pendingAct, resolved.pick);
+    // The entry's request was the person's act. A later act keeps its pick
+    // and its page: the entry writes neither, and ends.
+    const picks = useSettingsEnvironmentPickStore.getState();
+    if (picks.acts !== targetAct) {
+      store.abandonHostEntry(resolved.host.hostId);
+      return;
+    }
+    picks.followPick(targetAct, resolved.pick);
     store.completeHostEntry(resolved.host, resolved.pick);
-  }, [resolved]);
+  }, [resolved, targetAct]);
   const retryStatus = (): void => {
     if (targetHostId === null) return;
     redialHostForRetry(targetHostId);
@@ -149,6 +167,70 @@ export function useSettingsHostEntry(): {
     undecided: resolved === null,
     defaultResolved: status.picker.defaultPick.kind !== "unresolved",
   };
+}
+
+function statusQueryKey(hostId: string) {
+  return queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
+    hostId,
+    "environment.status",
+    {},
+  );
+}
+
+/**
+ * A named computer's status read that the connection lost is read again,
+ * once per return of that computer's connection: its "Can't reach" was about
+ * a connection that is back. A return is the computer's lease turning ready,
+ * or its entry becoming dialable again; a failure that settles after the
+ * return (a read the drop left hanging) counts against that return too. A
+ * second failure on the same connection, and any refusal, stay for Try
+ * again, or until the authority that refused changes.
+ */
+function useRereadLostStatusOnReturn(
+  hostId: string | null,
+  target: HostScopeOption | undefined,
+): void {
+  const connectable = target?.connectable === true;
+  const ready = useHostLease(hostId)?.status === "ready";
+  const queryClient = useQueryClient();
+  // Which connection of which computer this hook last saw, and whether its
+  // lost read was already read again on it.
+  const seen = useRef({ hostId, connectable, ready, epoch: 0, reread: -1 });
+  const lostStatusError = useSyncExternalStore(
+    useCallback(
+      (onChange: () => void) => queryClient.getQueryCache().subscribe(onChange),
+      [queryClient],
+    ),
+    () => {
+      if (hostId === null) return 0;
+      const state = queryClient.getQueryState(statusQueryKey(hostId));
+      if (state?.status !== "error" || state.fetchStatus !== "idle") return 0;
+      const { error } = state;
+      return error instanceof HostRpcError && isHostTransportFailure(error)
+        ? state.errorUpdateCount
+        : 0;
+    },
+  );
+  useEffect(() => {
+    const previous = seen.current;
+    const returned =
+      previous.hostId === hostId &&
+      ((connectable && !previous.connectable) || (ready && !previous.ready));
+    const epoch =
+      previous.hostId !== hostId ? 0 : previous.epoch + (returned ? 1 : 0);
+    const reread =
+      previous.hostId === hostId && epoch === previous.epoch
+        ? previous.reread
+        : -1;
+    seen.current = { hostId, connectable, ready, epoch, reread };
+    if (hostId === null || !connectable || epoch === 0) return;
+    if (lostStatusError === 0 || reread === epoch) return;
+    seen.current = { ...seen.current, reread: epoch };
+    void queryClient.refetchQueries(
+      { queryKey: statusQueryKey(hostId) },
+      { cancelRefetch: false },
+    );
+  }, [connectable, ready, hostId, lostStatusError, queryClient]);
 }
 
 /** Only a completed handshake can release the legacy host from a status wait. */
