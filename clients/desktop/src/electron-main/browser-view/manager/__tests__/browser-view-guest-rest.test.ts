@@ -246,6 +246,58 @@ describe("BrowserViewGuestRest", () => {
     );
   });
 
+  it("starts no second copy after the window's bound, until the first one ends", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(log, "warn").mockImplementation(() => undefined);
+    const h = setup();
+    h.contents.deferCaptures = true;
+    h.handBack();
+    await vi.advanceTimersByTimeAsync(
+      GUEST_RESET_COPY_GRACE_MS + GUEST_RESET_WINDOW_HOLD_MS,
+    );
+
+    h.handBack();
+    expect(h.contents.captureRequests).toEqual([RESET_COPY]);
+
+    h.contents.resolveNextCapture(Uint8Array.from([1]));
+    await vi.advanceTimersByTimeAsync(0);
+    h.handBack();
+    expect(h.contents.captureRequests).toEqual([RESET_COPY, RESET_COPY]);
+  });
+
+  it("rescues a pending copy for a hand-back that came during its grace", async () => {
+    vi.useFakeTimers();
+    const h = setup();
+    h.contents.deferCaptures = true;
+    h.handBack();
+    await vi.advanceTimersByTimeAsync(GUEST_RESET_COPY_GRACE_MS / 2);
+
+    h.handBack();
+    await vi.advanceTimersByTimeAsync(GUEST_RESET_COPY_GRACE_MS / 2);
+    expect(h.windowHolds).toEqual([]);
+    await vi.advanceTimersByTimeAsync(GUEST_RESET_COPY_GRACE_MS / 2);
+
+    expect(h.windowHolds).toEqual([h.entry]);
+    expect(h.contents.captureRequests).toEqual([RESET_COPY]);
+  });
+
+  it("rescues a pending copy at the hand-back of a reader that held the guest through its grace", async () => {
+    vi.useFakeTimers();
+    const h = setup();
+    h.contents.deferCaptures = true;
+    h.handBack();
+    const reader = h.throttling.hold(h.entry);
+    await vi.advanceTimersByTimeAsync(GUEST_RESET_COPY_GRACE_MS);
+    expect(h.windowHolds).toEqual([]);
+
+    if (reader.release()) h.rest.afterHandBack(h.entry);
+    h.reset.current = "rehide";
+    await vi.advanceTimersByTimeAsync(GUEST_RESET_COPY_GRACE_MS);
+
+    expect(h.rehides).toHaveLength(1);
+    expect(h.contents.captureRequests).toEqual([RESET_COPY]);
+  });
+
   it("holds no window for a pending copy once a reader has taken the guest again", async () => {
     vi.useFakeTimers();
     const h = setup();

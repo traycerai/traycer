@@ -30,12 +30,7 @@ export function pickGuestReset(
   return "rehide";
 }
 
-/**
- * How long a reset copy may stay pending before it is helped. While pending it
- * counts as a hidden capturer, and Chromium keeps painting a guest that has
- * one; it ends once a frame of the guest is drawn, which a window hidden since
- * the hand-back no longer does.
- */
+/** How long a reset copy may stay pending before it is helped. */
 export const GUEST_RESET_COPY_GRACE_MS = 500;
 
 /** How long the window is held drawing for a reset copy that is pending. */
@@ -63,7 +58,18 @@ export interface BrowserViewGuestRestOptions {
   readonly pickReset: (entry: BrowserViewEntry) => BrowserViewGuestReset;
 }
 
-type CopyOutcome = "copied" | "failed" | "pending";
+type CopyOutcome = "copied" | "failed";
+
+/**
+ * A reset copy Electron has not settled yet. It stays counted on the guest
+ * until it does, however long that takes, so it is tracked until then; the
+ * window hold that helps it along is bounded on its own.
+ */
+interface PendingCopy {
+  rescueTimer: NodeJS.Timeout | undefined;
+  windowHold: { release(): void } | null;
+  windowTimer: NodeJS.Timeout | undefined;
+}
 
 /**
  * Puts a guest back to sleep once the last reader of it handed its throttling
@@ -78,8 +84,8 @@ type CopyOutcome = "copied" | "failed" | "pending";
  * while it runs.
  */
 export class BrowserViewGuestRest {
-  /** Guests with a reset copy still pending, at most one each. */
-  private readonly copying = new WeakSet<BrowserViewEntry>();
+  /** A guest's pending reset copy: never more than one native copy each. */
+  private readonly copies = new WeakMap<BrowserViewEntry, PendingCopy>();
 
   constructor(private readonly options: BrowserViewGuestRestOptions) {}
 
@@ -121,9 +127,14 @@ export class BrowserViewGuestRest {
   }
 
   private copy(entry: BrowserViewEntry, handBack: number, step: number): void {
-    // A pending copy recomputes the guest's visibility as it ends and picks
-    // again then, so a second one would only add a capturer.
-    if (this.copying.has(entry) || !withinSteps(step)) return;
+    const pending = this.copies.get(entry);
+    if (pending !== undefined) {
+      // That copy recomputes the guest's visibility as it ends, and a second
+      // would only add a capturer; its rescue now serves this hand-back.
+      this.rescueLater(entry, pending, handBack);
+      return;
+    }
+    if (!withinSteps(step)) return;
     let copy: Promise<BrowserViewCapturedImage>;
     try {
       // An empty rect: a hidden capture with a size would also set the
@@ -134,52 +145,72 @@ export class BrowserViewGuestRest {
       this.retry(entry, handBack, step);
       return;
     }
-    this.copying.add(entry);
-    let windowHold: { release(): void } | null = null;
-    let windowTimer: NodeJS.Timeout | undefined;
-    let ended = false;
-    const end = (outcome: CopyOutcome): void => {
-      if (ended) return;
-      ended = true;
-      clearTimeout(graceTimer);
-      clearTimeout(windowTimer);
-      this.copying.delete(entry);
-      if (windowHold !== null) releaseQuietly(windowHold);
-      this.afterCopy(entry, outcome, step);
+    const started: PendingCopy = {
+      rescueTimer: undefined,
+      windowHold: null,
+      windowTimer: undefined,
     };
-    const graceTimer = setTimeout(() => {
+    this.copies.set(entry, started);
+    this.rescueLater(entry, started, handBack);
+    // Electron resolves an empty image, counting no capturer, for a guest with
+    // no size, and rejects one with no surface before counting it.
+    copy.then(
+      (image) => {
+        this.copyEnded(
+          entry,
+          started,
+          image.isEmpty() ? "failed" : "copied",
+          step,
+        );
+      },
+      () => {
+        this.copyEnded(entry, started, "failed", step);
+      },
+    );
+  }
+
+  /**
+   * A pending copy is counted as a hidden capturer, and Chromium keeps
+   * painting a guest that has one; the copy ends once a frame of the guest is
+   * drawn, which a window hidden since the hand-back no longer does.
+   */
+  private rescueLater(
+    entry: BrowserViewEntry,
+    pending: PendingCopy,
+    handBack: number,
+  ): void {
+    clearTimeout(pending.rescueTimer);
+    pending.rescueTimer = setTimeout(() => {
       if (!this.isCurrent(entry, handBack)) return;
-      // A hidden window draws no frame of the guest, but the re-hide does not
-      // need one: a guest whose frame is not rendered is hidden whatever
-      // capturers it has.
+      // The re-hide needs no frame: a guest whose frame is not rendered is
+      // hidden whatever capturers it has.
       if (this.options.pickReset(entry) === "rehide") {
         void this.options.drawHolds.rehideFrame(entry);
         return;
       }
+      if (pending.windowHold !== null) return;
       try {
-        windowHold = this.options.holdWindowDrawing(entry);
+        pending.windowHold = this.options.holdWindowDrawing(entry);
       } catch (error) {
         logResetFailure(error);
         return;
       }
-      windowTimer = setTimeout(
-        () => end("pending"),
-        GUEST_RESET_WINDOW_HOLD_MS,
-      );
+      pending.windowTimer = setTimeout(() => {
+        releaseWindow(pending);
+        log.warn("[browser-view] guest reset copy got no frame in time");
+      }, GUEST_RESET_WINDOW_HOLD_MS);
     }, GUEST_RESET_COPY_GRACE_MS);
-    // Electron resolves an empty image, counting no capturer, for a guest with
-    // no size, and rejects one with no surface before counting it.
-    copy.then(
-      (image) => end(image.isEmpty() ? "failed" : "copied"),
-      () => end("failed"),
-    );
   }
 
-  private afterCopy(
+  private copyEnded(
     entry: BrowserViewEntry,
+    pending: PendingCopy,
     outcome: CopyOutcome,
     step: number,
   ): void {
+    this.copies.delete(entry);
+    clearTimeout(pending.rescueTimer);
+    releaseWindow(pending);
     const handBack = this.options.throttling.handBacks(entry);
     if (!this.isCurrent(entry, handBack)) return;
     if (outcome === "failed") {
@@ -188,10 +219,6 @@ export class BrowserViewGuestRest {
     }
     if (this.options.pickReset(entry) === "rehide") {
       this.rehide(entry, handBack, step + 1);
-      return;
-    }
-    if (outcome === "pending") {
-      log.warn("[browser-view] guest reset copy got no frame in time");
     }
   }
 
@@ -209,7 +236,11 @@ function withinSteps(step: number): boolean {
   return false;
 }
 
-function releaseQuietly(hold: { release(): void }): void {
+function releaseWindow(pending: PendingCopy): void {
+  clearTimeout(pending.windowTimer);
+  const hold = pending.windowHold;
+  if (hold === null) return;
+  pending.windowHold = null;
   try {
     hold.release();
   } catch (error) {
