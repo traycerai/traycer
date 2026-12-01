@@ -1429,6 +1429,111 @@ describe("MobilePushRegistration native binding", () => {
     );
   });
 
+  it("registers a family-less login after its failed native close recovers", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const binding = new FakeBinding([]);
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "unaccepted-bound-address",
+        token: "provider-token",
+        set: [],
+        binding: ENVELOPE,
+      }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: { kind: "network-error" },
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(input.push.registrationState()).toBe("failed"),
+    );
+    expect(binding.stampCalls).toHaveLength(1);
+
+    binding.transitionFailuresRemaining = 1;
+    const firstTransitionControl: {
+      release: () => void;
+      started: () => void;
+    } = {
+      release: () => {
+        throw new Error("failed transition gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const firstTransitionGate = new Promise<void>((resolve) => {
+      firstTransitionControl.release = resolve;
+    });
+    const firstTransitionStarted = new Promise<void>((resolve) => {
+      firstTransitionControl.started = resolve;
+    });
+    binding.transitionGate = firstTransitionGate;
+    binding.transitionStarted = () => firstTransitionControl.started();
+
+    const retryTransitionControl: {
+      release: () => void;
+      started: () => void;
+    } = {
+      release: () => {
+        throw new Error("retry transition gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const retryTransitionGate = new Promise<void>((resolve) => {
+      retryTransitionControl.release = resolve;
+    });
+    const retryTransitionStarted = new Promise<void>((resolve) => {
+      retryTransitionControl.started = resolve;
+    });
+
+    await input.source.signIn(credentials("opaque-bearer", "user-a"));
+    await firstTransitionStarted;
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecks).toBeGreaterThan(1),
+    );
+    binding.transitionGate = retryTransitionGate;
+    binding.transitionStarted = () => retryTransitionControl.started();
+    firstTransitionControl.release();
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+
+    expect(binding.transitions).toHaveLength(2);
+    expect(binding.transitions[1]).toMatchObject({
+      present: false,
+      userId: null,
+      familyId: null,
+    });
+    expect(input.registers).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(0);
+    await retryTransitionStarted;
+    expect(binding.transitions).toHaveLength(3);
+    expect(input.registers).toHaveLength(1);
+
+    binding.transitionGate = null;
+    retryTransitionControl.release();
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+
+    expect(binding.transitions[2]).toMatchObject({
+      present: false,
+      userId: null,
+      familyId: null,
+    });
+    expect(input.registers[1].bearer).toBe("opaque-bearer");
+    expect(input.registers[1].body).toEqual({
+      token: "provider-token",
+      platform: "ios",
+      environment: "sandbox",
+      mutedSeverities: [],
+    });
+    expect(binding.stampCalls).toHaveLength(1);
+  });
+
   it("retries a failed transition before sending a stamped register", async () => {
     vi.useFakeTimers();
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -2064,6 +2169,243 @@ describe("MobilePushRegistration native binding", () => {
       "info",
     ]);
     expect(binding.mutedSetCalls).not.toContain("user-b");
+  });
+
+  it("retries a stale stamp after a legacy reopen was deferred", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "legacy-closed-request",
+        token: "provider-token-one",
+        set: [],
+        binding: ENVELOPE,
+      }),
+      stampedRegister({
+        requestId: "stale-incarnation-request",
+        token: "provider-token-two",
+        set: [],
+        binding: ENVELOPE,
+      }),
+      stampedRegister({
+        requestId: "reopened-incarnation-request",
+        token: "provider-token-two",
+        set: [],
+        binding: ENVELOPE,
+      }),
+    );
+    binding.ackQueue.push({ reopen: true, incarnation: 8 });
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: {
+        kind: "ok",
+        answer: { ...APPLIED, outcome: "closed", closedReason: "legacy" },
+      },
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+
+    const ackControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("ack gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const ackGate = new Promise<void>((resolve) => {
+      ackControl.release = resolve;
+    });
+    const ackStarted = new Promise<void>((resolve) => {
+      ackControl.started = resolve;
+    });
+    binding.ackGate = ackGate;
+    binding.ackStarted = () => ackControl.started();
+    input.plugin.emitRegistration("provider-token-one");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    await ackStarted;
+
+    const stampControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("stamp gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const stampGate = new Promise<void>((resolve) => {
+      stampControl.release = resolve;
+    });
+    const stampStarted = new Promise<void>((resolve) => {
+      stampControl.started = resolve;
+    });
+    binding.stampGate = stampGate;
+    binding.stampStarted = () => stampControl.started();
+    input.plugin.emitRegistration("provider-token-two");
+    await vi.waitFor(() =>
+      expect(binding.providerTokens).toContain("provider-token-two"),
+    );
+    await stampStarted;
+
+    binding.ackGate = null;
+    ackControl.release();
+    await vi.advanceTimersByTimeAsync(0);
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+
+    binding.stampGate = null;
+    stampControl.release();
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+    expect(input.registers).toHaveLength(1);
+    expect(
+      input.registers.some(({ body }) => body.token === "provider-token-two"),
+    ).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    expect(input.registers[1].body.token).toBe("provider-token-two");
+    expect(binding.stampCalls.map(({ incarnation }) => incarnation)).toEqual([
+      7, 7, 8,
+    ]);
+  });
+
+  it("reads the released muted set after the bound login closes", async () => {
+    const cacheKey = "traycer.push.mutedSeverities:user-a";
+    const binding = new FakeBinding([]);
+    binding.muted.set = ["done"];
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "bound-address",
+        token: "provider-token-one",
+        set: ["done"],
+        binding: ENVELOPE,
+      }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token-one");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(input.push.registrationState()).toBe("registered"),
+    );
+    window.localStorage.setItem(cacheKey, JSON.stringify(["info"]));
+
+    const transitionControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("transition gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const transitionGate = new Promise<void>((resolve) => {
+      transitionControl.release = resolve;
+    });
+    const transitionStarted = new Promise<void>((resolve) => {
+      transitionControl.started = resolve;
+    });
+    binding.transitionGate = transitionGate;
+    binding.transitionStarted = () => transitionControl.started();
+
+    const permissionControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("permission gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const permissionGate = new Promise<void>((resolve) => {
+      permissionControl.release = resolve;
+    });
+    const permissionStarted = new Promise<void>((resolve) => {
+      permissionControl.started = resolve;
+    });
+    input.plugin.holdNextPermissionCheck(permissionGate, () =>
+      permissionControl.started(),
+    );
+
+    await input.source.signIn(credentials("opaque-bearer", "user-a"));
+    await transitionStarted;
+    await permissionStarted;
+    permissionControl.release();
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+
+    input.plugin.emitRegistration("provider-token-new");
+    await vi.waitFor(() =>
+      expect(binding.providerTokens).toContain("provider-token-new"),
+    );
+    await vi.waitFor(() =>
+      expect(input.push.registrationState()).toBe("pending"),
+    );
+    expect(input.registers).toHaveLength(1);
+
+    binding.transitionGate = null;
+    transitionControl.release();
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+
+    expect(input.registers[1].bearer).toBe("opaque-bearer");
+    expect(input.registers[1].body.token).toBe("provider-token-new");
+    expect(input.registers[1].body.mutedSeverities).toEqual(["info"]);
+    expect(input.registers[1].body.binding).toBeUndefined();
+  });
+
+  it("registers the released bearer after closing a bound login with the same address", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.muted.set = ["done"];
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "bound-login-request",
+        token: "provider-token",
+        set: ["done"],
+        binding: ENVELOPE,
+      }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(input.push.registrationState()).toBe("registered"),
+    );
+
+    const transitionControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("transition gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const transitionGate = new Promise<void>((resolve) => {
+      transitionControl.release = resolve;
+    });
+    const transitionStarted = new Promise<void>((resolve) => {
+      transitionControl.started = resolve;
+    });
+    binding.transitionGate = transitionGate;
+    binding.transitionStarted = () => transitionControl.started();
+    await input.source.signIn(credentials("opaque-bearer", "user-a"));
+    await transitionStarted;
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecks).toBeGreaterThan(1),
+    );
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    expect(input.registers).toHaveLength(1);
+
+    binding.transitionGate = null;
+    transitionControl.release();
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+
+    expect(input.registers[1].bearer).toBe("opaque-bearer");
+    expect(input.registers[1].body.token).toBe("provider-token");
+    expect(input.registers[1].body.mutedSeverities).toEqual(["done"]);
+    expect(input.registers[1].body.binding).toBeUndefined();
+    expect(binding.stampCalls).toHaveLength(1);
   });
 
   it("does not send an unbound bearer after another login commits while binding settles", async () => {

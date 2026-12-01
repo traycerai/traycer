@@ -225,7 +225,7 @@ final class PushBindingAndroid {
         }
     }
 
-    /** PushBindingJobService jobs, expedited when they are due now. */
+    /** PushBindingJobService jobs, expedited where the OS allows; a rerun uses JobInfo's default backoff. */
     static final class SchedulerJobs implements PushBindingStore.Jobs {
 
         private final Context context;
@@ -235,7 +235,7 @@ final class PushBindingAndroid {
         }
 
         @Override
-        public boolean schedule(int jobId, long delayMs, PushBindingStore.Snapshot snapshot, long generation) {
+        public boolean schedule(int jobId, PushBindingStore.Snapshot snapshot, long generation) {
             JobScheduler scheduler = context.getSystemService(JobScheduler.class);
             if (scheduler == null) {
                 Log.w(TAG, "push binding job not scheduled: no job scheduler");
@@ -249,7 +249,7 @@ final class PushBindingAndroid {
             extras.putLong(PushBindingJobService.GENERATION, generation);
             ComponentName service = new ComponentName(context, PushBindingJobService.class);
             try {
-                if (delayMs == 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     JobInfo expedited = new JobInfo.Builder(jobId, service)
                         .setExpedited(true)
                         .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
@@ -257,11 +257,11 @@ final class PushBindingAndroid {
                         .build();
                     if (scheduler.schedule(expedited) == JobScheduler.RESULT_SUCCESS) return true;
                 }
-                JobInfo.Builder regular = new JobInfo.Builder(jobId, service)
+                JobInfo regular = new JobInfo.Builder(jobId, service)
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                    .setExtras(extras);
-                if (delayMs > 0) regular.setMinimumLatency(delayMs);
-                if (scheduler.schedule(regular.build()) == JobScheduler.RESULT_SUCCESS) return true;
+                    .setExtras(extras)
+                    .build();
+                if (scheduler.schedule(regular) == JobScheduler.RESULT_SUCCESS) return true;
                 Log.w(TAG, "push binding job refused");
             } catch (RuntimeException error) {
                 // A refused schedule: the next stop, boot or answer asks again.

@@ -12,6 +12,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Iterator;
 import java.util.List;
@@ -54,9 +55,20 @@ final class PushBindingStore {
     private static final Logger LOG = Logger.getLogger("PushBindingStore");
     private static final int MAX_PENDING_REGISTERS = 32;
     private static final int MAX_ATTEMPTS = 8;
-    private static final long FIRST_RETRY_DELAY_MS = 30_000;
-    /** A remove's attempt count once its retries are spent: no retry job sends it. */
+    /** The attempt count once the retries are spent: no job sends it until a lifecycle reset. */
     private static final int SPENT = MAX_ATTEMPTS + 1;
+    /**
+     * authn's 2xx outcomes that settle a remove for good (BindingOutcome in
+     * push-binding-registry.ts, traycerai/traycer-internal#10895). "not-yet"
+     * and "not-enrolled" are decided on their own; "forbidden" and "conflict"
+     * are answered 403 and 409 (push-binding-answer.ts).
+     */
+    private static final List<String> DEFINITIVE_REMOVE_OUTCOMES = Arrays.asList(
+        "applied",
+        "replay",
+        "superseded",
+        "closed"
+    );
     /** The web layer's own limit for these calls (PUSH_TOKEN_FETCH_TIMEOUT_MS). */
     private static final int TIMEOUT_MS = 10_000;
 
@@ -103,7 +115,7 @@ final class PushBindingStore {
 
     /** Hands a job to the OS scheduler: false when it refused it (logged, never thrown). */
     interface Jobs {
-        boolean schedule(int jobId, long delayMs, Snapshot snapshot, long generation);
+        boolean schedule(int jobId, Snapshot snapshot, long generation);
     }
 
     /** Posts one request; the response status (0 when no answer came), answer[0] the parsed 2xx body. */
@@ -212,9 +224,18 @@ final class PushBindingStore {
     private String bootId;
     private long lastCommitSeq;
     private final ArrayDeque<PendingRegister> pendingRegisters = new ArrayDeque<>();
-    private boolean prefsStoppedThisLaunch;
+    /** The authn that answered 404 on the preference route this launch. */
+    private String prefsStoppedOrigin;
     /** True from the app's stop until it resumes. */
     private boolean away;
+    /**
+     * Whether this boot's first credential commit (the startup read) has
+     * applied. Until it has, the persisted login may already be signed out,
+     * so no new preference work is started for it.
+     */
+    private boolean startupConfirmed;
+    /** The unacknowledged edit found at boot, which the startup commit may confirm. */
+    private Snapshot startupEdit;
 
     PushBindingStore(Disk disk, Keys keys, Jobs jobs, Transport transport) {
         this.disk = disk;
@@ -246,7 +267,10 @@ final class PushBindingStore {
         pendingTransition = null;
         // Removes journaled by an earlier process go now. An unacknowledged
         // edit waits for the startup transition to confirm its login.
-        if (removes(s).length() > 0) schedule(REMOVE_JOB_ID, 0, null);
+        startupConfirmed = false;
+        JSONObject[] due = prefsDue(s);
+        startupEdit = due == null ? null : prefsSnapshot(due[0], due[1]);
+        if (removes(s).length() > 0) schedule(REMOVE_JOB_ID, null);
         return bootId;
     }
 
@@ -279,6 +303,7 @@ final class PushBindingStore {
     synchronized Long[] transition(String bootId, long commitSeq, boolean present, String userId, String familyId)
         throws BindingException {
         Long[] result;
+        boolean blocked = pendingTransition != null;
         try {
             result = applyTransition(bootId, commitSeq, present, userId, familyId);
             if (pendingTransition != null && pendingTransition.commitSeq <= lastCommitSeq) pendingTransition = null;
@@ -294,18 +319,35 @@ final class PushBindingStore {
             }
             throw error;
         }
-        // The login is confirmed: an edit authn never acknowledged (one an
-        // earlier process saved, say) goes on the preference route, which
-        // mints no row, without waiting for a register.
-        if (result != null) {
-            try {
-                JSONObject[] due = prefsDue(state());
-                if (due != null) schedule(PREFS_JOB_ID, 0, prefsSnapshot(due[0], due[1]));
-            } catch (BindingException error) {
-                LOG.log(Level.WARNING, "push binding edit not handed off", error);
-            }
-        }
+        if (result != null) afterTransition(blocked && pendingTransition == null);
         return result;
+    }
+
+    /**
+     * After an applied credential commit. The first one of a boot is the
+     * startup read: it confirms the login that an edit saved before this
+     * launch was for, and that exact edit goes on the preference route (it
+     * mints no row) without waiting for a register. A later commit (a token
+     * refresh, say) starts nothing in the foreground, where the web layer's
+     * debounced register carries the set. While away, the stop edge already
+     * ran: an edit that a now-recorded change held back gets its own job.
+     * `unblocked`: this commit recorded the change that was pending.
+     */
+    private void afterTransition(boolean unblocked) {
+        boolean startup = !startupConfirmed;
+        Snapshot edit = startupEdit;
+        startupConfirmed = true;
+        startupEdit = null;
+        try {
+            JSONObject[] due = prefsDue(state());
+            if (due == null) return;
+            Snapshot snapshot = prefsSnapshot(due[0], due[1]);
+            boolean startupEditDue =
+                startup && edit != null && edit.incarnation == snapshot.incarnation && edit.prefSeq == snapshot.prefSeq;
+            if (startupEditDue || (away && unblocked)) schedule(PREFS_JOB_ID, snapshot);
+        } catch (BindingException error) {
+            LOG.log(Level.WARNING, "push binding edit not handed off", error);
+        }
     }
 
     /**
@@ -393,7 +435,7 @@ final class PushBindingStore {
         put(s, "active", opening == null ? JSONObject.NULL : opening);
         save(s);
         lastCommitSeq = commitSeq;
-        if (journaled) schedule(REMOVE_JOB_ID, 0, null);
+        if (journaled) schedule(REMOVE_JOB_ID, null);
         return new Long[] { opening == null ? null : opening.optLong("incarnation") };
     }
 
@@ -433,8 +475,8 @@ final class PushBindingStore {
         save(s);
         // Saved after the stop edge: the edge already ran, so this edit gets
         // its own job.
-        JSONObject[] due = prefsDue(s);
-        if (away && due != null) schedule(PREFS_JOB_ID, 0, prefsSnapshot(due[0], due[1]));
+        JSONObject[] due = newPrefsDue(s);
+        if (away && due != null) schedule(PREFS_JOB_ID, prefsSnapshot(due[0], due[1]));
     }
 
     synchronized JSONObject stampRegister(long incarnation, long generation) throws BindingException {
@@ -509,9 +551,9 @@ final class PushBindingStore {
         retryPendingTransition();
         try {
             JSONObject s = state();
-            if (removes(s).length() > 0) schedule(REMOVE_JOB_ID, 0, null);
-            JSONObject[] due = prefsDue(s);
-            if (due != null) schedule(PREFS_JOB_ID, 0, prefsSnapshot(due[0], due[1]));
+            if (removes(s).length() > 0) schedule(REMOVE_JOB_ID, null);
+            JSONObject[] due = newPrefsDue(s);
+            if (due != null) schedule(PREFS_JOB_ID, prefsSnapshot(due[0], due[1]));
         } catch (BindingException error) {
             LOG.log(Level.WARNING, "push binding state unavailable at stop", error);
         }
@@ -535,9 +577,9 @@ final class PushBindingStore {
     /**
      * Sends what job `jobId` covers, off the lock, and settles each answer.
      * True when a retry is wanted and `generation` is still the kind's newest
-     * schedule (the caller schedules it once the job finished). A worker that a
-     * newer schedule replaced, or that the OS stopped, never replaces that
-     * newer job: its generation is no longer current.
+     * schedule (recordRetry then decides whether the OS runs the job again).
+     * A worker that a newer schedule replaced, or that the OS stopped, wants
+     * none.
      */
     boolean runJob(int jobId, long generation, Snapshot snapshot, AtomicBoolean stop) {
         List<Outgoing> outgoing = new ArrayList<>();
@@ -546,8 +588,9 @@ final class PushBindingStore {
                 // A newer schedule of this kind covers what this job was for.
                 if (jobGeneration(state(), jobId) != generation) return false;
             } catch (BindingException error) {
+                // Unreadable now says nothing of what is left to send.
                 LOG.log(Level.WARNING, "push binding job could not read its state", error);
-                return false;
+                return true;
             }
         }
         boolean retry;
@@ -565,6 +608,9 @@ final class PushBindingStore {
             // Stopped by the OS: no new request starts (the OS runs the job
             // again, or a newer one covers it).
             if (stop.get()) return false;
+            // A credential change that failed to record, or a newer edit,
+            // since the edit was prepared: it is no longer this job's to send.
+            if (request.key.startsWith("prefs:") && !stillDue(snapshot)) continue;
             JSONObject[] body = new JSONObject[1];
             int status = transport.post(request.url, request.bearer, request.body, body);
             synchronized (this) {
@@ -584,49 +630,60 @@ final class PushBindingStore {
             try {
                 return retry && jobGeneration(state(), jobId) == generation;
             } catch (BindingException error) {
-                return false;
+                return retry;
             }
         }
     }
 
+    /** Whether the edit `snapshot` names is still due, read under the lock. */
+    private synchronized boolean stillDue(Snapshot snapshot) {
+        try {
+            return snapshotDue(state(), snapshot);
+        } catch (BindingException error) {
+            return false;
+        }
+    }
+
     /**
-     * Schedules job `jobId` again after its backoff, unless its attempts are
-     * spent or a newer schedule of the kind superseded `generation`.
+     * Spends one attempt on what job `jobId` still has to deliver. True when
+     * the OS should run this same job again after its own backoff (exponential
+     * from 30 s, JobInfo's default): its generation and snapshot stay, and the
+     * OS holds it through the process's death. False when none is wanted (the
+     * attempts are spent, or a newer schedule of the kind superseded
+     * `generation`). A state that cannot be read or saved now is no reason to
+     * drop the work: the OS runs the job again.
      */
-    synchronized void scheduleRetry(int jobId, long generation, Snapshot snapshot) {
+    synchronized boolean recordRetry(int jobId, long generation, Snapshot snapshot) {
         try {
             JSONObject s = state();
-            if (jobGeneration(s, jobId) != generation) return;
-            if (jobId == PREFS_JOB_ID && !snapshotDue(s, snapshot)) return;
-            int attempt;
+            if (jobGeneration(s, jobId) != generation) return false;
+            boolean again;
             if (jobId == REMOVE_JOB_ID) {
                 // Each remove has its own budget: one that spent it is marked
                 // spent and left out of later retries until a lifecycle reset.
+                again = false;
                 JSONArray removes = removes(s);
-                attempt = Integer.MAX_VALUE;
                 for (int i = 0; i < removes.length(); i++) {
                     JSONObject remove = removes.optJSONObject(i);
                     int used = remove.optInt("attempts");
                     if (used < MAX_ATTEMPTS) {
-                        attempt = Math.min(attempt, used);
+                        again = true;
                         put(remove, "attempts", used + 1);
                     } else {
                         put(remove, "attempts", SPENT);
                     }
                 }
-                if (attempt == Integer.MAX_VALUE) {
-                    save(s);
-                    return;
-                }
             } else {
-                attempt = s.optInt("prefsAttempts");
-                if (attempt >= MAX_ATTEMPTS || prefsDue(s) == null) return;
-                put(s, "prefsAttempts", attempt + 1);
+                if (!snapshotDue(s, snapshot)) return false;
+                int used = s.optInt("prefsAttempts");
+                again = used < MAX_ATTEMPTS;
+                put(s, "prefsAttempts", again ? used + 1 : SPENT);
             }
             save(s);
-            schedule(jobId, FIRST_RETRY_DELAY_MS << attempt, jobId == PREFS_JOB_ID ? snapshot : null);
+            return again;
         } catch (BindingException error) {
-            LOG.log(Level.WARNING, "push binding retry not scheduled", error);
+            LOG.log(Level.WARNING, "push binding retry not recorded", error);
+            return true;
         }
     }
 
@@ -697,7 +754,7 @@ final class PushBindingStore {
             }
             return deferred;
         }
-        if (!snapshotDue(s, snapshot)) return false;
+        if (s.optInt("prefsAttempts") >= SPENT || !snapshotDue(s, snapshot)) return false;
         JSONObject[] due = prefsDue(s);
         JSONObject cached = prefsStamp(due[0], due[1], s);
         JSONObject body = new JSONObject();
@@ -711,15 +768,6 @@ final class PushBindingStore {
             )
         );
         return false;
-    }
-
-    /** Whether `generation` is still the newest schedule of job `jobId`'s kind. */
-    synchronized boolean isCurrentJob(int jobId, long generation) {
-        try {
-            return jobGeneration(state(), jobId) == generation;
-        } catch (BindingException error) {
-            return false;
-        }
     }
 
     private static String jobKind(int jobId) {
@@ -736,7 +784,7 @@ final class PushBindingStore {
      * edit `snapshot` a preference job is for. Called holding this, after the
      * caller's own save (it saves the committed state with the generation).
      */
-    private void schedule(int jobId, long delayMs, Snapshot snapshot) {
+    private void schedule(int jobId, Snapshot snapshot) {
         long previous;
         long generation;
         try {
@@ -753,7 +801,7 @@ final class PushBindingStore {
         // Workers check the generation under this lock, so none sees the new
         // one before the OS answered. A refused replacement leaves the job the
         // OS still holds current.
-        if (jobs.schedule(jobId, delayMs, snapshot, generation)) return;
+        if (jobs.schedule(jobId, snapshot, generation)) return;
         try {
             JSONObject s = state();
             setJobGeneration(s, jobId, previous);
@@ -834,9 +882,15 @@ final class PushBindingStore {
             // superseded. Their closes are settled, except a kept bearer's
             // cleanup of a pre-migration row.
             boolean settled = answer.incarnation == pending.incarnation && settleSubsumed(s, pending);
+            // The edit is acknowledged only for the incarnation still active:
+            // a late answer from an endpoint the login has left says nothing
+            // of what the new binding holds.
+            JSONObject active = s.optJSONObject("active");
             JSONObject prefs = users(s).optJSONObject(pending.userId);
             if (
                 answer.incarnation == pending.incarnation &&
+                active != null &&
+                active.optLong("incarnation") == pending.incarnation &&
                 answer.prefRevision >= pending.prefSeq &&
                 prefs != null &&
                 prefs.optLong("prefSeq") == pending.prefSeq &&
@@ -923,8 +977,12 @@ final class PushBindingStore {
                     } else {
                         verdict = Verdict.KEEP;
                     }
-                } else {
+                } else if (DEFINITIVE_REMOVE_OUTCOMES.contains(outcome)) {
                     verdict = Verdict.DONE;
+                } else {
+                    // No answer the phone can read (a body cut off, say):
+                    // authn may not have closed the binding.
+                    verdict = Verdict.RETRY;
                 }
             } else {
                 verdict = Verdict.DONE;
@@ -949,8 +1007,12 @@ final class PushBindingStore {
         if (transientFailure) return Verdict.RETRY;
         if (status == 404) {
             // An authn without the preference route: the edit stays dirty for
-            // the next register.
-            prefsStoppedThisLaunch = true;
+            // the next register. Only that authn is skipped: the edit went to
+            // its incarnation's own endpoint.
+            JSONObject active = s.optJSONObject("active");
+            if (active != null && active.optLong("incarnation") == incarnation) {
+                prefsStoppedOrigin = active.optString("origin", null);
+            }
             return Verdict.DONE;
         }
         if (status < 200 || status >= 300 || answer == null) return Verdict.DONE;
@@ -1117,12 +1179,21 @@ final class PushBindingStore {
     private JSONObject[] prefsDue(JSONObject s) {
         // A credential change native has not recorded yet may close this
         // login: no edit goes for it until that change is recorded.
-        if (prefsStoppedThisLaunch || pendingTransition != null) return null;
+        if (pendingTransition != null) return null;
         JSONObject active = s.optJSONObject("active");
-        if (!atEndpoint(s, active)) return null;
+        if (!atEndpoint(s, active) || active.optString("origin").equals(prefsStoppedOrigin)) return null;
         JSONObject prefs = users(s).optJSONObject(active.optString("userId"));
         if (prefs == null || !prefs.optBoolean("dirty")) return null;
         return new JSONObject[] { active, prefs };
+    }
+
+    /**
+     * prefsDue for new preference work at the edges: none until this boot's
+     * startup commit confirmed the persisted login. Work already handed to
+     * the OS (a job and its retries) goes by prefsDue alone.
+     */
+    private JSONObject[] newPrefsDue(JSONObject s) {
+        return startupConfirmed ? prefsDue(s) : null;
     }
 
     private static JSONObject prefs(JSONArray set, long prefSeq, boolean dirty) {

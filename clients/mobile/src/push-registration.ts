@@ -257,6 +257,8 @@ export class MobilePushRegistration {
   private lastRegisteredKey: string | null = null;
   /** At most one registration request on the wire at a time. */
   private registrationInFlight = false;
+  /** A registration asked for while one was in flight; sent once it settles. */
+  private registrationDeferred = false;
   /** The pending scheduled re-registration, if one is waiting. */
   private scheduledRegistrationTimer: number | null = null;
   private userId: string | null = null;
@@ -467,7 +469,9 @@ export class MobilePushRegistration {
       return;
     }
     // This commit, or a newer one, is recorded: an older failure is moot.
-    if (this.failedCommit !== null && this.failedCommit.seq <= commit.seq) {
+    const recovered =
+      this.failedCommit !== null && this.failedCommit.seq <= commit.seq;
+    if (recovered) {
       this.failedCommit = null;
       this.commitRetryAttempt = 0;
     }
@@ -484,10 +488,13 @@ export class MobilePushRegistration {
       await this.adoptMutedSet(binding, bound.user.id);
     }
     // A new incarnation (another login, or the same user in a new session
-    // family) is not registered, whatever key the last login had accepted.
-    if (result.incarnation !== previous) {
+    // family) is not registered, whatever key the last login had accepted;
+    // nor is a bearer that takes the released path after a bound login. A
+    // recovered failure cleared the incarnation and held registrations back,
+    // so it registers even when there is none before or after.
+    if (result.incarnation !== previous || recovered) {
       this.lastRegisteredKey = null;
-      if (bound !== null) this.scheduleRegistration(0);
+      if (credentials !== null) this.scheduleRegistration(0);
     }
   }
 
@@ -899,9 +906,9 @@ export class MobilePushRegistration {
    *
    * One request at a time: two on the wire could land out of order and leave
    * the older one standing, so a call that arrives while one is in flight
-   * sends nothing itself. While a request is out, whatever the server held
-   * before is no longer known, so the key is cleared when it starts. When it
-   * settles:
+   * sends nothing itself; the in-flight one schedules it once it settles.
+   * While a request is out, whatever the server held before is no longer
+   * known, so the key is cleared when it starts. When it settles:
    *
    *   - accepted: the sent key is recorded (for the login that sent it), and
    *     if the phone now wants something else - a switch flipped back, a
@@ -912,7 +919,10 @@ export class MobilePushRegistration {
    *     one the server accepted earlier: a lost response may have changed it.
    */
   private async registerCurrentToken(): Promise<void> {
-    if (this.registrationInFlight) return;
+    if (this.registrationInFlight) {
+      this.registrationDeferred = true;
+      return;
+    }
     const token = this.deviceToken;
     const bearer = this.bearerToken;
     const userId = this.userId;
@@ -1023,6 +1033,12 @@ export class MobilePushRegistration {
           key = registrationKey(userId, stamped.token, mutedSeverities);
         }
       }
+      if (stamped === null) {
+        // The released path, decided once the login settled: its set and
+        // key are read now, not from a bound login that was closing.
+        mutedSeverities = this.mutedFor(userId);
+        key = registrationKey(userId, token, mutedSeverities);
+      }
       result = await this.options.registerToken(
         this.options.authnBaseUrl,
         bearer,
@@ -1045,10 +1061,13 @@ export class MobilePushRegistration {
       return;
     } finally {
       this.registrationInFlight = false;
+      const deferred = this.registrationDeferred;
+      this.registrationDeferred = false;
       const wantedKey = this.wantedRegistrationKey();
       if (
         wantedKey !== null &&
-        (wantedKey !== key ||
+        (deferred ||
+          wantedKey !== key ||
           this.bearerToken !== bearer ||
           revision !== this.registrationRevision)
       ) {

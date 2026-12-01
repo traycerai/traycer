@@ -258,6 +258,11 @@ final class PushBindingStore {
 
     private static let maxAttempts = 8
     private static let firstRetryDelay: TimeInterval = 30
+    /// Quick retries of a failed journal read or handoff within one
+    /// background-session delivery (1 s, 2 s, 4 s each), well inside a
+    /// background relaunch's time.
+    private static let wakeRetries = 3
+    private static let wakeRetryDelay: TimeInterval = 1
     /// The web layer's own limit for these calls (`PUSH_TOKEN_FETCH_TIMEOUT_MS`).
     private static let requestTimeout: TimeInterval = 10
     private static let keychainService = "com.traycer.push-binding.cleanup"
@@ -273,7 +278,14 @@ final class PushBindingStore {
     private var bootId: String?
     private var lastCommitSeq: Int64 = 0
     private var pendingRegisters: [PendingRegister] = []
-    private var prefsStoppedThisLaunch = false
+    /// The authn that answered 404 on the preference route this launch.
+    private var prefsStoppedOrigin: String?
+    /// Whether this boot's first credential commit (the startup read) has
+    /// applied. Until it has, the persisted login may already be signed out,
+    /// so no new preference work is started for it.
+    private var startupConfirmed = false
+    /// The unacknowledged edit found at boot, which the startup commit may confirm.
+    private var startupEdit: (incarnation: Int64, prefSeq: Int64)?
     private var inFlight: [String: URLSessionDataTask] = [:]
     /// Foreground sends the background-task expiry moved to the background session.
     private var handedOff: Set<Int> = []
@@ -337,9 +349,14 @@ final class PushBindingStore {
         // failure an earlier boot left is superseded by them.
         pendingTransition = nil
         removeStaleUploads()
-        // Removes journaled by an earlier process go now, and an edit an
-        // earlier process saved but authn never acknowledged, on the
-        // preference route (it mints no row), without waiting for a register.
+        // Removes journaled by an earlier process go now. An unacknowledged
+        // edit waits for the startup transition to confirm its login.
+        startupConfirmed = false
+        if let due = prefsDue(state) {
+            startupEdit = (incarnation: due.0.incarnation, prefSeq: due.1.prefSeq)
+        } else {
+            startupEdit = nil
+        }
         flushLocked(edge: false)
         return ["bootId": id]
     }
@@ -391,21 +408,14 @@ final class PushBindingStore {
     private func recordTransition(
         bootId: String, commitSeq: Int64, present: Bool, userId: String?, familyId: String?, flush: Bool
     ) throws -> [String: Any]? {
+        let blocked = pendingTransition != nil
         do {
             let result = try applyTransition(
                 bootId: bootId, commitSeq: commitSeq, present: present, userId: userId, familyId: familyId,
                 flush: flush)
             if let pending = pendingTransition, pending.commitSeq <= lastCommitSeq { pendingTransition = nil }
-            // The login is confirmed: an edit authn never acknowledged (one an
-            // earlier process saved, say) goes on the preference route, which
-            // mints no row, without waiting for a register. The edge sends its
-            // own.
-            if flush, result?["applied"] as? Bool == true, let state = loadedState, prefsDue(state) != nil {
-                if backgrounded {
-                    handOffLateEdit(attempt: 0)
-                } else {
-                    flushPrefsLocked(viaBackground: false)
-                }
+            if result?["applied"] as? Bool == true {
+                afterTransition(unblocked: blocked && pendingTransition == nil, flush: flush)
             }
             return result
         } catch {
@@ -416,6 +426,30 @@ final class PushBindingStore {
                     bootId: bootId, commitSeq: commitSeq, present: present, userId: userId, familyId: familyId)
             }
             throw error
+        }
+    }
+
+    /// After an applied credential commit. The first one of a boot is the
+    /// startup read: it confirms the login that an edit saved before this
+    /// launch was for, and that exact edit goes on the preference route (it
+    /// mints no row) without waiting for a register. A later commit (a token
+    /// refresh, say) starts nothing in the foreground, where the web layer's
+    /// debounced register carries the set. In the background the edge already
+    /// ran: an edit that a now-recorded change held back gets its own
+    /// handoff. `unblocked`: this commit recorded the change that was pending.
+    /// `flush` false: the edge sends its own. Called on `queue`.
+    private func afterTransition(unblocked: Bool, flush: Bool) {
+        let startup = !startupConfirmed
+        let edit = startupEdit
+        startupConfirmed = true
+        startupEdit = nil
+        guard flush, let state = loadedState, let due = prefsDue(state) else { return }
+        let startupEditDue = startup && edit?.incarnation == due.0.incarnation && edit?.prefSeq == due.1.prefSeq
+        guard startupEditDue || (backgrounded && unblocked) else { return }
+        if backgrounded {
+            handOffLateEdit(attempt: 0)
+        } else {
+            flushPrefsLocked(viaBackground: false)
         }
     }
 
@@ -550,7 +584,7 @@ final class PushBindingStore {
     /// background (the next edge, or the next boot, covers a suspension).
     /// Called on `queue`.
     private func handOffLateEdit(attempt: Int) {
-        guard backgrounded, let state = loadedState, prefsDue(state) != nil else { return }
+        guard backgrounded, let state = loadedState, newPrefsDue(state) != nil else { return }
         flushPrefsLocked(viaBackground: false)
         if flushPrefsLocked(viaBackground: true) { return }
         guard attempt + 1 < Self.maxAttempts else { return }
@@ -632,24 +666,78 @@ final class PushBindingStore {
     }
 
     fileprivate func finishBackground(key: String, status: Int, body: Data?) {
-        queue.async {
-            // Not recorded: the committed state still holds the request.
-            let verdict = (try? self.settle(key: key, status: status, answer: Self.answer(body), sentWithBearer: false))
-                ?? .retry
-            if verdict != .done, let bearerRequest = self.authenticatedRequest(key: key) {
-                // iOS gave the app runnable time: the authenticated cleanup
-                // goes now, on the no-redirect session, and the OS completion
-                // waits for its answer. The bearerless wakes keep coming
-                // while that cleanup is pending.
-                self.wakeWork.enter()
-                self.sendForeground(key: key, request: bearerRequest, sentWithBearer: true) {
-                    self.wakeWork.leave()
-                }
-                self.scheduleBackground(key: key)
-            } else if verdict == .retry {
-                self.scheduleBackground(key: key)
+        queue.async { self.settleBackground(key: key, status: status, body: body, attempt: 0) }
+    }
+
+    /// Settles a background-session answer. A journal that can't be read now
+    /// (the first read of a cold wake, say) is read again a few times while
+    /// the wake is held: the upload is over, so nothing else retries it.
+    /// Called on `queue`.
+    private func settleBackground(key: String, status: Int, body: Data?, attempt: Int) {
+        if attempt < Self.wakeRetries, (try? state()) == nil {
+            wakeWork.enter()
+            queue.asyncAfter(deadline: .now() + Self.wakeRetryDelay * pow(2, Double(attempt))) {
+                self.settleBackground(key: key, status: status, body: body, attempt: attempt + 1)
+                self.wakeWork.leave()
+            }
+            return
+        }
+        // Not recorded: the committed state still holds the request.
+        let verdict = (try? settle(key: key, status: status, answer: Self.answer(body), sentWithBearer: false)) ?? .retry
+        if verdict != .done, let bearerRequest = authenticatedRequest(key: key) {
+            // iOS gave the app runnable time: the authenticated cleanup goes
+            // now, on the no-redirect session, and the OS completion waits for
+            // its answer. The bearerless wakes keep coming while that cleanup
+            // is pending.
+            wakeWork.enter()
+            sendForeground(key: key, request: bearerRequest, sentWithBearer: true) {
+                self.wakeWork.leave()
+            }
+            retryHandOff(key)
+        } else if verdict == .retry {
+            retryHandOff(key)
+        }
+    }
+
+    /// The next background copy of `key` after an answer the background
+    /// session delivered. If it cannot be handed off now (its body or attempt
+    /// count not saved, say), it is tried again while the app can run: a few
+    /// quick tries that the OS completion of a background relaunch waits for,
+    /// then `handOff`'s backoff while the app stays in the background. The
+    /// journal keeps the work for the next edge, activation or launch if iOS
+    /// suspends the app first. Called on `queue`.
+    private func retryHandOff(_ key: String) {
+        if scheduleBackground(key: key) { return }
+        guard let state = loadedState, stillPending(key, state), attemptsLeft(key, state) else { return }
+        wakeWork.enter()
+        retryHandOffInWake(key, attempt: 0)
+    }
+
+    /// One quick retry of `key`'s handoff, holding the wake until it is done.
+    private func retryHandOffInWake(_ key: String, attempt: Int) {
+        queue.asyncAfter(deadline: .now() + Self.wakeRetryDelay * pow(2, Double(attempt))) { [weak self] in
+            guard let self else { return }
+            guard let state = self.loadedState, self.stillPending(key, state), self.attemptsLeft(key, state),
+                  !self.scheduleBackground(key: key)
+            else {
+                self.wakeWork.leave()
+                return
+            }
+            if attempt + 1 < Self.wakeRetries {
+                self.retryHandOffInWake(key, attempt: attempt + 1)
+            } else {
+                self.wakeWork.leave()
+                self.handOff(key, attempt: 1)
             }
         }
+    }
+
+    /// Whether `key` may still be handed off: its attempts are not spent.
+    private func attemptsLeft(_ key: String, _ state: State) -> Bool {
+        if key.hasPrefix("remove:") {
+            return state.removes.contains { "remove:\($0.requestId)" == key && $0.attempts < Self.maxAttempts }
+        }
+        return state.prefsAttempts < Self.maxAttempts
     }
 
     /// The authenticated copy of remove `key`, while its bearer is kept and no
@@ -754,7 +842,7 @@ final class PushBindingStore {
 
     private func edgeWorkPending() -> Bool {
         guard let state = loadedState else { return false }
-        return !state.removes.isEmpty || prefsDue(state) != nil
+        return !state.removes.isEmpty || newPrefsDue(state) != nil
     }
 
     /// Whether `active` is a login bound at the endpoint this process booted for.
@@ -788,10 +876,17 @@ final class PushBindingStore {
     private func prefsDue(_ state: State) -> (Active, UserPrefs)? {
         // A credential change native has not recorded yet may close this
         // login: no edit goes for it until that change is recorded.
-        guard !prefsStoppedThisLaunch, pendingTransition == nil, let active = state.active, atEndpoint(state, active),
-              let prefs = state.users[active.userId], prefs.dirty
+        guard pendingTransition == nil, let active = state.active, atEndpoint(state, active),
+              active.origin != prefsStoppedOrigin, let prefs = state.users[active.userId], prefs.dirty
         else { return nil }
         return (active, prefs)
+    }
+
+    /// `prefsDue` for new preference work at the edges: none until this
+    /// boot's startup commit confirmed the persisted login. Work already
+    /// handed to the background session goes by `prefsDue` alone.
+    private func newPrefsDue(_ state: State) -> (Active, UserPrefs)? {
+        startupConfirmed ? prefsDue(state) : nil
     }
 
     /// Sends every journaled remove, and at the background edge the dirty switch
@@ -825,7 +920,7 @@ final class PushBindingStore {
     @discardableResult
     private func flushPrefsLocked(viaBackground: Bool) -> Bool {
         // Re-read: scheduling saves attempt counts.
-        guard var current = loadedState, let origin = current.origin, let due = prefsDue(current) else { return false }
+        guard var current = loadedState, let origin = current.origin, let due = newPrefsDue(current) else { return false }
         guard let cached = try? prefsStamp(active: due.0, prefs: due.1, state: &current) else { return false }
         let key = "prefs:\(cached.incarnation):\(cached.prefSeq)"
         if viaBackground { return scheduleBackground(key: key) }
@@ -1016,7 +1111,11 @@ final class PushBindingStore {
                 // its issuer are moot (see settleSubsumed).
                 var settled = false
                 if answer.incarnation == pending.incarnation { settled = settleSubsumed(&state, pending) }
-                if answer.incarnation == pending.incarnation, answer.prefRevision >= pending.prefSeq,
+                // The edit is acknowledged only for the incarnation still
+                // active: a late answer from an endpoint the login has left
+                // says nothing of what the new binding holds.
+                if answer.incarnation == pending.incarnation, state.active?.incarnation == pending.incarnation,
+                   answer.prefRevision >= pending.prefSeq,
                    var prefs = state.users[pending.userId], prefs.prefSeq == pending.prefSeq, prefs.dirty
                 {
                     prefs.dirty = false
@@ -1094,8 +1193,15 @@ final class PushBindingStore {
                     } else {
                         verdict = .keep
                     }
-                default:
+                case "applied", "replay", "superseded", "closed":
+                    // authn's 2xx outcomes that settle a remove for good
+                    // (push-binding-registry.ts in #10895; "forbidden" and
+                    // "conflict" are answered 403 and 409).
                     verdict = .done
+                default:
+                    // No answer the phone can read (a body cut off, say):
+                    // authn may not have closed the binding.
+                    verdict = .retry
                 }
             } else {
                 verdict = .done
@@ -1118,8 +1224,9 @@ final class PushBindingStore {
         if transient { return .retry }
         if status == 404 {
             // An authn without the preference route: the edit stays dirty for
-            // the next register.
-            prefsStoppedThisLaunch = true
+            // the next register. Only that authn is skipped: the edit went to
+            // its incarnation's own endpoint.
+            if let active = state.active, active.incarnation == incarnation { prefsStoppedOrigin = active.origin }
             return .done
         }
         guard (200..<300).contains(status), let answer else { return .done }
