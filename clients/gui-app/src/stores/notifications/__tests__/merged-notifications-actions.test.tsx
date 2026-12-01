@@ -821,6 +821,42 @@ describe("useMergedNotificationsActions markAllAsRead composition", () => {
       });
     });
 
+    it("records the confirmed-write floor for a write answered after the relay session changed", async () => {
+      bindHostClient();
+      notificationFeedMode.value = "cloud";
+      const held = holdCloudAnswer("host.notifications.cloudFeed.markRead");
+      seedCloudFeed();
+      const { result } = renderHook(() => useCloudActionsAndRow(), {
+        wrapper: createWrapper(),
+      });
+      const row = result.current.row;
+      if (row === null) throw new Error("expected cloud row");
+
+      act(() => {
+        result.current.actions.markAsRead(row);
+      });
+      await waitFor(() => {
+        expect(hostRequestMock).toHaveBeenCalledWith(
+          "host.notifications.cloudFeed.markRead",
+          { entryId: "entry-a" },
+        );
+      });
+      const epoch = useCloudNotificationsStore.getState().sessionEpoch;
+      act(() => {
+        useCloudNotificationsStore.getState().retainRowsForNewSession();
+      });
+      expect(useCloudNotificationsStore.getState().sessionEpoch).not.toBe(
+        epoch,
+      );
+      act(() => {
+        held.release(42);
+      });
+
+      await waitFor(() => {
+        expect(confirmedWriteSpy).toHaveBeenCalledWith("user-actions", 42);
+      });
+    });
+
     it("records the confirmed-write floor for a write answered after the lane served again", async () => {
       bindHostClient();
       notificationFeedMode.value = "cloud";

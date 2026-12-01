@@ -1489,8 +1489,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
   /**
    * Whether the lane still serves the stretch a write went out in. A refusal
    * or error answered after the lane went down and served again describes
-   * the old stretch, so it must not take down the recovered one. A confirmed
-   * write's version is account-wide and needs no such fence.
+   * the old stretch, so it must not take down the recovered one.
    */
   const servingSameStretch = (
     context: CloudFeedMutationContext | null,
@@ -1498,24 +1497,6 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     context !== null &&
     useCloudNotificationsStore.getState().servingGeneration ===
       context.servingGeneration;
-  const handleCloudMutationResult = (
-    data: {
-      readonly status: "applied" | "unavailable";
-      readonly version: number | null;
-    },
-    context: CloudFeedMutationContext,
-  ): void => {
-    if (data.status === "unavailable") {
-      if (servingSameStretch(context)) markCloudUnavailable();
-      return;
-    }
-    // A cached feed from before this write would show it undone on the next
-    // cold open.
-    const accountId = useAuthStore.getState().contextMetadata?.userId ?? null;
-    if (accountId !== null) {
-      noteNotificationFeedConfirmedWrite(accountId, data.version);
-    }
-  };
   const captureCloudMutationContext = useCallback(
     (): CloudFeedMutationContext => ({
       hostId: client?.getActiveHostId() ?? null,
@@ -1538,6 +1519,37 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         context.accountId,
     [client],
   );
+  /**
+   * Settles a cloud write's answer. A refusal takes the lane down only while
+   * the write still describes it (`isCurrentCloudMutation` and the same
+   * serving stretch). A confirmed write records its account's confirmed-write
+   * floor whatever session or relay answered it, while that account is still
+   * the live, authorized one: the floor is account-wide and versioned, so a
+   * cached feed from before the write is not shown on the next cold open.
+   */
+  const handleCloudMutationResult = (
+    data: {
+      readonly status: "applied" | "unavailable";
+      readonly version: number | null;
+    },
+    context: CloudFeedMutationContext,
+  ): void => {
+    if (data.status === "unavailable") {
+      if (isCurrentCloudMutation(context) && servingSameStretch(context)) {
+        markCloudUnavailable();
+      }
+      return;
+    }
+    const liveAccountId =
+      useAuthStore.getState().contextMetadata?.userId ?? null;
+    if (
+      context.accountId !== null &&
+      context.accountId === liveAccountId &&
+      cloudAuthorizedNow()
+    ) {
+      noteNotificationFeedConfirmedWrite(context.accountId, data.version);
+    }
+  };
   const cloudMarkRead = useHostMutation<
     HostRpcRegistry,
     "host.notifications.cloudFeed.markRead",
@@ -1571,10 +1583,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       mutationKey: notificationsMutationKeys.cloudMarkRead(),
       onMutate: (variables) => variables.mutationContext,
       onSuccess: (data, _variables, context) => {
-        if (
-          context.current !== null &&
-          isCurrentCloudMutation(context.current)
-        ) {
+        if (context.current !== null) {
           handleCloudMutationResult(data, context.current);
         }
       },
@@ -1616,11 +1625,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       mutationKey: notificationsMutationKeys.cloudMarkAllRead(),
       onMutate: (variables) => variables.mutationContext,
       onSuccess: (data, _variables, context) => {
-        if (
-          context.current === null ||
-          !isCurrentCloudMutation(context.current)
-        )
-          return;
+        if (context.current === null) return;
         if (data.status === "applied") {
           handleCloudMutationResult(
             { status: "applied", version: data.version },
@@ -1674,10 +1679,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       mutationKey: notificationsMutationKeys.cloudClear(),
       onMutate: (variables) => variables.mutationContext,
       onSuccess: (data, _variables, context) => {
-        if (
-          context.current !== null &&
-          isCurrentCloudMutation(context.current)
-        ) {
+        if (context.current !== null) {
           handleCloudMutationResult(data, context.current);
         }
       },
@@ -1719,10 +1721,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       mutationKey: notificationsMutationKeys.cloudClearAll(),
       onMutate: (variables) => variables.mutationContext,
       onSuccess: (data, _variables, context) => {
-        if (
-          context.current !== null &&
-          isCurrentCloudMutation(context.current)
-        ) {
+        if (context.current !== null) {
           handleCloudMutationResult(data, context.current);
         }
       },
