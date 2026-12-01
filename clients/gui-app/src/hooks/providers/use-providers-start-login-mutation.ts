@@ -9,6 +9,10 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { useHostClient } from "@/lib/host";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
 import { providersMutationKeys } from "@/lib/query-keys";
+import {
+  listedProviderSignInTarget,
+  PROVIDERS_LISTED_SIGN_IN_START_MINOR,
+} from "@traycer/protocol/host/provider-schemas";
 
 type StartLoginMutationResult = UseMutationResult<
   ResponseOfMethod<HostRpcRegistry, "providers.startLogin">,
@@ -37,7 +41,16 @@ export function useProvidersStartLoginForClient(
     requiredHostMethodVersion: (request) =>
       request.target === null
         ? null
-        : { method: "providers.startLogin", version: { major: 1, minor: 5 } },
+        : {
+            method: "providers.startLogin",
+            version: {
+              major: 1,
+              minor:
+                listedProviderSignInTarget(request) === null
+                  ? 5
+                  : PROVIDERS_LISTED_SIGN_IN_START_MINOR,
+            },
+          },
     mutationKey: providersMutationKeys.startLogin(),
     errorMessage: "Couldn't start the sign-in flow.",
     invalidateMethods: [],

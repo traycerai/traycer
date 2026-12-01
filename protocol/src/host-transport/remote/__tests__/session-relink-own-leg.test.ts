@@ -649,6 +649,9 @@ interface EvidenceSpies {
   readonly sessionLost: Mock<RemoteSessionEvidence["sessionLost"]>;
   readonly reportDialSuccess: Mock<RemoteSessionEvidence["reportDialSuccess"]>;
   readonly reportDialRefusal: Mock<RemoteSessionEvidence["reportDialRefusal"]>;
+  readonly reportDialHostAbsent: Mock<
+    RemoteSessionEvidence["reportDialHostAbsent"]
+  >;
   readonly reportDialIndeterminate: Mock<
     RemoteSessionEvidence["reportDialIndeterminate"]
   >;
@@ -662,11 +665,12 @@ function buildEvidence(relay: FakeRelay): EvidenceSpies {
     vi.fn<RemoteSessionEvidence["sessionEstablished"]>();
   const sessionLost = vi.fn<RemoteSessionEvidence["sessionLost"]>();
   const reportDialSuccess = vi.fn<RemoteSessionEvidence["reportDialSuccess"]>();
-  const reportDialRefusal = vi.fn<RemoteSessionEvidence["reportDialRefusal"]>(
-    () => {
-      legsAtRefusal.push(relay.legs.length);
-    },
-  );
+  const reportDialRefusal = vi.fn<RemoteSessionEvidence["reportDialRefusal"]>();
+  const reportDialHostAbsent = vi.fn<
+    RemoteSessionEvidence["reportDialHostAbsent"]
+  >(() => {
+    legsAtRefusal.push(relay.legs.length);
+  });
   const reportDialIndeterminate =
     vi.fn<RemoteSessionEvidence["reportDialIndeterminate"]>();
   return {
@@ -675,6 +679,9 @@ function buildEvidence(relay: FakeRelay): EvidenceSpies {
       sessionLost,
       reportDialSuccess,
       reportDialRefusal,
+      reportDialHostAbsent,
+      reportHostAbsenceEnded:
+        vi.fn<RemoteSessionEvidence["reportHostAbsenceEnded"]>(),
       reportDialIndeterminate,
       reportRestartIntent:
         vi.fn<RemoteSessionEvidence["reportRestartIntent"]>(),
@@ -683,6 +690,7 @@ function buildEvidence(relay: FakeRelay): EvidenceSpies {
     sessionLost,
     reportDialSuccess,
     reportDialRefusal,
+    reportDialHostAbsent,
     reportDialIndeterminate,
     legsAtRefusal,
   };
@@ -1379,7 +1387,7 @@ describe("RemoteSession relink on an own-leg loss", () => {
       await advanceUntil(() => relay.legs.length >= 3, 30_000);
 
       // The detach took effect (a no-host refusal) before the close redialled.
-      const refusalIds = spies.reportDialRefusal.mock.calls.map(
+      const refusalIds = spies.reportDialHostAbsent.mock.calls.map(
         ([, attemptId]) => attemptId,
       );
       const noHost = refusalIds.findIndex((id) => /-no-host-\d+$/.test(id));
