@@ -921,6 +921,23 @@ export function createNamedBodyObligations(options: Options) {
     publishRoomProgress(room.key);
   }
 
+  function holdRoom(
+    room: Room,
+    retention: ArtifactBodyRetention,
+    cancelAcquire: (() => void) | undefined,
+  ): () => void {
+    const holder = Symbol();
+    room.holders.add(holder);
+    room.rank = ++rank;
+    cancelLinger(room);
+    return () => {
+      if (!room.holders.delete(holder)) return;
+      cancelAcquire?.();
+      if (room.holders.size === 0 && rooms.get(room.key) === room)
+        afterLastHolder(room, retention);
+    };
+  }
+
   async function acquire(
     key: string,
     retention: ArtifactBodyRetention,
@@ -953,20 +970,13 @@ export function createNamedBodyObligations(options: Options) {
       rooms.set(key, room);
     }
     const held = room;
-    const holder = Symbol();
     let resolveGrant:
       | ((grant: "granted" | "awaiting-seed" | "unavailable") => void)
       | null = null;
-    held.holders.add(holder);
-    held.rank = ++rank;
-    cancelLinger(held);
-    const release = () => {
-      if (!held.holders.delete(holder)) return;
+    const release = holdRoom(held, retention, () => {
       if (resolveGrant !== null && held.acquires.delete(resolveGrant))
         resolveGrant("unavailable");
-      if (held.holders.size === 0 && rooms.get(key) === held)
-        afterLastHolder(held, retention);
-    };
+    });
     onRelease(release);
     if (usableDisplay(held) !== null)
       return { kind: "granted", docKey: key, release };
@@ -1052,6 +1062,18 @@ export function createNamedBodyObligations(options: Options) {
 
   return {
     acquire,
+    retainMountedBody(
+      key: string,
+    ): { target: BodyTarget; release: () => void } | null {
+      if (!active || !attached || !workerAlive) return null;
+      const room = rooms.get(key);
+      if (room === undefined) return null;
+      const target = usableDisplay(room);
+      if (target === null) return null;
+      // Takeover must retain the grant that produced the visible fragment.
+      // Acquiring demand can instead start a different attachment.
+      return { target, release: holdRoom(room, "immediate", undefined) };
+    },
     sendEdit,
     observeBodyCuts(
       observer: (event: RendererBodyCutEvent) => void,

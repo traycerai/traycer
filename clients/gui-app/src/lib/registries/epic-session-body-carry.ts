@@ -120,28 +120,26 @@ function holdMountedBodies(
   alreadyHeld: ReadonlySet<string>,
 ): HeldArtifactBody[] {
   const readRequirements = outgoing.readBodySeedRequirements;
+  const retainMountedBody = outgoing.retainMountedBody;
   const binding = outgoing.getBodyWriteBinding?.();
   const ownsBinding = () => outgoing.getBodyWriteBinding?.() === binding;
   const mounted = (outgoing.mountedBodyIds?.() ?? []).filter(
     (id) => !alreadyHeld.has(id),
   );
-  if (readRequirements === undefined || mounted.length === 0) return [];
+  if (readRequirements === undefined || retainMountedBody === undefined)
+    return [];
 
-  // The worker read is posted after replacement detaches the old transport.
-  const requirements = Promise.resolve().then(() =>
-    captureSeedRequirements(readRequirements, outgoing.epicId),
-  );
+  let requirements: Promise<SeedRequirements> | undefined;
   const held: HeldArtifactBody[] = [];
   const state = outgoing.store.getState();
   for (const artifactId of mounted) {
     if (state.getArtifactFragment(artifactId) === null) continue;
-    const source = outgoing.mountedBodyTarget?.(artifactId) ?? null;
-    if (source === null) continue;
-    const lease = state.acquireResidentArtifactBodyLease(
-      artifactId,
-      "immediate",
+    const lease = retainMountedBody(artifactId);
+    if (lease === null) continue;
+    // Capture after replacement detaches the old transport.
+    requirements ??= Promise.resolve().then(() =>
+      captureSeedRequirements(readRequirements, outgoing.epicId),
     );
-    void lease.resident.catch(() => undefined);
     held.push({
       artifactId,
       source: outgoing,
@@ -150,7 +148,7 @@ function holdMountedBodies(
         artifactId,
         binding,
         outgoing,
-        source,
+        source: lease.target,
         ownsBinding,
         requirements,
       }),
@@ -421,16 +419,12 @@ export function reserveEpicSessionBodyCarry(
           captured: await captureSource(source, { artifactId }, signal),
         })),
       );
-      if (
-        !ownsSuccessor() ||
-        cuts.some(({ captured }) => captured?.manifest.bodyComplete !== true)
-      ) {
-        return "stop";
-      }
+      if (!isCurrent()) return "stop";
+      // Keep watching for the next seed while this probe owns the held room.
+      if (cuts.some(({ captured }) => captured?.manifest.bodyComplete !== true))
+        return "retry";
       const ownsCut = () =>
         isCurrent() &&
-        body.ownsBinding() &&
-        registry.heldArtifactBody(epicId, artifactId) === body &&
         cuts.every(({ captured }) => captured?.cut.isCurrent() === true);
       const retireSources = () => {
         for (const { source } of cuts) {
@@ -566,14 +560,14 @@ export function reserveEpicSessionBodyCarry(
             (await joinHeldBody(body, seed, {
               place,
               seal,
-              isCurrent,
+              isCurrent: ownsHeldCut,
               ownsEpoch,
               signal: probe.signal,
             })) !== "retry"
           )
             return;
         }
-        if (!isCurrent()) return;
+        if (!ownsHeldCut()) return;
         nextSeed = readNext(seed.generation);
       }
     } catch (cause: unknown) {

@@ -1389,7 +1389,9 @@ export interface OpenEpicStoreHandle {
   ) => () => void;
   readonly observeMountedBody?: (artifactId: string) => () => void;
   readonly mountedBodyIds?: () => readonly string[];
-  readonly mountedBodyTarget?: (artifactId: string) => BodyTarget | null;
+  readonly retainMountedBody?: (
+    artifactId: string,
+  ) => { readonly target: BodyTarget; readonly release: () => void } | null;
   readonly isBodyWriterSealed?: (artifactId: string) => boolean;
   readonly sealBodyWriter?: (artifactId: string) => () => void;
   readonly pinBodyCarry?: (
@@ -4780,7 +4782,8 @@ export function createOpenEpicStore(
     registerBodyWriter,
     observeMountedBody,
     mountedBodyIds: () => Array.from(viewedBodies.keys()),
-    mountedBodyTarget: namedBodies.displayed,
+    retainMountedBody: (artifactId) =>
+      namedBodies.retainMountedBody(artifactId),
     isBodyWriterSealed: (artifactId) => sealedBodyWriters.has(artifactId),
     sealBodyWriter,
     pinBodyCarry,

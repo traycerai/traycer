@@ -7679,7 +7679,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       await sourceWorker.flush();
     });
 
-    const sourceTarget = rig.sourceHandle.mountedBodyTarget?.(rig.artifactId);
+    const sourceTarget = rig.sourceHandle.getBodyTarget?.(rig.artifactId);
     assertTestFixture(sourceTarget, "expected the exact outgoing target");
     const sourceRequirements =
       await rig.sourceHandle.readBodySeedRequirements?.();
@@ -8851,6 +8851,173 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       }
     },
   );
+
+  it("opens a clean mounted stale display on its ready successor without Reload or a stranded hold", async () => {
+    const rig = await openCleanMountedComputerBodyRig({
+      epicId: "epic-clean-mounted-stale-display-takeover",
+      tabId: "tab-clean-mounted-stale-display-takeover",
+      artifactId: "spec-clean-mounted-stale-display-takeover",
+      sourceEpoch: "clean-mounted-stale-source-epoch",
+      sourceGuid: "clean-mounted-stale-source-guid",
+      sourceClientId: 861,
+      threadId: "clean-mounted-stale-thread",
+    });
+    const sourceWorker = rig.spy.workers.at(0);
+    assertTestFixture(sourceWorker, "expected the source worker");
+    await act(async () => {
+      rig.sourceLane.callbacks.onConnectionStatus(
+        "reconnecting",
+        null,
+        null,
+        null,
+      );
+      await sourceWorker.flush();
+    });
+    expect(rig.sourceHandle.getBodyTarget?.(rig.artifactId)).toBeNull();
+    expect(
+      rig.sourceHandle.store.getState().getArtifactFragment(rig.artifactId),
+    ).toBe(rig.sourceFragment);
+
+    const successor = await openPoolCarrySuccessorWithDemand(
+      rig,
+      "clean-mounted-stale-successor-epoch",
+      true,
+      undefined,
+    );
+    expect(
+      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+    ).toBeNull();
+
+    const currentSeed = paragraphBodyDoc(
+      rig.artifactId,
+      "published words",
+      862,
+    );
+    firstArtifactParagraphText(
+      currentSeed.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+    ).format(0, 9, {
+      threadAnchor: { threadId: "clean-mounted-stale-thread" },
+    });
+    onTestFinished(() => currentSeed.destroy());
+    deliverArtifactDoc(
+      successor.firstLane,
+      "clean-mounted-stale-successor-epoch",
+      "clean-mounted-stale-current-guid",
+      currentSeed,
+    );
+    await act(async () => {
+      await successor.worker.flush();
+    });
+
+    await waitFor(() => {
+      expect(
+        successor.handle.store
+          .getState()
+          .getArtifactBodyAvailability(rig.artifactId),
+      ).toBe("ready");
+      expect(
+        rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+      ).toBeNull();
+    });
+    const activeBody = successor.handle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(activeBody, "expected the freshly served successor body");
+    expect(firstArtifactParagraphText(activeBody).toDelta()).toEqual([
+      {
+        insert: "published",
+        attributes: {
+          threadAnchor: { threadId: "clean-mounted-stale-thread" },
+        },
+      },
+      { insert: " words" },
+    ]);
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+    expect(rig.spy.sessions).toHaveLength(2);
+  });
+
+  it("keeps the held body seed watch after an incomplete scoped capture", async () => {
+    const artifactId = "spec-incomplete-mounted-takeover-capture";
+    const threadId = "incomplete-mounted-takeover-thread";
+    const successorEpoch = "incomplete-mounted-successor-epoch";
+    const rig = await openCleanMountedComputerBodyRig({
+      epicId: "epic-incomplete-mounted-takeover-capture",
+      tabId: "tab-incomplete-mounted-takeover-capture",
+      artifactId,
+      sourceEpoch: "incomplete-mounted-source-epoch",
+      sourceGuid: "incomplete-mounted-source-guid",
+      sourceClientId: 871,
+      threadId,
+    });
+    const pinBodyCarry = rig.sourceHandle.pinBodyCarry;
+    assertTestFixture(pinBodyCarry, "expected the source carry pin");
+    const capture = { complete: false };
+    const pin = vi.spyOn(rig.sourceHandle, "pinBodyCarry");
+    pin.mockImplementation((signal, scope) => {
+      const scoped = pinBodyCarry(signal, scope);
+      if (capture.complete || scope?.artifactId !== artifactId) return scoped;
+      return {
+        ...scoped,
+        manifest: scoped.manifest.then((manifest) => ({
+          ...manifest,
+          bodyComplete: false,
+        })),
+      };
+    });
+
+    const lifecycleGate = gateNextRuntimeWorkerBodyLifecycle(
+      rig.spy,
+      [],
+      ["body/takeover-seed"],
+    );
+    const successor = await openPoolCarrySuccessor(rig, successorEpoch);
+    const gate = await lifecycleGate;
+    const seed = paragraphBodyDoc(artifactId, "published words", 872);
+    onTestFinished(() => seed.destroy());
+    firstArtifactParagraphText(
+      seed.getXmlFragment(artifactBodyFragmentName(artifactId)),
+    ).format(0, 9, { threadAnchor: { threadId } });
+    deliverArtifactDoc(
+      successor.firstLane,
+      successorEpoch,
+      "first-proof",
+      seed,
+    );
+    await act(async () => {
+      await successor.worker.flush();
+    });
+    const nextRead = () =>
+      gate
+        .observedCalls()
+        .find(
+          (call) =>
+            call.kind === "body/takeover-seed" &&
+            bodyTakeoverSeedCursor(call.request) !== null,
+        );
+    await waitFor(() => expect(nextRead()).toBeDefined());
+    const read = nextRead();
+    assertTestFixture(read, "expected the follower to handle the first proof");
+    const generation =
+      successor.handle.store.getState().artifactRooms
+        .bodyGenerationByArtifactId?.[artifactId];
+    expect(typeof generation).toBe("number");
+    expect(bodyTakeoverSeedCursor(read.request)).toBe(generation);
+    expect(successor.firstLane.closed).toBe(false);
+    expect(rig.registry.heldArtifactBody(rig.epicId, artifactId)?.source).toBe(
+      rig.sourceHandle,
+    );
+
+    capture.complete = true;
+    deliverArtifactDoc(successor.firstLane, successorEpoch, "next-proof", seed);
+    await act(async () => {
+      await successor.worker.flush();
+    });
+    await waitFor(() => {
+      expect(rig.registry.heldArtifactBody(rig.epicId, artifactId)).toBeNull();
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+    });
+    expect(successor.firstLane.updates).toHaveLength(0);
+  });
 
   it("publishes a held prepare only on the replacement body lane", async () => {
     const rig = await openDirtyComputerBodyRig({
