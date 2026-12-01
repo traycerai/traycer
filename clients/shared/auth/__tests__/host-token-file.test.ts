@@ -823,12 +823,14 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
   it("leaves the file untouched when the authoritative identity read rejects", async () => {
     const environment = "host-token-file-authoritative-read-rejected";
     const authoritativeReadStarted = deferred<void>();
+    let authoritativeReads = 0;
     let rejectAuthoritativeRead = false;
     const persistence = createHostTokenFilePersistence({
       environment,
       lockWaitMs: 1_000,
       lockPollIntervalMs: 25,
       readCurrentUserId: async () => {
+        authoritativeReads += 1;
         if (!rejectAuthoritativeRead) return "user-b";
         authoritativeReadStarted.resolve(undefined);
         throw new Error("credentials read failed");
@@ -857,9 +859,21 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
       () => true,
     );
 
+    let stopRetirement = (): void => undefined;
+    const retiredA = new Promise<void>((resolve) => {
+      stopRetirement = tokens.subscribe((change) => {
+        if (change.userId === USER_A && change.replaced === null) {
+          stopRetirement();
+          resolve();
+        }
+      });
+    });
     const signedIn = deferredSignedInWatch();
     const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
-    onTestFinished(unsubscribe);
+    onTestFinished(() => {
+      unsubscribe();
+      stopRetirement();
+    });
     signedIn.emit(null);
     rejectAuthoritativeRead = true;
     signedIn.rejectCurrent(new Error("identity read failed"));
@@ -872,6 +886,23 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
         [USER_A, new Map([["computer-a", userAToken]])],
         ["user-b", new Map([["computer-b", userBToken]])],
       ]),
+    );
+
+    rejectAuthoritativeRead = false;
+    signedIn.emit("user-b");
+    let timeout: NodeJS.Timeout | undefined;
+    const retirementTimeout = new Promise<boolean>((resolve) => {
+      timeout = setTimeout(() => resolve(false), 1_000);
+    });
+    const retiredBeforeTimeout = await Promise.race([
+      retiredA.then(() => true),
+      retirementTimeout,
+    ]);
+    if (timeout !== undefined) clearTimeout(timeout);
+    expect(retiredBeforeTimeout).toBe(true);
+    expect(authoritativeReads).toBeGreaterThan(1);
+    expect(await persistence.load()).toEqual(
+      new Map([["user-b", new Map([["computer-b", userBToken]])]]),
     );
   });
 });
