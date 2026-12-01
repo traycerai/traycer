@@ -1326,6 +1326,7 @@ describe("<WindowHostModalHost />", () => {
       auth: { revalidateForReconnect: () => Promise.resolve("rejected") },
       authnBaseUrl: fixture.runnerHost.authnBaseUrl,
       hostTokens: fixture.runnerHost.hostTokens,
+      credentialRenewalProbe: null,
       requestId: () => "tile-read",
       onRemoteAvailabilityRecovered: () => undefined,
       onRemoteSessionTerminal: () => undefined,

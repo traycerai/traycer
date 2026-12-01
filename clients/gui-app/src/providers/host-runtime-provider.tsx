@@ -35,6 +35,7 @@ import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { HostBindingAuthorityRegistry } from "@traycer-clients/shared/host-client/host-binding-authority-registry";
 import { HostRequestCoordinator } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import type { RpcSchedulingPolicy } from "@traycer-clients/shared/host-client/rpc-scheduling-policy";
+import type { CredentialRenewalProbe } from "@traycer-clients/shared/host-transport/ws-rpc-client";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import { AuthService } from "@/lib/auth/auth-service";
 import { createStreamAuthRevalidator } from "@/lib/auth/stream-auth-revalidator";
@@ -188,6 +189,7 @@ export interface TypedHostRuntime<Registry extends VersionedRpcRegistry> {
 export function createHostRuntime<Registry extends VersionedRpcRegistry>(
   schedulingPolicy: RpcSchedulingPolicy<Registry>,
   runtimeState: HostRuntimeState<Registry>,
+  credentialRenewalProbe: CredentialRenewalProbe<Registry> | null,
 ): TypedHostRuntime<Registry> {
   const {
     context,
@@ -333,6 +335,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
               auth: createStreamAuthRevalidator(auth),
               authnBaseUrl: runnerHost.authnBaseUrl,
               hostTokens: runnerHost.hostTokens,
+              credentialRenewalProbe,
               requestId,
               // Un-strands queries that errored while this binding's remote
               // session was still dialing (a Settings host-picker selection

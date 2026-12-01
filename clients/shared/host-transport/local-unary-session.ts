@@ -51,7 +51,12 @@ export function localUnarySessionKey(
   userId: string,
   websocketUrl: string,
 ): string {
-  return `${hostId}\u0000${userId}\u0000${websocketUrl}`;
+  return `${sessionKeyPrefix(hostId, userId)}${websocketUrl}`;
+}
+
+// What every session key of a host and identity starts with.
+function sessionKeyPrefix(hostId: string, userId: string): string {
+  return `${hostId}\u0000${userId}\u0000`;
 }
 
 export interface PersistentSocketHandlers {
@@ -1132,6 +1137,21 @@ export class LocalUnarySessionDirectory<Registry extends VersionedRpcRegistry> {
       return this.beginDial(key);
     }
     return this.wait(key, existing);
+  }
+
+  /** Whether a session to `hostId` for `userId` is open and published. */
+  hasReadySession(hostId: string, userId: string): boolean {
+    const prefix = sessionKeyPrefix(hostId, userId);
+    for (const [key, slot] of this.slots) {
+      if (
+        key.startsWith(prefix) &&
+        slot.phase === "ready" &&
+        slot.session !== null &&
+        !slot.session.isRetired
+      )
+        return true;
+    }
+    return false;
   }
 
   releaseIdle(): void {

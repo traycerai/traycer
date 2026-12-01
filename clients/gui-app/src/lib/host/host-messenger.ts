@@ -61,6 +61,7 @@ import {
 import {
   HOST_POST_OPEN_ATTESTATION_WINDOW_MS,
   WsRpcClient,
+  type CredentialRenewalProbe,
   type RequestIdProvider,
   type WsRpcClientOptions,
 } from "@traycer-clients/shared/host-transport/ws-rpc-client";
@@ -70,10 +71,20 @@ import type {
 } from "@traycer/protocol/framework/index";
 import {
   hostStreamRpcRegistry,
+  type HostRpcRegistry,
   type HostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
 
 const DEFAULT_HOST_RPC_FRAME_TIMEOUT_MS = 30_000;
+
+/**
+ * The app's {@link BuildRuntimeHostMessengerParams.credentialRenewalProbe}: a
+ * released floor method every host answers, with no effect.
+ */
+export const HOST_STATUS_CREDENTIAL_RENEWAL_PROBE: CredentialRenewalProbe<
+  HostRpcRegistry
+> = (send) => send("host.status", {});
+
 const TRANSPORT_KEY_SEPARATOR = "\u0000";
 
 /**
@@ -317,6 +328,12 @@ export interface BuildRuntimeHostMessengerParams<
   readonly auth: StreamAuthRevalidator | null;
   readonly authnBaseUrl: string;
   readonly hostTokens: HostTokenSource;
+  /**
+   * Sent on this computer's open session when its host-only token is renewed,
+   * so the session moves onto the new token before the old one ends. `null`:
+   * none is sent, and an idle session meets the old token's end.
+   */
+  readonly credentialRenewalProbe: CredentialRenewalProbe<Registry> | null;
   readonly requestId: RequestIdProvider;
   /**
    * Ready-boundary evidence for the runtime binding's remote session, keyed
@@ -428,6 +445,8 @@ class RuntimeHostMessenger<
     fatal: FatalErrorDetails,
   ) => void;
   private localMessenger: WsRpcClient<Registry> | null = null;
+  private readonly credentialRenewalProbe: CredentialRenewalProbe<Registry> | null;
+  private readonly stopRenewalWatch: () => void;
   private readonly belowMinimumHostIds = new Set<string>();
   /**
    * The remote bindings, keyed by the host they serve. Two slots: the server
@@ -513,6 +532,19 @@ class RuntimeHostMessenger<
     this.requestId = params.requestId;
     this.onRemoteAvailabilityRecovered = params.onRemoteAvailabilityRecovered;
     this.onRemoteSessionTerminal = params.onRemoteSessionTerminal;
+    this.credentialRenewalProbe = params.credentialRenewalProbe;
+    // A renewed token, not a first one or a removal: the open session still
+    // holds the token it replaced.
+    this.stopRenewalWatch = params.hostTokens.subscribe((change) => {
+      if (
+        change.replaced !== null &&
+        params.hostTokens.current(change.userId, change.hostId) !== null
+      )
+        this.localMessenger?.renewSessionCredentials(
+          change.hostId,
+          change.userId,
+        );
+    });
   }
 
   private localMessengerForRequest(): WsRpcClient<Registry> {
@@ -532,6 +564,7 @@ class RuntimeHostMessenger<
         this.resolveTarget,
         this.auth,
       ),
+      credentialRenewalProbe: this.credentialRenewalProbe ?? undefined,
     });
     return this.localMessenger;
   }
@@ -657,6 +690,7 @@ class RuntimeHostMessenger<
    */
   dispose(): void {
     this.disposed = true;
+    this.stopRenewalWatch();
     this.belowMinimumHostIds.clear();
     this.currentBearer = null;
     this.detachOrphanAvailability();

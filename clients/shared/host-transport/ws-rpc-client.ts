@@ -325,7 +325,21 @@ export interface WsRpcClientOptions<Registry extends VersionedRpcRegistry> {
   ) => boolean;
   /** No owner's sign-in follows that refusal: see `TrackedHostTokens.forgetHeldRefused`. */
   readonly forgetHeldRefusalFor?: (authority: HostRequestAuthority) => void;
+  /** What {@link WsRpcClient.renewSessionCredentials} sends. Without it, nothing. */
+  readonly credentialRenewalProbe?: CredentialRenewalProbe<Registry>;
 }
+
+/**
+ * Sends one cheap request through `send`. A persistent session takes the
+ * bearer a request carries in place of the one it holds when it supersedes
+ * it, so one request moves an idle session onto a renewed host-only token.
+ */
+export type CredentialRenewalProbe<Registry extends VersionedRpcRegistry> = (
+  send: <Method extends keyof Registry & string>(
+    method: Method,
+    params: RequestOfMethod<Registry, Method>,
+  ) => Promise<unknown>,
+) => Promise<unknown>;
 
 /** The released way's sign-in: the host instance whose refusal planned it, and its recovery while unspent. */
 interface ReleasedSignIn {
@@ -496,6 +510,14 @@ export class WsRpcClient<
   private readonly localRevisionByHost = new Map<string, number>();
   /** Counts `releaseIdleLocalSessions`, so a call can tell one ran since its previous claim. */
   private localReleases = 0;
+  private readonly credentialRenewalProbe:
+    | CredentialRenewalProbe<Registry>
+    | undefined;
+  /** The authority of each host's latest call, as its caller gave it. */
+  private readonly latestCallerAuthority = new Map<
+    string,
+    HostRequestAuthority
+  >();
 
   constructor(options: WsRpcClientOptions<Registry>) {
     this.localOpenAuth = options.localOpenAuth;
@@ -518,6 +540,7 @@ export class WsRpcClient<
     this.surfacesNotProvisioned = options.surfacesNotProvisioned === true;
     this.heldTokenRefusedFor = options.heldTokenRefusedFor;
     this.forgetHeldRefusalFor = options.forgetHeldRefusalFor;
+    this.credentialRenewalProbe = options.credentialRenewalProbe;
     this.registry = options.registry;
     this.requestIdProvider = options.requestId;
     this.webSocketFactory = options.webSocketFactory;
@@ -541,6 +564,34 @@ export class WsRpcClient<
     this.sessions.releaseIdle();
   }
 
+  /**
+   * Moves the open session to `hostId` for `userId` onto the host-only token
+   * held now, ahead of the old one's end: one probe on it, under that host's
+   * latest caller authority while its context is live. A host with no open
+   * session is not dialed; its next call opens with the token held then.
+   */
+  renewSessionCredentials(hostId: string, userId: string): void {
+    const probe = this.credentialRenewalProbe;
+    const authority = this.latestCallerAuthority.get(hostId);
+    if (
+      probe === undefined ||
+      authority === undefined ||
+      authority.abortSignal.aborted ||
+      authority.bearer.identity.userId !== userId ||
+      !this.sessions.hasReadySession(hostId, userId)
+    )
+      return;
+    const options: HostRequestOptions = {
+      idempotencyKey: null,
+      authority,
+      replayMustBeKeyed: false,
+      requiredHostMethodVersion: null,
+    };
+    probe((method, params) => this.request(method, params, options)).catch(
+      () => undefined,
+    );
+  }
+
   async request<Method extends keyof Registry & string>(
     method: Method,
     params: RequestOfMethod<Registry, Method>,
@@ -560,6 +611,10 @@ export class WsRpcClient<
     responseTimeoutMs: number,
     options: HostRequestOptions,
   ): Promise<ResponseOfMethod<Registry, Method>> {
+    this.latestCallerAuthority.set(
+      options.authority.endpoint.hostId,
+      options.authority,
+    );
     let challengeRetried = false;
     let grantReprobed = false;
     let heldRetried = false;
