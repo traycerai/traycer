@@ -3,7 +3,7 @@ import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  captureAccountWriteLifetime,
+  captureRestoredFolderSeedLifetime,
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import { worktreeIntentStagingKey } from "@/lib/persist/keys";
@@ -201,7 +201,7 @@ export function useHomeWorkspaceSource(
   const [folderSeeds, setFolderSeeds] = useState(() => ({
     folders,
     lifetimes: new Map(
-      folders.map((path) => [path, captureAccountWriteLifetime()]),
+      folders.map((path) => [path, captureRestoredFolderSeedLifetime()]),
     ),
   }));
   let seedLifetimes = folderSeeds.lifetimes;
@@ -209,7 +209,7 @@ export function useHomeWorkspaceSource(
     seedLifetimes = new Map(
       folders.map((path) => [
         path,
-        folderSeeds.lifetimes.get(path) ?? captureAccountWriteLifetime(),
+        folderSeeds.lifetimes.get(path) ?? captureRestoredFolderSeedLifetime(),
       ]),
     );
     setFolderSeeds({ folders, lifetimes: seedLifetimes });

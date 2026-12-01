@@ -387,7 +387,7 @@ export interface AuthSessionSnapshot {
    */
   readonly signedOutCause: SignedOutCause | null;
   readonly credentialEnd?: DesktopCredentialEnd;
-  readonly desktopAvatar?: DesktopProvisionalAvatar;
+  readonly desktopAvatar?: DesktopProvisionalAvatar | null;
 }
 
 /**
@@ -795,6 +795,7 @@ export class AuthService
   private committedPresentation: {
     readonly status: "signed-in" | "unverified";
     readonly profile: AuthProfile;
+    readonly desktopAvatar?: null;
     readonly contextMetadata: AuthContextMetadata;
     readonly shareableTeams: ReadonlyArray<EpicShareableTeam>;
   } | null = null;
@@ -1818,7 +1819,11 @@ export class AuthService
       // hold the local plane rather than tearing it down mid-use. The error
       // copy is what tells them to sign in again.
       this.setLastError(AUTH_ERROR_SESSION_EXPIRED);
-      this.applyUnverifiedSession({ token: pair.token, user: stored.user });
+      this.applyUnverifiedSession({
+        token: pair.token,
+        user: stored.user,
+        desktopAvatar: null,
+      });
       this.setSessionRecoveryTerminallyRejected("session-rejected");
       this.settleSessionRecovery("rotated-pair-rejected");
       return;
@@ -1872,7 +1877,7 @@ export class AuthService
           refreshRejectionRevocation(rejection) === "user-epoch"
             ? stored.token
             : null;
-        this.applyUnverifiedSession(stored);
+        this.applyUnverifiedSession({ ...stored, desktopAvatar: null });
         this.setSessionRecoveryTerminallyRejected("session-rejected");
         this.settleSessionRecovery("refresh-rejected-credential");
         return;
@@ -1898,7 +1903,7 @@ export class AuthService
         // both of which were keyed on `signed-out` until this arm started
         // holding.
         this.setLastError(AUTH_ERROR_ACCOUNT_UNAVAILABLE);
-        this.applyUnverifiedSession(stored);
+        this.applyUnverifiedSession({ ...stored, desktopAvatar: null });
         this.setSessionRecoveryTerminallyRejected("account-unavailable");
         this.settleSessionRecovery(outcome);
         return;
@@ -2719,6 +2724,9 @@ export class AuthService
       status: state.status,
       token: this.currentBearer,
       profile: this.currentProfile,
+      ...(this.committedPresentation?.desktopAvatar === null
+        ? { desktopAvatar: null }
+        : {}),
       contextMetadata: state.contextMetadata,
       signedOutCause:
         state.status === "signed-out" ? state.signedOutCause : null,
@@ -6086,6 +6094,7 @@ export class AuthService
     // VALIDATED, not merely where one is stored.
     this.setSessionRecoveryTerminallyRejected("unreachable");
     this.emitSessionSnapshot();
+    this.restoreRelayedAttemptDisplay();
     this.refreshScheduler.start();
     // THE POST-STORE VERDICT EDGE, and it is LAST for the same reason
     // `commitLiveCredential` is first: its listeners act by reading whether
@@ -6479,7 +6488,7 @@ export class AuthService
   private applyUnverifiedSession(session: {
     readonly token: string;
     readonly user: StoredCredentials["user"];
-    readonly desktopAvatar?: DesktopProvisionalAvatar;
+    readonly desktopAvatar?: DesktopProvisionalAvatar | null;
   }): boolean {
     // Never downgrade a live session. A network blip while signed in leaves
     // the signed-in projection alone (`applyReconciledOutcome` documents the
@@ -6490,7 +6499,11 @@ export class AuthService
     // this guard protects the far more common "we just could not reach authn"
     // caller, and loosening it to serve the rare terminal one would silently
     // let a blip tear down a signed-in session.
-    if (this.hasVerifiedSession()) {
+    const withdrawsProvisionalAvatar =
+      session.desktopAvatar === null &&
+      this.currentBearer === session.token &&
+      this.currentProfile?.displayCachedAvatar === true;
+    if (this.hasVerifiedSession() && !withdrawsProvisionalAvatar) {
       return false;
     }
     // `unverified` is a claim that there is a LOCAL PLANE worth holding the
@@ -6652,7 +6665,7 @@ export class AuthService
     // destroy local state - on the shell where the rest of that fix (holding
     // the plane) has nothing to act on.
     const projected = this.shellServesLocalPlane()
-      ? this.projectUnverifiedSession(session)
+      ? this.projectUnverifiedSession({ ...session, desktopAvatar: null })
       : this.projectSignedOutOnVerdictLossWithoutLocalPlane();
     if (!projected || !heldVerdict) {
       return projected;
@@ -6730,9 +6743,9 @@ export class AuthService
 
   private unverifiedProfile(
     user: StoredCredentials["user"],
-    desktopAvatar: DesktopProvisionalAvatar | undefined,
+    desktopAvatar: DesktopProvisionalAvatar | null | undefined,
   ): AuthProfile {
-    if (desktopAvatar !== undefined) {
+    if (desktopAvatar !== undefined && desktopAvatar !== null) {
       return {
         userId: user.id,
         userName: desktopAvatar.userName,
@@ -6752,10 +6765,19 @@ export class AuthService
     };
   }
 
+  private hasNewDesktopAvatarEvidence(
+    avatar: DesktopProvisionalAvatar | null | undefined,
+  ): boolean {
+    if (avatar === undefined) return false;
+    const withdrawn = this.committedPresentation?.desktopAvatar === null;
+    if (avatar === null) return !withdrawn;
+    return !withdrawn && this.currentProfile?.displayCachedAvatar !== true;
+  }
+
   private projectUnverifiedSession(session: {
     readonly token: string;
     readonly user: StoredCredentials["user"];
-    readonly desktopAvatar?: DesktopProvisionalAvatar;
+    readonly desktopAvatar?: DesktopProvisionalAvatar | null;
   }): boolean {
     if (this.disposed) {
       return false;
@@ -6768,8 +6790,7 @@ export class AuthService
     if (
       this.currentBearer === session.token &&
       this.committedPresentation?.status === "unverified" &&
-      (session.desktopAvatar === undefined ||
-        this.currentProfile?.displayCachedAvatar === true)
+      !this.hasNewDesktopAvatarEvidence(session.desktopAvatar)
     ) {
       return false;
     }
@@ -6863,6 +6884,7 @@ export class AuthService
       profile,
       contextMetadata,
       shareableTeams: [],
+      ...(session.desktopAvatar === null ? { desktopAvatar: null } : {}),
     };
     useAuthStore.getState().setUnverifiedSession(profile, contextMetadata);
     // The projection reset the refusal; re-derive it for the bearer just

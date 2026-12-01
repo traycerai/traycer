@@ -252,9 +252,13 @@ export class DesktopAuthSession {
     const samePair =
       this.snapshotValue.token === snapshot.token &&
       prior?.userId === snapshot.profile.userId;
+    const priorAvatar = samePair ? prior.provisionalAvatar : undefined;
+    const incomingAvatar = snapshot.profile.provisionalAvatar;
+    // A terminal verdict outranks cached startup evidence for this bearer.
     const provisionalAvatar =
-      snapshot.profile.provisionalAvatar ??
-      (samePair ? prior.provisionalAvatar : undefined);
+      priorAvatar === null || incomingAvatar === undefined
+        ? priorAvatar
+        : incomingAvatar;
     this.finishCredentialCommit(
       {
         ...snapshot,
@@ -471,6 +475,8 @@ function authSessionsEqual(
     a.profile?.userId === b.profile?.userId &&
     a.profile?.userName === b.profile?.userName &&
     a.profile?.email === b.profile?.email &&
+    (a.profile?.provisionalAvatar === null) ===
+      (b.profile?.provisionalAvatar === null) &&
     a.profile?.provisionalAvatar?.userName ===
       b.profile?.provisionalAvatar?.userName &&
     a.profile?.provisionalAvatar?.avatarUrl ===

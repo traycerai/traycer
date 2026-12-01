@@ -104,17 +104,16 @@ export function WindowsBridgeAuthSessionBridge(
           accountPlacementUnavailable(snapshot.profile.userId);
         return;
       }
+      const { userId, userName, avatarUrl, displayCachedAvatar } =
+        snapshot.profile;
+      const provisionalAvatar =
+        displayCachedAvatar === true
+          ? { userName, avatarUrl: avatarUrl ?? null }
+          : snapshot.desktopAvatar;
       const expected = {
-        userId: snapshot.profile.userId,
+        userId,
         token: snapshot.token,
-        ...(snapshot.profile.displayCachedAvatar === true
-          ? {
-              provisionalAvatar: {
-                userName: snapshot.profile.userName,
-                avatarUrl: snapshot.profile.avatarUrl ?? null,
-              },
-            }
-          : {}),
+        ...(provisionalAvatar === undefined ? {} : { provisionalAvatar }),
       };
       const serialized = JSON.stringify(expected);
       // A caller that waits on the answer (the fallback) keys itself, and a
@@ -122,10 +121,13 @@ export function WindowsBridgeAuthSessionBridge(
       if (onSettled === null && lastLocalRestoreSerialized === serialized)
         return;
       lastLocalRestoreSerialized = serialized;
-      const finishUnavailable = (): void => {
+      const finishFailedRestore = (unavailable: boolean): void => {
         if (disposed || lastLocalRestoreSerialized !== serialized) return;
         lastLocalRestoreSerialized = null;
-        if (auth.getCurrentSessionSnapshot().token === expected.token) {
+        if (
+          unavailable &&
+          auth.getCurrentSessionSnapshot().token === expected.token
+        ) {
           accountPlacementUnavailable(expected.userId);
         }
       };
@@ -133,7 +135,7 @@ export function WindowsBridgeAuthSessionBridge(
         (result) => {
           onSettled?.(result === "restored");
           if (result === "restored") return;
-          finishUnavailable();
+          finishFailedRestore(result === "unavailable");
           if (result === "unavailable") {
             authSessionRefusedToast.warning(
               "Traycer could not read your local session. Reload the window to try again.",
@@ -142,7 +144,7 @@ export function WindowsBridgeAuthSessionBridge(
         },
         () => {
           onSettled?.(false);
-          finishUnavailable();
+          finishFailedRestore(true);
           appLogger.warn(
             "[auth] could not restore the desktop local session",
             {},

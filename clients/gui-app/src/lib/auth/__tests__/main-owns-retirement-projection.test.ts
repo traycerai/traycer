@@ -103,12 +103,15 @@ describe("main owns retirement: cross-window projection", () => {
       const started = await mainIpc.invoke(RunnerHostInvoke.deviceFlowStart);
       const attemptId = shared.objectField(started, "attemptId");
       if (typeof attemptId !== "string") throw new Error("No device attempt");
-      const pending = Promise.withResolvers<{
-        readonly kind: "network-error";
-      }>();
+      const pending = Promise.withResolvers<void>();
+      const validateNormally = pair.host.validateAuthTokenIdentity.bind(
+        pair.host,
+      );
       const validate = vi
         .spyOn(pair.host, "validateAuthTokenIdentity")
-        .mockImplementation(() => pending.promise);
+        .mockImplementation((token) =>
+          pending.promise.then(() => validateNormally(token)),
+        );
       const get = vi
         .spyOn(pair.host.tokenStore, "get")
         .mockRejectedValueOnce(new Error("credentials temporarily unreadable"));
@@ -125,17 +128,30 @@ describe("main owns retirement: cross-window projection", () => {
           },
           { timeout: 350 },
         );
+        pending.resolve();
+        await vi.waitFor(
+          () =>
+            expect(joiner.service.getCurrentSessionSnapshot().token).toBe(
+              "account-a-token",
+            ),
+          { timeout: 350 },
+        );
+        expect(shared.windowFace(joiner).status).toBe("signing-in");
+        expect(pair.session.getProjection().attempt?.attemptId).toBe(attemptId);
+
         if (end === "cancel") {
           await mainIpc.invoke(RunnerHostInvoke.deviceFlowCancel, attemptId);
         } else {
           mainIpc.destroyOwner();
         }
-        pending.resolve({ kind: "network-error" });
         expect(pair.session.getProjection().attempt).toBeNull();
-        expect(shared.windowFace(joiner).status).not.toBe("signing-in");
+        expect(shared.windowFace(joiner)).toEqual({
+          status: "signed-in",
+          userId: "user-1",
+        });
         expect(shared.windowFace(pair.first).status).toBe("signed-in");
       } finally {
-        pending.resolve({ kind: "network-error" });
+        pending.resolve();
         get.mockRestore();
         validate.mockRestore();
         joiner.unmount();

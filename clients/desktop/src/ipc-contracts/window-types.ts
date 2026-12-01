@@ -155,14 +155,15 @@ export interface DesktopProvisionalAvatar {
 export interface DesktopLocalAuthSessionExpected {
   readonly userId: string;
   readonly token: string;
-  readonly provisionalAvatar?: DesktopProvisionalAvatar;
+  /** Null withdraws the cached presentation. Omission contributes no evidence. */
+  readonly provisionalAvatar?: DesktopProvisionalAvatar | null;
 }
 
 export interface DesktopAuthSessionProfile {
   readonly userId: string;
   readonly userName: string;
   readonly email: string;
-  readonly provisionalAvatar?: DesktopProvisionalAvatar;
+  readonly provisionalAvatar?: DesktopProvisionalAvatar | null;
 }
 
 export interface DesktopAuthSessionSnapshot {

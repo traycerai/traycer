@@ -254,6 +254,9 @@ export interface AuthBus {
 
 export interface WindowAuthSession {
   get(): Promise<DesktopAuthProjection>;
+  restoreLocal?(
+    input: DesktopLocalAuthSessionExpected,
+  ): Promise<DesktopLocalAuthSessionRestoreResult>;
   set(
     snapshot: DesktopAuthSessionSnapshot,
   ): Promise<DesktopAuthSessionSetResult | { readonly outcome: "superseded" }>;
@@ -790,11 +793,12 @@ export function authSnapshot(
   const cached = objectField(profile, "provisionalAvatar");
   const cachedName = objectField(cached, "userName");
   const avatarUrl = objectField(cached, "avatarUrl");
-  const provisionalAvatar =
+  const cachedAvatar =
     typeof cachedName === "string" &&
     (avatarUrl === null || typeof avatarUrl === "string")
       ? { userName: cachedName, avatarUrl }
       : undefined;
+  const provisionalAvatar = cached === null ? null : cachedAvatar;
   return {
     status,
     token,

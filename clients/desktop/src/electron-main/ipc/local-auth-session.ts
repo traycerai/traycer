@@ -13,7 +13,7 @@ const MAX_LOCAL_RESTORE_READS = 3;
 
 function readProvisionalAvatar(
   input: unknown,
-): DesktopProvisionalAvatar | undefined {
+): DesktopProvisionalAvatar | null | undefined {
   if (
     input === null ||
     typeof input !== "object" ||
@@ -21,8 +21,8 @@ function readProvisionalAvatar(
   )
     return undefined;
   const avatar = input.provisionalAvatar;
+  if (avatar === null) return null;
   if (
-    avatar === null ||
     typeof avatar !== "object" ||
     !("userName" in avatar) ||
     typeof avatar.userName !== "string" ||

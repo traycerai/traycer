@@ -448,7 +448,7 @@ interface AccountPreferenceBackend {
   readonly boundTarget: () => AccountPreferenceTarget | null;
   /** The account whose records are installed: the stores may show it. */
   readonly installedAccount: () => string | null;
-  readonly writeScope: () => object;
+  readonly writeScope: (kind: AccountWriteKind) => object;
   readonly placementReadyFor: (accountId: string | null) => boolean;
   readonly placementUnavailable?: (accountId: string) => void;
   readonly servedByMainProcess: boolean;
@@ -512,7 +512,10 @@ const localStorageAccountBackend: AccountPreferenceBackend = {
 
 let accountBackend: AccountPreferenceBackend = localStorageAccountBackend;
 
+type AccountWriteKind = "edit" | "folder-seed";
+
 export interface AccountWriteLifetime {
+  readonly kind: AccountWriteKind;
   readonly accountId: string | null;
   readonly scope: object;
   readonly stagingGeneration: number;
@@ -520,10 +523,20 @@ export interface AccountWriteLifetime {
 
 /** Capture when work starts, before a request, effect, or queue can outlive admission. */
 export function captureAccountWriteLifetime(): AccountWriteLifetime {
+  return captureLifetime("edit");
+}
+
+/** A restored folder can start resolving while its account awaits admission. */
+export function captureRestoredFolderSeedLifetime(): AccountWriteLifetime {
+  return captureLifetime("folder-seed");
+}
+
+function captureLifetime(kind: AccountWriteKind): AccountWriteLifetime {
   const accountId = accountBackend.boundTarget()?.accountId ?? null;
   return {
+    kind,
     accountId,
-    scope: accountBackend.writeScope(),
+    scope: accountBackend.writeScope(kind),
     stagingGeneration: worktreeStagingGeneration(accountId),
   };
 }
@@ -531,7 +544,7 @@ export function captureAccountWriteLifetime(): AccountWriteLifetime {
 export function accountWriteLifetimeCurrent(
   lifetime: AccountWriteLifetime,
 ): boolean {
-  const current = captureAccountWriteLifetime();
+  const current = captureLifetime(lifetime.kind);
   return (
     lifetime.scope === current.scope &&
     lifetime.accountId === current.accountId &&
@@ -718,6 +731,27 @@ interface InstalledAccount {
 interface AccountCopiesOwner {
   readonly accountId: string | null;
   readonly admissionId: number | null;
+  readonly awaitingFirstAdmission: boolean;
+  readonly folderSeedScope: object;
+}
+
+/** Continue restored folder work only across this binding's first matching admission. */
+function nextAccountCopiesOwner(
+  previous: AccountCopiesOwner | null,
+  accountId: string | null,
+  admissionId: number | null,
+): AccountCopiesOwner {
+  const sameAccount = previous !== null && previous.accountId === accountId;
+  return {
+    accountId,
+    admissionId,
+    awaitingFirstAdmission:
+      accountId !== null && admissionId === null && !sameAccount,
+    folderSeedScope:
+      sameAccount && previous.awaitingFirstAdmission
+        ? previous.folderSeedScope
+        : {},
+  };
 }
 
 interface AccountLoad {
@@ -766,7 +800,7 @@ class DesktopPreferences implements PreferenceBackend {
   private unavailablePlacementOwner: AccountCopiesOwner | null = null;
   /** The account the auth store holds in this window. */
   private target: AccountPreferenceTarget | null = null;
-  private owner: AccountCopiesOwner = { accountId: null, admissionId: null };
+  private owner = nextAccountCopiesOwner(null, null, null);
   /** Always the owner's admission and account, or `null`. */
   private installed: InstalledAccount | null = null;
   /** Always under the owner's admission and account, or `null`. */
@@ -1091,7 +1125,7 @@ class DesktopPreferences implements PreferenceBackend {
           this.copies.delete(accountNameOf(key, owner.accountId).name);
         }
       }
-      this.owner = { accountId, admissionId };
+      this.owner = nextAccountCopiesOwner(owner, accountId, admissionId);
       if (this.accountRetryTimer !== null) {
         window.clearTimeout(this.accountRetryTimer);
         this.accountRetryTimer = null;
@@ -1217,8 +1251,8 @@ class DesktopPreferences implements PreferenceBackend {
     notifyAccountListeners();
   }
 
-  writeScope(): object {
-    return this.owner;
+  writeScope(kind: AccountWriteKind): object {
+    return kind === "folder-seed" ? this.owner.folderSeedScope : this.owner;
   }
 
   boundTarget(): AccountPreferenceTarget | null {
@@ -1577,7 +1611,7 @@ function desktopAccountBackend(
       preferences.bindAccount(target);
     },
     boundTarget: () => preferences.boundTarget(),
-    writeScope: () => preferences.writeScope(),
+    writeScope: (kind) => preferences.writeScope(kind),
     installedAccount: () => preferences.installedAccount(),
     placementReadyFor: (accountId) => preferences.placementReadyFor(accountId),
     placementUnavailable: (accountId) =>
@@ -1605,7 +1639,7 @@ function memoryAccountPreferences(
 ): MemoryAccountPreferences {
   let target: AccountPreferenceTarget | null = null;
   let admission: PreferenceAdmission | null = null;
-  let owner: AccountCopiesOwner = { accountId: null, admissionId: null };
+  let owner = nextAccountCopiesOwner(null, null, null);
   const values = new Map<string, string>();
   const reconcile = (): void => {
     const accountId = target?.accountId ?? null;
@@ -1618,7 +1652,7 @@ function memoryAccountPreferences(
     if (owner.accountId === accountId && owner.admissionId === admissionId) {
       return;
     }
-    owner = { accountId, admissionId };
+    owner = nextAccountCopiesOwner(owner, accountId, admissionId);
     values.clear();
     notifyAccountReset();
     notifyAccountListeners();
@@ -1664,7 +1698,8 @@ function memoryAccountPreferences(
       reconcile();
     },
     boundTarget: () => target,
-    writeScope: () => owner,
+    writeScope: (kind) =>
+      kind === "folder-seed" ? owner.folderSeedScope : owner,
     installedAccount: () => null,
     placementReadyFor: () => true,
     servedByMainProcess: true,

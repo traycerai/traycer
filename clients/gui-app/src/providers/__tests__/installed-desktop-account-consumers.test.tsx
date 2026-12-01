@@ -1,3 +1,8 @@
+import { useEffect } from "react";
+import { useHomeWorkspaceSource } from "@/components/home/host-workspace-selector/use-home-workspace-source";
+import { WorktreeIntentStagingPersistLifecycleBridge } from "@/providers/worktree-intent-staging-persist-lifecycle-bridge";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { worktreeIntentStagingKey } from "@/lib/persist/keys";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
@@ -214,6 +219,84 @@ describe("installed desktop account consumers", () => {
       await nextInstalled();
     });
     expect(mirror).toHaveBeenLastCalledWith("saved-host");
+  });
+
+  it("stages a restored folder whose metadata arrives after the first matching admission", async () => {
+    await openWithSavedPin(main);
+    main.setSignedOut();
+    useAuthStore.setState({ status: "unverified" });
+    const workspacePath = "/repo/restored-while-admission-pending";
+    const draft = useLandingDraftStore.getState();
+    const draftId = draft.createDraft(null);
+    draft.addDraftResolvedFolders(draftId, [
+      {
+        path: workspacePath,
+        name: "restored",
+        repoIdentifier: null,
+        hostId: "saved-host",
+      },
+    ]);
+    const stagingKey = {
+      surface: "landing",
+      hostId: "saved-host",
+      draftId,
+    } as const;
+    const persisted = worktreeIntentStagingKey(ACCOUNT);
+    localStorage.removeItem(persisted);
+
+    function RestoredFolder(props: { readonly metadataReady: boolean }) {
+      const workspace = useHomeWorkspaceSource(stagingKey, null, "saved-host");
+      useEffect(() => {
+        if (
+          !props.metadataReady ||
+          workspace.capturedIntent !== null ||
+          !workspace.folders.includes(workspacePath)
+        )
+          return;
+        workspace.seedEntry({
+          kind: "worktree",
+          workspacePath,
+          repoIdentifier: null,
+          isPrimary: true,
+          branch: {
+            type: "new",
+            name: "restored-feature",
+            source: "main",
+            carryUncommittedChanges: false,
+          },
+          scripts: null,
+        });
+      }, [props.metadataReady, workspace]);
+      return <div>restored workspace</div>;
+    }
+
+    const tree = (metadataReady: boolean) => (
+      <AccountPreferencesGate>
+        <WorktreeIntentStagingPersistLifecycleBridge>
+          <RestoredFolder metadataReady={metadataReady} />
+        </WorktreeIntentStagingPersistLifecycleBridge>
+      </AccountPreferencesGate>
+    );
+    vi.useFakeTimers();
+    try {
+      const view = render(tree(false));
+      await act(async () =>
+        vi.advanceTimersByTimeAsync(ACCOUNT_LAUNCH_WAIT_MS),
+      );
+      expect(screen.getByText("restored workspace")).toBeTruthy();
+      expect(installedAccountPreferences()).toBeNull();
+      expect(localStorage.getItem(persisted)).toBeNull();
+
+      await act(async () => {
+        main.setUnverified(ACCOUNT, "alice@example.com");
+        await nextInstalled();
+      });
+      view.rerender(tree(true));
+      expect(localStorage.getItem(persisted) ?? "").toContain(workspacePath);
+    } finally {
+      cleanup();
+      localStorage.removeItem(persisted);
+    }
   });
 
   it("mirrors drafts to reachable hosts after desktop preferences fail to open", async () => {
