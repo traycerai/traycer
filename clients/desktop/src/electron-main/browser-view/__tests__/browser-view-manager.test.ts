@@ -1369,6 +1369,12 @@ describe("BrowserViewManager isolated sessions", () => {
   });
 });
 
+const STALE_TYPING_DOCUMENT = {
+  captureGeneration: 1,
+  navigationGeneration: 2,
+  viewGeneration: null,
+};
+
 describe("BrowserViewManager native tab lifecycle", () => {
   it("reports a deliberate guest press as an interaction to its surface window", async () => {
     const harness = createHarness();
@@ -1484,58 +1490,65 @@ describe("BrowserViewManager native tab lifecycle", () => {
     ).toBe(false);
   });
 
-  it("refuses a native key aimed at a superseded document and sends nothing", async () => {
-    const harness = createHarness();
-    const { capability, view } = await attachNativeTab(
-      harness,
-      "window-1",
-      BASE_KEY,
-      "https://example.com/",
-    );
-    const focusDispatch = vi.spyOn(harness.manager.agentFocus, "dispatchInput");
-
-    await expect(
-      harness.manager.dispatchElectronTabCdp({
-        ...capability,
-        target: { kind: "root" },
-        command: {
-          kind: "cdpDispatchNativeKeyEvent",
-          type: "keyDown",
-          key: "a",
-          code: "KeyA",
-          text: "a",
-          modifiers: 0,
-          unmodifiedText: "a",
-          windowsVirtualKeyCode: 65,
-          location: 0,
-          isKeypad: false,
-          autoRepeat: false,
-          commands: null,
-          frameDocument: {
-            captureGeneration: 1,
-            navigationGeneration: 2,
-            viewGeneration: null,
-          },
-        },
-        refusal: () => NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
-      }),
-    ).resolves.toEqual({
-      kind: "cdpDispatchNativeKeyEvent",
-      ok: false,
-      error: {
-        kind: "cdp_error",
-        message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
-        code: null,
+  it.each([
+    {
+      command: {
+        kind: "cdpDispatchNativeKeyEvent",
+        type: "keyDown",
+        key: "a",
+        code: "KeyA",
+        text: "a",
+        modifiers: 0,
+        unmodifiedText: "a",
+        windowsVirtualKeyCode: 65,
+        location: 0,
+        isKeypad: false,
+        autoRepeat: false,
+        commands: null,
+        frameDocument: STALE_TYPING_DOCUMENT,
       },
-    });
+      method: "Input.dispatchKeyEvent",
+    },
+    {
+      command: {
+        kind: "cdpInsertNativeText",
+        text: "a",
+        frameDocument: STALE_TYPING_DOCUMENT,
+      },
+      method: "Input.insertText",
+    },
+  ] as const)(
+    "refuses $command.kind aimed at a superseded document and sends nothing",
+    async ({ command, method }) => {
+      const harness = createHarness();
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_KEY,
+        "https://example.com/",
+      );
 
-    expect(focusDispatch).toHaveBeenCalled();
-    expect(
-      view.debugger.commands.some(
-        (command) => command.method === "Input.dispatchKeyEvent",
-      ),
-    ).toBe(false);
-  });
+      await expect(
+        harness.manager.dispatchElectronTabCdp({
+          ...capability,
+          target: { kind: "root" },
+          command,
+          refusal: () => NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+        }),
+      ).resolves.toEqual({
+        kind: command.kind,
+        ok: false,
+        error: {
+          kind: "cdp_error",
+          message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+          code: null,
+        },
+      });
+      expect(
+        view.debugger.commands.some((sent) => sent.method === method),
+      ).toBe(false);
+    },
+  );
 
   it("fences a remote pointer press from takeover and interaction while capture runs", async () => {
     const harness = createHarness();

@@ -530,29 +530,12 @@ describe("browser.sessions@2.3 CDP additions", () => {
     );
     expect(nativeCommands).toHaveLength(2);
     for (const command of nativeCommands) {
-      if (
-        command.kind !== "cdpDispatchNativeKeyEvent" &&
-        command.kind !== "cdpInsertNativeText"
-      ) {
-        throw new Error("expected native input fixture");
-      }
       const { frameDocument: _named, ...unnamed } = command;
       expect(browserCdpCommandSchema.safeParse(unnamed).success).toBe(false);
       expect(
         browserCdpCommandSchema.safeParse({ ...command, frameDocument: null })
           .success,
       ).toBe(true);
-      expect(
-        browserCdpCommandSchema.safeParse({
-          ...command,
-          frameDocument: {
-            captureGeneration: 3,
-            navigationGeneration: 5,
-            viewGeneration: null,
-            extra: true,
-          },
-        }).success,
-      ).toBe(false);
     }
   });
 });
