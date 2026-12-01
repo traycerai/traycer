@@ -214,17 +214,20 @@ const providerKeyListRowSchema = z
     (row) => (row.state === "removed") === (row.removedAt !== null),
     "removedAt is set exactly when removed",
   );
-const listSchema = z.discriminatedUnion("enabled", [
-  z.strictObject({ enabled: z.literal(false) }),
-  z.strictObject({
-    enabled: z.literal(true),
-    environmentRevision: revisionSchema,
-    records: z.array(recordSchema),
-    removed: z.array(removedRecordSchema),
-    aliases: z.array(recordAliasSchema),
-    providerKeys: z.array(providerKeyListRowSchema),
-  }),
-]);
+export const profileRecordsSessionResponseSchema = z.discriminatedUnion(
+  "enabled",
+  [
+    z.strictObject({ enabled: z.literal(false) }),
+    z.strictObject({
+      enabled: z.literal(true),
+      environmentRevision: revisionSchema,
+      records: z.array(recordSchema),
+      removed: z.array(removedRecordSchema),
+      aliases: z.array(recordAliasSchema),
+      providerKeys: z.array(providerKeyListRowSchema),
+    }),
+  ],
+);
 const actionSchema = z.strictObject({
   profileId: profileIdSchema,
   harnessId: harnessIdSchema,
@@ -338,7 +341,7 @@ export async function readProfileRecordsViaHttp(
     callerSignal,
   );
   if (answer?.status !== 200) return failureResult(answer);
-  const parsed = listSchema.safeParse(answer.body);
+  const parsed = profileRecordsSessionResponseSchema.safeParse(answer.body);
   if (!parsed.success) return { kind: "failed" };
   if (!parsed.data.enabled)
     return {

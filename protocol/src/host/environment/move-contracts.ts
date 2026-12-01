@@ -251,6 +251,11 @@ export type EnvironmentMovePersonal = z.infer<
   typeof environmentMovePersonalSchema
 >;
 
+// Older hosts strip unknown request fields here. The strict Personal read stays compatible.
+const providerKeysInUseSchema = lazySchema(() =>
+  z.array(z.string().min(1).max(64)).max(64).optional(),
+);
+
 /**
  * The host draws and stages for the `target` it is given, without comparing it
  * with the waiting move's own; authn validates the target at acceptance.
@@ -259,6 +264,7 @@ export const environmentMovePlanRequestSchemaV20 = lazySchema(() =>
   z.object({
     target: environmentOperationTargetSchema,
     personal: environmentMovePersonalSchema,
+    providerKeysInUse: providerKeysInUseSchema,
   }),
 );
 export type EnvironmentMovePlanRequestV20 = z.infer<
@@ -420,6 +426,7 @@ export const environmentMoveStageRequestSchema = lazySchema(() =>
     target: environmentOperationTargetSchema,
     keyChoices: environmentMoveStaysChoicesSchema,
     personal: environmentMovePersonalSchema,
+    providerKeysInUse: providerKeysInUseSchema,
   }),
 );
 export type EnvironmentMoveStageRequest = z.infer<
