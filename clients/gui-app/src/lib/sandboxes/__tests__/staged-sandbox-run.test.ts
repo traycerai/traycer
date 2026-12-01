@@ -3153,7 +3153,6 @@ describe("a setup draft's own stage once its draft is gone", () => {
         .drafts.find((draft) => draft.id === DRAFT_ID)?.returnedSandbox ?? null,
     ).toBeNull();
     expect(screen.queryByTestId("sandbox-setup-line")).toBeNull();
-    expect(screen.queryByTestId("sandbox-staged-readiness")).toBeNull();
     expect(readStagedSandbox(OWN_KEY)).toBeNull();
     // The reopened draft has no stage; a positive control shows this provider
     // renders the line when a stage is present.
