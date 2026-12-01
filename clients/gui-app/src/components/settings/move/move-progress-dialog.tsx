@@ -34,7 +34,12 @@ import {
 import {
   HostReadFailure,
   HostScopeGate,
+  UnreachableNotice,
 } from "@/components/settings/host-scope/host-scope-gate";
+import {
+  useHostReadRefusal,
+  type HostReadRefusal,
+} from "@/components/settings/host-scope/use-host-read-refusal";
 import {
   useNamedHostScope,
   type HostScope,
@@ -178,11 +183,12 @@ function MoveProgressDialogBody(props: {
           status: data,
         };
   const readError = statusReadError(queryClient, statusHash, status.isError);
+  const refusal = useHostReadRefusal(target.hostId);
   const view = moveDialogView({
     target,
     state,
     allApplied,
-    away: cannotReach(scope, readError) ? { scope, error: readError } : null,
+    away: moveAway({ scope, readError, refusal }),
     client,
     lineProps,
     onClose,
@@ -198,15 +204,19 @@ function MoveProgressDialogBody(props: {
   );
 }
 
+interface MoveAway {
+  readonly scope: HostScope;
+  readonly error: HostRpcError | null;
+  /** Reads the computer again; set while it refuses this app, as a signed-out computer does. */
+  readonly retry: (() => void) | null;
+}
+
 /** The finished move, then the away notice, the stopped move and, failing all three, the moving view. */
 function moveDialogView(input: {
   readonly target: MoveSheetTarget;
   readonly state: HostSettingsCardState | null;
   readonly allApplied: number | null;
-  readonly away: {
-    readonly scope: HostScope;
-    readonly error: HostRpcError | null;
-  } | null;
+  readonly away: MoveAway | null;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly lineProps: OverviewCardLineProps | null;
   readonly onClose: () => void;
@@ -222,13 +232,7 @@ function moveDialogView(input: {
     );
   }
   if (away !== null) {
-    return (
-      <MoveAwayView
-        hostName={target.hostName}
-        scope={away.scope}
-        error={away.error}
-      />
-    );
+    return <MoveAwayView hostName={target.hostName} away={away} />;
   }
   if (state?.kind === "move_stopped") {
     return (
@@ -245,16 +249,25 @@ function moveDialogView(input: {
 }
 
 /**
- * A computer the app cannot reach, or whose last read the connection lost, is
- * not shown as moving: its last answer is no longer news.
+ * A computer the app cannot reach, whose last read the connection lost, or
+ * that refuses this app (a sign-out there, after which an accepted move still
+ * finishes) is not shown as moving or stopped: its last answer is no longer
+ * news.
  */
-function cannotReach(
-  scope: HostScope,
-  readError: HostRpcError | null,
-): boolean {
-  if (scope.status === "unreachable" || scope.status === "vanished")
-    return true;
-  return readError !== null && isHostTransportFailure(readError);
+function moveAway(input: {
+  readonly scope: HostScope;
+  readonly readError: HostRpcError | null;
+  readonly refusal: HostReadRefusal;
+}): MoveAway | null {
+  const { scope, readError, refusal } = input;
+  if (refusal.refused) {
+    return { scope, error: readError, retry: refusal.retryStatus };
+  }
+  const lost = readError !== null && isHostTransportFailure(readError);
+  if (scope.status === "unreachable" || scope.status === "vanished" || lost) {
+    return { scope, error: readError, retry: null };
+  }
+  return null;
 }
 
 /** The status read's failure while it stands, or null. */
@@ -323,24 +336,31 @@ function MovingView(props: {
 /** The scope's own away notice for this computer, in place of the move. */
 function MoveAwayView(props: {
   readonly hostName: string;
-  readonly scope: HostScope;
-  readonly error: HostRpcError | null;
+  readonly away: MoveAway;
 }): ReactNode {
+  const { scope, error, retry } = props.away;
   return (
     <>
       <DialogHeader>
         <DialogTitle>{`Moving ${props.hostName} to Personal`}</DialogTitle>
       </DialogHeader>
-      <HostReadFailure
-        scope={props.scope}
-        error={props.error}
-        form="notice"
-        retry={null}
-      >
-        <HostScopeGate scope={props.scope} skeleton={null}>
-          {null}
-        </HostScopeGate>
-      </HostReadFailure>
+      {retry !== null && scope.host !== null ? (
+        <UnreachableNotice
+          scope={scope}
+          host={scope.host}
+          retry={
+            <Button type="button" variant="outline" size="sm" onClick={retry}>
+              Try again
+            </Button>
+          }
+        />
+      ) : (
+        <HostReadFailure scope={scope} error={error} form="notice" retry={null}>
+          <HostScopeGate scope={scope} skeleton={null}>
+            {null}
+          </HostScopeGate>
+        </HostReadFailure>
+      )}
       <DialogFooter>
         <MoveProgressDialogClose />
       </DialogFooter>

@@ -41,6 +41,10 @@ import {
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  clearHostDoorState,
+  noteHostDoorState,
+} from "@/stores/host/host-door-state-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 
 const HOST_ID = "8f0c2a4e-5b1d-4c3e-9a7f-1e2d3c4b5a60";
@@ -512,6 +516,7 @@ afterEach(() => {
   resetNegotiatedManifests();
   fixtureMock.client = null;
   fixtureMock.binding = null;
+  clearHostDoorState(HOST_ID);
   useAuthStore.getState().setSignedOut();
 });
 
@@ -1099,6 +1104,65 @@ describe("<MoveProgressDialog />", () => {
 
       expect(screen.getByTestId("move-progress-dialog-done")).toBeTruthy();
       expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
+    });
+  });
+
+  describe("when the person signs out on the moving computer", () => {
+    /** The computer's door after the sign-out there: it refuses this app until someone signs in. */
+    function signOutOnTheComputer(): void {
+      act(() => {
+        noteHostDoorState({
+          hostId: HOST_ID,
+          kind: "nobody-signed-in",
+          detail: { code: "UNAUTHORIZED", doorReason: "not_provisioned" },
+        });
+      });
+    }
+
+    it("says it cannot reach the computer, with Try again, instead of moving, and shows the finished move once it answers", async () => {
+      const harness = mount(movingStatus(1, 3));
+      openDialog();
+      await settle();
+      expect(screen.getByTestId("move-progress-dialog-progress")).toBeTruthy();
+
+      let answer: () => void = () => undefined;
+      harness.feed.hold = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      signOutOnTheComputer();
+      await deliverNextStatusRead();
+
+      expect(
+        screen.getByTestId("host-scope-unreachable").textContent,
+      ).toContain("Can't reach Old laptop from here");
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+      expect(screen.queryByTestId("move-progress-dialog-progress")).toBeNull();
+      expect(screen.getByTestId("move-progress-dialog-close")).toBeTruthy();
+
+      act(() => {
+        clearHostDoorState(HOST_ID);
+      });
+      harness.feed.answer = movedStatus();
+      answer();
+      await settle();
+
+      expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
+      expect(screen.getByTestId("move-progress-dialog-done")).toBeTruthy();
+    });
+
+    it("does not say the move stopped, or offer its Retry, once the computer refuses this app", async () => {
+      const harness = mount(stoppedStatus("failed"));
+      openDialog();
+      await settle();
+      expect(screen.getByTestId("move-progress-dialog-stopped")).toBeTruthy();
+
+      harness.feed.hold = new Promise<void>(() => undefined);
+      signOutOnTheComputer();
+      await deliverNextStatusRead();
+
+      expect(screen.getByTestId("host-scope-unreachable")).toBeTruthy();
+      expect(screen.queryByTestId("move-progress-dialog-stopped")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     });
   });
 
