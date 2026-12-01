@@ -123,19 +123,15 @@ describe("useVoiceAvailabilityQuery", () => {
     expect(fake.getVoiceAvailability).toHaveBeenCalledTimes(1);
     held.unmount();
 
-    act(() =>
-      useAuthStore.setState({
-        status: "signed-out",
-        signedOutCause: "retired",
-        profile: null,
-        contextMetadata: null,
-      }),
-    );
+    // Since #4438 only a sign-out that names its account retires it, so
+    // sign out through the store's own retirement reducer.
+    act(() => useAuthStore.getState().setSignedOut());
     bindFreshAuth(HOST_ID);
     act(() =>
       useAuthStore.setState({
         status: "signed-in",
         signedOutCause: null,
+        namedRetirementAccountId: null,
         profile: signedIn.profile,
         contextMetadata: signedIn.contextMetadata,
       }),
