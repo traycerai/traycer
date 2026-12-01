@@ -52,15 +52,9 @@ function PromptCard(props: {
   };
   const onKeyDown = (event: KeyboardEvent): void => {
     if (event.nativeEvent.isComposing) return;
-    if (event.key === "Escape") {
-      event.preventDefault();
-      void respond(false, "");
-      return;
-    }
-    if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
-      event.preventDefault();
-      void respond(true, event.target.value);
-    }
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    void respond(false, "");
   };
 
   return (
@@ -79,6 +73,7 @@ function PromptCard(props: {
         }}
         sheet={false}
         promptAnswerMaxChars={null}
+        acceptOnEnter
         onRespond={(_generation, accept, text) => {
           void respond(accept, text ?? "");
         }}

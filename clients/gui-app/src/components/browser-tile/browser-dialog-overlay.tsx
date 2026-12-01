@@ -26,6 +26,8 @@ export function BrowserDialogOverlay(props: {
   readonly sheet: boolean;
   /** The longest answer the dialog's route accepts, `null` when unbounded. */
   readonly promptAnswerMaxChars: number | null;
+  /** Enter in a prompt's field answers OK. */
+  readonly acceptOnEnter: boolean;
   readonly onRespond: (
     generation: number,
     accept: boolean,
@@ -63,6 +65,12 @@ export function BrowserDialogOverlay(props: {
         value={bounded(promptText)}
         {...(maxChars === null ? {} : { maxLength: maxChars })}
         onChange={(event) => setPromptText(bounded(event.currentTarget.value))}
+        onKeyDown={(event) => {
+          if (!props.acceptOnEnter || event.key !== "Enter") return;
+          if (event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          respond(true);
+        }}
       />
     ) : null;
   const actions = (

@@ -8,6 +8,7 @@ import {
   DIALOG_PRESENT_RETRY_MS,
   DIALOG_OWNER_VERDICT_TIMEOUT_MS,
   NativeDialogRelay,
+  relaysPagePrompts,
   type DialogAnswer,
   type DialogEventSource,
   type NativeDialogRelayPort,
@@ -226,6 +227,18 @@ describe("NativeDialogRelay", () => {
     expect(setup(2).relay.engage()).toBe(false);
   });
 
+  it("offers prompts only for the WebContents it is installed on", () => {
+    const failed = setup(2);
+    failed.relay.install();
+    const h = setup(1);
+    expect(relaysPagePrompts(h.source)).toBe(false);
+
+    h.relay.install();
+
+    expect(relaysPagePrompts(h.source)).toBe(true);
+    expect(relaysPagePrompts(failed.source)).toBe(false);
+  });
+
   const PROMPT = {
     dialogType: "prompt",
     messageText: "Name?",
@@ -256,6 +269,46 @@ describe("NativeDialogRelay", () => {
     h.presentations[0]?.answer({ accepted: true, userInput: "Grace" });
     await vi.waitFor(() => expect(answers).toEqual([[true, "Grace"]]));
     expect(h.builtinCalls).toEqual([]);
+  });
+
+  it("moves a prompt already open on the desktop to a remote device that takes control, and back", async () => {
+    const h = setup(1);
+    h.relay.install();
+    const answers = emitDialog(h, "prompt", "Name?", PROMPT);
+    const card = h.presentations[0];
+
+    h.relay.engage();
+    const dialogId = h.opened[0]?.dialogId ?? "";
+    expect(h.opened).toMatchObject([
+      { type: "prompt", message: "Name?", defaultPrompt: "Ada" },
+    ]);
+    expect(card?.signal.aborted).toBe(false);
+
+    h.relay.setOwner(dialogId, "remote");
+    expect(card?.signal.aborted).toBe(true);
+    expect(h.remoteHeld).toEqual([true]);
+
+    h.relay.setOwner(dialogId, "desktop");
+    expect(h.presentations).toHaveLength(2);
+    expect(h.remoteHeld).toEqual([true, false]);
+    h.relay.setOwner(dialogId, "remote");
+    h.relay.answer(dialogId, true, "Grace");
+
+    expect(answers).toEqual([[true, "Grace"]]);
+    expect(h.closed).toEqual([{ dialogId, accepted: true, owner: "host" }]);
+  });
+
+  it("keeps a system box on the desktop when a remote device takes control", () => {
+    const h = setup(1);
+    h.relay.engage();
+    emitDialog(h, "confirm", "Sure?", undefined);
+    const dialogId = h.opened[0]?.dialogId ?? "";
+    h.relay.setOwner(dialogId, "desktop");
+
+    h.relay.setOwner(dialogId, "remote");
+
+    expect(h.presentations[0]?.signal.aborted).toBe(false);
+    expect(h.remoteHeld).toEqual([]);
   });
 
   it("tries a prompt again that could not be shown, and never hands it to Electron", async () => {

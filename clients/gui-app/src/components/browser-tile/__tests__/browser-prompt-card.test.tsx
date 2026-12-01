@@ -44,14 +44,18 @@ describe("BrowserPromptCard", () => {
     stop();
   });
 
-  function open(promptId: string, registrationId: string): void {
+  function open(
+    promptId: string,
+    registrationId: string,
+    defaultValue: string,
+  ): void {
     act(() => {
       bridge.emitPagePromptChange({
         kind: "opened",
         registrationId,
         promptId,
         message: `Name for ${promptId}?`,
-        defaultValue: "Ada",
+        defaultValue,
       });
     });
   }
@@ -81,7 +85,7 @@ describe("BrowserPromptCard", () => {
   }
 
   it("shows the page's message and default text, and answers with what was typed", async () => {
-    open("p1", REGISTRATION);
+    open("p1", REGISTRATION, "Ada");
     expect(screen.getByText("Name for p1?")).toBeTruthy();
     expect(input().value).toBe("Ada");
 
@@ -98,7 +102,7 @@ describe("BrowserPromptCard", () => {
     { key: "{Enter}", answer: { accepted: true, text: "Ada" } },
     { key: "{Escape}", answer: { accepted: false, text: "" } },
   ])("answers on $key", async ({ key, answer }) => {
-    open("p1", REGISTRATION);
+    open("p1", REGISTRATION, "Ada");
     input().focus();
 
     await userEvent.keyboard(key);
@@ -106,8 +110,28 @@ describe("BrowserPromptCard", () => {
     expect(bridge.pagePromptAnswers).toEqual([{ promptId: "p1", ...answer }]);
   });
 
+  it.each([
+    {
+      how: "OK",
+      act: () => userEvent.click(screen.getByRole("button", { name: "OK" })),
+    },
+    { how: "Enter", act: () => userEvent.type(input(), "{Enter}") },
+  ])(
+    "answers an untouched default with the page's own text on $how",
+    async ({ act: answer }) => {
+      const pageText = `Ada\nLovelace ${"x".repeat(20_000)}`;
+      open("p1", REGISTRATION, pageText);
+
+      await answer();
+
+      expect(bridge.pagePromptAnswers).toEqual([
+        { promptId: "p1", accepted: true, text: pageText },
+      ]);
+    },
+  );
+
   it("cancels on Cancel", async () => {
-    open("p1", REGISTRATION);
+    open("p1", REGISTRATION, "Ada");
 
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
@@ -118,7 +142,7 @@ describe("BrowserPromptCard", () => {
 
   it("takes the focus of someone at the page, and gives it back before answering", async () => {
     focusGuest();
-    open("p1", REGISTRATION);
+    open("p1", REGISTRATION, "Ada");
     expect(document.activeElement).toBe(input());
     const answer = vi.spyOn(bridge, "answerPagePrompt");
 
@@ -137,18 +161,18 @@ describe("BrowserPromptCard", () => {
     document.body.append(notes);
     notes.focus();
 
-    open("p1", REGISTRATION);
+    open("p1", REGISTRATION, "Ada");
 
     expect(document.activeElement).toBe(notes);
     notes.remove();
   });
 
   it("shows only this guest's prompts, the oldest first, until each is closed", () => {
-    open("other", "reg-b");
+    open("other", "reg-b", "Ada");
     expect(screen.queryByLabelText("Prompt response")).toBeNull();
 
-    open("p1", REGISTRATION);
-    open("p2", REGISTRATION);
+    open("p1", REGISTRATION, "Ada");
+    open("p2", REGISTRATION, "Ada");
     expect(screen.getByText("Name for p1?")).toBeTruthy();
 
     close("p1");

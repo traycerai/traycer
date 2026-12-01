@@ -1697,6 +1697,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       "https://example.com/",
     );
     const { registrationId } = capability;
+    const LONG_DEFAULT = "d".repeat(BROWSER_DIALOG_MESSAGE_MAX_CHARS + 1);
     const ask = (): unknown[][] => {
       const answers: unknown[][] = [];
       view.emit(
@@ -1704,7 +1705,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         {
           dialogType: "prompt",
           messageText: "m".repeat(BROWSER_DIALOG_MESSAGE_MAX_CHARS + 1),
-          defaultPromptText: "Ada",
+          defaultPromptText: LONG_DEFAULT,
         },
         (...answer: unknown[]) => answers.push(answer),
       );
@@ -1717,7 +1718,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       kind: "opened",
       registrationId,
       message: "m".repeat(BROWSER_DIALOG_MESSAGE_MAX_CHARS),
-      defaultValue: "Ada",
+      defaultValue: LONG_DEFAULT,
     });
     const { promptId } = opened;
 

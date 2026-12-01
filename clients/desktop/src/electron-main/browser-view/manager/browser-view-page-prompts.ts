@@ -29,8 +29,6 @@ export class BrowserViewPagePrompts {
   ): Promise<DialogAnswer> {
     const { lifecycleWindowId, registrationId } = entry.identity;
     const promptId = dialog.dialogId;
-    const bounded = (text: string): string =>
-      text.slice(0, BROWSER_DIALOG_MESSAGE_MAX_CHARS);
     const shown = this.send(
       lifecycleWindowId,
       RunnerHostEvent.browserViewPagePromptChange,
@@ -38,8 +36,9 @@ export class BrowserViewPagePrompts {
         kind: "opened",
         registrationId,
         promptId,
-        message: bounded(dialog.message),
-        defaultValue: bounded(dialog.defaultPrompt),
+        message: dialog.message.slice(0, BROWSER_DIALOG_MESSAGE_MAX_CHARS),
+        // Whole: OK on an untouched field answers with the page's own text.
+        defaultValue: dialog.defaultPrompt,
       },
     );
     if (!shown) throw new Error("no window to show the prompt in");

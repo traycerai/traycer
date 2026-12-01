@@ -381,6 +381,7 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
               key={dialog.generation}
               dialog={dialog}
               sheet={coarsePointer}
+              acceptOnEnter={false}
               promptAnswerMaxChars={promptAnswerMaxChars}
               onRespond={session.respondToDialog}
             />

@@ -41,6 +41,14 @@ export function isDialogEventSource(value: object): value is DialogEventSource {
   );
 }
 
+/** WebContents whose dialogs a relay presents, prompts included. */
+const relayedSources = new WeakSet<object>();
+
+/** Whether a page's `prompt()` in `sender` has a relay to show it. */
+export function relaysPagePrompts(sender: object): boolean {
+  return relayedSources.has(sender);
+}
+
 export type RelayedDialogType = "alert" | "confirm" | "prompt";
 
 export interface RelayedDialog {
@@ -182,13 +190,23 @@ export class NativeDialogRelay {
     this.source.removeListener(RUN_DIALOG_EVENT, builtin);
     this.source.on(RUN_DIALOG_EVENT, this.onRunDialog);
     this.source.on(CANCEL_DIALOGS_EVENT, this.onCancelDialogs);
+    relayedSources.add(this.source);
     return true;
   }
 
-  /** Answers whether the host now names the owner of this guest's dialogs. */
+  /**
+   * Answers whether the host now names the owner of this guest's dialogs. A
+   * prompt already open on the desktop is reported too, so that it can move
+   * to a remote device that takes control.
+   */
   engage(): boolean {
-    if (!this.engaged) this.engaged = this.install();
-    return this.engaged;
+    if (this.engaged) return true;
+    this.engaged = this.install();
+    if (!this.engaged) return false;
+    for (const held of Array.from(this.held.values())) {
+      if (held.dialog.type === "prompt") this.port.opened(held.dialog);
+    }
+    return true;
   }
 
   /** No remote viewer is left: open dialogs come to the desktop. */
@@ -207,10 +225,15 @@ export class NativeDialogRelay {
       this.presentOnDesktop(held);
       return;
     }
-    // A box already on screen stays: taking a shown dialog away from the
-    // person in front of it is not the host's call.
-    if (held.stage !== "awaiting-owner") return;
+    // A system box already on screen stays: taking a shown dialog away from
+    // the person in front of it is not the host's call. A prompt's card is
+    // the app's own and goes to whoever controls the tab.
+    if (held.stage === "remote") return;
+    if (held.stage !== "awaiting-owner" && held.dialog.type !== "prompt")
+      return;
     this.clearTimer(held);
+    held.presentation?.abort();
+    held.presentation = null;
     held.stage = "remote";
     this.syncRemoteHeld();
   }
