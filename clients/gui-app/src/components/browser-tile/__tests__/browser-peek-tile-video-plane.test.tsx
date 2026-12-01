@@ -243,6 +243,20 @@ function emitCaptureMode(mode: "jpeg" | "video"): void {
   });
 }
 
+function emitRttProbe(probeId: number): void {
+  act(() => {
+    liveStream().emit(
+      {
+        kind: "rttProbe",
+        hasBinaryPayload: false,
+        probeId,
+        controlPlaneRttMs: null,
+      },
+      null,
+    );
+  });
+}
+
 async function offer(
   negotiationId: number,
   videoMode: "video" | null,
@@ -364,6 +378,22 @@ function decodeFrame(video: HTMLVideoElement): void {
   // fallback is what carries liveness here.
   act(() => {
     fireEvent.timeUpdate(video);
+  });
+}
+
+function presentQueuedVideoFrame(
+  callbacks: readonly QueuedVideoFrame[],
+  video: HTMLVideoElement,
+  now: number,
+): void {
+  const frame = callbacks.findLast(
+    (queued) => queued.source === video.srcObject,
+  );
+  if (frame === undefined) {
+    throw new Error("expected a queued frame callback for the active stream");
+  }
+  act(() => {
+    frame.callback(now, TEST_VIDEO_FRAME_METADATA);
   });
 }
 
@@ -670,6 +700,144 @@ describe("BrowserPeekTile video plane", () => {
     expect(screen.getByText("Live")).toBeTruthy();
     expect(screen.queryByText("Stale")).toBeNull();
     expect(planeStates(liveStream())).toHaveLength(1);
+  });
+
+  it("stays Live for a static video while host RTT probes continue", async () => {
+    vi.useFakeTimers();
+    renderTile();
+    const stream = liveStream();
+    await offer(1, "video");
+    const video = attachTrack(0);
+    decodeFrame(video);
+    emitRttProbe(1);
+
+    for (const probeId of [2, 3, 4, 5, 6, 7]) {
+      act(() => {
+        vi.advanceTimersByTime(10_000);
+      });
+      emitRttProbe(probeId);
+      expect(screen.getByText("Live")).toBeTruthy();
+      expect(screen.queryByText("Stale")).toBeNull();
+    }
+
+    expect(screen.getByTestId("browser-screencast-video")).toBe(video);
+    expect(video.className).not.toContain("opacity-0");
+    expect(planeStates(stream)).toHaveLength(1);
+    expect(peers[0]?.closed).toBe(false);
+  });
+
+  it("marks a video stream stale after host RTT probes stop without ending the peer", async () => {
+    vi.useFakeTimers();
+    renderTile();
+    const stream = liveStream();
+    await offer(1, "video");
+    const video = attachTrack(0);
+    decodeFrame(video);
+    emitRttProbe(1);
+
+    act(() => {
+      vi.advanceTimersByTime(14_999);
+    });
+    expect(screen.getByText("Live")).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+
+    expect(screen.getByText("Stale")).toBeTruthy();
+    expect(
+      screen.getByText("Reconnecting to the screencast stream."),
+    ).toBeTruthy();
+    expect(screen.getByTestId("browser-screencast-video")).toBe(video);
+    expect(video.className).not.toContain("opacity-0");
+    expect(peers[0]?.closed).toBe(false);
+    expect(planeStates(stream)).toEqual([
+      {
+        kind: "videoPlaneState",
+        hasBinaryPayload: false,
+        negotiationId: 1,
+        state: "live",
+        reason: null,
+        detail: null,
+      },
+    ]);
+  });
+
+  it("keeps video stale after an RTT probe until its next decoded frame", async () => {
+    vi.useFakeTimers();
+    const callbacks = installQueuedVideoFrameCallbacks();
+    renderTile();
+    const stream = liveStream();
+    await offer(1, "video");
+    const video = attachTrack(0);
+    presentQueuedVideoFrame(callbacks, video, 40);
+    emitRttProbe(1);
+
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(screen.getByText("Stale")).toBeTruthy();
+
+    emitRttProbe(2);
+    expect(screen.getByText("Stale")).toBeTruthy();
+    expect(
+      screen.getByText("Reconnecting to the screencast stream."),
+    ).toBeTruthy();
+    expect(planeStates(stream)).toHaveLength(1);
+    expect(peers[0]?.closed).toBe(false);
+
+    presentQueuedVideoFrame(callbacks, video, 15_100);
+
+    expect(screen.getByText("Live")).toBeTruthy();
+    expect(screen.queryByText("Stale")).toBeNull();
+    expect(
+      screen.queryByText("Reconnecting to the screencast stream."),
+    ).toBeNull();
+    expect(screen.getByTestId("browser-screencast-video")).toBe(video);
+    expect(peers[0]?.closed).toBe(false);
+  });
+
+  it("keeps JPEG stale after an RTT probe until its next image loads", () => {
+    vi.useFakeTimers();
+    renderTile();
+    const stream = liveStream();
+    paintJpeg(1, [1, 2, 3]);
+    const initialImage = screencastImage();
+    if (initialImage === null) throw new Error("expected the initial JPEG");
+    markImageComplete(initialImage);
+    fireEvent.load(initialImage);
+    emitRttProbe(1);
+
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(screen.getByText("Stale")).toBeTruthy();
+
+    emitRttProbe(2);
+    expect(screen.getByText("Stale")).toBeTruthy();
+    expect(
+      screen.getByText("Reconnecting to the screencast stream."),
+    ).toBeTruthy();
+
+    fireEvent.load(initialImage);
+    expect(screen.getByText("Stale")).toBeTruthy();
+
+    act(() => {
+      jpegFrame(2, [4, 5, 6]);
+    });
+    const renewedImage = screencastImage();
+    if (renewedImage === null) throw new Error("expected the renewed JPEG");
+    expect(screen.getByText("Stale")).toBeTruthy();
+    markImageComplete(renewedImage);
+    fireEvent.load(renewedImage);
+
+    expect(screen.getByText("Live")).toBeTruthy();
+    expect(screen.queryByText("Stale")).toBeNull();
+    expect(
+      screen.queryByText("Reconnecting to the screencast stream."),
+    ).toBeNull();
+    expect(renewedImage.hidden).toBe(false);
+    expect(planeStates(stream)).toEqual([]);
   });
 
   it("falls back when a connected video track ends after presenting its picture", async () => {
