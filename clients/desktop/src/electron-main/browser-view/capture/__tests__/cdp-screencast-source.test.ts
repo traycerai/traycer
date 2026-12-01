@@ -1283,6 +1283,54 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
+  it("waits past stamp precision before treating a frame as post-scroll", async () => {
+    vi.useFakeTimers();
+    const timeMs = 1_000_000;
+    vi.setSystemTime(new Date(timeMs));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+
+    h.frame(timeMs / 1_000);
+    expect(h.source.newestViewGeneration()).toBe(0);
+    h.source.guestScrolled(false);
+    expect(h.source.newestViewGeneration()).toBeNull();
+
+    h.frame(timeMs / 1_000 + 0.0005);
+    expect(h.source.newestViewGeneration()).toBeNull();
+
+    vi.setSystemTime(new Date(timeMs + 20));
+    h.frame((timeMs + 20) / 1_000);
+    expect(h.source.newestViewGeneration()).not.toBeNull();
+    h.source.stop();
+  });
+
+  it("replaces the cast at gesture end and trusts its first unstamped frame", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(1_000_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    const oldSession = h.debuggerPort.cast();
+    h.frame(1_000);
+    expect(h.frames).toHaveLength(1);
+
+    h.source.guestScrolled(true);
+    await h.debuggerPort.waitForStarts(2);
+    const newSession = h.debuggerPort.cast();
+    expect(newSession).not.toBe(oldSession);
+    expect(h.debuggerPort.commands).toContainEqual({
+      method: "Target.detachFromTarget",
+      params: { sessionId: oldSession },
+      sessionId: undefined,
+    });
+
+    h.frameOn(oldSession, 1_000.02);
+    expect(h.frames).toHaveLength(1);
+    h.frame(undefined);
+    expect(h.frames).toHaveLength(2);
+    expect(h.source.newestViewGeneration()).not.toBeNull();
+    h.source.stop();
+  });
+
   it("starts a fresh recovery fence when another block interrupts the first", async () => {
     vi.useFakeTimers();
     const h = setup({});

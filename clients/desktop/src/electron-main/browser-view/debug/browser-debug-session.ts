@@ -84,12 +84,15 @@ export class BrowserDebugSession {
    * off the page; the next enable puts it back.
    */
   private deviceMetricsOverride: Record<string, unknown> | null = null;
+  /** Sets of the override issued so far, numbered from 1 in issue order. */
+  private deviceMetricsSetsIssued = 0;
   /**
-   * Counts each set of the override issued and each time it is forgotten. A
-   * set's answer is recorded only if nothing was counted after it: Chromium
-   * applies one client's commands in issue order.
+   * A set that succeeds is recorded only if it was issued after this one:
+   * the newest recorded, or the newest issued when the override was last
+   * forgotten. Chromium applies one client's commands in issue order, and a
+   * set it refused changed nothing.
    */
-  private deviceMetricsWrites = 0;
+  private deviceMetricsRecordAfter = 0;
   private readonly renewedListeners = new Set<(attached: boolean) => void>();
 
   constructor(options: BrowserDebugSessionOptions) {
@@ -312,17 +315,18 @@ export class BrowserDebugSession {
             }
             const refused = refusal();
             if (refused !== null) throw new Error(refused);
-            const recorded =
-              method === SET_DEVICE_METRICS && route.sessionId === null;
-            if (recorded) this.deviceMetricsWrites += 1;
-            const write = this.deviceMetricsWrites;
+            const issued =
+              method === SET_DEVICE_METRICS && route.sessionId === null
+                ? (this.deviceMetricsSetsIssued += 1)
+                : null;
             const sent = await this.webContents.debugger.sendCommand(
               method,
               params,
               route.sessionId ?? undefined,
             );
-            if (recorded && write === this.deviceMetricsWrites) {
+            if (issued !== null && issued > this.deviceMetricsRecordAfter) {
               this.deviceMetricsOverride = params;
+              this.deviceMetricsRecordAfter = issued;
             }
             return sent;
           }),
@@ -690,7 +694,7 @@ export class BrowserDebugSession {
   /** No set issued before this is recorded when it is answered. */
   private forgetDeviceMetricsOverride(): void {
     this.deviceMetricsOverride = null;
-    this.deviceMetricsWrites += 1;
+    this.deviceMetricsRecordAfter = this.deviceMetricsSetsIssued;
   }
 
   private resetDetachedState(): void {

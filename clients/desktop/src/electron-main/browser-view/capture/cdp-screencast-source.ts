@@ -188,9 +188,11 @@ interface DocumentFence {
  *   clock is not a step, but may be the page's last paint, so it waits for
  *   the same restart.
  * - A scroll or pinch moves the page under the newest frame, so that
- *   frame's view no longer maps input until a frame stamped after the
- *   gesture shows the page where it went; the gesture's end restarts the
- *   screencast, since a page that did not move sends no frame on its own.
+ *   frame's view no longer maps input until a frame stamped later than the
+ *   gesture, by more than the precision, shows the page where it went. The
+ *   gesture's end moves the screencast to a fresh session, whose frames all
+ *   show where the page went, and whose start sends one even for a page
+ *   that did not move.
  *
  * Every frame carries a navigation generation, and no two frames with the
  * same one show different top-level documents. Chromium's paint holding is
@@ -274,7 +276,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
   } | null = null;
   /**
    * When (wall seconds) a scroll or pinch last moved the page, until a frame
-   * stamped later shows it.
+   * shows it.
    */
   private movedAtSeconds: number | null = null;
   /** Each frame gets its own value: a navigation or a fence can still change the document. */
@@ -391,7 +393,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
     if (this.stopped) return;
     if (this.view !== null) this.view = { ...this.view, current: false };
     this.movedAtSeconds = this.readWallSeconds();
-    if (ended) this.restartScreencast();
+    if (ended) this.replaceCast();
   }
 
   stop(): void {
@@ -928,8 +930,11 @@ export class CdpScreencastSource implements NativeCaptureSource {
     if (width < 1 || height < 1) return;
     const navigationGeneration = this.stampNavigation();
     const moved = this.movedAtSeconds;
-    // An unstamped frame cannot show that it was taken after the move.
-    const showsMove = moved === null || (stamp !== null && stamp >= moved);
+    // An unstamped frame cannot show that it was taken after the move, nor
+    // can a stamp within the precision of the move's whole millisecond.
+    const showsMove =
+      moved === null ||
+      (stamp !== null && stamp > moved + STAMP_PRECISION_SECONDS);
     if (showsMove) this.movedAtSeconds = null;
     this.sink?.frame({
       jpeg: Buffer.from(data, "base64"),

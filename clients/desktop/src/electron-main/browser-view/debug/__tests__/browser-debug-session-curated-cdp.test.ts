@@ -447,6 +447,64 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     lease.release();
   });
 
+  it("replays an older set that succeeds after a newer set fails", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    browserDebugger.deferResponse("Emulation.setDeviceMetricsOverride", undefined);
+    const sentA = metricsSetSent(browserDebugger);
+    const settingA = harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
+    await sentA;
+
+    const metricsB = { ...DEVICE_METRICS, width: 412 };
+    browserDebugger.failures.set(
+      "Emulation.setDeviceMetricsOverride",
+      new Error("newer metrics set failed"),
+    );
+    const sentB = metricsSetSent(browserDebugger);
+    const settingB = harness.session.dispatch(ROOT_TARGET, metricsB);
+    await sentB;
+    browserDebugger.failures.delete("Emulation.setDeviceMetricsOverride");
+    await expect(settingB).resolves.toMatchObject({
+      kind: "cdpSetDeviceMetricsOverride",
+      ok: false,
+    });
+
+    browserDebugger.resolveResponse(
+      "Emulation.setDeviceMetricsOverride",
+      undefined,
+      {},
+    );
+    await expect(settingA).resolves.toEqual({
+      kind: "cdpSetDeviceMetricsOverride",
+      ok: true,
+    });
+
+    const renewalStart = browserDebugger.commands.length;
+    harness.session.renewAttachment();
+    await lease.ready();
+    expect(
+      browserDebugger.commands
+        .slice(renewalStart)
+        .filter(
+          (command) => command.method === "Emulation.setDeviceMetricsOverride",
+        ),
+    ).toEqual([
+      {
+        method: "Emulation.setDeviceMetricsOverride",
+        params: {
+          width: 390,
+          height: 844,
+          deviceScaleFactor: 2,
+          mobile: true,
+        },
+        sessionId: undefined,
+      },
+    ]);
+    lease.release();
+  });
+
   it("does not replay a metrics set answered after the last lease is released", async () => {
     const harness = createHarness();
     const browserDebugger = harness.webContents.debugger;

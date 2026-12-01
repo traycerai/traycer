@@ -234,6 +234,7 @@ class FakeDebugger implements BrowserViewDebugger {
     readonly params: Record<string, unknown>;
     readonly sessionId: string | undefined;
   }> = [];
+  private readonly commandWaiters: Array<() => void> = [];
   readonly passwordSelectors = new Set<string>();
   private readonly events = new EventEmitter();
 
@@ -266,6 +267,7 @@ class FakeDebugger implements BrowserViewDebugger {
   ): Promise<unknown> {
     this.lifecycle.push(method);
     this.commands.push({ method, params: commandParams, sessionId });
+    this.changed();
     if (this.deferCommands || this.deferredMethod === method) {
       return new Promise((resolve) => {
         if (this.deferCommands) this.commandResolvers.push(resolve);
@@ -375,6 +377,16 @@ class FakeDebugger implements BrowserViewDebugger {
     sessionId: string | undefined,
   ): void {
     this.events.emit("message", {}, method, params, sessionId);
+  }
+
+  async until(predicate: () => boolean): Promise<void> {
+    while (!predicate()) {
+      await new Promise<void>((resolve) => this.commandWaiters.push(resolve));
+    }
+  }
+
+  private changed(): void {
+    for (const resolve of this.commandWaiters.splice(0)) resolve();
   }
 
   emitDetach(reason: string): void {
@@ -1633,6 +1645,10 @@ describe("BrowserViewManager native tab lifecycle", () => {
   });
 
   it("invalidates a frame under guest scroll until a post-scroll frame arrives", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const timeMs = 1_000_000;
+    vi.setSystemTime(new Date(timeMs));
+    try {
     const harness = createHarness();
     const { capability, view } = await attachNativeTab(
       harness,
@@ -1642,18 +1658,32 @@ describe("BrowserViewManager native tab lifecycle", () => {
     );
     const source = harness.manager.createNativeCaptureSource(capability);
     if (source === null) throw new Error("expected native capture source");
+    let attachedCastCount = 0;
+    const sendCommand = view.debugger.sendCommand.bind(view.debugger);
+    vi.spyOn(view.debugger, "sendCommand").mockImplementation(
+      (method, params, sessionId) => {
+        if (method === "Target.attachToTarget") {
+          attachedCastCount += 1;
+          return Promise.resolve({ sessionId: `capture-${attachedCastCount}` });
+        }
+        return sendCommand(method, params, sessionId);
+      },
+    );
     source.start(
       { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
       { frame: () => undefined, drawState: () => undefined, failed: () => undefined },
     );
-    await vi.waitFor(() =>
-      expect(
+    await view.debugger.until(
+      () =>
         view.debugger.commands.filter(
           (command) => command.method === "Page.startScreencast",
-        ),
-      ).toHaveLength(1),
+        ).length === 1,
     );
-    const frame = (timestamp: number): void => {
+    const initialCast = view.debugger.commands.findLast(
+      (command) => command.method === "Page.startScreencast",
+    )?.sessionId;
+    if (initialCast === undefined) throw new Error("expected cast session");
+    const frame = (sessionId: string, timestamp: number | undefined): void => {
       view.debugger.emitMessage(
         "Page.screencastFrame",
         {
@@ -1666,45 +1696,67 @@ describe("BrowserViewManager native tab lifecycle", () => {
             deviceHeight: 500,
             scrollOffsetX: 0,
             scrollOffsetY: 0,
-            timestamp,
+            ...(timestamp === undefined ? {} : { timestamp }),
           },
         },
-        "capture",
+        sessionId,
       );
     };
 
-    // Older than the scroll by more than the delayed encode below.
-    frame(Date.now() / 1_000 - 2);
+    frame(initialCast, timeMs / 1_000);
     expect(source.newestViewGeneration()).toBe(0);
     view.emit("input-event", {}, { type: "gestureScrollBegin" });
     expect(source.newestViewGeneration()).toBeNull();
     view.emit("input-event", {}, { type: "gestureScrollUpdate" });
     expect(source.newestViewGeneration()).toBeNull();
-    // Taken before the scroll, after the newest frame: it goes out, but
-    // shows the page where it was.
-    frame(Date.now() / 1_000 - 1);
+    frame(initialCast, timeMs / 1_000);
     expect(source.newestViewGeneration()).toBeNull();
-    frame(Date.now() / 1_000);
+    vi.setSystemTime(new Date(timeMs + 20));
+    frame(initialCast, (timeMs + 20) / 1_000);
     const afterScroll = source.newestViewGeneration();
     expect(afterScroll).not.toBeNull();
     expect(afterScroll).not.toBe(0);
     view.emit("input-event", {}, { type: "gesturePinchUpdate" });
     expect(source.newestViewGeneration()).toBeNull();
-    const startsBeforeEnd = view.debugger.commands.filter(
-      (command) => command.method === "Page.startScreencast",
-    ).length;
+    const attachCountBeforeEnd = attachedCastCount;
+    const commandCountBeforeEnd = view.debugger.commands.length;
     view.emit("input-event", {}, { type: "gestureScrollEnd" });
     expect(source.newestViewGeneration()).toBeNull();
-    await vi.waitFor(() =>
-      expect(
+    await view.debugger.until(
+      () =>
         view.debugger.commands.filter(
           (command) => command.method === "Page.startScreencast",
-        ),
-      ).toHaveLength(startsBeforeEnd + 1),
+        ).length === 2,
     );
-    frame(Date.now() / 1_000);
+    const newCast = view.debugger.commands.findLast(
+      (command) => command.method === "Page.startScreencast",
+    )?.sessionId;
+    if (newCast === undefined) throw new Error("expected restarted cast session");
+    expect(attachedCastCount).toBe(attachCountBeforeEnd + 1);
+    expect(newCast).not.toBe(initialCast);
+    expect(
+      view.debugger.commands
+        .slice(commandCountBeforeEnd)
+        .some(
+          (command) =>
+            command.method === "Target.detachFromTarget" &&
+            command.params.sessionId === initialCast,
+        ),
+    ).toBe(true);
+    expect(
+      view.debugger.commands
+        .slice(commandCountBeforeEnd)
+        .some((command) => command.method === "Page.stopScreencast"),
+    ).toBe(false);
+    frame(initialCast, (timeMs + 20) / 1_000);
+    expect(source.newestViewGeneration()).toBeNull();
+    // The fresh session's frame shows the page where the gesture left it.
+    frame(newCast, (timeMs + 20) / 1_000);
     expect(source.newestViewGeneration()).not.toBeNull();
     source.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps the view generation for frames without a scroll gesture", async () => {
