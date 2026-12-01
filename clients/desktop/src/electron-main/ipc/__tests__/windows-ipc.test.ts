@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopStateStore } from "../../windows/desktop-state-store";
@@ -768,6 +768,41 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       ]);
     } finally {
       bridge.dispose();
+    }
+  });
+
+  it("answers a window's change while the state file cannot be read, without throwing", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "traycer-unreadable-"));
+    const filePath = join(directory, "desktop-windows.json");
+    // A folder where the file belongs: every read of it fails.
+    await mkdir(filePath);
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const registry = new FakeWindowRegistry();
+    registry.add("window-a", 101, buildWindow());
+    const perWindowState = new PerWindowState(store);
+    const { bridge } = await buildBridgeWithState(registry, perWindowState);
+    bridge.install();
+    try {
+      const update = ipcMainState.handlers.get(
+        RunnerHostInvoke.perWindowStateUpdate,
+      );
+      if (update === undefined) throw new Error("update handler missing");
+      for (const draftId of ["draft-a", "draft-b"]) {
+        await expect(
+          Promise.resolve(
+            update(sender(101), { landingDrafts: [buildDraft(draftId)] }),
+          ),
+        ).resolves.toMatchObject({ unwritten: true });
+      }
+      // Kept for when the file reads.
+      expect(perWindowState.get("window-a").landingDrafts).toMatchObject([
+        { id: "draft-b" },
+      ]);
+    } finally {
+      bridge.dispose();
+      await rm(directory, { recursive: true, force: true });
     }
   });
 

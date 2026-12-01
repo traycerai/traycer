@@ -16,6 +16,7 @@ const faults = vi.hoisted(() => ({
   tempOpenFailures: 0,
   readFailures: 0,
   tempOpens: 0,
+  reads: 0,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -31,6 +32,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     return actual.open(path, ...rest);
   };
   const readFileWithFaults = ((path: string, options: "utf8") => {
+    if (String(path).endsWith("desktop-windows.json")) faults.reads += 1;
     if (
       String(path).endsWith("desktop-windows.json") &&
       faults.readFailures > 0
@@ -104,6 +106,7 @@ beforeEach(async () => {
   faults.tempOpenFailures = 0;
   faults.readFailures = 0;
   faults.tempOpens = 0;
+  faults.reads = 0;
   tempDir = await mkdtemp(join(tmpdir(), "traycer-desktop-state-store-"));
   filePath = join(tempDir, "desktop-windows.json");
   logger.warn.mockClear();
@@ -301,6 +304,45 @@ describe("DesktopStateStore with a file it could not read", () => {
 
     await store.flush();
     expect(await reopenedNames(filePath)).toEqual({ "window-b": "Bravo" });
+  });
+
+  it("rereads an unreadable file once per retry, not once per change, and keeps every change for when it reads", async () => {
+    const seeded = new DesktopStateStore({ filePath, logger });
+    await seeded.load();
+    await afterBatch(
+      seeded.setWindowSnapshot("window-a", snapshotWithTab("tab-a", "Alpha")),
+    );
+
+    faults.readFailures = Number.MAX_SAFE_INTEGER;
+    faults.reads = 0;
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    logger.error.mockClear();
+    // A burst: a change every batch for three seconds.
+    const answers: Promise<void>[] = [];
+    for (let index = 0; index < 30; index += 1) {
+      const answer = store.setWindowSnapshot(
+        "window-b",
+        snapshotWithTab("tab-b", `Bravo ${index}`),
+      );
+      answer.catch(() => undefined);
+      answers.push(answer);
+      await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS);
+    }
+    const settled = await Promise.allSettled(answers);
+    expect(settled.every(({ status }) => status === "rejected")).toBe(true);
+    // The load, the first write, and the retry one second later.
+    expect(faults.reads).toBe(3);
+    expect(logger.error).toHaveBeenCalledTimes(1);
+
+    faults.readFailures = 0;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(faults.reads).toBe(4);
+    await store.flush();
+    expect(await reopenedNames(filePath)).toEqual({
+      "window-a": "Alpha",
+      "window-b": "Bravo 29",
+    });
   });
 
   it("sets an unparsable file aside and starts from no windows", async () => {

@@ -26,6 +26,19 @@ const DESKTOP_STATE_VERSION = 2;
 const RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 30_000];
 /** Changes within one batch share one write: at most ten writes a second. */
 const WRITE_BATCH_MS = 100;
+/** While the file cannot be read, one line per this many failed rereads. */
+const STILL_UNREADABLE_LOG_EVERY = 10;
+
+/**
+ * The state file exists but cannot be read, so nothing is written over it.
+ * The change is kept and written once a reread succeeds.
+ */
+export class DesktopStateFileUnreadableError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "DesktopStateFileUnreadableError";
+  }
+}
 
 interface DesktopStateStoreLogger {
   warn(message: string, meta: unknown): void;
@@ -133,6 +146,12 @@ export class DesktopStateStore {
   private batchTimer: NodeJS.Timeout | null = null;
   private retryTimer: NodeJS.Timeout | null = null;
   private retryAttempt = 0;
+  /**
+   * The last reread of an unreadable file failed. Its retry chain owns every
+   * attempt: a change made meanwhile is kept and refused at once, so a burst
+   * of changes rereads the file once per retry, not once per change.
+   */
+  private unreadable: DesktopStateFileUnreadableError | null = null;
   private tmpCounter = 0;
 
   constructor(options: DesktopStateStoreOptions) {
@@ -326,6 +345,8 @@ export class DesktopStateStore {
   /** Answer once a write that holds every change so far is on disk. */
   private scheduleWrite(): Promise<void> {
     this.dirty = true;
+    if (this.unreadable !== null && this.retryTimer !== null)
+      return Promise.reject(this.unreadable);
     const waiter = Promise.withResolvers<void>();
     this.queued.push(waiter);
     this.startBatch();
@@ -353,11 +374,14 @@ export class DesktopStateStore {
     this.inFlight = this.persist().then(
       () => {
         this.retryAttempt = 0;
+        this.unreadable = null;
         for (const waiter of waiters) waiter.resolve();
         this.publishDurableSnapshots(publications);
       },
       (err: unknown) => {
         this.dirty = true;
+        this.unreadable =
+          err instanceof DesktopStateFileUnreadableError ? err : null;
         if (this.retryAttempt === 0) {
           this.logger.error(
             "[desktop-state] could not save the state file; will retry",
@@ -365,6 +389,14 @@ export class DesktopStateStore {
               err,
               filePath: this.filePath,
             },
+          );
+        } else if (
+          this.unreadable !== null &&
+          this.retryAttempt % STILL_UNREADABLE_LOG_EVERY === 0
+        ) {
+          this.logger.error(
+            "[desktop-state] still cannot read the state file; keeping this launch's changes",
+            { attempts: this.retryAttempt, filePath: this.filePath },
           );
         }
         this.scheduleRetry();
@@ -461,7 +493,7 @@ export class DesktopStateStore {
         authoritative = false;
         break;
       case "error":
-        throw read.error;
+        throw new DesktopStateFileUnreadableError(read.error);
     }
     const windows: Record<string, PerWindowSnapshot> = { ...disk.windows };
     for (const [windowId, snapshot] of changes.windows) {
