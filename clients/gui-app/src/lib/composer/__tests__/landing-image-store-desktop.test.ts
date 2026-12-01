@@ -5,89 +5,18 @@
  * fake-indexeddb factory, replaced to stand for Chromium losing it.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  DraftImagePrepare,
-  DraftImagePrepareReply,
-  DraftImageSettled,
-  DraftImagesBridge,
-} from "@traycer-clients/shared/platform/draft-images";
 import {
   installFreshIndexedDb,
   rawPut,
 } from "@/lib/composer/__tests__/fake-idb";
 import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import {
+  fakeDraftImagesMain,
+  installDesktopDraftImages,
+  type FakeDraftImagesMain,
+} from "@/lib/composer/__tests__/fake-draft-images-main";
 
-interface FakeMain {
-  readonly bridge: DraftImagesBridge;
-  readonly blobs: Map<string, Uint8Array>;
-  readonly imported: Set<string>;
-  readonly answers: DraftImagePrepareReply[];
-  prepare(prepare: DraftImagePrepare): void;
-  settle(settled: DraftImageSettled): void;
-}
-
-function fakeMain(): FakeMain {
-  const blobs = new Map<string, Uint8Array>();
-  const imported = new Set<string>();
-  const answers: DraftImagePrepareReply[] = [];
-  const prepareHandlers: Array<(prepare: DraftImagePrepare) => void> = [];
-  const settledHandlers: Array<(settled: DraftImageSettled) => void> = [];
-  const none = { dispose: () => undefined };
-  return {
-    blobs,
-    imported,
-    answers,
-    prepare: (prepare) => {
-      for (const handler of prepareHandlers) handler(prepare);
-    },
-    settle: (settled) => {
-      for (const handler of settledHandlers) handler(settled);
-    },
-    bridge: {
-      put: (hash, bytes) => {
-        blobs.set(hash, new Uint8Array(bytes));
-        return Promise.resolve();
-      },
-      get: (hash) => Promise.resolve(blobs.get(hash) ?? null),
-      list: () =>
-        Promise.resolve(
-          [...blobs].map(([hash, bytes]) => ({ hash, size: bytes.byteLength })),
-        ),
-      importedPartitions: () => Promise.resolve([...imported]),
-      markImported: (partition) => {
-        imported.add(partition);
-        return Promise.resolve();
-      },
-      clear: () => {
-        blobs.clear();
-        imported.clear();
-        return Promise.resolve();
-      },
-      collect: () => Promise.resolve(),
-      onPrepare: (handler) => {
-        prepareHandlers.push(handler);
-        return none;
-      },
-      answer: (reply) => {
-        answers.push(reply);
-      },
-      onSettled: (handler) => {
-        settledHandlers.push(handler);
-        return none;
-      },
-      onCleared: () => none,
-    },
-  };
-}
-
-let main: FakeMain;
-
-function installDesktop(): void {
-  Reflect.set(globalThis, "runnerHost", {
-    windows: { windowId: "window-1" },
-    draftImages: main.bridge,
-  });
-}
+let main: FakeDraftImagesMain;
 
 async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
@@ -111,8 +40,8 @@ async function freshStore(): Promise<
 
 beforeEach(() => {
   installFreshIndexedDb();
-  main = fakeMain();
-  installDesktop();
+  main = fakeDraftImagesMain();
+  installDesktopDraftImages(main);
 });
 
 describe("desktop draft images", () => {
@@ -220,6 +149,26 @@ describe("desktop draft images", () => {
     expect(names).toEqual([
       "traycer-gui-app:draft-move:draft-1:landing-images",
     ]);
+  });
+
+  it("keeps a candidate absent when a read sent before the pass answers during it", async () => {
+    const hash = await sha256Hex(imageBytes("rendered"));
+    main.blobs.set(hash, imageBytes("rendered"));
+    const store = await freshStore();
+    await import("@/lib/composer/landing-image-gc");
+    let answerRead = (): void => undefined;
+    main.readGate = new Promise((resolve) => {
+      answerRead = resolve;
+    });
+    const read = store.getImageBytes(hash);
+
+    main.prepare({ id: 1, candidates: [hash] });
+    answerRead();
+    expect(await read).toEqual(imageBytes("rendered"));
+
+    expect(store.hasLandingImageBytes(hash)).toBe(false);
+    main.settle({ id: 1, collected: [] });
+    expect(store.hasLandingImageBytes(hash)).toBe(true);
   });
 
   it("roots a hash a holder registered before it writes the node naming it", async () => {

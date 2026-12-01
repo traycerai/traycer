@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DraftImageStore,
   hexHashesIn,
+  type DraftImagePollAnswer,
   type DraftImageRootPoll,
 } from "../draft-image-store";
 
@@ -30,7 +31,11 @@ async function openStore(
   return store;
 }
 
-const rootsNothing: DraftImageRootPoll = () => Promise.resolve(new Set());
+function answered(rooted: readonly string[]): DraftImagePollAnswer {
+  return { rooted: new Set(rooted), current: () => true };
+}
+
+const rootsNothing: DraftImageRootPoll = () => Promise.resolve(answered([]));
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "draft-images-"));
@@ -85,7 +90,7 @@ describe("DraftImageStore", () => {
 
     const outcome = await store.collect((candidates) => {
       expect([...candidates].sort()).toEqual([live.hash, orphan.hash].sort());
-      return Promise.resolve(new Set([live.hash]));
+      return Promise.resolve(answered([live.hash]));
     });
 
     expect(outcome).toEqual({ kind: "collected", hashes: [orphan.hash] });
@@ -127,7 +132,7 @@ describe("DraftImageStore", () => {
 
     const outcome = await store.collect(async () => {
       await store.get(orphan.hash);
-      return new Set();
+      return answered([]);
     });
 
     expect(outcome).toEqual({ kind: "collected", hashes: [] });
@@ -144,12 +149,36 @@ describe("DraftImageStore", () => {
       // Answered, and read in the same turn: the read is in flight when the
       // decision starts renaming.
       read = store.get(orphan.hash);
-      return Promise.resolve(new Set());
+      return Promise.resolve(answered([]));
     });
 
     expect(outcome).toEqual({ kind: "collected", hashes: [] });
     expect(await read).toEqual(Buffer.from(orphan.bytes));
     expect(await readdir(directory)).toEqual([orphan.hash]);
+  });
+
+  it("stops deciding once a document it did not ask appears", async () => {
+    const first = image("first");
+    const second = image("second");
+    const store = await openStore(noRoots);
+    await store.put(first.hash, first.bytes);
+    await store.put(second.hash, second.bytes);
+    let decisions = 0;
+
+    const outcome = await store.collect(() =>
+      Promise.resolve({
+        rooted: new Set<string>(),
+        // A window registers after the first rename.
+        current: () => {
+          decisions += 1;
+          return decisions === 1;
+        },
+      }),
+    );
+
+    expect(outcome.kind).toBe("collected");
+    expect(outcome.kind === "collected" && outcome.hashes.length).toBe(1);
+    expect(await store.list()).toHaveLength(1);
   });
 
   it("decides nothing for a pass a clear overtook", async () => {
@@ -160,7 +189,7 @@ describe("DraftImageStore", () => {
     const outcome = await store.collect(async () => {
       await store.clear();
       await store.put(orphan.hash, orphan.bytes);
-      return new Set();
+      return answered([]);
     });
 
     expect(outcome).toEqual({ kind: "held", reason: "cleared" });
