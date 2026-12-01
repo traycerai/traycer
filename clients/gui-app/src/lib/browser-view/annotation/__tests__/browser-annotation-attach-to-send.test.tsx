@@ -81,6 +81,7 @@ function fakeEditor(content: JsonContent): ComposerPromptEditorHandle {
     clear: () => undefined,
     setContent: () => undefined,
     syncContent: () => undefined,
+    resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,
     insertImageAttachments: () => undefined,

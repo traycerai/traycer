@@ -208,6 +208,8 @@ vi.mock(
         instance.setContent(content, selection),
       syncContent: (content, selection) =>
         instance.syncContent(content, selection),
+      resetContent: (content, selection) =>
+        instance.resetContent(content, selection),
       insertFileAttachment: (attrs) => instance.insertFileAttachment(attrs),
       settleFileAttachment: (id, settlement) =>
         instance.settleFileAttachment(id, settlement),

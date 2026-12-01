@@ -43,6 +43,7 @@ export interface FakeComposerPromptEditorHandleResult {
   readonly handle: ComposerPromptEditorHandle;
   readonly setContent: Mock<ContentMutator>;
   readonly syncContent: Mock<ContentMutator>;
+  readonly resetContent: Mock<ContentMutator>;
   readonly markReady: (ready: boolean) => void;
   readonly setReady: (ready: boolean) => void;
   readonly getContent: () => JsonContent;
@@ -53,7 +54,7 @@ export interface FakeComposerPromptEditorHandleResult {
   readonly setContents: Array<{
     content: JsonContent;
     selection: FakeEditorSelection | null;
-    mode: "set" | "sync";
+    mode: "set" | "sync" | "reset";
   }>;
   readonly clears: number[];
   readonly focuses: number[];
@@ -68,7 +69,7 @@ export function createFakeComposerPromptEditorHandle(
   const setContents: Array<{
     content: JsonContent;
     selection: FakeEditorSelection | null;
-    mode: "set" | "sync";
+    mode: "set" | "sync" | "reset";
   }> = [];
   const clears: number[] = [];
   const focuses: number[] = [];
@@ -77,7 +78,7 @@ export function createFakeComposerPromptEditorHandle(
   const applyContent = (
     next: JsonContent,
     nextSelection: FakeEditorSelection | null,
-    mode: "set" | "sync",
+    mode: "set" | "sync" | "reset",
   ): void => {
     content = next;
     selection = nextSelection;
@@ -89,6 +90,9 @@ export function createFakeComposerPromptEditorHandle(
   });
   const syncContent: Mock<ContentMutator> = vi.fn((next, nextSelection) => {
     applyContent(next, nextSelection, "sync");
+  });
+  const resetContent: Mock<ContentMutator> = vi.fn((next, nextSelection) => {
+    applyContent(next, nextSelection, "reset");
   });
 
   const buildHandle = (
@@ -115,6 +119,7 @@ export function createFakeComposerPromptEditorHandle(
     },
     setContent,
     syncContent,
+    resetContent,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,
     insertImageAttachments: () => undefined,
@@ -136,6 +141,7 @@ export function createFakeComposerPromptEditorHandle(
     handle,
     setContent,
     syncContent,
+    resetContent,
     markReady: (next) => {
       ready = next;
     },

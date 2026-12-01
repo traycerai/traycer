@@ -44,6 +44,7 @@ import {
 import {
   accountPreferencesServedByMainProcess,
   boundAccountPreferences,
+  subscribeDraftsClear,
 } from "@/lib/persist/preference-storage";
 import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -1791,6 +1792,12 @@ function changedLandingFields(
 useLandingDraftStore.subscribe((state, previous) => {
   if (desktopProjectionBridge === null || applyingDesktopProjection) return;
   projectLandingDraftsToDesktop(state, previous);
+});
+
+// A clear in any window empties this window's landing drafts, and the
+// subscription above removes them from the main process's copy of the window.
+subscribeDraftsClear(() => {
+  useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
 });
 
 function projectLandingDraftForDesktop(

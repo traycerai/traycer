@@ -1219,12 +1219,20 @@ export const useBotDraftsStore = create<BotDraftsState>()(
 );
 
 // A clear in any window empties every box this window shows, and its next
-// keystroke writes nothing the clear removed.
+// keystroke writes nothing the clear removed. A read of the stored drafts
+// still in flight reads drafts the clear removed: it ends as a read of none.
 if (draftsServedByMainProcess()) {
   preferenceStorage.subscribe(BOT_BOX_DRAFTS_ROUTE_KEY, (notice) => {
     if (notice !== "reset") return;
-    useBotDraftsStore.setState({ threadBoxes: {} });
-    botBoxDraftsCleared();
+    const readInFlight = readingStoredDrafts;
+    readingStoredDrafts = false;
+    clearChangedDuringRead();
+    useBotDraftsStore.setState((state) => ({
+      threadBoxes: {},
+      boxesReading: {},
+      ownDraftsRead: readInFlight || state.ownDraftsRead,
+    }));
+    botBoxDraftsCleared(readInFlight);
   });
 }
 

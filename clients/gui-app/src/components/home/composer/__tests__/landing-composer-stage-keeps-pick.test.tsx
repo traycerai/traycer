@@ -626,6 +626,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     clear: host.clearEditor,
     setContent: () => undefined,
     syncContent: () => undefined,
+    resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,
     insertImageAttachments: () => undefined,

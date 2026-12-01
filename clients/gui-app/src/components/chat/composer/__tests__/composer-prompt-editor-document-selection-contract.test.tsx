@@ -6,7 +6,7 @@
  * (documents can carry multi-megabyte inline images).
  */
 import { useState } from "react";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -283,6 +283,48 @@ describe("ComposerPromptEditor document vs selection contract", () => {
     const serialized = JSON.stringify(handle.getJSON());
     expect(serialized).toContain("replaced entirely");
     expect(serialized).not.toContain("original");
+  });
+
+  it("resetContent starts a new undo history, so neither undo nor redo brings back what it replaced", async () => {
+    const onDocumentChange = vi.fn();
+    const handleRef: { current: ComposerPromptEditorHandle | null } = {
+      current: null,
+    };
+    const view = render(
+      <Harness
+        onEditorReady={null}
+        handleRef={handleRef}
+        onDocumentChange={onDocumentChange}
+        onSelectionChange={() => undefined}
+        initialContent={emptyDoc()}
+        initialSelection={null}
+      />,
+    );
+    await flushEditor();
+    const handle = handleRef.current;
+    if (handle === null) throw new Error("editor handle missing");
+    const dom = view.container.querySelector("[contenteditable]");
+    if (dom === null) throw new Error("editor view missing");
+    // History groups edits made close together: a minute apart, the typing
+    // and the reset are separate undo steps.
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    act(() => {
+      handle.insertDictatedText("held before the clear");
+    });
+    now.mockReturnValue(61_000);
+    act(() => {
+      handle.resetContent(emptyDoc(), { from: 1, to: 1 });
+    });
+    onDocumentChange.mockClear();
+    act(() => {
+      fireEvent.keyDown(dom, { key: "z", ctrlKey: true });
+    });
+    expect(JSON.stringify(handle.getJSON())).not.toContain("held before");
+    act(() => {
+      fireEvent.keyDown(dom, { key: "z", ctrlKey: true, shiftKey: true });
+    });
+    expect(JSON.stringify(handle.getJSON())).not.toContain("held before");
+    expect(onDocumentChange).not.toHaveBeenCalled();
   });
 
   it("does not call getJSON across repeated selection-only moves on large docs", async () => {

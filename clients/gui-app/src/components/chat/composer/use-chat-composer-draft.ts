@@ -132,16 +132,26 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     appliedResetEpochRef.current = draft.resetEpoch;
   }, [args.editorRef, args.address, args.editorReadyTick, draftResetEpoch]);
 
-  // A clear in any window empties this composer at once, so its next
-  // keystroke writes nothing the clear removed.
+  // A clear in any window empties this composer at once, with no undo back
+  // to what it held, so its next keystroke writes nothing the clear removed.
+  // A replacement made since the clear is the draft's first content, and the
+  // reset epochs start again with that draft.
   const appliedClearRef = useRef(mountedClear);
   useEffect(() => {
     if (heardClear === appliedClearRef.current) return;
     const editor = args.editorRef.current;
     if (editor === null || !editor.isReady()) return;
     appliedClearRef.current = heardClear;
-    editor.syncContent(EMPTY_COMPOSER_DRAFT.content, EMPTY_COMPOSER_SELECTION);
-  }, [args.editorRef, args.editorReadyTick, heardClear]);
+    const draft = selectComposerDraft(
+      useComposerDraftStore.getState().drafts,
+      args.address,
+    );
+    editor.resetContent(
+      draft?.content ?? EMPTY_COMPOSER_DRAFT.content,
+      draft?.selection ?? EMPTY_COMPOSER_SELECTION,
+    );
+    appliedResetEpochRef.current = draft?.resetEpoch ?? 0;
+  }, [args.editorRef, args.address, args.editorReadyTick, heardClear]);
 
   useEffect(() => {
     bindComposerDraftHost(args.address, args.hostId);

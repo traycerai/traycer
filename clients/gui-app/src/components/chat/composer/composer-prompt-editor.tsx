@@ -15,7 +15,7 @@ import {
 } from "react";
 import { isAndroid, isiOS, isSafari, type Editor } from "@tiptap/core";
 import { EditorContent, useEditor } from "@tiptap/react";
-import { Selection, type Transaction } from "@tiptap/pm/state";
+import { EditorState, Selection, type Transaction } from "@tiptap/pm/state";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 
@@ -169,6 +169,14 @@ export interface ComposerPromptEditorHandle {
    * double-count one external replacement as two document mutations.
    */
   readonly syncContent: (
+    content: JsonContent,
+    selection: { readonly from: number; readonly to: number } | null,
+  ) => void;
+  /**
+   * As {@link syncContent}, and the undo history starts again from this
+   * document: for a clear, which no undo or redo may reverse.
+   */
+  readonly resetContent: (
     content: JsonContent,
     selection: { readonly from: number; readonly to: number } | null,
   ) => void;
@@ -732,6 +740,23 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     [applyContent],
   );
 
+  const resetContent = useCallback(
+    (
+      content: JsonContent,
+      selection: { readonly from: number; readonly to: number } | null,
+    ) => {
+      if (editor === null) return;
+      applyContent(content, selection, false);
+      // A fresh state over the same plugins: their states, the history's
+      // undo and redo stacks included, start from this document.
+      const { doc, selection: applied, plugins } = editor.state;
+      editor.view.updateState(
+        EditorState.create({ doc, selection: applied, plugins }),
+      );
+    },
+    [applyContent, editor],
+  );
+
   const insertImageAttachments = useCallback(
     (attrs: ReadonlyArray<ImageAttachmentAttrs>, at: ImageAttachmentPlace) => {
       if (editor === null) return;
@@ -885,6 +910,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       draftGeneration,
       setContent,
       syncContent,
+      resetContent,
       insertImageAttachments,
       insertMentionAttachment,
       beginPathInsertion,
@@ -912,6 +938,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       isEmpty,
       isReady,
       removeImageAttachmentById,
+      resetContent,
       rewriteImageAttachmentHashById,
       setContent,
       settleFileAttachment,

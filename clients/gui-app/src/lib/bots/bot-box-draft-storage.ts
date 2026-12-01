@@ -222,11 +222,15 @@ export function createBotBoxDraftStorage(
 
 /**
  * A clear in any window removed every stored box: nothing waiting or being
- * written from before it lands, and the next write compares with nothing
- * stored.
+ * written from before it lands, a read still in flight hands over nothing,
+ * and the next write compares with nothing stored. A read the clear overtook
+ * (`readInFlight`) ends as a read of no drafts, so what is typed next is
+ * written.
  */
-export function botBoxDraftsCleared(): void {
+export function botBoxDraftsCleared(readInFlight: boolean): void {
   dropWrites();
+  writer.readGeneration += 1;
+  if (readInFlight && !writer.stopped) writer.read = true;
   writer.lastThreadBoxes = null;
   writer.baseline = {};
 }

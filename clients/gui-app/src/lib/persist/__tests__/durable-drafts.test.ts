@@ -943,12 +943,97 @@ describe("Clear local app state", () => {
     await act(async () => {
       await main.service.clear({ requestId: "clear" });
     });
-    expect(editor.syncContent).toHaveBeenLastCalledWith(EMPTY_COMPOSER_DOC, {
+    expect(editor.resetContent).toHaveBeenLastCalledWith(EMPTY_COMPOSER_DOC, {
       from: 1,
       to: 1,
     });
     expect(view.result.current.draftHasText).toBe(false);
     view.unmount();
+  });
+
+  it("applies the first replacement of a chat's draft after the clear", async () => {
+    const main = await launchMain();
+    const sibling = await openDraftWindow(main, "w2");
+    const { useChatComposerDraft } =
+      await import("@/components/chat/composer/use-chat-composer-draft");
+    const { createFakeComposerPromptEditorHandle } =
+      await import("@/components/chat/composer/__tests__/composer-prompt-editor-handle-fixtures");
+    const editor = createFakeComposerPromptEditorHandle({
+      ready: true,
+      content: doc("before"),
+      selection: null,
+      isEmpty: false,
+      onFocus: null,
+      onClear: null,
+    });
+    const view = renderHook(() =>
+      useChatComposerDraft({
+        address: ADDRESS,
+        hostId: "host-1",
+        editorRef: editor.editorRef,
+        editorReadyTick: 0,
+        chatTitle: null,
+        epicTitle: null,
+      }),
+    );
+    const drafts = sibling.composer.useComposerDraftStore;
+    act(() => {
+      drafts.getState().replaceDraft(ADDRESS, doc("before"), null);
+    });
+
+    await act(async () => {
+      await main.service.clear({ requestId: "clear" });
+    });
+    act(() => {
+      drafts.getState().replaceDraft(ADDRESS, doc("after"), null);
+    });
+    expect(editor.syncContent).toHaveBeenLastCalledWith(doc("after"), null);
+    view.unmount();
+  });
+
+  it("ends a read of a box the clear removed, whose image arrives after it, with no box", async () => {
+    window.localStorage.setItem(
+      `traycer-gui-app:bot-box-drafts:${ACCOUNT_A}`,
+      JSON.stringify({
+        state: {
+          threadBoxes: {
+            [BOT]: {
+              [ANCHOR]: {
+                text: "see",
+                content: imageDoc(IMAGE_HASH, "w2"),
+                seedId: 0,
+                replyTo: null,
+              },
+            },
+          },
+        },
+        version: 1,
+      }),
+    );
+    const main = await launchMain();
+    const sibling = await openDraftWindow(main, "w2");
+    const imageStore = await import("@/lib/composer/landing-image-store");
+    const image = Promise.withResolvers<undefined>();
+    const imageAsked = Promise.withResolvers<undefined>();
+    vi.spyOn(imageStore, "getImageBytes").mockImplementation(() => {
+      imageAsked.resolve(undefined);
+      return image.promise;
+    });
+    const read = readAccountBoxes(sibling, ACCOUNT_A);
+    await imageAsked.promise;
+
+    await main.service.clear({ requestId: "clear" });
+    image.resolve(undefined);
+    await read;
+    const store = sibling.bots.useBotDraftsStore.getState();
+    expect(store.threadBoxes).toEqual({});
+    expect(store.boxesReading).toEqual({});
+
+    await typeInBoxAt(sibling, ANCHOR, "typed after the clear");
+    await main.flush();
+    const next = await relaunchAfterChromiumLoss(main, "w1");
+    const boxes = await readAccountBoxes(next.window, ACCOUNT_A);
+    expect(boxes[BOT]?.[ANCHOR]?.text).toBe("typed after the clear");
   });
 
   it("empties every window's new-agent drafts, and a window's next edit brings none back", async () => {
@@ -998,6 +1083,62 @@ describe("Clear local app state", () => {
       next.window.interviews.readInterviewDraftSnapshot(ADDRESS, "block-2")
         ?.answers,
     ).toEqual([ANSWER]);
+  });
+
+  it("empties every window's landing drafts and removes them from main's copy of the window", async () => {
+    const main = await launchMain();
+    await openDraftWindow(main, "w2");
+    const landing = await import("@/stores/home/landing-draft-store");
+    const removed: string[] = [];
+    landing.setLandingDraftDesktopProjectionBridge({
+      update: (patch) => {
+        for (const edit of patch.landingDraftEdits ?? [])
+          if (edit.kind === "remove") removed.push(edit.draftId);
+        return Promise.resolve();
+      },
+      flush: () => Promise.resolve(),
+      dispose: () => undefined,
+    });
+    const draftId = landing.useLandingDraftStore.getState().createDraft(null);
+
+    await main.service.clear({ requestId: "clear" });
+    expect(landing.useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(removed).toEqual([draftId]);
+    landing.setLandingDraftDesktopProjectionBridge(null);
+  });
+
+  it("refuses the undo of a draft deleted before the clear", async () => {
+    const main = await launchMain();
+    await openDraftWindow(main, "w2");
+    const actions = await import("@/lib/drafts/draft-inventory-actions");
+    const newChats = (
+      await import("@/stores/epics/new-conversation-modal-store")
+    ).useNewConversationModalStore;
+    const landing = (await import("@/stores/home/landing-draft-store"))
+      .useLandingDraftStore;
+    newChats.getState().setContent("epic-1", doc("new agent"));
+    const newChat = actions.deleteNewChatDraftRow(
+      {
+        epicId: "epic-1",
+        draftId:
+          newChats.getState().draftPatchesByEpicId["epic-1"]?.draftId ?? "",
+        ownerHostId: null,
+      },
+      null,
+    );
+    const landingId = landing.getState().createDraft(null);
+    const landingDraft = landing
+      .getState()
+      .drafts.find((draft) => draft.id === landingId);
+    if (landingDraft === undefined) throw new Error("no landing draft");
+    const landingRow = actions.deleteLandingDraftRow(landingDraft, null, null);
+    if (!newChat.deleted || !landingRow.deleted) throw new Error("not deleted");
+
+    await main.service.clear({ requestId: "clear" });
+    expect(newChat.undo?.()).toBe(false);
+    expect(landingRow.undo?.()).toBe(false);
+    expect(newChats.getState().draftPatchesByEpicId).toEqual({});
+    expect(landing.getState().drafts).toEqual([]);
   });
 
   it("empties every window's bot boxes, and a window's next keystroke brings none back", async () => {

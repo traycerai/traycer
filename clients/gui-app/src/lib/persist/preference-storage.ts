@@ -1051,6 +1051,19 @@ export const accountPreferenceStorage: AccountPreferenceStorage = {
 };
 
 const accountResetListeners = new Set<() => void>();
+const draftsClearListeners = new Set<() => void>();
+
+/**
+ * Hear a clear in any window, right after the routed stores reset: the
+ * drafts a window keeps outside the routed records (its landing drafts) empty
+ * here, before anything that needs every draft gone. Answers the unsubscribe.
+ */
+export function subscribeDraftsClear(listener: () => void): () => void {
+  draftsClearListeners.add(listener);
+  return () => {
+    draftsClearListeners.delete(listener);
+  };
+}
 const accountRecordListeners = new Set<(name: string) => void>();
 
 export function subscribeAccountPreferenceRecord(
@@ -1944,6 +1957,7 @@ class DesktopPreferences implements PreferenceBackend {
       }
     }
     this.heardReset(advanced);
+    for (const listener of [...draftsClearListeners]) listener();
     this.releaseLedger();
   }
 
