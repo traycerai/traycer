@@ -481,9 +481,10 @@ export class PerWindowState {
     };
   }
 
-  async rollbackLandingDraftMove(
+  /** Null means the move can no longer be rolled back. */
+  rollbackLandingDraftMove(
     transfer: LandingDraftTransfer,
-  ): Promise<boolean> {
+  ): Promise<void> | null {
     const { sourceWindowId, destinationWindowId, draft } = transfer;
     const owner = this.transferredDrafts.get(draft.id);
     const destination = this.get(destinationWindowId);
@@ -492,7 +493,7 @@ export class PerWindowState {
       owner.epoch !== draft.ownershipEpoch ||
       destination.landingDrafts.find((row) => row.id === draft.id) !== draft
     )
-      return false;
+      return null;
 
     const source = this.get(sourceWindowId);
     const restored = { ...draft, ownershipEpoch: randomUUID() };
@@ -501,7 +502,7 @@ export class PerWindowState {
       epoch: restored.ownershipEpoch,
     };
     this.transferredDrafts.set(draft.id, restoredOwner);
-    await this.commitSnapshots(
+    return this.commitSnapshots(
       {
         [sourceWindowId]: {
           ...source,
@@ -515,7 +516,6 @@ export class PerWindowState {
       },
       { draftId: draft.id, owner: restoredOwner },
     );
-    return true;
   }
 
   private async commitSnapshots(

@@ -107,6 +107,7 @@ interface CapturingWindow extends IpcManagedWindow {
 const windowRenameFault = vi.hoisted(() => ({
   path: "",
   failNext: false,
+  beforeFailure: null as (() => Promise<void>) | null,
   afterRetry: null as (() => void) | null,
 }));
 
@@ -116,6 +117,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     if (to !== windowRenameFault.path) return actual.rename(from, to);
     if (windowRenameFault.failNext) {
       windowRenameFault.failNext = false;
+      await windowRenameFault.beforeFailure?.();
       throw Object.assign(new Error("rollback rename failed"), { code: "EIO" });
     }
     await actual.rename(from, to);
@@ -263,6 +265,7 @@ class FakeWindowRegistry implements IpcWindowRegistry {
   forceCloseRequests: string[] = [];
   initialRoutes: Array<string | null> = [];
   createFailure: Error | null = null;
+  quitting = false;
   /**
    * Runs inside `create`, after `beforeLoad` - the stand-in for whatever the
    * SOURCE window does while the destination is still loading, which the real
@@ -437,7 +440,7 @@ async function buildBridgeWithState(
     ownership: new EpicWindowOwnership(null),
     perWindowState,
     authSession: session,
-    quitState: undefined,
+    quitState: { isQuitting: () => registry.quitting },
   });
   return { bridge, perWindowState, session };
 }
@@ -1075,61 +1078,96 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     }
   });
 
-  it("lets the mounted source type after main retries a failed rollback write", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "traycer-rollback-retry-"));
-    const original = await registerDurableDraftWindows(directory);
-    const draft = buildDraft("restored-after-eio");
-    const filePath = join(directory, "desktop-windows.json");
-    const retryRenamed = Promise.withResolvers<void>();
-    original.registry.createFailure = new Error("destination load failed");
-    original.registry.duringCreate = () => {
-      windowRenameFault.path = filePath;
-      windowRenameFault.failNext = true;
-      windowRenameFault.afterRetry = retryRenamed.resolve;
-    };
-    try {
-      await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
-        landingDrafts: [draft],
-      });
-      await expect(
-        draftWindowInvoke(
-          RunnerHostInvoke.windowsRequestOpenDraftInNewWindow,
-          101,
-          draft.id,
-        ),
-      ).rejects.toMatchObject({ code: "EIO" });
-      // Wait for the actual background rename before draining the in-flight
-      // fsync. No renderer write or flush starts the recovery.
-      await retryRenamed.promise;
-      await original.snapshots.flush();
+  it.each(["empty", "with work"] as const)(
+    "recovers the source and handles a destination that is %s when the rollback write fails",
+    async (destination) => {
+      const directory = await mkdtemp(
+        join(tmpdir(), "traycer-rollback-retry-"),
+      );
+      const original = await registerDurableDraftWindows(directory);
+      const draft = buildDraft("restored-after-eio");
+      const unrelated = buildDraft("started-in-destination");
+      const filePath = join(directory, "desktop-windows.json");
+      const rollbackWriting = Promise.withResolvers<void>();
+      const failRollback = Promise.withResolvers<void>();
+      const retryRenamed = Promise.withResolvers<void>();
+      original.registry.createFailure = new Error("destination load failed");
+      original.registry.duringCreate = () => {
+        windowRenameFault.path = filePath;
+        windowRenameFault.failNext = true;
+        windowRenameFault.beforeFailure = () => {
+          rollbackWriting.resolve();
+          return failRollback.promise;
+        };
+        windowRenameFault.afterRetry = retryRenamed.resolve;
+      };
+      try {
+        await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
+          landingDrafts: [draft],
+        });
+        const failed = expect(
+          draftWindowInvoke(
+            RunnerHostInvoke.windowsRequestOpenDraftInNewWindow,
+            101,
+            draft.id,
+          ),
+        ).rejects.toMatchObject({ code: "EIO" });
+        await rollbackWriting.promise;
+        original.registry.quitting = true;
+        const addedWork =
+          destination === "empty"
+            ? null
+            : draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 1001, {
+                landingDraftEdits: [{ kind: "create", draft: unrelated }],
+              });
+        failRollback.resolve();
+        await failed;
+        // No renderer write or flush starts the recovery of an empty window.
+        await retryRenamed.promise;
+        await addedWork;
+        await original.snapshots.flush();
 
-      const content = { type: "doc", text: "typed after the disk recovered" };
-      await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
-        landingDraftEdits: [
-          {
-            kind: "set",
-            draftId: draft.id,
-            ownershipEpoch: observedDraftEpoch(original.source, draft.id),
-            fields: { content },
-          },
-        ],
-      });
-      const reopened = new DesktopStateStore({
-        filePath,
-        logger: { warn: vi.fn(), error: vi.fn() },
-      });
-      await reopened.load();
-      expect(
-        reopened.getWindowSnapshots()["window-a"]?.landingDrafts,
-      ).toMatchObject([{ id: draft.id, content }]);
-    } finally {
-      windowRenameFault.path = "";
-      windowRenameFault.failNext = false;
-      windowRenameFault.afterRetry = null;
-      await closeDraftWindows(original);
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
+        const reopened = new DesktopStateStore({
+          filePath,
+          logger: { warn: vi.fn(), error: vi.fn() },
+        });
+        await reopened.load();
+        const restored = reopened.getWindowSnapshots();
+        if (destination === "empty") {
+          expect(original.registry.getRecordById("created-1")).toBeNull();
+          expect(restored).not.toHaveProperty("created-1");
+        } else {
+          expect(original.registry.getRecordById("created-1")).not.toBeNull();
+          expect(restored["created-1"]?.landingDrafts).toMatchObject([
+            unrelated,
+          ]);
+        }
+        const content = { type: "doc", text: "typed after the disk recovered" };
+        await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
+          landingDraftEdits: [
+            {
+              kind: "set",
+              draftId: draft.id,
+              ownershipEpoch: observedDraftEpoch(original.source, draft.id),
+              fields: { content },
+            },
+          ],
+        });
+        await reopened.load();
+        expect(
+          reopened.getWindowSnapshots()["window-a"]?.landingDrafts,
+        ).toMatchObject([{ id: draft.id, content }]);
+      } finally {
+        failRollback.resolve();
+        windowRenameFault.path = "";
+        windowRenameFault.failNext = false;
+        windowRenameFault.beforeFailure = null;
+        windowRenameFault.afterRetry = null;
+        await closeDraftWindows(original);
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("returns not-found and creates no window when the draft is absent from the source snapshot", async () => {
     const registry = new FakeWindowRegistry();

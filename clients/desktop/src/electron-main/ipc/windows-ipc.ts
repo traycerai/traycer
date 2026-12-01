@@ -358,16 +358,26 @@ async function openDraftInNewWindow(
     return { result: "moved", windowId: destinationWindowId };
   } catch (error) {
     if (move.windowId !== null) {
-      const restored =
-        move.transfer === null ||
-        (await bridge.perWindowState.rollbackLandingDraftMove(move.transfer));
-      if (
-        restored &&
-        bridge.perWindowState.get(move.windowId).landingDrafts.length === 0 &&
-        bridge.perWindowState.get(move.windowId).epicTabs.length === 0
-      ) {
-        bridge.perWindowState.clear(move.windowId);
-        await bridge.windowRegistry.forceCloseById(move.windowId);
+      const rollback =
+        move.transfer === null
+          ? Promise.resolve()
+          : bridge.perWindowState.rollbackLandingDraftMove(move.transfer);
+      if (rollback !== null) {
+        try {
+          await rollback;
+        } finally {
+          // Main has accepted the rollback even if its first write failed.
+          // Queue the removal with the owed snapshot and recheck the live
+          // destination, which could have received work during that write.
+          const destination = bridge.perWindowState.get(move.windowId);
+          if (
+            destination.landingDrafts.length === 0 &&
+            destination.epicTabs.length === 0
+          ) {
+            bridge.perWindowState.clear(move.windowId);
+            await bridge.windowRegistry.forceCloseById(move.windowId);
+          }
+        }
       }
     }
     throw error;
