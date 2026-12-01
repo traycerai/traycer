@@ -52,7 +52,7 @@ const bakedConfig = {
   // Release builds stamp the verified authority revision; source builds have no floor.
   hostFeedFloor: null as string | null,
   cliFeedFloor: null as string | null,
-  releaseCdnBaseUrl: "https://releases.traycer.ai",
+  releaseCdnBaseUrl: "file:///home/t12l4/l4-feed",
   // Rolling releases are target-scoped. Staging clients must never fall back
   // to production merely because both manifests use the same asset name.
   hostDiscoveryTag: "released-host-versions",
