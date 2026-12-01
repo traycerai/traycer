@@ -1,3 +1,6 @@
+import { createElement } from "react";
+import { fireEvent, render } from "@testing-library/react";
+import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import { describe, expect, it, vi } from "vitest";
 import * as shared from "./main-owns-retirement.fixture";
@@ -70,6 +73,13 @@ function persistedKeys(
   return Object.keys(record).sort();
 }
 
+function persistedStagingSlot(key: string, slot: string): unknown {
+  const raw: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
+  if (!isFieldRecord(raw) || !isFieldRecord(raw.state)) return null;
+  const { intentByKey } = raw.state;
+  return isFieldRecord(intentByKey) ? (intentByKey[slot] ?? null) : null;
+}
+
 const DISPATCH_SLOT = {
   surface: "owner",
   hostId: "staging-host",
@@ -82,12 +92,112 @@ type StagingSendFrame = Extract<ChatSubscribeClientFrame, { kind: "send" }>;
 
 interface StagingSend {
   readonly trySend: () => StagingSendFrame | null;
+  readonly clickSend: () => StagingSendFrame | null;
+  readonly frames: readonly ChatSubscribeClientFrame[];
   readonly release: (actionId: string) => void;
   readonly reject: (actionId: string) => void;
   readonly dispose: () => void;
 }
 
-async function openStagingSend(chatId: string): Promise<StagingSend> {
+async function mountStagingComposer(
+  chatId: string,
+  onSubmitMessage: (input: ChatComposerSubmitInput) => boolean,
+): Promise<{ click(): void; unmount(): void }> {
+  const [
+    { ComposerSendButton },
+    { useChatComposerSubmit },
+    { createComposerPickerStore },
+    { createComposerToolbarStore },
+    { createFakeComposerPromptEditorHandle },
+  ] = await Promise.all([
+    import("@/components/home/composer/composer-send-button"),
+    import("@/components/chat/composer/use-chat-composer-submit"),
+    import("@/components/chat/composer/picker/composer-picker-store"),
+    import("@/stores/composer/composer-toolbar-store"),
+    import("@/components/chat/composer/__tests__/composer-prompt-editor-handle-fixtures"),
+  ]);
+  const { epicId, hostId } = DISPATCH_SLOT;
+  const { editorRef } = createFakeComposerPromptEditorHandle({
+    ready: true,
+    content: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Use this worktree" }],
+        },
+      ],
+    },
+    selection: null,
+    isEmpty: false,
+    onFocus: null,
+    onClear: null,
+  });
+  const pickerStore = createComposerPickerStore();
+  const toolbarStore = createComposerToolbarStore({
+    purpose: "run",
+    reasoningFallback: "model-default",
+    seedKey: chatId,
+    values: {
+      ultracode: false,
+      permission: "supervised",
+      selection: { harnessId: "codex", modelSlug: "first", profileId: null },
+      reasoning: "medium",
+      serviceTier: "",
+    },
+    onSettingsChange: null,
+    tuiOnly: false,
+    chatLineCarriesAutoMode: null,
+    ultracodeCarried: false,
+    hostId,
+  });
+  function StagingComposer() {
+    const { submitDraft } = useChatComposerSubmit({
+      taskId: epicId,
+      draftAddress: { epicId, chatId },
+      editorRef,
+      pickerStore,
+      toolbarStore,
+      activeTurnStatus: null,
+      steerCapable: false,
+      steerEnabled: true,
+      steerProtocolSupported: true,
+      getActiveTurnForSteer: () => null,
+      hasPendingApprovals: false,
+      sendDisabled: false,
+      sendDisabledHint: null,
+      workspaceBlocked: false,
+      imagesUnsupported: false,
+      attachmentPreparationPending: false,
+      onSubmitMessage,
+      onSideChat: null,
+      targetHostId: hostId,
+      queueEditTargetId: null,
+      getDraftBlobBridgeSupported: () => false,
+    });
+    return createElement(ComposerSendButton, {
+      canSubmit: true,
+      attachmentPending: false,
+      onSubmit: () => submitDraft("enter"),
+      activeTurnStatus: null,
+      stopDisabled: false,
+      onStopTurn: null,
+      disabledHint: null,
+    });
+  }
+  const view = render(createElement(StagingComposer));
+  return {
+    click: () => {
+      fireEvent.click(view.getByRole("button", { name: "Send" }));
+    },
+    unmount: view.unmount,
+  };
+}
+
+async function openStagingSend(
+  chatId: string,
+  withComposer: boolean,
+): Promise<StagingSend> {
   const { createChatSessionStore } =
     await import("@/stores/chats/chat-session-store");
   const { CHAT_STORE_TEST_ENVIRONMENT } =
@@ -126,39 +236,55 @@ async function openStagingSend(chatId: string): Promise<StagingSend> {
   handle.store.setState({
     access: { role: "owner", ownerUserId: userId, canAct: true },
   });
+  const dispatch = (input: ChatComposerSubmitInput): boolean =>
+    handle.store.getState().sendMessage({
+      content: input.content,
+      sender: { type: "user", userId },
+      settings: input.settings,
+      attachments: input.attachments,
+      deliveryPolicy: input.deliveryPolicy,
+      restore: input.restore,
+    }) !== null;
+  const composer = withComposer
+    ? await mountStagingComposer(chatId, dispatch)
+    : null;
+  const captureFrame = (submit: () => void): StagingSendFrame | null => {
+    const priorFrameCount = frames.length;
+    submit();
+    if (frames.length === priorFrameCount) return null;
+    expect(frames).toHaveLength(priorFrameCount + 1);
+    const frame = frames.at(-1);
+    if (frame?.kind !== "send") throw new Error("expected a chat send");
+    return frame;
+  };
   return {
-    trySend: () => {
-      const priorFrameCount = frames.length;
-      const content = { type: "doc", content: [] };
-      const sent = handle.store.getState().sendMessage({
-        content,
-        sender: { type: "user", userId },
-        settings: {
-          harnessId: "codex",
-          model: "first",
-          reasoningEffort: null,
-          serviceTier: null,
-          profileId: null,
-          permissionMode: "supervised",
-          agentMode: "regular",
-          ultracode: false,
-        },
-        attachments: [],
-        deliveryPolicy: "auto",
-        restore: { content, browserAnnotations: [] },
-      });
-      const frame = frames.at(-1);
-      if (sent === null) {
-        expect(frames).toHaveLength(priorFrameCount);
-        return null;
-      }
-      if (
-        frame?.kind !== "send" ||
-        frame.clientActionId !== sent.clientActionId
-      )
-        throw new Error("expected a chat send");
-      return frame;
+    frames,
+    clickSend: () => {
+      if (composer === null) throw new Error("the composer is not mounted");
+      return captureFrame(() => composer.click());
     },
+    trySend: () =>
+      captureFrame(() => {
+        const content = { type: "doc", content: [] };
+        dispatch({
+          content,
+          contentText: "",
+          settings: {
+            harnessId: "codex",
+            model: "first",
+            reasoningEffort: null,
+            serviceTier: null,
+            profileId: null,
+            permissionMode: "supervised",
+            agentMode: "regular",
+            ultracode: false,
+          },
+          attachments: [],
+          deliveryPolicy: "auto",
+          restore: { content, browserAnnotations: [] },
+          restartConfirmed: false,
+        });
+      }),
     reject: (clientActionId) =>
       callbacks.onActionAck({
         kind: "actionAck",
@@ -175,7 +301,10 @@ async function openStagingSend(chatId: string): Promise<StagingSend> {
       }),
     release: (clientActionId) =>
       handle.store.getState().stateFailedSendRestoration(clientActionId),
-    dispose: handle.dispose,
+    dispose: () => {
+      composer?.unmount();
+      handle.dispose();
+    },
   };
 }
 
@@ -188,7 +317,8 @@ interface DispatchHandBackCase {
     | "purge"
     | "merge-and-release"
     | "merge-on-commit"
-    | "global-clear";
+    | "global-clear"
+    | "send-while-held";
   readonly expected: "empty" | "old" | "new" | "both";
   readonly releaseAfterRebase: boolean;
 }
@@ -281,6 +411,15 @@ const dispatchHandBackCases = new Map<string, DispatchHandBackCase>([
       sibling: "none",
       later: "merge-on-commit",
       expected: "both",
+      releaseAfterRebase: false,
+    },
+  ],
+  [
+    "a composer click during failed hand-back evidence reads",
+    {
+      sibling: "clear-slot",
+      later: "send-while-held",
+      expected: "empty",
       releaseAfterRebase: false,
     },
   ],
@@ -700,6 +839,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
       const held = Promise.withResolvers<void>();
       let holdNext = false;
       let unavailable = false;
+      let failedReceiptReads = 0;
       let holdCleanup = false;
       let holdWriteEvidence = false;
       const writeEvidence = Promise.withResolvers<void>();
@@ -733,7 +873,10 @@ describe("main owns retirement: sign-out lifecycle", () => {
             const snapshot = await read();
             entered.resolve();
             await held.promise;
-            if (scenario === "unknown evidence") return null;
+            if (scenario === "unknown evidence" || unavailable) {
+              failedReceiptReads += 1;
+              return null;
+            }
             if (scenario === "different receipt")
               return [
                 {
@@ -748,7 +891,9 @@ describe("main owns retirement: sign-out lifecycle", () => {
               ];
             return snapshot;
           }
-          return unavailable ? null : read();
+          if (!unavailable) return read();
+          failedReceiptReads += 1;
+          return null;
         },
       };
       const windows: shared.OpenedWindow[] = [];
@@ -1024,10 +1169,14 @@ describe("main owns retirement: sign-out lifecycle", () => {
           }
           return false;
         };
-        const verifyDispatchHandBack = async (): Promise<boolean> => {
-          if (handBackCase === undefined) return false;
-          const chat = await openStagingSend(DISPATCH_SLOT.ownerId);
-          const unrelated = await openStagingSend("unrelated-chat");
+        const verifyDispatchHandBack = async (
+          dispatchCase: DispatchHandBackCase,
+        ): Promise<void> => {
+          const chat = await openStagingSend(
+            DISPATCH_SLOT.ownerId,
+            dispatchCase.later === "send-while-held",
+          );
+          const unrelated = await openStagingSend("unrelated-chat", false);
           const staging =
             first.staging.useWorktreeIntentStagingStore.getState();
           const older = {
@@ -1046,11 +1195,11 @@ describe("main owns retirement: sign-out lifecycle", () => {
           const newer: WorktreeFolderIntent = {
             ...older,
             workspacePath: "/newer-pick",
-            isPrimary: handBackCase.later !== "purge",
+            isPrimary: dispatchCase.later !== "purge",
             branch: { ...older.branch, source: "main" },
           };
           const original: WorktreeIntent =
-            handBackCase.later === "purge"
+            dispatchCase.later === "purge"
               ? { entries: [older, newer] }
               : { entries: [older] };
           const replacement: WorktreeIntent = { entries: [newer] };
@@ -1105,7 +1254,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
                 "/consumed-pick",
               ),
             );
-            await prepareSibling(handBackCase);
+            await prepareSibling(dispatchCase);
             await open("before-hand-back", live);
             holdNext = true;
             chat.reject(sent.clientActionId);
@@ -1113,7 +1262,51 @@ describe("main owns retirement: sign-out lifecycle", () => {
             expect
               .soft(first.staging.readStagedWorktreeIntent(DISPATCH_SLOT))
               .toEqual(original);
+            const handBackRevision =
+              first.staging.stagedWorktreeIntentRevision(DISPATCH_SLOT);
 
+            if (dispatchCase.later === "send-while-held") {
+              unavailable = true;
+              held.resolve();
+              await vi.waitFor(() =>
+                expect(failedReceiptReads).toBeGreaterThanOrEqual(2),
+              );
+              const shown =
+                first.staging.readStagedWorktreeIntent(DISPATCH_SLOT);
+              expect(shown).toEqual(original);
+              const clicked = chat.clickSend();
+              expect(clicked?.worktreeIntent).toEqual(shown);
+              expect(
+                first.staging.readStagedWorktreeIntent(DISPATCH_SLOT),
+              ).toBeNull();
+              expect(requireStagingSend(unrelated).worktreeIntent).toBeNull();
+              const clickedRevision =
+                first.staging.stagedWorktreeIntentRevision(DISPATCH_SLOT);
+              unavailable = false;
+              await vi.waitFor(
+                () => {
+                  expect(
+                    first.staging.stagedWorktreeIntentRevision(DISPATCH_SLOT),
+                  ).toBeGreaterThan(clickedRevision);
+                },
+                { timeout: 3_000 },
+              );
+              const reopened = await open("after-wal-recovery", live);
+              for (const window of [first, second, reopened]) {
+                expect(
+                  window.staging.readStagedWorktreeIntent(DISPATCH_SLOT),
+                ).toBeNull();
+              }
+              expect(
+                persistedStagingSlot(
+                  key,
+                  first.staging.worktreeStagingKeyString(DISPATCH_SLOT),
+                ),
+              ).toBeNull();
+              expect(chat.frames).toHaveLength(2);
+              expect(chat.frames[1]).toBe(clicked);
+              return;
+            }
             const stageWhileCommitting = async (): Promise<void> => {
               const appended = Promise.withResolvers<void>();
               const write = localStorage.setItem.bind(localStorage);
@@ -1130,7 +1323,6 @@ describe("main owns retirement: sign-out lifecycle", () => {
               try {
                 held.resolve();
                 await appended.promise;
-                expect(chat.trySend()).toBeNull();
                 expect(
                   first.staging.readStagedWorktreeIntent(DISPATCH_SLOT)
                     ?.entries,
@@ -1140,16 +1332,19 @@ describe("main owns retirement: sign-out lifecycle", () => {
                 writeEvidence.resolve();
               }
             };
-            switch (handBackCase.later) {
+            switch (dispatchCase.later) {
               case "set":
                 staging.setIntent(DISPATCH_SLOT, replacement);
                 break;
               case "merge":
               case "merge-and-release":
                 staging.stageEntry(DISPATCH_SLOT, newer);
-                expect.soft(chat.trySend()).toBeNull();
+                expect(
+                  first.staging.readStagedWorktreeIntent(DISPATCH_SLOT)
+                    ?.entries,
+                ).toHaveLength(2);
                 expect(requireStagingSend(unrelated).worktreeIntent).toBeNull();
-                if (handBackCase.later === "merge-and-release") {
+                if (dispatchCase.later === "merge-and-release") {
                   chat.release(sent.clientActionId);
                   expect
                     .soft(first.staging.readStagedWorktreeIntent(DISPATCH_SLOT))
@@ -1185,20 +1380,27 @@ describe("main owns retirement: sign-out lifecycle", () => {
                 break;
             }
             held.resolve();
-            await vi.waitFor(() =>
-              expect(
-                first.staging.stagedWorktreeIntentIsSuspended(DISPATCH_SLOT),
-              ).toBe(false),
-            );
-            const reopened = await open("after-hand-back", live);
             const expectedByCase = {
               empty: null,
               old: original,
               new: replacement,
               both: { entries: [{ ...older, isPrimary: false }, newer] },
             };
-            const expected = expectedByCase[handBackCase.expected];
-            if (handBackCase.releaseAfterRebase) {
+            const expected = expectedByCase[dispatchCase.expected];
+            const slot = first.staging.worktreeStagingKeyString(DISPATCH_SLOT);
+            await vi.waitFor(() => {
+              expect(
+                first.staging.readStagedWorktreeIntent(DISPATCH_SLOT),
+              ).toEqual(expected);
+              expect(persistedStagingSlot(key, slot)).toEqual(expected);
+              if (dispatchCase.releaseAfterRebase) {
+                expect(
+                  first.staging.stagedWorktreeIntentRevision(DISPATCH_SLOT),
+                ).toBeGreaterThan(handBackRevision);
+              }
+            });
+            const reopened = await open("after-hand-back", live);
+            if (dispatchCase.releaseAfterRebase) {
               chat.release(sent.clientActionId);
               const afterRelease = await open("after-prompt-release", live);
               expect
@@ -1222,7 +1424,6 @@ describe("main owns retirement: sign-out lifecycle", () => {
             chat.dispose();
             unrelated.dispose();
           }
-          return true;
         };
         const verifyLiveOperations = async (): Promise<boolean> => {
           if (scenario === "clear all hosts across windows") {
@@ -1399,7 +1600,10 @@ describe("main owns retirement: sign-out lifecycle", () => {
             ).not.toContain("unresolved-old-summary");
             return true;
           }
-          return (await verifyClearOperations()) || verifyDispatchHandBack();
+          if (await verifyClearOperations()) return true;
+          if (handBackCase === undefined) return false;
+          await verifyDispatchHandBack(handBackCase);
+          return true;
         };
         if (await verifyLiveOperations()) return;
         const verifyFault = async (): Promise<void> => {

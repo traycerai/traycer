@@ -1041,8 +1041,7 @@ export function stagedWorktreeIntentAwaitsDispatchOutcome(
     state.intentByKey[id] === undefined &&
     mark !== undefined &&
     (!usesDesktopStagingQueue(id) ||
-      state.consumeIdBySlot?.[id] === mark.consumeId) &&
-    !stagingReconciliationPending(id)
+      state.consumeIdBySlot?.[id] === mark.consumeId)
   );
 }
 
@@ -1455,14 +1454,6 @@ function includeMovedStagingSlots(
     if (hostAgnosticStagingId(from) === operation.from)
       slots.add(withStagingHostOf(operation.to, from));
   }
-}
-
-function stagingReconciliationPending(slot: string): boolean {
-  const name = useWorktreeIntentStagingStore.persist.getOptions().name;
-  return (
-    name !== undefined &&
-    stagingReconciliationSlots(mountedStagingJobs(name)).has(slot)
-  );
 }
 
 export function trackStagingRetirements(
@@ -2759,13 +2750,12 @@ export function stagedWorktreeIntentRevision(key: WorktreeStagingKey): number {
   );
 }
 
-/** True while host metadata or the pending staging replay can change the pick. */
+/** True when an entry depends on unresolved host metadata. */
 export function stagedWorktreeIntentIsSuspended(
   key: WorktreeStagingKey,
 ): boolean {
   const state = useWorktreeIntentStagingStore.getState();
   const id = worktreeStagingKeyString(key);
-  if (stagingReconciliationPending(id)) return true;
   const intent = state.intentByKey[id];
   const suspendedPaths = state.suspendedWorkspacePathsByKey[id];
   if (intent === undefined || suspendedPaths === undefined) {
