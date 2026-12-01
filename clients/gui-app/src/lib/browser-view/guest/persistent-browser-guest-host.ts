@@ -8,6 +8,7 @@ import type {
 } from "@traycer-clients/shared/platform/browser-view";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { runPresentationLossBlur } from "@/components/epic-tabs/pane-visibility-context";
+import { rehideGuestFrame } from "@/lib/browser-view/guest/guest-frame-rehide";
 import {
   attachGuestFramePressRelay,
   isRelayedGuestFramePress,
@@ -428,14 +429,18 @@ function handleDrawHoldReleased(
   const guest = guests.get(request.registrationId);
   if (guest === undefined || guest.drawHoldId !== request.holdId) return;
   guest.drawHoldId = null;
-  reapplyUnshownPresentation(guest);
+  if (reapplyUnshownPresentation(guest)) rehideGuestFrame(guest.wrapper);
 }
 
-/** A shown guest is drawn anyway, and its frame owns its own layout timing. */
-function reapplyUnshownPresentation(guest: GuestRecord): void {
+/**
+ * A shown guest is drawn anyway, and its frame owns its own layout timing:
+ * false, leaving it as it is.
+ */
+function reapplyUnshownPresentation(guest: GuestRecord): boolean {
   const placement = placements.get(guest.registrationId)?.placement ?? null;
-  if (placement !== null && placement.presented) return;
+  if (placement !== null && placement.presented) return false;
   applyGuestPresentation(guest, placement);
+  return true;
 }
 
 function applyViewportRequest(

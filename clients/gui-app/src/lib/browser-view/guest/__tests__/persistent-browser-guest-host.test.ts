@@ -1318,6 +1318,65 @@ describe("persistent browser guest host", () => {
       expectParkedPosture(wrapper);
     });
 
+    /** The wrapper's own visibility at each style pass the host forces on it. */
+    function recordForcedVisibility(wrapper: HTMLElement): string[] {
+      const seen: string[] = [];
+      const real = window.getComputedStyle.bind(window);
+      vi.spyOn(window, "getComputedStyle").mockImplementation(
+        (element, pseudo) => {
+          if (element === wrapper) seen.push(wrapper.style.visibility);
+          return real(element, pseudo);
+        },
+      );
+      return seen;
+    }
+
+    it("makes a released guest not rendered for one forced style pass, then leaves it parked", () => {
+      controlAnimationFrames();
+      const bridge = new FakeBrowserViewBridge({});
+      startHost(bridge, NOOP_ACTIVATE);
+      bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+      const { wrapper } = guestNodes(REGISTRATION_A);
+      bridge.emitGuestDrawHoldRequested({
+        holdId: "hold-1",
+        registrationId: REGISTRATION_A,
+      });
+      const seen = recordForcedVisibility(wrapper);
+
+      bridge.emitGuestDrawHoldReleased({
+        holdId: "hold-1",
+        registrationId: REGISTRATION_A,
+      });
+
+      expect(seen).toEqual(["hidden"]);
+      expect(wrapper.style.visibility).toBe("");
+      expectParkedPosture(wrapper);
+    });
+
+    it("leaves a presented guest's rendering alone when its hold is released", () => {
+      controlAnimationFrames();
+      const bridge = new FakeBrowserViewBridge({});
+      startHost(bridge, NOOP_ACTIVATE);
+      bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+      const { wrapper } = guestNodes(REGISTRATION_A);
+      setOwnedPlacement(Symbol("tile"), placement(true));
+      bridge.emitGuestDrawHoldRequested({
+        holdId: "hold-1",
+        registrationId: REGISTRATION_A,
+      });
+      const seen = recordForcedVisibility(wrapper);
+
+      bridge.emitGuestDrawHoldReleased({
+        holdId: "hold-1",
+        registrationId: REGISTRATION_A,
+      });
+
+      expect(seen).toEqual([]);
+      expect(wrapper.getAttribute("data-browser-guest-state")).toBe(
+        "presented",
+      );
+    });
+
     it("ignores a release carrying a stale holdId", () => {
       controlAnimationFrames();
       const bridge = new FakeBrowserViewBridge({});

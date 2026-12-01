@@ -64,7 +64,7 @@ export class BrowserViewPipCapture {
         if (!streaming()) return Promise.reject(new Error(PIP_STOPPED));
         return this.drawHolds.withHold(entry, () =>
           streaming()
-            ? guest.capturePage(undefined)
+            ? guest.capturePage(undefined, { stayHidden: false })
             : Promise.reject(new Error(PIP_STOPPED)),
         );
       },

@@ -20,9 +20,11 @@ function setup(input: {
 }) {
   const contents = new FakeWebContents();
   const throttlingStates: boolean[] = [];
+  const timeline: string[] = [];
   vi.spyOn(contents, "setBackgroundThrottling").mockImplementation(
     (allowed) => {
       throttlingStates.push(allowed);
+      timeline.push(allowed ? "throttled" : "unthrottled");
     },
   );
   const entry = createNativeCaptureEntry(contents);
@@ -31,6 +33,7 @@ function setup(input: {
   const drawing = new BrowserViewGuestDrawingHolds({
     drawHolds: new BrowserViewDrawHolds((_windowId, channel) => {
       sent.push(channel);
+      timeline.push(channel);
       return true;
     }),
     throttling: new BrowserViewGuestThrottling(),
@@ -40,12 +43,21 @@ function setup(input: {
       return {
         release: () => {
           windowHolds.splice(windowHolds.indexOf(held), 1);
+          timeline.push("windowReleased");
         },
       };
     },
     now: input.now,
   });
-  return { contents, entry, drawing, sent, windowHolds, throttlingStates };
+  return {
+    contents,
+    entry,
+    drawing,
+    sent,
+    windowHolds,
+    throttlingStates,
+    timeline,
+  };
 }
 
 afterEach(() => {
@@ -77,7 +89,7 @@ describe("BrowserViewGuestDrawingHolds", () => {
     expect(h.throttlingStates).toEqual([false, true]);
   });
 
-  it("hands back the posture and the window when handing throttling back throws", async () => {
+  it("hands back the posture and the window when handing throttling back throws", () => {
     const h = setup({ windowHoldFails: false, now: FAKE_CLOCK });
     const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined);
     const held = h.drawing.hold(h.entry);
@@ -87,7 +99,7 @@ describe("BrowserViewGuestDrawingHolds", () => {
 
     held.release();
 
-    await vi.waitFor(() => expect(h.windowHolds).toEqual([]));
+    expect(h.windowHolds).toEqual([]);
     expect(h.sent).toEqual([
       RunnerHostEvent.browserViewGuestDrawHoldRequested,
       RunnerHostEvent.browserViewGuestDrawHoldReleased,
@@ -98,37 +110,52 @@ describe("BrowserViewGuestDrawingHolds", () => {
     );
   });
 
-  it("re-hides the guest at a command's deadline and hands every hold back by it", async () => {
-    vi.useFakeTimers();
+  // The renderer re-hides the guest when its draw hold is released, and that
+  // hide sticks only once the guest's throttling is back.
+  const HAND_BACK = [
+    "throttled",
+    RunnerHostEvent.browserViewGuestDrawHoldReleased,
+    "windowReleased",
+  ];
+
+  it("hands throttling back before the posture, and copies nothing to do it", () => {
     const h = setup({ windowHoldFails: false, now: FAKE_CLOCK });
-    h.contents.deferCaptures = true;
+    const first = h.drawing.hold(h.entry);
+    const second = h.drawing.hold(h.entry);
 
-    void h.drawing.drawWhile(h.entry, () => new Promise<void>(() => undefined));
-    await vi.advanceTimersByTimeAsync(GUEST_DRAWING_DEADLINE_MS - 1_000);
-
-    // A timed-out command hands the guest back on the same terms as one that
-    // finished: throttling back on, then one settling copy while the window
-    // still draws.
-    expect(h.throttlingStates).toEqual([false, true]);
-    expect(h.contents.captureCount).toBe(1);
+    first.release();
+    expect(h.timeline).not.toContain("throttled");
     expect(h.windowHolds).toEqual([h.entry]);
 
-    await vi.advanceTimersByTimeAsync(1_000);
+    h.timeline.length = 0;
+    second.release();
+    expect(h.timeline).toEqual(HAND_BACK);
+    expect(h.contents.captureCount).toBe(0);
+  });
+
+  it("hands every hold back at a command's deadline, its frame never having come", async () => {
+    vi.useFakeTimers();
+    const h = setup({ windowHoldFails: false, now: FAKE_CLOCK });
+
+    void h.drawing.drawWhile(h.entry, () => new Promise<void>(() => undefined));
+    await vi.advanceTimersByTimeAsync(GUEST_DRAWING_DEADLINE_MS - 1);
+    expect(h.windowHolds).toEqual([h.entry]);
+
+    h.timeline.length = 0;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.timeline).toEqual(HAND_BACK);
     expect(h.windowHolds).toEqual([]);
-    expect(h.sent).toContain(RunnerHostEvent.browserViewGuestDrawHoldReleased);
   });
 
   it("hands every hold back by the deadline even when the clock went backwards", async () => {
     vi.useFakeTimers();
     let clock = 0;
     const h = setup({ windowHoldFails: false, now: () => clock });
-    h.contents.deferCaptures = true;
 
     void h.drawing.drawWhile(h.entry, () => new Promise<void>(() => undefined));
     clock = -60_000;
     await vi.advanceTimersByTimeAsync(GUEST_DRAWING_DEADLINE_MS);
 
-    expect(h.contents.captureCount).toBe(1);
     expect(h.windowHolds).toEqual([]);
   });
 
@@ -149,30 +176,10 @@ describe("BrowserViewGuestDrawingHolds", () => {
       1,
     );
 
-    // Work is admitted only until the hand-back's share of the deadline.
-    clock = GUEST_DRAWING_DEADLINE_MS - 1_000;
+    clock = GUEST_DRAWING_DEADLINE_MS;
     settleFence(true);
     await vi.advanceTimersByTimeAsync(0);
 
     expect(h.contents.captureCount).toBe(0);
-  });
-
-  it("copies the guest once before handing back its window, only when throttling went back", async () => {
-    const h = setup({ windowHoldFails: false, now: FAKE_CLOCK });
-    h.contents.deferCaptures = true;
-    const first = h.drawing.hold(h.entry);
-    const second = h.drawing.hold(h.entry);
-
-    first.release();
-    expect(h.contents.captureCount).toBe(0);
-    expect(h.windowHolds).toEqual([h.entry]);
-
-    second.release();
-    expect(h.throttlingStates).toEqual([false, true]);
-    expect(h.contents.captureCount).toBe(1);
-    expect(h.windowHolds).toEqual([h.entry]);
-
-    h.contents.resolveNextCapture(Uint8Array.from([1]));
-    await vi.waitFor(() => expect(h.windowHolds).toEqual([]));
   });
 });

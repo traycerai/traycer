@@ -748,7 +748,7 @@ export class BrowserViewManager {
       throw new Error("Browser view tile is not available for capture");
     }
     const image = await this.drawHolds.withHold(entry, () =>
-      entry.webContents.capturePage(undefined),
+      entry.webContents.capturePage(undefined, { stayHidden: false }),
     );
     if (image.isEmpty()) {
       throw new Error("Browser view tile is not available for capture");

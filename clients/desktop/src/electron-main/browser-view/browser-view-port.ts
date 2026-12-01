@@ -155,6 +155,15 @@ export interface BrowserViewWebSource {
   readonly code: string;
 }
 
+export interface BrowserViewCaptureOptions {
+  /**
+   * Copies a hidden page without making it visible for the copy. A visible
+   * copy counts the page as captured until it completes, and keeps it awake
+   * for as long as a copy that never gets a frame is pending.
+   */
+  readonly stayHidden: boolean;
+}
+
 export interface BrowserViewCapturedImage {
   getSize(): { readonly width: number; readonly height: number };
   toJPEG(quality: number): Uint8Array;
@@ -226,9 +235,10 @@ export interface BrowserViewWebContents {
     scripts: readonly BrowserViewWebSource[],
     userGesture: boolean,
   ): Promise<unknown>;
-  /** `undefined` copies the whole view. */
+  /** Copies the whole view: `rect` is Electron's crop, which nothing here uses. */
   capturePage(
-    rect: BrowserViewCropRect | undefined,
+    rect: undefined,
+    options: BrowserViewCaptureOptions,
   ): Promise<BrowserViewCapturedImage>;
   getURL(): string;
   getTitle(): string;

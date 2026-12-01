@@ -17,7 +17,7 @@ import { createRegistryHarness } from "../../browser-sessions/__tests__/browser-
 import { MAX_BROWSER_VIEW_POPUPS } from "../manager/browser-view-popups";
 import type {
   BrowserViewCapturedImage,
-  BrowserViewCropRect,
+  BrowserViewCaptureOptions,
   BrowserViewDebugger,
   BrowserViewElectronTabCdpDispatch,
   BrowserViewEnsureTab,
@@ -434,6 +434,7 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
   failEncodes = false;
   readonly jpegCaptureQualities: number[] = [];
   pngCaptures = 0;
+  readonly captureOptions: BrowserViewCaptureOptions[] = [];
   operationTimeline: string[] = [];
   private readonly captureResolvers: Array<
     (image: BrowserViewCapturedImage) => void
@@ -498,14 +499,10 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
   }
 
   capturePage(
-    rect: BrowserViewCropRect | undefined,
+    _rect: undefined,
+    options: BrowserViewCaptureOptions,
   ): Promise<BrowserViewCapturedImage> {
-    // The 1x1 copy a hand-back takes to re-hide the guest, not a read.
-    if (rect !== undefined) {
-      this.lifecycle.push("settleCapture");
-      this.operationTimeline.push("settleCapture");
-      return Promise.resolve(this.buildCaptureImage());
-    }
+    this.captureOptions.push(options);
     this.lifecycle.push("capturePage");
     this.operationTimeline.push("capturePage");
     if (this.failCaptures) return Promise.reject(new Error("capture failed"));
@@ -7007,13 +7004,12 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       "Page.captureScreenshot",
     );
     expect(view.pngCaptures).toBe(1);
+    // A copy that never gets a frame must not keep a hidden guest awake.
+    expect(view.captureOptions).toEqual([{ stayHidden: true }]);
     expect(harness.heldDrawingWindowIds).toEqual(["window-1"]);
-    // Throttling goes back first, then the guest is copied once more while
-    // its window still draws, which re-hides a guest in a hidden window.
     expect(harness.drawingOperations).toEqual([
       "windowDrawingHeld:window-1",
       "capturePage",
-      "settleCapture",
       "windowDrawingReleased:window-1",
     ]);
     expect(view.backgroundThrottlingStates).toEqual([false, true]);
