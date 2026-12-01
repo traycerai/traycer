@@ -19,7 +19,10 @@ import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-c
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import "./home-touch-targets.css";
 import { isMobileApp } from "@/lib/mobile-app";
-import { restoreLandingSurfaceFocus } from "@/components/home/landing-surface-focus-restore";
+import {
+  landingSurfaceOwnsFocus,
+  restoreLandingSurfaceFocus,
+} from "@/components/home/landing-surface-focus-restore";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
 import { LandingAppearanceWallpaper } from "@/components/home/landing-appearance-wallpaper";
 import { Palette } from "lucide-react";
@@ -89,7 +92,7 @@ export function LandingDraftSurface() {
     const rememberFocusedElement = (event: globalThis.FocusEvent): void => {
       if (
         event.target instanceof HTMLElement &&
-        surface.contains(event.target)
+        landingSurfaceOwnsFocus(surface, event.target)
       ) {
         lastFocusedElementRef.current = event.target;
       }
@@ -97,10 +100,12 @@ export function LandingDraftSurface() {
     // Native focus events follow the DOM tree. The landing terminal is owned
     // by a sibling React root and portaled into this surface's anchor, so a
     // React onFocusCapture here cannot observe it even though its DOM lives
-    // below this node.
-    document.addEventListener("focusin", rememberFocusedElement);
+    // below this node. `focus` in the capture phase rather than `focusin`:
+    // a browser page taking focus fires `focus` on its `<webview>` and no
+    // `focusin`.
+    document.addEventListener("focus", rememberFocusedElement, true);
     return () =>
-      document.removeEventListener("focusin", rememberFocusedElement);
+      document.removeEventListener("focus", rememberFocusedElement, true);
   }, []);
 
   useEffect(() => {

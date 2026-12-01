@@ -428,21 +428,21 @@ describe("browser.sessions@2.3 CDP additions", () => {
       { method: "Page.navigateToHistoryEntry", params: { entryId: 7 } },
       { method: "Page.reload", params: { ignoreCache: false } },
     ]);
-    expect(
-      [pointer, nativeKey, nativeText, history, navigate, reload],
-    ).toEqual([
-      { kind: "cdpDispatchPointerEvent", ok: true },
-      { kind: "cdpDispatchNativeKeyEvent", ok: true },
-      { kind: "cdpInsertNativeText", ok: true },
-      {
-        kind: "cdpGetNavigationHistory",
-        ok: true,
-        currentIndex: 1,
-        entries: [{ id: 7, url: "https://example.com", title: "Example" }],
-      },
-      { kind: "cdpNavigateToHistoryEntry", ok: true },
-      { kind: "cdpReload", ok: true },
-    ]);
+    expect([pointer, nativeKey, nativeText, history, navigate, reload]).toEqual(
+      [
+        { kind: "cdpDispatchPointerEvent", ok: true },
+        { kind: "cdpDispatchNativeKeyEvent", ok: true },
+        { kind: "cdpInsertNativeText", ok: true },
+        {
+          kind: "cdpGetNavigationHistory",
+          ok: true,
+          currentIndex: 1,
+          entries: [{ id: 7, url: "https://example.com", title: "Example" }],
+        },
+        { kind: "cdpNavigateToHistoryEntry", ok: true },
+        { kind: "cdpReload", ok: true },
+      ],
+    );
   });
 
   it("rejects malformed navigation history replies and strict command shapes", async () => {
