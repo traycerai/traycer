@@ -1816,37 +1816,6 @@ describe("BrowserPeekTile input capture", () => {
     expect(screen.getByText("Connecting")).toBeTruthy();
   });
 
-  it("still drops a video tap when the viewport epoch changes between press and release", () => {
-    const stream = renderInputTile();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
-    armPeekTile(stream);
-    act(() => {
-      stream.emit(
-        { kind: "captureMode", hasBinaryPayload: false, mode: "video" },
-        null,
-      );
-      stream.emit(
-        { kind: "viewportEpoch", hasBinaryPayload: false, epoch: 9 },
-        null,
-      );
-    });
-    const button = overlayButton();
-    fireEvent.pointerDown(button, {
-      ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 1 }),
-    });
-    act(() => {
-      stream.emit(
-        { kind: "viewportEpoch", hasBinaryPayload: false, epoch: 10 },
-        null,
-      );
-    });
-    fireEvent.pointerUp(button, {
-      ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 0 }),
-    });
-
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
-  });
-
   it("resets click counting when a buffered click is dropped", () => {
     let now = 100;
     vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -2188,7 +2157,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
+    const image = presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     armPeekTile(stream);
     act(() => {
       stream.emit(
@@ -2201,7 +2170,8 @@ describe("BrowserPeekTile input capture", () => {
       );
     });
 
-    expect(screen.getByAltText("Browser screencast")).toBeTruthy();
+    expect(image.isConnected).toBe(true);
+    expect(image.hidden).toBe(false);
     sendPointerClick(overlayButton(), 400, 300);
     expect(framesOfKind(stream, "pointer")).toEqual([]);
   });

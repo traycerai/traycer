@@ -38,7 +38,7 @@ const DRIVING_SHELLS: readonly DrivingShell[] = [
   },
   {
     name: "phone",
-    runnerHost: createFakeRunnerHost({}),
+    runnerHost: createFakeRunnerHost({ hasLocalHost: false }),
     coarse: true,
     hint: "Tap the screencast to control this browser tab.",
   },
@@ -196,7 +196,7 @@ describe.each(DRIVING_SHELLS)("BrowserPeekTile on a $name shell", (shell) => {
 
 describe("BrowserPeekTile on a phone shell", () => {
   beforeEach(() => {
-    shellState.runnerHost = createFakeRunnerHost({});
+    shellState.runnerHost = createFakeRunnerHost({ hasLocalHost: false });
     shellState.coarse = true;
     hookState.visible = true;
     hookState.streamClient = new FakeStreamClient(true);

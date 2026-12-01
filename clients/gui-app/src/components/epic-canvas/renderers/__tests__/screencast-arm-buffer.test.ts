@@ -85,6 +85,7 @@ describe("createScreencastArmBuffer", () => {
     const buffer = createBuffer();
 
     buffer.storeDown(downAt("down", 7, 10, 20));
+    buffer.storeMatchingUp(upAt("up", true, 12, 21));
     expect(buffer.takeIfCurrent(onScreen(null))).toBeNull();
     expect(buffer.hasPending()).toBe(false);
   });

@@ -533,6 +533,7 @@ describe("screencast input transport", () => {
     pointerUp(mounted.overlay);
 
     expect(channels.sends).toEqual([]);
+    expect(kinds(mounted.sent)).toEqual(["pointer:down", "pointer:up"]);
   });
 
   it("replays a buffered arming gesture through the channels", () => {

@@ -1,12 +1,6 @@
 import "../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExternalToast } from "sonner";
 import type { ReactNode } from "react";
@@ -406,7 +400,7 @@ function supportSettled(queryClient: QueryClient): boolean {
       return (
         Array.isArray(key) &&
         key[0] === "runner.hostPageView.support" &&
-        query.state.status === "success"
+        (query.state.status === "success" || query.state.status === "error")
       );
     });
 }
@@ -421,19 +415,57 @@ function openMutationStatus(queryClient: QueryClient): string | null {
   return null;
 }
 
-async function whenOpenSettles(queryClient: QueryClient): Promise<void> {
-  await waitFor(() => {
+function whenOpenSettles(queryClient: QueryClient): Promise<void> {
+  const isSettled = (): boolean => {
     const status = openMutationStatus(queryClient);
-    if (status !== "success" && status !== "error") {
-      throw new Error("open has not settled");
+    return status === "success" || status === "error";
+  };
+  if (isSettled()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const unsubscribe = queryClient.getMutationCache().subscribe(() => {
+      if (isSettled()) {
+        unsubscribe();
+        resolve();
+      }
+    });
+    if (isSettled()) {
+      unsubscribe();
+      resolve();
     }
   });
 }
 
-async function whenSupportSettles(queryClient: QueryClient): Promise<void> {
-  await waitFor(() => {
-    if (!supportSettled(queryClient)) {
-      throw new Error("support query has not settled");
+function whenSupportSettles(queryClient: QueryClient): Promise<void> {
+  if (supportSettled(queryClient)) return Promise.resolve();
+  return new Promise((resolve) => {
+    const unsubscribe = queryClient.getQueryCache().subscribe(() => {
+      if (supportSettled(queryClient)) {
+        unsubscribe();
+        resolve();
+      }
+    });
+    if (supportSettled(queryClient)) {
+      unsubscribe();
+      resolve();
+    }
+  });
+}
+
+function whenOpenButtonRenders(): Promise<void> {
+  const isRendered = (): boolean =>
+    screen.queryByRole("button", { name: LABEL }) !== null;
+  if (isRendered()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (isRendered()) {
+        observer.disconnect();
+        resolve();
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    if (isRendered()) {
+      observer.disconnect();
+      resolve();
     }
   });
 }
@@ -462,6 +494,7 @@ async function visibleFor(row: GateRow): Promise<boolean> {
   if (row.device.kind === "settled") {
     support.resolve(row.device.support);
     await whenSupportSettles(queryClient);
+    if (row.shown) await whenOpenButtonRenders();
   }
   return screen.queryByRole("button", { name: LABEL }) !== null;
 }
@@ -479,6 +512,7 @@ async function clickOpen(
   });
   support.resolve(WITHOUT_SUBDOMAINS);
   await whenSupportSettles(queryClient);
+  await whenOpenButtonRenders();
   fireEvent.click(screen.getByRole("button", { name: LABEL }));
   await whenOpenSettles(queryClient);
   return queryClient;
@@ -591,6 +625,7 @@ describe("OpenOnThisPhoneButton", () => {
     });
     support.resolve(WITHOUT_SUBDOMAINS);
     await whenSupportSettles(queryClient);
+    await whenOpenButtonRenders();
     fireEvent.click(screen.getByRole("button", { name: LABEL }));
 
     const openRequest: LoopbackTunnelOpenRequest = {
@@ -599,12 +634,11 @@ describe("OpenOnThisPhoneButton", () => {
       port: 5173,
       address: "localhost",
     };
-    await waitFor(() => {
-      expect(requestMethods(requireRig().messenger.phases)).toEqual([
-        LOOPBACK_GRANT_CREATE_METHOD,
-        LOOPBACK_GRANT_RELEASE_METHOD,
-      ]);
-    });
+    await whenOpenSettles(queryClient);
+    expect(requestMethods(requireRig().messenger.phases)).toEqual([
+      LOOPBACK_GRANT_CREATE_METHOD,
+      LOOPBACK_GRANT_RELEASE_METHOD,
+    ]);
     expect(opened).toEqual([PAGE]);
     expect(streamClient.subscribes).toEqual([
       { method: LOOPBACK_TUNNEL_OPEN_METHOD, params: openRequest },
