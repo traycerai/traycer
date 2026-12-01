@@ -239,9 +239,9 @@ export const RunnerHostInvoke = {
   draftImagesPut: "runnerHost:draftImages:put",
   draftImagesGet: "runnerHost:draftImages:get",
   draftImagesList: "runnerHost:draftImages:list",
-  draftImagesImportedPartitions: "runnerHost:draftImages:importedPartitions",
+  draftImagesLegacyImport: "runnerHost:draftImages:legacyImport",
   draftImagesMarkImported: "runnerHost:draftImages:markImported",
-  draftImagesClear: "runnerHost:draftImages:clear",
+  draftImagesClearCompleted: "runnerHost:draftImages:clearCompleted",
   draftImagesCollect: "runnerHost:draftImages:collect",
   draftImagesAnswer: "runnerHost:draftImages:answer",
   authSessionGet: "runnerHost:windows:authSession:get",
@@ -596,7 +596,6 @@ export const RunnerHostEvent = {
   perWindowStateChange: "runnerHost:event:windows:perWindowState:change",
   draftImagesPrepare: "runnerHost:event:draftImages:prepare",
   draftImagesSettled: "runnerHost:event:draftImages:settled",
-  draftImagesCleared: "runnerHost:event:draftImages:cleared",
   authSessionChange: "runnerHost:event:windows:authSession:change",
   /**
    * Display of an interactive attempt. Not a session change: main relays it
@@ -758,6 +757,9 @@ export const RunnerHostSync = {
   // (`undelivered-sends-store.ts`): every read and write is one synchronous
   // call, answered once the change is on disk.
   undeliveredSends: "runnerHost:sync:undeliveredSends",
+  // The clear revision main had accepted when this document began, read once
+  // by its preload: a clear above it happened during the document's life.
+  desktopStateNoticeFrom: "runnerHost:sync:desktopStateNoticeFrom",
 } as const;
 
 type RunnerHostInvokeChannel =

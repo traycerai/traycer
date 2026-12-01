@@ -900,9 +900,13 @@ export function LandingComposer(props: LandingComposerProps) {
         hostId: activeHostId,
         draftId,
       } as const;
-      if (useWorktreeIntentStagingStore.getState().clearObserved(stagingKey)) {
-        toastRepointedStagingReset(hostLabelFromDirectory(nextEffectiveHostId));
-      }
+      useWorktreeIntentStagingStore
+        .getState()
+        .clearObserved(stagingKey, () =>
+          toastRepointedStagingReset(
+            hostLabelFromDirectory(nextEffectiveHostId),
+          ),
+        );
     });
   }, [activeHostId, composerFollowsEffective, draftId, hostLabelFromDirectory]);
   const { dictationControl, dictationPreparing } = useComposerDictation({

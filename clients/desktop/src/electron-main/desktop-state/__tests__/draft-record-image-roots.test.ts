@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -61,6 +61,8 @@ async function imageStoreOver(
   const store = new DraftImageStore({
     directory: join(stateDirectory, "draft-images"),
     logger: { info: vi.fn(), warn: vi.fn() },
+    ledger: state,
+    clock: new FakeClock(START_MS),
   });
   store.registerPersistedImageRootSource(() => draftRecordImageRoots(state));
   await store.load();
@@ -121,15 +123,17 @@ describe("draft images the draft records name", () => {
     await state.load();
     await openWindow(state);
     const images = await imageStoreOver(state);
-    await images.put(named.hash, named.bytes);
-    await images.put(orphan.hash, orphan.bytes);
+    await images.put(named.hash, named.bytes, 0);
+    await images.put(orphan.hash, orphan.bytes, 0);
     await writeBotDraftNaming(state, named.hash);
 
     expect(await images.collect(noWindowRoots)).toEqual({
       kind: "collected",
       hashes: [orphan.hash],
     });
-    expect(await images.get(named.hash)).toEqual(Buffer.from(named.bytes));
+    expect((await images.get(named.hash)).bytes).toEqual(
+      Buffer.from(named.bytes),
+    );
   });
 
   it("collects nothing while the draft records cannot be read", async () => {
@@ -138,7 +142,7 @@ describe("draft images the draft records name", () => {
     await seeded.load();
     await openWindow(seeded);
     const images = await imageStoreOver(seeded);
-    await images.put(named.hash, named.bytes);
+    await images.put(named.hash, named.bytes, 0);
     await writeBotDraftNaming(seeded, named.hash);
 
     // The next launch cannot read the import ledger, so it holds every record.
@@ -156,20 +160,20 @@ describe("draft images the draft records name", () => {
 
     expect(await relaunched.collect(noWindowRoots)).toEqual({
       kind: "held",
-      reason: "roots unreadable",
+      reason: "ledger unread",
     });
-    expect(await relaunched.get(named.hash)).toEqual(Buffer.from(named.bytes));
+    expect(await readdir(join(stateDirectory, "draft-images"))).toContain(
+      named.hash,
+    );
   });
 
   it("collects nothing before the draft records have loaded", async () => {
-    const orphan = image("named by nothing");
     const state = service(nodeDesktopStateFs);
     const images = await imageStoreOver(state);
-    await images.put(orphan.hash, orphan.bytes);
 
     expect(await images.collect(noWindowRoots)).toEqual({
       kind: "held",
-      reason: "roots unreadable",
+      reason: "ledger unread",
     });
   });
 });

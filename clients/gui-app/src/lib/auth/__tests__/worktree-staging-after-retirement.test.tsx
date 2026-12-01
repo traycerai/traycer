@@ -174,13 +174,19 @@ describe("mounted landing worktree staging at account retirement", () => {
       const stopInvokes = shared.registerAuthTokenStoreInvokes(pair);
       const key = worktreeIntentStagingKey(account.id);
       try {
-        expect(localStorage.getItem(key)).toContain(WORKSPACE);
+        await vi.waitFor(async () => {
+          expect(await shared.stagedOnDisk(main, account.id)).toContain(
+            WORKSPACE,
+          );
+        });
         if (logout === "outside logout after a failed attempt") {
           await act(async () => {
             await first.service.signIn();
           });
           expect(first.service.getLastError()).toBe("auth-launch-failed");
-          expect(localStorage.getItem(key)).toContain(WORKSPACE);
+          expect(await shared.stagedOnDisk(main, account.id)).toContain(
+            WORKSPACE,
+          );
         }
 
         await act(async () => {
@@ -226,7 +232,6 @@ describe("mounted landing worktree staging at account retirement", () => {
       lane.bus.api(),
     );
     const workspace = await mountRestoredLandingWorkspace();
-    const key = worktreeIntentStagingKey("user-1");
     const a2 = "account-a2-token";
     const admissionId = lane.admissions.current().admissionId;
     lane.hold.left = 1;
@@ -243,7 +248,6 @@ describe("mounted landing worktree staging at account retirement", () => {
         await shared.signInAs(first, lane.host, a2);
       });
       expect(lane.session.get().token).toBe(a2);
-      expect(localStorage.getItem(key)).toBeNull();
 
       await act(async () => {
         shared.releaseHold(lane.hold);
@@ -255,14 +259,24 @@ describe("mounted landing worktree staging at account retirement", () => {
       expect(lane.admissions.current().admissionId).toBeGreaterThan(
         admissionId,
       );
-      expect(localStorage.getItem(key)).toBeNull();
+      expect(await shared.stagedInDirectory(lane.directory, "user-1")).toBe(
+        "null",
+      );
 
+      const staged = async (): Promise<string> => {
+        await lane.service.flush();
+        return shared.stagedInDirectory(lane.directory, "user-1");
+      };
       fireEvent.click(workspace.getByRole("button", { name: "Add folder" }));
-      expect(localStorage.getItem(key)).toContain(ADDED_WORKSPACE);
-      expect(localStorage.getItem(key)).not.toContain(WORKSPACE);
+      await vi.waitFor(async () => {
+        expect(await staged()).toContain(ADDED_WORKSPACE);
+      });
+      expect(await staged()).not.toContain(WORKSPACE);
 
       fireEvent.click(workspace.getByRole("button", { name: "Pick a branch" }));
-      expect(localStorage.getItem(key)).toContain('"name":"fresh-branch"');
+      await vi.waitFor(async () => {
+        expect(await staged()).toContain('"name":"fresh-branch"');
+      });
     } finally {
       if (lane.hold.release !== null) shared.releaseHold(lane.hold);
       await blockingWrite;

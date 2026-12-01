@@ -1,11 +1,15 @@
 import { useEffect } from "react";
 import { useHomeWorkspaceSource } from "@/components/home/host-workspace-selector/use-home-workspace-source";
-import { WorktreeIntentStagingPersistLifecycleBridge } from "@/providers/worktree-intent-staging-persist-lifecycle-bridge";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
-import { worktreeIntentStagingKey } from "@/lib/persist/keys";
+import {
+  resetLandingDraftsForTests,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import {
+  DesktopStateTestMain,
+  freshAccountRecords,
+} from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import {
   bindAccountPreferences,
   installedAccountPreferences,
@@ -130,10 +134,17 @@ function FolderSeed({
 function FolderSeedRuntime(props: FolderSeedProps) {
   return (
     <AccountPreferencesGate>
-      <WorktreeIntentStagingPersistLifecycleBridge>
-        <FolderSeed {...props} />
-      </WorktreeIntentStagingPersistLifecycleBridge>
+      <FolderSeed {...props} />
     </AccountPreferencesGate>
+  );
+}
+
+/** The staging record main holds for the account, as text. */
+async function stagedOnDisk(main: DesktopStateTestMain): Promise<string> {
+  await main.flush();
+  const loaded = await freshAccountRecords(main, ACCOUNT);
+  return JSON.stringify(
+    loaded?.records["traycer-gui-app:worktree-intent-staging"]?.value ?? null,
   );
 }
 
@@ -141,6 +152,7 @@ describe("installed desktop account consumers", () => {
   let main: DesktopStateTestMain;
 
   beforeEach(async () => {
+    resetLandingDraftsForTests();
     main = await DesktopStateTestMain.create();
     const profile = {
       userId: ACCOUNT,
@@ -338,8 +350,6 @@ describe("installed desktop account consumers", () => {
         hostId: "saved-host",
       },
     ]);
-    const persisted = worktreeIntentStagingKey(ACCOUNT);
-    localStorage.removeItem(persisted);
 
     const tree = (metadataReady: boolean) => (
       <FolderSeedRuntime
@@ -356,7 +366,7 @@ describe("installed desktop account consumers", () => {
       );
       expect(screen.getByText(workspacePath)).toBeTruthy();
       expect(installedAccountPreferences()).toBeNull();
-      expect(localStorage.getItem(persisted)).toBeNull();
+      expect(await stagedOnDisk(main)).not.toContain(workspacePath);
 
       if (clear) {
         const sibling = main.openWindow("window-2");
@@ -366,7 +376,12 @@ describe("installed desktop account consumers", () => {
           });
           expect(result.admission.accountId).toBeNull();
         });
-        expect(screen.getByText(workspacePath)).toBeTruthy();
+        // The clear empties the draft the folder was restored into.
+        expect(
+          useLandingDraftStore
+            .getState()
+            .drafts.some(({ id }) => id === draftId),
+        ).toBe(false);
         expect(installedAccountPreferences()).toBeNull();
       }
 
@@ -376,66 +391,163 @@ describe("installed desktop account consumers", () => {
       });
       view.rerender(tree(true));
       if (clear) {
-        expect(localStorage.getItem(persisted)).toBeNull();
+        expect(await stagedOnDisk(main)).not.toContain(workspacePath);
       } else {
-        expect(localStorage.getItem(persisted) ?? "").toContain(workspacePath);
+        await vi.waitFor(async () => {
+          expect(await stagedOnDisk(main)).toContain(workspacePath);
+        });
       }
     } finally {
       cleanup();
-      localStorage.removeItem(persisted);
     }
   });
 
-  it("seeds a fresh folder added under the renewed admission before the first clear notice", async () => {
+  it.each(["after", "before"] as const)(
+    "empties a draft with the folder added to it between the clear's admission and its notice, its metadata arriving %s the notice, and seeds a draft opened after",
+    async (metadata) => {
+      await openWithSavedPin(main);
+      const store = useLandingDraftStore;
+      const draftId = store.getState().createDraft(null);
+      const workspacePath = "/repo/added-in-the-gap";
+      const freshPath = "/repo/fresh-after-clear";
+      const tree = (seeded: string, path: string, metadataReady: boolean) => (
+        <FolderSeedRuntime
+          draftId={seeded}
+          workspacePath={path}
+          metadataReady={metadataReady}
+        />
+      );
+
+      try {
+        const view = render(tree(draftId, workspacePath, false));
+        await act(nextInstalled);
+
+        const before = await main.bridge.admission();
+        const sibling = main.openWindow("window-2");
+        main.bridge.holdCleared = true;
+        await act(async () => {
+          const cleared = await sibling.clear({
+            requestId: "clear-before-add",
+          });
+          expect(cleared.admission.admissionId).toBeGreaterThan(
+            before.admissionId,
+          );
+          await nextInstalled();
+        });
+        act(() => {
+          store.getState().addDraftResolvedFolders(draftId, [
+            {
+              path: workspacePath,
+              name: "gap",
+              repoIdentifier: null,
+              hostId: "saved-host",
+            },
+          ]);
+        });
+        expect(screen.getByText(workspacePath)).toBeTruthy();
+        if (metadata === "before") {
+          view.rerender(tree(draftId, workspacePath, true));
+          await vi.waitFor(async () => {
+            expect(await stagedOnDisk(main)).toContain(workspacePath);
+          });
+        }
+
+        act(() => main.bridge.releaseCleared());
+        expect(store.getState().drafts.some(({ id }) => id === draftId)).toBe(
+          false,
+        );
+        const fresh = store.getState().createDraft(null);
+        act(() => {
+          store.getState().addDraftResolvedFolders(fresh, [
+            {
+              path: freshPath,
+              name: "fresh",
+              repoIdentifier: null,
+              hostId: "saved-host",
+            },
+          ]);
+        });
+        view.rerender(tree(fresh, freshPath, true));
+
+        await vi.waitFor(async () => {
+          expect(await stagedOnDisk(main)).toContain(freshPath);
+        });
+        expect(await stagedOnDisk(main)).not.toContain(workspacePath);
+      } finally {
+        cleanup();
+      }
+    },
+  );
+
+  it("removes a cleared draft's staging from main that another window wrote after the clear, whose notice has not reached this window", async () => {
+    let deliverGapWrite = (): void => {
+      throw new Error("the gap write's notice was not held");
+    };
+    const subscribe = main.bridge.onChange.bind(main.bridge);
+    main.bridge.onChange = (listener) =>
+      subscribe((change) => {
+        if (change.kind === "record" && change.requestId === "gap-write") {
+          deliverGapWrite = () => listener(change);
+          return;
+        }
+        listener(change);
+      });
     await openWithSavedPin(main);
-    const draft = useLandingDraftStore.getState();
-    const draftId = draft.createDraft(null);
-    const workspacePath = "/repo/fresh-after-clear";
-    const persisted = worktreeIntentStagingKey(ACCOUNT);
-    localStorage.removeItem(persisted);
-    const tree = (metadataReady: boolean) => (
-      <FolderSeedRuntime
-        draftId={draftId}
-        workspacePath={workspacePath}
-        metadataReady={metadataReady}
-      />
-    );
-
+    const store = useLandingDraftStore;
+    const draftId = store.getState().createDraft(null);
     try {
-      const view = render(tree(false));
+      render(
+        <AccountPreferencesGate>
+          <div>installed</div>
+        </AccountPreferencesGate>,
+      );
       await act(nextInstalled);
-      expect(screen.getByText("empty workspace")).toBeTruthy();
-
-      const before = await main.bridge.admission();
       const sibling = main.openWindow("window-2");
       main.bridge.holdCleared = true;
+      let revision = 0;
       await act(async () => {
-        const cleared = await sibling.clear({ requestId: "clear-before-add" });
-        expect(cleared.admission.admissionId).toBeGreaterThan(
-          before.admissionId,
-        );
+        ({ revision } = await sibling.clear({ requestId: "clear-before-gap" }));
         await nextInstalled();
       });
-
-      act(() => {
-        draft.addDraftResolvedFolders(draftId, [
-          {
-            path: workspacePath,
-            name: "fresh",
-            repoIdentifier: null,
-            hostId: "saved-host",
+      await act(async () => {
+        await main.service.setItem({
+          requestId: "gap-write",
+          id: {
+            key: "traycer-gui-app:worktree-intent-staging",
+            accountId: ACCOUNT,
           },
-        ]);
+          clearRevision: revision,
+          edit: {
+            version: 2,
+            fields: [],
+            operation: {
+              kind: "staging-merge",
+              slot: `landing:saved-host:${draftId}`,
+              onlyMissing: false,
+              entries: [
+                {
+                  kind: "local",
+                  workspacePath: "/repo/written-in-the-gap",
+                  repoIdentifier: null,
+                  isPrimary: true,
+                },
+              ],
+            },
+          },
+        });
       });
-      expect(screen.getByText(workspacePath)).toBeTruthy();
-      expect(localStorage.getItem(persisted)).toBeNull();
-      act(() => main.bridge.releaseCleared());
-      view.rerender(tree(true));
+      expect(await stagedOnDisk(main)).toContain("/repo/written-in-the-gap");
 
-      expect(localStorage.getItem(persisted) ?? "").toContain(workspacePath);
+      act(() => main.bridge.releaseCleared());
+      expect(store.getState().drafts.some(({ id }) => id === draftId)).toBe(
+        false,
+      );
+      act(deliverGapWrite);
+      expect(await stagedOnDisk(main)).not.toContain(
+        "/repo/written-in-the-gap",
+      );
     } finally {
       cleanup();
-      localStorage.removeItem(persisted);
     }
   });
 

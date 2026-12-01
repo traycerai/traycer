@@ -11,10 +11,8 @@ describe("main owns retirement: switch and cleanup", () => {
       const desktop = await shared.throwingSignOut(true);
       const web = await shared.throwingSignOut(false);
       expect(desktop.status).toBe("signed-out");
-      expect(desktop.heard).toBe(true);
       expect(desktop.credentialPresent).toBe(false);
       expect(web.status).toBe("signed-out");
-      expect(web.heard).toBe(true);
       expect(web.credentialPresent).toBe(false);
     },
     shared.TEST_TIMEOUT_MS,
@@ -126,14 +124,26 @@ describe("main owns retirement: switch and cleanup", () => {
           expect(localStorage.getItem(keyA)).toBeNull();
         });
         await shared.signInAs(pair.first, pair.host, "account-a2-token");
-        shared.stage("user-1", "new-a-staging");
+        shared.stageMounted(pair.first, "/new-a-staging");
+        await vi.waitFor(async () => {
+          expect(await shared.stagedOnDisk(pair.main, "user-1")).toContain(
+            "/new-a-staging",
+          );
+        });
         await shared.signInAs(pair.second, pair.host, "account-b-token");
         await shared.signInAs(pair.first, pair.host, "account-a3-token");
 
         expect(await shared.accountPresent(pair.main, "user-1")).toBe(false);
-        expect(localStorage.getItem(keyA)).toBe("new-a-staging");
         expect(shared.windowFace(pair.first).userId).toBe("user-1");
         expect(shared.windowFace(pair.second).userId).toBe("user-1");
+        expect(await shared.stagedOnDisk(pair.main, "user-1")).toContain(
+          "/new-a-staging",
+        );
+        await vi.waitFor(() => {
+          expect(JSON.stringify(shared.mountedStaging(pair.first))).toContain(
+            "/new-a-staging",
+          );
+        });
       } finally {
         dispose();
       }

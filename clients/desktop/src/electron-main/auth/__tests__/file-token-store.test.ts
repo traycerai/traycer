@@ -303,6 +303,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           off: () => undefined,
         },
         handleInvoke: (channel, handler) => invokes.set(channel, handler),
+        handleSync: () => undefined,
         fanOut: (channel, payload) => fanOuts.push({ channel, payload }),
         safeSendToWindow: () => false,
       },

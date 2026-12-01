@@ -371,7 +371,7 @@ describe("landing image GC: a PENDING SEND's restore roots its images", () => {
     const m = await loadModules();
     const harness = createHarness(m.session);
     emitSnapshot(harness);
-    const hash = await m.store.putImage(bytesOf([4, 5, 6]));
+    const hash = await m.store.startImageWrite().put(bytesOf([4, 5, 6]));
     const content = hashOnlyImageDoc(hash);
 
     // The send dispatches and the composer draft is cleared in the same tick;
@@ -402,7 +402,7 @@ describe("landing image GC: a PENDING SEND's restore roots its images", () => {
     const m = await loadModules();
     const harness = createHarness(m.session);
     emitSnapshot(harness);
-    const hash = await m.store.putImage(bytesOf([4, 5, 6]));
+    const hash = await m.store.startImageWrite().put(bytesOf([4, 5, 6]));
     m.store.releaseSession(hash);
 
     await m.gc.reconcile();
@@ -417,7 +417,7 @@ describe("landing image GC: a QUEUED prompt roots its images", () => {
     const m = await loadModules();
     const harness = createHarness(m.session);
     emitSnapshot(harness);
-    const hash = await m.store.putImage(bytesOf([7, 8, 9]));
+    const hash = await m.store.startImageWrite().put(bytesOf([7, 8, 9]));
     // A queued prompt is re-derived from this payload at drain time, and the
     // queued-blob repair only runs for an item still IN the queue - so this
     // root is also what spans the window between `send.failed` and the
@@ -435,7 +435,7 @@ describe("landing image GC: a QUEUED prompt roots its images", () => {
     const m = await loadModules();
     const harness = createHarness(m.session);
     emitSnapshot(harness);
-    const hash = await m.store.putImage(bytesOf([7, 8, 9]));
+    const hash = await m.store.startImageWrite().put(bytesOf([7, 8, 9]));
     const content = hashOnlyImageDoc(hash);
     emitQueue(harness, [queuedPromptItem("q-1", content)]);
     m.store.releaseSession(hash);
@@ -468,7 +468,7 @@ describe("landing image GC: a CANCEL awaiting its ack roots its images", () => {
     const m = await loadModules();
     const harness = createHarness(m.session);
     emitSnapshot(harness);
-    const hash = await m.store.putImage(bytesOf([2, 4, 6]));
+    const hash = await m.store.startImageWrite().put(bytesOf([2, 4, 6]));
     emitQueue(harness, [queuedPromptItem("q-1", hashOnlyImageDoc(hash))]);
     emitFailedSetupFor(harness, "m-q-1");
 
@@ -498,7 +498,7 @@ describe("landing image GC: a CANCEL awaiting its ack roots its images", () => {
     const m = await loadModules();
     const harness = createHarness(m.session);
     emitSnapshot(harness);
-    const hash = await m.store.putImage(bytesOf([2, 4, 6]));
+    const hash = await m.store.startImageWrite().put(bytesOf([2, 4, 6]));
     emitQueue(harness, [queuedPromptItem("q-1", hashOnlyImageDoc(hash))]);
     emitFailedSetupFor(harness, "m-q-1");
 

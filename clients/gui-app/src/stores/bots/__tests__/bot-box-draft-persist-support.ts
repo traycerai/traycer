@@ -165,11 +165,12 @@ export async function restart(): Promise<App> {
 
 /** The bytes of `IMAGE_B64` stored in the image store as a draft's write leaves them; their hash. */
 export async function storeImageBytes(): Promise<string> {
-  const { putImage } = await import("@/lib/composer/landing-image-store");
+  const { startImageWrite } =
+    await import("@/lib/composer/landing-image-store");
   const { base64ToBytes } = await import("@/lib/composer/image-base64");
   const bytes = base64ToBytes(IMAGE_B64);
   if (bytes === null) throw new Error("the fixture image decodes");
-  return putImage(bytes);
+  return startImageWrite().put(bytes);
 }
 
 /** A paragraph of `text`, then `extras`. */

@@ -519,6 +519,10 @@ class ServiceBridge implements DesktopPreferenceBridge {
     private readonly recordKeys: string[],
   ) {}
 
+  get noticeFrom(): number {
+    return this.service.acceptedClearRevision();
+  }
+
   open: DesktopPreferenceBridge["open"] = async (request) => {
     nextOpenReport?.(request.importReport);
     const snapshot = await this.service.open(request);

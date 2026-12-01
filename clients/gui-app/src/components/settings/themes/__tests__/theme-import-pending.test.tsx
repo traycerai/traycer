@@ -64,6 +64,7 @@ function answered(
 }
 
 class HeldBridge implements DesktopPreferenceBridge {
+  readonly noticeFrom = 0;
   readonly savedValues: string[] = [];
   private readonly records = new ScriptedPreferenceRecords(themeSnapshot());
   /** Main's revision counter: each saved answer is newer than the last. */

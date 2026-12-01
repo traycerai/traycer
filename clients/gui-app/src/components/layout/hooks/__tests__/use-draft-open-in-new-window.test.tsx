@@ -612,7 +612,7 @@ describe("useDraftOpenInNewWindowFlow", () => {
     });
     await flush();
 
-    // A pasted image whose `putImage` has not landed yet has no hash to stage
+    // A pasted image whose `LandingImageWrite.put` has not landed yet has no hash to stage
     // and is stripped from the projection, so a move started here would carry
     // the draft over without it and then close the only copy that had it.
     expect(vi.mocked(stageDraftImageHandoff)).not.toHaveBeenCalled();

@@ -224,6 +224,7 @@ function selectionsOf(
  * of the current admission still installs; a release for an older one does not.
  */
 class FakeMain implements DesktopPreferenceBridge {
+  readonly noticeFrom = 0;
   private admissionId = 1;
   private accountId: string | null = null;
   private revision = 0;

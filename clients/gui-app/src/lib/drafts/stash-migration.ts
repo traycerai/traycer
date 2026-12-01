@@ -332,7 +332,7 @@ async function runStashConversion(
     const raced = convertedDraftIdFor(input.stashId);
     if (raced !== null) return { status: "already-converted", draftId: raced };
     // SYNCHRONOUS with the install below, with no await between them. Every
-    // await above this line - the blob reads, the `putImage` writes, and this
+    // await above this line - the blob reads, the `LandingImageWrite.put` writes, and this
     // function's own suspension for an entry with no images at all - is a
     // window in which the account could have changed.
     if (!input.stillCurrent()) return { status: "abandoned" };

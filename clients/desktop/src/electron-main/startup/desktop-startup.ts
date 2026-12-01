@@ -736,6 +736,9 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     readAccountRetirements: () => authTokenStore.readAccountRetirements(),
   });
   await desktopStateService.load();
+  // Before any window reads a landing draft: one from before an accepted
+  // clear whose own deletion never reached the window file is not served.
+  desktopStateStore.bindClearFence(desktopStateService);
   const draftImageStore = new DraftImageStore({
     directory: join(
       app.getPath("userData"),
@@ -743,8 +746,10 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       DRAFT_IMAGES_DIRECTORY_NAME,
     ),
     logger: log,
+    ledger: desktopStateService,
+    clock: systemDesktopStateClock,
   });
-  // A store that could not load serves puts and reads and collects nothing.
+  // Until the store loads, every operation waits for it, retried.
   await draftImageStore.load().catch((error: unknown) => {
     log.warn("[draft-images] could not load the store", { error });
   });
@@ -1108,6 +1113,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   bridge.installUndeliveredSends(undeliveredSends);
   bridge.disposeFns.push(() => {
     undeliveredSends.dispose();
+    draftImageStore.dispose();
   });
   // Before any window loads: the preload reads `localHostCapability`
   // synchronously at load.

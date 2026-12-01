@@ -718,58 +718,51 @@ describe("landing draft settings", () => {
     }
   });
 
-  it.each(["clear", "account retirement"] as const)(
-    "does not migrate a generation-zero draft pick after %s",
-    async (endedBy) => {
-      const main = await DesktopStateTestMain.create();
-      const logger = { warn: vi.fn(), error: vi.fn() };
-      const filePath = join(main.directory, "desktop-windows.json");
-      const disk = new DesktopStateStore({ filePath, logger });
-      await disk.load();
-      const windows = new PerWindowState(disk);
-      main.attachSavedLandingWindows(windows);
-      const draft = oldWindowDraft("stale-old-draft");
-      await windows.update("window-1", {
-        activeLandingDraftId: draft.id,
-        landingDrafts: [draft],
+  it("does not migrate a generation-zero draft pick after account retirement", async () => {
+    const main = await DesktopStateTestMain.create();
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const filePath = join(main.directory, "desktop-windows.json");
+    const disk = new DesktopStateStore({ filePath, logger });
+    await disk.load();
+    const windows = new PerWindowState(disk);
+    main.attachSavedLandingWindows(windows);
+    const draft = oldWindowDraft("stale-old-draft");
+    await windows.update("window-1", {
+      activeLandingDraftId: draft.id,
+      landingDrafts: [draft],
+    });
+    await main.service.retireAccount({
+      requestId: "old-draft-retirement",
+      accountId: ALICE,
+      accepted: () => undefined,
+    });
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: (patch) => windows.update("window-1", patch),
+    });
+    try {
+      await openDesktopPreferences(main.bridge);
+      setLandingDraftDesktopProjectionBridge(projection);
+      act(() => applyLandingDraftDesktopProjection(windows.get("window-1")));
+      render(
+        <AccountPreferencesGate>
+          <LandingRunSelection draftId={draft.id} />
+        </AccountPreferencesGate>,
+      );
+      await switchAccount(main, ALICE);
+      await waitFor(async () => {
+        await projection.flush();
+        expect(windows.get("window-1").landingDrafts[0].settings).toBeNull();
       });
-      if (endedBy === "clear") {
-        await main.service.clear({ requestId: "old-draft-clear" });
-      } else {
-        await main.service.retireAccount({
-          requestId: "old-draft-retirement",
-          accountId: ALICE,
-          accepted: () => undefined,
-        });
-      }
-      const projection = createDesktopPerWindowProjectionBridge({
-        update: (patch) => windows.update("window-1", patch),
-      });
-      try {
-        await openDesktopPreferences(main.bridge);
-        setLandingDraftDesktopProjectionBridge(projection);
-        act(() => applyLandingDraftDesktopProjection(windows.get("window-1")));
-        render(
-          <AccountPreferencesGate>
-            <LandingRunSelection draftId={draft.id} />
-          </AccountPreferencesGate>,
-        );
-        await switchAccount(main, ALICE);
-        await waitFor(async () => {
-          await projection.flush();
-          expect(windows.get("window-1").landingDrafts[0].settings).toBeNull();
-        });
-        expect(screen.getByText("default")).toBeTruthy();
-        expect(savedDraft(draft.id).content).toEqual(draft.content);
-      } finally {
-        cleanup();
-        bindAccountPreferences(null);
-        setLandingDraftDesktopProjectionBridge(null);
-        projection.dispose();
-        await main.close();
-      }
-    },
-  );
+      expect(screen.getByText("default")).toBeTruthy();
+      expect(savedDraft(draft.id).content).toEqual(draft.content);
+    } finally {
+      cleanup();
+      bindAccountPreferences(null);
+      setLandingDraftDesktopProjectionBridge(null);
+      projection.dispose();
+      await main.close();
+    }
+  });
 
   it("resolves a late host successor through its original pick after Chromium storage is gone", async () => {
     const main = await DesktopStateTestMain.create();

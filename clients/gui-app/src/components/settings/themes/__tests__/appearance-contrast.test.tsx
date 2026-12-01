@@ -48,6 +48,7 @@ function answered(
 
 /** Holds each confirmed theme save until the test releases it. */
 class HeldBridge implements DesktopPreferenceBridge {
+  readonly noticeFrom = 0;
   private readonly records = new ScriptedPreferenceRecords(themeSnapshot());
   /** Main's revision counter: each saved answer is newer than the last. */
   private revision = 1;

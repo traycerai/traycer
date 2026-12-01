@@ -79,6 +79,32 @@ interface DesktopStatePayload {
   readonly ownership: readonly OwnershipEntry[];
   readonly legacyLandingAccount?: string;
   readonly landingDraftLineage?: LandingDraftLineage;
+  /**
+   * The import ledger's clear generation the landing drafts were written
+   * under; a file from before it has none and reads as generation 0.
+   */
+  readonly landingClearGeneration?: number;
+}
+
+/** What the window file needs from the import ledger's clear state. */
+export interface LandingClearFence {
+  /** `null` while the ledger cannot be read. */
+  clearFence(): {
+    readonly generation: number;
+    readonly cutoff: number;
+  } | null;
+  onChange(listener: (change: { readonly kind: string }) => void): () => void;
+}
+
+type LandingRows = Pick<
+  PerWindowSnapshot,
+  "landingDrafts" | "activeLandingDraftId"
+>;
+
+/** The file's landing drafts while the ledger cannot say whether a clear removed them. */
+interface HeldLandingRows {
+  readonly generation: number;
+  readonly windows: ReadonlyMap<string, LandingRows>;
 }
 
 /**
@@ -134,6 +160,11 @@ export class DesktopStateStore {
   private unread: UnreadChanges | null = null;
   private durableLandingDraftLineage: LandingDraftLineage = {};
   private readonly landingLineageListeners = new Set<() => void>();
+  private clearFence: LandingClearFence | null = null;
+  private heldLanding: HeldLandingRows | null = null;
+  private readonly landingRestoreListeners = new Set<
+    (restored: ReadonlyMap<string, readonly string[]>) => void
+  >();
   /** Whether the windows served are the file's; see `loadedAuthoritatively`. */
   private authoritative = false;
   private dirty = false;
@@ -190,6 +221,44 @@ export class DesktopStateStore {
         this.unread = emptyUnreadChanges();
         break;
     }
+  }
+
+  /**
+   * Judge the landing drafts by the import ledger's clear state from now on.
+   * A clear is acknowledged once the ledger holds it, before this file is
+   * written, so the file's drafts are trusted only when they were written
+   * under the ledger's last clear or later: older ones are not served, and
+   * while the ledger cannot be read they are held, neither served nor lost.
+   * Bound before any window reads the store.
+   */
+  bindClearFence(fence: LandingClearFence): () => void {
+    this.clearFence = fence;
+    const stop = fence.onChange((change) => {
+      if (change.kind === "cleared") this.dropLandingRows();
+      else if (this.heldLanding !== null) this.judgeHeldLanding();
+    });
+    if (this.unread === null) {
+      const windows = this.admitLandingRows(
+        this.payload.windows,
+        this.payload.landingClearGeneration ?? 0,
+      );
+      if (windows !== this.payload.windows) {
+        this.payload = { ...this.payload, windows };
+        if (this.heldLanding === null)
+          void this.scheduleWrite().catch(() => undefined);
+      }
+    }
+    return stop;
+  }
+
+  /** Hear the held landing drafts the ledger let back, by window. */
+  onLandingRowsRestored(
+    listener: (restored: ReadonlyMap<string, readonly string[]>) => void,
+  ): () => void {
+    this.landingRestoreListeners.add(listener);
+    return () => {
+      this.landingRestoreListeners.delete(listener);
+    };
   }
 
   /**
@@ -292,7 +361,7 @@ export class DesktopStateStore {
       windows: { ...this.payload.windows, [windowId]: snapshot },
     };
     this.unread?.windows.set(windowId, snapshot);
-    return this.scheduleWrite();
+    return this.answerWrite([snapshot]);
   }
 
   setWindowSnapshots(
@@ -319,7 +388,28 @@ export class DesktopStateStore {
     }
     if (publication !== null)
       this.owedPublications.set(publication.draftId, publication);
-    return this.scheduleWrite();
+    return this.answerWrite(Object.values(entries));
+  }
+
+  /**
+   * A landing draft written while the ledger cannot be read has no
+   * generation a later clear could be judged against, so its write lands
+   * but is not answered as saved; a later write, once the ledger can say,
+   * is. Nothing waits on the ledger.
+   */
+  private answerWrite(written: readonly PerWindowSnapshot[]): Promise<void> {
+    const pending = this.scheduleWrite();
+    if (
+      this.clearFence === null ||
+      this.clearFence.clearFence() !== null ||
+      !written.some(hasLandingRows)
+    )
+      return pending;
+    return pending.then(() => {
+      throw new Error(
+        "landing drafts are not proven saved while the import ledger cannot be read",
+      );
+    });
   }
 
   deleteWindowSnapshot(windowId: string): void {
@@ -329,6 +419,11 @@ export class DesktopStateStore {
     delete windows[windowId];
     this.payload = { ...this.payload, windows };
     this.unread?.windows.set(windowId, null);
+    if (this.heldLanding?.windows.has(windowId) === true) {
+      const held = new Map(this.heldLanding.windows);
+      held.delete(windowId);
+      this.heldLanding = { ...this.heldLanding, windows: held };
+    }
     void this.scheduleWrite().catch(() => undefined);
   }
 
@@ -472,7 +567,7 @@ export class DesktopStateStore {
     await mkdir(directory, { recursive: true });
     this.tmpCounter += 1;
     const tmp = `${this.filePath}.${process.pid}.${this.tmpCounter}.tmp`;
-    const written = this.payload;
+    const written = this.writtenPayload();
     try {
       await writeFileDurably(tmp, JSON.stringify(written, null, 2), 0o600);
       await rename(tmp, this.filePath);
@@ -516,7 +611,14 @@ export class DesktopStateStore {
       case "error":
         throw new DesktopStateFileUnreadableError(read.error);
     }
-    const windows: Record<string, PerWindowSnapshot> = { ...disk.windows };
+    const unchanged = Object.fromEntries(
+      Object.entries(disk.windows).filter(
+        ([windowId]) => !changes.windows.has(windowId),
+      ),
+    );
+    const windows: Record<string, PerWindowSnapshot> = {
+      ...this.admitLandingRows(unchanged, disk.landingClearGeneration ?? 0),
+    };
     for (const [windowId, snapshot] of changes.windows) {
       if (snapshot === null) {
         delete windows[windowId];
@@ -552,6 +654,124 @@ export class DesktopStateStore {
         filePath: this.filePath,
       },
     );
+  }
+
+  /**
+   * `windows` as they may be served, from a file written under `generation`:
+   * without their landing drafts when a clear came after it, and while the
+   * ledger cannot say, with those drafts held.
+   */
+  private admitLandingRows(
+    windows: Readonly<Record<string, PerWindowSnapshot>>,
+    generation: number,
+  ): Readonly<Record<string, PerWindowSnapshot>> {
+    if (this.clearFence === null) return windows;
+    const fence = this.clearFence.clearFence();
+    if (fence !== null && generation >= fence.cutoff) return windows;
+    if (fence === null) {
+      const held = new Map(this.heldLanding?.windows ?? []);
+      for (const [windowId, snapshot] of Object.entries(windows)) {
+        if (hasLandingRows(snapshot))
+          held.set(windowId, {
+            landingDrafts: snapshot.landingDrafts,
+            activeLandingDraftId: snapshot.activeLandingDraftId,
+          });
+      }
+      this.heldLanding = {
+        generation: Math.min(
+          generation,
+          this.heldLanding?.generation ?? generation,
+        ),
+        windows: held,
+      };
+    }
+    return withoutLandingRows(windows);
+  }
+
+  /** The ledger can say now: the held drafts go, or come back. */
+  private judgeHeldLanding(): void {
+    const held = this.heldLanding;
+    const fence = this.clearFence?.clearFence() ?? null;
+    if (held === null || fence === null) return;
+    this.heldLanding = null;
+    if (held.generation < fence.cutoff) {
+      void this.scheduleWrite().catch(() => undefined);
+      return;
+    }
+    const windows = { ...this.payload.windows };
+    const restored = new Map<string, readonly string[]>();
+    for (const [windowId, rows] of held.windows) {
+      const current = windows[windowId];
+      if (current === undefined) continue;
+      const present = new Set(current.landingDrafts.map(({ id }) => id));
+      const added = rows.landingDrafts.filter(({ id }) => !present.has(id));
+      if (added.length === 0) continue;
+      windows[windowId] = {
+        ...current,
+        revision: (current.revision ?? 0) + 1,
+        landingDrafts: [...current.landingDrafts, ...added],
+        activeLandingDraftId:
+          current.activeLandingDraftId ?? rows.activeLandingDraftId,
+      };
+      restored.set(
+        windowId,
+        added.map(({ id }) => id),
+      );
+    }
+    this.payload = { ...this.payload, windows };
+    void this.scheduleWrite().catch(() => undefined);
+    for (const listener of this.landingRestoreListeners) listener(restored);
+  }
+
+  /** A clear the ledger holds removed every landing draft written before it. */
+  private dropLandingRows(): void {
+    const wasHeld = this.heldLanding !== null;
+    this.heldLanding = null;
+    const windows = withoutLandingRows(this.payload.windows);
+    if (this.unread !== null) {
+      for (const [windowId, snapshot] of this.unread.windows) {
+        if (snapshot !== null && hasLandingRows(snapshot))
+          this.unread.windows.set(windowId, withoutLandingDrafts(snapshot));
+      }
+    }
+    const changed = windows !== this.payload.windows;
+    if (changed) this.payload = { ...this.payload, windows };
+    if (wasHeld || changed) void this.scheduleWrite().catch(() => undefined);
+  }
+
+  /**
+   * The payload as written now, in the same step that reads the ledger's
+   * generation for it: a write taken before a clear is stamped before it.
+   * Held drafts are written back under the generation they were read with.
+   */
+  private writtenPayload(): DesktopStatePayload {
+    const held = this.heldLanding;
+    if (held !== null) {
+      const windows = { ...this.payload.windows };
+      for (const [windowId, rows] of held.windows) {
+        const current = windows[windowId];
+        if (current === undefined) continue;
+        const present = new Set(current.landingDrafts.map(({ id }) => id));
+        windows[windowId] = {
+          ...current,
+          landingDrafts: [
+            ...current.landingDrafts,
+            ...rows.landingDrafts.filter(({ id }) => !present.has(id)),
+          ],
+          activeLandingDraftId:
+            current.activeLandingDraftId ?? rows.activeLandingDraftId,
+        };
+      }
+      return {
+        ...this.payload,
+        windows,
+        landingClearGeneration: held.generation,
+      };
+    }
+    const fence = this.clearFence?.clearFence() ?? null;
+    return fence === null
+      ? this.payload
+      : { ...this.payload, landingClearGeneration: fence.generation };
   }
 
   private async readFileState(): Promise<FileRead> {
@@ -618,6 +838,34 @@ export class DesktopStateStore {
   }
 }
 
+function hasLandingRows(snapshot: PerWindowSnapshot): boolean {
+  return (
+    snapshot.landingDrafts.length > 0 || snapshot.activeLandingDraftId !== null
+  );
+}
+
+function withoutLandingDrafts(snapshot: PerWindowSnapshot): PerWindowSnapshot {
+  return {
+    ...snapshot,
+    revision: (snapshot.revision ?? 0) + 1,
+    landingDrafts: [],
+    activeLandingDraftId: null,
+  };
+}
+
+/** `windows` itself when none holds a landing draft. */
+function withoutLandingRows(
+  windows: Readonly<Record<string, PerWindowSnapshot>>,
+): Readonly<Record<string, PerWindowSnapshot>> {
+  if (!Object.values(windows).some(hasLandingRows)) return windows;
+  return Object.fromEntries(
+    Object.entries(windows).map(([windowId, snapshot]) => [
+      windowId,
+      hasLandingRows(snapshot) ? withoutLandingDrafts(snapshot) : snapshot,
+    ]),
+  );
+}
+
 function emptyUnreadChanges(): UnreadChanges {
   return { windows: new Map(), ownership: false, landingLineageEdits: [] };
 }
@@ -638,6 +886,11 @@ function parseDesktopStatePayload(value: unknown): DesktopStatePayload {
     ownership: parseOwnershipEntries(obj.ownership),
     landingDraftLineage:
       landingDraftLineageSchema.safeParse(obj.landingDraftLineage).data ?? {},
+    ...(typeof obj.landingClearGeneration === "number" &&
+    Number.isSafeInteger(obj.landingClearGeneration) &&
+    obj.landingClearGeneration >= 0
+      ? { landingClearGeneration: obj.landingClearGeneration }
+      : {}),
     ...(typeof obj.legacyLandingAccount === "string"
       ? { legacyLandingAccount: obj.legacyLandingAccount }
       : {}),

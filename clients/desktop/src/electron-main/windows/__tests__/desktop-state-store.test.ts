@@ -489,3 +489,121 @@ describe("DesktopStateStore with a file it could not read", () => {
     expect(await reopenedNames(filePath)).toEqual({ "window-a": "Alpha" });
   });
 });
+
+/** The import ledger's clear state, unreadable until `read` answers it. */
+function unreadLedger() {
+  let fence: { generation: number; cutoff: number } | null = null;
+  const listeners = new Set<(change: { readonly kind: string }) => void>();
+  return {
+    clearFence: () => fence,
+    onChange(listener: (change: { readonly kind: string }) => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    read(next: { generation: number; cutoff: number }) {
+      fence = next;
+      for (const listener of listeners) listener({ kind: "ledger-ready" });
+    },
+  };
+}
+
+describe("landing drafts while the import ledger cannot be read", () => {
+  it.each([
+    { cutoff: 2, kept: true },
+    { cutoff: 3, kept: false },
+  ])(
+    "holds them, keeps them on disk, and serves them only if no clear came after them (cutoff $cutoff)",
+    async ({ cutoff, kept }) => {
+      const writer = new DesktopStateStore({ filePath, logger });
+      await writer.load();
+      const written = unreadLedger();
+      written.read({ generation: 2, cutoff: 1 });
+      writer.bindClearFence(written);
+      await afterBatch(
+        writer.setWindowSnapshots(
+          {
+            "window-a": {
+              ...snapshotWithTab("tab-a", "Alpha"),
+              landingDrafts: [draft("held")],
+            },
+          },
+          [],
+          null,
+        ),
+      );
+
+      const store = new DesktopStateStore({ filePath, logger });
+      await store.load();
+      const ledger = unreadLedger();
+      store.bindClearFence(ledger);
+      const windows = new PerWindowState(store);
+      expect(windows.get("window-a").landingDrafts).toEqual([]);
+      await afterBatch(windows.update("window-a", { activeRoute: "/home" }));
+      expect(await readFile(filePath, "utf8")).toContain('"held"');
+      // No generation can be given to a draft written now: it lands, but is
+      // not answered as saved.
+      await expect(
+        afterBatch(
+          windows.update("window-a", {
+            landingDraftEdits: [
+              { kind: "create", draft: draft("fresh"), clearRevision: 0 },
+            ],
+          }),
+        ),
+      ).rejects.toThrow("not proven saved");
+      expect(await readFile(filePath, "utf8")).toContain('"fresh"');
+
+      const changed: string[] = [];
+      windows.on("change", ({ windowId }) => changed.push(windowId));
+      ledger.read({ generation: 3, cutoff });
+      expect(windows.get("window-a").landingDrafts.map(({ id }) => id)).toEqual(
+        kept ? ["fresh", "held"] : ["fresh"],
+      );
+      expect(changed).toEqual(kept ? ["window-a"] : []);
+      // Once the ledger can say, the window's next write is answered.
+      await afterBatch(windows.update("window-a", {}));
+
+      const reopened = new DesktopStateStore({ filePath, logger });
+      await reopened.load();
+      reopened.bindClearFence(ledger);
+      expect(
+        reopened
+          .getWindowSnapshots()
+          ["window-a"]?.landingDrafts.map(({ id }) => id),
+      ).toEqual(kept ? ["fresh", "held"] : ["fresh"]);
+    },
+  );
+
+  it("answers no landing write as saved while the ledger is unknown, though the window file is unread too", async () => {
+    await writeFile(filePath, JSON.stringify({ version: 2, windows: {} }));
+    faults.readFailures = 1;
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    expect(store.loadedAuthoritatively()).toBe(false);
+    const ledger = unreadLedger();
+    store.bindClearFence(ledger);
+    const windows = new PerWindowState(store);
+    await expect(
+      afterBatch(
+        windows.update("window-a", {
+          landingDraftEdits: [
+            { kind: "create", draft: draft("fresh"), clearRevision: 0 },
+          ],
+        }),
+      ),
+    ).rejects.toThrow("not proven saved");
+
+    ledger.read({ generation: 2, cutoff: 1 });
+    await afterBatch(windows.update("window-a", {}));
+    const reopened = new DesktopStateStore({ filePath, logger });
+    await reopened.load();
+    reopened.bindClearFence(ledger);
+    expect(
+      reopened
+        .getWindowSnapshots()
+        ["window-a"]?.landingDrafts.map(({ id }) => id),
+    ).toEqual(["fresh"]);
+  });
+});

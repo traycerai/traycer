@@ -71,7 +71,7 @@ export function bytesToBase64Async(bytes: Uint8Array): Promise<string> {
 /**
  * Decode a base64 string to bytes, or `null` when the input is not valid base64
  * (a corrupt clipboard payload) so callers can drop the image rather than throw.
- * The returned view owns a fresh `ArrayBuffer`, matching the `putImage` contract.
+ * The returned view owns a fresh `ArrayBuffer`, matching the `LandingImageWrite.put` contract.
  */
 export function base64ToBytes(base64: string): ImageBytes | null {
   const binary = decodeBase64(base64);

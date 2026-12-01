@@ -23,7 +23,7 @@ import {
   tryReserveLandingImageResidency,
   type LandingImageBudgetReservation,
 } from "@/lib/composer/landing-image-budget";
-import { putImage } from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { stringValue } from "@/lib/composer/tiptap-json-content";
 
 export interface LandingImageImportResult {
@@ -66,17 +66,18 @@ export interface LandingImageImportInput {
  * `tryReserveLandingImageResidency`, which stays held across the writes below AND
  * the caller's subsequent destination decision (see
  * `LandingImageImportResult.reservation`). Writes run sequentially so a
- * first/middle/last `putImage` failure stops immediately: this function
+ * first/middle/last `LandingImageWrite.put` failure stops immediately: this function
  * releases the reservation itself and reports `null`, while bytes already
  * written before the failure are not rolled back. They become landing
  * orphans for the existing reconcile sweep.
  *
- * Returns `null` on measured-budget rejection or a `putImage` failure (both
+ * Returns `null` on measured-budget rejection or a `LandingImageWrite.put` failure (both
  * release their own reservation before returning).
  */
 export async function importImagesIntoLanding(
   input: LandingImageImportInput,
 ): Promise<LandingImageImportResult | null> {
+  const write = startImageWrite();
   const atoms = uniqueImageAtomsInOrder(input.content);
   if (atoms.length === 0) {
     // Nothing to charge - hand back a reservation whose release is trivially
@@ -145,7 +146,7 @@ export async function importImagesIntoLanding(
   for (const { sourceHash, bytes } of resolved) {
     let landingHash: string;
     try {
-      landingHash = await putImage(bytes);
+      landingHash = await write.put(bytes);
     } catch {
       reservation.release();
       return null;

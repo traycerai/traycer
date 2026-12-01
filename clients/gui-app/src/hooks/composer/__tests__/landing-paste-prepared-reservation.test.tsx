@@ -2,7 +2,7 @@
  * Extends the reservation-handoff coverage
  * (`use-landing-composer-paste-reservation-handoff.test.tsx`) with the
  * PREPARED-vs-source byte accounting: `landingImageAttrsFromFiles` reserves
- * against `image.byteLength` (what preparation produced and `putImage` is
+ * against `image.byteLength` (what preparation produced and `LandingImageWrite.put` is
  * about to store), never `File.size`. Setup mirrors that suite (idb-keyval
  * double, `reserveLandingImageBudget` spy) — read it first.
  */

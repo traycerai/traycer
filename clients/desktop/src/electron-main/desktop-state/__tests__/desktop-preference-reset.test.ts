@@ -391,6 +391,10 @@ class ServiceBridge implements DesktopPreferenceBridge {
     ) => Promise<void>,
   ) {}
 
+  get noticeFrom(): number {
+    return this.service.acceptedClearRevision();
+  }
+
   open: DesktopPreferenceBridge["open"] = async (request) => {
     const snapshot = await this.service.open(request);
     const records: Record<string, PreferenceRecord> = {};

@@ -5,7 +5,7 @@
  * (`draftRuntimeRegistry`) + REAL landing-draft-store through the HomePage
  * mount-key boundary (pre-minted id while `activeDraftId` is null; the mount
  * key only changes when switching between existing drafts, so the null→id
- * flip does not remount the editor). Fakes only idb-keyval timing (putImage
+ * flip does not remount the editor). Fakes only idb-keyval timing (image write
  * durable write). Does NOT re-implement ingest on a bare Editor — that is
  * exactly why the store/remount defect was missed.
  */
@@ -208,6 +208,8 @@ vi.mock(
         instance.setContent(content, selection),
       syncContent: (content, selection) =>
         instance.syncContent(content, selection),
+      resetContent: (content, selection) =>
+        instance.resetContent(content, selection),
       insertFileAttachment: (attrs) => instance.insertFileAttachment(attrs),
       settleFileAttachment: (id, settlement) =>
         instance.settleFileAttachment(id, settlement),
@@ -958,7 +960,7 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     });
 
     // And nothing reached the store under its hash. `setGates` records every
-    // `putImage` that got that far, so an entry here would mean a job ran.
+    // `LandingImageWrite.put` that got that far, so an entry here would mean a job ran.
     expect(setGates.has(hash)).toBe(false);
 
     // Inline is the ACCEPTED outcome, not a rejection: the draft still sends
@@ -1070,7 +1072,7 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
       ).toBe("true");
     });
 
-    // Remount re-entry started a new putImage flight; release it.
+    // Remount re-entry started a new image write flight; release it.
     await waitFor(() => expect(setGates.has(hash)).toBe(true));
     setGates.get(hash)?.release();
 

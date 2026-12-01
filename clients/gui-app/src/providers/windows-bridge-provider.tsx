@@ -279,6 +279,7 @@ function installDesktopWindowsBridge(
       const {
         landingDraftOwnershipChange: _ownerChange,
         landingDraftLineageOnly: _lineageOnly,
+        landingDraftsRestored: _restored,
         ...complete
       } = snapshot;
       applyPerWindowSnapshot(complete);
@@ -288,6 +289,7 @@ function installDesktopWindowsBridge(
     if (
       tabsCompatible &&
       snapshot.landingDraftOwnershipChange === undefined &&
+      snapshot.landingDraftsRestored === undefined &&
       shouldApplyDesktopTabsSnapshot(snapshot)
     ) {
       hydrateDesktopTabs(snapshot, true, null);
@@ -427,7 +429,8 @@ function applyPerWindowSnapshot(snapshot: DesktopPerWindowSnapshot): void {
   const normalized = normalizePerWindowSnapshot(snapshot);
   if (
     normalized.landingDraftLineageOnly !== true &&
-    normalized.landingDraftOwnershipChange === undefined
+    normalized.landingDraftOwnershipChange === undefined &&
+    normalized.landingDraftsRestored === undefined
   )
     applyEpicCanvasDesktopProjection(normalized);
   applyLandingDraftDesktopProjection(normalized);

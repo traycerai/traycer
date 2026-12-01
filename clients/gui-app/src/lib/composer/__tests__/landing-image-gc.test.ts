@@ -298,7 +298,7 @@ describe("landing-image-gc", () => {
 
     // Pasted image: bytes in IDB + session, node synchronously in this draft's
     // keyed live runtime.
-    const pasted = await m.store.putImage(bytesOf([10, 11, 12]));
+    const pasted = await m.store.startImageWrite().put(bytesOf([10, 11, 12]));
     m.draft.useLandingDraftStore.setState({
       drafts: [
         makeDraft(m, { id: "live", content: EMPTY_DOC, lastTouchedAt: 1 }),
@@ -333,7 +333,7 @@ describe("landing-image-gc", () => {
 
     // Bytes pasted (IDB + session) but the node has NOT been inserted yet, so the
     // hash is in neither the persisted drafts nor the live editor.
-    const pasted = await m.store.putImage(bytesOf([20, 21, 22]));
+    const pasted = await m.store.startImageWrite().put(bytesOf([20, 21, 22]));
 
     await m.gc.reconcile();
     await flush();
@@ -349,7 +349,7 @@ describe("landing-image-gc", () => {
     await flush();
 
     // Gate the keys() read so it resolves only after we release it — modelling a
-    // paste whose putImage lands DURING reconcile's `await imageHashKeys()`. The
+    // paste whose image write lands DURING reconcile's `await imageHashKeys()`. The
     // one-shot override delegates back to the default mock impl (which reads the
     // current data) once released.
     let releaseKeys: () => void = () => undefined;
@@ -365,7 +365,7 @@ describe("landing-image-gc", () => {
     // Reconcile is now parked on the gated keys(). A paste completes: bytes land in
     // IDB + session, but the node is NOT inserted, so the hash is in neither the
     // persisted drafts nor the live editor.
-    const pasted = await m.store.putImage(bytesOf([40, 41, 42]));
+    const pasted = await m.store.startImageWrite().put(bytesOf([40, 41, 42]));
     releaseKeys();
     await reconcilePromise;
     await flush();
@@ -494,7 +494,7 @@ describe("landing-image-gc", () => {
     m.gc.markLandingDraftsReady();
     await flush();
 
-    const hash = await m.store.putImage(bytesOf([1, 2, 3, 4]));
+    const hash = await m.store.startImageWrite().put(bytesOf([1, 2, 3, 4]));
     m.store.releaseSession(hash);
     expect(m.store.measuredLandingImageSize(hash)).toBe(4);
 
@@ -529,7 +529,7 @@ describe("landing-image-gc", () => {
     // A size imported for bytes that are gone would also make a put of the same
     // bytes skip writing its row, leaving a stored image with none.
     expect(storedSizeRow(hash)).toBeUndefined();
-    await m.store.putImage(bytesOf([1, 2, 3, 4]));
+    await m.store.startImageWrite().put(bytesOf([1, 2, 3, 4]));
     await flush();
     expect(storedSizeRow(hash)).toBe(4);
   });
@@ -555,7 +555,7 @@ describe("landing-image-gc", () => {
     m.gc.markLandingDraftsReady();
     await flush();
 
-    const hash = await m.store.putImage(bytesOf([30, 31, 32]));
+    const hash = await m.store.startImageWrite().put(bytesOf([30, 31, 32]));
     m.draft.useLandingDraftStore.setState({
       drafts: [
         makeDraft(m, {
@@ -588,7 +588,7 @@ describe("landing-image-gc", () => {
     await flush();
 
     const bytes = bytesOf([30, 31, 32]);
-    const hash = await m.store.putImage(bytes);
+    const hash = await m.store.startImageWrite().put(bytes);
     m.draft.useLandingDraftStore.setState({
       drafts: [
         makeDraft(m, {
@@ -630,9 +630,9 @@ describe("landing-image-gc", () => {
     expect(m.gc.landingDraftsReady()).toBe(true);
   });
 
-  it("partial putImage failure rolls back failed presence and reclaims the successful sibling orphan", async () => {
+  it("a partial image write failure rolls back failed presence and reclaims the successful sibling orphan", async () => {
     // Real scheduleLandingImageReconcile + reconcile (not a no-op mock): after a
-    // multi-image ingest where one putImage rejects, the failed hash must not
+    // multi-image ingest where one image write rejects, the failed hash must not
     // report present without durable bytes, and the successful sibling's now-
     // unreferenced IDB bytes must be reclaimed by the two-phase reconcile chain.
     const m = await loadModules({ desktop: false });
@@ -655,7 +655,7 @@ describe("landing-image-gc", () => {
     const failedHash = await sha256Hex(failBytes);
 
     // Reject by content hash so the failure is deterministic even if callers
-    // ever switch to concurrent putImage (call-count races which write fails).
+    // ever switch to concurrent image writes (call-count races which write fails).
     vi.mocked(m.idb.set).mockImplementation((key, value, store) => {
       const hash = idbStringKey(key);
       if (hash === failedHash && value instanceof Uint8Array) {
@@ -665,13 +665,13 @@ describe("landing-image-gc", () => {
       return Promise.resolve();
     });
 
-    const successHash = await m.store.putImage(successBytes);
+    const successHash = await m.store.startImageWrite().put(successBytes);
     expect(successHash).toBe(successHashExpected);
-    await expect(m.store.putImage(failBytes)).rejects.toThrow(
+    await expect(m.store.startImageWrite().put(failBytes)).rejects.toThrow(
       "idb write failed",
     );
 
-    // (a) Failed hash is NOT left present with no durable bytes (putImage rollback).
+    // (a) Failed hash is NOT left present with no durable bytes (image write rollback).
     expect(m.store.hasLandingImageBytes(failedHash)).toBe(false);
     expect(await m.store.imageHashKeys()).not.toContain(failedHash);
     expect(m.store.sessionObjectUrl(failedHash)).toBeNull();

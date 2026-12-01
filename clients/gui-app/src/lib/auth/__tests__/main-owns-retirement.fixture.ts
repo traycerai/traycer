@@ -175,6 +175,7 @@ vi.mock("@sentry/electron/main", () => ({
 
 export const VALIDATION_URL = "http://localhost:5005/api/v3/user/negotiated";
 export const SURFACE = "traycer-gui-app:surface-host-selection";
+const STAGING = "traycer-gui-app:worktree-intent-staging";
 export const SNAPSHOT_KEY = "traycer.auth.provisionalSession.v1";
 export const TEST_TIMEOUT_MS = 30_000;
 
@@ -277,7 +278,6 @@ export interface OpenedWindow {
   readonly surface: typeof import("@/stores/host/surface-host-selection-store");
   readonly staging: typeof import("@/stores/worktree/worktree-intent-staging-store");
   readonly unmount: () => void;
-  hearRetirement(listener: (accountId: string) => void): () => void;
 }
 
 export interface Pair {
@@ -896,9 +896,6 @@ export async function mountWindow(
   const surface = await import("@/stores/host/surface-host-selection-store");
   const staging =
     await import("@/stores/worktree/worktree-intent-staging-store");
-  const retirement = await import("@/lib/persist/named-account-retirement");
-  const stagingBridge =
-    await import("@/providers/worktree-intent-staging-persist-lifecycle-bridge");
   const windows = await import("@/providers/windows-bridge-auth-session");
   const service = new authModule.AuthService({ runnerHost: host });
   slot.service = service;
@@ -911,12 +908,7 @@ export async function mountWindow(
   const stopEdge = edge.startAccountPreferenceEdge({
     onLaterEdge: () => undefined,
   });
-  const child = createElement(
-    stagingBridge.WorktreeIntentStagingPersistLifecycleBridge,
-    {
-      children: createElement("div"),
-    },
-  );
+  const child = createElement("div");
   let view: { unmount(): void } | null = null;
   act(() => {
     view = render(
@@ -940,8 +932,6 @@ export async function mountWindow(
       view?.unmount();
       service.dispose();
     },
-    hearRetirement: (listener) =>
-      retirement.subscribeNamedAccountRetirement(listener),
   };
 }
 
@@ -1082,6 +1072,15 @@ export function mountedStaging(window: OpenedWindow): unknown {
   return window.staging.readStagedWorktreeIntent(MOUNTED_STAGING_SLOT);
 }
 
+/** The staging record a fresh main process reads for the account, as text. */
+export async function stagedOnDisk(
+  main: DesktopStateTestMain,
+  accountId: string,
+): Promise<string> {
+  await main.flush();
+  return stagedInDirectory(main.directory, accountId);
+}
+
 export function surfacePick(label: string): {
   readonly version: number;
   readonly state: { readonly selections: { readonly surface: string } };
@@ -1181,9 +1180,26 @@ export function releaseHold(hold: WriteHold): void {
   release();
 }
 
-export async function readDirectorySurface(
+export function readDirectorySurface(
   directory: string,
   accountId: string,
+): Promise<unknown> {
+  return readDirectoryRecord(directory, accountId, SURFACE);
+}
+
+export async function stagedInDirectory(
+  directory: string,
+  accountId: string,
+): Promise<string> {
+  return JSON.stringify(
+    await readDirectoryRecord(directory, accountId, STAGING),
+  );
+}
+
+async function readDirectoryRecord(
+  directory: string,
+  accountId: string,
+  key: string,
 ): Promise<unknown> {
   const service = new DesktopStateService({
     directory,
@@ -1201,7 +1217,7 @@ export async function readDirectorySurface(
     admit: () => true,
     stillAdmitted: () => true,
   });
-  const value = loaded?.records[SURFACE]?.value ?? null;
+  const value = loaded?.records[key]?.value ?? null;
   await service.flush();
   return value;
 }
@@ -1369,6 +1385,7 @@ export function registerDesktopStateRemovalIpcFor(
     handleInvoke: (channel, handler) => {
       invokeHandlers.set(channel, handler);
     },
+    handleSync: () => undefined,
     fanOut: (channel, payload) => {
       if (channel === RunnerHostEvent.authAccountRetired) {
         const retirement = accountRetirementEvent(payload);
@@ -1907,7 +1924,6 @@ export async function bootProvisionalA(): Promise<Pair> {
 
 export interface ThrowOutcome {
   readonly status: string;
-  readonly heard: boolean;
   readonly credentialPresent: boolean;
 }
 
@@ -1924,15 +1940,6 @@ export async function throwingSignOut(desktop: boolean): Promise<ThrowOutcome> {
     desktopPair.value = pair;
     disposeMainRemoval = registerDesktopStateRemovalIpc(pair);
   });
-  const heard: string[] = [];
-  // The mounted staging subscriber is already registered. This one throws
-  // from the same fan-out, ahead of the listener that must still run.
-  const stopThrow = opened.hearRetirement(() => {
-    throw new Error("retirement subscriber failed");
-  });
-  const stopHear = opened.hearRetirement((accountId) => {
-    heard.push(accountId);
-  });
   restoreRemove = throwOnRemove(worktreeIntentStagingKey("user-1"));
   try {
     await opened.service.signOut().then(
@@ -1948,15 +1955,12 @@ export async function throwingSignOut(desktop: boolean): Promise<ThrowOutcome> {
       });
     }
   } finally {
-    stopThrow();
-    stopHear();
     restoreRemove();
     restoreRemove = () => undefined;
     disposeMainRemoval();
   }
   return {
     status: windowFace(opened).status,
-    heard: heard.length > 0,
     credentialPresent: (await host.tokenStore.get()) !== null,
   };
 }

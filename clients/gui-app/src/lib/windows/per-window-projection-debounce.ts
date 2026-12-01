@@ -14,6 +14,11 @@ interface DesktopPerWindowProjectionTarget {
 }
 
 let activeProjectionBridge: DesktopPerWindowProjectionBridge | null = null;
+/** Whether a bridge still holds a value main has not applied. */
+const owesByBridge = new WeakMap<
+  DesktopPerWindowProjectionBridge,
+  () => boolean
+>();
 
 /** One projected value: a whole key, or one tab's canvas. */
 type ProjectedValue =
@@ -111,7 +116,7 @@ export function createDesktopPerWindowProjectionBridge(
     }
   };
 
-  return {
+  const bridge: DesktopPerWindowProjectionBridge = {
     update: (patch) => {
       if (disposed) return Promise.resolve();
       pendingPatch =
@@ -132,6 +137,8 @@ export function createDesktopPerWindowProjectionBridge(
       disposed = true;
     },
   };
+  owesByBridge.set(bridge, () => pendingPatch !== null || owed.size > 0);
+  return bridge;
 }
 
 function projectedId(value: ProjectedValue, send: number): string {
@@ -189,6 +196,21 @@ export function setActiveDesktopPerWindowProjectionBridge(
 
 export function flushActiveDesktopPerWindowProjection(): Promise<void> {
   return activeProjectionBridge?.flush() ?? Promise.resolve();
+}
+
+/**
+ * Resolves once main has applied everything this window projected, written
+ * or not. A send main applied is never sent again, so only a value it has
+ * not applied could be pushed again later; this rejects while one is owed.
+ */
+export async function drainActiveDesktopPerWindowProjection(): Promise<void> {
+  const bridge = activeProjectionBridge;
+  if (bridge === null) return;
+  try {
+    await bridge.flush();
+  } catch (error) {
+    if (owesByBridge.get(bridge)?.() !== false) throw error;
+  }
 }
 
 const SCALAR_PATCH_KEYS = [

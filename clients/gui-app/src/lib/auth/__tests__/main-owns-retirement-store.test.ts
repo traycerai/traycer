@@ -11,7 +11,6 @@ import {
 } from "../../../../../desktop/src/electron-main/auth/__tests__/jws-fixture";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import type { StagingCutoffs } from "@traycer-clients/shared/preference-field-edits";
-import { worktreeIntentStagingKey } from "@/lib/persist";
 import {
   nodeDesktopStateFs,
   type DesktopStateFs,
@@ -93,7 +92,6 @@ describe("main owns retirement: store ownership", () => {
         { realWatcher: false, serviceFs: shared.holdingFs(hold) },
       );
       const disposeRemoval = shared.registerDesktopStateRemovalIpc(pair);
-      const stagingKey = worktreeIntentStagingKey("user-1");
       shared.stageMounted(pair.first, "/old-a1-stage");
       shared.stageMounted(pair.second, "/old-a1-stage");
       const signingKey = createSigningKey("round-six-delayed-a2", "bearer");
@@ -121,7 +119,7 @@ describe("main owns retirement: store ownership", () => {
             expect(await shared.accountPresent(pair.main, "user-1")).toBe(
               false,
             );
-            expect(localStorage.getItem(stagingKey)).toBeNull();
+            expect(await shared.stagedOnDisk(pair.main, "user-1")).toBe("null");
             expect(shared.mountedStaging(pair.first)).toBeNull();
             expect(shared.mountedStaging(pair.second)).toBeNull();
           },
@@ -194,7 +192,6 @@ describe("main owns retirement: store ownership", () => {
         await vi.waitFor(
           () => {
             expect(shared.mountedStaging(pair.first)).not.toBeNull();
-            expect(localStorage.getItem(stagingKey)).not.toBeNull();
           },
           { timeout: 1_000 },
         );
@@ -226,7 +223,6 @@ describe("main owns retirement: store ownership", () => {
           userId: null,
         });
         expect(shared.mountedStaging(pair.first)).not.toBeNull();
-        expect(localStorage.getItem(stagingKey)).not.toBeNull();
 
         heldJwks.resolve(jwksResponse([signingKey.publicJwk]));
         await shared.waitInflight(pair.bus);
@@ -240,6 +236,11 @@ describe("main owns retirement: store ownership", () => {
           },
           { timeout: 1_000 },
         );
+        await vi.waitFor(async () => {
+          const staged = await shared.stagedOnDisk(pair.main, "user-1");
+          expect(staged).toContain("/fresh-a2-stage");
+          expect(staged).not.toContain("/old-a1-stage");
+        });
       } finally {
         if (hold.held > 0) shared.releaseHold(hold);
         heldJwks.resolve(jwksResponse([signingKey.publicJwk]));
@@ -527,13 +528,32 @@ describe("main owns retirement: store ownership", () => {
         accounts: { [credentialAccountHash(shared.ACCOUNT_A.id)]: 1 },
       };
       pair.main.admissions.renewAccountView();
-      expect(shared.mountedStaging(pair.first)).toMatchObject({
-        entries: [{ workspacePath: "/picked-while-unread" }],
-      });
+      // The window reloads its account records for the new view; main kept
+      // the pick.
+      await vi.waitFor(() =>
+        expect(shared.mountedStaging(pair.first)).toMatchObject({
+          entries: [{ workspacePath: "/picked-while-unread" }],
+        }),
+      );
 
+      // A new sign-out of A retires its records in main.
+      const dispose = shared.registerDesktopStateRemovalIpc(pair);
       receipt = "new-sign-out-of-a";
+      await pair.main.service.observeAccountRetirements([
+        {
+          accountHash: credentialAccountHash(shared.ACCOUNT_A.id),
+          id: "new-sign-out-of-a",
+          epoch: 1,
+        },
+      ]);
       pair.main.admissions.renewAccountView();
-      expect(shared.mountedStaging(pair.first)).toBeNull();
+      await vi.waitFor(() =>
+        expect(shared.mountedStaging(pair.first)).toBeNull(),
+      );
+      expect(
+        await shared.stagedOnDisk(pair.main, shared.ACCOUNT_A.id),
+      ).not.toContain("/picked-while-unread");
+      dispose();
     },
     shared.TEST_TIMEOUT_MS,
   );

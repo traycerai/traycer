@@ -4,11 +4,11 @@ import {
   persist,
   type PersistStorage,
 } from "zustand/middleware";
+import { fleetConfirmsHostAbsent } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
-  fleetConfirmsHostAbsent,
-  type HostLeaseSnapshot,
-  type SelectionFleetMembership,
-} from "@traycer-clients/shared/host-selection/selection-authority-contract";
+  isSurfacePinDeposed,
+  type SurfacePinFleetView,
+} from "@traycer-clients/shared/host-selection/surface-pin-deposed";
 import {
   basePersistOptions,
   CURRENT_PERSIST_VERSION,
@@ -162,42 +162,7 @@ export function newConversationSurfaceKey(epicId: string): string {
   return surfaceHostKey("new-conversation", epicId);
 }
 
-/**
- * What this window's selection authority has published about the fleet, as
- * the pin resolver needs it. Passed in rather than read here so the rule
- * below stays a pure function a test can drive without a store.
- */
-export interface SurfacePinFleetView {
-  /** `useSelectionAuthorityAttached()` - false before the kernel speaks. */
-  readonly authorityAttached: boolean;
-  /** `useHostLeases()` - one lease per fleet host, empty before attach. */
-  readonly leases: readonly HostLeaseSnapshot[];
-  readonly membership?: SelectionFleetMembership | undefined;
-}
-
-/**
- * A desktop pin needs a lease in the current account's fleet, even during
- * discovery. The saved pin can outlive that lease. An expected restart keeps
- * the incumbent pinned, and clients without membership retain their existing
- * behavior before the authority first publishes leases.
- */
-export function isSurfacePinDeposed(
-  pinnedHostId: string,
-  fleet: SurfacePinFleetView,
-): boolean {
-  if (
-    fleet.membership === undefined &&
-    (!fleet.authorityAttached || fleet.leases.length === 0)
-  )
-    return false;
-  if (
-    !fleet.authorityAttached ||
-    fleet.membership?.hostIds.includes(pinnedHostId) === false
-  )
-    return true;
-  const lease = fleet.leases.find((lease) => lease.hostId === pinnedHostId);
-  return lease === undefined || lease.status === "dead";
-}
+export { isSurfacePinDeposed, type SurfacePinFleetView };
 
 /**
  * The host a surface acts on: its pin while that pin can serve, `effective`
@@ -403,7 +368,7 @@ function crossWindowSafeStorage(): PersistStorage<PersistedSurfaceSelections> {
           version: value.version,
         });
         base = { ...own };
-        return withPreferenceBaseline(name, before, false, () =>
+        return withPreferenceBaseline(name, before, () =>
           inner.setItem(name, value),
         );
       }

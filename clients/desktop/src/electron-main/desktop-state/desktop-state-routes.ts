@@ -185,4 +185,10 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
     "github-mention-filters",
     null,
   ),
+  // Pending worktree picks. Written only by staging operations.
+  account(
+    "traycer-gui-app:worktree-intent-staging",
+    "worktree-intent-staging",
+    null,
+  ),
 ];

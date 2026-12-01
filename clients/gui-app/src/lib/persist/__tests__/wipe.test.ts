@@ -13,20 +13,24 @@ import {
   type DesktopStateLogger,
 } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import { DESKTOP_STATE_ROUTES } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-routes";
-import {
-  DRAFT_IMAGES_DIRECTORY_NAME,
-  DraftImageStore,
-} from "../../../../../desktop/src/electron-main/draft-images/draft-image-store";
 import { DesktopStateAdmissions } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-admissions";
 import {
   DesktopStateTestAuthSession,
   DesktopStateTestBridge,
 } from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import {
+  installFreshIndexedDb,
+  rawPut,
+} from "@/lib/composer/__tests__/fake-idb";
+import {
+  installRealDraftImages,
+  realDraftImagesMain,
+} from "@/lib/composer/__tests__/real-draft-images-main";
 
-// Mock the projection-debounce module so `flushActiveDesktopPerWindowProjection`
+// Mock the projection-debounce module so `drainActiveDesktopPerWindowProjection`
 // is observable; the real implementation would no-op without an active bridge,
 // but the spy lets us assert the `hostClear === null` fallback path.
-const flushActiveDesktopPerWindowProjection = vi.fn<() => Promise<void>>(() =>
+const drainActiveDesktopPerWindowProjection = vi.fn<() => Promise<void>>(() =>
   Promise.resolve(),
 );
 const drainDesktopTabsPersistence = vi.fn<() => Promise<void>>(() =>
@@ -36,8 +40,8 @@ const resetTabRecoveryHistory = vi.fn<() => Promise<void>>(() =>
   Promise.resolve(),
 );
 vi.mock("@/lib/windows/per-window-projection-debounce", () => ({
-  flushActiveDesktopPerWindowProjection: () =>
-    flushActiveDesktopPerWindowProjection(),
+  drainActiveDesktopPerWindowProjection: () =>
+    drainActiveDesktopPerWindowProjection(),
 }));
 vi.mock("@/stores/tabs/desktop-tabs-persistence", () => ({
   drainDesktopTabsPersistence: () => drainDesktopTabsPersistence(),
@@ -87,7 +91,6 @@ import type {
   PreferenceStorage,
   PreferenceSnapshot,
 } from "@/lib/persist/preference-storage";
-import { LEDGER_KEY_PREFIX } from "@/lib/rate-limits/rate-limit-read-ledger";
 import { STASH_DB_NAME } from "@/lib/drafts/stash-migration";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
 import { SKELETON_RESUME_DB_NAME } from "@/stores/chats/skeleton-resume-durable-cache";
@@ -119,6 +122,34 @@ function createMockStorage(seed: Record<string, string>): Storage {
       map.set(key, value);
     },
   };
+}
+
+function imageBytes(text: string): Uint8Array<ArrayBuffer> {
+  return new Uint8Array(new TextEncoder().encode(text));
+}
+
+async function sha256Of(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+/** A connection that never lets go, so a deletion of `name` stays blocked. */
+function holdConnection(name: string): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open(name);
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () =>
+      reject(open.error ?? new Error("the IndexedDB open failed"));
+  });
+}
+
+async function databaseNames(): Promise<string[]> {
+  return (await indexedDB.databases())
+    .map(({ name }) => name ?? "")
+    .filter((name) => name.includes("landing-image"))
+    .sort();
 }
 
 function snapshotKeys(storage: Storage): string[] {
@@ -201,7 +232,7 @@ let sessionStorageMock: Storage;
 let reloadSpy: Mock<() => void>;
 
 beforeEach(() => {
-  flushActiveDesktopPerWindowProjection.mockClear();
+  drainActiveDesktopPerWindowProjection.mockClear();
   drainDesktopTabsPersistence.mockClear();
   resetTabRecoveryHistory.mockReset();
   resetTabRecoveryHistory.mockResolvedValue(undefined);
@@ -239,17 +270,6 @@ afterEach(() => {
 });
 
 describe("clearAllPersistedStores — blanket-prefix sweep", () => {
-  it("keeps the origin retirement fence while sweeping staged worktrees", async () => {
-    const marker =
-      "traycer-gui-app:account-staging-retirement:0123456789abcdef";
-    const staging = "traycer-gui-app:worktree-intent-staging:user-1";
-    localStorageMock.setItem(marker, "receipt-id");
-    localStorageMock.setItem(staging, "retired-staging");
-    await clearAllPersistedStores({ hostClear: null });
-    expect(localStorageMock.getItem(staging)).toBeNull();
-    expect(localStorageMock.getItem(marker)).toBe("receipt-id");
-  });
-
   it("removes only `traycer-gui-app:`-boundary keys from BOTH storages; auth + unrelated + `traycer-gui-appX` survive", async () => {
     await clearAllPersistedStores({ hostClear: null });
 
@@ -268,7 +288,7 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
 
   it("drains source and tabs projections BEFORE the provided `hostClear`", async () => {
     const order: string[] = [];
-    flushActiveDesktopPerWindowProjection.mockImplementation(() => {
+    drainActiveDesktopPerWindowProjection.mockImplementation(() => {
       order.push("source-drain");
       return Promise.resolve();
     });
@@ -283,7 +303,7 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
 
     await clearAllPersistedStores({ hostClear });
 
-    expect(flushActiveDesktopPerWindowProjection).toHaveBeenCalledTimes(1);
+    expect(drainActiveDesktopPerWindowProjection).toHaveBeenCalledTimes(1);
     expect(drainDesktopTabsPersistence).toHaveBeenCalledTimes(1);
     expect(hostClear).toHaveBeenCalledTimes(1);
     // Drain MUST precede the clear so the unload-time flush can't re-push
@@ -291,10 +311,10 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
     expect(order).toEqual(["source-drain", "tabs-drain", "hostClear"]);
   });
 
-  it("falls back to `flushActiveDesktopPerWindowProjection` when `hostClear` is null", async () => {
+  it("falls back to `drainActiveDesktopPerWindowProjection` when `hostClear` is null", async () => {
     await clearAllPersistedStores({ hostClear: null });
 
-    expect(flushActiveDesktopPerWindowProjection).toHaveBeenCalledTimes(1);
+    expect(drainActiveDesktopPerWindowProjection).toHaveBeenCalledTimes(1);
   });
 
   it("reloads the window LAST — after the awaited clear and the sweep", async () => {
@@ -821,8 +841,6 @@ const NUDGE_KEY = "traycer-gui-app:share-on-x-nudge";
 /**
  * Shares the ledger prefix up to its trailing dot. Losing that dot sweeps it.
  */
-const RATE_LIMIT_NEIGHBOUR = "traycer.rateLimits.manualReadBackup.x";
-
 const ROUTE_STEMS: ReadonlySet<string> = new Set(
   DESKTOP_STATE_ROUTES.map((route) => route.file),
 );
@@ -1138,15 +1156,6 @@ function writeEveryRoutedChoice(
   return written;
 }
 
-function expectChoiceReads(
-  storage: PreferenceStorage,
-  written: ReadonlyMap<string, string>,
-): void {
-  for (const [key, stored] of written) {
-    expect(storage.getItem(key)).toBe(stored);
-  }
-}
-
 function expectDefaultReads(storage: PreferenceStorage): void {
   for (const key of DEVICE_PREFERENCE_KEYS) {
     expect(storage.getItem(key)).toBeNull();
@@ -1189,16 +1198,6 @@ function fileNameForKey(key: string): string {
     throw new Error(`not a desktop state route: ${key}`);
   }
   return `${route.file}.json`;
-}
-
-async function expectChoiceFiles(
-  directory: string,
-  written: ReadonlyMap<string, string>,
-): Promise<void> {
-  const names = new Set(await routedFileNames(directory));
-  for (const key of written.keys()) {
-    expect(names.has(fileNameForKey(key))).toBe(true);
-  }
 }
 
 /** A fresh module pair, so this window's storage is the one its wipe clears. */
@@ -1290,6 +1289,75 @@ describe("clearAllPersistedStores — preference files", () => {
     }
   });
 
+  it("reaches main's clear while a landing draft written with the ledger unreadable is not proven saved", async () => {
+    const fs = new RefusingFs("ledger");
+    const { service, gui, bridge } = await openWindow(
+      directory,
+      fs,
+      systemDesktopStateClock,
+    );
+    const clear = vi.spyOn(bridge, "clear");
+    const { DesktopStateStore } =
+      await import("../../../../../desktop/src/electron-main/windows/desktop-state-store");
+    const { PerWindowState } =
+      await import("../../../../../desktop/src/electron-main/windows/per-window-state");
+    const projection = await vi.importActual<
+      typeof import("@/lib/windows/per-window-projection-debounce")
+    >("@/lib/windows/per-window-projection-debounce");
+    const windowsDirectory = await mkdtemp(join(tmpdir(), "traycer-windows-"));
+    const disk = new DesktopStateStore({
+      filePath: join(windowsDirectory, "desktop-windows.json"),
+      logger: { warn: vi.fn(), error: vi.fn() },
+    });
+    await disk.load();
+    disk.bindClearFence(service);
+    const windows = new PerWindowState(disk);
+    const writer = projection.createDesktopPerWindowProjectionBridge({
+      update: (patch) => windows.update("w1", patch),
+    });
+    projection.setActiveDesktopPerWindowProjectionBridge(writer);
+    drainActiveDesktopPerWindowProjection.mockImplementation(() =>
+      projection.drainActiveDesktopPerWindowProjection(),
+    );
+    try {
+      const sent = writer.update({
+        landingDraftEdits: [
+          {
+            kind: "create",
+            clearRevision: 0,
+            draft: {
+              id: "fresh",
+              content: { type: "doc" },
+              selection: null,
+              lastTouchedAt: 0,
+              settings: null,
+              composerMode: null,
+              workspace: null,
+              closed: null,
+            },
+          },
+        ],
+      });
+
+      // Main still cannot read the ledger, so it refuses the clear itself.
+      await expectPreferenceClearHidesItsReason(
+        gui.clearAllPersistedStores({ hostClear: null }),
+        "not cleared",
+      );
+      expect(clear).toHaveBeenCalledTimes(1);
+      await expect(sent).rejects.toThrow("not proven saved");
+      expect(windows.get("w1").landingDrafts.map(({ id }) => id)).toEqual([
+        "fresh",
+      ]);
+    } finally {
+      projection.setActiveDesktopPerWindowProjectionBridge(null);
+      fs.recoverLedgerReads();
+      await service.flush();
+      await disk.flush().catch(() => undefined);
+      await rm(windowsDirectory, { recursive: true, force: true });
+    }
+  });
+
   it("drops every routed file and the next launch reads defaults", async () => {
     const { service, gui, bridge } = await openWindow(
       directory,
@@ -1314,45 +1382,115 @@ describe("clearAllPersistedStores — preference files", () => {
   });
 
   it("deletes every draft image main holds and leaves no clear work owed", async () => {
-    const images = new DraftImageStore({
-      directory: join(directory, DRAFT_IMAGES_DIRECTORY_NAME),
-      logger: { info: vi.fn(), warn: vi.fn() },
-    });
-    await images.load();
-    const bytes = new Uint8Array(new TextEncoder().encode("pasted"));
-    const digest = await crypto.subtle.digest("SHA-256", bytes);
-    const hash = Array.from(new Uint8Array(digest), (byte) =>
-      byte.toString(16).padStart(2, "0"),
-    ).join("");
-    await images.put(hash, bytes);
-    const none = { dispose: () => undefined };
-    Reflect.set(globalThis, "runnerHost", {
-      draftImages: {
-        put: (h: string, b: Uint8Array) => images.put(h, b),
-        get: (h: string) => images.get(h),
-        list: () => images.list(),
-        importedPartitions: () => images.importedPartitions(),
-        markImported: (partition: string) => images.markImported(partition),
-        clear: () => images.clear(),
-        collect: () => Promise.resolve(),
-        onPrepare: () => none,
-        answer: () => undefined,
-        onSettled: () => none,
-        onCleared: () => none,
-      },
-    });
-    const { service, gui } = await openWindow(
+    const service = await loadedService(
       directory,
       nodeDesktopStateFs,
       systemDesktopStateClock,
     );
+    const images = await realDraftImagesMain(directory, service);
+    installRealDraftImages(images, "window-0");
+    const pasted = imageBytes("pasted");
+    const hash = await sha256Of(pasted);
+    await images.bridge.put(hash, pasted, 0);
+    const gui = await loadWipeWindow();
+    await gui.openDesktopPreferences(connect(service));
 
     await gui.clearAllPersistedStores({ hostClear: null });
     await service.flush();
 
-    expect(await images.list()).toEqual([]);
+    expect(await readdir(images.directory)).toEqual(["cleared.json"]);
     expect(service.unsavedStores()).toEqual([]);
     expect(reloadSpy).toHaveBeenCalledTimes(1);
+    images.store.dispose();
+  });
+
+  it("brings back no pre-Clear image after a sibling kept a legacy partition from being deleted, a reload and a restart", async () => {
+    installFreshIndexedDb();
+    const before = imageBytes("pasted under an earlier build");
+    const beforeHash = await sha256Of(before);
+    await rawPut(
+      "traycer-gui-app:window-0:landing-images",
+      "bytes",
+      beforeHash,
+      before,
+    );
+    const service = await loadedService(
+      directory,
+      nodeDesktopStateFs,
+      systemDesktopStateClock,
+    );
+    const images = await realDraftImagesMain(directory, service);
+    installRealDraftImages(images, "window-0");
+
+    // W0 starts and imports its partition.
+    const w0 = await loadWipeWindow();
+    await w0.openDesktopPreferences(connect(service));
+    const w0Images = await import("@/lib/composer/landing-image-store");
+    expect(await w0Images.getImageBytes(beforeHash)).toEqual(before);
+
+    // W1 is open beside it, with a paste of its own and a job not yet stored.
+    vi.resetModules();
+    const w1Preferences = await import("@/lib/persist/preference-storage");
+    await w1Preferences.openDesktopPreferences(connect(service));
+    const w1Images = await import("@/lib/composer/landing-image-store");
+    await w1Images.awaitLandingImageSizes();
+    const siblingPaste = imageBytes("pasted in the sibling before the clear");
+    const siblingHash = await w1Images.startImageWrite().put(siblingPaste);
+    const pausedJob = w1Images.startImageWrite();
+    // An earlier build's partition the sibling still holds open.
+    await rawPut(
+      "traycer-gui-app:window-1:landing-images",
+      "bytes",
+      beforeHash,
+      before,
+    );
+    const siblingHold = await holdConnection(
+      "traycer-gui-app:window-1:landing-images",
+    );
+
+    await w0.clearAllPersistedStores({ hostClear: null });
+
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    expect(await readdir(images.directory)).toEqual(["cleared.json"]);
+    // The wipe's deletion was blocked: the partition is still there.
+    expect(await databaseNames()).toEqual([
+      "traycer-gui-app:window-1:landing-images",
+    ]);
+    // The sibling adopted the clear: what it held is gone, and work it began
+    // before stores nothing.
+    expect(w1Images.hasLandingImageBytes(siblingHash)).toBe(false);
+    await expect(
+      pausedJob.put(imageBytes("resumed after the clear")),
+    ).rejects.toBeInstanceOf(w1Images.LandingImageWriteSuperseded);
+    const afterPaste = imageBytes("pasted in the sibling after the clear");
+    const afterHash = await w1Images.startImageWrite().put(afterPaste);
+
+    // W0 reloads while the partition is still there: nothing is imported.
+    vi.resetModules();
+    const w0Reloaded = await import("@/lib/persist/preference-storage");
+    await w0Reloaded.openDesktopPreferences(connect(service));
+    const w0ReloadedImages = await import("@/lib/composer/landing-image-store");
+    expect(await w0ReloadedImages.getImageBytes(beforeHash)).toBeUndefined();
+    expect((await readdir(images.directory)).sort()).toEqual(
+      ["cleared.json", afterHash].sort(),
+    );
+
+    // And after a restart of main.
+    images.store.dispose();
+    const restarted = await loadedService(
+      directory,
+      nodeDesktopStateFs,
+      systemDesktopStateClock,
+    );
+    const restartedImages = await realDraftImagesMain(directory, restarted);
+    expect((await restartedImages.store.list()).images).toEqual([
+      { hash: afterHash, size: afterPaste.byteLength },
+    ]);
+    expect(await restartedImages.store.legacyImport()).toEqual({
+      kind: "retired",
+    });
+    restartedImages.store.dispose();
+    siblingHold.close();
   });
 
   it("never imports a Local Storage value an interrupted sweep left behind", async () => {
@@ -1433,15 +1571,14 @@ describe("clearAllPersistedStores — preference files", () => {
     );
   });
 
-  it("leaves every routed choice in place when tab-recovery reset fails", async () => {
+  it("reports a tab-recovery failure after an accepted clear, and a second Clear finishes", async () => {
     const { service, gui } = await openWindow(
       directory,
       nodeDesktopStateFs,
       systemDesktopStateClock,
     );
-    const written = writeEveryRoutedChoice(gui.preferenceStorage);
+    writeEveryRoutedChoice(gui.preferenceStorage);
     await service.flush();
-    const clear = vi.spyOn(service, "clear");
     resetTabRecoveryHistory.mockRejectedValueOnce(
       new Error("tab recovery reset failed"),
     );
@@ -1450,10 +1587,20 @@ describe("clearAllPersistedStores — preference files", () => {
       gui.clearAllPersistedStores({ hostClear: null }),
     ).rejects.toThrow("tab recovery reset failed");
 
-    expect(clear).not.toHaveBeenCalled();
-    expectChoiceReads(gui.preferenceStorage, written);
-    await expectChoiceFiles(directory, written);
+    expectDefaultReads(gui.preferenceStorage);
+    expect(localStorageMock.getItem("traycer-gui-app:open-epic:u1:e1")).toBe(
+      "{}",
+    );
     expect(reloadSpy).not.toHaveBeenCalled();
+
+    await gui.clearAllPersistedStores({ hostClear: null });
+
+    expect(
+      localStorageMock.getItem("traycer-gui-app:open-epic:u1:e1"),
+    ).toBeNull();
+    expect(reloadSpy).toHaveBeenCalledOnce();
+    await service.flush();
+    expectDefaultReads((await launchNext(directory)).preferenceStorage);
   });
 
   it("leaves the other window on defaults when its confirmed save arrives after the clear", async () => {
@@ -1680,6 +1827,34 @@ describe("clearAllPersistedStores — preference files", () => {
     expect(reloadSpy).not.toHaveBeenCalled();
   });
 
+  it("keeps the invoking window's tabs and drafts when the preference clear is refused", async () => {
+    const { service, gui } = await openWindow(
+      directory,
+      new RefusingFs("folder"),
+      systemDesktopStateClock,
+    );
+    gui.preferenceStorage.setItem(SETTINGS_KEY, routedChoice(SETTINGS_KEY));
+    await service.flush();
+    // The window's projection as main holds it; the per-window clear empties it.
+    const projection = { landingDrafts: ["draft-1"], epicTabs: ["tab-1"] };
+    const hostClear = vi.fn(() => {
+      projection.landingDrafts = [];
+      projection.epicTabs = [];
+      return Promise.resolve();
+    });
+
+    await expectPreferenceClearHidesItsReason(
+      gui.clearAllPersistedStores({ hostClear }),
+      "desktop state cannot list its folder; not cleared",
+    );
+
+    expect(projection).toEqual({
+      landingDrafts: ["draft-1"],
+      epicTabs: ["tab-1"],
+    });
+    expect(reloadSpy).not.toHaveBeenCalled();
+  });
+
   it("rejects and leaves the choice when the folder cannot be listed at clear", async () => {
     const fs = new RefusingFs("after-load");
     const { service, gui, bridge } = await openWindow(
@@ -1710,20 +1885,17 @@ describe("clearAllPersistedStores — preference files", () => {
     expect(reloadSpy).not.toHaveBeenCalled();
   });
 
-  it("sweeps the rate-limit read ledger and leaves a near neighbour", async () => {
+  it("keeps the rate-limit read ledger, as Clear always has", async () => {
     const gui = await loadWipeWindow();
-    const ledgerKey = `${LEDGER_KEY_PREFIX}host-1:provider-1:profile-1`;
+    const ledgerKey =
+      "traycer.rateLimits.manualRead.host-1:provider-1:profile-1";
     localStorageMock.setItem(ledgerKey, "1");
     sessionStorageMock.setItem(ledgerKey, "1");
-    localStorageMock.setItem(RATE_LIMIT_NEIGHBOUR, "keep");
-    sessionStorageMock.setItem(RATE_LIMIT_NEIGHBOUR, "keep");
 
     await gui.clearAllPersistedStores({ hostClear: null });
 
-    expect(localStorageMock.getItem(ledgerKey)).toBeNull();
-    expect(sessionStorageMock.getItem(ledgerKey)).toBeNull();
-    expect(localStorageMock.getItem(RATE_LIMIT_NEIGHBOUR)).toBe("keep");
-    expect(sessionStorageMock.getItem(RATE_LIMIT_NEIGHBOUR)).toBe("keep");
+    expect(localStorageMock.getItem(ledgerKey)).toBe("1");
+    expect(sessionStorageMock.getItem(ledgerKey)).toBe("1");
     expect(localStorageMock.getItem("traycer.token")).toBe("secret-auth-token");
     expect(sessionStorageMock.getItem("traycer.session")).toBe(
       "secret-session",

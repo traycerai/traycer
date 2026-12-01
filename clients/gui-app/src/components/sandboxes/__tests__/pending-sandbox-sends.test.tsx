@@ -79,7 +79,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
-import { putImage, sha256Hex } from "@/lib/composer/landing-image-store";
+import { startImageWrite, sha256Hex } from "@/lib/composer/landing-image-store";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -3486,7 +3486,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
   });
 
   it("inlines the bytes from this device when the sandbox does not take images by hash, leaving no hash-only node", async () => {
-    const hash = await putImage(IMAGE_BYTES);
+    const hash = await startImageWrite().put(IMAGE_BYTES);
     seed({
       ...SEEDED,
       send: { content: withImage(hash) },
@@ -3513,7 +3513,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
   });
 
   it("uploads the image to the sandbox before the create, and sends by hash, when it takes them", async () => {
-    const hash = await putImage(IMAGE_BYTES);
+    const hash = await startImageWrite().put(IMAGE_BYTES);
     seed({
       ...SEEDED,
       send: { content: withImage(hash) },

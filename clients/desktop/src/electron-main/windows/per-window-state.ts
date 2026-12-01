@@ -20,8 +20,11 @@ import type { DesktopStateStore } from "./desktop-state-store";
 export interface PerWindowStateChange {
   readonly windowId: string;
   readonly snapshot: PerWindowSnapshot;
-  /** Only renderer-authored updates can be echoes. */
-  readonly origin: "update" | "clear" | "landing-transfer";
+  /**
+   * Only renderer-authored updates can be echoes; `landing-restore` is main
+   * letting back drafts it held while the import ledger could not be read.
+   */
+  readonly origin: "update" | "clear" | "landing-transfer" | "landing-restore";
 }
 
 type PerWindowStateListener = (change: PerWindowStateChange) => void;
@@ -80,6 +83,8 @@ export class PerWindowState {
   private readonly snapshots = new Map<string, PerWindowSnapshot>();
   private landingDraftLineage: LandingDraftLineage;
   private readonly transferredDrafts = new Map<string, TransferredDraftOwner>();
+  /** The last clear of local app state applied to the landing drafts. */
+  private landingClearRevision = 0;
 
   constructor(store: DesktopStateStore | null) {
     this.store = store;
@@ -87,16 +92,34 @@ export class PerWindowState {
     if (store !== null) {
       for (const [windowId, snapshot] of Object.entries(
         store.getWindowSnapshots(),
-      )) {
-        this.snapshots.set(windowId, snapshot);
-        for (const draft of snapshot.landingDrafts) {
-          if (draft.ownershipEpoch !== undefined)
-            this.transferredDrafts.set(draft.id, {
-              windowId,
-              epoch: draft.ownershipEpoch,
-            });
+      ))
+        this.takeSnapshot(windowId, snapshot);
+      store.onLandingRowsRestored((restored) => {
+        for (const [windowId, draftIds] of restored) {
+          const snapshot = store.getWindowSnapshots()[windowId];
+          if (snapshot === undefined) continue;
+          this.takeSnapshot(windowId, snapshot);
+          this.events.emit("change", {
+            windowId,
+            snapshot: {
+              ...this.landingProjection(windowId),
+              landingDraftsRestored: draftIds,
+            },
+            origin: "landing-restore",
+          });
         }
-      }
+      });
+    }
+  }
+
+  private takeSnapshot(windowId: string, snapshot: PerWindowSnapshot): void {
+    this.snapshots.set(windowId, snapshot);
+    for (const draft of snapshot.landingDrafts) {
+      if (draft.ownershipEpoch !== undefined)
+        this.transferredDrafts.set(draft.id, {
+          windowId,
+          epoch: draft.ownershipEpoch,
+        });
     }
   }
 
@@ -114,7 +137,12 @@ export class PerWindowState {
   }
 
   landingProjection(windowId: string): PerWindowSnapshot {
-    const snapshot = this.get(windowId);
+    const snapshot = {
+      ...this.get(windowId),
+      ...(this.landingClearRevision === 0
+        ? {}
+        : { landingClearRevision: this.landingClearRevision }),
+    };
     const lineage =
       this.store?.getLandingDraftLineage() ?? this.landingDraftLineage;
     return Object.keys(lineage).length === 0
@@ -123,6 +151,36 @@ export class PerWindowState {
           ...snapshot,
           landingDraftLineage: lineage,
         };
+  }
+
+  /**
+   * A clear of local app state removed every unsent draft: every window's
+   * landing drafts go, a move made before it can no longer be rolled back,
+   * and an edit or a snapshot from before it brings none back.
+   */
+  clearLandingDrafts(clearRevision: number): Promise<void> {
+    if (clearRevision <= this.landingClearRevision) return Promise.resolve();
+    this.landingClearRevision = clearRevision;
+    this.transferredDrafts.clear();
+    const cleared: Record<string, PerWindowSnapshot> = {};
+    for (const [windowId, snapshot] of this.snapshots) {
+      if (
+        snapshot.landingDrafts.length === 0 &&
+        snapshot.activeLandingDraftId === null
+      )
+        continue;
+      const next = {
+        ...snapshot,
+        revision: (snapshot.revision ?? 0) + 1,
+        landingDrafts: [],
+        activeLandingDraftId: null,
+      };
+      cleared[windowId] = next;
+      this.snapshots.set(windowId, next);
+    }
+    if (this.store === null || Object.keys(cleared).length === 0)
+      return Promise.resolve();
+    return this.store.setWindowSnapshots(cleared, [], null);
   }
 
   onDurableLandingLineage(listener: () => void): () => void {
@@ -149,8 +207,17 @@ export class PerWindowState {
     patch: PerWindowStatePatch,
   ): Promise<PerWindowStateUpdateAcknowledgement> {
     const current = this.get(windowId);
-    const landingDrafts =
-      patch.landingDraftEdits !== undefined
+    // A whole list names no clear, so once one is applied a list with drafts
+    // in it may be from before it and changes nothing; an empty one still
+    // empties the window.
+    const staleList =
+      patch.landingDraftEdits === undefined &&
+      "landingDrafts" in patch &&
+      this.landingClearRevision > 0 &&
+      (patch.landingDrafts ?? []).length > 0;
+    const landingDrafts = staleList
+      ? uniqueLandingDrafts(current.landingDrafts)
+      : patch.landingDraftEdits !== undefined
         ? this.applyLandingDraftEdits(
             windowId,
             current.landingDrafts,
@@ -164,7 +231,7 @@ export class PerWindowState {
             )
           : uniqueLandingDrafts(current.landingDrafts);
     const activeLandingDraftId =
-      "activeLandingDraftId" in patch
+      "activeLandingDraftId" in patch && !staleList
         ? (patch.activeLandingDraftId ?? null)
         : current.activeLandingDraftId;
     const lineageEdits = (patch.landingLineageEdits ?? []).filter((edit) =>
@@ -311,6 +378,11 @@ export class PerWindowState {
   ): readonly PerWindowLandingDraft[] {
     const rows = new Map(current.map((draft) => [draft.id, draft]));
     for (const edit of edits) {
+      if (
+        edit.kind !== "remove" &&
+        edit.clearRevision < this.landingClearRevision
+      )
+        continue;
       if (edit.kind === "create") {
         const { id } = edit.draft;
         if (!rows.has(id) && !this.transferredDrafts.has(id))

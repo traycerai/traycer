@@ -990,7 +990,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         })),
       });
       await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
-        landingDraftEdits: [{ kind: "create", draft: restored }],
+        landingDraftEdits: [
+          { kind: "create", draft: restored, clearRevision: 0 },
+        ],
         landingLineageEdits: [
           {
             kind: "link",
@@ -1095,6 +1097,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
             draftId: draft.id,
             ownershipEpoch: renderedEpoch,
             fields: { content },
+            clearRevision: 0,
           },
         ],
       });
@@ -1156,7 +1159,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           destination === "empty"
             ? null
             : draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 1001, {
-                landingDraftEdits: [{ kind: "create", draft: unrelated }],
+                landingDraftEdits: [
+                  { kind: "create", draft: unrelated, clearRevision: 0 },
+                ],
               });
         failRollback.resolve();
         await failed;
@@ -1188,6 +1193,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
               draftId: draft.id,
               ownershipEpoch: observedDraftEpoch(original.source, draft.id),
               fields: { content },
+              clearRevision: 0,
             },
           ],
         });
@@ -1273,5 +1279,77 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       landingDrafts: [{ ...draftA, ownershipEpoch: expect.any(String) }],
     });
     bridge.dispose();
+  });
+});
+
+describe("landing drafts held while the import ledger cannot be read", () => {
+  it("sends the drafts main lets back to their window while its own write is still out, and answers that write as unsaved", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "traycer-held-draft-ipc-"));
+    const filePath = join(directory, "desktop-windows.json");
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const writer = new DesktopStateStore({ filePath, logger });
+    await writer.load();
+    await new PerWindowState(writer).update("window-a", {
+      landingDrafts: [buildDraft("held")],
+    });
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    let fence: { generation: number; cutoff: number } | null = null;
+    const listeners = new Set<(change: { kind: string }) => void>();
+    store.bindClearFence({
+      clearFence: () => fence,
+      onChange: (listener) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    });
+    const perWindowState = new PerWindowState(store);
+    const registry = new FakeWindowRegistry();
+    const source = buildWindow();
+    registry.add("window-a", 101, source);
+    const { bridge } = await buildBridgeWithState(registry, perWindowState);
+    bridge.install();
+    try {
+      expect(perWindowState.get("window-a").landingDrafts).toEqual([]);
+      const fresh = draftWindowInvoke(
+        RunnerHostInvoke.perWindowStateUpdate,
+        101,
+        {
+          landingDraftEdits: [
+            { kind: "create", draft: buildDraft("fresh"), clearRevision: 0 },
+          ],
+        },
+      );
+      // The ledger can be read again while the window's write is still out.
+      fence = { generation: 1, cutoff: 0 };
+      for (const listener of listeners) listener({ kind: "ledger-ready" });
+      expect(
+        source.sentMessages
+          .filter(
+            ({ channel }) => channel === RunnerHostEvent.perWindowStateChange,
+          )
+          .map(({ payload }) =>
+            parseLandingDrafts(
+              (payload as { landingDrafts: unknown }).landingDrafts,
+            ).map(({ id }) => id),
+          ),
+      ).toEqual([["fresh", "held"]]);
+      // Written before the ledger could say whether a clear came after it.
+      await expect(fresh).rejects.toThrow("not proven saved");
+      await store.flush();
+      const reopened = new DesktopStateStore({ filePath, logger });
+      await reopened.load();
+      expect(
+        reopened
+          .getWindowSnapshots()
+          ["window-a"]?.landingDrafts.map(({ id }) => id),
+      ).toEqual(["fresh", "held"]);
+    } finally {
+      bridge.dispose();
+      await store.flush();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });

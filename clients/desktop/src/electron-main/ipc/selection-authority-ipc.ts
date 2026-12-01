@@ -182,6 +182,7 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
 
   bridge.pinHostAbsentFromCompleteFleet = (hostId) =>
     fleetConfirmsHostAbsent(engine.snapshot().fleetMembership, hostId);
+  bridge.selectionSnapshot = () => engine.snapshot();
   registerAttachSeqSync(bridge, engine);
   registerInvokes(bridge, engine);
   registerFleetRefresh(bridge, fleet);

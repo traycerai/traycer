@@ -15,7 +15,10 @@ import {
   RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
   RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
 } from "@/lib/drafts/draft-capability";
-import { accountPreferencesServedByMainProcess } from "@/lib/persist/preference-storage";
+import {
+  accountPreferencesServedByMainProcess,
+  preferenceStorage,
+} from "@/lib/persist/preference-storage";
 import { mintDraftId } from "@/lib/drafts/draft-ids";
 import {
   composerBoundHostId,
@@ -82,6 +85,12 @@ type DraftClient = VersionedHostRequester<HostRpcRegistry> | null;
  * a row this host does not own: a retract has no local snapshot to restore.
  * Undo returns whether it restored the local buffer.
  */
+/** An undo offered before a clear in any window restores nothing after it. */
+function untilCleared(undo: () => boolean): () => boolean {
+  const offeredAt = preferenceStorage.writeClearRevision();
+  return () => preferenceStorage.writeClearRevision() === offeredAt && undo();
+}
+
 export type DraftRowDeleteOutcome =
   | { readonly deleted: false }
   | {
@@ -255,14 +264,14 @@ function deleteLandingDraftWithUndo(
   let undoAvailable = true;
   return {
     deleted: true,
-    undo: () => {
+    undo: untilCleared(() => {
       if (!undoAvailable) return false;
       const restoredId = restoreLandingDraft(draft, key);
       if (restoredId === null) return false;
       undoAvailable = false;
       retirement?.restore(restoredId);
       return true;
-    },
+    }),
     ...(retirement === undefined
       ? {}
       : {
@@ -344,11 +353,11 @@ export function deleteComposerDraftRow(
   const cleared = readComposerDraftSnapshot(address);
   const undo = row.foreign
     ? null
-    : (): boolean => {
+    : untilCleared(() => {
         if (readComposerDraftSnapshot(address) !== cleared) return false;
         restoreComposerDraft(address, before, row.ownerHostId, client);
         return true;
-      };
+      });
   if (row.ownerHostId === null) return { deleted: true, undo };
   if (row.foreign) {
     store.recordPendingSubmittedDraftRetract(row.draftId, row.ownerHostId);
@@ -549,7 +558,7 @@ export function deleteNewChatDraftRow(
   if (before === null || content === null) return { deleted: true, undo: null };
   return {
     deleted: true,
-    undo: () => {
+    undo: untilCleared(() => {
       if (
         useNewConversationModalStore.getState().draftPatchesByEpicId[
           row.epicId
@@ -559,7 +568,7 @@ export function deleteNewChatDraftRow(
       }
       restoreNewChatDraft(row, before, content, client);
       return true;
-    },
+    }),
   };
 }
 

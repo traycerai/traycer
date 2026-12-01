@@ -57,6 +57,8 @@ export const DESKTOP_STATE_DIRECTORY_NAME = "desktop-state";
 /** A confirmed operation begun before the current clear. */
 const CONFIRMED_CLEARED = "cleared";
 
+const WORKTREE_INTENT_STAGING_FILE = "worktree-intent-staging";
+
 const IMPORT_FILE_NAME = "import.json";
 const ACCOUNT_RETIREMENT_CUTOFF_PREFIX = "staging-account.";
 const IMPORT_STEM = "import";
@@ -77,6 +79,18 @@ const CLEAR_STORE = "clear";
  * meets rather than the state when it arrived.
  */
 export type DesktopStateAdmit = (id: DesktopStateRecordId) => void;
+
+/** Whether another window still shows the staging `slot`, given the account's surface pins. */
+export type StagingShownElsewhere = (
+  slot: string,
+  pins: ReadonlyMap<string, string>,
+) => boolean;
+
+/** What only main can judge about a window's write. */
+interface WriteGuards {
+  readonly pinHostAbsent: (hostId: string) => boolean;
+  readonly stagingShownElsewhere: StagingShownElsewhere;
+}
 
 const ADMIT_ALL: DesktopStateAdmit = () => undefined;
 
@@ -360,6 +374,13 @@ interface Cutoffs {
   readonly accountRetirements: ReadonlyMap<string, string>;
   /** Names captured by clear so even set-aside and unopened files are swept. */
   readonly clearFiles: readonly string[];
+  /**
+   * The clear cutoff when a build whose draft image store follows the ledger
+   * first read it: a clear past it was one that store owes a deletion for,
+   * though its own record of the deletion never reached its folder. Written
+   * by every ledger write, so a clear's own rename carries it.
+   */
+  readonly draftImagesFrom: number;
 }
 
 interface LedgerRead {
@@ -400,6 +421,7 @@ const EMPTY_CUTOFFS: Cutoffs = {
   accountChoiceCutoffs: new Map(),
   accountRetirements: new Map(),
   clearFiles: [],
+  draftImagesFrom: 0,
 };
 
 type ReadResult =
@@ -657,13 +679,22 @@ export class DesktopStateService {
     return snapshot;
   }
 
-  /** The write operations, each refused in its own turn unless `admit` accepts it. */
+  /**
+   * The write operations, each refused in its own turn unless `admit` accepts
+   * it. `stagingShownElsewhere` answers, from the account's surface pins,
+   * whether another window still shows a staging slot a release lets go of.
+   */
   admitting(
     admit: DesktopStateAdmit,
     pinHostAbsent: (hostId: string) => boolean,
+    stagingShownElsewhere: StagingShownElsewhere,
   ): DesktopStateWrites {
     return {
-      setItem: (request) => this.setItemIn(request, admit, pinHostAbsent),
+      setItem: (request) =>
+        this.setItemIn(request, admit, {
+          pinHostAbsent,
+          stagingShownElsewhere,
+        }),
       setPins: (request) => this.setPinsIn(request, admit),
       setClearTime: (request) => this.setClearTimeIn(request, admit),
       markSeen: (request) => this.markSeenIn(request, admit),
@@ -805,7 +836,7 @@ export class DesktopStateService {
   setItem(
     request: DesktopStateSetItemRequest,
   ): Promise<DesktopStateWriteResult> {
-    return this.setItemIn(request, ADMIT_ALL, undefined);
+    return this.setItemIn(request, ADMIT_ALL, null);
   }
 
   async legacyLandingEligibility(
@@ -874,7 +905,7 @@ export class DesktopStateService {
   private setItemIn(
     request: DesktopStateSetItemRequest,
     admit: DesktopStateAdmit,
-    pinHostAbsent: ((hostId: string) => boolean) | undefined,
+    guards: WriteGuards | null,
   ): Promise<DesktopStateWriteResult> {
     return this.turn(async () => {
       admit(request.id);
@@ -896,7 +927,18 @@ export class DesktopStateService {
           if (edit !== undefined) {
             if (
               edit.operation?.kind === "pin-prune" &&
-              pinHostAbsent?.(edit.operation.hostId) !== true
+              guards?.pinHostAbsent(edit.operation.hostId) !== true
+            ) {
+              return { kind: "unchanged" };
+            }
+            // Main decides, under this record's turn, whether the slot is
+            // still another window's.
+            if (
+              edit.operation?.kind === "staging-release-observed" &&
+              guards?.stagingShownElsewhere(
+                edit.operation.slot,
+                this.surfacePins(request.id.accountId),
+              ) === true
             ) {
               return { kind: "unchanged" };
             }
@@ -910,6 +952,23 @@ export class DesktopStateService {
         () => admit(request.id),
       );
     });
+  }
+
+  /** The surface pins main holds for `accountId`, by surface key. */
+  private surfacePins(accountId: string | null): ReadonlyMap<string, string> {
+    const route = this.options.routes.find(
+      (candidate) => candidate.members?.kind === "surface-host-selection",
+    );
+    if (route === undefined || accountId === null) return new Map();
+    const unit = this.records.get(`${route.file}.${accountHash(accountId)}`);
+    const state = asRecordValue(unit?.current.value?.state ?? null);
+    const pins = new Map<string, string>();
+    for (const [surfaceKey, hostId] of Object.entries(
+      asRecordValue(state?.selections ?? null) ?? {},
+    )) {
+      if (typeof hostId === "string") pins.set(surfaceKey, hostId);
+    }
+    return pins;
   }
 
   /** A write made before the latest clear: refused, and nothing changes. */
@@ -1381,6 +1440,7 @@ export class DesktopStateService {
           accountChoiceCutoffs,
           accountRetirements,
           clearFiles: files,
+          draftImagesFrom: previous.draftImagesFrom,
         },
         () => {
           revision = this.nextRevision();
@@ -1988,6 +2048,11 @@ export class DesktopStateService {
     };
   }
 
+  /** The newest clear accepted this launch, readable while the ledger is held. */
+  acceptedClearRevision(): number {
+    return this.clearRevision;
+  }
+
   /**
    * The ledger's clear state for a store kept outside the routes: the live
    * clear revision, the generation a file is written under and the cutoff
@@ -1997,12 +2062,14 @@ export class DesktopStateService {
     readonly revision: number;
     readonly generation: number;
     readonly cutoff: number;
+    readonly imagesFrom: number;
   } | null {
     if (!this.loadDone || this.ledger.blocked) return null;
     return {
       revision: this.clearRevision,
       generation: this.ledger.cutoffs.clearGeneration,
       cutoff: this.ledger.cutoffs.clearCutoff,
+      imagesFrom: this.ledger.cutoffs.draftImagesFrom,
     };
   }
 
@@ -2510,8 +2577,16 @@ export class DesktopStateService {
       }
       unit.scanned = true;
       const raw = own ?? email?.raw;
-      const value = raw === undefined ? null : parseRecordText(unit.route, raw);
-      if (value === null) continue;
+      const parsed =
+        raw === undefined ? null : parseRecordText(unit.route, raw);
+      const value =
+        parsed === null
+          ? null
+          : this.importableStaging(unit, parsed, request.accountId);
+      if (value === null) {
+        if (parsed !== null) declined.push(unit.retireKey);
+        continue;
+      }
       unit.marked = true;
       if (own === undefined && email !== null) unit.emailSource = email.hash;
       unit.importPending = { waiters: new Set() };
@@ -2525,6 +2600,33 @@ export class DesktopStateService {
       await this.flushLedger();
     }
     for (const unit of imported) await this.writeRecord(unit);
+  }
+
+  /**
+   * A staging bucket saved before its account's last retirement or clear is
+   * declined, so a sign-out that happened before this route existed (or
+   * while the app was quit) cannot bring its picks back. Other routes import
+   * as they are.
+   */
+  private importableStaging(
+    unit: RecordUnit,
+    value: DesktopStateRecordValue,
+    accountId: string,
+  ): DesktopStateRecordValue | null {
+    if (unit.route.file !== WORKTREE_INTENT_STAGING_FILE) return value;
+    const state = asRecordValue(value.state ?? null);
+    if (state === null) return null;
+    const { stagingGeneration, ...kept } = state;
+    const generation =
+      typeof stagingGeneration === "number" ? stagingGeneration : 0;
+    const { clearCutoff, recordCutoffs } = this.ledger.cutoffs;
+    const cutoff = Math.max(
+      clearCutoff,
+      recordCutoffs.get(
+        `${ACCOUNT_RETIREMENT_CUTOFF_PREFIX}${accountHash(accountId)}`,
+      ) ?? 0,
+    );
+    return generation < cutoff ? null : { ...value, state: kept };
   }
 
   /**
@@ -2899,6 +3001,7 @@ export class DesktopStateService {
           ),
           accountRetirements: Object.fromEntries(cutoffs.accountRetirements),
           clearFiles: cutoffs.clearFiles,
+          draftImagesFrom: cutoffs.draftImagesFrom,
         },
         null,
         2,
@@ -3862,6 +3965,7 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
   const scoped = fields.recordCutoffs;
   const files = fields.clearFiles;
   const receipts = fields.accountRetirements;
+  const imagesFrom = fields.draftImagesFrom;
   if (
     generation === undefined &&
     clear === undefined &&
@@ -3926,6 +4030,17 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     }
     clearFiles.push(name);
   }
+  // Absent from a ledger no such build has written: its first read is now,
+  // before any clear it accepts moves the cutoff.
+  const draftImagesFrom = imagesFrom ?? clear;
+  if (
+    typeof draftImagesFrom !== "number" ||
+    !Number.isSafeInteger(draftImagesFrom) ||
+    draftImagesFrom < 0 ||
+    draftImagesFrom > clear
+  ) {
+    return null;
+  }
   return {
     clearGeneration: generation,
     clearCutoff: clear,
@@ -3933,6 +4048,7 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     accountChoiceCutoffs,
     accountRetirements,
     clearFiles,
+    draftImagesFrom,
   };
 }
 

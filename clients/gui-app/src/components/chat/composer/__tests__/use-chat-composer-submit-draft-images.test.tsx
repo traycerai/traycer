@@ -24,7 +24,7 @@ import {
   resetDraftBlobTransportForTests,
   type DraftBlobClient,
 } from "@/lib/drafts/draft-blob-transport";
-import { putImage } from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
@@ -132,6 +132,7 @@ function fakeEditor(
     clear: () => undefined,
     setContent: () => undefined,
     syncContent: () => undefined,
+    resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,
     insertImageAttachments: () => undefined,
@@ -487,7 +488,7 @@ const OK_CLIENT: DraftBlobClient = {
 
 async function seedConfirmedHash(): Promise<string> {
   const bytes = new Uint8Array([1, 2, 3, 4]);
-  const hash = await putImage(bytes);
+  const hash = await startImageWrite().put(bytes);
   const confirmed = await putDraftBlobs(
     GATE_HOST,
     OK_CLIENT,
@@ -541,7 +542,7 @@ describe("useChatComposerSubmit draft images - T5 send gate", () => {
     // for. Deliberately NOT seeded: same host, same owner, same flag as the
     // passing case above, and the ONLY difference is the missing confirmation.
     const taskId = "chat-gate-unconfirmed";
-    const hash = await putImage(IMAGE_BYTES);
+    const hash = await startImageWrite().put(IMAGE_BYTES);
     resolveMocks.resolveDraftImageBytes.mockImplementation((requested) =>
       requested === hash ? Promise.resolve(IMAGE_BYTES) : Promise.resolve(null),
     );

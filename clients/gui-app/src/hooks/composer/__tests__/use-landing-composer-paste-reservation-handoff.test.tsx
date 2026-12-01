@@ -61,7 +61,7 @@ vi.mock("@/lib/composer/landing-image-gc", async (importActual) => {
   };
 });
 
-// In-memory stand-in for idb-keyval so `putImage` can persist + read back bytes
+// In-memory stand-in for idb-keyval so `LandingImageWrite.put` can persist + read back bytes
 // without a real IndexedDB. Mirrors the landing-image-store unit test.
 const idbData = vi.hoisted(() => new Map<string, unknown>());
 
@@ -284,8 +284,8 @@ describe("useLandingComposerPaste - reservation handoff (B2)", () => {
     const { releaseSpies } = spyReservationReleases();
     const slowGate = deferred();
     let slowWriteEntered = false;
-    // Gate at idb.set (putImage always reaches this for new hashes) so we do
-    // not depend on a putImage spy reaching the named binding in the hook.
+    // Gate at idb.set (image write always reaches this for new hashes) so we do
+    // not depend on a image write spy reaching the named binding in the hook.
     vi.mocked(idb.set).mockImplementation((key, value) => {
       const hash = idbStringKey(key);
       const bytes = value as Uint8Array;

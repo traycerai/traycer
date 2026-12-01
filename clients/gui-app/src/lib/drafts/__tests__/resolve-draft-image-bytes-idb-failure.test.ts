@@ -38,7 +38,7 @@ const HOST = "host-idb-failure";
 type FakeRequest = HostRequester<HostRpcRegistry>["request"];
 
 beforeEach(() => {
-  // The write-back leg (`putImageBytesAtHash`) is real, not mocked, and needs
+  // The write-back leg (`LandingImageRestore.putAtHash`) is real, not mocked, and needs
   // a working IndexedDB to store into - only the READ side is forced to fail.
   installFreshIndexedDb();
   storeMocks.getImageBytes.mockReset();
@@ -62,7 +62,7 @@ afterEach(() => {
 });
 
 /**
- * The host leg's write-back (`putImageBytesAtHash`) verifies the digest
+ * The host leg's write-back (`LandingImageRestore.putAtHash`) verifies the digest
  * before storing, so a fabricated hash would silently fail to write and this
  * test would misread that as "the host leg didn't answer".
  */

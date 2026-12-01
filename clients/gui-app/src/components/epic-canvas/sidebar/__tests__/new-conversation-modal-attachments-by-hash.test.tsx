@@ -281,6 +281,7 @@ function editorHandle(content: JsonContent): ComposerPromptEditorHandle {
       current = next;
     },
     syncContent: () => undefined,
+    resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,
     insertImageAttachments: () => undefined,

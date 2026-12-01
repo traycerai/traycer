@@ -134,9 +134,17 @@ export interface PerWindowLandingDraft {
 export interface PerWindowSnapshot {
   /** Monotonic, per-window persisted revision. Legacy snapshots begin at 0. */
   readonly revision?: number;
+  /** The last clear of local app state main applied to the landing drafts. */
+  readonly landingClearRevision?: number;
   readonly landingDraftLineage?: LandingDraftLineage;
   readonly landingDraftLineageOnly?: boolean;
   readonly landingDraftOwnershipChange?: string;
+  /**
+   * The drafts main let back after holding them while the import ledger
+   * could not be read: a window that already shows its drafts adds these
+   * and changes nothing else.
+   */
+  readonly landingDraftsRestored?: readonly string[];
   readonly epicTabs: readonly PerWindowEpicViewTab[];
   readonly activeTabId: string | null;
   readonly canvasByTabId: Readonly<Record<string, JsonValue>>;

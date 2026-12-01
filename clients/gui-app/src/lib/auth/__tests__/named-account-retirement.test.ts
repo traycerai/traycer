@@ -56,7 +56,6 @@ interface OpenedWindow {
   readonly storage: typeof import("@/lib/persist/preference-storage");
   readonly surface: typeof import("@/stores/host/surface-host-selection-store");
   readonly unmount: () => void;
-  hearRetirement(listener: (accountId: string) => void): () => void;
 }
 
 interface Pair {
@@ -301,9 +300,6 @@ async function openWindow(
   const storage = await import("@/lib/persist/preference-storage");
   const edge = await import("@/providers/account-preference-edge");
   const surface = await import("@/stores/host/surface-host-selection-store");
-  const retirement = await import("@/lib/persist/named-account-retirement");
-  const stagingBridge =
-    await import("@/providers/worktree-intent-staging-persist-lifecycle-bridge");
   const windows = await import("@/providers/windows-bridge-auth-session");
   const service = new authModule.AuthService({ runnerHost: host });
   slot.service = service;
@@ -316,10 +312,7 @@ async function openWindow(
   act(() => {
     view = render(
       createElement(windows.WindowsBridgeAuthSessionBridge, {
-        children: createElement(
-          stagingBridge.WorktreeIntentStagingPersistLifecycleBridge,
-          { children: createElement("div") },
-        ),
+        children: createElement("div"),
       }),
     );
   });
@@ -337,8 +330,6 @@ async function openWindow(
       view?.unmount();
       service.dispose();
     },
-    hearRetirement: (listener) =>
-      retirement.subscribeNamedAccountRetirement(listener),
   };
 }
 

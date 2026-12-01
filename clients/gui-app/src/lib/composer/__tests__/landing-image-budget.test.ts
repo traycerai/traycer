@@ -21,7 +21,7 @@ import {
   awaitLandingImageSizes,
   imageHashKeys,
   imageStore,
-  putImage,
+  startImageWrite,
   setLandingImageSizesHydratedForTests,
   __resetMeasuredLandingImageSizesForTests,
 } from "@/lib/composer/landing-image-store";
@@ -118,7 +118,7 @@ describe("reserveLandingImageBudget", () => {
     installFreshIndexedDb();
     await awaitLandingImageSizes();
     const bytes = new Uint8Array(512).fill(7);
-    extraRoots.push(await putImage(bytes));
+    extraRoots.push(await startImageWrite().put(bytes));
 
     // Exactly the cap once those 512 bytes are counted.
     const exact = reserveLandingImageBudget(null, [
@@ -195,7 +195,7 @@ describe("reserveLandingImageBudget", () => {
     installFreshIndexedDb();
     await awaitLandingImageSizes();
     const bytes = new Uint8Array(512).fill(3);
-    const hash = await putImage(bytes);
+    const hash = await startImageWrite().put(bytes);
     extraRoots.push(hash);
 
     // Reserving the SAME hash that is now rooted costs nothing new, and must
@@ -227,7 +227,7 @@ describe("reserveLandingImageBudget", () => {
     expect(batch).not.toBeNull();
 
     const bytes = new Uint8Array(512).fill(9);
-    const hash = await putImage(bytes);
+    const hash = await startImageWrite().put(bytes);
     extraRoots.push(hash);
     batch?.settleStored(0, hash);
 
@@ -250,7 +250,7 @@ describe("reserveLandingImageBudget", () => {
     installFreshIndexedDb();
     await awaitLandingImageSizes();
     const duplicate = new Uint8Array(1024).fill(4);
-    const duplicateHash = await putImage(duplicate);
+    const duplicateHash = await startImageWrite().put(duplicate);
     extraRoots.push(duplicateHash);
 
     const batch = reserveLandingImageBudget(null, [
@@ -905,9 +905,9 @@ describe("image byte budget: an unmeasured root on a cold start", () => {
     await awaitLandingImageSizes();
     // Bytes present, size not yet measured, hydration pass not finished: the
     // "unknown because we have not looked yet" case. The measured map is
-    // cleared AFTER the write, because `putImage` records the size it just
+    // cleared AFTER the write, because `LandingImageWrite.put` records the size it just
     // wrote and a measured root never reaches the hydration branch at all.
-    coldStartRoots.push(await putImage(new Uint8Array([1, 2, 3])));
+    coldStartRoots.push(await startImageWrite().put(new Uint8Array([1, 2, 3])));
     __resetMeasuredLandingImageSizesForTests();
     setLandingImageSizesHydratedForTests(false);
 

@@ -106,6 +106,7 @@ function routingSnapshot(): PreferenceSnapshot {
 }
 
 class RecordingBridge implements DesktopPreferenceBridge {
+  readonly noticeFrom = 0;
   readonly writes: BridgeWrite[] = [];
   opened: PreferenceSnapshot = routingSnapshot();
   private held: ScriptedPreferenceRecords | null = null;

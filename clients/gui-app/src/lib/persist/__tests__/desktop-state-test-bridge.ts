@@ -1,5 +1,6 @@
 import { LegacyLandingPickMigration } from "../../../../../desktop/src/electron-main/windows/legacy-landing-picks";
 import type { PerWindowState } from "../../../../../desktop/src/electron-main/windows/per-window-state";
+import { landingStagingShownElsewhere } from "../../../../../desktop/src/electron-main/windows/landing-staging-shown";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,6 +29,7 @@ import type {
   JsonValue,
 } from "../../../../../desktop/src/ipc-contracts/desktop-state-types";
 import type { DesktopAuthSessionSnapshot } from "../../../../../desktop/src/ipc-contracts/window-types";
+import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type {
   DesktopPreferenceBridge,
   PreferenceAdmission,
@@ -138,7 +140,10 @@ export class DesktopStateTestMain {
   private readonly clock: ManualClock;
   private readonly stopChanges: () => void;
   private stopLandingLineage: (() => void) | null = null;
+  private landingWindows: PerWindowState | null = null;
   private readonly windows = new Set<DesktopStateTestBridge>();
+  /** The windows main's registry holds; `closeWindow` takes one out. */
+  private readonly openWindowIds = new Set<string>();
   private readonly retirementFanOut = new Set<(accountId: string) => void>();
 
   private constructor(args: {
@@ -154,13 +159,18 @@ export class DesktopStateTestMain {
     this.admissions = args.admissions;
     this.clock = args.clock;
     this.stopChanges = this.service.onChange((change) => {
-      if (change.kind === "cleared") this.admissions.renew(change.revision);
+      if (change.kind === "cleared") {
+        this.admissions.renew(change.revision);
+        void this.landingWindows?.clearLandingDrafts(change.revision);
+      }
       for (const window of this.windows) window.receive(change);
     });
     this.bridge = this.openWindow("window-1");
   }
 
   attachSavedLandingWindows(windows: PerWindowState): void {
+    this.landingWindows = windows;
+    for (const window of this.windows) window.landingWindows = windows;
     this.bridge.landingMigration?.dispose();
     this.stopLandingLineage?.();
     this.stopLandingLineage = windows.onDurableLandingLineage(() =>
@@ -243,8 +253,16 @@ export class DesktopStateTestMain {
       windowId,
       true,
     );
+    bridge.landingWindows = this.landingWindows;
+    bridge.openWindowIds = this.openWindowIds;
     this.windows.add(bridge);
+    this.openWindowIds.add(windowId);
     return bridge;
+  }
+
+  /** The window leaves main's registry; its saved landing snapshot stays. */
+  closeWindow(windowId: string): void {
+    this.openWindowIds.delete(windowId);
   }
 
   setSignedIn(accountId: string, email: string): void {
@@ -350,6 +368,12 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
   private readonly admissions: DesktopStateAdmissions;
   private readonly windowId: string;
   private readonly enforceAdmissions: boolean;
+  /** Main's window state, which judges a staging release as the IPC layer does. */
+  landingWindows: PerWindowState | null = null;
+  /** The selection authority's snapshot as main reads it for that judgment. */
+  selection: SelectionAuthoritySnapshot | null = null;
+  openWindowIds: ReadonlySet<string> = new Set();
+
   private readonly changeHandlers = new Set<
     (change: PreferenceChange) => void
   >();
@@ -366,6 +390,15 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
     this.admissions = admissions;
     this.windowId = windowId;
     this.enforceAdmissions = enforceAdmissions;
+  }
+
+  /**
+   * Main's accepted clear as the window reads it once, when its preferences
+   * open: in these tests, where each window is a fresh module graph, that is
+   * when its document begins.
+   */
+  get noticeFrom(): number {
+    return this.service.acceptedClearRevision();
   }
 
   open(request: {
@@ -385,6 +418,16 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
     }
     return this.deliver(
       this.service
+        .admitting(
+          () => undefined,
+          () => false,
+          landingStagingShownElsewhere(
+            this.landingWindows,
+            this.windowId,
+            (other) => this.openWindowIds.has(other),
+            () => this.selection,
+          ),
+        )
         .setItem({
           requestId: request.requestId,
           id: request.id,

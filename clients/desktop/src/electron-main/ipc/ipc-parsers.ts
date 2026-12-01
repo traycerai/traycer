@@ -420,9 +420,14 @@ function parseLandingDraftEdits(
     NonNullable<PerWindowStatePatch["landingDraftEdits"]>[number]
   >((value) => {
     if (value === null || typeof value !== "object") return [];
+    // An edit that names no clear is from before any: a clear refuses it.
+    const clearRevision =
+      "clearRevision" in value && typeof value.clearRevision === "number"
+        ? value.clearRevision
+        : 0;
     if ("kind" in value && value.kind === "create" && "draft" in value) {
       const draft = parseLandingDraft(value.draft);
-      return draft === null ? [] : [{ kind: "create", draft }];
+      return draft === null ? [] : [{ kind: "create", draft, clearRevision }];
     }
     if (
       !("kind" in value) ||
@@ -438,7 +443,7 @@ function parseLandingDraftEdits(
       return [{ kind: "remove", draftId, ownershipEpoch }];
     if (value.kind !== "set" || !("fields" in value)) return [];
     const fields = parseJsonRecord(value.fields);
-    return [{ kind: "set", draftId, ownershipEpoch, fields }];
+    return [{ kind: "set", draftId, ownershipEpoch, fields, clearRevision }];
   });
 }
 

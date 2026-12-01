@@ -263,7 +263,7 @@ const EMPTY_COMPOSER_CONTENT: JsonContent = {
   type: "doc",
   content: [{ type: "paragraph" }],
 };
-const EMPTY_COMPOSER_SELECTION: DraftSelection = { from: 1, to: 1 };
+export const EMPTY_COMPOSER_SELECTION: DraftSelection = { from: 1, to: 1 };
 
 export const EMPTY_COMPOSER_DRAFT: DraftState = {
   content: EMPTY_COMPOSER_CONTENT,

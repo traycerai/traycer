@@ -36,7 +36,7 @@ export interface DraftNewWindowFlow {
 
 /**
  * A pasted image reaches the store as a hash roughly a debounce after
- * `putImage` settles, so the barrier is bounded by that plus the write itself,
+ * `LandingImageWrite.put` settles, so the barrier is bounded by that plus the write itself,
  * not by anything a user waits on. The cap only exists so a node that never
  * resolves (a store failure whose reclaim already dropped it) cannot wedge the
  * gesture forever.

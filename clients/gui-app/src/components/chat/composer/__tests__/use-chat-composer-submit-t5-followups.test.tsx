@@ -55,7 +55,7 @@ import {
   resetDraftBlobTransportForTests,
   type DraftBlobClient,
 } from "@/lib/drafts/draft-blob-transport";
-import { putImage } from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -137,7 +137,7 @@ const OK_CLIENT: DraftBlobClient = {
 
 async function seedConfirmedHash(): Promise<string> {
   const bytes = new Uint8Array([1, 2, 3, 4]);
-  const hash = await putImage(bytes);
+  const hash = await startImageWrite().put(bytes);
   const confirmed = await putDraftBlobs(
     GATE_HOST,
     OK_CLIENT,
@@ -221,6 +221,7 @@ function mutableFakeEditor(initial: JsonContent): {
       },
       setContent: () => undefined,
       syncContent: () => undefined,
+      resetContent: () => undefined,
       insertFileAttachment: () => false,
       settleFileAttachment: () => false,
       insertImageAttachments: () => undefined,
@@ -854,6 +855,7 @@ describe("R5 (6, drive-red): the bridge capability is read live at the decision,
           clear: () => undefined,
           setContent: () => undefined,
           syncContent: () => undefined,
+          resetContent: () => undefined,
           insertFileAttachment: () => false,
           settleFileAttachment: () => false,
           insertImageAttachments: () => undefined,
@@ -967,6 +969,7 @@ describe("R5 (7): the deferred steer confirm reads the same live getter", () => 
           clear: () => undefined,
           setContent: () => undefined,
           syncContent: () => undefined,
+          resetContent: () => undefined,
           insertFileAttachment: () => false,
           settleFileAttachment: () => false,
           insertImageAttachments: () => undefined,

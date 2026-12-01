@@ -2,6 +2,8 @@ import {
   LegacyLandingPickMigration,
   type LandingPreferenceWindows,
 } from "../windows/legacy-landing-picks";
+import { landingStagingShownElsewhere } from "../windows/landing-staging-shown";
+import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { accountPreferenceOperationSchema } from "@traycer-clients/shared/account-preference-operations";
 import { devicePreferenceOperationSchema } from "@traycer-clients/shared/device-preference-operations";
 import { randomUUID } from "node:crypto";
@@ -17,6 +19,7 @@ import type {
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
+  RunnerHostSync,
 } from "../../ipc-contracts/ipc-channels";
 import { parseJsonValue } from "../../ipc-contracts/window-state-parsers";
 import type { DesktopStateAdmissions } from "../desktop-state/desktop-state-admissions";
@@ -35,6 +38,7 @@ import type { FileTokenStore } from "../auth/file-token-store";
 export interface DesktopStateIpcBridge {
   readonly perWindowState?: LandingPreferenceWindows;
   pinHostAbsentFromCompleteFleet?(hostId: string): boolean;
+  selectionSnapshot?(): SelectionAuthoritySnapshot | null;
   readonly authSession: Pick<
     DesktopAuthSession,
     "get" | "getProjection" | "fenceRemovedToken" | "recordCredentialEnd"
@@ -56,6 +60,7 @@ export interface DesktopStateIpcBridge {
     channel: string,
     handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown,
   ): void;
+  handleSync(channel: string, compute: () => unknown): void;
   fanOut(channel: string, payload: unknown): void;
   safeSendToWindow(
     windowId: string,
@@ -236,6 +241,12 @@ export function registerDesktopStateIpc(
         }
       },
       (hostId) => bridge.pinHostAbsentFromCompleteFleet?.(hostId) === true,
+      landingStagingShownElsewhere(
+        windows ?? null,
+        windowId,
+        (other) => bridge.windowRegistry.getRecordById(other) !== null,
+        () => bridge.selectionSnapshot?.() ?? null,
+      ),
     );
   };
 
@@ -308,6 +319,10 @@ export function registerDesktopStateIpc(
         ...loaded,
       };
     },
+  );
+
+  bridge.handleSync(RunnerHostSync.desktopStateNoticeFrom, () =>
+    service.acceptedClearRevision(),
   );
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateOpen, (_event, raw) => {
@@ -512,8 +527,16 @@ export function registerDesktopStateIpc(
     },
     service.onChange((change) => {
       // In the clear's own turn, at acceptance: an account write that waited
-      // behind it carries the admission before it and is refused.
-      if (change.kind === "cleared") accounts.renew(change.revision);
+      // behind it carries the admission before it and is refused, and so is
+      // a landing draft's content from before it.
+      if (change.kind === "cleared") {
+        accounts.renew(change.revision);
+        windows?.clearLandingDrafts(change.revision).catch((error: unknown) => {
+          log.error("[desktop-state] could not clear the landing drafts", {
+            error: describeLogError(error),
+          });
+        });
+      }
       publishChange(bridge, accounts, change);
     }),
     accounts.onAdmission((admission) => {

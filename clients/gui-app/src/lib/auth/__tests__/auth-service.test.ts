@@ -1210,8 +1210,6 @@ describe("AuthService", () => {
     const firstEdge = await import("@/providers/account-preference-edge");
     const firstStaging =
       await import("@/stores/worktree/worktree-intent-staging-store");
-    const firstStagingBridge =
-      await import("@/providers/worktree-intent-staging-persist-lifecycle-bridge");
     const first = trackService(new firstAuth.AuthService({ runnerHost: host }));
     await first.start();
     await firstStorage.openDesktopPreferences(main.bridge);
@@ -1228,8 +1226,6 @@ describe("AuthService", () => {
     const secondEdge = await import("@/providers/account-preference-edge");
     const secondStaging =
       await import("@/stores/worktree/worktree-intent-staging-store");
-    const secondStagingBridge =
-      await import("@/providers/worktree-intent-staging-persist-lifecycle-bridge");
     const second = trackService(
       new secondAuth.AuthService({ runnerHost: host }),
     );
@@ -1328,22 +1324,6 @@ describe("AuthService", () => {
       ).toEqual({ surface: "saved-a" });
     });
 
-    render(
-      createElement(
-        firstStagingBridge.WorktreeIntentStagingPersistLifecycleBridge,
-        {
-          children: createElement("div"),
-        },
-      ),
-    );
-    render(
-      createElement(
-        secondStagingBridge.WorktreeIntentStagingPersistLifecycleBridge,
-        {
-          children: createElement("div"),
-        },
-      ),
-    );
     const stagingKey: WorktreeStagingKey = {
       surface: "landing",
       hostId: null,
@@ -1369,10 +1349,16 @@ describe("AuthService", () => {
         .getState()
         .setIntent(stagingKey, stagingIntent),
     );
-    const stagingBucket = await import("@/lib/persist/keys");
-    const persistedStagingKey =
-      stagingBucket.worktreeIntentStagingKey("user-1");
-    expect(localStorage.getItem(persistedStagingKey)).not.toBeNull();
+    await vi.waitFor(async () => {
+      await main.flush();
+      expect(
+        JSON.stringify(
+          (await freshAccountRecords(main, "user-1"))?.records[
+            "traycer-gui-app:worktree-intent-staging"
+          ]?.value,
+        ),
+      ).toContain("/repo-auth-window-signout");
+    });
     expect(firstStaging.readStagedWorktreeIntent(stagingKey)).toEqual(
       stagingIntent,
     );
@@ -1684,8 +1670,6 @@ describe("AuthService", () => {
     const secondEdge = await import("@/providers/account-preference-edge");
     const secondStaging =
       await import("@/stores/worktree/worktree-intent-staging-store");
-    const secondBridge =
-      await import("@/providers/worktree-intent-staging-persist-lifecycle-bridge");
     const second = trackService(
       new secondAuth.AuthService({ runnerHost: host }),
     );
@@ -1725,11 +1709,7 @@ describe("AuthService", () => {
       renderedStatuses.push(secondStore.useAuthStore((state) => state.status));
       return null;
     }
-    render(
-      createElement(secondBridge.WorktreeIntentStagingPersistLifecycleBridge, {
-        children: createElement(StatusProbe),
-      }),
-    );
+    render(createElement(StatusProbe));
     const stagingKey: WorktreeStagingKey = {
       surface: "landing",
       hostId: null,
@@ -1750,10 +1730,12 @@ describe("AuthService", () => {
         .getState()
         .setIntent(stagingKey, stagingIntent),
     );
-    const keyBuilder = await import("@/lib/persist/keys");
-    const bucketKey = keyBuilder.worktreeIntentStagingKey("user-1");
-    const savedBucket = localStorage.getItem(bucketKey);
-    expect(savedBucket).not.toBeNull();
+    const stagingRecord = async (): Promise<unknown> => {
+      await main.flush();
+      return (await freshAccountRecords(main, "user-1"))?.records[
+        "traycer-gui-app:worktree-intent-staging"
+      ]?.value;
+    };
 
     await act(async () => {
       await first.service.signIn();
@@ -1767,7 +1749,6 @@ describe("AuthService", () => {
     expect(renderedStatuses).not.toContain("signing-in");
     expect(renderedStatuses).not.toContain("signed-out");
     expect(secondStore.useAuthStore.getState().status).toBe("signed-in");
-    expect(localStorage.getItem(bucketKey)).toBe(savedBucket);
     expect(secondStaging.readStagedWorktreeIntent(stagingKey)).toEqual(
       stagingIntent,
     );
@@ -1782,10 +1763,15 @@ describe("AuthService", () => {
       );
       expect(secondStorage.boundAccountPreferences()?.accountId).toBe("user-1");
     });
-    expect(localStorage.getItem(bucketKey)).toBe(savedBucket);
     expect(secondStaging.readStagedWorktreeIntent(stagingKey)).toEqual(
       stagingIntent,
     );
+    // The pick made before this window installed A lands in A's record.
+    await vi.waitFor(async () => {
+      expect(JSON.stringify(await stagingRecord())).toContain(
+        "/repo-failed-attempt-projection",
+      );
+    });
   });
 
   it("applies and clears a reserve-pressure event while keeping the live session", async () => {

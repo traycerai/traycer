@@ -31,6 +31,12 @@ import {
 } from "@/stores/worktree/worktree-intent-memory-persisted";
 import { cappedByUpdatedAt } from "@/lib/bounded-record";
 import { migratePreferenceState } from "./preference-migrations";
+import {
+  applyStagingStateOperation,
+  isStagingOperation,
+  type StagingOperation,
+  type StagingStateOutcome,
+} from "@/stores/worktree/worktree-intent-staging-persisted";
 
 type RunOperation = Extract<
   AccountPreferenceOperation,
@@ -395,6 +401,15 @@ function applySurfacePinOperation(
 function applyOperation(
   state: PreferenceFieldRecord,
   operation: AccountPreferenceOperation,
+): StagingStateOutcome {
+  if (isStagingOperation(operation))
+    return applyStagingStateOperation(state, operation);
+  return { kind: "applied", state: applyRecordOperation(state, operation) };
+}
+
+function applyRecordOperation(
+  state: PreferenceFieldRecord,
+  operation: Exclude<AccountPreferenceOperation, StagingOperation>,
 ): PreferenceFieldRecord {
   switch (operation.kind) {
     case "pin-set":
@@ -453,16 +468,13 @@ export function applyAccountPreferenceOperationOutcome(
     { settings: null, leftPanel: null },
   );
   const live = isFieldRecord(state) ? state : {};
-  const next = applyOperation(live, operation);
-  if (next === live && operation.kind.startsWith("pin-"))
+  const result = applyOperation(live, operation);
+  if (result.kind !== "applied") return result;
+  if (result.state === live && operation.kind.startsWith("pin-"))
     return { kind: "unchanged" };
   return {
     kind: "applied",
-    record: {
-      ...record,
-      version: edit.version,
-      state: next,
-    },
+    record: { ...record, version: edit.version, state: result.state },
   };
 }
 

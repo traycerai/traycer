@@ -44,6 +44,7 @@ import {
 import {
   accountPreferencesServedByMainProcess,
   boundAccountPreferences,
+  subscribeDraftsClear,
 } from "@/lib/persist/preference-storage";
 import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -104,6 +105,8 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import { isWindowComposerSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
+import { applyWorktreeStagingWrite } from "@/stores/worktree/worktree-intent-staging-store";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
 import {
@@ -449,6 +452,11 @@ let desktopProjectionBridge: DesktopPerWindowProjectionBridge | null = null;
 let applyingDesktopProjection = false;
 let hasAppliedDesktopProjection = false;
 /**
+ * The last clear of local app state this window's landing drafts went
+ * through, as main's projections or a clear heard here name it.
+ */
+let landingClearFence = 0;
+/**
  * Draft ids whose image-handoff adoption has been attempted this session.
  * Deliberately NOT "first projection only": adoption must run for whichever
  * projection first carries a given draft, and nothing guarantees that is the
@@ -490,6 +498,20 @@ export function setLandingDraftDesktopProjectionBridge(
 export function applyLandingDraftDesktopProjection(
   snapshot: DesktopPerWindowSnapshot,
 ): void {
+  const clearRevision = snapshot.landingClearRevision ?? 0;
+  // Made before a clear this window has already emptied its drafts for.
+  if (clearRevision < landingClearFence) return;
+  if (clearRevision > landingClearFence) {
+    // Main names a clear only once every landing draft from before it is
+    // gone from its copy, so this window empties its own drafts here, as the
+    // clear's notice would, and that notice finds the clear applied.
+    applyingDesktopProjection = true;
+    try {
+      emptyForClear(clearRevision);
+    } finally {
+      applyingDesktopProjection = false;
+    }
+  }
   if (snapshot.landingDraftLineage !== undefined) {
     projectedLandingLineage = {
       ...projectedLandingLineage,
@@ -497,6 +519,13 @@ export function applyLandingDraftDesktopProjection(
     };
   }
   if (snapshot.landingDraftLineageOnly === true) return;
+  if (
+    snapshot.landingDraftsRestored !== undefined &&
+    hasAppliedDesktopProjection
+  ) {
+    applyRestoredLandingDrafts(snapshot, snapshot.landingDraftsRestored);
+    return;
+  }
   if (snapshot.landingDraftOwnershipChange !== undefined) {
     applyLandingDraftOwnershipChange(
       snapshot,
@@ -575,6 +604,35 @@ export function applyLandingDraftDesktopProjection(
   // [C1] Desktop drafts arrive asynchronously over IPC, so the orphan sweep is
   // gated until they do: the FIRST projection means the draft set is now known.
   markLandingDraftsReady();
+}
+
+/**
+ * Drafts main let back into a window that already shows its own: they are
+ * added, and what the window shows and edits stays as it is.
+ */
+function applyRestoredLandingDrafts(
+  snapshot: DesktopPerWindowSnapshot,
+  draftIds: readonly string[],
+): void {
+  const ids = new Set(draftIds);
+  const restored = uniqueLandingDrafts(
+    readProjectedDrafts({
+      ...snapshot,
+      landingDrafts: snapshot.landingDrafts.filter(({ id }) => ids.has(id)),
+    }),
+  );
+  applyingDesktopProjection = true;
+  try {
+    useLandingDraftStore.setState((state) => {
+      const shown = new Set(state.drafts.map(({ id }) => id));
+      const added = restored.filter(({ id }) => !shown.has(id));
+      return added.length === 0
+        ? state
+        : { drafts: [...state.drafts, ...added] };
+    });
+  } finally {
+    applyingDesktopProjection = false;
+  }
 }
 
 function applyLandingDraftOwnershipChange(
@@ -1734,7 +1792,11 @@ function projectLandingDraftsToDesktop(
     if (before === draft) continue;
     const projected = projectLandingDraftForDesktop(draft);
     if (before === undefined) {
-      edits.push({ kind: "create", draft: projected });
+      edits.push({
+        kind: "create",
+        draft: projected,
+        clearRevision: landingClearFence,
+      });
       continue;
     }
     const fields = changedLandingFields(
@@ -1747,6 +1809,7 @@ function projectLandingDraftsToDesktop(
         draftId: draft.id,
         ownershipEpoch: before.ownershipEpoch ?? null,
         fields,
+        clearRevision: landingClearFence,
       });
   }
   for (const draft of old.values())
@@ -1792,6 +1855,39 @@ useLandingDraftStore.subscribe((state, previous) => {
   if (desktopProjectionBridge === null || applyingDesktopProjection) return;
   projectLandingDraftsToDesktop(state, previous);
 });
+
+// A clear in any window empties this window's landing drafts, and the
+// subscription above removes them from the main process's copy of the window.
+// From then on this window's edits name the clear, and a projection main made
+// before it is not taken. A clear a projection already applied empties
+// nothing typed since.
+subscribeDraftsClear((revision) => {
+  if (revision > landingClearFence) emptyForClear(revision);
+});
+
+/** A fresh window's drafts and clear fence, for a test that shares this module. */
+export function resetLandingDraftsForTests(): void {
+  landingClearFence = 0;
+  useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+}
+
+/**
+ * Empty this window's drafts for the clear `revision`, with their runtimes,
+ * and each one's staging slot with it: a pick made for one after the clear's
+ * admission and before this window applied the clear would otherwise outlive
+ * its draft.
+ */
+function emptyForClear(revision: number): void {
+  landingClearFence = revision;
+  const emptied = useLandingDraftStore.getState().drafts.map(({ id }) => id);
+  // Their runtimes go first, so none writes back what it held.
+  draftRuntimeRegistry.clearAll();
+  useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+  if (emptied.length === 0) return;
+  applyWorktreeStagingWrite(captureAccountWriteLifetime(), (staging) => {
+    staging.releaseLandingDrafts(emptied);
+  });
+}
 
 function projectLandingDraftForDesktop(
   draft: LandingDraftTab,

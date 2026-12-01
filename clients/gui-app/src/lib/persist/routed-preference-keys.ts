@@ -206,6 +206,11 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
     scope: "account",
     members: null,
   },
+  {
+    key: "traycer-gui-app:worktree-intent-staging",
+    scope: "account",
+    members: null,
+  },
 ];
 
 /** The device-wide routed keys: the ones a window's snapshot holds. */

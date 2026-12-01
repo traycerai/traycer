@@ -11,7 +11,7 @@
  * itself, only admission math.
  *
  * A candidate's `hash` is `null` when the caller hasn't computed one yet (paste
- * hashes bytes only as part of writing them via `putImage`). An unhashed
+ * hashes bytes only as part of writing them via `LandingImageWrite.put`). An unhashed
  * candidate can never be recognized as already-live or as overlapping another
  * reservation - it always gets its own ledger slot - so it costs exactly its
  * own bytes, same as before this consolidation. A hashed candidate (stash
@@ -156,7 +156,7 @@ export const LANDING_IMAGE_BUDGET_BYTES = 64 * 1024 * 1024;
  * The stash plane itself is gone - #1979 replaced it with the composer Drafts
  * control and deleted the repository, codec, store and preparation policy. What
  * survives is its DATA: that change migrates existing stash entries into closed
- * start-page drafts, and the importer writes those blobs through `putImage`
+ * start-page drafts, and the importer writes those blobs through `LandingImageWrite.put`
  * verbatim, with no ceiling of its own. The stash kept an animated GIF/WebP at
  * full size up to this number because an animation cannot be re-encoded
  * frame-faithfully, so a migrated one can still be this large.

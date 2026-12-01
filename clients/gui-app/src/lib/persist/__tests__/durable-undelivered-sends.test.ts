@@ -24,7 +24,7 @@ import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store
 // What Clear local app state reaches beyond the stores under test, as the
 // wipe suite stubs it.
 vi.mock("@/lib/windows/per-window-projection-debounce", () => ({
-  flushActiveDesktopPerWindowProjection: () => Promise.resolve(),
+  drainActiveDesktopPerWindowProjection: () => Promise.resolve(),
 }));
 vi.mock("@/stores/tabs/desktop-tabs-persistence", () => ({
   drainDesktopTabsPersistence: () => Promise.resolve(),

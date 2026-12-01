@@ -3,11 +3,11 @@ import {
   composerHarnessMemoryKey,
   composerRunSettingsKey,
   githubMentionFiltersKey,
+  scopedPersistKey,
   surfaceHostSelectionKey,
   worktreeIntentMemoryKey,
   worktreeIntentStagingKey,
 } from "@/lib/persist";
-import { worktreeIntentStagingKeyPrefix } from "@/lib/persist/keys";
 import { retargetAccountPreferenceStore } from "@/lib/persist/account-preference-lifecycle";
 import {
   accountPreferencesServedByMainProcess,
@@ -22,12 +22,10 @@ import {
   subscribeAccountPreferences,
   subscribeAccountPreferencesReset,
 } from "@/lib/persist/preference-storage";
-import { emitNamedAccountRetirement } from "@/lib/persist/named-account-retirement";
 import { publishWorktreeStagingScope } from "@/lib/worktree/worktree-staging-lifetime";
 import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import {
   clearAndResetPersistedStore,
-  deleteNamedPersistedBucket,
   type PersistLifecycleStore,
 } from "@/lib/persist/zustand-persist-lifecycle";
 import {
@@ -50,6 +48,11 @@ interface AccountStore {
   readonly leave: () => void;
   readonly rehydrate: () => void;
   readonly reset: () => void;
+  /**
+   * The store merges a served record over what its window shows, so a new
+   * record or an install rehydrates it without a reset first.
+   */
+  readonly mergesServedRecord: boolean;
 }
 
 function accountStore<State>(input: {
@@ -57,6 +60,7 @@ function accountStore<State>(input: {
   readonly nameOf: (bucket: string | null) => string;
   /** The store was named by the email before account ids: its old bucket is adopted once. */
   readonly emailNamed: boolean;
+  readonly mergesServedRecord: boolean;
 }): AccountStore {
   const { store, nameOf } = input;
   return {
@@ -79,6 +83,7 @@ function accountStore<State>(input: {
     reset: () => {
       store.setState(store.getInitialState());
     },
+    mergesServedRecord: input.mergesServedRecord,
   };
 }
 
@@ -88,27 +93,40 @@ const ACCOUNT_STORES: readonly AccountStore[] = [
     store: useComposerRunSettingsStore,
     nameOf: composerRunSettingsKey,
     emailNamed: true,
+    mergesServedRecord: false,
   }),
   accountStore({
     store: useComposerHarnessMemoryStore,
     nameOf: composerHarnessMemoryKey,
     emailNamed: true,
+    mergesServedRecord: false,
   }),
   accountStore({
     store: useWorktreeIntentMemoryStore,
     nameOf: worktreeIntentMemoryKey,
     emailNamed: true,
+    mergesServedRecord: false,
   }),
   // New with account ids: no email-named bucket was ever written.
   accountStore({
     store: useSurfaceHostSelectionStore,
     nameOf: surfaceHostSelectionKey,
     emailNamed: false,
+    mergesServedRecord: false,
   }),
   accountStore({
     store: useGithubMentionFilterStore,
     nameOf: githubMentionFiltersKey,
     emailNamed: true,
+    mergesServedRecord: false,
+  }),
+  // Pending picks: an email-named bucket of these is declined, as on main.
+  // Its merge keeps this window's transient slots and dispatch marks.
+  accountStore({
+    store: useWorktreeIntentStagingStore,
+    nameOf: worktreeIntentStagingKey,
+    emailNamed: false,
+    mergesServedRecord: true,
   }),
 ];
 
@@ -226,7 +244,10 @@ export function startAccountPreferenceEdge(input: {
   const stopInstall = subscribeAccountPreferences(() => {
     if (!accountPreferencesServedByMainProcess()) return;
     if (installedAccountPreferences() === null) return;
-    resetStores();
+    resetAccountPreferenceStores(() => {
+      for (const store of ACCOUNT_STORES)
+        if (!store.mergesServedRecord) store.reset();
+    });
     for (const store of ACCOUNT_STORES) store.rehydrate();
   });
   const stopRecord = subscribeAccountPreferenceRecord((name) => {
@@ -236,7 +257,7 @@ export function startAccountPreferenceEdge(input: {
       (entry) => entry.nameOf(accountId) === name,
     );
     if (store === undefined) return;
-    resetAccountPreferenceStores(store.reset);
+    if (!store.mergesServedRecord) resetAccountPreferenceStores(store.reset);
     store.rehydrate();
   });
   const stopReset = subscribeAccountPreferencesReset(resetStores);
@@ -256,19 +277,17 @@ function discardRetiredLocalBuckets(
   legacyEmail: string | null,
 ): void {
   publishWorktreeStagingScope(accountId);
-  emitNamedAccountRetirement(accountId);
-  const stagingKeys = [worktreeIntentStagingKey(accountId)];
-  if (legacyEmail !== null && legacyEmail !== accountId) {
-    stagingKeys.push(worktreeIntentStagingKey(legacyEmail));
-  }
   void withAccountStorageLock(() => {
     forgetDepartingBuckets({ accountId, legacyEmail });
-    for (const key of stagingKeys) {
-      try {
-        deleteNamedPersistedBucket(key);
-      } catch (error) {
-        console.error("could not delete the retired staging bucket", error);
-      }
+    // Staging is not adopted from its email-named bucket, so the bucket list
+    // above does not name it; a sign-out still leaves none behind.
+    if (legacyEmail === null || legacyEmail === accountId) return;
+    try {
+      window.localStorage.removeItem(worktreeIntentStagingKey(legacyEmail));
+    } catch (error) {
+      console.error("[preferences] could not remove the staging bucket", {
+        error,
+      });
     }
   });
 }
@@ -285,37 +304,31 @@ export function releaseRetiredAccountByHash(hash: string): void {
     discardRetiredLocalBuckets(profile.userId, profile.email);
     return;
   }
-
-  const prefix = worktreeIntentStagingKeyPrefix();
-  const matches = (key: string | null | undefined): string | null => {
-    if (key === null || key === undefined || !key.startsWith(prefix))
-      return null;
-    const id = key.slice(prefix.length);
-    return id !== "anon" && accountBucketHash(id) === hash ? id : null;
-  };
-  const mounted = matches(
-    useWorktreeIntentStagingStore.persist.getOptions().name,
-  );
-  if (mounted !== null) {
-    discardRetiredLocalBuckets(mounted, null);
-    return;
-  }
+  // An account no window is on: its old staging bucket still names it.
+  const prefix = scopedPersistKey("worktree-intent-staging", "");
   try {
     const storage = window.localStorage;
-    for (let i = 0; i < storage.length; i += 1) {
-      const id = matches(storage.key(i));
-      if (id === null) continue;
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (key === null || !key.startsWith(prefix)) continue;
+      const id = key.slice(prefix.length);
+      if (id === "anon" || accountBucketHash(id) !== hash) continue;
       discardRetiredLocalBuckets(id, null);
       return;
     }
   } catch (error) {
-    console.error("could not locate the retired staging bucket", error);
+    console.error(
+      "[preferences] could not find the retired account's buckets",
+      {
+        error,
+      },
+    );
   }
 }
 
 /**
- * Local half of a named retirement. Deletes that account's staging bucket
- * whether or not it is the mounted one. When this window is still on the
+ * Local half of a named retirement. Deletes that account's buckets whether
+ * or not they are the mounted ones. When this window is still on the
  * account, the stores go back to defaults and stay on its key. When it is
  * not, they leave the account. Desktop main owns the durable record deletion.
  */

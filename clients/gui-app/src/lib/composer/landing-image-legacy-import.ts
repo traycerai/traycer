@@ -10,7 +10,15 @@
  * main or permanently refused (its bytes do not hash to its key); a failed
  * read or put leaves it for the next start. Its databases are deleted only
  * after that record is durable, and a recorded partition still present is
- * deleted again at each start.
+ * deleted again at each start. The import does not wait for a deletion,
+ * which another window's open connection can hold back indefinitely.
+ *
+ * A clear retires every partition: their images belonged to the drafts it
+ * removed. Main answers whether one was ever accepted, and waits to answer
+ * until it can tell. Once one was, nothing here is read again, however long
+ * a window holding a partition open keeps its deletion back. Every put and
+ * the record carry the clear revision main answered; a clear accepted while
+ * the import runs refuses them.
  */
 
 import type { DraftImagesBridge } from "@traycer-clients/shared/platform/draft-images";
@@ -85,10 +93,14 @@ async function readPartition(
   }
 }
 
+/** A clear main accepted overtook the import: nothing more of it is kept. */
+class LegacyImportRetired extends Error {}
+
 async function importPartition(
   bridge: DraftImagesBridge,
   factory: IDBFactory,
   name: string,
+  clearRevision: number,
 ): Promise<void> {
   for (const [hash, bytes] of await readPartition(factory, name)) {
     if ((await sha256Hex(bytes)) !== hash) {
@@ -98,7 +110,8 @@ async function importPartition(
       );
       continue;
     }
-    await bridge.put(hash, bytes);
+    const outcome = await bridge.put(hash, bytes, clearRevision);
+    if (outcome.kind === "fenced") throw new LegacyImportRetired();
   }
 }
 
@@ -140,25 +153,37 @@ export async function importLegacyLandingImages(
 ): Promise<void> {
   const factory = indexedDBFactory();
   if (factory === undefined) return;
-  const imported = new Set(await bridge.importedPartitions());
+  const plan = await bridge.legacyImport();
+  const imported = new Set(plan.kind === "importable" ? plan.imported : []);
   for (const partition of await legacyPartitions(factory)) {
     try {
-      if (!imported.has(partition)) {
+      if (plan.kind === "importable" && !imported.has(partition)) {
         await importPartition(
           bridge,
           factory,
           `${PARTITION_PREFIX}${partition}${BYTES_SUFFIX}`,
+          plan.revision,
         );
-        await bridge.markImported(partition);
+        const marked = await bridge.markImported(partition, plan.revision);
+        if (marked.kind === "fenced") return;
       }
-      await deletePartition(factory, partition);
     } catch (error) {
+      // A clear overtook the import: every partition is retired with it.
+      if (error instanceof LegacyImportRetired) return;
       appLogger.warn(
         "[landing-image-import] partition left for the next start",
         {
           error: describeLogError(error),
         },
       );
+      continue;
     }
+    // Not awaited: a window holding the database open keeps its deletion
+    // waiting for as long as it does, and the import is complete without it.
+    void deletePartition(factory, partition).catch((error: unknown) => {
+      appLogger.warn("[landing-image-import] partition deletion held back", {
+        error: describeLogError(error),
+      });
+    });
   }
 }
