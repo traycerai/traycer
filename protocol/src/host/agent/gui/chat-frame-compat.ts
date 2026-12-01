@@ -2133,24 +2133,28 @@ export function projectChatServerFrameForVersion(
 
 export const CHAT_SUBSCRIBE_SANDBOX_SETUP_PROPOSAL_MINOR = 48;
 
-function stripSandboxSetupProposalRow(row: unknown): unknown {
+/**
+ * A stamped block is a setup proposal's card, which the host writes beside
+ * the agent's own call. A peer that cannot draw the card is sent no block:
+ * without its stamp it would draw as a second tool row. In a transcript
+ * written before the host wrote the card itself, the stamp sat on the
+ * agent's own call; that block is dropped too, by decision (setup had only
+ * been on in staging).
+ */
+function dropSandboxSetupProposalBlocks(row: unknown): unknown {
   if (!isRecord(row) || row.role !== "assistant" || !Array.isArray(row.blocks))
     return row;
   const original = row.blocks;
-  const blocks = original.map((block) => {
-    if (!isRecord(block) || !("sandboxSetupProposal" in block)) return block;
-    const { sandboxSetupProposal: _stamp, ...rest } = block;
-    return rest;
-  });
-  return blocks.every((block, index) => block === original[index])
-    ? row
-    : { ...row, blocks };
+  const blocks = original.filter(
+    (block) => !isRecord(block) || !("sandboxSetupProposal" in block),
+  );
+  return blocks.length === original.length ? row : { ...row, blocks };
 }
 
-function stripSandboxSetupProposalContainer(value: unknown): unknown {
+function dropSandboxSetupProposalContainer(value: unknown): unknown {
   if (!isRecord(value) || !Array.isArray(value.messages)) return value;
   const original = value.messages;
-  const messages = original.map(stripSandboxSetupProposalRow);
+  const messages = original.map(dropSandboxSetupProposalBlocks);
   return messages.every((row, index) => row === original[index])
     ? value
     : { ...value, messages };
@@ -2166,6 +2170,9 @@ function projectSandboxSetupProposalFrame(
     negotiated.minor >= CHAT_SUBSCRIBE_SANDBOX_SETUP_PROPOSAL_MINOR
   )
     return frame;
+  // The host drops a stamped completion for such a peer before this
+  // projection (it cannot return no frame); this only keeps an unknown key
+  // off the wire if one gets here.
   if (
     frame.kind === "blockDelta" &&
     isRecord(frame.event) &&
@@ -2175,13 +2182,13 @@ function projectSandboxSetupProposalFrame(
     return { ...frame, event };
   }
   if (frame.kind === "range") {
-    const range = stripSandboxSetupProposalContainer(frame.range);
+    const range = dropSandboxSetupProposalContainer(frame.range);
     return range === frame.range ? frame : { ...frame, range };
   }
   if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
   const original = frame.snapshot;
-  const chat = stripSandboxSetupProposalContainer(original.chat);
-  const tail = stripSandboxSetupProposalContainer(original.tail);
+  const chat = dropSandboxSetupProposalContainer(original.chat);
+  const tail = dropSandboxSetupProposalContainer(original.tail);
   if (chat === original.chat && tail === original.tail) return frame;
   const snapshot = { ...original };
   if (chat !== original.chat) snapshot.chat = chat;

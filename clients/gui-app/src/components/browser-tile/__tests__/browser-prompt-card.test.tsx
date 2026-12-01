@@ -1,24 +1,37 @@
 import "../../../../__tests__/test-browser-apis";
 import { act, cleanup, render, screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, {
+  PointerEventsCheckLevel,
+  type UserEvent,
+} from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrowserPromptCard } from "@/components/browser-tile/browser-prompt-card";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
 import { startPagePrompts } from "@/lib/browser-view/guest/page-prompts";
 import {
+  browserGuestOverlay,
+  clearBrowserGuestTilePlacement,
   focusBrowserGuest,
   isBrowserGuestFocused,
+  setBrowserGuestTilePlacement,
   startPersistentBrowserGuestHost,
 } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 
 const REGISTRATION = "reg-a";
+const TILE = Symbol("tile");
 
 describe("BrowserPromptCard", () => {
   let bridge: FakeBrowserViewBridge;
   let stop: () => void;
+  let user: UserEvent;
   const focusPage = vi.fn(() => Promise.resolve());
 
   beforeEach(() => {
+    // jsdom has no stylesheet, so the card's pointer-events-auto class does
+    // not override its overlay's inline pointer-events: none there.
+    user = userEvent.setup({
+      pointerEventsCheck: PointerEventsCheckLevel.Never,
+    });
     focusPage.mockReset();
     bridge = new FakeBrowserViewBridge({});
     const stopHost = startPersistentBrowserGuestHost(bridge, {
@@ -34,6 +47,14 @@ describe("BrowserPromptCard", () => {
       registrationId: REGISTRATION,
       partition: "persist:guest",
     });
+    setBrowserGuestTilePlacement(TILE, {
+      registrationId: REGISTRATION,
+      instanceId: "tile-a",
+      viewTabId: "view-a",
+      paneId: "pane-a",
+      presented: true,
+      viewport: null,
+    });
     render(
       <BrowserPromptCard
         shown
@@ -45,6 +66,7 @@ describe("BrowserPromptCard", () => {
 
   afterEach(() => {
     cleanup();
+    clearBrowserGuestTilePlacement(TILE, REGISTRATION);
     stop();
   });
 
@@ -93,13 +115,21 @@ describe("BrowserPromptCard", () => {
     expect(screen.getByText("Name for p1?")).toBeTruthy();
     expect(input().value).toBe("Ada");
 
-    await userEvent.clear(input());
-    await userEvent.type(input(), "Grace");
-    await userEvent.click(screen.getByRole("button", { name: "OK" }));
+    await user.clear(input());
+    await user.type(input(), "Grace");
+    await user.click(screen.getByRole("button", { name: "OK" }));
 
     expect(bridge.pagePromptAnswers).toEqual([
       { promptId: "p1", accepted: true, text: "Grace" },
     ]);
+  });
+
+  it("draws the card over the page, in the guest's own overlay", () => {
+    open("p1", REGISTRATION, "Ada");
+
+    const card = input().closest("dialog");
+    expect(card).not.toBeNull();
+    expect(browserGuestOverlay(REGISTRATION)?.contains(card)).toBe(true);
   });
 
   it.each([
@@ -109,7 +139,7 @@ describe("BrowserPromptCard", () => {
     open("p1", REGISTRATION, "Ada");
     input().focus();
 
-    await userEvent.keyboard(key);
+    await user.keyboard(key);
 
     expect(bridge.pagePromptAnswers).toEqual([{ promptId: "p1", ...answer }]);
   });
@@ -117,9 +147,9 @@ describe("BrowserPromptCard", () => {
   it.each([
     {
       how: "OK",
-      act: () => userEvent.click(screen.getByRole("button", { name: "OK" })),
+      act: () => user.click(screen.getByRole("button", { name: "OK" })),
     },
-    { how: "Enter", act: () => userEvent.type(input(), "{Enter}") },
+    { how: "Enter", act: () => user.type(input(), "{Enter}") },
   ])(
     "answers an untouched default with the page's own text on $how",
     async ({ act: answer }) => {
@@ -137,7 +167,7 @@ describe("BrowserPromptCard", () => {
   it("cancels on Cancel", async () => {
     open("p1", REGISTRATION, "Ada");
 
-    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
 
     expect(bridge.pagePromptAnswers).toEqual([
       { promptId: "p1", accepted: false, text: "" },
@@ -150,7 +180,7 @@ describe("BrowserPromptCard", () => {
     expect(document.activeElement).toBe(input());
     const answer = vi.spyOn(bridge, "answerPagePrompt");
 
-    await userEvent.keyboard("Grace{Enter}");
+    await user.keyboard("Grace{Enter}");
 
     expect(bridge.pagePromptAnswers).toEqual([
       { promptId: "p1", accepted: true, text: "Grace" },

@@ -106,6 +106,30 @@ describe("<CommandPalette />", () => {
     expect(await screen.findByText("Open App Settings")).not.toBeNull();
   });
 
+  it("returns focus to the field that opened it when Escape closes it", async () => {
+    render(
+      wrap(
+        <>
+          <input aria-label="Page search" />
+          <div>app</div>
+        </>,
+      ),
+    );
+    const pageSearch = screen.getByRole("textbox", { name: "Page search" });
+    pageSearch.focus();
+
+    act(() => {
+      useCommandPaletteStore.getState().setOpen(true);
+    });
+    await screen.findByTestId("command-palette-list");
+
+    fireEvent.keyDown(getCommandSearchInput(), { key: "Escape" });
+
+    await waitFor(() => {
+      expect(document.activeElement).toBe(pageSearch);
+    });
+  });
+
   it("shows a selected row for hover and arrow-key navigation", async () => {
     render(wrap(<div>app</div>));
     act(() => {

@@ -1,11 +1,15 @@
 import "../../../../__tests__/test-browser-apis";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
+import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
-  waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExternalToast } from "sonner";
@@ -86,6 +90,9 @@ const FORBIDDEN: LoopbackGrantCreateResponse = {
 const grantScript: { responses: LoopbackGrantCreateResponse[] } = {
   responses: [],
 };
+const releaseScript: {
+  response: Promise<LoopbackGrantReleaseResponse> | null;
+} = { response: null };
 
 type ToastError = (
   message: ReactNode,
@@ -335,7 +342,7 @@ function installHost(): Rig {
       if (scripted !== undefined) return scripted;
       return granted;
     },
-    [LOOPBACK_GRANT_RELEASE_METHOD]: () => released,
+    [LOOPBACK_GRANT_RELEASE_METHOD]: () => releaseScript.response ?? released,
   };
   const messenger = new MockHostMessenger({
     registry: hostRpcRegistry,
@@ -406,7 +413,7 @@ function supportSettled(queryClient: QueryClient): boolean {
       return (
         Array.isArray(key) &&
         key[0] === "runner.hostPageView.support" &&
-        query.state.status === "success"
+        (query.state.status === "success" || query.state.status === "error")
       );
     });
 }
@@ -421,20 +428,53 @@ function openMutationStatus(queryClient: QueryClient): string | null {
   return null;
 }
 
-async function whenOpenSettles(queryClient: QueryClient): Promise<void> {
-  await waitFor(() => {
+function whenOpenSettles(queryClient: QueryClient): Promise<void> {
+  const isSettled = (): boolean => {
     const status = openMutationStatus(queryClient);
-    if (status !== "success" && status !== "error") {
-      throw new Error("open has not settled");
+    return status === "success" || status === "error";
+  };
+  if (isSettled()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const unsubscribe = queryClient.getMutationCache().subscribe(() => {
+      if (isSettled()) {
+        unsubscribe();
+        resolve();
+      }
+    });
+    if (isSettled()) {
+      unsubscribe();
+      resolve();
     }
   });
 }
 
-async function whenSupportSettles(queryClient: QueryClient): Promise<void> {
-  await waitFor(() => {
-    if (!supportSettled(queryClient)) {
-      throw new Error("support query has not settled");
+function whenSupportSettles(queryClient: QueryClient): Promise<void> {
+  if (supportSettled(queryClient)) return Promise.resolve();
+  return new Promise((resolve) => {
+    const unsubscribe = queryClient.getQueryCache().subscribe(() => {
+      if (supportSettled(queryClient)) {
+        unsubscribe();
+        resolve();
+      }
+    });
+    if (supportSettled(queryClient)) {
+      unsubscribe();
+      resolve();
     }
+  });
+}
+
+async function resolveSupportAndCommit(
+  queryClient: QueryClient,
+  support: Deferred<HostPageViewSupport | null>,
+  value: HostPageViewSupport | null,
+): Promise<void> {
+  await act(async () => {
+    support.resolve(value);
+    await whenSupportSettles(queryClient);
+    await new Promise<void>((resolve) => {
+      notifyManager.schedule(resolve);
+    });
   });
 }
 
@@ -460,10 +500,27 @@ async function visibleFor(row: GateRow): Promise<boolean> {
     streamClient,
   });
   if (row.device.kind === "settled") {
-    support.resolve(row.device.support);
-    await whenSupportSettles(queryClient);
+    await resolveSupportAndCommit(queryClient, support, row.device.support);
   }
   return screen.queryByRole("button", { name: LABEL }) !== null;
+}
+
+function whenButtonDisabled(
+  button: HTMLElement,
+  disabled: boolean,
+): Promise<void> {
+  if (button.hasAttribute("disabled") === disabled) return Promise.resolve();
+  return new Promise((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (button.hasAttribute("disabled") !== disabled) return;
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(button, {
+      attributes: true,
+      attributeFilter: ["disabled"],
+    });
+  });
 }
 
 async function clickOpen(
@@ -477,8 +534,7 @@ async function clickOpen(
     url: PAGE,
     streamClient,
   });
-  support.resolve(WITHOUT_SUBDOMAINS);
-  await whenSupportSettles(queryClient);
+  await resolveSupportAndCommit(queryClient, support, WITHOUT_SUBDOMAINS);
   fireEvent.click(screen.getByRole("button", { name: LABEL }));
   await whenOpenSettles(queryClient);
   return queryClient;
@@ -551,6 +607,7 @@ describe("OpenOnThisPhoneButton", () => {
   beforeEach(() => {
     resetNegotiatedManifests();
     grantScript.responses = [];
+    releaseScript.response = null;
     useDesktopDialogStore.setState({ reportIssueAvailable: false });
     roleBox.current = "editor";
     toastError.mockClear();
@@ -581,7 +638,50 @@ describe("OpenOnThisPhoneButton", () => {
     const bridge = bridgeFor(support, async (url, connect) => {
       opened.push(url);
       await connect(LOCALHOST_TARGET, idleHandlers(), view);
+      const session = streamClient.sessions.at(-1);
+      if (session === undefined) throw new Error("openStream was not called");
+      session.emitClosed({ kind: "caller" });
       return "dismissed";
+    });
+    const queryClient = renderButton({
+      bridge,
+      scope: EPIC_SCOPE,
+      url: PAGE,
+      streamClient,
+    });
+    await resolveSupportAndCommit(queryClient, support, WITHOUT_SUBDOMAINS);
+    fireEvent.click(screen.getByRole("button", { name: LABEL }));
+    await whenOpenSettles(queryClient);
+
+    const openRequest: LoopbackTunnelOpenRequest = {
+      epicId: "epic-1",
+      grantId: "grant-fixture-1",
+      port: 5173,
+      address: "localhost",
+    };
+    await whenOpenSettles(queryClient);
+    expect(requestMethods(requireRig().messenger.phases)).toEqual([
+      LOOPBACK_GRANT_CREATE_METHOD,
+      LOOPBACK_GRANT_RELEASE_METHOD,
+    ]);
+    expect(opened).toEqual([PAGE]);
+    expect(streamClient.subscribes).toEqual([
+      { method: LOOPBACK_TUNNEL_OPEN_METHOD, params: openRequest },
+    ]);
+  });
+
+  it("enables the button at dismissal while the active tunnel drain is pending", async () => {
+    const releaseResponse = new Deferred<LoopbackGrantReleaseResponse>();
+    releaseScript.response = releaseResponse.promise;
+    const connected = new Deferred<void>();
+    const dismissed = new Deferred<HostPageCloseReason>();
+    const support = new Deferred<HostPageViewSupport | null>();
+    const streamClient = streamWith("supported");
+    const view: HostPageViewHandle = { close: () => false };
+    const bridge = bridgeFor(support, async (_url, connect) => {
+      await connect(LOCALHOST_TARGET, idleHandlers(), view);
+      connected.resolve(undefined);
+      return dismissed.promise;
     });
     const queryClient = renderButton({
       bridge,
@@ -592,23 +692,25 @@ describe("OpenOnThisPhoneButton", () => {
     support.resolve(WITHOUT_SUBDOMAINS);
     await whenSupportSettles(queryClient);
     fireEvent.click(screen.getByRole("button", { name: LABEL }));
+    await connected.promise;
 
-    const openRequest: LoopbackTunnelOpenRequest = {
-      epicId: "epic-1",
-      grantId: "grant-fixture-1",
-      port: 5173,
-      address: "localhost",
-    };
-    await waitFor(() => {
+    const button = screen.getByRole("button", { name: LABEL });
+    await whenButtonDisabled(button, true);
+    expect(streamClient.sessions).toHaveLength(1);
+
+    dismissed.resolve("dismissed");
+    try {
+      await whenButtonDisabled(button, false);
+
+      expect(openMutationStatus(queryClient)).toBe("success");
       expect(requestMethods(requireRig().messenger.phases)).toEqual([
         LOOPBACK_GRANT_CREATE_METHOD,
-        LOOPBACK_GRANT_RELEASE_METHOD,
       ]);
-    });
-    expect(opened).toEqual([PAGE]);
-    expect(streamClient.subscribes).toEqual([
-      { method: LOOPBACK_TUNNEL_OPEN_METHOD, params: openRequest },
-    ]);
+    } finally {
+      const session = streamClient.sessions[0];
+      session.emitClosed({ kind: "caller" });
+      releaseResponse.resolve({ released: true });
+    }
   });
 
   it("toasts the one failure line when opening the page rejects", async () => {

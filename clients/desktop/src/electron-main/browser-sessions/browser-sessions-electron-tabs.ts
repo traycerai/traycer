@@ -733,14 +733,11 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       registrationId: request.registrationId,
     };
     const command = request.command;
-    // A pointer event aimed at a capture frame goes only to the document
+    // A native input aimed at a capture frame goes only to the document
     // and view that frame showed: read as it is sent, since the guest can
     // navigate or scroll while it waits.
     const refusal = (): string | null => {
-      if (
-        command.kind !== "cdpDispatchPointerEvent" ||
-        command.frameDocument === null
-      ) {
+      if (!("frameDocument" in command) || command.frameDocument === null) {
         return null;
       }
       const changed =

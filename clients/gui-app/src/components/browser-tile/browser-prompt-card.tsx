@@ -6,8 +6,9 @@ import {
   usePagePrompt,
 } from "@/lib/browser-view/guest/page-prompts";
 import { BrowserDialogOverlay } from "./browser-dialog-overlay";
+import { OverGuestPage } from "./over-guest-page";
 
-/** The card for a local guest whose page waits on `prompt()`. */
+/** The card for a local guest whose page waits on `prompt()`, drawn over the page. */
 export function BrowserPromptCard(props: {
   /** Whether the guest's page is on screen. */
   readonly shown: boolean;
@@ -18,12 +19,14 @@ export function BrowserPromptCard(props: {
   const prompt = usePagePrompt(props.registrationId);
   if (!props.shown || prompt === null) return null;
   return (
-    <PromptCard
-      key={prompt.promptId}
-      prompt={prompt}
-      registrationId={props.registrationId}
-      focusPage={props.focusPage}
-    />
+    <OverGuestPage registrationId={props.registrationId}>
+      <PromptCard
+        key={prompt.promptId}
+        prompt={prompt}
+        registrationId={props.registrationId}
+        focusPage={props.focusPage}
+      />
+    </OverGuestPage>
   );
 }
 
@@ -68,7 +71,8 @@ function PromptCard(props: {
     <div
       ref={cardRef}
       role="presentation"
-      className="contents"
+      // The overlay passes the pointer through to the page; the card takes it.
+      className="pointer-events-auto contents"
       onKeyDown={onKeyDown}
     >
       <BrowserDialogOverlay

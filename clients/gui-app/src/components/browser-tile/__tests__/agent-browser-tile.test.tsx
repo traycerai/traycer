@@ -24,7 +24,10 @@ import { isMac } from "@/lib/keybindings/platform";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import type { BrowserTilePlacement } from "@/components/browser-tile/browser-tile-placement";
 import { startPagePrompts } from "@/lib/browser-view/guest/page-prompts";
-import { startPersistentBrowserGuestHost } from "@/lib/browser-view/guest/persistent-browser-guest-host";
+import {
+  browserGuestOverlay,
+  startPersistentBrowserGuestHost,
+} from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
 import type {
   ElectronTabBinding,
@@ -35,6 +38,7 @@ import type { BrowserSessionsState } from "@/components/epic-canvas/renderers/br
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import type {
+  BrowserViewCertificateErrorChange,
   BrowserViewViewportPresetId,
   BrowserViewTileCommand,
   BrowserViewTileCommandEvent,
@@ -47,6 +51,7 @@ import {
 } from "@/lib/focus/primary-focus-coordinator";
 
 const state = vi.hoisted(() => ({
+  certificateError: null as BrowserViewCertificateErrorChange | null,
   hostLabel: null as string | null,
   visible: true,
   bridge: null as TestBridge | null,
@@ -130,7 +135,7 @@ vi.mock("@/components/epic-canvas/renderers/use-electron-tile-chrome", () => ({
     return {
       controller: CHROME_CONTROLLER,
       navigateToUrl: state.navigateToUrl,
-      certificateError: null,
+      certificateError: state.certificateError,
       certificateProceeding: false,
       proceedCertificate: vi.fn(),
     };
@@ -448,7 +453,7 @@ function liveSessions(): BrowserSessionsState {
 
 let stopGuestHost: (() => void) | null = null;
 
-function mountGuestForTile(): void {
+function mountGuestForTile(): FakeBrowserViewBridge {
   const bridge = new FakeBrowserViewBridge({});
   stopGuestHost = startPersistentBrowserGuestHost(bridge, {
     pointerDown: () => {},
@@ -458,6 +463,7 @@ function mountGuestForTile(): void {
     registrationId: "registration-1",
     partition: "persist:primary",
   });
+  return bridge;
 }
 
 function queryTileGuestWrapper(): HTMLElement {
@@ -507,6 +513,7 @@ function focusNamedField(label: string): HTMLInputElement {
 
 describe("ElectronTabSurface", () => {
   beforeEach(() => {
+    state.certificateError = null;
     state.hostLabel = "Studio Mac";
     state.visible = true;
     state.bridge = new TestBridge();
@@ -744,8 +751,8 @@ describe("ElectronTabSurface", () => {
     });
   });
 
-  it("shows its page's prompt only while the tile is on screen", () => {
-    const bridge = new FakeBrowserViewBridge({});
+  it("shows its page's prompt only while the tile is on screen", async () => {
+    const bridge = mountGuestForTile();
     const stopPrompts = startPagePrompts(bridge);
     const binding = createRecordingBinding();
     const view = renderTile(binding);
@@ -753,6 +760,11 @@ describe("ElectronTabSurface", () => {
       state.visible = visible;
       view.rerender(surfaceElement(NODE, binding));
     };
+    await waitFor(() => {
+      expect(
+        queryTileGuestWrapper().getAttribute("data-browser-guest-state"),
+      ).toBe("presented");
+    });
 
     act(() => {
       bridge.emitPagePromptChange({
@@ -771,6 +783,34 @@ describe("ElectronTabSurface", () => {
     expect(screen.queryByText("Your name?")).not.toBeNull();
     view.unmount();
     stopPrompts();
+  });
+
+  it("draws a certificate warning over its page, not under it", async () => {
+    mountGuestForTile();
+    state.certificateError = {
+      viewTabId: "view-tab-1",
+      paneId: "pane-1",
+      tileInstanceId: NODE.instanceId,
+      pageSessionId: "page-session-1",
+      certificateErrorId: "certificate-1",
+      url: "https://self-signed.example/",
+      hostname: "self-signed.example",
+      error: "net::ERR_CERT_AUTHORITY_INVALID",
+      fingerprint: "AB:CD",
+      subject: "self-signed.example",
+      issuer: "self-signed.example",
+    };
+    renderTile(createRecordingBinding());
+    await waitFor(() => {
+      expect(
+        queryTileGuestWrapper().getAttribute("data-browser-guest-state"),
+      ).toBe("presented");
+    });
+
+    const proceed = screen.getByRole("button", {
+      name: "Proceed for this origin",
+    });
+    expect(browserGuestOverlay("registration-1")?.contains(proceed)).toBe(true);
   });
 
   it("re-attaches when a hidden tile comes back", async () => {

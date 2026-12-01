@@ -211,14 +211,6 @@ function emitUnsupported(
   });
 }
 
-async function flushMacrotask(): Promise<void> {
-  await act(async () => {
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 0);
-    });
-  });
-}
-
 function armedTileAttributeName(): string {
   for (const name of Object.keys(
     screencastArmedInputAttributes(PEEK_OWNER_ID),
@@ -280,7 +272,7 @@ describe("BrowserPeekTile toolbar chrome", () => {
     vi.restoreAllMocks();
   });
 
-  it("hides the controlling chip until armed and release disarms that epoch", async () => {
+  it("hides the controlling chip until armed and release disarms that epoch", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -307,7 +299,6 @@ describe("BrowserPeekTile toolbar chrome", () => {
     expect(tile.hasAttribute(armedAttribute)).toBe(false);
 
     armPeekTile(stream);
-    await flushMacrotask();
 
     expect(ime.getAttribute(armedAttribute)).toBe(PEEK_OWNER_ID);
     expect(tile.hasAttribute(armedAttribute)).toBe(false);
@@ -316,7 +307,6 @@ describe("BrowserPeekTile toolbar chrome", () => {
     expect(release.textContent).toBe("Release");
 
     fireEvent.click(release);
-    await flushMacrotask();
 
     expect(screen.queryByText("Controlling")).toBeNull();
     expect(
@@ -333,7 +323,7 @@ describe("BrowserPeekTile toolbar chrome", () => {
     ]);
   });
 
-  it("fires a bound app chord from the address field and skips it from the armed IME", async () => {
+  it("fires a bound app chord from the address field and skips it from the armed IME", () => {
     window.localStorage.clear();
     useKeybindingStore.setState({ bindings: getDefaultBindings() });
     const openSettings = vi.fn();
@@ -362,7 +352,6 @@ describe("BrowserPeekTile toolbar chrome", () => {
       );
       const stream = liveStream();
       armPeekTile(stream);
-      await flushMacrotask();
       expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
         true,
       );
@@ -439,7 +428,7 @@ describe("BrowserPeekTile toolbar chrome", () => {
     expect(addressInput().value).toBe(URL_C);
   });
 
-  it("auto-arms from a cold toolbar back click and sends goBack only after confirmation", async () => {
+  it("auto-arms from a cold toolbar back click and sends goBack only after confirmation", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -466,7 +455,6 @@ describe("BrowserPeekTile toolbar chrome", () => {
         null,
       );
     });
-    await flushMacrotask();
 
     const back = screen.getByRole("button", { name: "Back" });
     expect((back as HTMLButtonElement).disabled).toBe(false);
@@ -486,7 +474,6 @@ describe("BrowserPeekTile toolbar chrome", () => {
         null,
       );
     });
-    await flushMacrotask();
 
     expect(framesOfKind(stream, "goBack")).toEqual([
       {
@@ -498,7 +485,7 @@ describe("BrowserPeekTile toolbar chrome", () => {
     ]);
   });
 
-  it("sends text typed before a cold toolbar back ahead of that goBack", async () => {
+  it("sends text typed before a cold toolbar back ahead of that goBack", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -525,7 +512,6 @@ describe("BrowserPeekTile toolbar chrome", () => {
         null,
       );
     });
-    await flushMacrotask();
 
     fireEvent(
       screen.getByRole("textbox", { name: "Browser IME input" }),
@@ -540,12 +526,11 @@ describe("BrowserPeekTile toolbar chrome", () => {
         null,
       );
     });
-    await flushMacrotask();
 
     expect(textAndNavOrder(stream)).toEqual(["text:x", "goBack"]);
   });
 
-  it("flushes every pending cold toolbar nav after arm confirmation", async () => {
+  it("flushes every pending cold toolbar nav after arm confirmation", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -572,7 +557,6 @@ describe("BrowserPeekTile toolbar chrome", () => {
         null,
       );
     });
-    await flushMacrotask();
 
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     fireEvent.click(screen.getByRole("button", { name: "Forward" }));
@@ -586,7 +570,6 @@ describe("BrowserPeekTile toolbar chrome", () => {
         null,
       );
     });
-    await flushMacrotask();
 
     expect(framesOfKind(stream, "goBack")).toEqual([
       {
@@ -606,7 +589,7 @@ describe("BrowserPeekTile toolbar chrome", () => {
     ]);
   });
 
-  it("drops a pending arm and cold nav when revoked before confirmation", async () => {
+  it("drops a pending arm and cold nav when revoked before confirmation", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -633,7 +616,6 @@ describe("BrowserPeekTile toolbar chrome", () => {
         null,
       );
     });
-    await flushMacrotask();
 
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(framesOfKind(stream, "arm")).toEqual([
@@ -651,7 +633,6 @@ describe("BrowserPeekTile toolbar chrome", () => {
         null,
       );
     });
-    await flushMacrotask();
 
     act(() => {
       stream.emit(
@@ -659,7 +640,6 @@ describe("BrowserPeekTile toolbar chrome", () => {
         null,
       );
     });
-    await flushMacrotask();
     expect(framesOfKind(stream, "goBack")).toEqual([]);
 
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
@@ -803,7 +783,7 @@ describe("BrowserPeekTile toolbar chrome", () => {
     }
   });
 
-  it("keeps control after leaving the tile from the address bar", async () => {
+  it("keeps control after leaving the tile from the address bar", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -817,14 +797,12 @@ describe("BrowserPeekTile toolbar chrome", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
     expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
       true,
     );
 
     fireEvent.focus(addressInput());
     fireEvent.blur(addressInput(), { relatedTarget: document.body });
-    await flushMacrotask();
 
     // Focus is not ownership: the badge follows the arm, so it
     // stays legible across a click into the address bar and out of the tile.

@@ -22,6 +22,7 @@ import {
 } from "@/lib/browser-view/tiles/window-focus-restore";
 import { BrowserTileFindAdapterBridge } from "@/components/epic-canvas/renderers/browser-tile-find-adapter";
 import { BrowserTileCertificateInterstitial } from "@/components/epic-canvas/renderers/browser-tile-status-panels";
+import { OverGuestPage } from "@/components/browser-tile/over-guest-page";
 import { BrowserTileToolbar } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
 import { BrowserPromptCard } from "./browser-prompt-card";
 import { BrowserStartPage } from "./browser-start-page";
@@ -739,11 +740,13 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
           registrationId={registrationId}
           focusPage={focusPage}
         />
-        <BrowserTileCertificateInterstitial
-          certificateError={certificateError}
-          proceeding={certificateProceeding}
-          onProceed={proceedCertificate}
-        />
+        <OverGuestPage registrationId={registrationId}>
+          <BrowserTileCertificateInterstitial
+            certificateError={certificateError}
+            proceeding={certificateProceeding}
+            onProceed={proceedCertificate}
+          />
+        </OverGuestPage>
       </BrowserViewportFrame>
     </div>
   );
