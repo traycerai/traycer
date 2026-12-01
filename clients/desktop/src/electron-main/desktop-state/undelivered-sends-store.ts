@@ -240,6 +240,11 @@ export class UndeliveredSendsStore {
   private undecidedJournal: HeldJournal | null = null;
   /** Held files no longer needed whose removal is not proven yet, across batches. */
   private readonly owedRemovals = new Set<string>();
+  /**
+   * Journals the file names as merged that go only once a folder sync proves
+   * that file: until then the merged write it names may not be durable.
+   */
+  private readonly owedProof = new Set<string>();
   private cleanup: DesktopStateTimer | null = null;
   private cleanupAttempt = 0;
 
@@ -553,13 +558,16 @@ export class UndeliveredSendsStore {
     fence: UndeliveredSendsClearFence,
   ): ReadyState | null {
     const own = this.state.kind === "journaling" ? this.state.journal : null;
-    let names: readonly string[];
+    // One listing: what it shows is replayed or cleaned, never lost to a
+    // second listing that fails.
+    let files: readonly string[];
     try {
-      names = this.journalNames();
+      files = this.heldFileNames();
     } catch (error) {
       this.keepJournaling("could not list the held sends", error);
       return null;
     }
+    const names = files.filter((name) => name.endsWith(".json")).sort();
     if (!this.settleUndecidedJournal()) {
       this.keepJournaling("held sends are not proven saved yet", null);
       return null;
@@ -572,16 +580,11 @@ export class UndeliveredSendsStore {
     // The file holds these; once the folder is proven synced it is durable
     // and they can go.
     const held = replayed.filter((name) => names.includes(name));
-    if (held.length > 0 && this.syncFolder())
-      this.removeHeldFiles(held.flatMap(withBackup));
+    if (held.length > 0)
+      this.removeHeldFiles(held.flatMap(withBackup), "after-proof");
     // A journal's kept copy is never replayed; one left by an earlier launch goes.
-    let backups: readonly string[];
-    try {
-      backups = this.heldFileNames().filter((name) => name.endsWith(".prev"));
-    } catch {
-      backups = [];
-    }
-    if (backups.length > 0) this.removeHeldFiles(backups);
+    const backups = files.filter((name) => name.endsWith(".prev"));
+    if (backups.length > 0) this.removeHeldFiles(backups, "now");
     const journals: HeldJournal[] = [];
     for (const name of names) {
       // An accepted clear removes it: its sends came before the clear.
@@ -645,21 +648,40 @@ export class UndeliveredSendsStore {
     this.replayedJournals = replayedAfter;
     this.settleRewrite();
     if (imported) this.retireImport();
-    this.removeHeldFiles(journals.flatMap(({ name }) => withBackup(name)));
+    this.removeHeldFiles(
+      journals.flatMap(({ name }) => withBackup(name)),
+      "now",
+    );
     return next;
   }
 
   /**
    * Remove held files nothing needs any more: journals the proven file
-   * holds, and kept copies. Every file owed so far is retried with backoff
-   * until its removal and the folder sync are proven. A journal that comes
-   * back meanwhile is not replayed: the file names it.
+   * holds, and kept copies. `after-proof` files wait for a folder sync that
+   * proves the file naming them. Every file owed so far is retried with
+   * backoff, that proof sync included, until its removal and the folder sync
+   * are proven. A journal that comes back meanwhile is not replayed: the file
+   * names it.
    */
-  private removeHeldFiles(files: readonly string[]): void {
-    for (const file of files) this.owedRemovals.add(file);
+  private removeHeldFiles(
+    files: readonly string[],
+    when: "now" | "after-proof",
+  ): void {
+    const owed = when === "now" ? this.owedRemovals : this.owedProof;
+    for (const file of files) owed.add(file);
     cancelTimer(this.cleanup);
     this.cleanup = null;
     let failure: unknown = null;
+    if (this.owedProof.size > 0) {
+      try {
+        this.options.fs.syncDirectory(this.options.directory);
+        this.unprovenUnlinks.clear();
+        for (const file of this.owedProof) this.owedRemovals.add(file);
+        this.owedProof.clear();
+      } catch (error) {
+        failure = error;
+      }
+    }
     const removed: string[] = [];
     for (const file of this.owedRemovals) {
       try {
@@ -693,7 +715,7 @@ export class UndeliveredSendsStore {
     this.cleanupAttempt += 1;
     this.cleanup = this.options.clock.schedule(delay, () => {
       this.cleanup = null;
-      this.removeHeldFiles([]);
+      this.removeHeldFiles([], "now");
     });
   }
 

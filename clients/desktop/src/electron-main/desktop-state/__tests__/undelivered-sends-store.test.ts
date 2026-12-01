@@ -941,6 +941,28 @@ describe("UndeliveredSendsStore", () => {
       expect(await heldJournals()).toEqual([]);
     });
 
+    it("retries an earlier launch's merged journal removal, proof sync included, when the first sync on reopen fails", async () => {
+      await launch();
+      const ledger = unreadableLedger();
+      const second = await launch();
+      const key = sendKey("held");
+      const saved = send("held", {});
+      expect(put(second, key, saved, null)).toMatchObject({ kind: "written" });
+      fs.failUnlinks = true;
+      ledger.recover();
+      await second.service.flush();
+      expect(await heldJournals()).toHaveLength(1);
+      second.store.dispose();
+
+      fs = new FailingFs();
+      fs.failSyncs = 1;
+      const third = await launch();
+      expect(await heldJournals()).toHaveLength(1);
+      third.clock.advance(60_000);
+      expect(read(third, key)).toBe(saved);
+      expect(await heldJournals()).toEqual([]);
+    });
+
     it("keeps retrying an earlier journal's removal when a later replay removes its own", async () => {
       await launch();
       const firstLedger = unreadableLedger();
@@ -972,7 +994,7 @@ describe("UndeliveredSendsStore", () => {
       expect(await heldJournals()).toEqual([]);
     });
 
-    it("removes a kept copy an earlier launch left behind, without replaying it", async () => {
+    it("removes a kept copy an earlier launch left behind, without replaying it, when listing the folder again fails", async () => {
       await launch();
       const ledger = unreadableLedger();
       const second = await launch();
@@ -996,7 +1018,15 @@ describe("UndeliveredSendsStore", () => {
       second.store.dispose();
 
       fs = new FailingFs();
-      expect(read(await launch(), key)).toBe(stopped);
+      let listings = 0;
+      fs.readdir = (path) => {
+        listings += 1;
+        if (listings === 2) throw ioError("EIO");
+        return nodeUndeliveredSendsFs.readdir(path);
+      };
+      const third = await launch();
+      third.clock.advance(60_000);
+      expect(read(third, key)).toBe(stopped);
       expect(await heldJournals()).toEqual([]);
     });
 
