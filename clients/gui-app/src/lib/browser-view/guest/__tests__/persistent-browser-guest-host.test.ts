@@ -602,6 +602,23 @@ describe("a guest whose input is held", () => {
     expect(inputReports(bridge)).toEqual([KEY_A]);
   });
 
+  it("catches keys of a guest the app hands focus to while its input is held", () => {
+    const { bridge, webview } = mountedGuest();
+    // Electron's <webview> takes focus without a focus event in the app page.
+    vi.spyOn(webview, "focus").mockImplementation(() => undefined);
+    const notes = focusNotesField();
+    try {
+      hold(bridge, true);
+
+      focusBrowserGuest(REGISTRATION_A);
+      type({ key: "a", code: "KeyA" });
+
+      expect(inputReports(bridge)).toEqual([KEY_A]);
+    } finally {
+      notes.remove();
+    }
+  });
+
   it("reports a press on its page, and takes the keys typed after it", () => {
     const { bridge, webview } = mountedGuest();
     hold(bridge, true);

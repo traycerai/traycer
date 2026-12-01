@@ -78,10 +78,15 @@ export function browserGuestRegistrationOf(
 /**
  * Hand the keyboard to a guest's page, as a click into it would. Focusing
  * the `<webview>` element is what moves keys into an embedded guest; a
- * `webContents.focus()` from main on the guest moves nothing.
+ * `webContents.focus()` from main on the guest moves nothing. While its input
+ * is held, the keys go to its catcher instead: focusing the `<webview>` raises
+ * no focus event in the app page that would move them there.
  */
 export function focusBrowserGuest(registrationId: string): void {
-  guests.get(registrationId)?.webview.focus();
+  const guest = guests.get(registrationId);
+  if (guest === undefined) return;
+  if (guest.inputHeld) catchKeys(guest);
+  else guest.webview.focus();
 }
 
 /**

@@ -448,7 +448,7 @@ function liveSessions(): BrowserSessionsState {
 
 let stopGuestHost: (() => void) | null = null;
 
-function mountGuestForTile(): void {
+function mountGuestForTile(): FakeBrowserViewBridge {
   const bridge = new FakeBrowserViewBridge({});
   stopGuestHost = startPersistentBrowserGuestHost(bridge, {
     pointerDown: () => {},
@@ -458,6 +458,7 @@ function mountGuestForTile(): void {
     registrationId: "registration-1",
     partition: "persist:primary",
   });
+  return bridge;
 }
 
 function queryTileGuestWrapper(): HTMLElement {
@@ -744,8 +745,8 @@ describe("ElectronTabSurface", () => {
     });
   });
 
-  it("shows its page's prompt only while the tile is on screen", () => {
-    const bridge = new FakeBrowserViewBridge({});
+  it("shows its page's prompt only while the tile is on screen", async () => {
+    const bridge = mountGuestForTile();
     const stopPrompts = startPagePrompts(bridge);
     const binding = createRecordingBinding();
     const view = renderTile(binding);
@@ -753,6 +754,11 @@ describe("ElectronTabSurface", () => {
       state.visible = visible;
       view.rerender(surfaceElement(NODE, binding));
     };
+    await waitFor(() => {
+      expect(
+        queryTileGuestWrapper().getAttribute("data-browser-guest-state"),
+      ).toBe("presented");
+    });
 
     act(() => {
       bridge.emitPagePromptChange({
