@@ -134,6 +134,7 @@ import { createHotBodyBudgetAdapter } from "./runtime/worker/hot-body-budget-ada
 import { createMainThreadBodyDocStore } from "./runtime/worker/main-thread-body-docs";
 import {
   assertOwedBodyCandidateCanInstall,
+  findUndeclaredBodyContent,
   stageBodyObligation,
 } from "./runtime/worker/stage-artifact-body-replay";
 import {
@@ -1304,6 +1305,26 @@ type StagedBodyCarries = StagedBodyCarryBatch<OpenEpicBodyCarryPlacement>;
 
 interface PlacementSettlement {
   readonly settlement: BodyProgressResult | Promise<BodyProgressResult>;
+}
+
+/**
+ * The first content this app version cannot read in any of `updates`, or
+ * null. Each update is read on its own, as the replay reads each one.
+ */
+function undeclaredBodyContentIn(
+  artifactId: string,
+  updates: Iterable<Uint8Array | null>,
+): string | null {
+  for (const update of updates) {
+    const content =
+      update === null ? null : findUndeclaredBodyContent(artifactId, update);
+    if (content !== null) return content;
+  }
+  return null;
+}
+
+function replaySourceUpdates(source: ArtifactBodyReplaySource): Uint8Array[] {
+  return [source.baseUpdate, source.localUpdate];
 }
 
 interface ManagedHeldBodyCarry {
@@ -2826,6 +2847,7 @@ export function createOpenEpicStore(
           readonly isFresh: () => boolean;
         }
       | { readonly kind: "wait"; readonly for: "capture" | "proof" }
+      | { readonly kind: "unreadable"; readonly content: string }
     > {
       const archived = readAcknowledgedSources();
       const archives = new Map<object, AcknowledgedArchiveProof>();
@@ -2849,10 +2871,26 @@ export function createOpenEpicStore(
         seed.generation === readGeneration() &&
         seed.docGuid === target.docGuid;
       if (!isFresh()) return { kind: "wait", for: "proof" };
+      // A body holding content the replay schema does not declare can never
+      // be proved or placed by this app version. Said here, instead of
+      // waiting for a proof that no later seed with the same content gives.
+      const unreadableInput = undeclaredBodyContentIn(artifactId, [
+        seed.update,
+        ...archived.flatMap(({ archive }) =>
+          archive.flatMap(({ source }) => replaySourceUpdates(source)),
+        ),
+      ]);
+      if (unreadableInput !== null)
+        return { kind: "unreadable", content: unreadableInput };
       if (held !== null) {
         const requirement = await held.readRequirement(isFresh);
         if (!isFresh()) return { kind: "wait", for: "proof" };
         if (requirement === null) return { kind: "wait", for: "capture" };
+        const unreadableHeld = undeclaredBodyContentIn(artifactId, [
+          requirement.coveredUpdate,
+        ]);
+        if (unreadableHeld !== null)
+          return { kind: "unreadable", content: unreadableHeld };
         if (!seedCoversOutgoingBody(requirement, seed.receipt, seed.update))
           return { kind: "wait", for: "proof" };
       }
@@ -2874,6 +2912,7 @@ export function createOpenEpicStore(
           ? namedBodies.demandBinding()
           : null,
       readTarget,
+      readUnreadable: () => namedBodies.unreadable(artifactId),
       observeNamedRoom: (listener) =>
         namedBodies.observeProgress(artifactId, listener),
       observePlacement(wake) {
@@ -2940,7 +2979,7 @@ export function createOpenEpicStore(
           target,
           isCurrent,
         );
-        if (qualified.kind === "wait") return qualified;
+        if (qualified.kind !== "ready") return qualified;
         const { seed, archives, isFresh } = qualified;
         if (!isFresh()) return { kind: "wait", for: "proof" };
         let releaseWriter = held?.source.sealBodyWriter?.(artifactId);
@@ -3013,13 +3052,34 @@ export function createOpenEpicStore(
             if (isCurrent()) capture.covered();
             return { settlement: { kind: "wait", for: "coverage" } };
           }
+          const unreadableCapture = undeclaredBodyContentIn(
+            artifactId,
+            capture.placements.flatMap(({ source }) =>
+              replaySourceUpdates(source),
+            ),
+          );
+          if (unreadableCapture !== null)
+            return {
+              settlement: { kind: "unreadable", content: unreadableCapture },
+            };
           const generation = writableCarryGeneration(
             artifactId,
             target.docGuid,
           );
           if (generation === undefined)
             return { settlement: { kind: "wait", for: "admission" } };
+          // The body the edits would be placed into, as this window holds it
+          // when staging. Recorded so a refusal for undeclared content is
+          // reported as that, not as a wait for a proof.
+          const residentRead: { unreadable: string | null } = {
+            unreadable: null,
+          };
           function stage(resident: Y.Doc): StagedBodyCarries | null {
+            residentRead.unreadable = findUndeclaredBodyContent(
+              artifactId,
+              Y.encodeStateAsUpdate(resident),
+            );
+            if (residentRead.unreadable !== null) return null;
             const reuse =
               stagedCarry?.binding === binding &&
               stagedCarry.target.docGuid === target.docGuid &&
@@ -3054,9 +3114,18 @@ export function createOpenEpicStore(
           }
           const prefix = tryAcknowledgeArchivePrefix(generation, capture);
           if (prefix !== null) return prefix;
-          if (adoption !== null && seed !== null)
-            return placeManagedHeld({ seed, adoption, stage, capture });
-          return placeUnheld({ generation, stage, ownsPlacement, capture });
+          const placed =
+            adoption !== null && seed !== null
+              ? await placeManagedHeld({ seed, adoption, stage, capture })
+              : placeUnheld({ generation, stage, ownsPlacement, capture });
+          return residentRead.unreadable === null
+            ? placed
+            : {
+                settlement: {
+                  kind: "unreadable",
+                  content: residentRead.unreadable,
+                },
+              };
         }
 
         async function placeManagedHeld({

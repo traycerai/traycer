@@ -1,5 +1,5 @@
-import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
 import { placeUncoveredBodyChanges } from "@/lib/editor/place-uncovered-body-changes";
+import { artifactReplaySchema } from "./artifact-replay-schema";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import type { Mark, Node as ProseMirrorNode, Schema } from "@tiptap/pm/model";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
@@ -420,6 +420,17 @@ export function assertOwedBodyCandidateCanInstall(
 
 type ReplayBindingMetadata = Parameters<typeof updateYFragment>[3];
 
+/**
+ * A body element or mark that the replay schema does not declare. That means
+ * a host-only node the host contract does not list, or one the replay schema
+ * could not declare from it.
+ */
+class UndeclaredBodyContentError extends Error {
+  constructor(kind: "node" | "mark", name: string) {
+    super(`Replay does not declare the body ${kind} "${name}"`);
+  }
+}
+
 /** y-tiptap appends an eight-character hash to overlapping mark names. */
 const OVERLAPPING_MARK_SUFFIX = /--[a-zA-Z0-9+/=]{8}$/;
 
@@ -427,12 +438,12 @@ function readReplayMarks(schema: Schema, attributes: unknown): Mark[] {
   if (attributes === undefined) return [];
   if (!isRecord(attributes)) throw new Error("Invalid body text attributes");
   return Object.entries(attributes).map(([name, value]) => {
+    const markName = name.replace(OVERLAPPING_MARK_SUFFIX, "");
+    if (!Object.hasOwn(schema.marks, markName))
+      throw new UndeclaredBodyContentError("mark", markName);
     // The binding accepts scalar flags for marks such as bold. They supply
     // no named attributes, so let the schema apply defaults or reject them.
-    return schema.mark(
-      name.replace(OVERLAPPING_MARK_SUFFIX, ""),
-      isRecord(value) ? value : undefined,
-    );
+    return schema.mark(markName, isRecord(value) ? value : undefined);
   });
 }
 
@@ -465,6 +476,8 @@ function readReplayElement(
 
     for (const node of readReplayText(schema, child)) content.push(node);
   }
+  if (!Object.hasOwn(schema.nodes, element.nodeName))
+    throw new UndeclaredBodyContentError("node", element.nodeName);
   // ProseMirror joins compatible adjacent text as it builds the fragment.
   // Reading that run does not need the binding's Yjs-side normalization.
   const node = schema.node(element.nodeName, element.getAttributes(), content);
@@ -472,8 +485,75 @@ function readReplayElement(
   return node;
 }
 
+function undeclaredContentIn(
+  schema: Schema,
+  parent: Y.XmlFragment | Y.XmlElement,
+): string | null {
+  for (const child of parent.toArray()) {
+    if (child instanceof Y.XmlElement) {
+      if (!Object.hasOwn(schema.nodes, child.nodeName))
+        return `node "${child.nodeName}"`;
+      const nested = undeclaredContentIn(schema, child);
+      if (nested !== null) return nested;
+      continue;
+    }
+    if (!(child instanceof Y.XmlText)) continue;
+    const delta: unknown = child.toDelta();
+    if (!Array.isArray(delta)) continue;
+    for (const operation of delta) {
+      if (!isRecord(operation) || !isRecord(operation.attributes)) continue;
+      for (const name of Object.keys(operation.attributes)) {
+        const markName = name.replace(OVERLAPPING_MARK_SUFFIX, "");
+        if (!Object.hasOwn(schema.marks, markName)) return `mark "${markName}"`;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * The first node or mark in `update`'s body that the replay schema does not
+ * declare, named for a person to read, or null when every element is
+ * declared or the update is not a whole history.
+ *
+ * Content that is declared but still unreadable is not reported here. Only
+ * content this app version can never read is, and no later attempt reads it
+ * either, so the caller can stop reporting progress and say so.
+ */
+export function findUndeclaredBodyContent(
+  artifactId: string,
+  update: Uint8Array,
+): string | null {
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, update);
+    if (!hasCompleteHistory(doc)) return null;
+    const bodyName = artifactBodyFragmentName(artifactId);
+    if (!doc.share.has(bodyName)) return null;
+    return undeclaredContentIn(
+      artifactReplaySchema,
+      doc.getXmlFragment(bodyName),
+    );
+  } catch {
+    return null;
+  } finally {
+    doc.destroy();
+  }
+}
+
+/**
+ * Reads a persisted body with the replay schema, or returns null.
+ *
+ * A body holding a node or mark the replay schema does not declare is
+ * refused. It is never read without that element. Reading it without the
+ * element would let a write-back, a placement or a coverage proof remove the
+ * element from the body. So every proof is null, no placement is made, and a
+ * takeover holds the body until it can be read. Keeping the host contract
+ * complete is what keeps a host-written body readable. See
+ * `artifact-replay-schema.ts`.
+ */
 function readReplayBody(doc: Y.Doc, bodyName: string) {
-  const { schema } = artifactDocumentBundle;
+  const schema = artifactReplaySchema;
   const meta: ReplayBindingMetadata = {
     mapping: new Map(),
     isOMark: new Map(),

@@ -22,6 +22,7 @@ import type {
 import { bodyOwesWork, type BodyWorkHolders } from "../body-work-custody";
 import type { MainThreadBodyDocStore } from "./main-thread-body-docs";
 import * as Y from "yjs";
+import { findUndeclaredBodyContent } from "./stage-artifact-body-replay";
 import {
   captureRendererBodyCut,
   readArchivedRendererSequences,
@@ -134,6 +135,12 @@ interface Room {
   attempted: number;
   rank: number;
   linger: RuntimeTimer | null;
+  /**
+   * What the last seed offered to this room holds that this app version
+   * cannot read, when its install was refused for it; null otherwise. The
+   * room waits for the next seed either way. This names the wait.
+   */
+  unreadable: string | null;
 }
 
 type InstallSeed = NonNullable<Materialize["update"]>;
@@ -733,13 +740,24 @@ export function createNamedBodyObligations(options: Options) {
             };
     } catch (error: unknown) {
       room.displayed = previous;
+      room.unreadable = findUndeclaredBodyContent(
+        room.key,
+        Y.mergeUpdates([
+          seed.update,
+          ...frames.flatMap((frame) =>
+            frame.kind === "update" ? [frame.bytes] : [],
+          ),
+        ]),
+      );
       options.reportFailure(room.key, error);
       settleAcquires(room, "awaiting-seed");
+      publishRoomProgress(room.key);
       return;
     } finally {
       room.installing = null;
       if (room.edits.size > 0) wakeCapture(room);
     }
+    room.unreadable = null;
     for (const frame of seed.awarenessFrames)
       options.docs.applyRemoteAwareness(room.key, frame);
     for (const frame of frames) {
@@ -971,6 +989,7 @@ export function createNamedBodyObligations(options: Options) {
         attempted: -1,
         rank: ++rank,
         linger: null,
+        unreadable: null,
       };
       rooms.set(key, room);
     }
@@ -1162,6 +1181,8 @@ export function createNamedBodyObligations(options: Options) {
       };
     },
     displayed: (key: string) => rooms.get(key)?.displayed ?? null,
+    /** What refused this room's last seed install, if this app cannot read it. */
+    unreadable: (key: string) => rooms.get(key)?.unreadable ?? null,
     target(key: string): BodyTarget | null {
       const room = rooms.get(key);
       return room === undefined ? null : usableDisplay(room);
