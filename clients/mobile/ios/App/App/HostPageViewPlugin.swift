@@ -357,12 +357,21 @@ final class HostPageViewController: UIViewController, WKNavigationDelegate {
         webView.load(URLRequest(url: url))
     }
 
-    // A first load that cannot reach the page (nothing listening, the host
-    // refused) closes the view rather than leaving a blank one. Later
-    // failures are the page's own, as in any browser.
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        navigationFailed(error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        navigationFailed(error)
+    }
+
+    // A failed first load closes the view. Later failures belong to the page.
+    private func navigationFailed(_ error: Error) {
         // A navigation the page replaced is not a verdict on the first load.
-        guard !firstLoadSettled, (error as NSError).code != NSURLErrorCancelled else { return }
+        let failure = error as NSError
+        guard !closed, !firstLoadSettled,
+              !(failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled)
+        else { return }
         firstLoadSettled = true
         close(reason: "failed")
     }

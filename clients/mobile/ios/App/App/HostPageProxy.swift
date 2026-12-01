@@ -178,7 +178,9 @@ final class HostPageProxy {
             }
             return
         }
-        guard let head = RequestHead(Data(buffer[buffer.startIndex..<headEnd.upperBound])) else {
+        guard headEnd.upperBound - buffer.startIndex <= HostPageProxy.maxHeadBytes,
+              let head = RequestHead(Data(buffer[buffer.startIndex..<headEnd.upperBound]))
+        else {
             endAdmission(key)
             nw.cancel()
             return
@@ -372,6 +374,8 @@ final class HostPageProxy {
 
 /// One HTTP request head as the web view sent it to the proxy.
 struct RequestHead {
+    private static let fieldWhitespace = CharacterSet(charactersIn: " \t")
+
     let method: String
     let requestTarget: String
     let version: String
@@ -389,8 +393,8 @@ struct RequestHead {
         for line in lines.dropFirst() where !line.isEmpty {
             guard let colon = line.firstIndex(of: ":"), colon != line.startIndex else { return nil }
             headers.append((
-                line[..<colon].trimmingCharacters(in: .whitespaces),
-                line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                line[..<colon].trimmingCharacters(in: Self.fieldWhitespace),
+                line[line.index(after: colon)...].trimmingCharacters(in: Self.fieldWhitespace)
             ))
         }
         self.headers = headers
@@ -421,7 +425,8 @@ struct RequestHead {
             out += "\(name): \(value)\r\n"
         }
         out += "\r\n"
-        return Data(out.utf8)
+        // Every scalar came from the Latin-1 request or an ASCII delimiter.
+        return Data(out.unicodeScalars.map { UInt8($0.value) })
     }
 
     var contentLength: Int? {
@@ -501,7 +506,8 @@ struct RequestRewriter {
                     if pending.count > HostPageProxy.maxHeadBytes { throw Failure() }
                     return out
                 }
-                guard let head = RequestHead(Data(pending[pending.startIndex..<end.upperBound])),
+                guard end.upperBound - pending.startIndex <= HostPageProxy.maxHeadBytes,
+                      let head = RequestHead(Data(pending[pending.startIndex..<end.upperBound])),
                       isAuthorized(head.header("proxy-authorization")),
                       head.target == target,
                       let length = head.contentLength, length >= 0
@@ -529,7 +535,9 @@ struct RequestRewriter {
                 out.append(line)
                 let text = String(decoding: line.dropLast(2), as: UTF8.self)
                 let sizeText = text.split(separator: ";", maxSplits: 1).first.map(String.init) ?? ""
-                guard let size = Int(sizeText.trimmingCharacters(in: .whitespaces), radix: 16), size >= 0 else {
+                guard let size = Int(sizeText.trimmingCharacters(in: .whitespaces), radix: 16),
+                      size >= 0, size <= Int.max - 2
+                else {
                     throw Failure()
                 }
                 phase = size == 0 ? .trailer : .chunkData(remaining: size + 2)
