@@ -295,9 +295,17 @@ async function typeInBox(
   draftWindow: DraftWindow,
   text: string,
 ): Promise<void> {
+  await typeInBoxAt(draftWindow, ANCHOR, text);
+}
+
+async function typeInBoxAt(
+  draftWindow: DraftWindow,
+  key: string,
+  text: string,
+): Promise<void> {
   draftWindow.bots.useBotDraftsStore
     .getState()
-    .typeThreadBox(BOT, ANCHOR, { text, content: null, held: [] });
+    .typeThreadBox(BOT, key, { text, content: null, held: [] });
   await vi.advanceTimersByTimeAsync(
     draftWindow.storage.BOT_BOX_DRAFT_WRITE_DEBOUNCE_MS,
   );
@@ -903,5 +911,42 @@ describe("Clear local app state", () => {
       doc("sibling's other chat"),
     );
     expect(await readAccountBoxes(next.window, ACCOUNT_A)).toEqual({});
+  });
+
+  it("puts back only the box a sibling changes after the clear, as the base did, and every composer row it holds", async () => {
+    const main = await launchMain();
+    const sibling = await openDraftWindow(main, "w2");
+    await readAccountBoxes(sibling, ACCOUNT_A);
+    await typeInBoxAt(sibling, ANCHOR, "sibling box");
+    await typeInBoxAt(sibling, "anchor-2", "sibling's other box");
+    sibling.composer.useComposerDraftStore
+      .getState()
+      .setSnapshot(ADDRESS, doc("sibling"), null);
+    sibling.composer.useComposerDraftStore
+      .getState()
+      .setSnapshot(OTHER_ADDRESS, doc("sibling's other chat"), null);
+    await main.flush();
+
+    await main.service.clear({ requestId: "clear" });
+    sibling.composer.useComposerDraftStore
+      .getState()
+      .setSnapshot(ADDRESS, doc("sibling, typed after the clear"), null);
+    await typeInBoxAt(sibling, ANCHOR, "sibling box, typed after the clear");
+    await main.flush();
+
+    const next = await relaunchAfterChromiumLoss(main, "w1");
+    // The composer wrote its whole state on the base: every row comes back.
+    expect(composerText(next.window, ADDRESS)).toEqual(
+      doc("sibling, typed after the clear"),
+    );
+    expect(composerText(next.window, OTHER_ADDRESS)).toEqual(
+      doc("sibling's other chat"),
+    );
+    // The bot writer put only the boxes that changed on the base.
+    const boxes = await readAccountBoxes(next.window, ACCOUNT_A);
+    expect(Object.keys(boxes[BOT] ?? {})).toEqual([ANCHOR]);
+    expect(boxes[BOT]?.[ANCHOR]?.text).toBe(
+      "sibling box, typed after the clear",
+    );
   });
 });

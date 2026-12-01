@@ -24,26 +24,75 @@ const fenceSchema = z.strictObject({
   retract: z.boolean(),
 });
 
-/** The deepest draft entry: a bot box, `accounts.<id>.threadBoxes.<bot>.<key>`. */
-const MAX_ENTRY_DEPTH = 5;
+const segment = z.string().min(1);
+
+/** Each record's draft entries, by the path under `state` each one has. */
+const entrySchemas = {
+  "traycer-gui-app:composer-drafts-by-task": [
+    z.strictObject({
+      path: z.tuple([z.literal("drafts"), segment]),
+      value: z.string(),
+    }),
+    z.strictObject({
+      path: z.tuple([z.literal("pendingSubmittedDraftDeletes"), segment]),
+      value: fenceSchema,
+    }),
+    z.strictObject({
+      path: z.tuple([z.literal("canvasByWindow"), segment, segment]),
+      value: z.string(),
+    }),
+  ],
+  [BOT_BOX_DRAFTS_ROUTE_KEY]: [
+    z.strictObject({
+      path: z.tuple([
+        z.literal("accounts"),
+        segment,
+        z.literal("threadBoxes"),
+        segment,
+        segment,
+      ]),
+      value: z.string(),
+    }),
+  ],
+  "traycer-gui-app:new-conversation-drafts": [
+    z.strictObject({
+      path: z.tuple([z.literal("draftPatchesByEpicId"), segment]),
+      value: z.string(),
+    }),
+  ],
+  "traycer-gui-app:interview-drafts-by-task": [
+    z.strictObject({
+      path: z.tuple([z.literal("drafts"), segment]),
+      value: z.string(),
+    }),
+  ],
+} as const satisfies Record<DraftRecordKey, readonly z.ZodType[]>;
+
+const entrySchema = z.union(Object.values(entrySchemas).flat());
 
 export const draftEntryOperationSchemas = [
   // Drafts found in Local Storage after the record took over (a build that
   // kept them there wrote them since), each put at its path under `state`
   // only where the record holds nothing: a draft the record holds stays.
-  z.strictObject({
-    kind: z.literal("draft-entries-adopt"),
-    key: z.enum(DRAFT_RECORD_KEYS),
-    entries: z
-      .array(
-        z.strictObject({
-          path: z.array(z.string().min(1)).min(1).max(MAX_ENTRY_DEPTH),
-          // A serialized draft, or a submitted draft's delete fence.
-          value: z.union([z.string(), fenceSchema]),
-        }),
-      )
-      .readonly(),
-  }),
+  // Each entry has one of the shapes its record's drafts have.
+  z
+    .strictObject({
+      kind: z.literal("draft-entries-adopt"),
+      key: z.enum(DRAFT_RECORD_KEYS),
+      entries: z.array(entrySchema).readonly(),
+    })
+    .superRefine((operation, context) => {
+      const shapes: readonly z.ZodType[] = entrySchemas[operation.key];
+      operation.entries.forEach((entry, index) => {
+        if (!shapes.some((shape) => shape.safeParse(entry).success)) {
+          context.addIssue({
+            code: "custom",
+            path: ["entries", index],
+            message: `not a draft entry of ${operation.key}`,
+          });
+        }
+      });
+    }),
   // Submitted drafts' delete fences moved from a retired draft id to the id
   // the host holds the row under. A fence moves only while it is still at
   // its old id: one a completion removed meanwhile stays removed. A fence

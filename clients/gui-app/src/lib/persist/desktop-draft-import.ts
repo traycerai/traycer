@@ -172,10 +172,16 @@ function foldComposerDrafts(local: Storage): FoldedDraftSources {
     routeKey: COMPOSER_DRAFTS_ROUTE_KEY,
     sources,
     entries: [
-      ...entriesAt(["drafts"], drafts),
+      ...Object.entries(drafts).map(([key, value]): DraftEntry => ({
+        path: ["drafts", key],
+        value,
+      })),
       ...fences,
       ...Object.entries(canvasByWindow).flatMap(([windowId, byChat]) =>
-        entriesAt(["canvasByWindow", windowId], byChat),
+        Object.entries(byChat).map(([chatKey, value]): DraftEntry => ({
+          path: ["canvasByWindow", windowId, chatKey],
+          value,
+        })),
       ),
     ],
   };
@@ -220,7 +226,10 @@ function foldBotBoxDrafts(local: Storage): FoldedDraftSources {
     sources,
     entries: Object.entries(boxes).flatMap(([account, byBot]) =>
       Object.entries(byBot).flatMap(([botId, byKey]) =>
-        entriesAt(["accounts", account, "threadBoxes", botId], byKey),
+        Object.entries(byKey).map(([key, value]): DraftEntry => ({
+          path: ["accounts", account, "threadBoxes", botId, key],
+          value,
+        })),
       ),
     ),
   };
@@ -244,7 +253,10 @@ function foldInterviewDrafts(local: Storage): FoldedDraftSources {
   return {
     routeKey: INTERVIEW_DRAFTS_ROUTE_KEY,
     sources,
-    entries: entriesAt(["drafts"], drafts),
+    entries: Object.entries(drafts).map(([suffix, value]): DraftEntry => ({
+      path: ["drafts", suffix],
+      value,
+    })),
   };
 }
 
@@ -264,24 +276,19 @@ function foldNewConversationDrafts(local: Storage): FoldedDraftSources {
   return {
     routeKey: NEW_CONVERSATION_DRAFTS_ROUTE_KEY,
     sources: [],
-    entries: entriesAt(["draftPatchesByEpicId"], draftPatchesByEpicId),
+    entries: Object.entries(draftPatchesByEpicId).map(
+      ([epicId, value]): DraftEntry => ({
+        path: ["draftPatchesByEpicId", epicId],
+        value,
+      }),
+    ),
   };
-}
-
-function entriesAt(
-  path: readonly string[],
-  values: Readonly<Record<string, string>>,
-): DraftEntry[] {
-  return Object.entries(values).map(([key, value]) => ({
-    path: [...path, key],
-    value,
-  }));
 }
 
 /** The submitted drafts' delete fences, each a draft entry of its own. */
 function fenceEntries(fences: unknown): DraftEntry[] {
   if (!isRecord(fences)) return [];
-  return Object.entries(fences).flatMap(([draftId, fence]) =>
+  return Object.entries(fences).flatMap(([draftId, fence]): DraftEntry[] =>
     isRecord(fence) &&
     typeof fence.hostId === "string" &&
     typeof fence.retract === "boolean"

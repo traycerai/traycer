@@ -3,6 +3,7 @@ import {
   applyDraftEntryOperation,
   type DraftEntryOperation,
 } from "../draft-entry-operations";
+import { devicePreferenceOperationSchema } from "../device-preference-operations";
 import type { PreferenceFieldRecord } from "../preference-field-edits";
 
 const COMPOSER_KEY = "traycer-gui-app:composer-drafts-by-task";
@@ -51,6 +52,30 @@ describe("draft entries adopted from Local Storage", () => {
       }),
     );
     expect(applyDraftEntryOperation(once, adopt)).toBeNull();
+  });
+});
+
+describe("the draft entries an adopt may name", () => {
+  it("accepts only the shapes the named record's drafts have", () => {
+    const adopt = (key: string, path: readonly string[]) =>
+      devicePreferenceOperationSchema.safeParse({
+        kind: "draft-entries-adopt",
+        key,
+        entries: [{ path, value: "draft" }],
+      }).success;
+
+    expect(adopt(COMPOSER_KEY, ["drafts", "epic:chat"])).toBe(true);
+    expect(adopt(COMPOSER_KEY, ["canvasByWindow", "w1", "epic:chat"])).toBe(
+      true,
+    );
+    // Another record's shape, and a field no draft is kept under.
+    expect(
+      adopt(COMPOSER_KEY, ["accounts", "a", "threadBoxes", "bot", "box"]),
+    ).toBe(false);
+    expect(adopt(COMPOSER_KEY, ["version"])).toBe(false);
+    expect(
+      adopt("traycer-gui-app:new-conversation-drafts", ["drafts", "epic"]),
+    ).toBe(false);
   });
 });
 
