@@ -5,6 +5,7 @@ import type {
 } from "@traycer/protocol/framework/index";
 import {
   markMayHaveReachedHost,
+  markNeverSent,
   mayHaveReachedHost,
   type RequestOfMethodVersion,
   type ResponseOfMethodVersion,
@@ -357,8 +358,12 @@ function restampHostRpcError(
   } else {
     restamped = new HostRpcError(details);
   }
-  // The mark is identity-keyed, so the new error does not inherit it.
-  if (mayHaveReachedHost(cause)) markMayHaveReachedHost(restamped);
+  // The marks are identity-keyed, so the new error does not inherit them.
+  if (mayHaveReachedHost(cause)) {
+    markMayHaveReachedHost(restamped);
+  } else if (mayHaveReachedHost(restamped)) {
+    markNeverSent(restamped);
+  }
   return restamped;
 }
 
