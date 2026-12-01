@@ -94,7 +94,7 @@ describe("sign-out with the undelivered sends in main", () => {
       pendingSendSurfaceKey("send-waiting"),
     ]);
 
-    sendsMain.close();
+    await sendsMain.close();
     const reopened = await UndeliveredSendsTestMain.start(
       sendsMain.directory,
       nodeUndeliveredSendsFs,
@@ -108,7 +108,7 @@ describe("sign-out with the undelivered sends in main", () => {
         recordText(reopened, STAGES, pendingSendSurfaceKey("send-waiting")),
       ).not.toBeNull();
     } finally {
-      reopened.close();
+      await reopened.close();
     }
   });
 });

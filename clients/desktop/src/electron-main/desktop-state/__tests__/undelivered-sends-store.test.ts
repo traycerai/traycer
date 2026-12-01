@@ -8,6 +8,8 @@ import {
   type UndeliveredSendsRequest,
   type UndeliveredSendsResponse,
 } from "@traycer-clients/shared/undelivered-sends-operations";
+import { createHash } from "node:crypto";
+import { DraftImageStore } from "../../draft-images/draft-image-store";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
 import {
   DesktopStateService,
@@ -17,6 +19,7 @@ import {
 import {
   nodeUndeliveredSendsFs,
   UNDELIVERED_SENDS_FILE_NAME,
+  UNDELIVERED_SENDS_IMPORT_KEY,
   UndeliveredSendsStore,
   type UndeliveredSendsFs,
 } from "../undelivered-sends-store";
@@ -221,6 +224,66 @@ describe("UndeliveredSendsStore", () => {
     expect(read(second, sendKey("s2"))).toBeNull();
   });
 
+  it("keeps the import in the ledger, so a lost file imports nothing again", async () => {
+    const first = await launch();
+    first.call({
+      kind: "import",
+      entries: { [sendKey("s1")]: send("s1", {}) },
+    });
+    await first.service.flush();
+    await rm(join(directory, UNDELIVERED_SENDS_FILE_NAME));
+
+    const second = await launch();
+    second.call({
+      kind: "import",
+      entries: { [sendKey("s2")]: send("s2", {}) },
+    });
+    expect(read(second, sendKey("s2"))).toBeNull();
+  });
+
+  it("takes the import from the file's mark when the ledger missed it", async () => {
+    const first = await launch();
+    first.store.dispose();
+    // The import lands; main stops before the ledger has the key.
+    const crashing = new UndeliveredSendsStore({
+      directory,
+      fs,
+      clock: first.clock,
+      logger: new RecordingLogger(),
+      ledger: {
+        clearFence: () => first.service.clearFence(),
+        onChange: (listener) => first.service.onChange(listener),
+        retireImportKey: () => undefined,
+        importKeyRetired: (key) => first.service.importKeyRetired(key),
+      },
+    });
+    crashing.load();
+    crashing.call({
+      kind: "import",
+      entries: { [sendKey("s1")]: send("s1", {}) },
+    });
+    crashing.dispose();
+    await first.service.flush();
+    expect(first.service.importKeyRetired(UNDELIVERED_SENDS_IMPORT_KEY)).toBe(
+      false,
+    );
+
+    const second = await launch();
+    second.call({
+      kind: "import",
+      entries: { [sendKey("s2")]: send("s2", {}) },
+    });
+    expect(read(second, sendKey("s2"))).toBeNull();
+    await second.service.flush();
+    await rm(join(directory, UNDELIVERED_SENDS_FILE_NAME));
+    const third = await launch();
+    third.call({
+      kind: "import",
+      entries: { [sendKey("s3")]: send("s3", {}) },
+    });
+    expect(read(third, sendKey("s3"))).toBeNull();
+  });
+
   it("empties on an accepted clear and fences a write begun before it", async () => {
     const first = await launch();
     const before = revisionOf(first);
@@ -383,6 +446,45 @@ describe("UndeliveredSendsStore", () => {
     second.clock.advance(1_000);
     expect(second.changes.at(-1)).toContain(SENDS);
     expect(read(second, sendKey("s1"))).not.toBeNull();
+  });
+
+  it("keeps an image an undelivered send names, and holds collection while the sends are unread", async () => {
+    const bytes = new TextEncoder().encode("pasted");
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    const openImages = async (sends: Launch): Promise<DraftImageStore> => {
+      const images = new DraftImageStore({
+        directory: join(directory, "draft-images"),
+        logger: new RecordingLogger(),
+      });
+      // As desktop startup registers it.
+      images.registerPersistedImageRootSource(() => sends.store.rootHashes());
+      await images.load();
+      return images;
+    };
+    const rootsNothing = () =>
+      Promise.resolve({ rooted: new Set<string>(), current: () => true });
+    const first = await launch();
+    const images = await openImages(first);
+    await images.put(hash, bytes);
+    put(
+      first,
+      sendKey("s1"),
+      send("s1", { content: { type: "imageAttachment", attrs: { hash } } }),
+      null,
+    );
+
+    expect(await images.collect(rootsNothing)).toEqual({
+      kind: "collected",
+      hashes: [],
+    });
+
+    fs.failRead = ioError("EIO");
+    const held = await launch();
+    expect(await (await openImages(held)).collect(rootsNothing)).toEqual({
+      kind: "held",
+      reason: "roots unreadable",
+    });
+    expect(await images.get(hash)).not.toBeNull();
   });
 
   it("keeps the newest delivered sends of the live store", async () => {

@@ -210,13 +210,15 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
     return answer.value;
   }
 
-  close(): void {
+  /** Quit: main drains its writes, the import ledger included, then stops. */
+  async close(): Promise<void> {
+    await this.service.flush();
     for (const dispose of this.disposeFns.splice(0)) dispose();
     this.store.dispose();
   }
 
   async remove(): Promise<void> {
-    this.close();
+    await this.close();
     await rm(this.directory, { recursive: true, force: true });
   }
 }

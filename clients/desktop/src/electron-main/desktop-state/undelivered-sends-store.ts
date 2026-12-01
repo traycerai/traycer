@@ -93,9 +93,19 @@ export interface UndeliveredSendsClearFence {
   readonly cutoff: number;
 }
 
+/**
+ * The import ledger's key for the one-time import from Local Storage. The
+ * file's own `imported` mark is written in the same rename as the import and
+ * puts the key back after a crash before the ledger had it, as a route's
+ * envelope mark does.
+ */
+export const UNDELIVERED_SENDS_IMPORT_KEY = "undelivered-sends:imported";
+
 /** What the store needs from `DesktopStateService`. */
 export interface UndeliveredSendsLedger {
   clearFence(): UndeliveredSendsClearFence | null;
+  retireImportKey(key: string): void;
+  importKeyRetired(key: string): boolean;
   onChange(listener: (change: { readonly kind: string }) => void): () => void;
 }
 
@@ -195,12 +205,15 @@ export class UndeliveredSendsStore {
     switch (parsed.kind) {
       case "ok":
         this.text = read.text;
+        if (parsed.imported) this.retireImport();
         this.state = {
           kind: "ready",
           // No window can have seen a record from before this load, so a
           // tombstone has nothing left to fence.
           entries: withoutTombstones(parsed.entries),
-          imported: parsed.imported,
+          imported: this.options.ledger.importKeyRetired(
+            UNDELIVERED_SENDS_IMPORT_KEY,
+          ),
         };
         break;
       case "newer":
@@ -210,6 +223,7 @@ export class UndeliveredSendsStore {
         if (!this.setAside(parsed.reason)) return;
         this.text = null;
         // The file is written only after the import, so it was imported.
+        this.retireImport();
         this.state = { kind: "ready", entries: new Map(), imported: true };
         break;
     }
@@ -288,9 +302,9 @@ export class UndeliveredSendsStore {
           { kind: "ready", entries, imported: true },
           fence,
         );
-        return committed === null
-          ? { response: { kind: "imported" }, changedKeys: changed }
-          : unavailable(committed);
+        if (committed !== null) return unavailable(committed);
+        this.retireImport();
+        return { response: { kind: "imported" }, changedKeys: changed };
       }
       case "write": {
         // Synchronous from decision to write in the renderer, so a write
@@ -397,10 +411,15 @@ export class UndeliveredSendsStore {
     cancelTimer(this.retry);
     this.retry = null;
     this.retryAttempt = 0;
+    this.retireImport();
     this.state = next;
     this.settleRewrite();
     this.rewriteCleared(fence.generation);
     this.emitAll();
+  }
+
+  private retireImport(): void {
+    this.options.ledger.retireImportKey(UNDELIVERED_SENDS_IMPORT_KEY);
   }
 
   /** Write the store under the clear's generation; until it lands, retry. */

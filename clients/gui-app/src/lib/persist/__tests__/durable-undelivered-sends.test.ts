@@ -271,7 +271,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   const folders = new Set(mains.map((main) => main.directory));
-  for (const main of mains.splice(0)) main.close();
+  for (const main of mains.splice(0)) await main.close();
   for (const folder of folders) {
     await rm(folder, { recursive: true, force: true });
   }
@@ -289,7 +289,7 @@ describe("undelivered sends on the desktop", () => {
 
     // Chromium loses its storage, and the app restarts.
     localStorage.clear();
-    main.close();
+    await main.close();
     const relaunched = await start(main.directory, nodeUndeliveredSendsFs);
     const after = await openWindow(relaunched, "w1");
 
@@ -449,7 +449,7 @@ describe("undelivered sends on the desktop", () => {
     expect(
       second.pending.usePendingSandboxSendStore.getState().sends["legacy-1"],
     ).toMatchObject({ text: "sent before the upgrade" });
-    main.close();
+    await main.close();
     const relaunched = await start(main.directory, nodeUndeliveredSendsFs);
     expect(stored(relaunched, SENDS, "legacy-1")).toMatchObject({
       text: "sent before the upgrade",
@@ -461,7 +461,7 @@ describe("undelivered sends on the desktop", () => {
     const window = await openWindow(main, "w1");
     const id = handSend(window, MESSAGE_CONTENT, true);
     if (id === null) throw new Error("not handed");
-    main.close();
+    await main.close();
 
     // The ledger cannot be read, so main refuses the clear.
     await writeFile(join(main.directory, "import.json"), "{ not json");
@@ -471,7 +471,7 @@ describe("undelivered sends on the desktop", () => {
     await expect(
       blocked.wipe.clearAllPersistedStores({ hostClear: null }),
     ).rejects.toThrow();
-    refusing.close();
+    await refusing.close();
     await rm(join(main.directory, "import.json"));
 
     const kept = await start(main.directory, nodeUndeliveredSendsFs);
@@ -480,7 +480,7 @@ describe("undelivered sends on the desktop", () => {
     await clearing.preferences.openDesktopPreferences(connect(kept));
     await clearing.wipe.clearAllPersistedStores({ hostClear: null });
     expect(stored(kept, SENDS, id)).toBeNull();
-    kept.close();
+    await kept.close();
 
     const reopened = await start(main.directory, nodeUndeliveredSendsFs);
     expect(stored(reopened, SENDS, id)).toBeNull();
@@ -577,7 +577,7 @@ describe("undelivered sends on the desktop", () => {
     fs.failWrites = true;
     expect(await claim(window, id, "chat-1")).toBe(false);
     fs.failWrites = false;
-    main.close();
+    await main.close();
     const relaunched = await start(main.directory, nodeUndeliveredSendsFs);
     expect(stored(relaunched, SENDS, id)).toMatchObject({ dispatch: null });
   });
@@ -587,7 +587,7 @@ describe("undelivered sends on the desktop", () => {
     const window = await openWindow(first, "w1");
     const id = handSend(window, IMAGE_CONTENT, true);
     if (id === null) throw new Error("not handed");
-    first.close();
+    await first.close();
 
     const fs = new SwitchableFs();
     fs.failRead = true;

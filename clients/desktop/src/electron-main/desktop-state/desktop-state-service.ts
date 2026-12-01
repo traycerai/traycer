@@ -1611,6 +1611,22 @@ export class DesktopStateService {
     };
   }
 
+  /**
+   * Retire the import key of a store kept outside the routes, once its own
+   * file holds the import: the ledger then answers that store's import once,
+   * across a clear and a lost file, as it does a route's.
+   */
+  retireImportKey(key: string): void {
+    if (this.ledger.retired.has(key)) return;
+    this.retireInMemory([key]);
+    this.runTurn(() => this.flushLedger());
+  }
+
+  /** Retired in memory, owed or not; the store's own file mark covers owed. */
+  importKeyRetired(key: string): boolean {
+    return this.ledger.retired.has(key);
+  }
+
   /** A routed key's route, or `null` for a key that is not routed. */
   routeOf(key: string): DesktopStateRoute | null {
     return this.routesByKey.get(key) ?? null;
