@@ -1994,7 +1994,13 @@ describe("desktop-held cli-lock: two-process test", () => {
       worker.once("exit", (code) => resolve(code));
     });
 
-    const waitForFile = async (path: string): Promise<void> => {
+    const cliExitFile = join(barrierDir, "cli-exit");
+    // A terminal CLI that exits without the lock never writes its marker, so
+    // that wait reports the CLI's own output instead of a bare timeout.
+    const waitForFile = async (
+      path: string,
+      failIfCliExited: boolean,
+    ): Promise<void> => {
       const { stat } = await import("node:fs/promises");
       const deadline = Date.now() + 15_000;
       while (Date.now() < deadline) {
@@ -2002,12 +2008,19 @@ describe("desktop-held cli-lock: two-process test", () => {
           .then(() => true)
           .catch(() => false);
         if (exists) return;
+        // The marker is checked again after the exit record: a CLI that took
+        // the lock and finished between the two reads has written both.
+        if (failIfCliExited && existsSync(cliExitFile) && !existsSync(path)) {
+          throw new Error(
+            `terminal CLI exited before ${path}: ${readFileSync(cliExitFile, "utf8")}`,
+          );
+        }
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
       throw new Error(`timed out waiting for ${path}`);
     };
 
-    await waitForFile(join(barrierDir, "held"));
+    await waitForFile(join(barrierDir, "held"), false);
     // The worker holds the shared lock before it starts the terminal CLI.
     expect(existsSync(installRecordFile)).toBe(true);
     writeFileSync(join(barrierDir, "mutate"), "");
@@ -2017,18 +2030,20 @@ describe("desktop-held cli-lock: two-process test", () => {
     // enters its critical section. Waiting for it before submitting Desktop
     // avoids a scheduler race where a cold `bun run` has not reached its
     // first lock attempt before Desktop's own retry timer wakes.
-    await waitForFile(join(barrierDir, "cli-lock-acquired"));
+    await waitForFile(join(barrierDir, "cli-lock-acquired"), true);
     const registerPromise = controller.registerService({ kind: "background" });
-    await waitForFile(join(barrierDir, "cli-exit"));
-    const cliExit = JSON.parse(
-      readFileSync(join(barrierDir, "cli-exit"), "utf8"),
-    ) as { exitCode: number | null; stdout: string; stderr: string };
+    await waitForFile(cliExitFile, false);
+    const cliExit = JSON.parse(readFileSync(cliExitFile, "utf8")) as {
+      exitCode: number | null;
+      stdout: string;
+      stderr: string;
+    };
     if (cliExit.exitCode !== 0) {
       throw new Error(
         `terminal host uninstall failed (${cliExit.exitCode}): ${cliExit.stdout}${cliExit.stderr}`,
       );
     }
-    await waitForFile(join(barrierDir, "mutated"));
+    await waitForFile(join(barrierDir, "mutated"), false);
     expect(existsSync(installRecordFile)).toBe(false);
     const outcome = await registerPromise;
     // Proves the post-acquisition reread (fixup B12): if desktop had acted

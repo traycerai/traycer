@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { stat, writeFile } from "node:fs/promises";
+import { rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { acquireDesktopCliLock } from "../../desktop-cli-lock";
 
@@ -81,6 +81,14 @@ async function main(): Promise<void> {
       ...process.env,
       DEV_DESKTOP_SLOT: devDesktopSlot,
       TRAYCER_CLI_LOCK_ACQUIRED_MARKER: cliLockAcquiredMarker,
+      // On Linux, `host uninstall` first moves itself out of a Traycer host's
+      // cgroup with `systemd-run`, and the test environment drops the user bus
+      // that needs. Run from a terminal inside a Traycer host, the command
+      // would exit before taking the lock. The CLI's `TRAYCER_CLI_RELOCATED_ENV`
+      // skips that preflight, as for a relocated child. Nothing here stops a
+      // host: this sandbox's slot records no pid and the command has no
+      // `--all`, and the service stop guard re-reads the cgroup anyway.
+      TRAYCER_CLI_RELOCATED: "1",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -92,15 +100,19 @@ async function main(): Promise<void> {
   cli.stderr.on("data", (chunk: Buffer) => {
     cliStderr += chunk.toString();
   });
+  // `close`, not `exit`, so the CLI's output has been read in full.
   const cliExit = new Promise<number | null>((resolve) => {
-    cli.once("exit", (code) => resolve(code));
+    cli.once("close", (code) => resolve(code));
   });
   await outcome.handle.release();
   const exitCode = await cliExit;
+  // Written aside and renamed, so the test never reads a partial record.
+  const cliExitPartial = join(barrierDir, "cli-exit.partial");
   await writeFile(
-    join(barrierDir, "cli-exit"),
+    cliExitPartial,
     JSON.stringify({ exitCode, stdout: cliStdout, stderr: cliStderr }),
   );
+  await rename(cliExitPartial, join(barrierDir, "cli-exit"));
   if (exitCode !== 0) {
     throw new Error("desktop-cli-lock-worker: terminal host uninstall failed");
   }
