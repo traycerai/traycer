@@ -30,12 +30,19 @@ import type { BrowserViewEntryRegistry } from "./browser-view-entry-registry";
 import type { BrowserViewDebugSessions } from "./debug-session-for";
 import { heldKeyEvents } from "./held-key-events";
 
-/** The curated commands that inject input, and so can move keyboard focus. */
+/**
+ * The curated commands that inject input, and so can move keyboard focus.
+ * A remote person's pointer (`cdpDispatchPointerEvent`) is one: a computer's
+ * keyboard focus follows only its own input, so a tap from another device
+ * reaches the page and leaves the desktop's focus where it was, as an
+ * agent's input does.
+ */
 export type BrowserCdpInputCommand = Extract<
   BrowserCdpCommand,
   {
     readonly kind:
       | "cdpDispatchMouseEvent"
+      | "cdpDispatchPointerEvent"
       | "cdpDispatchKeyEvent"
       | "cdpInsertText";
   }
@@ -46,6 +53,7 @@ export function isBrowserCdpInputCommand(
 ): command is BrowserCdpInputCommand {
   return (
     command.kind === "cdpDispatchMouseEvent" ||
+    command.kind === "cdpDispatchPointerEvent" ||
     command.kind === "cdpDispatchKeyEvent" ||
     command.kind === "cdpInsertText"
   );
@@ -399,18 +407,25 @@ export class BrowserViewAgentFocus {
     this.send = options.send;
   }
 
-  /** Runs one agent input on `entry` and leaves the person's focus where it was. */
+  /**
+   * Runs one agent input on `entry` and leaves the person's focus where it
+   * was. `refusal` is read as the input is sent, after preparation.
+   */
   async dispatchInput(
     entry: BrowserViewEntry,
     session: BrowserDebugSession,
     target: BrowserCdpTarget,
     command: BrowserCdpInputCommand,
+    issuedAt: number,
+    refusal: () => string | null,
   ): Promise<BrowserCdpResult> {
     // Blink drops a press with no button before any page sees it, so its only
     // effect would be Chromium's focus move; and Chromium then delivers no
     // buttonless press but the guard's own.
     if (isButtonlessPress(command)) {
-      return { kind: "cdpDispatchMouseEvent", ok: true };
+      return command.kind === "cdpDispatchPointerEvent"
+        ? { kind: "cdpDispatchPointerEvent", ok: true }
+        : { kind: "cdpDispatchMouseEvent", ok: true };
     }
     const window = this.windowFocus(entry.identity.lifecycleWindowId);
     if (window === null || !this.ensureHost(window)) {
@@ -418,14 +433,28 @@ export class BrowserViewAgentFocus {
       if (this.guards.has(entry.identity.lifecycleWindowId)) {
         return notSent(command);
       }
-      return session.dispatch(target, command);
+      return session.dispatchAround(
+        target,
+        command,
+        issuedAt,
+        (send) => send(),
+        refusal,
+      );
     }
     // Counted before the first wait: another tab's input ending while this one
     // is prepared would otherwise detach the hand-back's debugger under it.
     window.inputs += 1;
     try {
       await this.prepare(window, entry, session);
-      return await this.bracketed(window, entry, session, target, command);
+      return await this.bracketed(
+        window,
+        entry,
+        session,
+        target,
+        command,
+        issuedAt,
+        refusal,
+      );
     } finally {
       window.inputs -= 1;
       // The emulation that hid the last hand-back's move comes off once that
@@ -442,6 +471,8 @@ export class BrowserViewAgentFocus {
     session: BrowserDebugSession,
     target: BrowserCdpTarget,
     command: BrowserCdpInputCommand,
+    issuedAt: number,
+    refusal: () => string | null,
   ): Promise<BrowserCdpResult> {
     // Preparation waits: the tab or its window may have closed meanwhile.
     if (!this.isLive(window, entry)) return notSent(command);
@@ -452,26 +483,32 @@ export class BrowserViewAgentFocus {
     let closed = Promise.resolve();
     if (kind === "press") tab.pressesInFlight += 1;
     try {
-      return await session.dispatchAround(target, command, async (send) => {
-        // After any frame routing: the page holds focus events back only
-        // around the input itself.
-        const bracketId = randomUUID();
-        const opened =
-          (await this.begin(window, entry, bracketId)) !== "abandoned";
-        if (opened) tab.inFlight += 1;
-        // Closed once the move is handed back, not when the agent's page
-        // answers, which a slow or hung page may not do for long. One not
-        // opened is closed too, for a page that opens it late: a stalled one,
-        // or one whose composition ends.
-        closed = moved.promise
-          .then(() => window.appHandedBack)
-          .then(() => {
-            if (opened) tab.inFlight -= 1;
-            this.signal(window, { kind: "end", bracketId });
-          });
-        if (!opened) throw new Error(NOT_SENT_MESSAGE);
-        return this.inject(window, entry, kind, moved.resolve, send);
-      });
+      return await session.dispatchAround(
+        target,
+        command,
+        issuedAt,
+        async (send) => {
+          // After any frame routing: the page holds focus events back only
+          // around the input itself.
+          const bracketId = randomUUID();
+          const opened =
+            (await this.begin(window, entry, bracketId)) !== "abandoned";
+          if (opened) tab.inFlight += 1;
+          // Closed once the move is handed back, not when the agent's page
+          // answers, which a slow or hung page may not do for long. One not
+          // opened is closed too, for a page that opens it late: a stalled one,
+          // or one whose composition ends.
+          closed = moved.promise
+            .then(() => window.appHandedBack)
+            .then(() => {
+              if (opened) tab.inFlight -= 1;
+              this.signal(window, { kind: "end", bracketId });
+            });
+          if (!opened) throw new Error(NOT_SENT_MESSAGE);
+          return this.inject(window, entry, kind, moved.resolve, send);
+        },
+        refusal,
+      );
     } finally {
       if (kind === "press") {
         tab.pressesInFlight -= 1;
@@ -2232,7 +2269,12 @@ export class BrowserViewAgentFocus {
 }
 
 function inputKind(command: BrowserCdpInputCommand): InputKind {
-  if (command.kind !== "cdpDispatchMouseEvent") return "key";
+  if (
+    command.kind !== "cdpDispatchMouseEvent" &&
+    command.kind !== "cdpDispatchPointerEvent"
+  ) {
+    return "key";
+  }
   return command.type === "mousePressed" ? "press" : "pointer";
 }
 
@@ -2241,7 +2283,7 @@ function isAgentTab(entry: BrowserViewEntry): boolean {
 }
 
 /** The person's presses always have a button; the guard's never do. */
-function isButtonless(event: MouseInputEvent | InputEvent): boolean {
+export function isButtonless(event: MouseInputEvent | InputEvent): boolean {
   const button: unknown = Reflect.get(event, "button");
   return button === "none";
 }
@@ -2249,13 +2291,15 @@ function isButtonless(event: MouseInputEvent | InputEvent): boolean {
 /** CDP's default button is none. */
 function isButtonlessPress(command: BrowserCdpInputCommand): boolean {
   return (
-    command.kind === "cdpDispatchMouseEvent" &&
+    (command.kind === "cdpDispatchMouseEvent" ||
+      command.kind === "cdpDispatchPointerEvent") &&
     command.type === "mousePressed" &&
     (command.button === null || command.button === "none")
   );
 }
 
-function isFromDebugger(input: Input): boolean {
+/** A key CDP injected: Chromium marks it, and only keys, in `_modifiers`. */
+export function isFromDebugger(input: Input): boolean {
   const modifiers: unknown = Reflect.get(input, "_modifiers");
   return typeof modifiers === "number" && (modifiers & FROM_DEBUGGER) !== 0;
 }

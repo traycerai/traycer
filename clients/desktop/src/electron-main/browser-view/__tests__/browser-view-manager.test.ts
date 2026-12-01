@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import { log } from "../../app/logger";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
+import { NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE } from "@traycer/protocol/host/browser/contracts";
 import type { MainConfirmation } from "../../app/confirm-destructive";
 import {
   BrowserViewDownloads,
@@ -149,6 +150,23 @@ const BASE_KEY = {
   theme: TEST_ANNOTATION_THEME,
 };
 
+const REMOTE_POINTER_PRESS = {
+  kind: "cdpDispatchPointerEvent",
+  type: "mousePressed",
+  x: 1,
+  y: 2,
+  button: "left",
+  buttons: 1,
+  modifiers: 0,
+  clickCount: 1,
+  deltaX: null,
+  deltaY: null,
+  frameDocument: null,
+} as const;
+
+/** A dispatch the sending side lets through whatever the page does. */
+const noRefusal = (): string | null => null;
+
 type PopupWindowOpenHandler = NonNullable<FakeWebContents["windowOpenHandler"]>;
 
 // Stands in for the popup contents Chromium pre-creates for a scripted
@@ -189,6 +207,9 @@ class FakeDebugger implements BrowserViewDebugger {
   detached = false;
   deferCommands = false;
   readonly commandResolvers: Array<(value: unknown) => void> = [];
+  private deferredMethod: string | null = null;
+  private readonly deferredMethodResolvers: Array<(value: unknown) => void> =
+    [];
   readonly commands: Array<{
     readonly method: string;
     readonly params: Record<string, unknown>;
@@ -226,9 +247,10 @@ class FakeDebugger implements BrowserViewDebugger {
   ): Promise<unknown> {
     this.lifecycle.push(method);
     this.commands.push({ method, params: commandParams, sessionId });
-    if (this.deferCommands) {
+    if (this.deferCommands || this.deferredMethod === method) {
       return new Promise((resolve) => {
-        this.commandResolvers.push(resolve);
+        if (this.deferCommands) this.commandResolvers.push(resolve);
+        else this.deferredMethodResolvers.push(resolve);
       });
     }
     if (
@@ -240,6 +262,13 @@ class FakeDebugger implements BrowserViewDebugger {
     }
     if (method === "Runtime.evaluate") {
       return Promise.resolve(this.evaluateRuntime(commandParams));
+    }
+    // A remote capture's own session on the guest.
+    if (method === "Target.getTargetInfo") {
+      return Promise.resolve({ targetInfo: { targetId: "guest" } });
+    }
+    if (method === "Target.attachToTarget") {
+      return Promise.resolve({ sessionId: "capture" });
     }
     if (method === "Page.addScriptToEvaluateOnNewDocument") {
       return Promise.resolve({ identifier: "seed-script-1" });
@@ -263,6 +292,19 @@ class FakeDebugger implements BrowserViewDebugger {
       return Promise.resolve({});
     }
     return Promise.resolve(null);
+  }
+
+  deferMethod(method: string): void {
+    this.deferredMethod = method;
+  }
+
+  resolveDeferredMethod(method: string, value: unknown): void {
+    if (this.deferredMethod !== method) {
+      throw new Error(`no deferred debugger method: ${method}`);
+    }
+    this.deferredMethod = null;
+    for (const resolve of this.deferredMethodResolvers.splice(0))
+      resolve(value);
   }
 
   private evaluateRuntime(commandParams: Record<string, unknown>): {
@@ -727,6 +769,10 @@ interface Harness {
   readonly nativeTabStatuses: BrowserViewNativeTabStatusChange[];
   readonly nativeTabStatusWindowIds: string[];
   readonly focusedTiles: BrowserViewTileKey[];
+  readonly interactedTiles: BrowserViewTileKey[];
+  readonly interactionWindowIds: string[];
+  /** The window each native capture asked to keep drawing, in order. */
+  readonly heldDrawingWindowIds: string[];
   readonly finds: BrowserViewFindChange[];
   readonly downloads: BrowserViewDownloadChange[];
   /** The window each entry of `downloads` was sent to, in order. */
@@ -817,6 +863,9 @@ function createHarnessWithOptions(
   const nativeTabStatuses: BrowserViewNativeTabStatusChange[] = [];
   const nativeTabStatusWindowIds: string[] = [];
   const focusedTiles: BrowserViewTileKey[] = [];
+  const interactedTiles: BrowserViewTileKey[] = [];
+  const interactionWindowIds: string[] = [];
+  const heldDrawingWindowIds: string[] = [];
   const finds: BrowserViewFindChange[] = [];
   const downloads: BrowserViewDownloadChange[] = [];
   const downloadWindowIds: string[] = [];
@@ -918,6 +967,17 @@ function createHarnessWithOptions(
     getFocusWindow: () => null,
     isWindowShown: (windowId) => !hiddenWindowIds.has(windowId),
     isScreenLocked: () => false,
+    isWindowHeldDrawing: () => false,
+    holdWindowDrawing: (windowId) => {
+      heldDrawingWindowIds.push(windowId);
+      return { release: () => undefined };
+    },
+    nativeCaptureDrawSignal: {
+      current: () => "drawing",
+      subscribe: () => () => undefined,
+    },
+    presentNativeDialog: () => Promise.resolve(false),
+    displayScaleFactor: () => 1,
     onWindowShownChange: (listener) => {
       windowShownListeners.add(listener);
       return () => {
@@ -990,6 +1050,10 @@ function createHarnessWithOptions(
         case RunnerHostEvent.browserViewTileFocused:
           record(focusedTiles, payload);
           return true;
+        case RunnerHostEvent.browserViewTileInteracted:
+          interactionWindowIds.push(windowId);
+          record(interactedTiles, payload);
+          return true;
         case RunnerHostEvent.browserViewAnnotationEvent:
           record(annotationEvents, payload);
           return true;
@@ -1050,6 +1114,9 @@ function createHarnessWithOptions(
     nativeTabStatuses,
     nativeTabStatusWindowIds,
     focusedTiles,
+    interactedTiles,
+    interactionWindowIds,
+    heldDrawingWindowIds,
     finds,
     downloads,
     downloadWindowIds,
@@ -1303,6 +1370,275 @@ describe("BrowserViewManager isolated sessions", () => {
 });
 
 describe("BrowserViewManager native tab lifecycle", () => {
+  it("reports a deliberate guest press as an interaction to its surface window", async () => {
+    const harness = createHarness();
+    const { view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+
+    view.emit(
+      "before-mouse-event",
+      { preventDefault: () => undefined },
+      { type: "mouseDown", x: 1, y: 2, button: "left" },
+    );
+
+    expect(harness.interactionWindowIds).toEqual(["window-1"]);
+    expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+  });
+
+  it("does not report an interaction when the native tab has no surface", async () => {
+    const harness = createHarness();
+    const capability = await harness.manager.ensureTab("window-1", {
+      hostId: "host-1",
+      sessionId: "session-1",
+      tabId: BASE_TILE_KEY.pageSessionId,
+      requestedUrl: "https://example.com/",
+      profile: "primary",
+      seedStorageState: null,
+      connectionId: null,
+    });
+    await harness.manager.acceptTab(capability);
+    const view = harness.guests[0];
+    if (view === undefined) throw new Error("expected native guest");
+
+    view.emit(
+      "before-mouse-event",
+      { preventDefault: () => undefined },
+      { type: "mouseDown", x: 1, y: 2, button: "left" },
+    );
+
+    expect(harness.interactionWindowIds).toEqual([]);
+    expect(harness.interactedTiles).toEqual([]);
+  });
+
+  it("routes a remote pointer press through the agent focus guard to the guest", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const focusDispatch = vi.spyOn(harness.manager.agentFocus, "dispatchInput");
+
+    await expect(
+      harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
+        ...capability,
+        target: { kind: "root" },
+        command: REMOTE_POINTER_PRESS,
+      }),
+    ).resolves.toMatchObject({ kind: "cdpDispatchPointerEvent", ok: true });
+
+    expect(focusDispatch).toHaveBeenCalled();
+    expect(view.debugger.commands).toContainEqual(
+      expect.objectContaining({
+        method: "Input.dispatchMouseEvent",
+        params: expect.objectContaining({
+          type: "mousePressed",
+          button: "left",
+        }),
+      }),
+    );
+  });
+
+  it("sends nothing for a remote pointer event its sender refuses at the send", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+
+    await expect(
+      harness.manager.dispatchElectronTabCdp({
+        ...capability,
+        target: { kind: "root" },
+        command: {
+          ...REMOTE_POINTER_PRESS,
+          frameDocument: {
+            captureGeneration: 1,
+            navigationGeneration: 2,
+            viewGeneration: null,
+          },
+        },
+        refusal: () => NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+      }),
+    ).resolves.toEqual({
+      kind: "cdpDispatchPointerEvent",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+        code: null,
+      },
+    });
+    expect(
+      view.debugger.commands.some(
+        (command) =>
+          command.method === "Input.dispatchMouseEvent" &&
+          command.params.button === "left",
+      ),
+    ).toBe(false);
+  });
+
+  it("fences a remote pointer press from takeover and interaction while capture runs", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const takeovers: unknown[] = [];
+    harness.manager.onNativeTabTakeover((takeover) => takeovers.push(takeover));
+    const source = harness.manager.createNativeCaptureSource(capability);
+    if (source === null) throw new Error("expected native capture source");
+    const sendCommand = view.debugger.sendCommand.bind(view.debugger);
+    vi.spyOn(view.debugger, "sendCommand").mockImplementation(
+      (method, params, sessionId) => {
+        if (
+          method === "Input.dispatchMouseEvent" &&
+          params.type === "mousePressed"
+        ) {
+          view.emit(
+            "before-mouse-event",
+            { preventDefault: () => undefined },
+            { type: "mouseDown", x: 1, y: 2, button: "left" },
+          );
+        }
+        return sendCommand(method, params, sessionId);
+      },
+    );
+    source.start(
+      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+      {
+        frame: () => undefined,
+        drawState: () => undefined,
+        failed: () => undefined,
+      },
+    );
+
+    await expect(
+      harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
+        ...capability,
+        target: { kind: "root" },
+        command: REMOTE_POINTER_PRESS,
+      }),
+    ).resolves.toMatchObject({ kind: "cdpDispatchPointerEvent", ok: true });
+
+    expect(takeovers).toEqual([]);
+    expect(harness.interactedTiles).toEqual([]);
+    source.stop();
+  });
+
+  it("renews input only for the current native tab registration", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const source = harness.manager.createNativeCaptureSource(capability);
+    if (source === null) throw new Error("expected native capture source");
+    const failures: string[] = [];
+    source.start(
+      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+      {
+        frame: () => undefined,
+        drawState: () => undefined,
+        failed: (reason) => failures.push(reason),
+      },
+    );
+    await vi.waitFor(() =>
+      expect(
+        view.debugger.commands.filter(
+          (command) => command.method === "Page.startScreencast",
+        ),
+      ).toHaveLength(1),
+    );
+
+    harness.manager.resetNativeTabInput({
+      ...capability,
+      registrationId: "stale-native-tab-registration",
+    });
+    expect(
+      view.debugger.commands.filter(
+        (command) => command.method === "Page.startScreencast",
+      ),
+    ).toHaveLength(1);
+
+    harness.manager.resetNativeTabInput(capability);
+    await vi.waitFor(() =>
+      expect(
+        view.debugger.commands.filter(
+          (command) => command.method === "Page.startScreencast",
+        ),
+      ).toHaveLength(2),
+    );
+    expect(failures).toEqual([]);
+    source.stop();
+  });
+
+  it("waits for the renewed full-lease enable before dispatching the next input", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const dispatch = (command: typeof REMOTE_POINTER_PRESS) =>
+      harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
+        ...capability,
+        target: { kind: "root" },
+        command,
+      });
+    await expect(dispatch(REMOTE_POINTER_PRESS)).resolves.toMatchObject({
+      kind: "cdpDispatchPointerEvent",
+      ok: true,
+    });
+    const enableCount = (): number =>
+      view.debugger.commands.filter(({ method }) => method === "Page.enable")
+        .length;
+    expect(enableCount()).toBe(1);
+    view.debugger.deferMethod("Page.enable");
+
+    harness.manager.resetNativeTabInput(capability);
+    expect(enableCount()).toBe(2);
+    const nextDispatch = dispatch(REMOTE_POINTER_PRESS);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(
+      view.debugger.commands.filter(
+        ({ method, params }) =>
+          method === "Input.dispatchMouseEvent" &&
+          params.type === "mousePressed",
+      ),
+    ).toHaveLength(1);
+
+    view.debugger.resolveDeferredMethod("Page.enable", {});
+    await expect(nextDispatch).resolves.toMatchObject({
+      kind: "cdpDispatchPointerEvent",
+      ok: true,
+    });
+    expect(
+      view.debugger.commands.filter(
+        ({ method, params }) =>
+          method === "Input.dispatchMouseEvent" &&
+          params.type === "mousePressed",
+      ),
+    ).toHaveLength(2);
+    expect(enableCount()).toBe(2);
+  });
+
   it("notifies the owning renderer when an attached native guest receives focus", async () => {
     const harness = createHarness();
     const { view } = await attachNativeTab(
@@ -1380,6 +1716,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     // That detach reset the attachment, so an agent driving the tab later
     // enables the domains again instead of dispatching against a stale one.
     await harness.manager.dispatchElectronTabCdp({
+      refusal: noRefusal,
       hostId: "host-1",
       sessionId: "session-1",
       tabId: "tab-1",
@@ -1413,6 +1750,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     await harness.manager.acceptTab(ready);
     const dispatch = () =>
       harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
         ...nativeKey,
         registrationId: ready.registrationId,
         target: { kind: "root" },
@@ -1464,6 +1802,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         .map(({ params }) => params);
 
     await harness.manager.dispatchElectronTabCdp({
+      refusal: noRefusal,
       ...nativeKey,
       registrationId: ready.registrationId,
       target: { kind: "root" },
@@ -1533,6 +1872,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       }),
     ).toBe(true);
     await harness.manager.dispatchElectronTabCdp({
+      refusal: noRefusal,
       ...nativeKey,
       registrationId: ready.registrationId,
       target: { kind: "root" },
@@ -1891,6 +2231,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     expect(view.debugger.commands).toEqual([]);
 
     await harness.manager.dispatchElectronTabCdp({
+      refusal: noRefusal,
       ...nativeKey,
       registrationId: ready.registrationId,
       target: { kind: "root" },
@@ -2008,6 +2349,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     // An agent command is what attaches this tab's debugger, and its lease is
     // what makes a later detach worth recovering from.
     await harness.manager.dispatchElectronTabCdp({
+      refusal: noRefusal,
       hostId: "host-1",
       sessionId: "session-1",
       tabId: "tab-1",
@@ -2056,6 +2398,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     if (view === undefined) throw new Error("expected native guest");
     const dispatch = () =>
       harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
         ...nativeKey,
         registrationId: ready.registrationId,
         target: { kind: "root" },
@@ -2238,6 +2581,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     // sees neither `navigate()` nor `will-navigate`.
     await expect(
       harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
         ...nativeKey,
         registrationId: ready.registrationId,
         target: { kind: "root" },
@@ -2255,6 +2599,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     // And an allowed one still reaches CDP, so the gate is a scheme check and
     // not a disabled command.
     await harness.manager.dispatchElectronTabCdp({
+      refusal: noRefusal,
       ...nativeKey,
       registrationId: ready.registrationId,
       target: { kind: "root" },
@@ -2756,6 +3101,62 @@ describe("BrowserViewManager native tab lifecycle", () => {
     ]);
   });
 
+  it("holds the window the guest is embedded in drawing, even after its surface moves", async () => {
+    const harness = createHarness();
+    const nativeKey = {
+      hostId: "host-1",
+      sessionId: "session-1",
+      tabId: "tab-1",
+    } as const;
+    const ready = await harness.manager.ensureTab("window-1", {
+      ...nativeKey,
+      requestedUrl: "https://example.com/",
+      profile: "primary",
+      seedStorageState: null,
+      connectionId: null,
+    });
+    await harness.manager.acceptTab(ready);
+    expect(
+      harness.manager.attachSurface("window-1", {
+        ...nativeKey,
+        registrationId: ready.registrationId,
+        bindingId: "binding-1",
+        surface: BASE_KEY,
+      }),
+    ).toBe(true);
+    expect(
+      harness.manager.detachSurface("window-1", {
+        ...nativeKey,
+        registrationId: ready.registrationId,
+        bindingId: "binding-1",
+      }),
+    ).toBe(true);
+    // The tile moves to another window; the <webview> stays mounted, and
+    // drawn, in the window it was created in.
+    expect(
+      harness.manager.attachSurface("window-2", {
+        ...nativeKey,
+        registrationId: ready.registrationId,
+        bindingId: "binding-2",
+        surface: { ...BASE_KEY, tileInstanceId: "tile-2" },
+      }),
+    ).toBe(true);
+
+    const source = harness.manager.createNativeCaptureSource(ready);
+    if (source === null) throw new Error("expected native capture source");
+    source.start(
+      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+      {
+        frame: () => undefined,
+        drawState: () => undefined,
+        failed: () => undefined,
+      },
+    );
+
+    expect(harness.heldDrawingWindowIds).toEqual(["window-1"]);
+    source.stop();
+  });
+
   it("transfers one native guest only after its exact surface binding detaches", async () => {
     const harness = createHarness();
     const nativeKey = {
@@ -2858,6 +3259,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
 
     await expect(
       harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
         ...nativeKey,
         registrationId: "stale-registration",
         target: { kind: "root" },
@@ -2870,6 +3272,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     });
     await expect(
       harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
         ...nativeKey,
         registrationId: firstReady.registrationId,
         target: { kind: "root" },
@@ -3629,6 +4032,7 @@ describe("BrowserViewManager annotation session", () => {
     const debug = view.debugger;
     await expect(
       harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
         hostId: "host-1",
         sessionId: "session-1",
         tabId: BASE_TILE_KEY.pageSessionId,
@@ -4718,6 +5122,7 @@ describe("BrowserViewManager renderer guest capability", () => {
 
     await expect(
       harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
         ...nativeKey,
         registrationId: ready.registrationId,
         target: { kind: "root" },
@@ -4793,6 +5198,7 @@ describe("BrowserViewManager renderer guest capability", () => {
     expect(live.reloadCalls).toBe(0);
     await expect(
       harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
         ...nativeKey,
         registrationId: first.registrationId,
         target: { kind: "root" },
@@ -5441,6 +5847,7 @@ describe("BrowserViewManager renderer guest capability", () => {
     // incarnation" above), which is exactly the kind of live debug session
     // `destroyEntry` has to dispose of.
     await harness.manager.dispatchElectronTabCdp({
+      refusal: noRefusal,
       ...nativeKey,
       registrationId: ready.registrationId,
       target: { kind: "root" },
@@ -6303,7 +6710,12 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     capability: BrowserViewNativeTabCapability,
     command: BrowserViewElectronTabCdpDispatch["command"],
   ): BrowserViewElectronTabCdpDispatch {
-    return { ...capability, target: { kind: "root" }, command };
+    return {
+      ...capability,
+      target: { kind: "root" },
+      command,
+      refusal: noRefusal,
+    };
   }
 
   async function attach(harness: Harness): Promise<{

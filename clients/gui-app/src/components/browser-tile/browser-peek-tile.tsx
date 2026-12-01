@@ -33,7 +33,10 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostStreamClientFor } from "@/hooks/host/use-host-stream-client-for";
 import { useRegisterVisibleBrowserTile } from "@/lib/browser-view/tiles/visible-tile-registry";
-import { isWindowFocusRestore } from "@/lib/browser-view/tiles/window-focus-restore";
+import {
+  isWindowBackWithoutInput,
+  isWindowFocusRestore,
+} from "@/lib/browser-view/tiles/window-focus-restore";
 import { compositeKey } from "@/lib/browser-view/tiles/browser-view-keys";
 import {
   browserPeekFrameKey,
@@ -290,7 +293,10 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
       className="flex h-full w-full flex-col bg-canvas text-foreground"
       onPointerDownCapture={viewport.onInteraction}
       onFocusCapture={(event) => {
-        if (isWindowFocusRestore(event.target)) return;
+        // Focus the window hands around on its way back is nobody using the
+        // tile; only a press or a key is.
+        if (isWindowFocusRestore(event.target) || isWindowBackWithoutInput())
+          return;
         viewport.onInteraction(event);
       }}
       onKeyDownCapture={viewport.onInteraction}

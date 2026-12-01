@@ -38,6 +38,24 @@ const PRESS = {
   deltaX: null,
   deltaY: null,
 } as const satisfies BrowserCdpInputCommand;
+const POINTER_PRESS = {
+  kind: "cdpDispatchPointerEvent",
+  type: "mousePressed",
+  x: 4,
+  y: 5,
+  button: "left",
+  buttons: 1,
+  modifiers: 0,
+  clickCount: 1,
+  deltaX: null,
+  deltaY: null,
+  frameDocument: null,
+} as const satisfies BrowserCdpInputCommand;
+const POINTER_BUTTONLESS_PRESS = {
+  ...POINTER_PRESS,
+  button: "none",
+  buttons: 0,
+} as const satisfies BrowserCdpInputCommand;
 const KEY = {
   kind: "cdpDispatchKeyEvent",
   type: "keyDown",
@@ -53,6 +71,10 @@ const KEY = {
   commands: null,
 } as const satisfies BrowserCdpInputCommand;
 const MOUSE_OK: BrowserCdpResult = { kind: "cdpDispatchMouseEvent", ok: true };
+const POINTER_OK: BrowserCdpResult = {
+  kind: "cdpDispatchPointerEvent",
+  ok: true,
+};
 const KEY_OK: BrowserCdpResult = { kind: "cdpDispatchKeyEvent", ok: true };
 const NOT_SENT_KEY: BrowserCdpResult = {
   kind: "cdpDispatchKeyEvent",
@@ -573,6 +595,8 @@ class FocusHarness {
   refuseMouse = false;
   moveOnDelivery = true;
   failEvaluates = 0;
+  /** While set, the tab's focus emulation answers only once it resolves. */
+  focusEmulationGate: Promise<void> | null = null;
   tileFrame: FocusedFrame = TILE_FRAME;
   beforeRealPress: (() => void) | null = null;
   readonly focus: BrowserViewAgentFocus;
@@ -637,7 +661,22 @@ class FocusHarness {
   }
 
   dispatch(command: BrowserCdpInputCommand): Promise<BrowserCdpResult> {
-    return this.focus.dispatchInput(this.entry, this.session, TARGET, command);
+    return this.dispatchChecked(command, () => null);
+  }
+
+  /** `refusal` is read as the input is sent, after any preparation. */
+  dispatchChecked(
+    command: BrowserCdpInputCommand,
+    refusal: () => string | null,
+  ): Promise<BrowserCdpResult> {
+    return this.focus.dispatchInput(
+      this.entry,
+      this.session,
+      TARGET,
+      command,
+      this.session.inputResetCount(),
+      refusal,
+    );
   }
 
   dispatchOn(
@@ -652,7 +691,14 @@ class FocusHarness {
     });
     vi.spyOn(session, "isReady").mockReturnValue(true);
     vi.spyOn(session, "attachment").mockImplementation(() => this.attachment);
-    return this.focus.dispatchInput(entry, session, TARGET, command);
+    return this.focus.dispatchInput(
+      entry,
+      session,
+      TARGET,
+      command,
+      session.inputResetCount(),
+      () => null,
+    );
   }
 
   flush(): void {
@@ -850,6 +896,12 @@ class FocusHarness {
   ): Promise<unknown> {
     if (method === "Page.getFrameTree") {
       return Promise.resolve({ frameTree: { frame: { id: "main-frame" } } });
+    }
+    if (
+      method === "Emulation.setFocusEmulationEnabled" &&
+      this.focusEmulationGate !== null
+    ) {
+      return this.focusEmulationGate.then(() => ({}));
     }
     if (method === "Page.createIsolatedWorld") {
       this.nextContextId += 1;
@@ -1090,7 +1142,10 @@ async function expectTriggeringCharacter(): Promise<void> {
   await pending;
 }
 
-function expectPressBracket(h: FocusHarness): void {
+function expectPressBracket(
+  h: FocusHarness,
+  expectedPress: Record<string, unknown>,
+): void {
   expect(h.inputTrace()).toEqual([
     "app:mousePressed:none:",
     "app:mouseReleased:none:",
@@ -1098,13 +1153,7 @@ function expectPressBracket(h: FocusHarness): void {
     "app:mousePressed:none:",
     "app:mouseReleased:none:",
   ]);
-  expect(h.agentPress()).toEqual({
-    type: "mousePressed",
-    x: 4,
-    y: 5,
-    button: "left",
-    clickCount: 1,
-  });
+  expect(h.agentPress()).toEqual(expectedPress);
   const offView = { x: -1, y: -1, button: "none" };
   expect(h.buttonless("app")).toEqual([
     { type: "mousePressed", ...offView },
@@ -1120,10 +1169,120 @@ function expectPressBracket(h: FocusHarness): void {
 }
 
 describe("BrowserViewAgentFocus", () => {
+  it("refuses input prepared before renewal and sends input issued after it", async () => {
+    const h = new FocusHarness();
+    const lease = h.session.acquire();
+    await lease.ready();
+    h.entryContents.debugger.deferResponse("Page.getFrameTree", undefined);
+    const oldInput = h.dispatch({
+      kind: "cdpInsertText",
+      text: "old-input",
+    });
+    await vi.waitFor(() => {
+      expect(
+        h.commands.some(
+          (command) =>
+            command.page === "agent" && command.method === "Page.getFrameTree",
+        ),
+      ).toBe(true);
+    });
+    expect(
+      h.commands.some(
+        (command) =>
+          command.page === "agent" && command.method === "Input.insertText",
+      ),
+    ).toBe(false);
+
+    h.attachment += 1;
+    h.session.renewAttachment();
+    await lease.ready();
+    await expect(
+      h.dispatch({ kind: "cdpInsertText", text: "new-input" }),
+    ).resolves.toEqual({ kind: "cdpInsertText", ok: true });
+    h.entryContents.debugger.resolveResponse("Page.getFrameTree", undefined, {
+      frameTree: { frame: { id: "main-frame" } },
+    });
+
+    await expect(oldInput).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: {
+        message: "The tab's input was reset before this was sent.",
+      },
+    });
+    expect(
+      h.commands
+        .filter(
+          (command) =>
+            command.page === "agent" && command.method === "Input.insertText",
+        )
+        .map((command) => command.params),
+    ).toEqual([{ text: "new-input" }]);
+    lease.release();
+  });
+
+  it("refuses a pointer event whose page changed while focus was being prepared, and sends the guest nothing", async () => {
+    const h = new FocusHarness();
+    let prepared!: () => void;
+    h.focusEmulationGate = new Promise<void>((resolve) => {
+      prepared = resolve;
+    });
+    let changed = false;
+    const pending = h.dispatchChecked(POINTER_PRESS, () =>
+      changed ? "the page changed" : null,
+    );
+    // Preparation is waiting on the tab's focus emulation.
+    await vi.waitFor(() =>
+      expect(
+        h.matching("agent", "Emulation.setFocusEmulationEnabled"),
+      ).toHaveLength(1),
+    );
+    expect(h.mousePresses("agent")).toBe(0);
+
+    changed = true;
+    prepared();
+
+    await expect(pending).resolves.toEqual({
+      kind: "cdpDispatchPointerEvent",
+      ok: false,
+      error: { kind: "cdp_error", message: "the page changed", code: null },
+    });
+    expect(h.mousePresses("agent")).toBe(0);
+  });
+
+  it("hands desktop focus back after a remote pointer press", async () => {
+    const h = new FocusHarness();
+    await expect(h.dispatch(POINTER_PRESS)).resolves.toEqual(POINTER_OK);
+    expectPressBracket(h, {
+      type: "mousePressed",
+      x: 4,
+      y: 5,
+      button: "left",
+      clickCount: 1,
+      buttons: 1,
+      modifiers: 0,
+    });
+  });
+
+  it("answers a buttonless remote pointer press without sending input", async () => {
+    const h = new FocusHarness();
+    await expect(h.dispatch(POINTER_BUTTONLESS_PRESS)).resolves.toEqual(
+      POINTER_OK,
+    );
+    expect(h.commands).toEqual([]);
+    expect(h.signals).toEqual([]);
+  });
+
   it("drops the marker and lets the hand-back move focus when delivery is inside the send", async () => {
     const h = new FocusHarness();
     await expect(h.dispatch(PRESS)).resolves.toEqual(MOUSE_OK);
-    expectPressBracket(h);
+    expectPressBracket(h, {
+      type: "mousePressed",
+      x: 4,
+      y: 5,
+      button: "left",
+      clickCount: 1,
+    });
   });
 
   it("plays the same own presses when delivery was held behind a lookup", async () => {
@@ -1136,7 +1295,13 @@ describe("BrowserViewAgentFocus", () => {
     h.flush();
     h.releaseMouseAnswers();
     await expect(pending).resolves.toEqual(MOUSE_OK);
-    expectPressBracket(h);
+    expectPressBracket(h, {
+      type: "mousePressed",
+      x: 4,
+      y: 5,
+      button: "left",
+      clickCount: 1,
+    });
   });
 
   it("treats a press after the hand-back as the person's and hands the next press back there", async () => {

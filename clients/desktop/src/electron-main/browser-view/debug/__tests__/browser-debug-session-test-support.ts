@@ -33,6 +33,7 @@ export function commandKey(
 
 export class FakeDebugger implements BrowserViewDebugger {
   attached = false;
+  attachmentGeneration = 0;
   readonly commands: RecordedCommand[] = [];
   readonly responses = new Map<string, unknown>();
   readonly failures = new Map<string, Error>();
@@ -54,6 +55,7 @@ export class FakeDebugger implements BrowserViewDebugger {
 
   attach(_protocolVersion: string): void {
     this.attached = true;
+    this.attachmentGeneration += 1;
   }
 
   detach(): void {
@@ -61,6 +63,7 @@ export class FakeDebugger implements BrowserViewDebugger {
     // detaches we ask for too, so the listener-ordering invariant is only real
     // if the fake does the same.
     this.attached = false;
+    this.attachmentGeneration += 1;
     this.events.emit("detach", {}, "target closed");
   }
 
@@ -132,6 +135,7 @@ export class FakeDebugger implements BrowserViewDebugger {
 
   emitDetach(reason: string): void {
     this.attached = false;
+    this.attachmentGeneration += 1;
     this.events.emit("detach", {}, reason);
   }
 

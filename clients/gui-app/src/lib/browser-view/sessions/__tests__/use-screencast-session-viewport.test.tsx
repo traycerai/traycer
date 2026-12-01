@@ -1,7 +1,10 @@
 import { useState } from "react";
-import { act, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BrowserScreencastClientFrame } from "@traycer/protocol/host/browser/contracts";
+import type {
+  BrowserScreencastClientFrame,
+  BrowserScreencastServerFrame,
+} from "@traycer/protocol/host/browser/contracts";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type {
@@ -44,16 +47,25 @@ function createScreencastClientHarness(id: string): {
     status: StreamConnectionStatus,
     continuity: StreamContinuity,
   ) => void;
+  readonly emitServerFrame: (frame: BrowserScreencastServerFrame) => void;
 } {
   const sentClientFrames: StreamFrameEnvelope[] = [];
   let status: StreamConnectionStatus = "connecting";
   let statusHandler: StatusChangeHandler | null = null;
+  let serverFrameHandler:
+    | ((
+        envelope: StreamFrameEnvelope,
+        binaryPayload: Uint8Array | null,
+      ) => void)
+    | null = null;
   const session: IStreamSession = {
     sendClientFrame(envelope) {
       if (status !== "open") return;
       sentClientFrames.push(envelope);
     },
-    onServerFrame() {},
+    onServerFrame(handler) {
+      serverFrameHandler = handler;
+    },
     onStatusChange(handler) {
       statusHandler = handler;
       handler(status, null, null, null);
@@ -105,6 +117,9 @@ function createScreencastClientHarness(id: string): {
     setContinuityStatus: (next, continuity) => {
       status = next;
       statusHandler?.(next, null, null, continuity);
+    },
+    emitServerFrame: (frame) => {
+      serverFrameHandler?.({ ...frame }, null);
     },
   };
 }
@@ -172,8 +187,17 @@ function Harness(props: {
         {/* eslint-disable-next-line jsx-a11y/media-has-caption -- the video plane's paint surface, not media content. */}
         <video ref={videoRef} />
         <img ref={imageRef} alt="surface" />
-        <button ref={overlayButtonRef} type="button" />
-        <input ref={imeInputRef} />
+        <button
+          ref={overlayButtonRef}
+          type="button"
+          data-testid="overlay"
+          {...session.overlayHandlers}
+        />
+        <input
+          ref={imeInputRef}
+          data-testid="ime-input"
+          {...session.imeHandlers}
+        />
       </div>
     </div>
   );
@@ -191,6 +215,7 @@ const MEASURED_VIEWPORT_FRAME = {
 
 describe("useScreencastSession viewport bridge", () => {
   afterEach(() => {
+    cleanup();
     vi.useRealTimers();
   });
 
@@ -215,6 +240,139 @@ describe("useScreencastSession viewport bridge", () => {
     // handshake it already waited for.
     expect(viewportFrames(harnessA.sentClientFrames)).toEqual([
       { ...MEASURED_VIEWPORT_FRAME },
+    ]);
+  });
+
+  it("releases forwarded keys on window blur and document key-up after focus leaves", () => {
+    vi.useFakeTimers();
+    const harness = createScreencastClientHarness("owed-releases");
+    const view = render(<Harness client={harness.client} />);
+    const input = view.getByTestId("ime-input");
+
+    act(() => {
+      harness.setStatus("open");
+    });
+    act(() => {
+      fireEvent.focus(input);
+    });
+    expect(harness.sentClientFrames).toContainEqual(
+      expect.objectContaining({ kind: "arm", armEpoch: 1 }),
+    );
+    act(() => {
+      harness.emitServerFrame({
+        kind: "armed",
+        hasBinaryPayload: false,
+        armEpoch: 1,
+      });
+    });
+
+    act(() => {
+      fireEvent.keyDown(input, {
+        code: "KeyA",
+        key: "a",
+        ctrlKey: true,
+      });
+      fireEvent.blur(input, { relatedTarget: document.body });
+      fireEvent.keyUp(document.body, {
+        code: "KeyA",
+        key: "a",
+        ctrlKey: true,
+      });
+    });
+    act(() => {
+      fireEvent.keyDown(input, {
+        code: "KeyB",
+        key: "b",
+        ctrlKey: true,
+      });
+      fireEvent.keyUp(input, {
+        code: "KeyB",
+        key: "b",
+        ctrlKey: true,
+      });
+    });
+    act(() => {
+      fireEvent.keyDown(input, {
+        code: "KeyC",
+        key: "c",
+        ctrlKey: true,
+      });
+      fireEvent.blur(window);
+    });
+    act(() => {
+      fireEvent.keyDown(input, { code: "KeyV", key: "v" });
+      fireEvent(
+        input,
+        new InputEvent("input", {
+          bubbles: true,
+          inputType: "insertText",
+          data: "v",
+        }),
+      );
+      fireEvent.keyDown(input, {
+        code: "KeyV",
+        key: "v",
+        ctrlKey: true,
+        repeat: true,
+      });
+      fireEvent.keyUp(input, {
+        code: "KeyV",
+        key: "v",
+        ctrlKey: true,
+      });
+    });
+
+    expect(
+      harness.sentClientFrames.filter(
+        (frame) =>
+          frame.kind === "keyboard" &&
+          frame.type === "keyUp" &&
+          (frame.code === "KeyA" ||
+            frame.code === "KeyB" ||
+            frame.code === "KeyC" ||
+            frame.code === "KeyV"),
+      ),
+    ).toMatchObject([
+      { type: "keyUp", code: "KeyA" },
+      { type: "keyUp", code: "KeyB" },
+      { type: "keyUp", code: "KeyC" },
+      { type: "keyUp", code: "KeyV" },
+    ]);
+  });
+
+  it("releases a key forwarded before the armed render commits", () => {
+    vi.useFakeTimers();
+    const harness = createScreencastClientHarness("release-before-arm-effect");
+    const view = render(<Harness client={harness.client} />);
+    const input = view.getByTestId("ime-input");
+
+    act(() => {
+      harness.setStatus("open");
+    });
+    act(() => {
+      fireEvent.focus(input);
+    });
+    // One batch: the grant, a forwarded key and its release outside the
+    // tab's input all run before the armed render's effects.
+    act(() => {
+      harness.emitServerFrame({
+        kind: "armed",
+        hasBinaryPayload: false,
+        armEpoch: 1,
+      });
+      fireEvent.keyDown(input, { code: "Enter", key: "Enter" });
+      fireEvent.keyUp(document.body, { code: "Enter", key: "Enter" });
+      fireEvent.keyDown(input, { code: "Tab", key: "Tab" });
+      fireEvent.blur(window);
+    });
+
+    expect(
+      harness.sentClientFrames.filter(
+        (frame) => frame.kind === "keyboard" && frame.type === "keyUp",
+      ),
+    ).toMatchObject([
+      { type: "keyUp", code: "Enter" },
+      { type: "keyUp", code: "Tab" },
     ]);
   });
 

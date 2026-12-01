@@ -1,4 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  BROWSER_DIALOG_MESSAGE_MAX_CHARS,
+  BROWSER_DIALOG_URL_MAX_CHARS,
+  NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+  NATIVE_POINTER_VIEW_CHANGED_MESSAGE,
+  browserSessionsServerFrameSchema,
+} from "@traycer/protocol/host/browser/contracts";
 import type {
   BrowserCdpResult,
   BrowserSessionsClientFrame,
@@ -11,9 +18,28 @@ import type {
 } from "@traycer-clients/shared/platform/browser-view";
 import {
   createElectronTabs,
+  type BrowserSessionsNativeCapturePort,
   type BrowserSessionsTabPort,
+  type ElectronTabsNativeCapture,
   type ElectronTabs,
 } from "../browser-sessions-electron-tabs";
+import type {
+  NativeCaptureSource,
+  NativeCaptureSourceSink,
+} from "../../browser-view/capture/native-capture-source";
+import type { BrowserViewElectronTabCdpDispatch } from "../../browser-view/browser-view-port";
+import type {
+  BrowserViewNativeDialogEvent,
+  BrowserViewNativeTakeover,
+} from "../../browser-view/manager/browser-view-native-capture";
+import type {
+  NativeCaptureStart,
+  NativeCaptureStream,
+  NativeCaptureStreamHandlers,
+} from "../native-capture/native-capture-coordinator";
+import { openNativeCaptureStream } from "../native-capture/native-capture-stream";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import { NATIVE_CAPTURE_OPEN_METHOD } from "@traycer/protocol/host/browser/native-capture";
 import { createTabRecorder } from "./browser-sessions-stream-fixture";
 
 vi.mock("../../app/logger", () => ({
@@ -85,6 +111,21 @@ interface Harness {
   readonly electronTabs: ElectronTabs;
 }
 
+interface NativeCaptureHarness extends Harness {
+  readonly sinks: NativeCaptureSourceSink[];
+  readonly starts: NativeCaptureStart[];
+  readonly streamHandlers: NativeCaptureStreamHandlers[];
+  readonly closes: number[];
+  readonly inputResets: BrowserViewNativeTabCapability[];
+  readonly openCaptureStream: (index: number | undefined) => void;
+  readonly emitDialog: (event: BrowserViewNativeDialogEvent) => void;
+  readonly emitTakeover: (event: BrowserViewNativeTakeover) => void;
+  /** What the capture source answers for its settled navigation generation. */
+  readonly setSettled: (generation: number | null) => void;
+  /** What the capture source answers for its newest frame's view. */
+  readonly setNewestView: (generation: number | null) => void;
+}
+
 function setup(
   tabs: BrowserSessionsTabPort,
   connectionId: () => string | null,
@@ -101,9 +142,121 @@ function setup(
     onTabBound: (capability) => bound.push(capability),
     onTabReleased: (capability) => released.push(capability),
     onDemandChanged: () => undefined,
+    nativeCapture: null,
   });
   activeElectronTabs.add(electronTabs);
   return { sent, bound, released, electronTabs };
+}
+
+function setupWithNativeCapture(
+  tabs: BrowserSessionsTabPort,
+  connectionId: () => string | null,
+  available: () => boolean,
+  subscribeCaptureStream:
+    | ((
+        start: NativeCaptureStart,
+        handlers: NativeCaptureStreamHandlers,
+      ) => NativeCaptureStream)
+    | undefined,
+): NativeCaptureHarness {
+  const sent: BrowserSessionsClientFrame[] = [];
+  const bound: BrowserViewNativeTabCapability[] = [];
+  const released: BrowserViewNativeTabCapability[] = [];
+  const sinks: NativeCaptureSourceSink[] = [];
+  const starts: NativeCaptureStart[] = [];
+  const streamHandlers: NativeCaptureStreamHandlers[] = [];
+  const closes: number[] = [];
+  const inputResets: BrowserViewNativeTabCapability[] = [];
+  const dialogListeners = new Set<
+    (event: BrowserViewNativeDialogEvent) => void
+  >();
+  const takeoverListeners = new Set<
+    (event: BrowserViewNativeTakeover) => void
+  >();
+  let settled: number | null = 0;
+  let newestView: number | null = 0;
+  const source: NativeCaptureSource = {
+    start: (_params, sink) => {
+      sinks.push(sink);
+    },
+    configure: () => undefined,
+    stop: () => undefined,
+    settledNavigationGeneration: () => settled,
+    newestViewGeneration: () => newestView,
+  };
+  const port: BrowserSessionsNativeCapturePort = {
+    createNativeCaptureSource: () => source,
+    onNativeTabDialog: (listener) => {
+      dialogListeners.add(listener);
+      return () => {
+        dialogListeners.delete(listener);
+      };
+    },
+    onNativeTabTakeover: (listener) => {
+      takeoverListeners.add(listener);
+      return () => {
+        takeoverListeners.delete(listener);
+      };
+    },
+    setNativeTabDialogOwner: () => undefined,
+    answerNativeTabDialog: () => false,
+    resetNativeTabInput: (capability) => inputResets.push(capability),
+  };
+  const electronTabs = createElectronTabs({
+    hostId: "host-1",
+    windowId: "window-1",
+    tabs,
+    connectionId,
+    sendFrame: (frame) => sent.push(frame),
+    onTabBound: (capability) => bound.push(capability),
+    onTabReleased: (capability) => released.push(capability),
+    onDemandChanged: () => undefined,
+    nativeCapture: {
+      available,
+      port,
+      openStream: (start, handlers: NativeCaptureStreamHandlers) => {
+        starts.push(start);
+        streamHandlers.push(handlers);
+        if (subscribeCaptureStream !== undefined) {
+          return subscribeCaptureStream(start, handlers);
+        }
+        return {
+          sendFrame: () => undefined,
+          sendDrawState: () => undefined,
+          close: () => {
+            closes.push(start.captureGeneration);
+          },
+        };
+      },
+    },
+  });
+  activeElectronTabs.add(electronTabs);
+  return {
+    sent,
+    bound,
+    released,
+    electronTabs,
+    sinks,
+    starts,
+    streamHandlers,
+    closes,
+    inputResets,
+    openCaptureStream: (index) => {
+      streamHandlers[index ?? streamHandlers.length - 1]?.onOpened();
+    },
+    emitDialog: (event) => {
+      for (const listener of dialogListeners) listener(event);
+    },
+    emitTakeover: (event) => {
+      for (const listener of takeoverListeners) listener(event);
+    },
+    setSettled: (generation) => {
+      settled = generation;
+    },
+    setNewestView: (generation) => {
+      newestView = generation;
+    },
+  };
 }
 
 function provisionedFrames(
@@ -116,6 +269,258 @@ describe("createElectronTabs", () => {
   afterEach(() => {
     for (const tabs of activeElectronTabs) tabs.dispose();
     activeElectronTabs.clear();
+  });
+
+  it("declares an available binding, rejects an unaccepted start, and releases an accepted capture on tab release", async () => {
+    const recorder = createTabRecorder();
+    const h = setupWithNativeCapture(
+      recorder.port,
+      () => "connection-1",
+      () => true,
+      undefined,
+    );
+    h.electronTabs.handleFrame(CREATE);
+    await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
+    const provisioned = h.sent.find(
+      (frame) => frame.kind === "electronTabProvisioned",
+    );
+    expect(provisioned?.kind).toBe("electronTabProvisioned");
+    const capability = h.sent.find(
+      (frame) => frame.kind === "nativeCaptureBindingCapability",
+    );
+    expect(capability?.kind).toBe("nativeCaptureBindingCapability");
+    expect(
+      h.sent.findIndex((frame) => frame.kind === "electronTabProvisioned"),
+    ).toBeLessThan(
+      h.sent.findIndex(
+        (frame) => frame.kind === "nativeCaptureBindingCapability",
+      ),
+    );
+
+    const startFrame: Extract<
+      BrowserSessionsServerFrame,
+      { readonly kind: "startNativeCapture" }
+    > = {
+      kind: "startNativeCapture",
+      hasBinaryPayload: false,
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      captureGeneration: 1,
+      captureToken: "capture-token-0001",
+      format: "jpeg",
+      quality: 80,
+      maxFramesPerSecond: 30,
+      maxWidth: 800,
+      maxHeight: 600,
+    };
+    h.electronTabs.handleFrame(startFrame);
+    expect(h.sent.at(-1)).toEqual({
+      kind: "nativeCaptureStopped",
+      hasBinaryPayload: false,
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      captureGeneration: 1,
+      reason: "guest_gone",
+    });
+
+    h.electronTabs.handleFrame(acceptedFrame("registration-1"));
+    const key: BrowserViewNativeTabCapability = {
+      hostId: "host-1",
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+    };
+    h.emitDialog({
+      kind: "opened",
+      key,
+      dialog: {
+        dialogId: "dialog-1",
+        type: "confirm",
+        message: "m".repeat(BROWSER_DIALOG_MESSAGE_MAX_CHARS + 1),
+        url: "https://example.test/".repeat(BROWSER_DIALOG_URL_MAX_CHARS),
+      },
+    });
+    const opened = h.sent.at(-1);
+    expect(opened).toMatchObject({
+      kind: "electronDialogOpened",
+      message: "m".repeat(BROWSER_DIALOG_MESSAGE_MAX_CHARS),
+      defaultPrompt: "",
+    });
+    if (opened?.kind !== "electronDialogOpened")
+      throw new Error("expected an opened dialog");
+    expect(opened.url).toHaveLength(BROWSER_DIALOG_URL_MAX_CHARS);
+    h.emitDialog({
+      kind: "closed",
+      key,
+      dialogId: "dialog-1",
+      accepted: true,
+      answeredBy: "desktop",
+    });
+    expect(h.sent.at(-1)).toMatchObject({
+      kind: "electronDialogClosed",
+      answeredBy: "desktop",
+      accepted: true,
+    });
+    h.emitTakeover({ key, trigger: "pointer" });
+    expect(h.sent.some((frame) => frame.kind === "electronTabTakeover")).toBe(
+      false,
+    );
+    h.electronTabs.handleFrame({
+      ...startFrame,
+      captureGeneration: 2,
+      captureToken: "capture-token-0002",
+    });
+    expect(h.starts).toHaveLength(1);
+    expect(h.sinks).toHaveLength(0);
+    h.openCaptureStream(undefined);
+    expect(h.sinks).toHaveLength(1);
+    h.emitTakeover({ key, trigger: "keyboard" });
+    expect(h.sent.at(-1)).toEqual({
+      kind: "electronTabTakeover",
+      hasBinaryPayload: false,
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      trigger: "keyboard",
+    });
+    h.electronTabs.handleFrame({
+      kind: "releaseElectronTab",
+      hasBinaryPayload: false,
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+    });
+    await vi.waitFor(() =>
+      expect(h.sent.at(-1)).toMatchObject({
+        kind: "nativeCaptureStopped",
+        reason: "guest_gone",
+        captureGeneration: 2,
+      }),
+    );
+    expect(h.closes).toEqual([2]);
+  });
+
+  it("ignores a resetNativeInput for a stale registration", async () => {
+    const recorder = createTabRecorder();
+    const h = setupWithNativeCapture(
+      recorder.port,
+      () => "connection-1",
+      () => true,
+      undefined,
+    );
+    h.electronTabs.handleFrame(CREATE);
+    await vi.waitFor(() =>
+      expect(
+        h.sent.some((frame) => frame.kind === "nativeCaptureBindingCapability"),
+      ).toBe(true),
+    );
+    h.electronTabs.handleFrame(acceptedFrame("registration-1"));
+    const currentReset = {
+      kind: "resetNativeInput",
+      hasBinaryPayload: false,
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+    } satisfies BrowserSessionsServerFrame;
+    const staleReset = {
+      ...currentReset,
+      registrationId: "stale-registration",
+    } satisfies BrowserSessionsServerFrame;
+
+    h.electronTabs.handleFrame(currentReset);
+    h.electronTabs.handleFrame(staleReset);
+
+    expect(h.inputResets).toEqual([
+      {
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: "tab-1",
+        registrationId: "registration-1",
+      },
+    ]);
+  });
+
+  it("opens each capture generation on a separate socket with its own token", async () => {
+    const recorder = createTabRecorder();
+    const streamClient = new FakeStreamClient(false);
+    const browserSessionsSocket = streamClient.subscribe("browser.sessions", {
+      sessionId: "session-1",
+    });
+    const h = setupWithNativeCapture(
+      recorder.port,
+      () => "connection-1",
+      () => true,
+      (start, handlers) =>
+        openNativeCaptureStream(streamClient, start, handlers),
+    );
+    browserSessionsSocket.onServerFrame((envelope) => {
+      const parsed = browserSessionsServerFrameSchema.safeParse(envelope);
+      if (parsed.success && parsed.data.kind === "startNativeCapture") {
+        h.electronTabs.handleFrame(parsed.data);
+      }
+    });
+    h.electronTabs.handleFrame(CREATE);
+    await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
+    h.electronTabs.handleFrame(acceptedFrame("registration-1"));
+
+    const firstStart: Extract<
+      BrowserSessionsServerFrame,
+      { readonly kind: "startNativeCapture" }
+    > = {
+      kind: "startNativeCapture",
+      hasBinaryPayload: false,
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      captureGeneration: 1,
+      captureToken: "capture-token-fixture-0001",
+      format: "jpeg",
+      quality: 80,
+      maxFramesPerSecond: 30,
+      maxWidth: 800,
+      maxHeight: 600,
+    };
+    browserSessionsSocket.emit(firstStart, null);
+
+    const secondStart = {
+      ...firstStart,
+      captureGeneration: 2,
+      captureToken: "capture-token-fixture-0002",
+    };
+    browserSessionsSocket.emit(secondStart, null);
+
+    expect(streamClient.subscribes).toEqual([
+      {
+        method: "browser.sessions",
+        params: { sessionId: "session-1" },
+      },
+      {
+        method: NATIVE_CAPTURE_OPEN_METHOD,
+        params: {
+          sessionId: "session-1",
+          tabId: "tab-1",
+          registrationId: "registration-1",
+          captureGeneration: 1,
+          captureToken: "capture-token-fixture-0001",
+        },
+      },
+      {
+        method: NATIVE_CAPTURE_OPEN_METHOD,
+        params: {
+          sessionId: "session-1",
+          tabId: "tab-1",
+          registrationId: "registration-1",
+          captureGeneration: 2,
+          captureToken: "capture-token-fixture-0002",
+        },
+      },
+    ]);
+    expect(streamClient.sessions).toHaveLength(3);
+    expect(streamClient.sessions[1]).not.toBe(browserSessionsSocket);
+    expect(streamClient.sessions[2]).not.toBe(browserSessionsSocket);
+    expect(streamClient.sessions[2]).not.toBe(streamClient.sessions[1]);
   });
 
   it("reads connectionId at frame-arrival time, not at construction", async () => {
@@ -744,6 +1149,186 @@ describe("createElectronTabs", () => {
         },
       },
     ]);
+  });
+
+  it("lets an aimed pointer event go only while its capture still shows the document and view its frame named, read at the send", async () => {
+    const recorder = createTabRecorder();
+    const inputs: BrowserViewElectronTabCdpDispatch[] = [];
+    const h = setupWithNativeCapture(
+      {
+        ...recorder.port,
+        dispatchElectronTabCdp: (input) => {
+          inputs.push(input);
+          return Promise.resolve({ kind: "cdpDispatchPointerEvent", ok: true });
+        },
+      },
+      () => "connection-1",
+      () => true,
+      undefined,
+    );
+    h.electronTabs.handleFrame(CREATE);
+    await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
+    h.electronTabs.handleFrame(acceptedFrame("registration-1"));
+    h.electronTabs.handleFrame({
+      kind: "startNativeCapture",
+      hasBinaryPayload: false,
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      captureGeneration: 4,
+      captureToken: "capture-token-0004",
+      format: "jpeg",
+      quality: 80,
+      maxFramesPerSecond: 30,
+      maxWidth: 800,
+      maxHeight: 600,
+    });
+    expect(h.starts).toHaveLength(1);
+    h.setSettled(7);
+    h.setNewestView(2);
+    const pointer = (
+      requestId: string,
+      frameDocument: {
+        captureGeneration: number;
+        navigationGeneration: number;
+        viewGeneration: number | null;
+      } | null,
+    ): CdpRequestFrame => ({
+      kind: "cdpRequest",
+      hasBinaryPayload: false,
+      requestId,
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      target: { kind: "root" },
+      command: {
+        kind: "cdpDispatchPointerEvent",
+        type: "mousePressed",
+        x: 1,
+        y: 2,
+        button: "left",
+        buttons: 1,
+        modifiers: 0,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+        frameDocument,
+      },
+    });
+    h.electronTabs.handleFrame(
+      pointer("cdp-1", {
+        captureGeneration: 4,
+        navigationGeneration: 7,
+        viewGeneration: null,
+      }),
+    );
+    h.electronTabs.handleFrame(
+      pointer("cdp-2", {
+        captureGeneration: 3,
+        navigationGeneration: 7,
+        viewGeneration: null,
+      }),
+    );
+    h.electronTabs.handleFrame(pointer("cdp-3", null));
+    h.electronTabs.handleFrame(
+      pointer("cdp-4", {
+        captureGeneration: 4,
+        navigationGeneration: 7,
+        viewGeneration: 2,
+      }),
+    );
+    await vi.waitFor(() => expect(inputs).toHaveLength(4));
+    const [aimed, earlierCapture, unaimed, aimedAtView] = inputs.map(
+      (input) => input.refusal,
+    );
+    if (
+      aimed === undefined ||
+      earlierCapture === undefined ||
+      unaimed === undefined ||
+      aimedAtView === undefined
+    ) {
+      throw new Error("expected four dispatches");
+    }
+    expect(aimed()).toBeNull();
+    expect(earlierCapture()).toBe(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    expect(unaimed()).toBeNull();
+    expect(aimedAtView()).toBeNull();
+
+    // The page scrolls in place after the request arrived: only a press that
+    // named a view is refused, and the send reads it then.
+    h.setNewestView(3);
+    expect(aimedAtView()).toBe(NATIVE_POINTER_VIEW_CHANGED_MESSAGE);
+    expect(aimed()).toBeNull();
+    h.setNewestView(null);
+    expect(aimedAtView()).toBe(NATIVE_POINTER_VIEW_CHANGED_MESSAGE);
+    h.setNewestView(2);
+    expect(aimedAtView()).toBeNull();
+    // A changed document is named as such, whatever the view.
+    h.setSettled(8);
+    expect(aimedAtView()).toBe(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    h.setSettled(7);
+
+    // The page moves on after the request arrived: the send reads it then.
+    h.setSettled(null);
+    expect(aimed()).toBe(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    h.setSettled(8);
+    expect(aimed()).toBe(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    h.setSettled(7);
+    expect(aimed()).toBeNull();
+
+    h.electronTabs.handleFrame({
+      kind: "stopNativeCapture",
+      hasBinaryPayload: false,
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      captureGeneration: 4,
+    });
+    expect(aimed()).toBe(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    expect(unaimed()).toBeNull();
+  });
+
+  it("refuses an aimed pointer event on a desktop that cannot capture", async () => {
+    const recorder = createTabRecorder();
+    const inputs: BrowserViewElectronTabCdpDispatch[] = [];
+    const { sent, electronTabs } = setup(
+      {
+        ...recorder.port,
+        dispatchElectronTabCdp: (input) => {
+          inputs.push(input);
+          return Promise.resolve({ kind: "cdpDispatchPointerEvent", ok: true });
+        },
+      },
+      () => "connection-1",
+    );
+    electronTabs.handleFrame(CREATE);
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    electronTabs.handleFrame({
+      kind: "cdpRequest",
+      hasBinaryPayload: false,
+      requestId: "cdp-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      target: { kind: "root" },
+      command: {
+        kind: "cdpDispatchPointerEvent",
+        type: "mouseMoved",
+        x: 1,
+        y: 2,
+        button: null,
+        buttons: 0,
+        modifiers: 0,
+        clickCount: null,
+        deltaX: null,
+        deltaY: null,
+        frameDocument: {
+          captureGeneration: 1,
+          navigationGeneration: 0,
+          viewGeneration: null,
+        },
+      },
+    });
+    await vi.waitFor(() => expect(inputs).toHaveLength(1));
+    expect(inputs[0]?.refusal()).toBe(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
   });
 
   it("drops a CDP result that resolves after the connection generation has moved on", async () => {

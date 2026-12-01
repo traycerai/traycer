@@ -36,13 +36,13 @@ function identity(registrationId: string): BrowserViewNativeIdentity {
   };
 }
 
-function mouseDown(): MouseInputEvent {
+function mouseDown(button: string): MouseInputEvent {
   const mouse: MouseInputEvent = { type: "mouseDown", x: 1, y: 2 };
-  Reflect.set(mouse, "button", "left");
+  Reflect.set(mouse, "button", button);
   return mouse;
 }
 
-function deliver(contents: FakeWebContents): number {
+function deliver(contents: FakeWebContents, mouse: MouseInputEvent): number {
   let prevented = 0;
   contents.emit(
     "before-mouse-event",
@@ -51,70 +51,87 @@ function deliver(contents: FakeWebContents): number {
         prevented += 1;
       },
     },
-    mouseDown(),
+    mouse,
   );
   return prevented;
 }
 
+function createHarness() {
+  const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
+  const send = (): boolean => false;
+  const debugSessions = new BrowserViewDebugSessions({
+    onDetached: () => undefined,
+    isOnScreen: () => false,
+  });
+  const agentFocus = new BrowserViewAgentFocus({
+    entries,
+    debugSessions,
+    getWindow: () => null,
+    send,
+  });
+  const observed: string[] = [];
+  const navigations: string[] = [];
+  const factory = new BrowserViewEntryFactory({
+    entries,
+    annotations: new BrowserViewAnnotationHost({
+      entries,
+      send,
+      debugSessions,
+      drawHolds: new BrowserViewDrawHolds(send),
+    }),
+    find: new BrowserViewFind({ entries, send }),
+    popups: new BrowserViewPopups({
+      createPopupWindowOptions: () => ({}),
+      createPopupWindow: () => {
+        throw new Error("popup windows are not created in this test");
+      },
+      registerPopupWebContents: () => undefined,
+      send,
+    }),
+    chords: new BrowserViewChords({
+      getWindow: () => null,
+      hostPlatform: "darwin",
+      send,
+    }),
+    observePrimaryProfileOrigin: () => undefined,
+    setStatus: () => undefined,
+    emitStatus: () => undefined,
+    requestZoom: () => undefined,
+    refreshViewport: () => undefined,
+    agentFocus,
+    emitFocus: () => undefined,
+    closeEntry: () => undefined,
+    observeDesktopInput: (_entry, trigger) => observed.push(trigger),
+    observeNavigation: (_entry, event) => navigations.push(event),
+  });
+  const contents = new FakeWebContents();
+  factory.createFromWebContents(
+    "https://example.test",
+    identity("agent"),
+    "primary",
+    contents,
+  );
+  return { agentFocus, contents, observed, navigations };
+}
+
 describe("BrowserViewEntryFactory", () => {
   it("calls preventDefault exactly when handleGuestMouse drops the press", () => {
-    const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
-    const send = (): boolean => false;
-    const debugSessions = new BrowserViewDebugSessions({
-      onDetached: () => undefined,
-      isOnScreen: () => false,
-    });
-    const agentFocus = new BrowserViewAgentFocus({
-      entries,
-      debugSessions,
-      getWindow: () => null,
-      send,
-    });
-    const factory = new BrowserViewEntryFactory({
-      entries,
-      annotations: new BrowserViewAnnotationHost({
-        entries,
-        send,
-        debugSessions,
-        drawHolds: new BrowserViewDrawHolds(send),
-      }),
-      find: new BrowserViewFind({ entries, send }),
-      popups: new BrowserViewPopups({
-        createPopupWindowOptions: () => ({}),
-        createPopupWindow: () => {
-          throw new Error("popup windows are not created in this test");
-        },
-        registerPopupWebContents: () => undefined,
-        send,
-      }),
-      chords: new BrowserViewChords({
-        getWindow: () => null,
-        hostPlatform: "darwin",
-        send,
-      }),
-      observePrimaryProfileOrigin: () => undefined,
-      setStatus: () => undefined,
-      emitStatus: () => undefined,
-      requestZoom: () => undefined,
-      refreshViewport: () => undefined,
-      agentFocus,
-      emitFocus: () => undefined,
-      closeEntry: () => undefined,
-    });
-    const contents = new FakeWebContents();
-    factory.createFromWebContents(
-      "https://example.test",
-      identity("agent"),
-      "primary",
-      contents,
-    );
+    const { agentFocus, contents, observed } = createHarness();
     const handleGuestMouse = vi.spyOn(agentFocus, "handleGuestMouse");
     handleGuestMouse.mockReturnValueOnce(true);
     handleGuestMouse.mockReturnValueOnce(false);
 
-    expect(deliver(contents)).toBe(1);
-    expect(deliver(contents)).toBe(0);
+    expect(deliver(contents, mouseDown("left"))).toBe(1);
+    expect(deliver(contents, mouseDown("left"))).toBe(0);
     expect(handleGuestMouse).toHaveBeenCalledTimes(2);
+    expect(observed).toEqual(["pointer"]);
+  });
+
+  it("does not observe a buttonless press as desktop input", () => {
+    const { contents, observed } = createHarness();
+
+    expect(deliver(contents, mouseDown("none"))).toBe(0);
+    expect(observed).toEqual([]);
   });
 
   it("reports a guest frame navigation, and skips an in-place start", () => {
@@ -161,6 +178,8 @@ describe("BrowserViewEntryFactory", () => {
       agentFocus,
       emitFocus: () => undefined,
       closeEntry: () => undefined,
+      observeDesktopInput: () => undefined,
+      observeNavigation: () => undefined,
     });
     const contents = new FakeWebContents();
     const entry = factory.createFromWebContents(
@@ -243,5 +262,56 @@ describe("BrowserViewEntryFactory", () => {
       [entry, { processId: 8, routingId: 9 }],
     ]);
     expect(loadingStopped.mock.calls).toEqual([[entry]]);
+  });
+
+  it("reports the top frame's cross-document starts, reloads and commits for its captures, and nothing for a hash change or a subframe", () => {
+    const { contents, navigations } = createHarness();
+    const url = "https://example.test/";
+    // A hash change: a same-document start, then an in-page commit.
+    contents.emit("did-start-navigation", {}, `${url}#b`, true, true, 1, 2);
+    contents.emit("did-navigate-in-page", {}, `${url}#b`, true, 1, 2);
+    // A subframe changing documents.
+    contents.emit("did-start-navigation", {}, url, false, false, 3, 4);
+    contents.emit("did-frame-navigate", {}, url, 200, "OK", false, 3, 4);
+    contents.emit(
+      "did-fail-provisional-load",
+      {},
+      -105,
+      "name not resolved",
+      url,
+      false,
+      3,
+      4,
+    );
+    expect(navigations).toEqual([]);
+
+    // A navigation, then a reload of the same URL.
+    for (let load = 0; load < 2; load += 1) {
+      contents.emit("did-start-navigation", {}, url, false, true, 1, 2);
+      contents.emit("did-frame-navigate", {}, url, 200, "OK", true, 1, 2);
+      contents.emit("did-stop-loading");
+    }
+    // An error page committing.
+    contents.emit("did-start-navigation", {}, url, false, true, 1, 2);
+    contents.emit(
+      "did-fail-provisional-load",
+      {},
+      -105,
+      "name not resolved",
+      url,
+      true,
+      1,
+      2,
+    );
+    expect(navigations).toEqual([
+      "start",
+      "commit",
+      "stop",
+      "start",
+      "commit",
+      "stop",
+      "start",
+      "commit",
+    ]);
   });
 });

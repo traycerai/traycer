@@ -15,6 +15,13 @@ vi.mock("../../app/logger", () => ({
 
 const ROOT_TARGET = { kind: "root" } as const;
 const ROOT_FRAME_ID = "root-frame";
+const DEVICE_METRICS = {
+  kind: "cdpSetDeviceMetricsOverride",
+  width: 390,
+  height: 844,
+  deviceScaleFactor: 2,
+  mobile: true,
+} as const;
 
 async function recordRootFrame(
   harness: BrowserDebugSessionHarness,
@@ -144,6 +151,43 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     browserDebugger.resolveResponse("Page.enable", undefined, {});
   });
 
+  it("lets a remote capture's own session end without failing an agent's frame-tree read", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+    const frameTree = browserDebugger.responses.get("Page.getFrameTree");
+    browserDebugger.deferResponse("Page.getFrameTree", undefined);
+    const read = harness.session.dispatch(ROOT_TARGET, {
+      kind: "cdpGetFrameTree",
+    });
+    await vi.waitFor(() =>
+      expect(
+        browserDebugger.commands.filter(
+          (command) => command.method === "Page.getFrameTree",
+        ),
+      ).toHaveLength(2),
+    );
+
+    harness.session.claimSession("capture-1");
+    browserDebugger.emitMessage(
+      "Page.frameNavigated",
+      { frame: { id: ROOT_FRAME_ID, url: "https://example.com/next" } },
+      "capture-1",
+    );
+    browserDebugger.emitMessage(
+      "Target.detachedFromTarget",
+      { sessionId: "capture-1" },
+      undefined,
+    );
+    browserDebugger.resolveResponse("Page.getFrameTree", undefined, frameTree);
+
+    await expect(read).resolves.toMatchObject({
+      kind: "cdpGetFrameTree",
+      ok: true,
+    });
+  });
+
   it("fails a command whose route changed while around waited, without sending it", async () => {
     const harness = createHarness();
     const browserDebugger = harness.webContents.debugger;
@@ -159,11 +203,13 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     const pending = harness.session.dispatchAround(
       ROOT_TARGET,
       { kind: "cdpInsertText", text: "stale" },
+      harness.session.inputResetCount(),
       async (send) => {
         entered();
         await gate;
         return send();
       },
+      () => null,
     );
     await enteredGate;
     browserDebugger.emitDetach("target closed");
@@ -183,6 +229,279 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
         (command) => command.method === "Input.insertText",
       ),
     ).toBe(false);
+  });
+
+  it("refuses a command its sender refuses by the time around sends it, and sends nothing", async () => {
+    const harness = createHarness();
+    await harness.session.acquire().ready();
+    const browserDebugger = harness.webContents.debugger;
+    let entered!: () => void;
+    const enteredGate = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let refusal: string | null = null;
+    const pending = harness.session.dispatchAround(
+      ROOT_TARGET,
+      {
+        kind: "cdpDispatchPointerEvent",
+        type: "mousePressed",
+        x: 1,
+        y: 2,
+        button: "left",
+        buttons: 1,
+        modifiers: 0,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+        frameDocument: {
+          captureGeneration: 1,
+          navigationGeneration: 2,
+          viewGeneration: null,
+        },
+      },
+      harness.session.inputResetCount(),
+      async (send) => {
+        entered();
+        await gate;
+        return send();
+      },
+      () => refusal,
+    );
+    await enteredGate;
+
+    refusal = "the page changed";
+    release();
+
+    await expect(pending).resolves.toEqual({
+      kind: "cdpDispatchPointerEvent",
+      ok: false,
+      error: { kind: "cdp_error", message: "the page changed", code: null },
+    });
+    expect(
+      browserDebugger.commands.some(
+        (command) => command.method === "Input.dispatchMouseEvent",
+      ),
+    ).toBe(false);
+  });
+
+  it("refuses input reset during around before sending the command", async () => {
+    const harness = createHarness();
+    vi.spyOn(harness.session, "isReady").mockReturnValue(true);
+    const browserDebugger = harness.webContents.debugger;
+    let entered!: () => void;
+    const enteredGate = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const pending = harness.session.dispatchAround(
+      ROOT_TARGET,
+      { kind: "cdpInsertText", text: "stale-input" },
+      harness.session.inputResetCount(),
+      async (send) => {
+        entered();
+        await gate;
+        return send();
+      },
+      () => null,
+    );
+    await enteredGate;
+
+    harness.session.renewAttachment();
+    release();
+
+    await expect(pending).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: {
+        kind: "not_attached",
+        message: "The tab's input was reset before this was sent.",
+      },
+    });
+    expect(
+      browserDebugger.commands.some(
+        (command) => command.method === "Input.insertText",
+      ),
+    ).toBe(false);
+  });
+
+  it("replays a root device metrics override after attachment renewal", async () => {
+    const harness = createHarness();
+    const lease = harness.session.acquire();
+    await lease.ready();
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS),
+    ).resolves.toEqual({ kind: "cdpSetDeviceMetricsOverride", ok: true });
+    const renewalStart = harness.webContents.debugger.commands.length;
+
+    harness.session.renewAttachment();
+    await lease.ready();
+
+    expect(
+      harness.webContents.debugger.commands
+        .slice(renewalStart)
+        .filter(
+          (command) => command.method === "Emulation.setDeviceMetricsOverride",
+        ),
+    ).toEqual([
+      {
+        method: "Emulation.setDeviceMetricsOverride",
+        params: {
+          width: 390,
+          height: 844,
+          deviceScaleFactor: 2,
+          mobile: true,
+        },
+        sessionId: undefined,
+      },
+    ]);
+    lease.release();
+  });
+
+  it("does not replay an override cleared while detached", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    await harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
+    const afterOverride = browserDebugger.commands.length;
+    browserDebugger.emitDetach("target closed");
+
+    await expect(harness.session.clearDeviceMetricsOverride()).resolves.toBe(
+      false,
+    );
+    harness.session.renewAttachment();
+    await lease.ready();
+
+    expect(
+      browserDebugger.commands
+        .slice(afterOverride)
+        .some(
+          (command) => command.method === "Emulation.setDeviceMetricsOverride",
+        ),
+    ).toBe(false);
+    lease.release();
+  });
+
+  it("sends and awaits a clear after replay while enable is pending", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    await harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
+    const renewalStart = browserDebugger.commands.length;
+    browserDebugger.deferResponse("Page.enable", undefined);
+    browserDebugger.deferResponse(
+      "Emulation.clearDeviceMetricsOverride",
+      undefined,
+    );
+
+    harness.session.renewAttachment();
+    let enableSettled = false;
+    const enabling = lease.ready().then(() => {
+      enableSettled = true;
+    });
+    expect(
+      browserDebugger.commands
+        .slice(renewalStart)
+        .some((command) => command.method === "Page.enable"),
+    ).toBe(true);
+
+    let clearSettled = false;
+    const clearing = harness.session
+      .clearDeviceMetricsOverride()
+      .then((sent) => {
+        clearSettled = true;
+        return sent;
+      });
+    const renewedCommands = browserDebugger.commands.slice(renewalStart);
+    const replayIndex = renewedCommands.findIndex(
+      (command) => command.method === "Emulation.setDeviceMetricsOverride",
+    );
+    const clearIndex = renewedCommands.findIndex(
+      (command) => command.method === "Emulation.clearDeviceMetricsOverride",
+    );
+    expect(replayIndex).toBeGreaterThanOrEqual(0);
+    expect(clearIndex).toBeGreaterThan(replayIndex);
+    expect(clearSettled).toBe(false);
+    expect(enableSettled).toBe(false);
+
+    browserDebugger.resolveResponse(
+      "Emulation.clearDeviceMetricsOverride",
+      undefined,
+      {},
+    );
+    await expect(clearing).resolves.toBe(true);
+    expect(clearSettled).toBe(true);
+    expect(enableSettled).toBe(false);
+    browserDebugger.resolveResponse("Page.enable", undefined, {});
+    await enabling;
+    expect(enableSettled).toBe(true);
+    lease.release();
+  });
+
+  it("clears metrics on a bare attachment after a sibling enable command fails", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    await harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
+    const bareLease = harness.session.acquireBare();
+    await bareLease.ready();
+    browserDebugger.failures.set(
+      "Runtime.enable",
+      new Error("Runtime enable failed"),
+    );
+    const renewalStart = browserDebugger.commands.length;
+
+    harness.session.renewAttachment();
+
+    await expect(lease.ready()).rejects.toThrow("Runtime enable failed");
+    expect(browserDebugger.isAttached()).toBe(true);
+    await expect(harness.session.clearDeviceMetricsOverride()).resolves.toBe(
+      true,
+    );
+    expect(
+      browserDebugger.commands
+        .slice(renewalStart)
+        .some(
+          (command) =>
+            command.method === "Emulation.clearDeviceMetricsOverride",
+        ),
+    ).toBe(true);
+    lease.release();
+    bareLease.release();
+  });
+
+  it("keeps a lease ready when replaying device metrics fails", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    await harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
+    browserDebugger.failures.set(
+      "Emulation.setDeviceMetricsOverride",
+      new Error("Metrics replay failed"),
+    );
+    const renewalStart = browserDebugger.commands.length;
+
+    harness.session.renewAttachment();
+
+    await expect(lease.ready()).resolves.toBeUndefined();
+    expect(
+      browserDebugger.commands
+        .slice(renewalStart)
+        .some(
+          (command) => command.method === "Emulation.setDeviceMetricsOverride",
+        ),
+    ).toBe(true);
+    lease.release();
   });
 
   it("inherits a same-process frame route without attaching a child target", async () => {
@@ -1088,7 +1407,7 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     browserDebugger.emitMessage(
       "Page.frameNavigated",
       { frame: { id: "next-root", url: "https://example.com/next" } },
-      undefined,
+      "",
     );
 
     await expect(

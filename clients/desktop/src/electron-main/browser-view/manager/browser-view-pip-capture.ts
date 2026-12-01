@@ -6,6 +6,10 @@ import type {
   BrowserViewDrawHold,
   BrowserViewDrawHolds,
 } from "./browser-view-draw-holds";
+import type {
+  BrowserViewGuestThrottling,
+  BrowserViewGuestThrottlingHold,
+} from "./browser-view-guest-throttling";
 
 const PIP_STOPPED = "PiP capture stopped before the frame was read.";
 
@@ -20,8 +24,12 @@ export class BrowserViewPipCapture {
   private capturingEntry: BrowserViewEntry | null = null;
   private capture: BrowserPipCapture | null = null;
   private drawHold: BrowserViewDrawHold | null = null;
+  private throttlingHold: BrowserViewGuestThrottlingHold | null = null;
 
-  constructor(private readonly drawHolds: BrowserViewDrawHolds) {}
+  constructor(
+    private readonly drawHolds: BrowserViewDrawHolds,
+    private readonly throttling: BrowserViewGuestThrottling,
+  ) {}
 
   isCapturing(entry: BrowserViewEntry): boolean {
     return this.capturingEntry === entry;
@@ -34,6 +42,7 @@ export class BrowserViewPipCapture {
     this.capture?.stall();
     this.capture = null;
     this.releaseDrawHold(this.drawHold);
+    this.throttlingHold = null;
   }
 
   start(
@@ -42,7 +51,7 @@ export class BrowserViewPipCapture {
     onFrame: (payload: PipCaptureIpcPayload) => void,
   ): boolean {
     this.stop();
-    entry.webContents.setBackgroundThrottling(false);
+    this.throttlingHold = this.throttling.hold(entry);
     const drawHold = this.drawHolds.hold(entry);
     this.drawHold = drawHold;
     const guest = entry.webContents;
@@ -76,30 +85,29 @@ export class BrowserViewPipCapture {
       }
       capture.stop();
       this.releaseDrawHold(drawHold);
-      this.restoreEntry(entry);
+      this.restoreEntry();
       throw err;
     }
     if (!capture.isCapturing() && this.capturingEntry === entry) {
       this.capturingEntry = null;
       this.capture = null;
       this.releaseDrawHold(drawHold);
-      this.restoreEntry(entry);
+      this.restoreEntry();
     }
     return capture.isCapturing();
   }
 
   stop(): void {
-    const entry = this.capturingEntry;
     this.capturingEntry = null;
     this.capture?.stop();
     this.capture = null;
     this.releaseDrawHold(this.drawHold);
-    if (entry !== null) this.restoreEntry(entry);
+    this.restoreEntry();
   }
 
-  private restoreEntry(entry: BrowserViewEntry): void {
-    if (entry.webContents.isDestroyed()) return;
-    entry.webContents.setBackgroundThrottling(true);
+  private restoreEntry(): void {
+    this.throttlingHold?.release();
+    this.throttlingHold = null;
   }
 
   private releaseDrawHold(drawHold: BrowserViewDrawHold | null): void {

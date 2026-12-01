@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { compositeKey } from "@/lib/browser-view/tiles/browser-view-keys";
-import type { ScreencastImage } from "@/lib/browser-view/sessions/use-screencast-session";
+
+/** What the dormant placeholder paints: the last frame's pixels, nothing else. */
+interface BrowserPeekFrame {
+  readonly src: string;
+}
 
 /**
  * Best-effort last-known frame per tab, outside React state on purpose.
@@ -18,7 +22,7 @@ import type { ScreencastImage } from "@/lib/browser-view/sessions/use-screencast
  * place that knows the tab is genuinely gone rather than merely swapping
  * surfaces.
  */
-const lastFrameCache = new Map<string, ScreencastImage>();
+const lastFrameCache = new Map<string, BrowserPeekFrame>();
 
 /**
  * Every tile open/close cycle mints a fresh `instanceId`, so keys are never
@@ -27,7 +31,7 @@ const lastFrameCache = new Map<string, ScreencastImage>();
  */
 const LAST_FRAME_CACHE_LIMIT = 20;
 
-function retainLastFrame(key: string, image: ScreencastImage): void {
+function retainLastFrame(key: string, image: BrowserPeekFrame): void {
   lastFrameCache.delete(key);
   lastFrameCache.set(key, image);
   for (const stale of lastFrameCache.keys()) {
@@ -51,7 +55,7 @@ export function browserPeekFrameKey(node: {
   return compositeKey(node.hostId, node.sessionId, node.tabId, node.instanceId);
 }
 
-export function getLastBrowserPeekFrame(key: string): ScreencastImage | null {
+export function getLastBrowserPeekFrame(key: string): BrowserPeekFrame | null {
   return lastFrameCache.get(key) ?? null;
 }
 
@@ -61,7 +65,7 @@ export function clearLastBrowserPeekFrame(key: string): void {
 
 export function useRetainLastBrowserPeekFrame(
   key: string,
-  image: ScreencastImage | null,
+  image: BrowserPeekFrame | null,
 ): void {
   useEffect(() => {
     if (image !== null) retainLastFrame(key, image);
@@ -84,7 +88,7 @@ function subscribeToNothing(): () => void {
  * the post-commit snapshot re-check does not. The stored value is a stable
  * object identity, so the re-check settles after one extra render at most.
  */
-export function useLastBrowserPeekFrame(key: string): ScreencastImage | null {
+export function useLastBrowserPeekFrame(key: string): BrowserPeekFrame | null {
   const read = useCallback(() => getLastBrowserPeekFrame(key), [key]);
   return useSyncExternalStore(subscribeToNothing, read, read);
 }
@@ -151,6 +155,5 @@ export function snapshotVideoFrameIntoPeekCache(
   );
   retainLastFrame(key, {
     src: canvas.toDataURL("image/jpeg", VIDEO_SNAPSHOT_JPEG_QUALITY),
-    sequence: -1, // never read back; the dormant placeholder only reads `.src`.
   });
 }

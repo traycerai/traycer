@@ -441,6 +441,7 @@ describe("native browser tab IPC", () => {
         parentFrameId: "root-frame",
       },
       command: { kind: "cdpInsertText", text: "hello" },
+      refusal: () => null,
     };
 
     await manager.dispatchElectronTabCdp(input);

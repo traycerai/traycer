@@ -15,6 +15,10 @@ import { BrowserFrameRoutes } from "./browser-frame-routes";
 import { FileChooserInterception } from "./file-chooser-interception";
 import { isRecord, recordValue } from "../guards";
 
+const INPUT_RESET_MESSAGE = "The tab's input was reset before this was sent.";
+const SET_DEVICE_METRICS = "Emulation.setDeviceMetricsOverride";
+const CLEAR_DEVICE_METRICS = "Emulation.clearDeviceMetricsOverride";
+
 interface BrowserDebugSessionOptions {
   readonly webContents: BrowserDebugWebContents;
   readonly onDetached: (reason: string) => void;
@@ -61,6 +65,8 @@ export class BrowserDebugSession {
   private leases = 0;
   /** Leases on the attachment alone: they keep it, and enable nothing. */
   private bareLeases = 0;
+  /** Child sessions a remote capture attached for itself, until each detaches. */
+  private readonly claimedSessionIds = new Set<string>();
   private enablePromise: Promise<void> | null = null;
   private attachedBySession = false;
   private listening = false;
@@ -68,6 +74,17 @@ export class BrowserDebugSession {
   private attachmentGeneration = 0;
   private attachmentEnd = new AbortController();
   private readonly sessionEnd = new AbortController();
+  /** True only inside a renewal's own detach. */
+  private renewing = false;
+  /** Renewals so far: an input issued before the latest one is never sent. */
+  private inputResets = 0;
+  /**
+   * The page's device-metrics override as a curated command last set it,
+   * until it is cleared or the last lease goes. A detach takes the override
+   * off the page; the next enable puts it back.
+   */
+  private deviceMetricsOverride: Record<string, unknown> | null = null;
+  private readonly renewedListeners = new Set<(attached: boolean) => void>();
 
   constructor(options: BrowserDebugSessionOptions) {
     this.webContents = options.webContents;
@@ -119,6 +136,74 @@ export class BrowserDebugSession {
   /** Which attachment this is; a re-attach starts a new one. */
   attachment(): number {
     return this.attachmentGeneration;
+  }
+
+  /**
+   * Whether the debugger's `detach` event now is a renewal's own, which a
+   * consumer listening on the debugger directly reads as no detach at all.
+   */
+  isRenewing(): boolean {
+    return this.renewing;
+  }
+
+  /**
+   * Read when a command arrives, before anything it waits on, and handed to
+   * `dispatchAround`: one issued before a renewal is refused, however long
+   * its preparation took.
+   */
+  inputResetCount(): number {
+    return this.inputResets;
+  }
+
+  /**
+   * After each renewal that detached: `attached` says whether the fresh
+   * attachment came up. Without it, whatever lived on the old one is gone
+   * for good.
+   */
+  onRenewed(listener: (attached: boolean) => void): () => void {
+    this.renewedListeners.add(listener);
+    return () => {
+      this.renewedListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Drops this session's attachment and takes a fresh one, keeping every
+   * lease. Input Chromium still holds for the old client - a hit test it is
+   * resolving, a wheel waiting on its visual-state callback - is bound to
+   * that client and goes with it, so none of it lands after input sent from
+   * here on. Commands in flight fail as detached; a full lease's `ready`
+   * waits for the domains to come back, which is what orders later commands
+   * after the renewal. What lives on the attachment and not on a lease goes
+   * as a detach takes it: the session reports one.
+   */
+  renewAttachment(): void {
+    if (this.disposed) return;
+    // Counted even with nothing to detach: an input still being prepared was
+    // issued before the fault, and must not be sent after it.
+    this.inputResets += 1;
+    if (!this.attachedBySession || !this.isAttached()) return;
+    const browserDebugger = this.webContents.debugger;
+    this.stopListening();
+    this.resetDetachedState();
+    this.fileChooser.reset();
+    this.renewing = true;
+    try {
+      browserDebugger.detach();
+    } catch (err) {
+      log.warn("[browser-view] debugger detach for renewal failed", {
+        error: describeLogError(err),
+      });
+    } finally {
+      this.renewing = false;
+    }
+    this.onDetached("Debugger renewed after an input fault");
+    const attached =
+      this.leases > 0 ? this.enableWhileLeased() : this.attachWhileLeased();
+    // A failure is logged where it happens; the next lease tries again.
+    attached.catch(() => undefined);
+    const renewed = this.isAttached();
+    for (const listener of Array.from(this.renewedListeners)) listener(renewed);
   }
 
   /** Internal desktop consumers share this attachment owner. */
@@ -173,19 +258,33 @@ export class BrowserDebugSession {
     target: BrowserCdpTarget,
     command: BrowserCdpCommand,
   ): Promise<BrowserCdpResult> {
-    return this.dispatchAround(target, command, (send) => send());
+    return this.dispatchAround(
+      target,
+      command,
+      this.inputResets,
+      (send) => send(),
+      () => null,
+    );
   }
 
   /**
    * `dispatch`, with `around` making the command's one raw call through
    * `send`, after any frame routing: Chromium moves keyboard focus for
    * injected input inside that call. A throw from `around` fails the command.
+   * `issuedAt` is {@link inputResetCount} when the command arrived; after a
+   * later renewal the command is not sent. `refusal` is read in the same step
+   * that sends the command: a reason it gives fails the command unsent.
    */
   async dispatchAround(
     target: BrowserCdpTarget,
     command: BrowserCdpCommand,
+    issuedAt: number,
     around: (send: () => Promise<unknown>) => Promise<unknown>,
+    refusal: () => string | null,
   ): Promise<BrowserCdpResult> {
+    if (issuedAt !== this.inputResets) {
+      return cdpFailure(command, "not_attached", INPUT_RESET_MESSAGE, null);
+    }
     if (!this.isReady()) {
       return cdpFailure(
         command,
@@ -202,11 +301,20 @@ export class BrowserDebugSession {
           around(async () => {
             // `around` may wait first, and the route can change meanwhile.
             this.frameRoutes.requireCurrentTargetRoute(route, false);
-            return this.webContents.debugger.sendCommand(
+            if (issuedAt !== this.inputResets) {
+              throw new Error(INPUT_RESET_MESSAGE);
+            }
+            const refused = refusal();
+            if (refused !== null) throw new Error(refused);
+            const sent = await this.webContents.debugger.sendCommand(
               method,
               params,
               route.sessionId ?? undefined,
             );
+            if (method === SET_DEVICE_METRICS && route.sessionId === null) {
+              this.deviceMetricsOverride = params;
+            }
+            return sent;
           }),
         command,
       );
@@ -226,6 +334,30 @@ export class BrowserDebugSession {
         code,
       );
     }
+  }
+
+  /**
+   * Clears the page's device-metrics override, and forgets it so no later
+   * enable puts it back. Sent on the attachment as it is, whether or not its
+   * domains are up: a replay is sent first in any enable batch, and Chromium
+   * applies one client's commands in order, so this lands after it. Resolves
+   * true once the clear has been applied; false when nothing this session
+   * holds could carry an override.
+   */
+  async clearDeviceMetricsOverride(): Promise<boolean> {
+    this.deviceMetricsOverride = null;
+    if (!this.isAttached() || !(this.enabled || this.attachedBySession)) {
+      return false;
+    }
+    await this.raceWithAttachmentEnd(
+      this.webContents.debugger.sendCommand(
+        CLEAR_DEVICE_METRICS,
+        {},
+        undefined,
+      ),
+      "Browser debugger detached during command",
+    );
+    return true;
   }
 
   async installScriptBeforeNavigation(source: string): Promise<string> {
@@ -296,6 +428,16 @@ export class BrowserDebugSession {
     };
   }
 
+  /**
+   * A child session a remote capture attached to the guest for its own
+   * screencast. Its detach is not an out-of-process iframe's, so it changes
+   * no frame route and fails no command in flight. Its frame events already
+   * route nowhere: no frame is reached through it.
+   */
+  claimSession(sessionId: string): void {
+    this.claimedSessionIds.add(sessionId);
+  }
+
   private attachWhileLeased(): Promise<void> {
     if (this.disposed) {
       return Promise.reject(new Error("Browser debug session is disposed"));
@@ -340,8 +482,20 @@ export class BrowserDebugSession {
 
     let enablePromise!: Promise<void>;
     const browserDebugger = this.webContents.debugger;
+    const replayed = this.deviceMetricsOverride;
     enablePromise = this.raceWithDebugSessionEnd(
       Promise.all([
+        // First: a clear sent from here on is applied after it. A refused
+        // replay leaves the page at its own metrics, not the tab undriven.
+        replayed === null
+          ? Promise.resolve()
+          : browserDebugger
+              .sendCommand(SET_DEVICE_METRICS, replayed, undefined)
+              .catch((error: unknown) => {
+                log.warn("[browser-view] device metrics replay failed", {
+                  error: describeLogError(error),
+                });
+              }),
         browserDebugger.sendCommand("Page.enable", {}, undefined),
         browserDebugger.sendCommand("Runtime.enable", {}, undefined),
         browserDebugger.sendCommand("Network.enable", {}, undefined),
@@ -430,12 +584,20 @@ export class BrowserDebugSession {
       }
     }
     this.bindingCalledListeners.clear();
+    this.renewedListeners.clear();
   }
 
   private handleDebuggerMessage(args: readonly unknown[]): void {
     const event = readCdpEvent(args);
     if (event === null) return;
     if (event.method === "Target.detachedFromTarget") {
+      const detached = event.params.sessionId;
+      if (
+        typeof detached === "string" &&
+        this.claimedSessionIds.delete(detached)
+      ) {
+        return;
+      }
       this.frameRoutes.handleTargetDetached(event.params);
       return;
     }
@@ -479,6 +641,8 @@ export class BrowserDebugSession {
 
   private detachIfUnleased(): void {
     if (this.leases > 0 || this.disposed) return;
+    // Nobody who set the override is left to want it back.
+    this.deviceMetricsOverride = null;
     if (this.bareLeases > 0) {
       // A bare lease keeps the attachment. The interception the last full
       // lease put on it comes off now; its domains stay up until the detach.
@@ -522,6 +686,8 @@ export class BrowserDebugSession {
     this.attachedBySession = false;
     this.attachmentGeneration += 1;
     this.frameRoutes.resetForNewAttachment();
+    // The attachment took every child session with it.
+    this.claimedSessionIds.clear();
   }
 
   private raceWithDebugSessionEnd<T>(
@@ -607,7 +773,9 @@ function readCdpEvent(args: readonly unknown[]): CdpEvent | null {
   const method = args[1];
   if (typeof method !== "string") return null;
   const params = recordValue(args[2]) ?? {};
-  const sessionId = typeof args[3] === "string" ? args[3] : undefined;
+  // Electron hands the page's own events an empty session id.
+  const sessionId =
+    typeof args[3] === "string" && args[3] !== "" ? args[3] : undefined;
   return { method, params, sessionId };
 }
 

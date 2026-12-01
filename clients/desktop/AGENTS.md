@@ -337,6 +337,18 @@ failures.
   captured frame it receives, once, in order): a frame whose budget ran out
   keeps its slot until its late ack absorbs it, so that ack cannot satisfy
   the next capture's slot and count a host that never acked THAT jar.
+- **A captured native tab's dialogs ride a private Electron listener.** While a
+  remote device watches a desktop-app tab (`nativeCapture.open`), the guest's
+  `alert` and `confirm` go through `browser-view/capture/native-dialog-relay.ts`,
+  which stands in for Electron's own `"-run-dialog"` listener and listens to
+  `"-cancel-dialogs"`: the dialog is held while the remote owner answers it, and
+  shown with the desktop's own box otherwise. It swaps only when exactly one
+  built-in listener is present; otherwise nothing is relayed and the capture
+  reads `blocked` while a dialog is open. The shape is pinned against the
+  installed Electron by
+  `browser-view/capture/__tests__/native-dialog-relay-electron-shape.test.ts`:
+  an Electron bump that fails it means re-verifying the relay, not updating
+  the expected string.
 - Never build `Tray` from `nativeImage.createEmpty()` (invisible tray).
 - No Electron-native SQLite / `better-sqlite3` rebuilds in this shell — host owns
   app-assets DB.

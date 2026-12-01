@@ -1,5 +1,6 @@
 import { app } from "electron";
 import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Environment } from "../../config";
 import { log } from "./logger";
@@ -12,6 +13,8 @@ import { log } from "./logger";
 // `--remote-debugging-port`, and the user-data folder is owner-only, so other
 // accounts cannot write this file.
 const PREFERENCE_FILE_NAME = "remote-debugging-port.json";
+const ACTIVE_PORT_FILE_NAME = "DevToolsActivePort";
+const PORT_SWITCH = "remote-debugging-port";
 
 function turnedOnOnThisMachine(): boolean {
   let preference: unknown;
@@ -46,14 +49,48 @@ export function applyRemoteDebuggingPortPreference(
   // A port or pipe given at launch (a dev run, a person debugging by hand) is
   // theirs to keep; a second switch would only fight it.
   if (
-    app.commandLine.hasSwitch("remote-debugging-port") ||
+    app.commandLine.hasSwitch(PORT_SWITCH) ||
     app.commandLine.hasSwitch("remote-debugging-pipe")
   ) {
     return;
   }
   if (!turnedOnOnThisMachine()) return;
-  app.commandLine.appendSwitch("remote-debugging-port", "0");
+  app.commandLine.appendSwitch(PORT_SWITCH, "0");
   log.info(
     "[debugging-port] requested a DevTools port; read it from DevToolsActivePort in the user-data folder",
   );
+}
+
+/**
+ * The loopback port this run's DevTools server listens on, or `null` when the
+ * run opened none (no switch, or a pipe instead of a port).
+ *
+ * A port named on the switch is the port. Port 0 is read back from
+ * `DevToolsActivePort`, which Chromium writes before `ready`; a file left by
+ * an earlier run is only read while this run has the switch, and naming a
+ * closed port costs nothing, while missing an open one would leave it
+ * reachable. The server lives as long as the process, so the answer never
+ * changes within a run.
+ */
+export async function readDevToolsActivePort(): Promise<number | null> {
+  if (!app.commandLine.hasSwitch(PORT_SWITCH)) return null;
+  const named = parsePort(app.commandLine.getSwitchValue(PORT_SWITCH));
+  if (named !== null) return named;
+  let text: string;
+  try {
+    text = await readFile(
+      join(app.getPath("userData"), ACTIVE_PORT_FILE_NAME),
+      "utf8",
+    );
+  } catch {
+    return null;
+  }
+  return parsePort(text.split("\n", 1)[0] ?? "");
+}
+
+function parsePort(value: string): number | null {
+  const trimmed = value.trim();
+  if (!/^\d{1,5}$/.test(trimmed)) return null;
+  const port = Number(trimmed);
+  return port >= 1 && port <= 65_535 ? port : null;
 }

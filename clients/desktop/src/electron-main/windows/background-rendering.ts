@@ -20,6 +20,12 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
  * (`gui-app/src/lib/browser-view/tiles/desktop-background-rendering.ts`) and
  * hands it back when the last one is disposed.
  *
+ * The other exception is a remote capture of a guest in the window. Chromium
+ * sends no screencast frame from a window whose compositor stopped, so while
+ * a capture runs, main holds the window drawing itself
+ * ({@link holdBackgroundRendering}), and the screen lock no longer stops the
+ * picture.
+ *
  * Why not leave throttling off for the whole window, as it was: Electron
  * implements `backgroundThrottling: false` by making
  * `RenderWidgetHostImpl::WasHidden()` return early
@@ -43,9 +49,9 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
  *   frame production - until its next show, restore or occlusion change. That
  *   is a known ceiling of the exception, not of the default.
  *
- * A demand belongs to the document that made it. Each new document re-asserts
- * its own demand when it installs (normally "not required"), and main also
- * restores throttling once a main-frame navigation has COMMITTED (a document,
+ * A document's demand belongs to the document that made it. Each new document
+ * re-asserts its own demand when it installs (normally "not required"), and
+ * main also clears it once a main-frame navigation has COMMITTED (a document,
  * or an error page via `did-fail-load`) or the renderer process is gone,
  * because none of these leaves anyone who would send the release. Not on
  * `did-start-navigation`: that also fires for a navigation the navigation
@@ -88,20 +94,81 @@ export interface BackgroundRenderingWindow extends BackgroundRenderingTarget {
   on(event: "render-process-gone", listener: () => void): unknown;
 }
 
-function setBackgroundRenderingRequired(
+/**
+ * What a window's throttling answers to: its document's own demand, and the
+ * holds main itself takes. Throttling is off while either asks for it.
+ */
+interface BackgroundRenderingDemand {
+  document: boolean;
+  holds: number;
+}
+
+const demands = new WeakMap<
+  BackgroundRenderingTarget,
+  BackgroundRenderingDemand
+>();
+
+function demandFor(
+  target: BackgroundRenderingTarget,
+): BackgroundRenderingDemand {
+  const existing = demands.get(target);
+  if (existing !== undefined) return existing;
+  const demand: BackgroundRenderingDemand = { document: false, holds: 0 };
+  demands.set(target, demand);
+  return demand;
+}
+
+function applyDemand(target: BackgroundRenderingTarget): void {
+  const allowed = !isBackgroundRenderingRequired(target);
+  if (target.getBackgroundThrottling() === allowed) return;
+  target.setBackgroundThrottling(allowed);
+}
+
+function setDocumentDemand(
   target: BackgroundRenderingTarget,
   required: boolean,
 ): void {
-  const allowed = !required;
-  if (target.getBackgroundThrottling() === allowed) return;
-  target.setBackgroundThrottling(allowed);
+  demandFor(target).document = required;
+  applyDemand(target);
+}
+
+/** Whether anything currently keeps this window drawing while unseen. */
+export function isBackgroundRenderingRequired(
+  target: BackgroundRenderingTarget,
+): boolean {
+  const demand = demands.get(target);
+  return demand !== undefined && (demand.document || demand.holds > 0);
+}
+
+/**
+ * Keeps the window drawing until released, whatever its document asks for or
+ * however it navigates. A remote capture of a guest in the window takes one:
+ * Chromium sends no screencast frame from a window whose compositor stopped,
+ * and a locked screen, another Space or a window never shown since launch all
+ * stop it.
+ */
+export function holdBackgroundRendering(target: BackgroundRenderingTarget): {
+  release(): void;
+} {
+  const demand = demandFor(target);
+  demand.holds += 1;
+  applyDemand(target);
+  let released = false;
+  return {
+    release: () => {
+      if (released) return;
+      released = true;
+      demand.holds -= 1;
+      applyDemand(target);
+    },
+  };
 }
 
 export function installBackgroundRenderingReset(
   target: BackgroundRenderingWindow,
 ): void {
   const reset = (): void => {
-    setBackgroundRenderingRequired(target, false);
+    setDocumentDemand(target, false);
   };
   target.on("did-navigate", reset);
   target.on(
@@ -127,7 +194,7 @@ export function registerBackgroundRenderingIpc(
       if (typeof required !== "boolean") {
         throw new Error("backgroundRendering.set expects a boolean");
       }
-      setBackgroundRenderingRequired(event.sender, required);
+      setDocumentDemand(event.sender, required);
       return null;
     },
   );

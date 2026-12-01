@@ -10,6 +10,7 @@ import {
   firePointerMove,
   firePointerUp,
   mountController,
+  presentedAt,
   type MountedController,
 } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 import type { ScreencastInputTransport } from "@/lib/browser-view/sessions/screencast-controller";
@@ -313,7 +314,7 @@ describe("screencast input transport", () => {
   it("falls back to the mux while the plane is not video", () => {
     const mounted = mountController(undefined);
     const channels = channelRecorder();
-    mounted.controller.notePresentedSequence(7);
+    mounted.controller.notePresentedFrame(presentedAt(7));
     mounted.controller.setInputTransport(channels.transport);
     armViaGesture(mounted, 1);
 
@@ -327,7 +328,7 @@ describe("screencast input transport", () => {
   it("holds the channel back when video returns before a JPEG mux frame is acked", () => {
     const mounted = mountController(undefined);
     const channels = channelRecorder();
-    mounted.controller.notePresentedSequence(7);
+    mounted.controller.notePresentedFrame(presentedAt(7));
     mounted.controller.setInputTransport(channels.transport);
     armViaGesture(mounted, 1);
 

@@ -31,6 +31,7 @@ import type {
 } from "@/lib/browser-view/sessions/electron-tab-directory";
 import type { TileController } from "@/components/epic-canvas/renderers/tile-controller";
 import type { BrowserSessionsState } from "@/components/epic-canvas/renderers/browser-sessions-context";
+import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import type {
   BrowserViewViewportPresetId,
@@ -81,6 +82,9 @@ const state = vi.hoisted(() => ({
   /** Every `useBrowserAnnotationSession` call, newest last. */
   annotationInputs: [] as Array<{ readonly browserView: unknown }>,
   persistViewportPreset: vi.fn<(preset: BrowserViewViewportPresetId) => void>(),
+  viewportReports: [] as Array<
+    Parameters<BrowserSessionsState["reportViewport"]>[0]
+  >,
 }));
 
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
@@ -233,6 +237,20 @@ class TestBridge {
     this.tileFocusedHandler?.(tile);
   }
 
+  private tileInteractedHandler: ((tile: BrowserViewTileKey) => void) | null =
+    null;
+
+  onTileInteracted(handler: (tile: BrowserViewTileKey) => void): {
+    dispose: () => void;
+  } {
+    this.tileInteractedHandler = handler;
+    return { dispose: () => (this.tileInteractedHandler = null) };
+  }
+
+  emitTileInteractedForTile(tile: BrowserViewTileKey): void {
+    this.tileInteractedHandler?.(tile);
+  }
+
   private statusHandler: ((change: NativeStatusChange) => void) | null = null;
 
   onNativeTabStatusChange(handler: (change: NativeStatusChange) => void): {
@@ -335,6 +353,7 @@ function createBinding(
 beforeEach(() => {
   state.events = [];
   state.annotationInputs = [];
+  state.viewportReports.length = 0;
 });
 
 afterEach(() => {
@@ -402,9 +421,19 @@ function liveSessions(): BrowserSessionsState {
     canMaterializeElectron: true,
     connectionGeneration: 0,
     items: [],
-    viewports: {},
+    viewports: {
+      "tab-1": {
+        sessionId: "session-1",
+        tabId: "tab-1",
+        intent: { mode: "fit" },
+        applied: { width: 800, height: 600, dpr: 1 },
+        revision: 1,
+        source: "user",
+        fitOwnerId: null,
+      } satisfies BrowserViewportState,
+    },
     setViewport: () => Promise.reject(new Error("not used")),
-    reportViewport: () => undefined,
+    reportViewport: (input) => state.viewportReports.push(input),
     errorMessage: null,
     retry: () => {},
     openTab: state.openTab,
@@ -548,8 +577,11 @@ describe("ElectronTabSurface", () => {
    * no pane to claim. So what this surface owes is the forward, and the
    * identity filter in front of it.
    */
-  it("hands off primary focus before forwarding native focus for its own tile", () => {
+  it("forwards native focus for its own tile without claiming the viewport", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
     renderTile(createRecordingBinding());
+    state.viewportReports.length = 0;
     requestPrimaryFocus({ kind: "composer", surfaceId: "chat-a" });
     state.onNativeTileFocused.mockImplementationOnce(() => {
       expect(
@@ -565,6 +597,76 @@ describe("ElectronTabSurface", () => {
     });
 
     expect(state.onNativeTileFocused).toHaveBeenCalledTimes(1);
+    expect(state.viewportReports.filter((input) => input.claim)).toEqual([]);
+  });
+
+  it("claims the viewport on interaction from this tile only", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    renderTile(createRecordingBinding());
+    state.viewportReports.length = 0;
+
+    act(() => {
+      state.bridge?.emitTileInteractedForTile({
+        viewTabId: "view-other",
+        paneId: "pane-other",
+        tileInstanceId: "tile-other",
+        pageSessionId: "browser-session:other:tab",
+      });
+    });
+    expect(state.viewportReports.filter((input) => input.claim)).toEqual([]);
+
+    act(() =>
+      state.bridge?.emitTileInteractedForTile({
+        viewTabId: "view-1",
+        paneId: "pane-1",
+        tileInstanceId: "tile-1",
+        pageSessionId: PAGE_SESSION_ID,
+      }),
+    );
+    expect(state.viewportReports.filter((input) => input.claim)).toHaveLength(
+      1,
+    );
+  });
+
+  it("ignores focus while the window is back with nobody pressing, then claims an ordinary focus", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    renderTile(createRecordingBinding());
+    const tile = screen.getByTestId("agent-browser-tile-tile-1");
+    const button = document.createElement("button");
+    button.tabIndex = 0;
+    tile.append(button);
+    button.focus();
+    expect(state.viewportReports.filter((input) => input.claim)).toHaveLength(
+      1,
+    );
+    state.viewportReports.length = 0;
+
+    // The window going behind, in the browser's order: the element's
+    // focusout, then the window's own blur. The element keeps its role.
+    button.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    window.dispatchEvent(new window.Event("blur"));
+    expect(document.activeElement).toBe(button);
+    // Coming back: the window's focus, then focusin on that same element.
+    window.dispatchEvent(new window.Event("focus"));
+    button.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    expect(state.viewportReports.filter((input) => input.claim)).toEqual([]);
+
+    // The renderer moving focus to another element on the way back is not a
+    // person either.
+    const field = document.createElement("input");
+    tile.append(field);
+    field.focus();
+    expect(state.viewportReports.filter((input) => input.claim)).toEqual([]);
+
+    window.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    const next = document.createElement("input");
+    tile.append(next);
+    next.focus();
+    expect(state.viewportReports.filter((input) => input.claim)).toHaveLength(
+      1,
+    );
   });
 
   it("ignores native focus reported for a different tile", () => {

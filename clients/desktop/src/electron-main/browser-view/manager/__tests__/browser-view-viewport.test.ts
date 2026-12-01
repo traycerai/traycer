@@ -17,6 +17,11 @@ import { BrowserViewDebugSessions } from "../debug-session-for";
 import { BrowserViewDrawHolds } from "../browser-view-draw-holds";
 import { NativeBrowserViewLifecycle } from "../native-browser-view-lifecycle";
 import { BrowserViewViewport } from "../browser-view-viewport";
+import {
+  holdBackgroundRendering,
+  isBackgroundRenderingRequired,
+  type BackgroundRenderingTarget,
+} from "../../../windows/background-rendering";
 
 class RejectingWebContents extends FakeWebContents {
   executeJavaScript(_script: string, _userGesture: boolean): Promise<unknown> {
@@ -25,11 +30,15 @@ class RejectingWebContents extends FakeWebContents {
 }
 
 class ReadbackWebContents extends FakeWebContents {
-  constructor(private readonly geometry: BrowserViewportGeometry) {
+  constructor(
+    private readonly geometry: BrowserViewportGeometry,
+    private readonly operations: string[] | undefined,
+  ) {
     super();
   }
 
   executeJavaScript(_script: string, _userGesture: boolean): Promise<unknown> {
+    this.operations?.push("measurement");
     return Promise.resolve(this.geometry);
   }
 }
@@ -112,6 +121,8 @@ function createAcknowledgingViewport(
   entries: BrowserViewEntryRegistry<BrowserViewEntry>,
   annotations: BrowserViewAnnotationHost,
   order: string[],
+  isScreenLocked: () => boolean,
+  isWindowHeldDrawing: (windowId: string) => boolean,
 ): BrowserViewViewport {
   let viewport: BrowserViewViewport;
   viewport = new BrowserViewViewport(
@@ -132,15 +143,20 @@ function createAcknowledgingViewport(
       )
         return false;
       order.push("presentation");
-      viewport.reportPresentation(windowId, {
-        requestId: payload.requestId,
-        registrationId: payload.registrationId,
-        revision: payload.revision,
-        applied: true,
+      const { requestId, registrationId, revision } = payload;
+      // The renderer answers after a drawn frame, never inside the send.
+      queueMicrotask(() => {
+        viewport.reportPresentation(windowId, {
+          requestId,
+          registrationId,
+          revision,
+          applied: true,
+        });
       });
       return true;
     },
-    () => false,
+    isScreenLocked,
+    isWindowHeldDrawing,
   );
   return viewport;
 }
@@ -182,8 +198,9 @@ function createUnacknowledgedViewport(
       return true;
     },
     isScreenLocked,
+    () => false,
   );
-  const entry = createEntry(new ReadbackWebContents(readback));
+  const entry = createEntry(new ReadbackWebContents(readback, undefined));
   entries.register(entry);
   return { entry, viewport, presentedIntents };
 }
@@ -237,8 +254,9 @@ function createFitRefusingViewport(readback: BrowserViewportGeometry): {
       return true;
     },
     () => false,
+    () => false,
   );
-  const entry = createEntry(new ReadbackWebContents(readback));
+  const entry = createEntry(new ReadbackWebContents(readback, undefined));
   entries.register(entry);
   return { entry, viewport, presentedIntents };
 }
@@ -265,6 +283,7 @@ describe("BrowserViewViewport", () => {
       annotations,
       () => false,
       () => false,
+      () => false,
     );
     const entry = createEntry(new RejectingWebContents());
     entries.register(entry);
@@ -274,7 +293,7 @@ describe("BrowserViewViewport", () => {
     );
   });
 
-  it("clears device metrics before presenting an acknowledged native readback", async () => {
+  it("waits for the device metrics clear before presentation and measurement", async () => {
     const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
     const debugSessions = new BrowserViewDebugSessions({
       onDetached: () => undefined,
@@ -291,9 +310,15 @@ describe("BrowserViewViewport", () => {
       height: 732,
       dpr: 1.25,
     };
-    const webContents = new ReadbackWebContents(readback);
     const order: string[] = [];
-    const viewport = createAcknowledgingViewport(entries, annotations, order);
+    const webContents = new ReadbackWebContents(readback, order);
+    const viewport = createAcknowledgingViewport(
+      entries,
+      annotations,
+      order,
+      () => false,
+      () => false,
+    );
     const entry = createEntry(webContents);
     // Only a tab something holds a debugger lease on has an override to clear.
     await debugSessions.ensure(entry).acquire().ready();
@@ -302,18 +327,41 @@ describe("BrowserViewViewport", () => {
       intent: { mode: "fixed", width: 412, height: 732 },
       geometry: { width: 412, height: 732, dpr: 1 },
     } satisfies BrowserViewElectronViewport;
+    entries.register(entry);
+    await expect(viewport.apply(entry, input)).resolves.toEqual(readback);
+    order.length = 0;
+
+    let clearSentResolve!: () => void;
+    const clearSent = new Promise<void>((resolve) => {
+      clearSentResolve = resolve;
+    });
+    webContents.debugger.deferResponse(
+      "Emulation.clearDeviceMetricsOverride",
+      undefined,
+    );
     webContents.debugger.onSendCommand = (command) => {
       order.push(`debug:${command.method}`);
+      if (command.method === "Emulation.clearDeviceMetricsOverride") {
+        clearSentResolve();
+      }
     };
-    entries.register(entry);
-
-    await expect(viewport.apply(entry, input)).resolves.toEqual(readback);
+    const applying = viewport.apply(entry, { ...input, revision: 2 });
+    await clearSent;
+    expect(order).toEqual(["debug:Emulation.clearDeviceMetricsOverride"]);
+    webContents.debugger.resolveResponse(
+      "Emulation.clearDeviceMetricsOverride",
+      undefined,
+      {},
+    );
+    await expect(applying).resolves.toEqual(readback);
     const clearIndex = order.indexOf(
       "debug:Emulation.clearDeviceMetricsOverride",
     );
     const presentationIndex = order.indexOf("presentation");
+    const measurementIndex = order.indexOf("measurement");
     expect(clearIndex).toBeGreaterThanOrEqual(0);
     expect(presentationIndex).toBeGreaterThan(clearIndex);
+    expect(measurementIndex).toBeGreaterThan(presentationIndex);
     expect(
       webContents.debugger.commands.some(
         (command) => command.method === "Emulation.setDeviceMetricsOverride",
@@ -337,8 +385,14 @@ describe("BrowserViewViewport", () => {
       height: 600,
       dpr: 1,
     };
-    const webContents = new ReadbackWebContents(readback);
-    const viewport = createAcknowledgingViewport(entries, annotations, []);
+    const webContents = new ReadbackWebContents(readback, undefined);
+    const viewport = createAcknowledgingViewport(
+      entries,
+      annotations,
+      [],
+      () => false,
+      () => false,
+    );
     const entry = createEntry(webContents);
     entries.register(entry);
 
@@ -379,6 +433,49 @@ describe("BrowserViewViewport", () => {
 
     expect(failure).toHaveProperty("message", SCREEN_LOCKED_MESSAGE);
     expect(presentedIntents).toEqual([{ mode: "fit" }]);
+  });
+
+  it("confirms a viewport applied while the screen is locked if the window is held drawing", async () => {
+    const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
+    const annotations = new BrowserViewAnnotationHost({
+      entries,
+      debugSessions: new BrowserViewDebugSessions({
+        onDetached: () => undefined,
+        isOnScreen: () => false,
+      }),
+      send: () => false,
+      drawHolds: new BrowserViewDrawHolds(() => false),
+    });
+    const readback: BrowserViewportGeometry = {
+      width: 390,
+      height: 844,
+      dpr: 1,
+    };
+    let throttling = true;
+    const hostWindow: BackgroundRenderingTarget = {
+      getBackgroundThrottling: () => throttling,
+      setBackgroundThrottling: (allowed) => {
+        throttling = allowed;
+      },
+    };
+    const hold = holdBackgroundRendering(hostWindow);
+    const order: string[] = [];
+    const viewport = createAcknowledgingViewport(
+      entries,
+      annotations,
+      order,
+      () => true,
+      (windowId) =>
+        windowId === "window-1" && isBackgroundRenderingRequired(hostWindow),
+    );
+    const entry = createEntry(new ReadbackWebContents(readback, undefined));
+    entries.register(entry);
+
+    await expect(viewport.apply(entry, viewportInput())).resolves.toEqual(
+      readback,
+    );
+    expect(order).toEqual(["presentation"]);
+    hold.release();
   });
 
   it("does not roll back a Fit the window never acknowledges", async () => {

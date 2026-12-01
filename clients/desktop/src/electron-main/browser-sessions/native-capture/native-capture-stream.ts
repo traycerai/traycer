@@ -1,0 +1,116 @@
+import {
+  NATIVE_CAPTURE_OPEN_METHOD,
+  nativeCaptureServerFrameSchema,
+} from "@traycer/protocol/host/browser/native-capture";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
+import type { StreamCloseReason } from "@traycer-clients/shared/host-transport/i-stream-session";
+import { log } from "../../app/logger";
+import type {
+  NativeCaptureStart,
+  NativeCaptureStream,
+  NativeCaptureStreamHandlers,
+} from "./native-capture-coordinator";
+
+/**
+ * Fatal codes the host ends a generation with on purpose: a stop (which may
+ * reach this stream before `stopNativeCapture` does on the sessions stream),
+ * the drop after this side reported a stop, and a refused open (a stale
+ * generation or token). The host restarts on its own when it still wants a
+ * picture, so a report would only double the restart.
+ */
+const DELIBERATE_HOST_END_CODES: ReadonlySet<string> = new Set([
+  "NATIVE_CAPTURE_STOPPED",
+  "UNAUTHORIZED",
+]);
+
+function endedInFailure(reason: StreamCloseReason | null): boolean {
+  if (reason === null || reason.kind === "caller") return false;
+  return !DELIBERATE_HOST_END_CODES.has(reason.details.code);
+}
+
+/**
+ * One generation's `nativeCapture.open`, on the same local connection as the
+ * `browser.sessions` stream that started it.
+ *
+ * It lives exactly one socket. A stream session re-sends its open request on
+ * every reconnect, and a reconnect re-opening a generation the host has moved
+ * past is refused anyway - so the first `reconnecting` ends it here instead,
+ * and the host starts a new generation once it has the desktop back.
+ */
+export function openNativeCaptureStream(
+  wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>,
+  start: NativeCaptureStart,
+  handlers: NativeCaptureStreamHandlers,
+): NativeCaptureStream {
+  const session = wsStreamClient.subscribe(NATIVE_CAPTURE_OPEN_METHOD, {
+    sessionId: start.sessionId,
+    tabId: start.tabId,
+    registrationId: start.registrationId,
+    captureGeneration: start.captureGeneration,
+    captureToken: start.captureToken,
+  });
+  let ended = false;
+  const end = (failed: boolean): void => {
+    if (ended) return;
+    ended = true;
+    session.close();
+    handlers.onEnded(failed);
+  };
+  session.onServerFrame((envelope) => {
+    if (ended) return;
+    const parsed = nativeCaptureServerFrameSchema.safeParse(envelope);
+    if (!parsed.success) {
+      log.warn("[native-capture] dropped an unreadable host frame", {
+        kind: typeof envelope.kind === "string" ? envelope.kind : null,
+      });
+      return;
+    }
+    const frame = parsed.data;
+    if (frame.kind === "ack") {
+      handlers.onAck(frame.sequence);
+      return;
+    }
+    handlers.onConfigure({
+      quality: frame.quality,
+      maxFramesPerSecond: frame.maxFramesPerSecond,
+      maxWidth: frame.maxWidth,
+      maxHeight: frame.maxHeight,
+    });
+  });
+  let opened = false;
+  session.onStatusChange((status, reason) => {
+    if (status === "open") {
+      if (ended || opened) return;
+      opened = true;
+      handlers.onOpened();
+      return;
+    }
+    if (status === "reconnecting") {
+      end(true);
+      return;
+    }
+    if (status === "closed") end(endedInFailure(reason));
+  });
+  return {
+    sendFrame: (header, jpeg) => {
+      if (ended) return;
+      session.sendClientFrame(
+        { kind: "frame", hasBinaryPayload: true, ...header },
+        jpeg,
+      );
+    },
+    sendDrawState: (report) => {
+      if (ended) return;
+      session.sendClientFrame(
+        { kind: "drawState", hasBinaryPayload: false, ...report },
+        null,
+      );
+    },
+    close: () => {
+      if (ended) return;
+      ended = true;
+      session.close();
+    },
+  };
+}

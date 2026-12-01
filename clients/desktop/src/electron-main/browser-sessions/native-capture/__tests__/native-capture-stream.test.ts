@@ -1,0 +1,336 @@
+import { describe, expect, it } from "vitest";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
+import type {
+  IHostStreamClient,
+  ReconnectAllOptions,
+} from "@traycer-clients/shared/host-transport/host-stream-client";
+import type {
+  IStreamSession,
+  ServerFrameHandler,
+  StatusChangeHandler,
+  StreamCloseReason,
+  StreamConnectionStatus,
+  StreamFrameEnvelope,
+} from "@traycer-clients/shared/host-transport/i-stream-session";
+import type { StreamParamsProvider } from "@traycer-clients/shared/host-transport/i-stream-client";
+import type { AvailabilityRecoveryKind } from "@traycer-clients/shared/host-transport/availability-recovery-kind";
+import type {
+  ParamsOf,
+  StreamMethodSupport,
+} from "@traycer-clients/shared/host-transport/ws-stream-client";
+import {
+  NATIVE_CAPTURE_OPEN_METHOD,
+  type NativeCaptureServerFrame,
+} from "@traycer/protocol/host/browser/native-capture";
+import type { NativeCaptureParams } from "@traycer/protocol/host/browser/contracts";
+import { openNativeCaptureStream } from "../native-capture-stream";
+import type {
+  NativeCaptureStart,
+  NativeCaptureStreamHandlers,
+} from "../native-capture-coordinator";
+
+class RecordingSession implements IStreamSession {
+  frameHandler: ServerFrameHandler = () => undefined;
+  statusHandler: StatusChangeHandler = () => undefined;
+  readonly sent: Array<{
+    envelope: StreamFrameEnvelope;
+    payload: Uint8Array | null;
+  }> = [];
+  closed = false;
+  sendClientFrame(
+    envelope: StreamFrameEnvelope,
+    payload: Uint8Array | null,
+  ): void {
+    this.sent.push({ envelope, payload });
+  }
+  onServerFrame(handler: ServerFrameHandler): void {
+    this.frameHandler = handler;
+  }
+  onStatusChange(handler: StatusChangeHandler): void {
+    this.statusHandler = handler;
+  }
+  requestReconnect(): void {
+    this.statusHandler("reconnecting", null, null, null);
+  }
+  hasSentOpenRequest(): boolean {
+    return true;
+  }
+  getNegotiatedSchemaVersion(): SchemaVersion | null {
+    return { major: 1, minor: 0 };
+  }
+  close(): void {
+    this.closed = true;
+  }
+  serverFrame(frame: NativeCaptureServerFrame): void {
+    this.frameHandler(frame, null);
+  }
+  status(
+    status: StreamConnectionStatus,
+    reason: StreamCloseReason | null,
+  ): void {
+    this.statusHandler(status, reason, null, null);
+  }
+}
+
+class RecordingClient implements IHostStreamClient<HostStreamRpcRegistry> {
+  readonly instanceId = "test";
+  readonly session = new RecordingSession();
+  readonly subscriptions: Array<{ method: string; params: unknown }> = [];
+  subscribe<Method extends keyof HostStreamRpcRegistry & string>(
+    method: Method,
+    params: ParamsOf<HostStreamRpcRegistry, Method>,
+  ): IStreamSession {
+    this.subscriptions.push({ method, params });
+    return this.session;
+  }
+  subscribeWithParamsProvider<
+    Method extends keyof HostStreamRpcRegistry & string,
+  >(
+    _method: Method,
+    _provider: StreamParamsProvider<HostStreamRpcRegistry, Method>,
+  ): IStreamSession {
+    return this.session;
+  }
+  close(_reason: string): void {
+    this.session.close();
+  }
+  isClosed(): boolean {
+    return false;
+  }
+  getClosedReason(): string | null {
+    return null;
+  }
+  onClosed(_listener: () => void): () => void {
+    return () => undefined;
+  }
+  notifyBearerRotated(): void {
+    return;
+  }
+  notifyCloudVerdictChanged(): void {
+    return;
+  }
+  reconnectAll(_reason: string, _options: ReconnectAllOptions): void {
+    return;
+  }
+  isReady(): boolean {
+    return true;
+  }
+  getMethodSupport<Method extends keyof HostStreamRpcRegistry & string>(
+    _method: Method,
+  ): StreamMethodSupport {
+    return "supported";
+  }
+  subscribeMethodSupport(_listener: () => void): () => void {
+    return () => undefined;
+  }
+  getMethodSchemaVersion<Method extends keyof HostStreamRpcRegistry & string>(
+    _method: Method,
+  ): SchemaVersion | null {
+    return { major: 1, minor: 0 };
+  }
+  subscribeAvailabilityRecovered(
+    _listener: (kind: AvailabilityRecoveryKind) => void,
+  ): () => void {
+    return () => undefined;
+  }
+}
+
+function fatalDetails(code: string): FatalErrorDetails {
+  return {
+    code,
+    reason: code,
+    incompatibleMethods: null,
+    upgradeGuidance: null,
+  };
+}
+
+const params: NativeCaptureParams = {
+  quality: 80,
+  maxFramesPerSecond: 30,
+  maxWidth: 1280,
+  maxHeight: 720,
+};
+const start: NativeCaptureStart = {
+  sessionId: "session",
+  tabId: "tab",
+  registrationId: "registration",
+  captureGeneration: 2,
+  captureToken: "capture-token-fixture",
+  params,
+};
+
+function setup() {
+  const client = new RecordingClient();
+  const events: string[] = [];
+  const handlers: NativeCaptureStreamHandlers = {
+    onOpened: () => events.push("opened"),
+    onAck: (sequence) => events.push(`ack:${sequence}`),
+    onConfigure: (value) => events.push(`configure:${value.quality}`),
+    onEnded: (failed) => events.push(`ended:${failed}`),
+  };
+  const stream = openNativeCaptureStream(client, start, handlers);
+  return { client, events, stream };
+}
+
+function frameHeader() {
+  return {
+    captureGeneration: 2,
+    sequence: 0,
+    metadata: {
+      offsetTop: 0,
+      pageScaleFactor: 1,
+      deviceWidth: 1,
+      deviceHeight: 1,
+      scrollOffsetX: 0,
+      scrollOffsetY: 0,
+      timestamp: 1,
+    },
+    logicalViewport: { width: 1, height: 1, dpr: 1 },
+    navigationGeneration: 3,
+    viewGeneration: 4,
+  };
+}
+
+describe("openNativeCaptureStream", () => {
+  it("subscribes with the exact native capture open params", () => {
+    const h = setup();
+    expect(h.client.subscriptions).toEqual([
+      {
+        method: NATIVE_CAPTURE_OPEN_METHOD,
+        params: {
+          sessionId: "session",
+          tabId: "tab",
+          registrationId: "registration",
+          captureGeneration: 2,
+          captureToken: "capture-token-fixture",
+        },
+      },
+    ]);
+  });
+
+  it("reports the first open exactly once", () => {
+    const h = setup();
+    h.client.session.status("open", null);
+    h.client.session.status("open", null);
+    expect(h.events).toEqual(["opened"]);
+  });
+
+  it("does not report an open after the stream has ended", () => {
+    const h = setup();
+    h.client.session.status("closed", {
+      kind: "fatalError",
+      details: fatalDetails("INTERNAL"),
+      signInVerdict: null,
+    });
+    h.client.session.status("open", null);
+    expect(h.events).toEqual(["ended:true"]);
+  });
+
+  it("routes valid ack and configure frames to their handlers", () => {
+    const h = setup();
+    h.client.session.serverFrame({
+      kind: "ack",
+      hasBinaryPayload: false,
+      sequence: 4,
+    });
+    h.client.session.serverFrame({
+      kind: "configure",
+      hasBinaryPayload: false,
+      quality: 55,
+      maxFramesPerSecond: 20,
+      maxWidth: 900,
+      maxHeight: 600,
+    });
+    expect(h.events).toEqual(["ack:4", "configure:55"]);
+  });
+
+  it("drops a server frame that fails schema validation", () => {
+    const h = setup();
+    h.client.session.frameHandler(
+      { kind: "ack", hasBinaryPayload: true, sequence: "bad" },
+      null,
+    );
+    expect(h.events).toEqual([]);
+  });
+
+  it("sends a frame envelope with the JPEG as binary payload", () => {
+    const h = setup();
+    const jpeg = new Uint8Array([1, 2]);
+    h.stream.sendFrame(frameHeader(), jpeg);
+    expect(h.client.session.sent).toMatchObject([
+      {
+        envelope: {
+          kind: "frame",
+          hasBinaryPayload: true,
+          captureGeneration: 2,
+          sequence: 0,
+          navigationGeneration: 3,
+          viewGeneration: 4,
+        },
+        payload: jpeg,
+      },
+    ]);
+    expect(h.client.session.sent[0]?.payload).toBe(jpeg);
+  });
+
+  it("sends no more frames after a deliberate host end", () => {
+    const h = setup();
+    h.client.session.status("closed", {
+      kind: "fatalError",
+      details: fatalDetails("NATIVE_CAPTURE_STOPPED"),
+      signInVerdict: null,
+    });
+    h.stream.sendDrawState({
+      captureGeneration: 2,
+      state: "blocked",
+      lastSequence: null,
+    });
+    h.stream.sendFrame(frameHeader(), new Uint8Array([3]));
+    expect(h.client.session.sent).toEqual([]);
+  });
+
+  it("ends quietly for NATIVE_CAPTURE_STOPPED", () => {
+    const h = setup();
+    h.client.session.status("closed", {
+      kind: "fatalError",
+      details: fatalDetails("NATIVE_CAPTURE_STOPPED"),
+      signInVerdict: null,
+    });
+    expect(h.events).toEqual(["ended:false"]);
+  });
+
+  it("ends quietly for UNAUTHORIZED", () => {
+    const h = setup();
+    h.client.session.status("closed", {
+      kind: "fatalError",
+      details: fatalDetails("UNAUTHORIZED"),
+      signInVerdict: null,
+    });
+    expect(h.events).toEqual(["ended:false"]);
+  });
+
+  it("reports another fatal close as failed", () => {
+    const h = setup();
+    h.client.session.status("closed", {
+      kind: "fatalError",
+      details: fatalDetails("INTERNAL"),
+      signInVerdict: null,
+    });
+    expect(h.events).toEqual(["ended:true"]);
+  });
+
+  it("reports reconnecting as failed", () => {
+    const h = setup();
+    h.client.session.status("reconnecting", null);
+    expect(h.events).toEqual(["ended:true"]);
+  });
+
+  it("ends quietly when the caller closes the stream", () => {
+    const h = setup();
+    h.stream.close();
+    expect(h.events).toEqual([]);
+    expect(h.client.session.closed).toBe(true);
+  });
+});

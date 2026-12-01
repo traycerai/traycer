@@ -11,8 +11,10 @@ import type {
 import type {
   BrowserScreencastCaptureMode,
   BrowserScreencastClientFrame,
+  BrowserScreencastMetadata,
   BrowserScreencastServerFrame,
 } from "@traycer/protocol/host/browser/contracts";
+import { appLogger } from "@/lib/logger";
 import { isWindowFocusRestore } from "@/lib/browser-view/tiles/window-focus-restore";
 import { createScreencastArmBuffer } from "@/components/epic-canvas/renderers/screencast-arm-buffer";
 import { deriveSpecDeadlineMs } from "@traycer/protocol/host-transport/rtt-deadlines";
@@ -152,8 +154,19 @@ export interface ScreencastController {
   readonly setActiveDialog: (dialog: ScreencastDialog | null) => void;
   /** Drops the dialog and composition the previous transport incarnation left. */
   readonly resetInputContext: () => void;
-  /** Latches the sequence the browser has actually painted (`<img onLoad>`); JPEG-plane pointer frames carry this for host-side hit-test correlation. */
-  readonly notePresentedSequence: (sequence: number | null) => void;
+  /**
+   * Latches the frame the browser has actually painted (`<img onLoad>`);
+   * JPEG-plane pointer frames carry its sequence for host-side hit-test
+   * correlation. Answers whether it was taken: a frame that arrived before the
+   * presentation was retired is not a surface.
+   */
+  readonly notePresentedFrame: (frame: ScreencastPresentedFrame) => boolean;
+  /**
+   * The JPEG presentation ended (a new or resized capture, a failure, a lost
+   * transport): no painted frame is a surface until one that arrived after
+   * this paints.
+   */
+  readonly retirePresentedFrame: () => void;
   /**
    * Latches the host's viewport epoch, the video plane's correlation token -
    * a video tile paints no `castSequence`, so this is what its pointer frames
@@ -181,8 +194,16 @@ export interface ScreencastController {
   readonly setInputTransport: (
     transport: ScreencastInputTransport | null,
   ) => void;
-  /** Frame arrived over the wire: freshness clock + the ack the host gates the next capture on. Fires before paint - a tile acks on arrival, same as PiP. */
-  readonly noteFrameArrived: (sequence: number) => void;
+  /**
+   * Frame arrived over the wire: freshness clock + the ack the host gates the
+   * next capture on. Fires before paint - a tile acks on arrival, same as
+   * PiP. Answers the frame's run, which the painted frame carries back as
+   * `ScreencastPresentedFrame.run`.
+   */
+  readonly noteFrameArrived: (
+    sequence: number,
+    metadata: BrowserScreencastMetadata,
+  ) => number;
   /** Allocates the next arm epoch without sending; the caller emits the frame. */
   readonly startArmEpoch: () => number;
   readonly noteArmed: (armEpoch: number) => void;
@@ -216,6 +237,12 @@ export interface ScreencastController {
   ) => void;
   readonly handleTileKeyDown: (event: KeyboardEvent) => void;
   readonly handleTileKeyUp: (event: KeyboardEvent) => void;
+  /**
+   * A key-up anywhere in the document: the release of a forwarded key whose
+   * up lands outside the tab's input, because focus moved (a dialog, the
+   * address bar), is still the page's.
+   */
+  readonly handleDocumentKeyUp: (event: KeyboardEvent) => void;
   /** The native `beforeinput`, which React's `onBeforeInput` never sees. */
   readonly handleBeforeInput: (event: InputEvent) => void;
   /** The host's report of the tab's page, from every `navState` frame. */
@@ -224,6 +251,41 @@ export interface ScreencastController {
   readonly handleWheel: (event: WheelEvent, surface: HTMLElement) => void;
   readonly overlayHandlers: ScreencastOverlayHandlers;
   readonly imeHandlers: ScreencastImeHandlers;
+}
+
+/** A painted JPEG frame. */
+export interface ScreencastPresentedFrame {
+  readonly sequence: number;
+  /** What `noteFrameArrived` answered for it (see `receivedRun`). */
+  readonly run: number;
+}
+
+/**
+ * What a press was aimed at: the correlation token on screen when it was
+ * made, and on the JPEG plane the run of the frame painted then.
+ */
+interface PressSurface {
+  readonly token: number | null;
+  readonly run: number | null;
+}
+
+/**
+ * Whether two frames show the page at the same place: the same layout, scroll
+ * and scale. Only the capture time may differ, so a repaint of content that
+ * did not move keeps every point of it where it was.
+ */
+function sameFrameView(
+  a: BrowserScreencastMetadata,
+  b: BrowserScreencastMetadata,
+): boolean {
+  return (
+    a.offsetTop === b.offsetTop &&
+    a.pageScaleFactor === b.pageScaleFactor &&
+    a.deviceWidth === b.deviceWidth &&
+    a.deviceHeight === b.deviceHeight &&
+    a.scrollOffsetX === b.scrollOffsetX &&
+    a.scrollOffsetY === b.scrollOffsetY
+  );
 }
 
 interface CapturedPointer {
@@ -237,11 +299,11 @@ interface ActiveTouch {
   readonly startX: number;
   readonly startY: number;
   /**
-   * The frame that was on screen when the finger LANDED. A click means "this
-   * point of what I was looking at", and what the user was looking at is the
-   * frame under the press - not whatever has repainted by the time they lift.
+   * What was on screen when the finger LANDED. A click means "this point of
+   * what I was looking at", and that point is still the same one after a
+   * repaint only while the page has not moved under it.
    */
-  readonly downSequence: number | null;
+  readonly downSurface: PressSurface;
   lastX: number;
   lastY: number;
   scrolling: boolean;
@@ -275,6 +337,7 @@ type PendingInput =
       readonly kind: "tap";
       readonly down: ScreencastPointerInput;
       readonly up: ScreencastPointerInput;
+      readonly surface: PressSurface;
     }
   | { readonly kind: "click" }
   | { readonly kind: "lostPress" }
@@ -351,8 +414,19 @@ export function createScreencastController(options: {
   let desiredArmEpoch: number | null = null;
   let activeArmEpoch: number | null = null;
   let inputSequence = 0;
-  let presentedSequence: number | null = null;
+  let presentedFrame: ScreencastPresentedFrame | null = null;
   let viewportEpoch: number | null = null;
+  /**
+   * The run of the last JPEG frame received. A frame starts a new run when it
+   * shows the page anywhere but exactly where the previous received frame did
+   * (another layout, scroll or scale), or is the first after a retire. Runs
+   * only grow, so content that moved away and back is two new runs.
+   */
+  let receivedRun = 0;
+  /** The view the last received frame showed; `null` forces a new run. */
+  let receivedView: BrowserScreencastMetadata | null = null;
+  /** Frames of a run below this belong to a retired presentation. */
+  let retiredBefore = 0;
   let captureMode: BrowserScreencastCaptureMode = "jpeg";
   let inputTransport: ScreencastInputTransport | null = null;
   let pendingInputTransport: ScreencastInputTransport | null = null;
@@ -462,9 +536,78 @@ export function createScreencastController(options: {
    * epoch is the only token that exists in that window.
    */
   const correlationToken = (): number | null =>
-    captureMode === "video" ? viewportEpoch : presentedSequence;
+    captureMode === "video"
+      ? viewportEpoch
+      : (presentedFrame?.sequence ?? null);
 
-  const armBuffer = createScreencastArmBuffer<ScreencastPointerInput>(
+  const currentSurface = (): PressSurface => ({
+    token: correlationToken(),
+    run: captureMode === "video" ? null : (presentedFrame?.run ?? null),
+  });
+
+  /** No painted frame is a surface until one received from here on paints. */
+  const retirePresentation = (): void => {
+    receivedView = null;
+    receivedRun += 1;
+    retiredBefore = receivedRun + 1;
+    presentedFrame = null;
+  };
+
+  /**
+   * Whether a press still points at what it was aimed at. On the JPEG plane
+   * it does while every frame received since it shows the page where the
+   * press's frame did, painted yet or not: a page repainting in place (a
+   * caret, a ticking clock, an animation elsewhere) has not moved the point
+   * under the finger, and refusing on every repaint loses most taps on a page
+   * that repaints often. A video-plane epoch moves only with the layout, so
+   * there a new token is always moved content.
+   *
+   * This decides only what the person sees here (the keyboard, the text that
+   * follows). The tap names the frame it was pressed on, and the host, which
+   * knows every frame it sent and its epoch, decides whether it lands - and
+   * drops the typing after one it refuses.
+   */
+  const pressStillAimed = (surface: PressSurface): boolean => {
+    const token = correlationToken();
+    if (surface.token === null || token === null) return false;
+    if (captureMode === "video") return surface.token === token;
+    return surface.run !== null && surface.run === receivedRun;
+  };
+
+  /**
+   * A JPEG pointer frame stamped with the frame its press was made on, which
+   * a release built later would otherwise replace with the one painted then.
+   */
+  const stampPress = (
+    frame: ScreencastPointerInput,
+    surface: PressSurface,
+  ): ScreencastPointerInput =>
+    frame.castSequence === null
+      ? frame
+      : { ...frame, castSequence: surface.token };
+
+  /**
+   * What became of one touch tap, at debug level: a tap the page never
+   * receives is otherwise silent on both sides of the wire.
+   */
+  const logTap = (outcome: string, downSequence: number | null): void => {
+    appLogger.debug("screencast tap", {
+      outcome,
+      downSequence,
+      // Not named for a token: the log sanitizer redacts any such field.
+      currentFrameStamp: correlationToken(),
+      captureMode,
+      armEpoch: activeArmEpoch,
+      frameWidth: frameSize?.width ?? null,
+      frameHeight: frameSize?.height ?? null,
+      surface: paintSurface() !== null,
+    });
+  };
+
+  const armBuffer = createScreencastArmBuffer<
+    ScreencastPointerInput,
+    PressSurface
+  >(
     () => {
       pointerClickCount = null;
       pendingInput = pendingInput.map((entry) =>
@@ -716,7 +859,7 @@ export function createScreencastController(options: {
   /** Whether the buffered mouse click reached the page. */
   const deliverArmBuffer = (): boolean => {
     const hadPending = armBuffer.hasPending();
-    const gesture = armBuffer.takeIfCurrent(correlationToken());
+    const gesture = armBuffer.takeIfCurrent(pressStillAimed);
     if (gesture === null) {
       if (hadPending && capturedPointer !== null) {
         suppressPointerId = capturedPointer.pointerId;
@@ -724,7 +867,12 @@ export function createScreencastController(options: {
       return false;
     }
     sendDiscretePointer(gesture.down);
-    sendDiscretePointer(gesture.up);
+    // The release was built when the button came up, against whatever was
+    // painted then; the click names the frame it was pressed on.
+    sendDiscretePointer({
+      ...gesture.up,
+      castSequence: gesture.down.castSequence,
+    });
     return true;
   };
 
@@ -749,11 +897,12 @@ export function createScreencastController(options: {
    *
    * A stale TAP is dropped rather than sent. Its coordinates were normalized
    * against the frame that was on screen when the finger landed, so replaying
-   * it against a frame that has since repainted clicks whatever moved into
-   * that spot - the same refusal the arm buffer applies to a mouse click. A
-   * wheel keeps no such promise: it carries a delta, and scrolling by it is
-   * right whatever the page has repainted underneath. Text typed after a press
-   * the page never received is dropped too (see `textTargetLost`).
+   * it once the page has moved under that spot clicks whatever moved into it -
+   * the same refusal the arm buffer applies to a mouse click (see
+   * `pressStillAimed`). A wheel keeps no such promise: it carries a delta, and
+   * scrolling by it is right whatever the page has repainted underneath. Text
+   * typed after a press the page never received is dropped too (see
+   * `textTargetLost`).
    */
   const flushPendingInput = (): void => {
     const queued = pendingInput;
@@ -770,17 +919,13 @@ export function createScreencastController(options: {
           replayWheel(entry);
           break;
         case "tap": {
-          // Whichever plane stamped it: exactly one of the two tokens is set,
-          // and it is the one `correlationToken` was reading when the finger
-          // landed.
-          if (
-            (entry.down.castSequence ?? entry.down.viewportEpoch) !==
-            correlationToken()
-          ) {
+          if (!pressStillAimed(entry.surface)) {
+            logTap("stale-on-arm", entry.surface.token);
             chainBroken = true;
             textTargetLost = true;
             break;
           }
+          logTap("sent-on-arm", entry.surface.token);
           sendDiscretePointer(
             chainBroken ? { ...entry.down, clickCount: 1 } : entry.down,
           );
@@ -961,11 +1106,10 @@ export function createScreencastController(options: {
           deltaX: 0,
           deltaY: 0,
         });
-        const token = correlationToken();
-        if (frame !== null && token !== null && !armBuffer.hasPending()) {
+        if (frame !== null && !armBuffer.hasPending()) {
           armBuffer.storeDown({
             payload: frame,
-            correlationToken: token,
+            surface: currentSurface(),
             clientX: event.clientX,
             clientY: event.clientY,
             isPrimary: true,
@@ -1025,10 +1169,11 @@ export function createScreencastController(options: {
       releaseCapturedPointer();
       return;
     }
-    if (
-      activeArmEpoch !== null &&
-      acceptedPointerDowns.has(pointerButton(event.button))
-    ) {
+    const accepted =
+      activeArmEpoch === null
+        ? undefined
+        : acceptedPointerDowns.get(pointerButton(event.button));
+    if (accepted !== undefined) {
       const frame = buildPointerFrame({
         event,
         type: "up",
@@ -1036,15 +1181,32 @@ export function createScreencastController(options: {
         deltaX: 0,
         deltaY: 0,
       });
-      if (frame !== null) sendDiscretePointer(frame);
+      // The release of a press the page took is owed even with nothing on
+      // screen to aim it at: it goes against the press's own frame, and the
+      // host lets go where the press went, with the keys held now.
+      sendDiscretePointer(
+        frame ?? {
+          ...accepted,
+          type: "up",
+          buttons: event.buttons,
+          modifiers: inputModifiers(event),
+        },
+      );
     }
     releaseCapturedPointer();
   };
 
-  const onPointerCancel = (): void => {
+  const onPointerCancel = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): void => {
     if (activeArmEpoch !== null) {
       for (const accepted of acceptedPointerDowns.values()) {
-        sendDiscretePointer({ ...accepted, type: "up", buttons: 0 });
+        sendDiscretePointer({
+          ...accepted,
+          type: "up",
+          buttons: 0,
+          modifiers: inputModifiers(event),
+        });
       }
     }
     armBuffer.drop();
@@ -1105,7 +1267,7 @@ export function createScreencastController(options: {
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
-      downSequence: correlationToken(),
+      downSurface: currentSurface(),
       lastX: event.clientX,
       lastY: event.clientY,
       scrolling: false,
@@ -1194,6 +1356,7 @@ export function createScreencastController(options: {
     const scrolled =
       touch.scrolling || travelExceedsSlop(touch, event.clientX, event.clientY);
     if (scrolled) {
+      logTap("scroll", touch.downSurface.token);
       // And the final segment is part of the scroll, whether it is what tipped
       // the gesture over the slop or the tail of one already under way.
       translateTouchScroll(
@@ -1203,40 +1366,42 @@ export function createScreencastController(options: {
       );
       return;
     }
-    // Built from where the finger LANDED and stamped with the frame that was
-    // presented then. Building from the pointer-up event instead would aim the
-    // click at the current frame, so a repaint between press and release would
-    // click whatever moved under the finger - and the stale-frame check below
-    // would wave it through, because it would be comparing the new frame
-    // against itself.
-    const downSequence = touch.downSequence;
-    // Refused, not merely stamped. A tap belongs to the frame it was made
-    // against; once that frame is gone the coordinates describe content that
+    // Built from where the finger LANDED and judged against what was on
+    // screen then. Judging the pointer-up event's own frame instead would wave
+    // through a release after the page moved, clicking whatever moved under
+    // the finger.
+    const downSequence = touch.downSurface.token;
+    // Refused, not merely stamped. A tap belongs to the page as it stood under
+    // the press; once that has moved the coordinates describe content that
     // has been replaced, and BOTH delivery paths must say so. Sending it here
     // while the queued path rejects the identical situation would make the
-    // answer depend on how busy the host happened to be.
-    if (downSequence === null || downSequence !== correlationToken()) {
+    // answer depend on how busy the host happened to be. A repaint that left
+    // the page where it was moves nothing, so the tap goes out still naming
+    // the frame it was pressed on, for the host to judge the same way.
+    if (!pressStillAimed(touch.downSurface)) {
+      logTap("stale-frame", downSequence);
       // The page receives no click, so the multi-click chain it would have
       // continued does not exist.
       pointerClickCount = null;
       noteLostPress();
       return;
     }
-    const pressed = buildPointerFrame({
+    const builtDown = buildPointerFrame({
       event: touchPointerLikeAt(touch, event, 1),
       type: "down",
       clampToEdge: true,
       deltaX: 0,
       deltaY: 0,
     });
-    const released = buildPointerFrame({
+    const builtUp = buildPointerFrame({
       event: touchPointerLikeAt(touch, event, 0),
       type: "up",
       clampToEdge: true,
       deltaX: 0,
       deltaY: 0,
     });
-    if (pressed === null || released === null) {
+    if (builtDown === null || builtUp === null) {
+      logTap("unmapped", downSequence);
       // `buildPointerFrame` advances the multi-click counter for a `down`
       // before it can fail to normalize, so a tap that dies here has still
       // been counted. Same invariant as the stale-frame branch above: no
@@ -1253,15 +1418,24 @@ export function createScreencastController(options: {
     // handler, so it is still the user gesture iOS requires. Nothing has to
     // undo it: only a deliberate release disarms, so focus leaving the IME
     // input later costs the tile nothing.
+    const pressed = stampPress(builtDown, touch.downSurface);
+    const released = stampPress(builtUp, touch.downSurface);
     refs.imeInputRef.current?.focus();
     if (activeArmEpoch !== null) {
+      logTap("sent", downSequence);
       sendDiscretePointer(pressed);
       sendDiscretePointer(released);
       return;
     }
+    logTap("queued", downSequence);
     // Still waiting on the host's `armed`: queue the pair behind whatever the
     // finger did before it.
-    pendingInput.push({ kind: "tap", down: pressed, up: released });
+    pendingInput.push({
+      kind: "tap",
+      down: pressed,
+      up: released,
+      surface: touch.downSurface,
+    });
   };
 
   const onTouchPointerCancel = (
@@ -1349,19 +1523,22 @@ export function createScreencastController(options: {
     };
   };
 
-  const onImeKeyUp = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
-    if (activeDialog !== null) return;
-    if (event.nativeEvent.isComposing || composing) return;
-    if (claimedLocalCodes.delete(event.code)) {
-      event.preventDefault();
-      return;
-    }
-    if (activeArmEpoch === null) return;
+  /**
+   * Releases are owed, presses can be refused: a key the page was told is
+   * down gets its up whatever came since - a page dialog (the host holds the
+   * up behind it), a composition that began after it, or focus that left the
+   * tab's input. `false` when the key was never forwarded.
+   */
+  const sendOwedKeyUp = (
+    event: Pick<
+      KeyboardEvent,
+      "code" | "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "repeat"
+    >,
+  ): boolean => {
+    if (activeArmEpoch === null) return false;
     const code = screencastKeyCode(event);
-    if (pendingKey?.code === code) flushPendingKey();
     const held = forwardedKeyDowns.get(code);
-    if (held === undefined) return;
-    event.preventDefault();
+    if (held === undefined) return false;
     sendInput({
       kind: "keyboard",
       type: "keyUp",
@@ -1371,6 +1548,24 @@ export function createScreencastController(options: {
       ...screencastHistoryKey(event, isMac(), held.hostIsMac),
       autoRepeat: event.repeat,
     });
+    return true;
+  };
+
+  const onImeKeyUp = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+    const claimed = claimedLocalCodes.delete(event.code);
+    const pressesRefused =
+      claimed ||
+      activeDialog !== null ||
+      event.nativeEvent.isComposing ||
+      composing;
+    if (
+      !pressesRefused &&
+      activeArmEpoch !== null &&
+      pendingKey?.code === screencastKeyCode(event)
+    ) {
+      flushPendingKey();
+    }
+    if (sendOwedKeyUp(event) || claimed) event.preventDefault();
   };
 
   return {
@@ -1385,8 +1580,9 @@ export function createScreencastController(options: {
       frameSize = next;
     },
     setActiveDialog: (dialog) => {
-      // A page dialog takes the keys from here on, so the page it blocks is
-      // not owed a key held before it opened, nor a composition under way.
+      // A page dialog refuses presses from here on: a key not yet forwarded
+      // and a composition under way are dropped. A key already forwarded is
+      // still owed its up, which the host holds until the dialog closes.
       if (dialog !== null) {
         pendingKey = null;
         if (composing) compositionVoided = true;
@@ -1397,9 +1593,12 @@ export function createScreencastController(options: {
       activeDialog = null;
       composing = false;
     },
-    notePresentedSequence: (sequence) => {
-      presentedSequence = sequence;
+    notePresentedFrame: (frame) => {
+      if (frame.run < retiredBefore) return false;
+      presentedFrame = frame;
+      return true;
     },
+    retirePresentedFrame: retirePresentation,
     noteViewportEpoch: (epoch) => {
       viewportEpoch = epoch;
     },
@@ -1408,6 +1607,9 @@ export function createScreencastController(options: {
     setCaptureMode: (mode) => {
       if (mode === captureMode) return;
       captureMode = mode;
+      // The frame painted before the switch belongs to a cast that stopped or
+      // has not restarted.
+      retirePresentation();
       // The two planes' tokens are different number spaces, so a gesture
       // buffered under the old one must not be matched against the new one:
       // a press held at `castSequence` 37 would replay against epoch 37.
@@ -1425,7 +1627,10 @@ export function createScreencastController(options: {
       });
       pointerClickCount = null;
       if (activeTouch !== null) {
-        activeTouch = { ...activeTouch, downSequence: null };
+        activeTouch = {
+          ...activeTouch,
+          downSurface: { token: null, run: null },
+        };
       }
     },
     setInputTransport: (transport) => {
@@ -1435,9 +1640,14 @@ export function createScreencastController(options: {
       if (transport === null) inputTransport = null;
       else adoptPendingTransport();
     },
-    noteFrameArrived: (sequence) => {
+    noteFrameArrived: (sequence, metadata) => {
       lastFrameAt = Date.now();
       sendFrame({ kind: "ack", hasBinaryPayload: false, sequence });
+      if (receivedView === null || !sameFrameView(receivedView, metadata)) {
+        receivedRun += 1;
+      }
+      receivedView = metadata;
+      return receivedRun;
     },
     startArmEpoch,
     noteArmed,
@@ -1554,6 +1764,14 @@ export function createScreencastController(options: {
       if (!claimedLocalCodes.delete(event.code)) return;
       event.preventDefault();
       event.stopPropagation();
+      // A paste chord can be claimed on the autorepeat of a key the page was
+      // already told is down; that key's up is still the page's.
+      sendOwedKeyUp(event);
+    },
+    handleDocumentKeyUp: (event) => {
+      // The tab's own input forwards its key-ups itself.
+      if (event.target === refs.imeInputRef.current) return;
+      sendOwedKeyUp(event);
     },
     handleBeforeInput: (event) => {
       // The held key is about to become composed text, which reaches the page
@@ -1641,7 +1859,7 @@ export function createScreencastController(options: {
           onTouchPointerCancel(event);
           return;
         }
-        onPointerCancel();
+        onPointerCancel(event);
       },
       onContextMenu: (event) => {
         if (activeArmEpoch === null) return;

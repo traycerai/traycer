@@ -401,15 +401,24 @@ describe("BrowserPeekTile focus restore", () => {
     expect(armFrames(stream)).toHaveLength(2);
   });
 
-  it("claims Fit when focus moves to the address field after the window blurred", () => {
+  it("claims Fit for focus on the address field only once a person presses after the window blurred", () => {
     const { stream, ime } = armThenRelease();
     blurWindowWhileFocused(ime);
+    const address = screen.getByRole("textbox", { name: "Browser address" });
 
     // `fireEvent.focus` is a `focusin`. The address handler also calls
     // `focus()` and `select()`; holding those back keeps the IME from being
     // focusout as a side effect of that handler.
     suppressNativeFocus(() => {
-      fireEvent.focus(screen.getByRole("textbox", { name: "Browser address" }));
+      fireEvent.focus(address);
+    });
+    expect(claimCount()).toBe(0);
+
+    document.body.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true }),
+    );
+    suppressNativeFocus(() => {
+      fireEvent.focus(address);
     });
 
     expect(claimCount()).toBeGreaterThan(0);

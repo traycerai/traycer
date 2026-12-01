@@ -9,6 +9,7 @@ import type {
 } from "@traycer/protocol/host/browser/contracts";
 import {
   BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_COOKIES,
+  NATIVE_CAPTURE_MAX_FRAME_BYTES,
   isBrowserSessionsJarServerFrame,
 } from "@traycer/protocol/host/browser/contracts";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -36,9 +37,12 @@ import type { BrowserPrimaryProfileCaptureResult } from "../browser-view/storage
 import type { DesktopIdentityAttestation } from "../browser-view/storage/browser-desktop-identity";
 import {
   createElectronTabs,
+  type BrowserSessionsNativeCapturePort,
   type BrowserSessionsTabPort,
   type ElectronTabs,
+  type ElectronTabsNativeCapture,
 } from "./browser-sessions-electron-tabs";
+import { openNativeCaptureStream } from "./native-capture/native-capture-stream";
 import type {
   BrowserSessionsHostDirectory,
   BrowserSessionsHostTransport,
@@ -202,6 +206,14 @@ export interface BrowserSessionsRegistryDeps {
   ) => BrowserSessionsHostTransport | null;
   readonly jar: BrowserSessionsJarPort;
   readonly tabs: BrowserSessionsTabPort;
+  /** `null` where this desktop offers no capture of its native tabs. */
+  readonly nativeCapture: BrowserSessionsNativeCapturePort | null;
+  /**
+   * This run's DevTools loopback port, or `null` when none is open. Told to
+   * the co-located host so it never hands that unauthenticated port to a
+   * phone's loopback tunnel or a port forward.
+   */
+  readonly readDevToolsPort: () => Promise<number | null>;
   /**
    * The signed-in user main opens a stream FOR - read here, never taken from
    * the renderer: it is half of the relay attach grant's identity, and a
@@ -630,6 +642,8 @@ class BrowserSessionsStream {
   private openedUserId: string | null = null;
   /** The trusted directory owner this subscription and its frames belong to. */
   private openedOwnerKey: string | null = null;
+  /** Whether that owner is this machine's own host. */
+  private openedLocally: boolean | null = null;
 
   /** A registry refresh retires the old owner before another frame is used. */
   retireIfOwnerChanged(): void {
@@ -773,6 +787,7 @@ class BrowserSessionsStream {
           return;
         }
         this.openedOwnerKey = browserSessionsOwnerKey(target);
+        this.openedLocally = target.kind === "local";
         if (!this.ownerIsCurrent()) return;
         const transport = this.deps.openTransport(target, userId);
         if (transport === null) {
@@ -823,6 +838,7 @@ class BrowserSessionsStream {
       // Restore can replace the last birth in one synchronous step. Observe
       // the completed transition, not its temporary empty bookkeeping.
       onDemandChanged: () => queueMicrotask(() => this.releaseIfUnused()),
+      nativeCapture: this.nativeCaptureFor(transport),
     });
     // A forget landed in this machine's ledger, in whichever window performed
     // it. Every stream pushes its host's fresh digest.
@@ -864,6 +880,28 @@ class BrowserSessionsStream {
       this.teardown();
       this.failToOpen("Browser sessions stream could not open.");
     }
+  }
+
+  /**
+   * Capture rides only this machine's own host link: the frames are a
+   * signed-in page's pixels, and the capture stream is admitted on the
+   * attested local route alone.
+   */
+  private nativeCaptureFor(
+    transport: BrowserSessionsHostTransport,
+  ): ElectronTabsNativeCapture | null {
+    const port = this.deps.nativeCapture;
+    if (port === null || this.openedLocally !== true) return null;
+    return {
+      port,
+      available: () =>
+        this.connectionStatus === "open" &&
+        (this.client?.supportsNativeCapture() ?? false),
+      openStream: (start, handlers) =>
+        this.transport === transport
+          ? openNativeCaptureStream(transport.wsStreamClient, start, handlers)
+          : null,
+    };
   }
 
   sendUxFrame(frame: BrowserSessionsUxClientFrame): void {
@@ -1127,6 +1165,7 @@ class BrowserSessionsStream {
     this.notifyPreparationsUnavailable();
     this.generation += 1;
     this.openedOwnerKey = null;
+    this.openedLocally = null;
     this.retireConnection();
     this.resolveCaptureAckWaiters();
     this.forgetLedgerChanges?.dispose();
@@ -1257,6 +1296,11 @@ class BrowserSessionsStream {
       case "releaseElectronTab":
       case "cdpRequest":
       case "electronViewportRequest":
+      case "startNativeCapture":
+      case "stopNativeCapture":
+      case "electronDialogOwner":
+      case "answerElectronDialog":
+      case "resetNativeInput":
         this.electronTabs?.handleFrame(frame);
         return;
       case "capturePrimaryProfile":
@@ -1289,6 +1333,9 @@ class BrowserSessionsStream {
       case "primaryProfileForgetLedgerAck":
         this.handleForgetLedgerAck(frame.revision);
         return;
+      default:
+        // A jar kind with no case here would be dropped without a trace.
+        frame satisfies never;
     }
   }
 
@@ -1363,6 +1410,49 @@ class BrowserSessionsStream {
       desktopWindowId: this.windowId,
     });
     this.pushForgetLedger("attach");
+    // Behind the digest, still inside the one burst: placement reads the
+    // route's capability, and nothing in the attach ordering waits on it.
+    if (
+      this.deps.nativeCapture !== null &&
+      this.openedLocally === true &&
+      (this.client?.supportsNativeCapture() ?? false)
+    ) {
+      this.sendClientFrame({
+        kind: "nativeCaptureRouteCapability",
+        hasBinaryPayload: false,
+        nativeCapture: {
+          formats: ["jpeg"],
+          maxFrameBytes: NATIVE_CAPTURE_MAX_FRAME_BYTES,
+        },
+      });
+    }
+  }
+
+  /**
+   * Once per local connection, behind this connection's identity attestation
+   * on the same ordered stream: the host takes the report only from a
+   * subscriber it has already attested, and ignores one that arrives first.
+   * A new connection may reach a restarted host, so every connection reports
+   * again. The port cannot change or close within a run, so there is no
+   * later report.
+   */
+  private reportDevToolsPort(): void {
+    const connectionId = this.connectionId;
+    void this.deps.readDevToolsPort().then((port) => {
+      if (
+        port === null ||
+        this.disposed ||
+        connectionId === null ||
+        connectionId !== this.connectionId
+      ) {
+        return;
+      }
+      this.sendClientFrame({
+        kind: "desktopDevToolsPort",
+        hasBinaryPayload: false,
+        port,
+      });
+    });
   }
 
   /**
@@ -1661,10 +1751,18 @@ class BrowserSessionsStream {
    */
   private answerIdentityChallenge(requestId: string, nonce: string): void {
     const generation = this.generation;
+    // The challenge belongs to the socket it arrived on. A reconnect while
+    // signing gets a challenge of its own, and the host refuses the old answer
+    // and drops the new challenge with it, so a stale one is not sent.
+    const connectionId = this.connectionId;
+    const current = (): boolean =>
+      !this.disposed &&
+      generation === this.generation &&
+      connectionId === this.connectionId;
     void this.deps.jar
       .attestDesktopIdentity({ hostId: this.hostId, nonce })
       .then((attestation) => {
-        if (this.disposed || generation !== this.generation) return;
+        if (!current()) return;
         if (attestation === null) {
           this.notifyPreparationsUnavailable();
           log.warn(
@@ -1682,9 +1780,10 @@ class BrowserSessionsStream {
           signature: attestation.signature,
           jarEligible: attestation.jarEligible,
         });
+        if (this.openedLocally === true) this.reportDevToolsPort();
       })
       .catch((cause: unknown) => {
-        if (this.disposed || generation !== this.generation) return;
+        if (!current()) return;
         this.notifyPreparationsUnavailable();
         log.warn("[browser-sessions] the desktop identity attestation failed", {
           hostId: this.hostId,

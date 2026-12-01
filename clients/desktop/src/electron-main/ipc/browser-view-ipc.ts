@@ -1,4 +1,9 @@
 import { BrowserDesktopControl } from "../browser-sessions/browser-desktop-control";
+import { createNativeCaptureDrawSignal } from "../browser-view/capture/native-capture-draw-signal";
+import {
+  holdBackgroundRendering,
+  isBackgroundRenderingRequired,
+} from "../windows/background-rendering";
 import { localStreamOwnerIdentity } from "@traycer-clients/shared/host-transport/local-stream-owner-identity";
 import type { BrowserSessionsRegistryDeps } from "../browser-sessions/browser-sessions-owner";
 import {
@@ -6,6 +11,7 @@ import {
   app,
   dialog,
   powerMonitor,
+  screen,
   type BrowserWindowConstructorOptions,
   type IpcMainInvokeEvent,
   type Session,
@@ -99,6 +105,7 @@ import {
   withoutUnclearedForgets,
 } from "../browser-view/storage/browser-forget-ledger";
 import { trustBrowserCertificate } from "../app/cert-trust";
+import { readDevToolsActivePort } from "../app/remote-debugging-port";
 import {
   LOGIN_IMPORT_JAR_BARRIER_TIMEOUT_MS,
   createLoginImportService,
@@ -337,6 +344,9 @@ export function registerBrowserViewIpc(
       durableJar: partition === BROWSER_VIEW_PARTITION,
     };
   };
+  const nativeCaptureDrawSignal = createNativeCaptureDrawSignal(
+    () => powerMonitor,
+  );
   const manager = new BrowserViewManager({
     attachRendererGuest: (windowId, request) =>
       requestRendererGuestMount(bridge, windowId, request),
@@ -388,6 +398,49 @@ export function registerBrowserViewIpc(
     },
     // The lock wins over the idle threshold, which is only a required argument.
     isScreenLocked: () => powerMonitor.getSystemIdleState(60) === "locked",
+    isWindowHeldDrawing: (windowId) => {
+      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
+      return (
+        isElectronBrowserWindow(window) &&
+        !window.isDestroyed() &&
+        isBackgroundRenderingRequired(window.webContents)
+      );
+    },
+    holdWindowDrawing: (windowId) => {
+      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
+      if (!isElectronBrowserWindow(window) || window.isDestroyed()) {
+        return { release: () => undefined };
+      }
+      const held = holdBackgroundRendering(window.webContents);
+      return {
+        // A closed window's WebContents throws on any call.
+        release: () => {
+          if (!window.isDestroyed()) held.release();
+        },
+      };
+    },
+    nativeCaptureDrawSignal,
+    // Electron's own box for a page dialog, with its buttons, so a relayed
+    // dialog the desktop answers looks the same as one it never relayed.
+    presentNativeDialog: async (windowId, relayed, signal) => {
+      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
+      const options = {
+        message: relayed.message,
+        signal,
+        ...(relayed.type === "confirm"
+          ? { buttons: ["OK", "Cancel"], defaultId: 0, cancelId: 1 }
+          : { buttons: ["OK"], defaultId: -1, cancelId: 0 }),
+      };
+      const result = isElectronBrowserWindow(window)
+        ? await dialog.showMessageBox(window, options)
+        : await dialog.showMessageBox(options);
+      return result.response === 0;
+    },
+    displayScaleFactor: (windowId) => {
+      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
+      if (!isElectronBrowserWindow(window) || window.isDestroyed()) return 1;
+      return screen.getDisplayMatching(window.getBounds()).scaleFactor;
+    },
     notifyHostWindowRendererReset: (windowId) => {
       bridge.markRendererUnavailable(windowId);
       // The renderer's tab bindings die with it, so the host-side rebind is
@@ -738,6 +791,8 @@ export function registerBrowserViewIpc(
       },
     },
     tabs: manager,
+    nativeCapture: manager,
+    readDevToolsPort: readDevToolsActivePort,
     // Main's own answer to "who is signed in", never the renderer's - and
     // only once main has verified the bearer that says so.
     userId: () => jarPlanePrincipal()?.userId ?? null,

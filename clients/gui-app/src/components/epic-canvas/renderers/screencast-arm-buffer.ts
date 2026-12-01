@@ -1,14 +1,13 @@
 export const SCREENCAST_ARM_BUFFER_CLICK_SLOP_PX = 4;
 
-export interface ScreencastArmGestureDown<T> {
+export interface ScreencastArmGestureDown<T, S> {
   readonly payload: T;
   /**
-   * The surface the buffered press was aimed at, as one comparable number:
-   * the painted frame's sequence on the JPEG plane, the host's viewport epoch
-   * on the video plane. The buffer never interprets it - it only replays a
-   * gesture whose surface is still the one on screen when the arm lands.
+   * The surface the buffered press was aimed at. The buffer never interprets
+   * it - it only replays a gesture its caller judges still aimed when the arm
+   * lands.
    */
-  readonly correlationToken: number;
+  readonly surface: S;
   readonly clientX: number;
   readonly clientY: number;
   readonly isPrimary: boolean;
@@ -26,19 +25,19 @@ export interface ScreencastArmGesture<T> {
   readonly up: T;
 }
 
-export interface ScreencastArmBuffer<T> {
-  readonly storeDown: (down: ScreencastArmGestureDown<T>) => void;
+export interface ScreencastArmBuffer<T, S> {
+  readonly storeDown: (down: ScreencastArmGestureDown<T, S>) => void;
   readonly storeMatchingUp: (up: ScreencastArmGestureUp<T>) => void;
   readonly noteMove: (clientX: number, clientY: number) => void;
   readonly takeIfCurrent: (
-    currentToken: number | null,
+    isAimed: (surface: S) => boolean,
   ) => ScreencastArmGesture<T> | null;
   readonly drop: () => void;
   readonly hasPending: () => boolean;
 }
 
-interface PendingArmGesture<T> {
-  readonly down: ScreencastArmGestureDown<T>;
+interface PendingArmGesture<T, S> {
+  readonly down: ScreencastArmGestureDown<T, S>;
   up: T | null;
   readonly timeoutId: number;
 }
@@ -48,11 +47,11 @@ interface PendingArmGesture<T> {
  * timeout is derived from the measured control-plane RTT, which
  * arrives after the buffer is built and refines while the tile lives.
  */
-export function createScreencastArmBuffer<T>(
+export function createScreencastArmBuffer<T, S>(
   onDropped: () => void,
   readTimeoutMs: () => number,
-): ScreencastArmBuffer<T> {
-  let pending: PendingArmGesture<T> | null = null;
+): ScreencastArmBuffer<T, S> {
+  let pending: PendingArmGesture<T, S> | null = null;
 
   const clearPending = (): void => {
     if (pending === null) return;
@@ -105,13 +104,10 @@ export function createScreencastArmBuffer<T>(
       }
       drop();
     },
-    takeIfCurrent: (currentToken) => {
+    takeIfCurrent: (isAimed) => {
       if (pending === null) return null;
       const gesture = pending;
-      if (
-        currentToken !== gesture.down.correlationToken ||
-        gesture.up === null
-      ) {
+      if (gesture.up === null || !isAimed(gesture.down.surface)) {
         drop();
         return null;
       }

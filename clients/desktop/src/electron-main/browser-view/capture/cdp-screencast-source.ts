@@ -1,0 +1,1156 @@
+import type {
+  BrowserScreencastMetadata,
+  NativeCaptureParams,
+} from "@traycer/protocol/host/browser/contracts";
+import { describeLogError, log } from "../../app/logger";
+import type { BrowserViewDebugger } from "../browser-view-port";
+import type { BrowserDebugLease } from "../debug/browser-debug-session";
+import { isRecord } from "../guards";
+import type {
+  NativeCaptureDrawState,
+  NativeCaptureNavigationEvent,
+  NativeCaptureSource,
+  NativeCaptureSourceSink,
+} from "./native-capture-source";
+
+/** Whether the machine can draw at all right now (not while suspended). */
+export interface NativeCaptureDrawSignal {
+  readonly current: () => NativeCaptureDrawState;
+  readonly subscribe: (listener: () => void) => () => void;
+}
+
+/**
+ * The guest's debug session detaching and attaching afresh on purpose,
+ * leases kept: the capture outlives it.
+ */
+export interface NativeCaptureDebuggerRenewals {
+  /** True while the renewal's own detach event is being delivered. */
+  readonly isRenewing: () => boolean;
+  /** After a renewal's detach: whether the fresh attachment came up. */
+  readonly onRenewed: (listener: (attached: boolean) => void) => () => void;
+}
+
+/**
+ * The guest's cross-document navigations of its top frame, from the
+ * browser's own events, which run before any picture of the new document
+ * can be captured.
+ */
+export interface NativeCaptureNavigations {
+  /**
+   * Where the guest stands as a capture starts: how many navigations have
+   * started and neither committed nor stopped, and when (monotonic) the
+   * latest document committed.
+   */
+  readonly current: () => {
+    readonly outstanding: number;
+    readonly committedAtMs: number | null;
+  };
+  readonly subscribe: (
+    listener: (event: NativeCaptureNavigationEvent) => void,
+  ) => () => void;
+}
+
+/**
+ * How long after a commit the previous document's picture can still be on
+ * screen. Chromium holds it until the new document's first contentful paint,
+ * or for at most 4 s (`kNewContentRenderingDelay`), and then clears it.
+ */
+export const PAINT_HOLDING_LIMIT_MS = 5_000;
+
+/** How long a return to drawing waits for a frame newer than the block. */
+export const RECOVERY_FENCE_MS = 1_000;
+
+/**
+ * How far ahead of `Date.now()` a current stamp can read. Chromium stamps a
+ * frame from the same wall clock, in this process, when it captures it, and
+ * the floor is made of those stamps and `Date.now()` readings, so only
+ * `Date.now()`'s whole milliseconds put either ahead of it. Further ahead,
+ * the clock has stepped back.
+ */
+export const STAMP_PRECISION_SECONDS = 0.01;
+
+/**
+ * The longest single wait for the wall clock to pass a pre-step mark. Node
+ * fires a longer timeout at once; the wait re-arms until the clock is there.
+ */
+export const PRE_STEP_WAIT_MAX_MS = 60_000;
+
+/**
+ * How long a session the capture is done with waits for its commands before
+ * it is detached regardless. A renderer answers within seconds even while
+ * busy; past this it is taken not to answer at all.
+ */
+export const RETIRE_WAIT_MAX_MS = 10_000;
+
+export interface CdpScreencastSourceDeps {
+  readonly debugger: () => BrowserViewDebugger | null;
+  /**
+   * A lease on the attachment alone: the screencast needs no CDP domain, so
+   * the page gets no `Runtime.enable` (which a page can detect) for being
+   * watched.
+   */
+  readonly acquireDebugger: () => BrowserDebugLease;
+  /**
+   * Holds the guest drawn, its background throttling off and its window
+   * drawing: a parked guest draws nothing, a throttled one stops when its
+   * window is minimized, and Chromium sends no frame from a window whose
+   * compositor stopped (off-screen, on another Space, or behind a locked
+   * screen).
+   */
+  readonly holdDrawn: () => { release(): void };
+  readonly drawSignal: NativeCaptureDrawSignal;
+  /** Device pixels per CSS pixel the guest renders at. */
+  readonly devicePixelRatio: () => number;
+  /**
+   * The guest's page zoom. Chromium reports a frame's size in compositor
+   * DIPs, which a page zoom scales away from the CSS viewport the page lays
+   * out in, and the host matches the CSS viewport.
+   */
+  readonly pageZoom: () => number;
+  /**
+   * True when the guest's dialogs are NOT relayed to the host (the relay's
+   * guard refused this Electron). A dialog open then is the desktop's alone,
+   * and the capture reads `blocked` while it is up, or while it cannot yet
+   * tell, so the host refuses remote input instead of typing into a page
+   * frozen behind a box it cannot see.
+   */
+  readonly dialogsUnrelayed: () => boolean;
+  /** Milliseconds on a clock that no wall-clock step moves. */
+  readonly monotonicMs: () => number;
+  readonly renewals: NativeCaptureDebuggerRenewals;
+  readonly navigations: NativeCaptureNavigations;
+  /**
+   * Tells the guest's own debug session that a child session is the
+   * capture's, so its detach is not taken for an out-of-process iframe's.
+   */
+  readonly claimSession: (sessionId: string) => void;
+}
+
+/** The latest committed document, until it is known to be on screen. */
+interface DocumentFence {
+  /** The document as `frameId loaderId`, once the guest names it. */
+  document: string | null;
+  fallback: NodeJS.Timeout | null;
+}
+
+/**
+ * Frames from `Page.startScreencast` on CDP sessions of the capture's own,
+ * attached to the guest through its debugger (`Target.attachToTarget`,
+ * flattened), so the guest's own debug session, which agents drive, is never
+ * touched. One session carries the page's events (dialogs, lifecycle) and
+ * lives as long as the capture; another carries only the screencast and is
+ * replaced at each navigation (below). A frame or an event from any other
+ * session is not the capture's. A session the capture is done with is
+ * detached once nothing it sent is still waiting on the renderer: Chromium
+ * answers no pending command of a session it detaches, and Electron keeps
+ * each unanswered request until the guest's debugger itself detaches.
+ *
+ * Chromium sends a frame only when the guest paints, so an idle page sends
+ * nothing (the producer's heartbeat says it is still drawing), and starting
+ * the screencast always sends the current picture once - which is how a
+ * `configure` and a return from `blocked` produce the fresh frame the host
+ * re-admits input on.
+ *
+ * Every frame Chromium captures is asked for (no `everyNthFrame`): it skips
+ * by a counter that a start resets, so subsampling can drop that one
+ * guaranteed picture, and the producer enforces the host's rate anyway.
+ * The host reads the next frame as the page drawing again and as the layout
+ * it asked for, so no frame older than what it already has may follow:
+ *
+ * - The screencast runs only while drawing: a block stops it, a return to
+ *   drawing starts it afresh, and a frame that arrives while it is stopped
+ *   is dropped.
+ * - Frames go out in capture order. Chromium stamps a frame when the
+ *   capturer hands it over, before its encode, and encodes run in parallel
+ *   and can finish out of order - or, paused by a suspend, after the wake. A
+ *   frame stamped before the newest one sent, or before the last block or
+ *   zoom change began, is dropped (the floor).
+ * - A page zoom changes the CSS viewport without changing the frame's size
+ *   in DIPs, so a frame drawn at the old zoom would read as the new layout.
+ *   The first frame at a new zoom raises the floor to that moment and
+ *   restarts the screencast instead of going out.
+ * - After a return or a zoom change, an unstamped frame cannot show it is
+ *   new and is dropped until a stamped one goes out. If none does within
+ *   {@link RECOVERY_FENCE_MS}, the screencast restarts.
+ * - A wall clock stepped back would hold every frame under the floor. A
+ *   frame stamped ahead of the clock, or under a floor that is itself ahead
+ *   of the clock (beyond {@link STAMP_PRECISION_SECONDS}), shows the step:
+ *   it is not sent, the floor moves to now and the screencast restarts.
+ *   An encode from before the step that arrives once the clock has passed
+ *   its stamp again reads like a current frame, seen or not. Every such
+ *   stamp is at most what the clock read before the step, which is the
+ *   furthest the wall clock has read ahead of the monotonic clock, plus
+ *   monotonic now: the pre-step mark. Once the clock passes the mark, the
+ *   floor rises to it and the screencast restarts, so the picture that
+ *   start sends is newer than every frame from before the step, and none of
+ *   those can follow it. A frame sent that is stamped above the mark first
+ *   makes that restart unnecessary. A frame under a floor less than the
+ *   precision ahead of the clock is not a step, but may be the page's last
+ *   paint, so it waits for the same restart.
+ *
+ * Every frame carries a navigation generation, and no two frames with the
+ * same one show different top-level documents. Chromium's paint holding is
+ * why the generation cannot just follow commits: after a commit, the
+ * previous document's picture stays on screen until the new document's first
+ * paint, for up to {@link PAINT_HOLDING_LIMIT_MS}. So from a navigation's
+ * start until no navigation is outstanding and a frame provably shows the
+ * latest committed document, every frame gets a value of its own, and the
+ * first frame after gets one more that later frames share:
+ *
+ * - A navigation begins at the browser's `start` event, which runs before
+ *   its commit and so before any picture of its document. Started
+ *   navigations are counted until each commits; a `stop` means none is left,
+ *   since the guest is not loading. A commit says that some navigation
+ *   committed, not which, so it settles one count and never all of them.
+ * - Each commit raises a fence for its document, replacing any earlier one:
+ *   the guest names the document (`Page.getFrameTree`), and the fence is
+ *   settled when that document's first paint has been presented
+ *   (`Page.lifecycleEvent` `firstPaint` or `firstContentfulPaint`, which
+ *   Blink sends on presentation), or once the paint-holding limit has passed
+ *   since the commit. Nothing older is on screen after either.
+ * - Settling replaces the screencast's session, and the fence lifts at once.
+ *   Chromium keeps a session's screencast encoder and the encodes it has
+ *   queued in that session's own handler, and the capture takes frames from
+ *   its current screencast session only, so no frame captured before the
+ *   settle can follow it, whatever the clock does; and the fresh session
+ *   captures only what is on screen from its start. The old session stops
+ *   capturing on its own once two of its frames go unacknowledged.
+ * - Frames go back to sharing one value once no navigation is outstanding
+ *   and no fence stands, so a navigation that
+ *   never replaced the document (cancelled, a download, a 204) ends at its
+ *   `stop`. A `commit` with no `start` seen, and a capture starting in the
+ *   middle of a navigation or within the paint-holding limit after a commit,
+ *   take part all the same.
+ */
+export class CdpScreencastSource implements NativeCaptureSource {
+  private readonly deps: CdpScreencastSourceDeps;
+  private params: NativeCaptureParams | null = null;
+  private sink: NativeCaptureSourceSink | null = null;
+  private lease: BrowserDebugLease | null = null;
+  private drawn: { release(): void } | null = null;
+  private attached: BrowserViewDebugger | null = null;
+  private unsubscribeDraw: (() => void) | null = null;
+  private drawState: NativeCaptureDrawState = "drawing";
+  /**
+   * Whether a dialog is up, as the events session shows it. Each events
+   * session starts not knowing: Chromium does not report a dialog opened
+   * before the session enabled the Page domain. It knows once it reports a
+   * close, or once it answers `Page.enable`, which the renderer does not
+   * answer while a dialog is up.
+   */
+  private dialog: "unknown" | "open" | "closed" = "unknown";
+  /** From sending `Page.startScreencast` until sending its stop. */
+  private screencasting = false;
+  /** Seconds since the epoch: a frame stamped earlier is not sent. */
+  private floorSeconds: number | null = null;
+  /** After a return or a zoom change, until a stamped frame goes out. */
+  private recovery: NodeJS.Timeout | null = null;
+  /**
+   * The furthest the wall clock has read ahead of the monotonic clock since
+   * the last pre-step restart: plus monotonic now, what the wall clock would
+   * read had it not stepped back since.
+   */
+  private wallAheadMs: number | null = null;
+  /** The pre-step mark: no frame from before the step is stamped later. */
+  private preStepSeconds: number | null = null;
+  /** The restart for when the clock passes {@link preStepSeconds}. */
+  private preStepRestart: NodeJS.Timeout | null = null;
+  private lastZoom: number | null = null;
+  /** The newest frame's navigation generation. */
+  private navigationGeneration = 0;
+  /**
+   * The newest frame's view and its generation; `null` before a frame. Not
+   * `current` from a page zoom change, seen by a frame or by a send, until a
+   * frame taken after it replaces it.
+   */
+  private view: {
+    readonly key: FrameView;
+    readonly generation: number;
+    readonly current: boolean;
+  } | null = null;
+  /** Each frame gets its own value: a navigation or a fence can still change the document. */
+  private unstable = false;
+  /** Navigations started and neither committed nor stopped. */
+  private outstanding = 0;
+  private fence: DocumentFence | null = null;
+  /** Documents whose first paint has been presented, as `frameId loaderId`. */
+  private readonly painted = new Set<string>();
+  private unsubscribeNavigations: (() => void) | null = null;
+  private sessions: CaptureSessions | null = null;
+  /** The session for the page's dialog and lifecycle events, once attached. */
+  private events: string | null = null;
+  /** The session the screencast runs on, once attached. */
+  private cast: string | null = null;
+  /** Which attaches may become {@link events} and {@link cast}. */
+  private eventsOpens = 0;
+  private castOpens = 0;
+  private stopped = false;
+  private readonly onMessage = (...args: unknown[]): void => {
+    this.handleMessage(args);
+  };
+  private unsubscribeRenewed: (() => void) | null = null;
+  /** Attachments a renewal retired; their requests' failures are theirs. */
+  private retiredAttachments = 0;
+  private readonly onDetach = (): void => {
+    if (this.deps.renewals.isRenewing()) {
+      this.retiredAttachments += 1;
+      return;
+    }
+    // A destroyed guest takes its debugger with it; that is not a failure
+    // worth another attempt.
+    this.sink?.failed(
+      this.deps.debugger() === null ? "guest_gone" : "capture_failed",
+    );
+  };
+
+  constructor(deps: CdpScreencastSourceDeps) {
+    this.deps = deps;
+  }
+
+  start(params: NativeCaptureParams, sink: NativeCaptureSourceSink): void {
+    if (this.stopped || this.sink !== null) return;
+    this.params = params;
+    this.sink = sink;
+    this.readWallSeconds();
+    this.drawn = this.deps.holdDrawn();
+    this.drawState = this.currentDrawState();
+    if (this.drawState === "blocked") sink.drawState("blocked");
+    this.unsubscribeDraw = this.deps.drawSignal.subscribe(() => {
+      this.handleDrawSignal();
+    });
+    this.joinNavigation();
+    this.unsubscribeNavigations = this.deps.navigations.subscribe((event) => {
+      this.handleNavigation(event);
+    });
+    const lease = this.deps.acquireDebugger();
+    this.lease = lease;
+    void lease
+      .ready()
+      .then(() => {
+        if (this.stopped) return;
+        const browserDebugger = this.deps.debugger();
+        if (browserDebugger === null || !browserDebugger.isAttached()) {
+          sink.failed("guest_gone");
+          return;
+        }
+        this.attached = browserDebugger;
+        browserDebugger.on("message", this.onMessage);
+        browserDebugger.on("detach", this.onDetach);
+        this.unsubscribeRenewed = this.deps.renewals.onRenewed((attached) => {
+          this.handleRenewed(attached);
+        });
+        this.sessions = new CaptureSessions(
+          browserDebugger,
+          this.deps.claimSession,
+        );
+        this.openEvents();
+        this.openCast();
+      })
+      .catch((error: unknown) => {
+        if (this.stopped) return;
+        log.warn("[native-capture] debugger lease failed", {
+          error: describeLogError(error),
+        });
+        sink.failed("source_unavailable");
+      });
+  }
+
+  settledNavigationGeneration(): number | null {
+    return this.stopped || this.unstable ? null : this.navigationGeneration;
+  }
+
+  newestViewGeneration(): number | null {
+    if (this.stopped) return null;
+    // A zoom change remaps input before any frame shows it, and the page
+    // can move its content at a zoom it passes through, so one seen here
+    // retires the view even if the zoom comes back before a frame.
+    const zoom = this.currentZoom();
+    if (this.lastZoom !== null && zoom !== this.lastZoom) {
+      this.zoomChanged(zoom, this.readWallSeconds());
+    }
+    return this.view?.current === true ? this.view.generation : null;
+  }
+
+  configure(params: NativeCaptureParams): void {
+    if (this.stopped) return;
+    this.params = params;
+    this.restartScreencast();
+  }
+
+  stop(): void {
+    if (this.stopped) return;
+    this.stopped = true;
+    this.endRecovery();
+    this.endPreStep();
+    this.liftFence();
+    this.unsubscribeNavigations?.();
+    this.unsubscribeNavigations = null;
+    this.unsubscribeDraw?.();
+    this.unsubscribeDraw = null;
+    this.unsubscribeRenewed?.();
+    this.unsubscribeRenewed = null;
+    const browserDebugger = this.attached;
+    this.attached = null;
+    if (browserDebugger !== null) {
+      browserDebugger.off("message", this.onMessage);
+      browserDebugger.off("detach", this.onDetach);
+    }
+    const owned = [this.events, this.cast];
+    this.events = null;
+    this.cast = null;
+    for (const sessionId of owned) {
+      if (sessionId !== null) this.sessions?.retire(sessionId);
+    }
+    this.lease?.release();
+    this.lease = null;
+    this.drawn?.release();
+    this.drawn = null;
+    this.sink = null;
+  }
+
+  /**
+   * Attaches the session for the page's events: the Page domain for the
+   * dialog events, and its lifecycle events for the first paint that settles
+   * a document fence.
+   */
+  private openEvents(): void {
+    const sessions = this.sessions;
+    this.events = null;
+    this.eventsOpens += 1;
+    const open = this.eventsOpens;
+    if (sessions === null) return;
+    this.attachChild(
+      sessions,
+      () => this.eventsOpens === open,
+      (sessionId) => {
+        this.events = sessionId;
+        // Only the current session's answer speaks for the page: an answer
+        // can land after its session ended, or after the capture stopped.
+        void sessions.send(sessionId, "Page.enable", {}).then(
+          () => {
+            if (this.events !== sessionId || this.dialog !== "unknown") return;
+            this.dialog = "closed";
+            this.handleDrawSignal();
+          },
+          (error: unknown) => {
+            // Without its Page domain the session reports no dialog and no
+            // first paint: with dialogs unrelayed the capture could never
+            // leave blocked.
+            if (this.events !== sessionId) return;
+            log.warn("[native-capture] capture events failed", {
+              error: describeLogError(error),
+            });
+            this.sink?.failed("capture_failed");
+          },
+        );
+        void sessions
+          .send(sessionId, "Page.setLifecycleEventsEnabled", { enabled: true })
+          .catch(() => undefined);
+        this.queryDocument();
+      },
+    );
+  }
+
+  /** Attaches a fresh session for the screencast, and starts it there. */
+  private openCast(): void {
+    const sessions = this.sessions;
+    this.cast = null;
+    this.screencasting = false;
+    this.castOpens += 1;
+    const open = this.castOpens;
+    if (sessions === null) return;
+    this.attachChild(
+      sessions,
+      () => this.castOpens === open,
+      (sessionId) => {
+        this.cast = sessionId;
+        this.startScreencast();
+      },
+    );
+  }
+
+  /**
+   * Attaches a session and hands it to `publish` in the same continuation
+   * that checks it is still wanted, so nothing can stop the capture or
+   * replace the request in between. One no longer wanted is retired at
+   * once. One that could not be made fails the capture, unless a renewal's
+   * detach caught the attach in flight: the fresh attachment opens its own.
+   */
+  private attachChild(
+    sessions: CaptureSessions,
+    stillWanted: () => boolean,
+    publish: (sessionId: string) => void,
+  ): void {
+    const attachment = this.retiredAttachments;
+    const current = (): boolean =>
+      !this.stopped && this.sessions === sessions && stillWanted();
+    void sessions.attach().then(
+      (sessionId) => {
+        if (current()) publish(sessionId);
+        else sessions.retire(sessionId);
+      },
+      (error: unknown) => {
+        if (!current() || attachment !== this.retiredAttachments) return;
+        log.warn("[native-capture] capture session failed", {
+          error: describeLogError(error),
+        });
+        this.sink?.failed("capture_failed");
+      },
+    );
+  }
+
+  /**
+   * The old attachment took the capture's sessions with it, and every encode
+   * they still owed: a start on a fresh one sends the current picture. With
+   * no fresh attachment, this capture can send nothing more.
+   */
+  private handleRenewed(attached: boolean): void {
+    if (this.stopped || this.attached === null) return;
+    if (!attached) {
+      this.sink?.failed("capture_failed");
+      return;
+    }
+    this.sessions?.abandon();
+    this.sessions = new CaptureSessions(this.attached, this.deps.claimSession);
+    this.beginRecovery();
+    this.dialog = "unknown";
+    this.openEvents();
+    this.openCast();
+    this.handleDrawSignal();
+  }
+
+  /** A capture starting in the middle of a navigation takes it up. */
+  private joinNavigation(): void {
+    const { outstanding, committedAtMs } = this.deps.navigations.current();
+    if (outstanding > 0) {
+      this.outstanding = outstanding;
+      this.unstable = true;
+    }
+    if (committedAtMs === null) return;
+    const sinceCommitMs = this.deps.monotonicMs() - committedAtMs;
+    if (sinceCommitMs >= PAINT_HOLDING_LIMIT_MS) return;
+    this.raiseFence(PAINT_HOLDING_LIMIT_MS - sinceCommitMs);
+  }
+
+  private handleNavigation(event: NativeCaptureNavigationEvent): void {
+    if (this.stopped) return;
+    if (event === "start") {
+      this.outstanding += 1;
+      this.unstable = true;
+      return;
+    }
+    if (event === "commit") {
+      this.outstanding = Math.max(0, this.outstanding - 1);
+      this.raiseFence(PAINT_HOLDING_LIMIT_MS);
+      return;
+    }
+    this.outstanding = 0;
+  }
+
+  private raiseFence(holdingMs: number): void {
+    this.liftFence();
+    this.unstable = true;
+    const fence: DocumentFence = { document: null, fallback: null };
+    fence.fallback = setTimeout(() => {
+      fence.fallback = null;
+      this.settleFence(fence);
+    }, holdingMs);
+    this.fence = fence;
+    this.queryDocument();
+  }
+
+  private liftFence(): void {
+    const fence = this.fence;
+    if (fence !== null && fence.fallback !== null) clearTimeout(fence.fallback);
+    this.fence = null;
+  }
+
+  /** Asks the guest which document its top frame committed. */
+  private queryDocument(): void {
+    const sessions = this.sessions;
+    const events = this.events;
+    const fence = this.fence;
+    if (sessions === null || events === null || fence === null) return;
+    void sessions
+      .send(events, "Page.getFrameTree", {})
+      .then((result: unknown) => {
+        // A replaced fence takes the answer harmlessly: it can never settle.
+        const document = readTopDocument(result);
+        if (document === null) return;
+        fence.document = document;
+        if (this.painted.has(document)) this.settleFence(fence);
+      })
+      .catch(() => undefined);
+  }
+
+  private handleLifecycleEvent(params: unknown): void {
+    if (!this.unstable || !isRecord(params)) return;
+    const { frameId, loaderId, name } = params;
+    if (
+      typeof frameId !== "string" ||
+      typeof loaderId !== "string" ||
+      (name !== "firstPaint" && name !== "firstContentfulPaint")
+    ) {
+      return;
+    }
+    const document = documentKey(frameId, loaderId);
+    this.painted.add(document);
+    const fence = this.fence;
+    if (fence !== null && fence.document === document) {
+      this.settleFence(fence);
+    }
+  }
+
+  /** The fence's document is on screen: capture it on a fresh session. */
+  private settleFence(fence: DocumentFence): void {
+    if (this.stopped || this.fence !== fence) return;
+    this.liftFence();
+    // Chromium reports a detach before it answers it: the session must no
+    // longer be the capture's by then, or it reads as one Chromium ended.
+    const replaced = this.cast;
+    this.openCast();
+    if (replaced !== null) this.sessions?.retire(replaced);
+  }
+
+  /** The value the next frame goes out with. */
+  private stampNavigation(): number {
+    if (!this.unstable) return this.navigationGeneration;
+    this.navigationGeneration += 1;
+    if (this.outstanding === 0 && this.fence === null) {
+      // This frame and the ones after it share the value.
+      this.unstable = false;
+      this.painted.clear();
+    }
+    return this.navigationGeneration;
+  }
+
+  private currentDrawState(): NativeCaptureDrawState {
+    return this.deps.drawSignal.current() === "blocked" ||
+      (this.deps.dialogsUnrelayed() && this.dialog !== "closed")
+      ? "blocked"
+      : "drawing";
+  }
+
+  private handleDrawSignal(): void {
+    if (this.stopped) return;
+    const next = this.currentDrawState();
+    if (next === this.drawState) return;
+    this.drawState = next;
+    this.sink?.drawState(next);
+    if (next === "blocked") {
+      this.raiseFloor(this.readWallSeconds());
+      // A pre-step restart stays: the start on return sends a picture newer
+      // than the block, not necessarily newer than the step.
+      this.endRecovery();
+      this.stopScreencast();
+      return;
+    }
+    // Drawing again: the picture may have changed while nothing could be
+    // read, and starting sends it even for an idle page.
+    this.beginRecovery();
+    this.startScreencast();
+  }
+
+  private currentZoom(): number {
+    const zoom = this.deps.pageZoom();
+    return Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  }
+
+  private raiseFloor(seconds: number): void {
+    this.floorSeconds =
+      this.floorSeconds === null
+        ? seconds
+        : Math.max(this.floorSeconds, seconds);
+  }
+
+  private beginRecovery(): void {
+    this.endRecovery();
+    this.recovery = setTimeout(() => {
+      this.recovery = null;
+      this.restartScreencast();
+    }, RECOVERY_FENCE_MS);
+  }
+
+  private endRecovery(): void {
+    if (this.recovery !== null) clearTimeout(this.recovery);
+    this.recovery = null;
+  }
+
+  private readWallSeconds(): number {
+    const wallMs = Date.now();
+    const aheadMs = wallMs - this.deps.monotonicMs();
+    this.wallAheadMs =
+      this.wallAheadMs === null ? aheadMs : Math.max(this.wallAheadMs, aheadMs);
+    return wallMs / 1_000;
+  }
+
+  /**
+   * The wall clock went back behind `seenSeconds`: order from now, take the
+   * picture from a fresh start, and restart again past the pre-step mark.
+   */
+  private clockSteppedBack(nowSeconds: number, seenSeconds: number): void {
+    this.markPreStep(seenSeconds);
+    this.floorSeconds = nowSeconds;
+    this.beginRecovery();
+    this.restartScreencast();
+  }
+
+  /** Restarts once the clock passes every stamp taken before now. */
+  private markPreStep(seenSeconds: number): void {
+    const clockBeforeStep =
+      this.wallAheadMs === null
+        ? seenSeconds
+        : (this.wallAheadMs + this.deps.monotonicMs()) / 1_000;
+    this.preStepSeconds = Math.max(
+      this.preStepSeconds ?? seenSeconds,
+      this.floorSeconds ?? seenSeconds,
+      seenSeconds,
+      clockBeforeStep,
+    );
+    this.schedulePreStepRestart();
+  }
+
+  private schedulePreStepRestart(): void {
+    const preStep = this.preStepSeconds;
+    if (preStep === null) return;
+    if (this.preStepRestart !== null) clearTimeout(this.preStepRestart);
+    const aheadMs = (preStep - Date.now() / 1_000) * 1_000;
+    this.preStepRestart = setTimeout(
+      () => {
+        this.preStepRestart = null;
+        // A timer runs on its own clock; the wall clock may not be there yet.
+        if (Date.now() / 1_000 <= preStep) {
+          this.schedulePreStepRestart();
+          return;
+        }
+        this.raiseFloor(preStep);
+        this.preStepSeconds = null;
+        // Stamps from here on are on the stepped clock.
+        this.wallAheadMs = null;
+        this.readWallSeconds();
+        this.restartScreencast();
+      },
+      Math.min(PRE_STEP_WAIT_MAX_MS, Math.max(0, Math.ceil(aheadMs)) + 1),
+    );
+  }
+
+  private endPreStep(): void {
+    if (this.preStepRestart !== null) clearTimeout(this.preStepRestart);
+    this.preStepRestart = null;
+    this.preStepSeconds = null;
+  }
+
+  private restartScreencast(): void {
+    if (this.drawState === "blocked") return;
+    const stopped = this.stopScreencast();
+    void stopped.then(() => {
+      if (!this.stopped && this.drawState === "drawing") {
+        this.startScreencast();
+      }
+    });
+  }
+
+  private stopScreencast(): Promise<unknown> {
+    const sessions = this.sessions;
+    const cast = this.cast;
+    this.screencasting = false;
+    if (sessions === null || cast === null) return Promise.resolve();
+    return sessions
+      .send(cast, "Page.stopScreencast", {})
+      .catch(() => undefined);
+  }
+
+  private startScreencast(): void {
+    const sessions = this.sessions;
+    const cast = this.cast;
+    const params = this.params;
+    if (
+      sessions === null ||
+      cast === null ||
+      params === null ||
+      this.stopped ||
+      this.drawState === "blocked" ||
+      this.screencasting
+    ) {
+      return;
+    }
+    this.screencasting = true;
+    // The zoom the first frame is checked against: one that changes before
+    // that frame arrives is a layout change like any other.
+    this.lastZoom ??= this.currentZoom();
+    const attachment = this.retiredAttachments;
+    void sessions
+      .send(cast, "Page.startScreencast", {
+        format: "jpeg",
+        quality: params.quality,
+        maxWidth: params.maxWidth,
+        maxHeight: params.maxHeight,
+        everyNthFrame: 1,
+      })
+      .catch((error: unknown) => {
+        // A renewal's detach rejects the start it caught in flight, and so
+        // does Chromium ending a session the capture has since replaced; the
+        // fresh session starts its own.
+        if (
+          this.stopped ||
+          attachment !== this.retiredAttachments ||
+          cast !== this.cast
+        ) {
+          return;
+        }
+        log.warn("[native-capture] screencast start failed", {
+          error: describeLogError(error),
+        });
+        this.sink?.failed("capture_failed");
+      });
+  }
+
+  /** Chromium ended one of the capture's sessions on its own. */
+  private handleSessionEnded(sessionId: string): void {
+    this.sessions?.forget(sessionId);
+    if (sessionId === this.events) {
+      // A dialog may open or close before the fresh session can report it.
+      this.dialog = "unknown";
+      this.openEvents();
+      this.handleDrawSignal();
+    } else if (sessionId === this.cast) {
+      this.beginRecovery();
+      this.openCast();
+    }
+  }
+
+  private handleMessage(args: readonly unknown[]): void {
+    // (event, method, params, sessionId): only the capture's own sessions.
+    const method = args[1];
+    const from = args[3];
+    if (this.stopped) return;
+    if (method === "Target.detachedFromTarget") {
+      const ended = args[2];
+      if (isRecord(ended) && typeof ended.sessionId === "string") {
+        this.handleSessionEnded(ended.sessionId);
+      }
+      return;
+    }
+    if (from === this.cast && this.cast !== null) {
+      this.handleCastMessage(this.cast, method, args[2]);
+      return;
+    }
+    if (from !== this.events || this.events === null) return;
+    if (
+      method === "Page.javascriptDialogOpening" ||
+      method === "Page.javascriptDialogClosed"
+    ) {
+      this.dialog =
+        method === "Page.javascriptDialogOpening" ? "open" : "closed";
+      this.handleDrawSignal();
+      return;
+    }
+    if (method === "Page.lifecycleEvent") this.handleLifecycleEvent(args[2]);
+  }
+
+  private handleCastMessage(
+    cast: string,
+    method: unknown,
+    params: unknown,
+  ): void {
+    if (method !== "Page.screencastFrame" || !isRecord(params)) return;
+    const { sessionId, data } = params;
+    if (typeof sessionId !== "number" || typeof data !== "string") return;
+    // Acked at once: the producer, not Chromium, decides which frames wait.
+    void this.sessions
+      ?.send(cast, "Page.screencastFrameAck", { sessionId })
+      .catch(() => undefined);
+    const metadata = readMetadata(params.metadata);
+    if (metadata === null) return;
+    if (!this.screencasting || this.drawState === "blocked") return;
+    const stamp =
+      isRecord(params.metadata) && typeof params.metadata.timestamp === "number"
+        ? metadata.timestamp
+        : null;
+    const nowSeconds = this.readWallSeconds();
+    if (stamp === null) {
+      if (this.recovery !== null) return;
+    } else {
+      const floor = this.floorSeconds;
+      if (stamp > nowSeconds + STAMP_PRECISION_SECONDS) {
+        this.clockSteppedBack(nowSeconds, stamp);
+        return;
+      }
+      if (floor !== null && stamp < floor) {
+        if (floor > nowSeconds + STAMP_PRECISION_SECONDS) {
+          this.clockSteppedBack(nowSeconds, floor);
+        } else if (floor > nowSeconds) {
+          this.markPreStep(floor);
+        }
+        return;
+      }
+    }
+    const scale = this.currentZoom();
+    if (this.lastZoom !== null && scale !== this.lastZoom) {
+      this.zoomChanged(scale, nowSeconds);
+      return;
+    }
+    this.lastZoom = scale;
+    if (stamp !== null) {
+      this.raiseFloor(stamp);
+      this.endRecovery();
+      if (this.preStepSeconds !== null && stamp > this.preStepSeconds) {
+        this.endPreStep();
+      }
+    }
+    const width = Math.round(metadata.deviceWidth / scale);
+    const height = Math.round(metadata.deviceHeight / scale);
+    if (width < 1 || height < 1) return;
+    const navigationGeneration = this.stampNavigation();
+    this.sink?.frame({
+      jpeg: Buffer.from(data, "base64"),
+      metadata,
+      logicalViewport: {
+        width,
+        height,
+        dpr: this.deps.devicePixelRatio(),
+      },
+      navigationGeneration,
+      viewGeneration: this.stampView({
+        navigationGeneration,
+        width,
+        height,
+        offsetTop: (metadata.offsetTop * height) / metadata.deviceHeight,
+        pageScaleFactor: metadata.pageScaleFactor,
+        scrollOffsetX: metadata.scrollOffsetX,
+        scrollOffsetY: metadata.scrollOffsetY,
+      }),
+    });
+  }
+
+  /**
+   * The page zoom moved off the newest frame's: that frame's view no longer
+   * maps input, and a fresh picture is taken from a restart, since an idle
+   * page sends none on its own.
+   */
+  private zoomChanged(zoom: number, nowSeconds: number): void {
+    this.lastZoom = zoom;
+    if (this.view !== null) this.view = { ...this.view, current: false };
+    this.raiseFloor(nowSeconds);
+    this.beginRecovery();
+    this.restartScreencast();
+  }
+
+  /** The value the next frame, showing `key`, goes out with. */
+  private stampView(key: FrameView): number {
+    const previous = this.view;
+    if (
+      previous !== null &&
+      previous.current &&
+      sameFrameView(previous.key, key)
+    ) {
+      return previous.generation;
+    }
+    const generation = previous === null ? 0 : previous.generation + 1;
+    this.view = { key, generation, current: true };
+    return generation;
+  }
+}
+
+/**
+ * What input dispatch maps a frame through, as the host reads a frame's
+ * header: its document, CSS viewport size, `offsetTop` scaled to that size,
+ * pinch zoom and scroll. The timestamp is not one of them.
+ */
+interface FrameView {
+  readonly navigationGeneration: number;
+  readonly width: number;
+  readonly height: number;
+  readonly offsetTop: number;
+  readonly pageScaleFactor: number;
+  readonly scrollOffsetX: number;
+  readonly scrollOffsetY: number;
+}
+
+function sameFrameView(left: FrameView, right: FrameView): boolean {
+  return (
+    left.navigationGeneration === right.navigationGeneration &&
+    left.width === right.width &&
+    left.height === right.height &&
+    left.offsetTop === right.offsetTop &&
+    left.pageScaleFactor === right.pageScaleFactor &&
+    left.scrollOffsetX === right.scrollOffsetX &&
+    left.scrollOffsetY === right.scrollOffsetY
+  );
+}
+
+/**
+ * The capture's child sessions on one attachment of the guest's debugger,
+ * with the commands each has waiting. A retired session is detached once
+ * none is, since Chromium answers no pending command of a session it
+ * detaches and Electron keeps such a request until the debugger itself
+ * detaches. Past {@link RETIRE_WAIT_MAX_MS} (a renderer that never answers)
+ * it is detached anyway, and that is logged as a forced retirement.
+ */
+class CaptureSessions {
+  private readonly browserDebugger: BrowserViewDebugger;
+  private readonly claim: (sessionId: string) => void;
+  /** Each open session's commands not yet answered. */
+  private readonly pending = new Map<string, number>();
+  /** Retired sessions still waiting on a command, with their limit. */
+  private readonly retiring = new Map<string, NodeJS.Timeout>();
+
+  constructor(
+    browserDebugger: BrowserViewDebugger,
+    claim: (sessionId: string) => void,
+  ) {
+    this.browserDebugger = browserDebugger;
+    this.claim = claim;
+  }
+
+  async attach(): Promise<string> {
+    const target = await this.browserDebugger.sendCommand(
+      "Target.getTargetInfo",
+      {},
+      undefined,
+    );
+    const targetId = readTargetId(target);
+    if (targetId === null) throw new Error("the guest named no target");
+    const attached = await this.browserDebugger.sendCommand(
+      "Target.attachToTarget",
+      { targetId, flatten: true },
+      undefined,
+    );
+    const sessionId = readSessionId(attached);
+    if (sessionId === null) throw new Error("the attach named no session");
+    this.claim(sessionId);
+    this.pending.set(sessionId, 0);
+    return sessionId;
+  }
+
+  send(
+    sessionId: string,
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<unknown> {
+    const count = this.pending.get(sessionId);
+    if (count === undefined) {
+      return Promise.reject(new Error("the capture session is closed"));
+    }
+    this.pending.set(sessionId, count + 1);
+    return this.browserDebugger
+      .sendCommand(method, params, sessionId)
+      .finally(() => {
+        this.settle(sessionId);
+      });
+  }
+
+  /** The capture is done with the session: detach it once it owes nothing. */
+  retire(sessionId: string): void {
+    const count = this.pending.get(sessionId);
+    if (count === undefined || this.retiring.has(sessionId)) return;
+    if (count === 0) {
+      this.detach(sessionId);
+      return;
+    }
+    this.retiring.set(
+      sessionId,
+      setTimeout(() => {
+        log.warn("[native-capture] session detached with commands pending", {
+          pending: this.pending.get(sessionId) ?? 0,
+        });
+        this.detach(sessionId);
+      }, RETIRE_WAIT_MAX_MS),
+    );
+  }
+
+  /** Chromium ended the session; nothing it was sent will be answered. */
+  forget(sessionId: string): void {
+    this.drop(sessionId);
+  }
+
+  /** The attachment went with a renewal, and every session with it. */
+  abandon(): void {
+    for (const limit of this.retiring.values()) clearTimeout(limit);
+    this.retiring.clear();
+    this.pending.clear();
+  }
+
+  private settle(sessionId: string): void {
+    const count = this.pending.get(sessionId);
+    if (count === undefined) return;
+    this.pending.set(sessionId, count - 1);
+    if (count === 1 && this.retiring.has(sessionId)) this.detach(sessionId);
+  }
+
+  private detach(sessionId: string): void {
+    this.drop(sessionId);
+    if (!this.browserDebugger.isAttached()) return;
+    void this.browserDebugger
+      .sendCommand("Target.detachFromTarget", { sessionId }, undefined)
+      .catch(() => undefined);
+  }
+
+  private drop(sessionId: string): void {
+    const limit = this.retiring.get(sessionId);
+    if (limit !== undefined) clearTimeout(limit);
+    this.retiring.delete(sessionId);
+    this.pending.delete(sessionId);
+  }
+}
+
+function readTargetId(result: unknown): string | null {
+  if (!isRecord(result) || !isRecord(result.targetInfo)) return null;
+  const { targetId } = result.targetInfo;
+  return typeof targetId === "string" ? targetId : null;
+}
+
+function readSessionId(result: unknown): string | null {
+  if (!isRecord(result)) return null;
+  const { sessionId } = result;
+  return typeof sessionId === "string" ? sessionId : null;
+}
+
+function documentKey(frameId: string, loaderId: string): string {
+  return `${frameId} ${loaderId}`;
+}
+
+/** The top frame's document in a `Page.getFrameTree` result. */
+function readTopDocument(result: unknown): string | null {
+  if (!isRecord(result) || !isRecord(result.frameTree)) return null;
+  const frame = result.frameTree.frame;
+  if (!isRecord(frame)) return null;
+  const { id, loaderId } = frame;
+  return typeof id === "string" && typeof loaderId === "string"
+    ? documentKey(id, loaderId)
+    : null;
+}
+
+function readMetadata(value: unknown): BrowserScreencastMetadata | null {
+  if (!isRecord(value)) return null;
+  const read = (key: string): number | null => {
+    const field = value[key];
+    return typeof field === "number" && Number.isFinite(field) ? field : null;
+  };
+  const offsetTop = read("offsetTop");
+  const pageScaleFactor = read("pageScaleFactor");
+  const deviceWidth = read("deviceWidth");
+  const deviceHeight = read("deviceHeight");
+  const scrollOffsetX = read("scrollOffsetX");
+  const scrollOffsetY = read("scrollOffsetY");
+  if (
+    offsetTop === null ||
+    pageScaleFactor === null ||
+    deviceWidth === null ||
+    deviceHeight === null ||
+    scrollOffsetX === null ||
+    scrollOffsetY === null
+  ) {
+    return null;
+  }
+  return {
+    offsetTop,
+    pageScaleFactor,
+    deviceWidth,
+    deviceHeight,
+    scrollOffsetX,
+    scrollOffsetY,
+    // Chromium's frame time when present, seconds since the epoch.
+    timestamp: read("timestamp") ?? Date.now() / 1_000,
+  };
+}
