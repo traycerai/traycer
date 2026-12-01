@@ -5,14 +5,13 @@ const BRIDGE_METHODS = [
   "put",
   "get",
   "list",
-  "importedPartitions",
+  "legacyImport",
   "markImported",
-  "clear",
+  "clearCompleted",
   "collect",
   "onPrepare",
   "answer",
   "onSettled",
-  "onCleared",
 ] as const;
 
 function isDraftImagesBridge(value: unknown): value is DraftImagesBridge {

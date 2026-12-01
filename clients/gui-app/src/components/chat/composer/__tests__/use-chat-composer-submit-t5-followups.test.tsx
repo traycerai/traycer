@@ -55,7 +55,7 @@ import {
   resetDraftBlobTransportForTests,
   type DraftBlobClient,
 } from "@/lib/drafts/draft-blob-transport";
-import { putImage } from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -137,7 +137,7 @@ const OK_CLIENT: DraftBlobClient = {
 
 async function seedConfirmedHash(): Promise<string> {
   const bytes = new Uint8Array([1, 2, 3, 4]);
-  const hash = await putImage(bytes);
+  const hash = await startImageWrite().put(bytes);
   const confirmed = await putDraftBlobs(
     GATE_HOST,
     OK_CLIENT,

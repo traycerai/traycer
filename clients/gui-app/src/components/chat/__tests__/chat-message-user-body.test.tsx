@@ -81,7 +81,7 @@ import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-s
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 
 // The inline edit composer now runs `reingestPendingImages` on mount and
-// a real file paste through `putImage` - both write to the window's image
+// a real file paste through `LandingImageWrite.put` - both write to the window's image
 // partition (IndexedDB), which this environment has none of by default.
 // Every test in this file that touches the edit composer needs one, the same
 // way the landing paste suites already do. The budget reservation ledger is
@@ -1211,7 +1211,7 @@ describe("<UserMessageBody /> agent messages", () => {
     ]);
   });
 
-  // A storable PNG paste reads `file.arrayBuffer()` and `putImage`s the
+  // A storable PNG paste reads `file.arrayBuffer()` and `LandingImageWrite.put`s the
   // bytes; `FileReader` is not involved on any paste path any more. The
   // "blocked until it finishes" contract still holds; only the mechanism under
   // it changed, so the delay is injected at `arrayBuffer()`.
@@ -1242,7 +1242,7 @@ describe("<UserMessageBody /> agent messages", () => {
     // updates - and asserting the second synchronously after awaiting the
     // first raced the gap. That gap is real and correct: the button must stay
     // disabled until ingest has genuinely settled, which includes the
-    // `putImage` write, not just the byte read.
+    // `LandingImageWrite.put` write, not just the byte read.
     const readySend = await screen.findByRole("button", { name: "Send edit" });
     await waitFor(() => {
       expect(readySend.getAttribute("disabled")).toBeNull();

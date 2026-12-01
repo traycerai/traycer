@@ -165,18 +165,21 @@ function startStep(walk: Walk, kind: StepKind, image: number): void {
   switch (kind) {
     case "put":
       walk.pending.push(
-        window.putImage(IMAGES[image]).then(
-          () => {
-            walk.resolvedPut[image] = {
-              deletions: window.landingImageDeletions(),
-            };
-          },
-          (error: unknown) => {
-            walk.violations.push(
-              `seed ${walk.seed}: put of image ${image} rejected (e): ${String(error)}; steps: ${walk.trace.join(" ")}`,
-            );
-          },
-        ),
+        window
+          .startImageWrite()
+          .put(IMAGES[image])
+          .then(
+            () => {
+              walk.resolvedPut[image] = {
+                deletions: window.landingImageDeletions(),
+              };
+            },
+            (error: unknown) => {
+              walk.violations.push(
+                `seed ${walk.seed}: put of image ${image} rejected (e): ${String(error)}; steps: ${walk.trace.join(" ")}`,
+              );
+            },
+          ),
       );
       return;
     case "get":

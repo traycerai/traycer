@@ -11,7 +11,7 @@ import {
   resetLandingImageBudgetReservationsForTesting,
   tryReserveLandingImageBudget,
 } from "@/lib/composer/landing-image-budget";
-import { putImage } from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import {
   recordCloudDraftImageSources,
   resetCloudDraftImageRecoveryForTests,
@@ -475,7 +475,7 @@ describe("VisibleDraftImagePrefetch", () => {
 
   it("skips a hash this partition already holds locally, so it never spends the allowance", async () => {
     const localBytes = uniqueBytes(4);
-    const localHash = await putImage(localBytes);
+    const localHash = await startImageWrite().put(localBytes);
     const missingBytes = uniqueBytes(6);
     const missingHash = await sha256HexOf(missingBytes);
     rootLandingImages(localHash, missingHash);

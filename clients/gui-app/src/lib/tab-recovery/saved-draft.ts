@@ -15,7 +15,7 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { blobHashesOfDocument } from "@/lib/drafts/draft-write-codec";
 import { readDraftBlobsForRecovery } from "@/lib/drafts/draft-blob-transport";
-import { putImageBytesAtHash } from "@/lib/composer/landing-image-store";
+import { startImageRestore } from "@/lib/composer/landing-image-store";
 import { RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS } from "@/lib/drafts/draft-capability";
 import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
 import type { ClosedHeaderTab } from "./history";
@@ -102,6 +102,7 @@ async function prepareHostDraft(
   client: DraftBlobClient,
   stillCurrent: () => boolean,
 ): Promise<boolean> {
+  const restore = startImageRestore();
   const hashes = blobHashesOfDocument(document);
   const images = await readDraftBlobsForRecovery(hostId, client, hashes);
   if (!stillCurrent()) return false;
@@ -135,7 +136,7 @@ async function prepareHostDraft(
   try {
     for (const [hash, image] of images) {
       if (!stillCurrent()) return false;
-      if (!(await putImageBytesAtHash(hash, image.bytes)))
+      if (!(await restore.putAtHash(hash, image.bytes)))
         throw new Error("The draft's image could not be verified.");
     }
     if (!stillCurrent()) return false;

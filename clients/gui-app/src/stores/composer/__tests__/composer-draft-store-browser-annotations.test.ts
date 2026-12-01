@@ -11,7 +11,7 @@ import { markLandingDraftsReady } from "@/lib/composer/landing-image-gc";
 import {
   hasLandingImageBytes,
   imageHashKeys,
-  putImage,
+  startImageWrite,
 } from "@/lib/composer/landing-image-store";
 import {
   drainImages,
@@ -154,7 +154,7 @@ describe("composer draft store browserAnnotations", () => {
       sessionId: "session-add",
       comment: "Make the heading larger",
     });
-    const hash = await putImage(stub.png);
+    const hash = await startImageWrite().put(stub.png);
     expect(hasLandingImageBytes(hash)).toBe(true);
 
     const record = {
@@ -304,7 +304,7 @@ describe("composer draft store browserAnnotations", () => {
       sessionId: "session-persist",
       comment: "survives relaunch",
     });
-    const hash = await putImage(stub.png);
+    const hash = await startImageWrite().put(stub.png);
     const persistedRecord = {
       kind: "browser-annotation" as const,
       annotationId: stub.payload.annotationId,

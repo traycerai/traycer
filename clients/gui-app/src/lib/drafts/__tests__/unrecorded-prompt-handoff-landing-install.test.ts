@@ -394,7 +394,7 @@ describe("unrecorded prompt handoff - landing install round trip (R5F1)", () => 
     expect(rendered).toContain("the bytes could not be read in time");
 
     // REAL timers before letting the read answer: the abandoned import goes on
-    // to `putImage`, and fake-indexeddb's own request queue never drains while
+    // to `LandingImageWrite.put`, and fake-indexeddb's own request queue never drains while
     // the clock is frozen - `readsSettled` would simply never settle.
     vi.useRealTimers();
     // The abandoned import now completes and takes a real reservation.

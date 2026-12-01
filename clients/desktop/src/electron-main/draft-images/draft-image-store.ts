@@ -9,7 +9,18 @@ import {
   unlink,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type {
+  DraftImageLegacyImport,
+  DraftImageList,
+  DraftImageListing,
+  DraftImageRead,
+  DraftImageWriteOutcome,
+} from "../../ipc-contracts/draft-image-types";
 import { syncDirectory } from "../app/durable-file-write";
+import type {
+  DesktopStateClock,
+  DesktopStateTimer,
+} from "../desktop-state/desktop-state-service";
 
 /**
  * The folder, inside `<userData>/desktop-state`, holding the bytes of the
@@ -27,18 +38,45 @@ export const DRAFT_IMAGE_MAX_BYTES = 64 * 1024 * 1024;
 const HASH_PATTERN = /^[0-9a-f]{64}$/;
 const HASHES_IN_TEXT = /[0-9a-f]{64}/g;
 const IMPORTED_FILE_NAME = "imported.json";
+/** `{ cutoff }`: the last global clear cutoff whose images are all deleted. */
+const CLEARED_FILE_NAME = "cleared.json";
 const TEMPORARY_SUFFIX = ".tmp";
 const COLLECTING_SUFFIX = ".collecting";
+const RETRY_BASE_MS = 250;
+const RETRY_MAX_MS = 5_000;
 
 export interface DraftImageStoreLogger {
   info(message: string, meta: unknown): void;
   warn(message: string, meta: unknown): void;
 }
 
+/** The import ledger's clear state, as `DesktopStateService.clearFence` answers it. */
+export interface DraftImageClearFence {
+  /** The live clear revision: a write begun under another began before a clear. */
+  readonly revision: number;
+  readonly generation: number;
+  /** The generation of the last global clear; `0` when there never was one. */
+  readonly cutoff: number;
+  /**
+   * The cutoff when a build whose image store follows the ledger first read
+   * it: a clear past it owes a deletion, though no record of one is here.
+   */
+  readonly imagesFrom: number;
+}
+
+/** What the store needs from `DesktopStateService`. */
+export interface DraftImageLedger {
+  /** `null` until the ledger is read, and while it is blocked. */
+  clearFence(): DraftImageClearFence | null;
+  onChange(listener: (change: { readonly kind: string }) => void): () => void;
+}
+
 export interface DraftImageStoreOptions {
   /** `<userData>/desktop-state/draft-images`. */
   readonly directory: string;
   readonly logger: DraftImageStoreLogger;
+  readonly ledger: DraftImageLedger;
+  readonly clock: DesktopStateClock;
 }
 
 /** Every hash a persisted row names. Throws when the rows cannot be read. */
@@ -65,11 +103,6 @@ export type DraftImageRootPoll = (
 export type DraftImageCollectOutcome =
   | { readonly kind: "collected"; readonly hashes: readonly string[] }
   | { readonly kind: "held"; readonly reason: string };
-
-export interface DraftImageListing {
-  readonly hash: string;
-  readonly size: number;
-}
 
 /** Every 64-hex run in `value`'s strings, at any depth. */
 export function hexHashesIn(value: unknown, into: Set<string>): void {
@@ -111,6 +144,12 @@ interface Collecting {
   readonly touched: Set<string>;
 }
 
+interface Waiter {
+  readonly resolve: () => void;
+  /** Set for a caller told of a failed cleanup; others wait for its retry. */
+  readonly reject: ((error: unknown) => void) | null;
+}
+
 class Mutex {
   private tail: Promise<void> = Promise.resolve();
 
@@ -131,50 +170,79 @@ class Mutex {
  * place and the folder synced, so a row a renderer writes after the put
  * resolves always names bytes that survive a crash.
  *
+ * Clear: every image belongs to the drafts a global clear removes. Once the
+ * ledger accepts one, every image, the import record and anything set aside
+ * is deleted, and only then is the clear's cutoff saved in `cleared.json`.
+ * Until the saved cutoff is the ledger's, nothing is served, written,
+ * imported or collected: every operation waits, and the deletion is retried
+ * until it succeeds, at the next start too. A write carries the clear
+ * revision it began under and is refused once a clear has overtaken it.
+ *
  * Collection: only `collect` deletes, and only a hash that no persisted row
  * names, no live window roots when polled, and nothing put or read while the
- * poll ran. Put, collection's decision and clear run one at a time.
+ * poll ran. Every operation's decision runs one at a time, behind the clear.
  */
 export class DraftImageStore {
   private readonly directory: string;
   private readonly logger: DraftImageStoreLogger;
+  private readonly ledger: DraftImageLedger;
+  private readonly clock: DesktopStateClock;
   private readonly mutex = new Mutex();
   private readonly rootSources: PersistedImageRootSource[] = [];
   private loaded = false;
-  /** Bumped by every clear: a collection that saw a clear decides nothing. */
+  /**
+   * The cutoff `cleared.json` holds; `null` without the file, which only a
+   * build from before it leaves, and until the folder is read.
+   */
+  private savedCutoff: number | null = null;
+  /** Bumped by every clear's deletion: a collection that saw one decides nothing. */
   private clears = 0;
   private collecting: Collecting | null = null;
+  private readonly waiters: Waiter[] = [];
+  private reconciling = false;
+  private retry: DesktopStateTimer | null = null;
+  private retryAttempt = 0;
+  private readonly stopLedger: () => void;
 
   constructor(options: DraftImageStoreOptions) {
     this.directory = options.directory;
     this.logger = options.logger;
+    this.ledger = options.ledger;
+    this.clock = options.clock;
+    // In the accepting turn, before any later call can queue ahead of it.
+    this.stopLedger = options.ledger.onChange((change) => {
+      if (change.kind === "cleared" || change.kind === "ledger-ready") {
+        this.reconcile();
+      }
+    });
   }
 
   /**
    * Creates the folder, puts back what a collection interrupted by a crash
-   * had set aside, and removes unfinished writes.
+   * had set aside, removes unfinished writes, and finishes a clear's deletion
+   * a crash or a failure left owed.
    */
   async load(): Promise<void> {
-    await mkdir(this.directory, { recursive: true });
-    await syncDirectory(dirname(this.directory));
-    for (const name of await readdir(this.directory)) {
-      const path = join(this.directory, name);
-      if (name.endsWith(TEMPORARY_SUFFIX)) {
-        await unlink(path).catch(() => undefined);
-        continue;
-      }
-      if (!name.endsWith(COLLECTING_SUFFIX)) continue;
-      const hash = name.slice(0, -COLLECTING_SUFFIX.length);
-      if (!HASH_PATTERN.test(hash)) continue;
-      // A put after the set-aside wrote the same bytes again.
-      if (await this.exists(this.pathOf(hash))) {
-        await unlink(path).catch(() => undefined);
-        continue;
-      }
-      await this.restore(path, this.pathOf(hash));
-    }
-    await syncDirectory(this.directory);
-    this.loaded = true;
+    await this.mutex.run(() => this.loadFolder());
+    this.reconcile();
+  }
+
+  dispose(): void {
+    this.stopLedger();
+    this.retry?.cancel();
+    this.retry = null;
+  }
+
+  /**
+   * Resolves once every image a clear the ledger accepted is deleted.
+   * Rejects when this attempt fails; the deletion is retried regardless.
+   */
+  clearCompleted(): Promise<void> {
+    if (this.reconciled()) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      this.waiters.push({ resolve, reject });
+      this.reconcile();
+    });
   }
 
   /**
@@ -184,7 +252,11 @@ export class DraftImageStore {
     this.rootSources.push(source);
   }
 
-  async put(hash: unknown, bytes: Uint8Array): Promise<void> {
+  async put(
+    hash: unknown,
+    bytes: Uint8Array,
+    clearRevision: number,
+  ): Promise<DraftImageWriteOutcome> {
     assertHash(hash);
     if (bytes.byteLength > DRAFT_IMAGE_MAX_BYTES) {
       throw new Error("draft image is larger than the store accepts");
@@ -193,42 +265,65 @@ export class DraftImageStore {
       throw new Error("draft image bytes do not match their hash");
     }
     this.touch(hash);
-    await this.mutex.run(async () => {
+    return this.serialized(async (fence) => {
+      if (clearRevision !== fence.revision) {
+        return { kind: "fenced", revision: fence.revision };
+      }
       const path = this.pathOf(hash);
       if (await this.exists(path)) {
         // An earlier put may have renamed and then failed its folder sync.
         await syncDirectory(this.directory);
-        return;
+        return { kind: "stored" };
       }
-      const temporary = `${path}.${randomBytes(6).toString("hex")}${TEMPORARY_SUFFIX}`;
-      const handle = await open(temporary, "wx", 0o600);
-      try {
-        await handle.writeFile(bytes);
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      try {
-        await rename(temporary, path);
-      } catch (error) {
-        await unlink(temporary).catch(() => undefined);
-        throw error;
-      }
-      await syncDirectory(this.directory);
+      await this.writeDurably(path, bytes);
+      return { kind: "stored" };
     });
   }
 
-  /** The bytes for `hash`, or `null` when the store does not hold them. */
-  async get(hash: unknown): Promise<Uint8Array | null> {
+  /**
+   * `hash`'s bytes and the clear revision they were read under; `bytes:
+   * null` when the store does not hold them. A read a clear overtook is read
+   * again once that clear's images are deleted.
+   */
+  async get(hash: unknown): Promise<DraftImageRead> {
     assertHash(hash);
     this.touch(hash);
-    const fast = await this.read(hash);
-    if (fast !== null) return fast;
-    // A miss can be a collection's rename in flight: wait for its decision.
-    return this.mutex.run(() => this.read(hash));
+    for (;;) {
+      await this.ready();
+      const fence = this.ledger.clearFence();
+      const clears = this.clears;
+      const fast = fence === null ? null : await this.read(hash);
+      if (fast !== null && fence !== null && this.stillServing(fence, clears)) {
+        return { revision: fence.revision, bytes: fast };
+      }
+      // A miss can be a collection's rename in flight: wait for its decision.
+      const settled = await this.serialized(async (current) => {
+        const bytes = await this.read(hash);
+        return this.ledger.clearFence()?.revision === current.revision
+          ? { revision: current.revision, bytes }
+          : null;
+      });
+      if (settled !== null) return settled;
+    }
   }
 
-  async list(): Promise<readonly DraftImageListing[]> {
+  /** No clear was accepted or deleted since `fence` was read, `clears` deletions ago. */
+  private stillServing(fence: DraftImageClearFence, clears: number): boolean {
+    return (
+      clears === this.clears &&
+      this.reconciled() &&
+      this.ledger.clearFence()?.revision === fence.revision
+    );
+  }
+
+  list(): Promise<DraftImageList> {
+    return this.serialized(async (fence) => ({
+      revision: fence.revision,
+      images: await this.listFolder(),
+    }));
+  }
+
+  private async listFolder(): Promise<readonly DraftImageListing[]> {
     const listed: DraftImageListing[] = [];
     for (const name of await readdir(this.directory)) {
       if (!HASH_PATTERN.test(name)) continue;
@@ -242,8 +337,39 @@ export class DraftImageStore {
     return listed;
   }
 
-  /** The legacy IndexedDB partitions already imported. */
-  async importedPartitions(): Promise<readonly string[]> {
+  /** Whether the legacy IndexedDB partitions may be imported, and which were. */
+  legacyImport(): Promise<DraftImageLegacyImport> {
+    return this.serialized(async (fence) =>
+      fence.cutoff !== 0
+        ? { kind: "retired" }
+        : {
+            kind: "importable",
+            revision: fence.revision,
+            imported: await this.importedPartitions(),
+          },
+    );
+  }
+
+  markImported(
+    partition: string,
+    clearRevision: number,
+  ): Promise<DraftImageWriteOutcome> {
+    return this.serialized(async (fence) => {
+      if (clearRevision !== fence.revision || fence.cutoff !== 0) {
+        return { kind: "fenced", revision: fence.revision };
+      }
+      const imported = new Set(await this.importedPartitions());
+      if (imported.has(partition)) return { kind: "stored" };
+      imported.add(partition);
+      await this.writeDurably(
+        join(this.directory, IMPORTED_FILE_NAME),
+        JSON.stringify([...imported]),
+      );
+      return { kind: "stored" };
+    });
+  }
+
+  private async importedPartitions(): Promise<readonly string[]> {
     let raw: string;
     try {
       raw = await readFile(join(this.directory, IMPORTED_FILE_NAME), "utf8");
@@ -262,74 +388,41 @@ export class DraftImageStore {
     }
   }
 
-  async markImported(partition: string): Promise<void> {
-    await this.mutex.run(async () => {
-      const imported = new Set(await this.importedPartitions());
-      if (imported.has(partition)) return;
-      imported.add(partition);
-      const path = join(this.directory, IMPORTED_FILE_NAME);
-      const temporary = `${path}.${randomBytes(6).toString("hex")}${TEMPORARY_SUFFIX}`;
-      const handle = await open(temporary, "wx", 0o600);
-      try {
-        await handle.writeFile(JSON.stringify([...imported]), "utf8");
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      await rename(temporary, path);
-      await syncDirectory(this.directory);
-    });
-  }
-
   /**
-   * Deletes every image and the import record ("Clear local app state").
-   * Throws when an entry could not be removed; the rest are still removed.
-   */
-  async clear(): Promise<void> {
-    this.clears += 1;
-    await this.mutex.run(async () => {
-      let failed = 0;
-      for (const name of await readdir(this.directory)) {
-        try {
-          await unlink(join(this.directory, name));
-        } catch (error) {
-          if (errorCode(error) === "ENOENT") continue;
-          failed += 1;
-          this.logger.warn("[draft-images] could not delete an entry", {
-            error,
-          });
-        }
-      }
-      await syncDirectory(this.directory);
-      if (failed > 0) {
-        throw new Error(`${failed} draft image entries could not be deleted`);
-      }
-    });
-  }
-
-  /**
-   * Deletes the images nothing roots. Holds, deleting nothing, when the store
-   * has not loaded, another collection is running, a persisted root source
-   * cannot be read, or the poll could not hear from every live window.
+   * Deletes the images nothing roots. Holds, deleting nothing, while a
+   * clear's deletion is owed or a clear overtook the poll, another collection
+   * is running, a persisted root source cannot be read, or the poll could not
+   * hear from every live window. The poll runs outside the store's turn, so
+   * it never holds a clear back.
    */
   async collect(poll: DraftImageRootPoll): Promise<DraftImageCollectOutcome> {
-    if (!this.loaded) return { kind: "held", reason: "not loaded" };
+    if (this.ledger.clearFence() === null) {
+      return { kind: "held", reason: "ledger unread" };
+    }
+    if (!this.reconciled()) return { kind: "held", reason: "clear owed" };
     if (this.collecting !== null) return { kind: "held", reason: "busy" };
     const persisted = this.persistedRoots();
     if (persisted === null) return { kind: "held", reason: "roots unreadable" };
+    const clears = this.clears;
+    const revision = this.ledger.clearFence()?.revision;
     const candidates = new Set<string>();
-    for (const { hash } of await this.list()) {
+    for (const { hash } of await this.listFolder()) {
       if (!persisted.has(hash)) candidates.add(hash);
     }
     if (candidates.size === 0) return { kind: "collected", hashes: [] };
     const collecting: Collecting = { candidates, touched: new Set() };
-    const clears = this.clears;
     this.collecting = collecting;
     try {
       const answer = await poll(candidates);
       if (answer === null) return { kind: "held", reason: "poll incomplete" };
       return await this.mutex.run<DraftImageCollectOutcome>(async () => {
-        if (clears !== this.clears) return { kind: "held", reason: "cleared" };
+        if (
+          clears !== this.clears ||
+          !this.reconciled() ||
+          this.ledger.clearFence()?.revision !== revision
+        ) {
+          return { kind: "held", reason: "cleared" };
+        }
         return this.decide(collecting, answer);
       });
     } finally {
@@ -385,6 +478,205 @@ export class DraftImageStore {
       });
     }
     return { kind: "collected", hashes: collected };
+  }
+
+  /**
+   * Runs `work` in the store's turn once every image of the clears the ledger
+   * accepted is deleted, with the fence it was judged against.
+   */
+  private async serialized<T>(
+    work: (fence: DraftImageClearFence) => Promise<T>,
+  ): Promise<T> {
+    for (;;) {
+      await this.ready();
+      const done = await this.mutex.run(async () => {
+        const fence = this.ledger.clearFence();
+        // A clear accepted while this waited for its turn is deleted first.
+        if (fence === null || !this.reconciled()) return null;
+        return { value: await work(fence) };
+      });
+      if (done !== null) return done.value;
+    }
+  }
+
+  private reconciled(): boolean {
+    const fence = this.ledger.clearFence();
+    return this.loaded && fence !== null && this.savedCutoff === fence.cutoff;
+  }
+
+  private ready(): Promise<void> {
+    if (this.reconciled()) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.waiters.push({ resolve, reject: null });
+      this.reconcile();
+    });
+  }
+
+  /**
+   * Starts the deletion a clear owes, unless one is running or waiting for
+   * its retry. An unread ledger waits for "ledger-ready".
+   */
+  private reconcile(): void {
+    if (this.reconciling || this.retry !== null) return;
+    if (this.ledger.clearFence() === null) return;
+    if (this.reconciled()) {
+      this.releaseWaiters();
+      return;
+    }
+    this.reconciling = true;
+    void this.mutex
+      .run(() => this.reconcileInTurn())
+      .then(
+        () => {
+          this.reconciling = false;
+          this.retryAttempt = 0;
+          this.releaseWaiters();
+        },
+        (error: unknown) => {
+          this.reconciling = false;
+          this.logger.warn(
+            "[draft-images] could not delete the images a clear retired; retrying",
+            { error },
+          );
+          for (let index = this.waiters.length - 1; index >= 0; index -= 1) {
+            const waiter = this.waiters[index];
+            if (waiter === undefined || waiter.reject === null) continue;
+            this.waiters.splice(index, 1);
+            waiter.reject(error);
+          }
+          const delay = Math.min(
+            RETRY_MAX_MS,
+            RETRY_BASE_MS * 2 ** Math.min(this.retryAttempt, 5),
+          );
+          this.retryAttempt += 1;
+          this.retry = this.clock.schedule(delay, () => {
+            this.retry = null;
+            this.reconcile();
+          });
+        },
+      );
+  }
+
+  private releaseWaiters(): void {
+    // A clear accepted during the deletion owes another.
+    if (!this.reconciled()) {
+      this.reconcile();
+      return;
+    }
+    for (const waiter of this.waiters.splice(0)) waiter.resolve();
+  }
+
+  private async reconcileInTurn(): Promise<void> {
+    if (!this.loaded) await this.loadFolder();
+    const fence = this.ledger.clearFence();
+    if (fence === null || this.savedCutoff === fence.cutoff) return;
+    if (this.savedCutoff === null && fence.cutoff === fence.imagesFrom) {
+      // An earlier build's folder, and no clear since a build that follows
+      // the ledger first read it: whatever is here outlived every clear that
+      // build saw, a post-Clear paste included. Collection takes what no
+      // draft names.
+      await this.saveCutoff(fence.cutoff);
+      return;
+    }
+    this.clears += 1;
+    let failed = 0;
+    for (const name of await readdir(this.directory)) {
+      if (name === CLEARED_FILE_NAME) continue;
+      try {
+        await unlink(join(this.directory, name));
+      } catch (error) {
+        if (errorCode(error) === "ENOENT") continue;
+        failed += 1;
+        this.logger.warn("[draft-images] could not delete an entry", {
+          error,
+        });
+      }
+    }
+    await syncDirectory(this.directory);
+    if (failed > 0) {
+      throw new Error(`${failed} draft image entries could not be deleted`);
+    }
+    await this.saveCutoff(fence.cutoff);
+  }
+
+  private async saveCutoff(cutoff: number): Promise<void> {
+    await this.writeDurably(
+      join(this.directory, CLEARED_FILE_NAME),
+      JSON.stringify({ cutoff }),
+    );
+    this.savedCutoff = cutoff;
+  }
+
+  private async loadFolder(): Promise<void> {
+    if (this.loaded) return;
+    await mkdir(this.directory, { recursive: true });
+    await syncDirectory(dirname(this.directory));
+    for (const name of await readdir(this.directory)) {
+      const path = join(this.directory, name);
+      if (name.endsWith(TEMPORARY_SUFFIX)) {
+        await unlink(path).catch(() => undefined);
+        continue;
+      }
+      if (!name.endsWith(COLLECTING_SUFFIX)) continue;
+      const hash = name.slice(0, -COLLECTING_SUFFIX.length);
+      if (!HASH_PATTERN.test(hash)) continue;
+      // A put after the set-aside wrote the same bytes again.
+      if (await this.exists(this.pathOf(hash))) {
+        await unlink(path).catch(() => undefined);
+        continue;
+      }
+      await this.restore(path, this.pathOf(hash));
+    }
+    await syncDirectory(this.directory);
+    this.savedCutoff = await this.readSavedCutoff();
+    this.loaded = true;
+  }
+
+  /** `null` without a file; `-1`, owing a deletion, when it cannot be parsed. */
+  private async readSavedCutoff(): Promise<number | null> {
+    let raw: string;
+    try {
+      raw = await readFile(join(this.directory, CLEARED_FILE_NAME), "utf8");
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") return null;
+      throw error;
+    }
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (
+        parsed !== null &&
+        typeof parsed === "object" &&
+        "cutoff" in parsed &&
+        typeof parsed.cutoff === "number"
+      ) {
+        return parsed.cutoff;
+      }
+    } catch {
+      // Unparseable: whether its clear was deleted is unknown.
+    }
+    return -1;
+  }
+
+  /** Writes `contents` to a temporary file, syncs it, renames it to `path`, syncs the folder. */
+  private async writeDurably(
+    path: string,
+    contents: Uint8Array | string,
+  ): Promise<void> {
+    const temporary = `${path}.${randomBytes(6).toString("hex")}${TEMPORARY_SUFFIX}`;
+    const handle = await open(temporary, "wx", 0o600);
+    try {
+      await handle.writeFile(contents);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    try {
+      await rename(temporary, path);
+    } catch (error) {
+      await unlink(temporary).catch(() => undefined);
+      throw error;
+    }
+    await syncDirectory(this.directory);
   }
 
   private async restore(aside: string, path: string): Promise<void> {

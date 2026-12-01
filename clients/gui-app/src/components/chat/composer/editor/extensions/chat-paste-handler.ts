@@ -69,7 +69,7 @@ export interface ChatPasteHandlerDeps {
   /**
    * Landing-only: validate a paste's inline-base64 images synchronously (decode,
    * MIME/5MB, budget), mint fresh ids for accepted ones, and START their
-   * background hash+`putImage`+rewrite-by-id jobs. Returns a verdict per image so
+   * background hash+`LandingImageWrite.put`+rewrite-by-id jobs. Returns a verdict per image so
    * the handler can insert the FULL content in document order — accepted images
    * kept in place as pending b64 nodes (fresh id), rejected ones dropped.
    * `null` on chat / new-conversation, where base64 nodes are inserted verbatim.

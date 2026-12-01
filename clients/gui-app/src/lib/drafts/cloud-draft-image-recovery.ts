@@ -51,7 +51,7 @@
  * hash-only for the host's own dangling-hash guard to rule on.
  *
  * A resident write reserves the landing-image budget and is digest-verified by
- * {@link putImageBytesAtHash}. An unrooted or refused write remains ephemeral:
+ * `LandingImageRestore.putAtHash`. An unrooted or refused write remains ephemeral:
  * {@link sha256Hex} verifies it before handing it to the waiting caller. A
  * digest mismatch is stored nowhere and returned to nobody.
  */
@@ -73,7 +73,8 @@ import {
 } from "@/lib/composer/landing-image-budget";
 import {
   getImageBytes,
-  putImageBytesAtHash,
+  startImageRestore,
+  type LandingImageRestore,
   releaseSession,
   sha256Hex,
 } from "@/lib/composer/landing-image-store";
@@ -764,6 +765,8 @@ async function readAndStoreFromAnyCloudSource(
   // candidate. Same rule as the bootstrap row loop: the operation owns the
   // identity, not the innermost call.
   const walkOwner = currentDraftBlobOwnerId();
+  // The walk's clear lifetime, taken with its owner for the same reason.
+  const restore = startImageRestore();
   const tried = new Set<CloudDraftImageSource>();
   while (tried.size < MAX_CLOUD_SOURCE_ATTEMPTS) {
     // Before SELECTING the next candidate, not only before writing: a walk
@@ -781,7 +784,12 @@ async function readAndStoreFromAnyCloudSource(
       continue;
     }
     tried.add(next);
-    const bytes = await readAndStoreCloudDraftImage(hash, next, walkOwner);
+    const bytes = await readAndStoreCloudDraftImage(
+      hash,
+      next,
+      walkOwner,
+      restore,
+    );
     if (bytes !== null) return bytes;
   }
   appLogger.warn("[cloud-draft-image] gave up after every candidate", { hash });
@@ -799,6 +807,7 @@ function decodeBoundedCloudImage(
 }
 
 async function verifyAndMaybeStoreCloudImage(
+  restore: LandingImageRestore,
   hash: string,
   bytes: ImageBytes,
 ): Promise<"stored" | "ephemeral" | "invalid"> {
@@ -813,7 +822,7 @@ async function verifyAndMaybeStoreCloudImage(
   );
   if (reservation === null) return "ephemeral";
   try {
-    return (await putImageBytesAtHash(hash, bytes)) ? "stored" : "invalid";
+    return (await restore.putAtHash(hash, bytes)) ? "stored" : "invalid";
   } finally {
     reservation.release();
   }
@@ -823,6 +832,7 @@ async function readAndStoreCloudDraftImage(
   hash: string,
   source: CloudDraftImageSource,
   owner: string | null,
+  restore: LandingImageRestore,
 ): Promise<ImageBytes | null> {
   if (payloadUnsupportedHosts.has(source.hostId)) return null;
   // Captured at the start, like the blob transport's: what matters is whether
@@ -869,10 +879,14 @@ async function readAndStoreCloudDraftImage(
       );
       return null;
     }
-    const disposition = await verifyAndMaybeStoreCloudImage(hash, bytes);
+    const disposition = await verifyAndMaybeStoreCloudImage(
+      restore,
+      hash,
+      bytes,
+    );
     if (disposition === "invalid") return null;
     // And AGAIN, after the write. The check above is not the commit point:
-    // `putImageBytesAtHash` awaits a SHA-256 digest and then IndexedDB, and it
+    // `LandingImageRestore.putAtHash` awaits a SHA-256 digest and then IndexedDB, and it
     // seeds the window-global session cache on the way - so a switch landing
     // inside those awaits puts account A's bytes in account B's partition and
     // roots them there through the session entry. A check before the last await

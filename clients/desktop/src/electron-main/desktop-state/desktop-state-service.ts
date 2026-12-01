@@ -374,6 +374,13 @@ interface Cutoffs {
   readonly accountRetirements: ReadonlyMap<string, string>;
   /** Names captured by clear so even set-aside and unopened files are swept. */
   readonly clearFiles: readonly string[];
+  /**
+   * The clear cutoff when a build whose draft image store follows the ledger
+   * first read it: a clear past it was one that store owes a deletion for,
+   * though its own record of the deletion never reached its folder. Written
+   * by every ledger write, so a clear's own rename carries it.
+   */
+  readonly draftImagesFrom: number;
 }
 
 interface LedgerRead {
@@ -414,6 +421,7 @@ const EMPTY_CUTOFFS: Cutoffs = {
   accountChoiceCutoffs: new Map(),
   accountRetirements: new Map(),
   clearFiles: [],
+  draftImagesFrom: 0,
 };
 
 type ReadResult =
@@ -1413,6 +1421,7 @@ export class DesktopStateService {
           accountChoiceCutoffs,
           accountRetirements,
           clearFiles: files,
+          draftImagesFrom: previous.draftImagesFrom,
         },
         () => {
           revision = this.nextRevision();
@@ -1939,12 +1948,14 @@ export class DesktopStateService {
     readonly revision: number;
     readonly generation: number;
     readonly cutoff: number;
+    readonly imagesFrom: number;
   } | null {
     if (!this.loadDone || this.ledger.blocked) return null;
     return {
       revision: this.clearRevision,
       generation: this.ledger.cutoffs.clearGeneration,
       cutoff: this.ledger.cutoffs.clearCutoff,
+      imagesFrom: this.ledger.cutoffs.draftImagesFrom,
     };
   }
 
@@ -2840,6 +2851,7 @@ export class DesktopStateService {
           ),
           accountRetirements: Object.fromEntries(cutoffs.accountRetirements),
           clearFiles: cutoffs.clearFiles,
+          draftImagesFrom: cutoffs.draftImagesFrom,
         },
         null,
         2,
@@ -3803,6 +3815,7 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
   const scoped = fields.recordCutoffs;
   const files = fields.clearFiles;
   const receipts = fields.accountRetirements;
+  const imagesFrom = fields.draftImagesFrom;
   if (
     generation === undefined &&
     clear === undefined &&
@@ -3867,6 +3880,17 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     }
     clearFiles.push(name);
   }
+  // Absent from a ledger no such build has written: its first read is now,
+  // before any clear it accepts moves the cutoff.
+  const draftImagesFrom = imagesFrom ?? clear;
+  if (
+    typeof draftImagesFrom !== "number" ||
+    !Number.isSafeInteger(draftImagesFrom) ||
+    draftImagesFrom < 0 ||
+    draftImagesFrom > clear
+  ) {
+    return null;
+  }
   return {
     clearGeneration: generation,
     clearCutoff: clear,
@@ -3874,6 +3898,7 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     accountChoiceCutoffs,
     accountRetirements,
     clearFiles,
+    draftImagesFrom,
   };
 }
 

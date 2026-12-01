@@ -9,7 +9,8 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   getImageBytes,
-  putImageBytesAtHash,
+  startImageRestore,
+  type LandingImageRestore,
   releaseSession,
   sha256Hex,
 } from "@/lib/composer/landing-image-store";
@@ -211,7 +212,7 @@ export function currentDraftBlobOwnerId(): string | null {
  * reporting the previous account's id. A read that started under A therefore
  * passes an id-only check for the whole attempt, and if that attempt settles
  * as B, A's bytes are already in B's partition - and rooted there by the
- * session entry `putImageBytesAtHash` seeds on its way through.
+ * session entry `LandingImageRestore.putAtHash` seeds on its way through.
  *
  * The cloud leg has always paired the two, checking `authorizesCloudCapability`
  * beside its owner comparison. This is the host leg catching up to it.
@@ -803,6 +804,7 @@ export function readDraftBlobsIntoLocalStore(
 }
 
 async function storeRecoveredHostBlob(
+  restore: LandingImageRestore,
   hash: string,
   bytes: ImageBytes,
 ): Promise<"stored" | "ephemeral" | "invalid"> {
@@ -818,7 +820,7 @@ async function storeRecoveredHostBlob(
   );
   if (reservation === null) return "ephemeral";
   try {
-    return (await putImageBytesAtHash(hash, bytes)) ? "stored" : "invalid";
+    return (await restore.putAtHash(hash, bytes)) ? "stored" : "invalid";
   } finally {
     reservation.release();
   }
@@ -897,6 +899,7 @@ async function readDraftBlobs(
   client: DraftBlobClient,
   hashes: readonly string[],
   store: (
+    restore: LandingImageRestore,
     hash: string,
     bytes: ImageBytes,
   ) => Promise<"stored" | "ephemeral" | "invalid">,
@@ -919,6 +922,8 @@ async function readDraftBlobs(
   // itself a GC root, so they would stay. The cloud-payload sibling fences the
   // same boundary; this is the host leg of it.
   const owner = currentDraftBlobOwnerId();
+  // And the clear lifetime: a clear adopted while a read is out refuses its write.
+  const restore = startImageRestore();
   for (const sha256 of hashes) {
     // Contained, and the containment is the point: an unavailable or failing
     // IndexedDB makes this reject, and OUTSIDE a catch that rejection escaped
@@ -948,7 +953,7 @@ async function readDraftBlobs(
       // fetch; winning it wrongly costs an image in the wrong account's
       // partition.
       if (!stillServingBlobIdentity(owner)) return images;
-      const disposition = await store(sha256, bytes);
+      const disposition = await store(restore, sha256, bytes);
       if (disposition === "invalid") continue;
       if (!stillServingBlobIdentity(owner)) {
         if (disposition === "stored") retireCrossedBlobWrite(sha256);

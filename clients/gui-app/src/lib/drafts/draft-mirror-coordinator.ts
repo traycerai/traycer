@@ -901,7 +901,7 @@ async function prefetchDocumentBlobs(
  * since the revision fences landed - an older revision the store refuses.
  *
  * Callers that write bytes on the strength of this apply need that answer.
- * `putImageBytesAtHash` seeds a session entry which is itself a GC root, so
+ * `LandingImageRestore.putAtHash` seeds a session entry which is itself a GC root, so
  * recovering images for a document no row took leaves them resident with
  * nothing to release them.
  */

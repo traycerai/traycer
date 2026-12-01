@@ -1066,17 +1066,38 @@ export const accountPreferenceStorage: AccountPreferenceStorage = {
 const accountResetListeners = new Set<() => void>();
 const draftsClearListeners = new Set<(revision: number) => void>();
 const appliedClearListeners = new Set<() => void>();
-let appliedClear = 0;
+let appliedClear: number | null = null;
+let appliedClears = 0;
 
 /**
  * The clear revision whose reset this window has finished: every store and
- * draft it emptied is empty by the time this moves.
+ * draft it emptied is empty by the time this moves. `null` until the
+ * window's preferences first open or a clear's notice comes; the revision
+ * they open at is where this window's drafts start, not a clear. Only ever
+ * advances.
  */
-export function appliedClearRevision(): number {
+export function appliedClearRevision(): number | null {
   return appliedClear;
 }
 
-/** Hear {@link appliedClearRevision} move. Answers the unsubscribe. */
+/**
+ * How many clears this window has applied since it loaded: an open editor
+ * empties when this moves. The preferences opening never moves it, a clear's
+ * notice before they open does.
+ */
+export function appliedClearCount(): number {
+  return appliedClears;
+}
+
+function advanceAppliedClear(revision: number, cleared: boolean): void {
+  const advances = appliedClear === null || revision > appliedClear;
+  if (!advances && !cleared) return;
+  if (advances) appliedClear = revision;
+  if (cleared) appliedClears += 1;
+  for (const listener of [...appliedClearListeners]) listener();
+}
+
+/** Hear {@link appliedClearRevision} and {@link appliedClearCount} move. Answers the unsubscribe. */
 export function subscribeAppliedClear(listener: () => void): () => void {
   appliedClearListeners.add(listener);
   return () => {
@@ -1519,6 +1540,7 @@ class DesktopPreferences implements PreferenceBackend {
     this.releaseServedWaiters();
     this.loadIfDue();
     notifyAccountPlacement();
+    advanceAppliedClear(this.clearRevision, false);
   }
 
   private installSnapshot(
@@ -1994,8 +2016,7 @@ class DesktopPreferences implements PreferenceBackend {
   /** The drafts empty for the clear, then what follows applied clears moves. */
   private announceClear(revision: number): void {
     for (const listener of [...draftsClearListeners]) listener(revision);
-    appliedClear = revision;
-    for (const listener of [...appliedClearListeners]) listener();
+    advanceAppliedClear(revision, true);
   }
 
   private dropHeldEdits(copy: PreferenceCopy): void {

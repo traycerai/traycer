@@ -15,7 +15,7 @@ import {
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
-import { useAppliedClearRevision } from "@/lib/persist/use-applied-clear-revision";
+import { useAppliedClearCount } from "@/lib/persist/use-applied-clear-count";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   bindComposerDraftHost,
@@ -58,7 +58,11 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     readComposerDraftSnapshot(args.address),
   );
   const initialSelection = initialDraft.selection;
-  const heardClear = useAppliedClearRevision();
+  // Invariant, for every editor that follows the applied clear: key on the
+  // count of clears this window applied, never on the clear revision. The
+  // revision also moves when the preferences first open, which is not a
+  // clear; a clear's notice before they open moves the count.
+  const heardClear = useAppliedClearCount();
   const [mountedClear] = useState(heardClear);
   // A clear heard since mount removed the draft this composer started from.
   const initialContent =

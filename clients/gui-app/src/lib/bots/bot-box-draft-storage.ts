@@ -18,8 +18,9 @@ import {
   landingImageDeletions,
   landingImagePartition,
   onLandingImagesDeleted,
-  putImage,
   sha256Hex,
+  startImageWrite,
+  type LandingImageWrite,
 } from "@/lib/composer/landing-image-store";
 import { stringValue } from "@/lib/composer/tiptap-json-content";
 import {
@@ -675,18 +676,18 @@ async function writePending(): Promise<void> {
   const stored = new Map<string, string>();
   writer.inFlight = pending;
   writer.inFlightHashByInline = stored;
-  // Held until this write has landed or is overtaken: by then what it stored
-  // is charged as the roots that name it, or is no one's.
-  const admitted: LandingImageBudgetReservation[] = [];
-  // Every image still to store is tried again on each write, so these are the
-  // hashes of all the images a box still holds unstored.
-  const tried = new Set<string>();
+  const batch: ImageBatch = {
+    write: startImageWrite(),
+    admitted: [],
+    tried: new Set(),
+  };
+  const { admitted, tried } = batch;
   try {
     await Promise.all(
       [...draftImages(pending.value.state)]
         .filter(([b64content]) => !writer.hashByInline.has(b64content))
         .map(async ([b64content, box]) => {
-          const hash = await storeImage(b64content, box, admitted, tried);
+          const hash = await storeImage(b64content, box, batch);
           if (hash !== null) stored.set(b64content, hash);
         }),
     );
@@ -1109,6 +1110,22 @@ function draftImages(state: PersistedBotBoxDrafts): Map<string, string> {
   return images;
 }
 
+/** What one write's images are stored under. */
+interface ImageBatch {
+  /** Taken with the write: a clear adopted while it hashes refuses its images. */
+  readonly write: LandingImageWrite;
+  /**
+   * Held until this write has landed or is overtaken: by then what it stored
+   * is charged as the roots that name it, or is no one's.
+   */
+  readonly admitted: LandingImageBudgetReservation[];
+  /**
+   * Every image still to store is tried again on each write, so these are the
+   * hashes of all the images a box still holds unstored.
+   */
+  readonly tried: Set<string>;
+}
+
 /**
  * The image's bytes stored under their hash, once the image budget has
  * admitted them (`admitted` takes the reservation, `tried` the hash); `null`
@@ -1118,8 +1135,7 @@ function draftImages(state: PersistedBotBoxDrafts): Map<string, string> {
 async function storeImage(
   b64content: string,
   box: string,
-  admitted: LandingImageBudgetReservation[],
-  tried: Set<string>,
+  { write, admitted, tried }: ImageBatch,
 ): Promise<string | null> {
   const bytes = base64ToBytes(b64content);
   if (bytes === null) return null;
@@ -1148,7 +1164,7 @@ async function storeImage(
   }
   if (hash !== null) writer.refused.delete(hash);
   admitted.push(reservation);
-  return putImage(bytes).catch(() => null);
+  return write.put(bytes).catch(() => null);
 }
 
 /** The image's content hash, `null` where it cannot be taken: the budget then charges it in full. */

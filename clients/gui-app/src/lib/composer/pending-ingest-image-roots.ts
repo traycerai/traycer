@@ -4,7 +4,7 @@
  *
  * There is a window nothing else covers. A paste of two files waits for BOTH
  * before inserting either: the converter gathers every result and hands the
- * whole batch to the insertion step. So when the first file's `putImage`
+ * whole batch to the insertion step. So when the first file's `LandingImageWrite.put`
  * returns, its bytes are on disk and its hash exists - but no composer row, no
  * modal patch and no inline-edit document names it yet, and none will until the
  * slow sibling finishes.
@@ -23,7 +23,7 @@
  * The resolver then finds nothing locally, the mirror has nothing to upload,
  * and the send carries a hash no store can answer.
  *
- * So the hold starts the instant `putImage` returns and ends when the insertion
+ * So the hold starts the instant `LandingImageWrite.put` returns and ends when the insertion
  * decision has been made - by which point a row or document root covers it, or
  * the batch failed and the bytes are meant to be reclaimed.
  */
