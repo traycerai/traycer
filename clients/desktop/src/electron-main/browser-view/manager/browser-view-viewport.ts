@@ -45,6 +45,9 @@ export class BrowserViewViewport {
     private readonly send: BrowserViewSend,
     private readonly isScreenLocked: () => boolean,
     private readonly isWindowHeldDrawing: (windowId: string) => boolean,
+    private readonly holdWindowDrawing: (windowId: string) => {
+      release(): void;
+    },
   ) {}
 
   apply(
@@ -332,13 +335,17 @@ export class BrowserViewViewport {
   ): Promise<void> {
     const requestId = randomUUID();
     const { revision } = presentation;
-    return new Promise((resolve, reject) => {
-      // The acknowledgment needs a drawn frame. A locked screen stops a window
-      // drawing unless something holds it drawing (a remote capture does), so
-      // otherwise the request is still sent (the guest lays it out once the
-      // screen is unlocked) but not waited for. A window can also stop drawing
-      // with no signal this process can read, such as a display asleep without
-      // a lock; this deadline ends that wait.
+    const windowId = entry.identity.lifecycleWindowId;
+    // The acknowledgment needs a drawn frame of the window, which a covered,
+    // minimised or locked window draws only while held drawing; the request
+    // holds it until it settles.
+    const drawing = this.holdWindowDrawing(windowId);
+    const acknowledged = new Promise<void>((resolve, reject) => {
+      // A window the hold cannot reach still stops drawing behind a lock, so
+      // then the request is still sent (the guest lays it out once the screen
+      // is unlocked) but not waited for. A window can also stop drawing with
+      // no signal this process can read, such as a display asleep without a
+      // lock; this deadline ends that wait.
       const timer = setTimeout(() => {
         this.pending.delete(requestId);
         reject(
@@ -348,7 +355,6 @@ export class BrowserViewViewport {
         );
       }, 4_000);
       this.pending.set(requestId, { entry, revision, resolve, reject, timer });
-      const windowId = entry.identity.lifecycleWindowId;
       const sent = this.send(
         windowId,
         RunnerHostEvent.browserViewGuestViewportRequested,
@@ -375,6 +381,7 @@ export class BrowserViewViewport {
         );
       }
     });
+    return acknowledged.finally(() => drawing.release());
   }
 }
 

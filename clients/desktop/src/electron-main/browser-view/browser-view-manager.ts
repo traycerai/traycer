@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { BrowserWindowConstructorOptions } from "electron";
 import type {
+  BrowserCdpCommand,
   BrowserCdpResult,
   BrowserStorageState,
   BrowserViewportGeometry,
@@ -37,6 +38,7 @@ import type {
   BrowserSessionProfileRequest,
 } from "./browser-session";
 import type {
+  BrowserViewCapturedImage,
   BrowserViewElectronTabCdpDispatch,
   BrowserViewEnsureTab,
   BrowserViewGuestAttachRequest,
@@ -53,6 +55,7 @@ import type {
 import {
   BrowserViewAgentFocus,
   isBrowserCdpInputCommand,
+  type BrowserCdpInputCommand,
   type BrowserViewFocusWindow,
 } from "./manager/browser-view-agent-focus";
 import { BrowserViewAnnotationHost } from "./manager/browser-view-annotation-host";
@@ -82,6 +85,7 @@ import { BrowserViewFind } from "./manager/browser-view-find";
 import { BrowserViewDrawHolds } from "./manager/browser-view-draw-holds";
 import { BrowserViewPipCapture } from "./manager/browser-view-pip-capture";
 import { BrowserViewGuestThrottling } from "./manager/browser-view-guest-throttling";
+import { BrowserViewGuestDrawingHolds } from "./manager/browser-view-guest-drawing";
 import {
   BrowserViewNativeCapture,
   type BrowserViewNativeDialogEvent,
@@ -94,6 +98,21 @@ import { BrowserViewDebugSessions } from "./manager/debug-session-for";
 import { BrowserViewViewport } from "./manager/browser-view-viewport";
 
 const DEVTOOLS_TITLE = "Traycer Browser DevTools";
+/** What `Page.captureScreenshot` encodes a JPEG at when no quality is given. */
+const CDP_DEFAULT_JPEG_QUALITY = 80;
+
+/**
+ * Chromium queues a pointer move or wheel for the guest's next frame and
+ * answers the command only once that frame handles it; a press, a release, a
+ * key and text are dispatched at once.
+ */
+function waitsForGuestFrame(command: BrowserCdpInputCommand): boolean {
+  return (
+    (command.kind === "cdpDispatchMouseEvent" ||
+      command.kind === "cdpDispatchPointerEvent") &&
+    (command.type === "mouseMoved" || command.type === "mouseWheel")
+  );
+}
 
 interface BrowserViewManagerOptions {
   readonly attachRendererGuest: (
@@ -118,7 +137,8 @@ interface BrowserViewManagerOptions {
   /**
    * Whether the screen is locked. A locked screen stops a window drawing, so
    * its guests cannot lay out a new viewport until it is unlocked, unless the
-   * window is held drawing ({@link isWindowHeldDrawing}).
+   * window is held drawing ({@link isWindowHeldDrawing}), which every viewport
+   * change asks for.
    */
   readonly isScreenLocked: () => boolean;
   /** Whether something keeps the window drawing while unseen or locked. */
@@ -258,6 +278,7 @@ export class BrowserViewManager {
   readonly drawHolds: BrowserViewDrawHolds;
   readonly agentFocus: BrowserViewAgentFocus;
   private readonly guestThrottling = new BrowserViewGuestThrottling();
+  private readonly guestDrawing: BrowserViewGuestDrawingHolds;
   private readonly nativeCapture: BrowserViewNativeCapture;
 
   constructor(options: BrowserViewManagerOptions) {
@@ -274,10 +295,17 @@ export class BrowserViewManager {
       isOnScreen: (entry) => this.isEntryOnScreen(entry),
     });
     this.drawHolds = new BrowserViewDrawHolds(options.send);
-    this.nativeCapture = new BrowserViewNativeCapture({
-      debugSessions: this.debugSessions,
+    this.guestDrawing = new BrowserViewGuestDrawingHolds({
       drawHolds: this.drawHolds,
       throttling: this.guestThrottling,
+      // The window the <webview> is mounted in, which a surface move leaves
+      // in place; its compositor is the one that has to keep drawing.
+      holdWindowDrawing: (entry) =>
+        options.holdWindowDrawing(entry.identity.lifecycleWindowId),
+    });
+    this.nativeCapture = new BrowserViewNativeCapture({
+      debugSessions: this.debugSessions,
+      drawing: this.guestDrawing,
       drawSignal: options.nativeCaptureDrawSignal,
       presentDialog: (entry, dialog, signal) =>
         options.presentNativeDialog(
@@ -289,10 +317,6 @@ export class BrowserViewManager {
         options.displayScaleFactor(
           entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
         ) * entry.webContents.getZoomFactor(),
-      // The window the <webview> is mounted in, which a surface move leaves
-      // in place; its compositor is the one that has to keep drawing.
-      holdWindowDrawing: (entry) =>
-        options.holdWindowDrawing(entry.identity.lifecycleWindowId),
       now: Date.now,
     });
     this.agentFocus = new BrowserViewAgentFocus({
@@ -313,6 +337,7 @@ export class BrowserViewManager {
       options.send,
       options.isScreenLocked,
       options.isWindowHeldDrawing,
+      options.holdWindowDrawing,
     );
     this.find = new BrowserViewFind({
       entries: this.entries,
@@ -779,6 +804,9 @@ export class BrowserViewManager {
         },
       };
     }
+    if (input.command.kind === "cdpCaptureScreenshot") {
+      return this.captureElectronTabScreenshot(entry, input.command);
+    }
     const debugSession = this.debugSessions.ensure(entry);
     // Read before the first wait: an input still waiting when the host resets
     // the tab's input is not sent after the reset.
@@ -793,25 +821,61 @@ export class BrowserViewManager {
       const command = input.command;
       // Chromium reports this input to the guest's listeners as if the
       // person made it; fenced, it is not read as a desktop takeover.
-      return this.nativeCapture.withInjectedInput(entry, () =>
-        this.agentFocus.dispatchInput(
-          entry,
-          debugSession,
-          input.target,
-          command,
-          issuedAt,
-          input.refusal,
-        ),
-      );
-    }
-    // A screenshot completes only on a drawn frame, and an unshown guest is
-    // parked undrawn: hold it drawn for this command (#2375).
-    if (input.command.kind === "cdpCaptureScreenshot") {
-      return this.drawHolds.withHold(entry, () =>
-        debugSession.dispatch(input.target, input.command),
-      );
+      const dispatch = (): Promise<BrowserCdpResult> =>
+        this.nativeCapture.withInjectedInput(entry, () =>
+          this.agentFocus.dispatchInput(
+            entry,
+            debugSession,
+            input.target,
+            command,
+            issuedAt,
+            input.refusal,
+          ),
+        );
+      return waitsForGuestFrame(command)
+        ? this.guestDrawing.drawWhile(entry, dispatch)
+        : dispatch();
     }
     return debugSession.dispatch(input.target, input.command);
+  }
+
+  /**
+   * Answered here, not with `Page.captureScreenshot`: that command answers
+   * only once the tab's frame reaches the screen, which never happens for a
+   * tab no tile shows, one under the app's own UI, or one in a covered,
+   * minimised or locked window. The guest's own surface is copied instead,
+   * with the guest held drawing for the read.
+   */
+  private async captureElectronTabScreenshot(
+    entry: BrowserViewEntry,
+    command: Extract<BrowserCdpCommand, { kind: "cdpCaptureScreenshot" }>,
+  ): Promise<BrowserCdpResult> {
+    const failed = (message: string): BrowserCdpResult => ({
+      kind: command.kind,
+      ok: false,
+      error: { kind: "cdp_error", message, code: null },
+    });
+    let image: BrowserViewCapturedImage | null;
+    try {
+      image = await this.guestDrawing.readDrawn(entry, () =>
+        entry.webContents.capturePage(),
+      );
+    } catch (error) {
+      return failed(
+        `The tab could not be captured: ${error instanceof Error ? error.message : "unknown error"}`,
+      );
+    }
+    if (image === null) return failed("The tab produced no frame in time.");
+    if (image.isEmpty()) return failed("The tab produced an empty frame.");
+    const bytes =
+      command.format === "png"
+        ? image.toPNG()
+        : image.toJPEG(command.quality ?? CDP_DEFAULT_JPEG_QUALITY);
+    return {
+      kind: command.kind,
+      ok: true,
+      dataBase64: Buffer.from(bytes).toString("base64"),
+    };
   }
 
   dispose(): void {

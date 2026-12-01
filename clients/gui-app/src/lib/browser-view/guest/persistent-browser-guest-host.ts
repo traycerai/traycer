@@ -117,9 +117,11 @@ const PARKED_CSS_TEXT = [
 // well past the window is captured cropped. A transform changes neither the
 // captured resolution nor the layout sizes `retainedSize` reads.
 const DRAW_HELD_SCALE = 0.02;
-// An unshown guest main is reading (a screenshot, a PiP frame): a capture
-// completes only on a drawn frame, and filter:opacity(0) is drawn and shows
-// nothing.
+// An unshown guest main needs frames from (a screenshot, a PiP frame, an
+// agent's pointer move): its surface is copied, and its frames run, only while
+// it is in the compositor's drawn tree, and filter:opacity(0) keeps it there
+// while showing nothing. It need not reach the screen: the app's own UI may
+// cover it.
 const DRAW_HELD_CSS_TEXT = [
   "position: fixed",
   "inset-inline-start: 0",
@@ -604,7 +606,7 @@ function applyGuestPresentation(
     applyGuestViewport(guest, placement);
     return;
   }
-  // A guest is captured (CDP and PiP) only while the compositor draws it.
+  // A guest's surface is copied only while the compositor draws it.
   // Independently composited <webview> can leak under visibility:hidden, and
   // display:none stops it compositing altogether, so neither is used. Parked
   // is not drawn; a read in flight holds it drawn. Retained and unbound share

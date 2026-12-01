@@ -20,11 +20,12 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
  * (`gui-app/src/lib/browser-view/tiles/desktop-background-rendering.ts`) and
  * hands it back when the last one is disposed.
  *
- * The other exception is a remote capture of a guest in the window. Chromium
- * sends no screencast frame from a window whose compositor stopped, so while
- * a capture runs, main holds the window drawing itself
- * ({@link holdBackgroundRendering}), and the screen lock no longer stops the
- * picture.
+ * The other exception is a read of a guest in the window that needs one of its
+ * frames: a remote device's capture for as long as it runs, and an agent's
+ * screenshot, frame-aligned input or viewport change for that one command.
+ * Chromium draws no guest frame in a window whose compositor stopped, so main
+ * holds the window drawing itself ({@link holdBackgroundRendering}) for that
+ * long, and the screen lock no longer stops it.
  *
  * Why not leave throttling off for the whole window, as it was: Electron
  * implements `backgroundThrottling: false` by making
@@ -142,10 +143,10 @@ export function isBackgroundRenderingRequired(
 
 /**
  * Keeps the window drawing until released, whatever its document asks for or
- * however it navigates. A remote capture of a guest in the window takes one:
- * Chromium sends no screencast frame from a window whose compositor stopped,
- * and a locked screen, another Space or a window never shown since launch all
- * stop it.
+ * however it navigates. Every read that needs a frame of a guest in the window
+ * takes one: Chromium draws no guest frame in a window whose compositor
+ * stopped, and a locked screen, another Space or a window never shown since
+ * launch all stop it.
  */
 export function holdBackgroundRendering(target: BackgroundRenderingTarget): {
   release(): void;

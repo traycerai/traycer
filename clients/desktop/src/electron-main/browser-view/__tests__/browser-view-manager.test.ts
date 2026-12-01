@@ -32,6 +32,7 @@ import type {
   BrowserViewDownloadChange,
   BrowserViewFindChange,
   BrowserViewGuestDrawHoldRequested,
+  BrowserViewElectronViewport,
   BrowserViewNativeTabCapability,
   BrowserViewOpenTileRequest,
   BrowserViewNativeTabStatusChange,
@@ -427,6 +428,9 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
   emptyCapture = false;
   failCaptures = false;
   deferCaptures = false;
+  readonly jpegCaptureQualities: number[] = [];
+  pngCaptures = 0;
+  operationTimeline: string[] = [];
   private readonly captureResolvers: Array<
     (image: BrowserViewCapturedImage) => void
   > = [];
@@ -476,6 +480,7 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
 
   capturePage(): Promise<BrowserViewCapturedImage> {
     this.lifecycle.push("capturePage");
+    this.operationTimeline.push("capturePage");
     if (this.failCaptures) return Promise.reject(new Error("capture failed"));
     if (this.deferCaptures) {
       return new Promise((resolve) => {
@@ -486,11 +491,17 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
       const emptyBytes = new Uint8Array();
       const empty: BrowserViewCapturedImage = {
         getSize: () => ({ width: 0, height: 0 }),
-        toJPEG: () => emptyBytes,
+        toJPEG: (quality) => {
+          this.jpegCaptureQualities.push(quality);
+          return emptyBytes;
+        },
         toDataURL: () => "",
         isEmpty: () => true,
         crop: () => empty,
-        toPNG: () => emptyBytes,
+        toPNG: () => {
+          this.pngCaptures += 1;
+          return emptyBytes;
+        },
       };
       return Promise.resolve(empty);
     }
@@ -501,11 +512,17 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
     const bytes: Buffer = Buffer.from([1, 2, 3]);
     const image: BrowserViewCapturedImage = {
       getSize: () => ({ width: 320, height: 180 }),
-      toJPEG: () => bytes,
+      toJPEG: (quality) => {
+        this.jpegCaptureQualities.push(quality);
+        return bytes;
+      },
       toDataURL: () => `data:image/png;base64,${this.id}`,
       isEmpty: () => false,
       crop: () => image,
-      toPNG: () => bytes,
+      toPNG: () => {
+        this.pngCaptures += 1;
+        return bytes;
+      },
     };
     return image;
   }
@@ -760,6 +777,7 @@ interface Harness {
    * acknowledging at once.
    */
   withholdDrawHoldAcknowledgements(): () => void;
+  waitForDrawHoldRequest(): Promise<void>;
   readonly manager: BrowserViewManager;
   readonly windows: Map<string, FakeWindow>;
   readonly guests: FakeWebContents[];
@@ -773,6 +791,8 @@ interface Harness {
   readonly interactionWindowIds: string[];
   /** The window each native capture asked to keep drawing, in order. */
   readonly heldDrawingWindowIds: string[];
+  readonly windowDrawingReleases: string[];
+  readonly drawingOperations: string[];
   readonly finds: BrowserViewFindChange[];
   readonly downloads: BrowserViewDownloadChange[];
   /** The window each entry of `downloads` was sent to, in order. */
@@ -866,6 +886,8 @@ function createHarnessWithOptions(
   const interactedTiles: BrowserViewTileKey[] = [];
   const interactionWindowIds: string[] = [];
   const heldDrawingWindowIds: string[] = [];
+  const windowDrawingReleases: string[] = [];
+  const drawingOperations: string[] = [];
   const finds: BrowserViewFindChange[] = [];
   const downloads: BrowserViewDownloadChange[] = [];
   const downloadWindowIds: string[] = [];
@@ -879,6 +901,7 @@ function createHarnessWithOptions(
   const registeredPopupWebContents: BrowserViewPopupWebContents[] = [];
   const createdPopupWindows: CreatedPopupWindow[] = [];
   let manager: BrowserViewManager | null = null;
+  const drawHoldRequestObserved = Promise.withResolvers<void>();
   let withheldAcknowledgements: Array<() => void> | null = null;
   const windowListeners = new Set<() => void>();
   const hiddenWindowIds = new Set<string>();
@@ -923,6 +946,7 @@ function createHarnessWithOptions(
       nextWebContentsId,
       harnessOptions?.requireLoadedTargetForPageCommands ?? false,
     );
+    guest.operationTimeline = drawingOperations;
     nextWebContentsId += 1;
     guests.push(guest);
     guestByRegistrationId.set(registrationId, guest);
@@ -970,7 +994,13 @@ function createHarnessWithOptions(
     isWindowHeldDrawing: () => false,
     holdWindowDrawing: (windowId) => {
       heldDrawingWindowIds.push(windowId);
-      return { release: () => undefined };
+      drawingOperations.push(`windowDrawingHeld:${windowId}`);
+      return {
+        release: () => {
+          windowDrawingReleases.push(windowId);
+          drawingOperations.push(`windowDrawingReleased:${windowId}`);
+        },
+      };
     },
     nativeCaptureDrawSignal: {
       current: () => "drawing",
@@ -1061,6 +1091,7 @@ function createHarnessWithOptions(
           record(annotationAttached, payload);
           return true;
         case RunnerHostEvent.browserViewGuestDrawHoldRequested: {
+          drawHoldRequestObserved.resolve();
           const hold = asPayload<BrowserViewGuestDrawHoldRequested>(payload);
           // The renderer draws the guest and acknowledges.
           for (const guest of guests) guest.lifecycle.push("drawHoldRequested");
@@ -1080,6 +1111,29 @@ function createHarnessWithOptions(
         case RunnerHostEvent.browserViewGuestDrawHoldReleased:
           for (const guest of guests) guest.lifecycle.push("drawHoldReleased");
           return true;
+        case RunnerHostEvent.browserViewGuestViewportRequested: {
+          if (
+            typeof payload !== "object" ||
+            payload === null ||
+            !("requestId" in payload) ||
+            typeof payload.requestId !== "string" ||
+            !("registrationId" in payload) ||
+            typeof payload.registrationId !== "string" ||
+            !("revision" in payload) ||
+            typeof payload.revision !== "number"
+          )
+            return false;
+          const { requestId, registrationId, revision } = payload;
+          queueMicrotask(() => {
+            manager?.viewport.reportPresentation(windowId, {
+              requestId,
+              registrationId,
+              revision,
+              applied: true,
+            });
+          });
+          return true;
+        }
         default:
           throw new Error(`unexpected browser-view channel: ${channel}`);
       }
@@ -1117,6 +1171,8 @@ function createHarnessWithOptions(
     interactedTiles,
     interactionWindowIds,
     heldDrawingWindowIds,
+    windowDrawingReleases,
+    drawingOperations,
     finds,
     downloads,
     downloadWindowIds,
@@ -1151,6 +1207,7 @@ function createHarnessWithOptions(
         for (const acknowledge of withheld) acknowledge();
       };
     },
+    waitForDrawHoldRequest: () => drawHoldRequestObserved.promise,
     holdNextGuestAttach: () => {
       const latch = Promise.withResolvers<void>();
       pendingAttachHold = latch.promise;
@@ -1267,7 +1324,8 @@ function drawHoldSteps(view: FakeWebContents): string[] {
       step === "drawHoldRequested" ||
       step === "drawHoldReleased" ||
       step === "capturePage" ||
-      step === "Page.captureScreenshot",
+      step === "Page.captureScreenshot" ||
+      step === "Input.dispatchMouseEvent",
   );
 }
 
@@ -6811,6 +6869,44 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     };
   }
 
+  async function guestDrawingDeadlineMs(): Promise<number> {
+    const guestDrawing = await vi.importActual<{
+      readonly GUEST_DRAWING_DEADLINE_MS: number;
+    }>("../manager/browser-view-guest-drawing");
+    return guestDrawing.GUEST_DRAWING_DEADLINE_MS;
+  }
+
+  function mouseInputCommand(
+    kind: "cdpDispatchMouseEvent" | "cdpDispatchPointerEvent",
+    type: "mouseMoved" | "mouseWheel" | "mousePressed" | "mouseReleased",
+  ): BrowserViewElectronTabCdpDispatch["command"] {
+    if (kind === "cdpDispatchPointerEvent") {
+      return {
+        kind,
+        type,
+        x: 12,
+        y: 34,
+        button: "none",
+        buttons: 0,
+        modifiers: 0,
+        clickCount: 0,
+        deltaX: 0,
+        deltaY: 0,
+        frameDocument: null,
+      };
+    }
+    return {
+      kind,
+      type,
+      x: 12,
+      y: 34,
+      button: "none",
+      clickCount: 0,
+      deltaX: 0,
+      deltaY: 0,
+    };
+  }
+
   async function attach(harness: Harness): Promise<{
     capability: BrowserViewNativeTabCapability;
     view: FakeWebContents;
@@ -6857,7 +6953,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     const harness = createHarness();
     const { capability, view } = await attach(harness);
 
-    await harness.manager.dispatchElectronTabCdp(
+    const result = await harness.manager.dispatchElectronTabCdp(
       screenshotDispatch(capability, {
         kind: "cdpCaptureScreenshot",
         format: "png",
@@ -6865,27 +6961,36 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       }),
     );
 
+    expect(result).toEqual({
+      kind: "cdpCaptureScreenshot",
+      ok: true,
+      dataBase64: Buffer.from([1, 2, 3]).toString("base64"),
+    });
     expect(drawHoldSteps(view)).toEqual([
       "drawHoldRequested",
-      "Page.captureScreenshot",
+      "capturePage",
       "drawHoldReleased",
     ]);
+    expect(view.debugger.commands.map(({ method }) => method)).not.toContain(
+      "Page.captureScreenshot",
+    );
+    expect(view.pngCaptures).toBe(1);
+    expect(harness.heldDrawingWindowIds).toEqual(["window-1"]);
+    expect(harness.windowDrawingReleases).toEqual(["window-1"]);
+    expect(harness.drawingOperations).toEqual([
+      "windowDrawingHeld:window-1",
+      "capturePage",
+      "windowDrawingReleased:window-1",
+    ]);
+    expect(view.backgroundThrottlingStates).toEqual([false, true]);
   });
 
   it("releases the hold when a CDP screenshot fails", async () => {
     const harness = createHarness();
     const { capability, view } = await attach(harness);
-    const sendCommand = view.debugger.sendCommand.bind(view.debugger);
-    vi.spyOn(view.debugger, "sendCommand").mockImplementation(
-      (method, params, sessionId) =>
-        method === "Page.captureScreenshot"
-          ? Promise.reject(new Error("screenshot failed"))
-          : sendCommand(method, params, sessionId),
-    );
+    view.failCaptures = true;
 
-    // The dispatcher folds a failed command into its result; the hold ends
-    // either way.
-    await harness.manager.dispatchElectronTabCdp(
+    const result = await harness.manager.dispatchElectronTabCdp(
       screenshotDispatch(capability, {
         kind: "cdpCaptureScreenshot",
         format: "png",
@@ -6893,8 +6998,287 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       }),
     );
 
+    expect(result).toMatchObject({
+      kind: "cdpCaptureScreenshot",
+      ok: false,
+      error: { kind: "cdp_error" },
+    });
+    expect(drawHoldSteps(view)).toEqual([
+      "drawHoldRequested",
+      "capturePage",
+      "drawHoldReleased",
+    ]);
+    expect(harness.windowDrawingReleases).toEqual(["window-1"]);
+    expect(view.backgroundThrottlingStates).toEqual([false, true]);
+  });
+
+  it.each([
+    { format: "jpeg" as const, quality: 62, expectedQuality: 62 },
+    { format: "jpeg" as const, quality: null, expectedQuality: 80 },
+  ])(
+    "encodes a CDP JPEG screenshot at quality $expectedQuality",
+    async ({ format, quality, expectedQuality }) => {
+      const harness = createHarness();
+      const { capability, view } = await attach(harness);
+
+      const result = await harness.manager.dispatchElectronTabCdp(
+        screenshotDispatch(capability, {
+          kind: "cdpCaptureScreenshot",
+          format,
+          quality,
+        }),
+      );
+
+      expect(result).toEqual({
+        kind: "cdpCaptureScreenshot",
+        ok: true,
+        dataBase64: Buffer.from([1, 2, 3]).toString("base64"),
+      });
+      expect(view.jpegCaptureQualities).toEqual([expectedQuality]);
+    },
+  );
+
+  it("answers a CDP screenshot after the draw-hold acknowledgement", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    const deliverAcknowledgements = harness.withholdDrawHoldAcknowledgements();
+
+    const dispatch = harness.manager.dispatchElectronTabCdp(
+      screenshotDispatch(capability, {
+        kind: "cdpCaptureScreenshot",
+        format: "png",
+        quality: null,
+      }),
+    );
+    await harness.waitForDrawHoldRequest();
+
     expect(view.lifecycle).toContain("drawHoldRequested");
-    expect(view.lifecycle.at(-1)).toBe("drawHoldReleased");
+    expect(view.lifecycle).not.toContain("capturePage");
+    deliverAcknowledgements();
+
+    await expect(dispatch).resolves.toMatchObject({ ok: true });
+    expect(view.lifecycle).toContain("capturePage");
+  });
+
+  it("releases every hold when capturePage returns an empty image", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    view.emptyCapture = true;
+
+    const result = await harness.manager.dispatchElectronTabCdp(
+      screenshotDispatch(capability, {
+        kind: "cdpCaptureScreenshot",
+        format: "png",
+        quality: null,
+      }),
+    );
+
+    expect(result).toMatchObject({
+      kind: "cdpCaptureScreenshot",
+      ok: false,
+      error: { kind: "cdp_error" },
+    });
+    expect(harness.windowDrawingReleases).toEqual(["window-1"]);
+    expect(view.backgroundThrottlingStates).toEqual([false, true]);
+  });
+
+  it("releases a CDP screenshot's holds at the guest drawing deadline", async () => {
+    const deadlineMs = await guestDrawingDeadlineMs();
+    vi.useFakeTimers();
+    try {
+      const harness = createHarness();
+      const { capability, view } = await attach(harness);
+      view.deferCaptures = true;
+
+      const dispatch = harness.manager.dispatchElectronTabCdp(
+        screenshotDispatch(capability, {
+          kind: "cdpCaptureScreenshot",
+          format: "png",
+          quality: null,
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(deadlineMs);
+
+      await expect(dispatch).resolves.toMatchObject({
+        kind: "cdpCaptureScreenshot",
+        ok: false,
+        error: { kind: "cdp_error" },
+      });
+      expect(harness.windowDrawingReleases).toEqual(["window-1"]);
+      expect(view.backgroundThrottlingStates).toEqual([false, true]);
+
+      view.resolveNextCapture();
+      await flushCloseEntry();
+      expect(harness.windowDrawingReleases).toEqual(["window-1"]);
+      expect(
+        view.lifecycle.filter((step) => step === "drawHoldReleased"),
+      ).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("holds window drawing through a native viewport presentation", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    vi.spyOn(view, "executeJavaScript").mockResolvedValue({
+      width: 320,
+      height: 180,
+      dpr: 1,
+    });
+    const viewport: BrowserViewElectronViewport = {
+      ...capability,
+      connectionId: "connection-1",
+      revision: 1,
+      intent: { mode: "fixed", width: 320, height: 180 },
+      geometry: { width: 320, height: 180, dpr: 1 },
+    };
+
+    await harness.manager.applyElectronTabViewport(viewport);
+
+    expect(harness.heldDrawingWindowIds).toEqual(["window-1"]);
+    expect(harness.windowDrawingReleases).toEqual(["window-1"]);
+  });
+
+  it.each([
+    { kind: "cdpDispatchMouseEvent" as const, type: "mouseMoved" as const },
+    { kind: "cdpDispatchMouseEvent" as const, type: "mouseWheel" as const },
+    { kind: "cdpDispatchPointerEvent" as const, type: "mouseMoved" as const },
+    { kind: "cdpDispatchPointerEvent" as const, type: "mouseWheel" as const },
+  ])(
+    "holds an undrawn guest for $kind $type until the input answers",
+    async ({ kind, type }) => {
+      const harness = createHarness();
+      const { capability, view } = await attach(harness);
+      const deliverAcknowledgements =
+        harness.withholdDrawHoldAcknowledgements();
+      view.debugger.deferMethod("Input.dispatchMouseEvent");
+      const commandReached = Promise.withResolvers<void>();
+      const sendCommand = view.debugger.sendCommand.bind(view.debugger);
+      vi.spyOn(view.debugger, "sendCommand").mockImplementation(
+        (method, params, sessionId) => {
+          const result = sendCommand(method, params, sessionId);
+          if (method === "Input.dispatchMouseEvent") commandReached.resolve();
+          return result;
+        },
+      );
+
+      const dispatch = harness.manager.dispatchElectronTabCdp(
+        screenshotDispatch(capability, mouseInputCommand(kind, type)),
+      );
+      await commandReached.promise;
+
+      expect(view.lifecycle).toContain("drawHoldRequested");
+      expect(view.debugger.commands.at(-1)?.method).toBe(
+        "Input.dispatchMouseEvent",
+      );
+      expect(harness.heldDrawingWindowIds).toEqual(["window-1"]);
+      expect(harness.windowDrawingReleases).toEqual([]);
+      expect(view.backgroundThrottlingStates).toEqual([false]);
+      deliverAcknowledgements();
+      view.debugger.resolveDeferredMethod("Input.dispatchMouseEvent", {});
+
+      await expect(dispatch).resolves.toMatchObject({ ok: true });
+      expect(view.lifecycle.at(-1)).toBe("drawHoldReleased");
+      expect(harness.heldDrawingWindowIds).toEqual(["window-1"]);
+      expect(harness.windowDrawingReleases).toEqual(["window-1"]);
+      expect(view.backgroundThrottlingStates).toEqual([false, true]);
+    },
+  );
+
+  it.each([
+    { kind: "cdpDispatchMouseEvent" as const, type: "mousePressed" as const },
+    { kind: "cdpDispatchMouseEvent" as const, type: "mouseReleased" as const },
+    { kind: "cdpDispatchPointerEvent" as const, type: "mousePressed" as const },
+    {
+      kind: "cdpDispatchPointerEvent" as const,
+      type: "mouseReleased" as const,
+    },
+  ])("takes no drawing hold for $kind $type", async ({ kind, type }) => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+
+    await harness.manager.dispatchElectronTabCdp(
+      screenshotDispatch(capability, mouseInputCommand(kind, type)),
+    );
+
+    expect(view.lifecycle).not.toContain("drawHoldRequested");
+    expect(view.backgroundThrottlingStates).toEqual([]);
+    expect(harness.heldDrawingWindowIds).toEqual([]);
+  });
+
+  it.each<{
+    readonly kind: string;
+    readonly command: BrowserViewElectronTabCdpDispatch["command"];
+  }>([
+    {
+      kind: "cdpDispatchKeyEvent",
+      command: {
+        kind: "cdpDispatchKeyEvent",
+        type: "keyDown",
+        key: "a",
+        code: "KeyA",
+        text: "a",
+        modifiers: 0,
+        unmodifiedText: null,
+        windowsVirtualKeyCode: null,
+        location: null,
+        isKeypad: null,
+        autoRepeat: null,
+        commands: null,
+      },
+    },
+    {
+      kind: "cdpInsertText",
+      command: { kind: "cdpInsertText", text: "hello" },
+    },
+  ])("takes no drawing hold for $kind", async ({ command }) => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+
+    await harness.manager.dispatchElectronTabCdp(
+      screenshotDispatch(capability, command),
+    );
+
+    expect(view.lifecycle).not.toContain("drawHoldRequested");
+    expect(view.backgroundThrottlingStates).toEqual([]);
+    expect(harness.heldDrawingWindowIds).toEqual([]);
+  });
+
+  it("releases drawing holds when frame-aligned input reaches its deadline", async () => {
+    const deadlineMs = await guestDrawingDeadlineMs();
+    vi.useFakeTimers();
+    try {
+      const harness = createHarness();
+      const { capability, view } = await attach(harness);
+      view.debugger.deferMethod("Input.dispatchMouseEvent");
+      const commandReached = Promise.withResolvers<void>();
+      const sendCommand = view.debugger.sendCommand.bind(view.debugger);
+      vi.spyOn(view.debugger, "sendCommand").mockImplementation(
+        (method, params, sessionId) => {
+          const result = sendCommand(method, params, sessionId);
+          if (method === "Input.dispatchMouseEvent") commandReached.resolve();
+          return result;
+        },
+      );
+      const dispatch = harness.manager.dispatchElectronTabCdp(
+        screenshotDispatch(
+          capability,
+          mouseInputCommand("cdpDispatchMouseEvent", "mouseMoved"),
+        ),
+      );
+      await commandReached.promise;
+
+      await vi.advanceTimersByTimeAsync(deadlineMs);
+
+      expect(harness.windowDrawingReleases).toEqual(["window-1"]);
+      expect(view.backgroundThrottlingStates).toEqual([false, true]);
+      view.debugger.resolveDeferredMethod("Input.dispatchMouseEvent", {});
+      await expect(dispatch).resolves.toMatchObject({ ok: true });
+      expect(harness.windowDrawingReleases).toEqual(["window-1"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("takes no hold for other CDP commands", async () => {

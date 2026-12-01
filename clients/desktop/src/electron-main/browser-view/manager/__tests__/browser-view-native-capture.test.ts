@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeWebContents } from "../../debug/__tests__/browser-debug-session-test-support";
 import { BrowserViewDrawHolds } from "../browser-view-draw-holds";
 import { BrowserViewGuestThrottling } from "../browser-view-guest-throttling";
+import { BrowserViewGuestDrawingHolds } from "../browser-view-guest-drawing";
 import type { BrowserViewEntry } from "../browser-view-entry";
 import { BrowserViewNativeCapture } from "../browser-view-native-capture";
 import { BrowserViewDebugSessions } from "../debug-session-for";
@@ -39,22 +40,24 @@ function setup() {
   });
   const capture = new BrowserViewNativeCapture({
     debugSessions,
-    drawHolds: new BrowserViewDrawHolds(() => false),
-    throttling: new BrowserViewGuestThrottling(),
+    drawing: new BrowserViewGuestDrawingHolds({
+      drawHolds: new BrowserViewDrawHolds(() => false),
+      throttling: new BrowserViewGuestThrottling(),
+      holdWindowDrawing: (held) => {
+        windowHolds.push(held);
+        let released = false;
+        return {
+          release: () => {
+            if (released) return;
+            released = true;
+            windowHolds.splice(windowHolds.indexOf(held), 1);
+          },
+        };
+      },
+    }),
     drawSignal: { current: () => "drawing", subscribe: () => () => undefined },
     presentDialog: async () => false,
     devicePixelRatio: () => 1,
-    holdWindowDrawing: (held) => {
-      windowHolds.push(held);
-      let released = false;
-      return {
-        release: () => {
-          if (released) return;
-          released = true;
-          windowHolds.splice(windowHolds.indexOf(held), 1);
-        },
-      };
-    },
     now: () => Date.now(),
   });
   const takeovers: string[] = [];
