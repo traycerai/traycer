@@ -13,6 +13,13 @@ import {
   parseDraftImagePrepareReply,
 } from "./ipc-parsers";
 
+function parseClearRevision(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error("draft image clear revision must be a whole number");
+  }
+  return value;
+}
+
 /** What a draft images invoke handler reads from its event. */
 interface DraftImagesInvokeEvent {
   readonly sender: { readonly id?: unknown; readonly mainFrame: unknown };
@@ -104,32 +111,34 @@ export function registerDraftImagesIpc(
     polls.windowsChanged();
   });
 
-  bridge.handleInvoke(RunnerHostInvoke.draftImagesPut, (_event, hash, bytes) =>
-    store.put(hash, parseDraftImageBytes(bytes)),
+  bridge.handleInvoke(
+    RunnerHostInvoke.draftImagesPut,
+    (_event, hash, bytes, clearRevision) =>
+      store.put(
+        hash,
+        parseDraftImageBytes(bytes),
+        parseClearRevision(clearRevision),
+      ),
   );
   bridge.handleInvoke(RunnerHostInvoke.draftImagesGet, (_event, hash) =>
     store.get(hash),
   );
   bridge.handleInvoke(RunnerHostInvoke.draftImagesList, () => store.list());
-  bridge.handleInvoke(RunnerHostInvoke.draftImagesImportedPartitions, () =>
-    store.importedPartitions(),
+  bridge.handleInvoke(RunnerHostInvoke.draftImagesLegacyImport, () =>
+    store.legacyImport(),
   );
   bridge.handleInvoke(
     RunnerHostInvoke.draftImagesMarkImported,
-    (_event, partition) => {
+    (_event, partition, clearRevision) => {
       if (typeof partition !== "string" || partition.length === 0) {
         throw new Error("draft image partition must be a non-empty string");
       }
-      return store.markImported(partition);
+      return store.markImported(partition, parseClearRevision(clearRevision));
     },
   );
-  bridge.handleInvoke(RunnerHostInvoke.draftImagesClear, async () => {
-    try {
-      await store.clear();
-    } finally {
-      bridge.fanOut(RunnerHostEvent.draftImagesCleared, null);
-    }
-  });
+  bridge.handleInvoke(RunnerHostInvoke.draftImagesClearCompleted, () =>
+    store.clearCompleted(),
+  );
   bridge.handleInvoke(RunnerHostInvoke.draftImagesCollect, async () => {
     const pass: { id: number | null } = { id: null };
     let collected: readonly string[] = [];

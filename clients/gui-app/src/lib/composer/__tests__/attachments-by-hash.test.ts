@@ -13,7 +13,7 @@ import {
 import { resetNegotiatedStreamVersions } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import type { HostRpcRegistry } from "@/lib/host";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
-import { putImage } from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import {
   putDraftBlobs,
   resetDraftBlobTransportForTests,
@@ -161,8 +161,8 @@ describe("planAttachmentsByHash", () => {
 describe("confirmAttachmentsByHash", () => {
   it("diffs requested against confirmed: a strict-subset ack leaves the rest to inline", async () => {
     const hostId = "host-confirm-subset";
-    const hashA = await putImage(pngBytesA());
-    const hashB = await putImage(pngBytesB());
+    const hashA = await startImageWrite().put(pngBytesA());
+    const hashB = await startImageWrite().put(pngBytesB());
     const client = putBlobAckingOnly(new Set([hashA]));
     const plan: AttachmentsByHashPlan = {
       eligible: [hashA, hashB],
@@ -189,7 +189,7 @@ describe("confirmAttachmentsByHash", () => {
     // than about the ack. Without the control it would pass equally well if
     // `confirmAttachmentsByHash` had simply stopped confirming anything.
     const hostId = "host-confirm-null-owner";
-    const hashA = await putImage(pngBytesA());
+    const hashA = await startImageWrite().put(pngBytesA());
     const client = putBlobAckingOnly(new Set([hashA]));
     const plan: AttachmentsByHashPlan = {
       eligible: [hashA],
@@ -222,7 +222,7 @@ describe("confirmAttachmentsByHash", () => {
 
   it("an already-confirmed hash costs no drafts.putBlob at submit", async () => {
     const hostId = "host-confirm-cached";
-    const hash = await putImage(pngBytesA());
+    const hash = await startImageWrite().put(pngBytesA());
     let putBlobCalls = 0;
     const countingClient: DraftBlobClient = {
       request: neverCalledDraftBlobClient().request,
@@ -267,8 +267,8 @@ describe("confirmAttachmentsByHash", () => {
     // other pending. The listener should see completed:0 first and
     // completed:1 (== total) last.
     const hostId = "host-confirm-progress";
-    const confirmedHash = await putImage(pngBytesA());
-    const pendingHash = await putImage(pngBytesB());
+    const confirmedHash = await startImageWrite().put(pngBytesA());
+    const pendingHash = await startImageWrite().put(pngBytesB());
     const client = putBlobAckingOnly(new Set([confirmedHash, pendingHash]));
     // Confirm one hash up front, outside the call under test.
     await putDraftBlobs(hostId, client, [confirmedHash], OWNER);
@@ -342,7 +342,7 @@ describe("createAttachmentsByHashSupported", () => {
     recordNegotiatedHostManifest(HOST, {
       "epic.create": { major: 1, minor: 2 },
     });
-    const hash = await putImage(pngBytesA());
+    const hash = await startImageWrite().put(pngBytesA());
     await putDraftBlobs(HOST, hostUnsupportedDraftBlobClient(), [hash], OWNER);
 
     expect(createAttachmentsByHashSupported(HOST, "epic.create")).toBe(false);

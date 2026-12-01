@@ -304,10 +304,11 @@ export async function clearAllPersistedStores(args: {
   // Fences queued replica writes before its database is deleted below.
   await viewReplicaStore.evict({ kind: "identity-retired" });
   await deleteRendererDatabases();
-  // Desktop keeps draft images in the main process; they go with the
-  // partitions above, best-effort like them.
+  // Desktop keeps draft images in the main process, which deletes them once
+  // it accepts the clear (step 2) and retries until it has, at the next start
+  // too. Waited for like the partitions above, and best-effort like them.
   await desktopDraftImages()
-    ?.clear()
+    ?.clearCompleted()
     .catch((error: unknown) => {
       appLogger.warn("[persist] draft images clear failed", {
         error: describeLogError(error),

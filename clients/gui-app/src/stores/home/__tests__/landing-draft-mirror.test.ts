@@ -23,7 +23,7 @@ import {
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
   getImageBytes,
-  putImage,
+  startImageWrite,
   releaseSession,
 } from "@/lib/composer/landing-image-store";
 import {
@@ -1170,7 +1170,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     const hostId = "host-prefetch-roots";
     const stream = controlledStream();
     const localBytes = new Uint8Array([4, 4, 2, 2]).fill(7);
-    const localHash = await putImage(localBytes);
+    const localHash = await startImageWrite().put(localBytes);
     // Not session-cached: that entry is a root of its own, and this is about
     // the bytes that have nothing holding them.
     releaseSession(localHash);
@@ -1273,7 +1273,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     const missingX = "cd".repeat(32);
     const missingY = "ef".repeat(32);
     const localBytes = new Uint8Array(4).fill(9);
-    const localHash = await putImage(localBytes);
+    const localHash = await startImageWrite().put(localBytes);
     // Not session-cached: that entry is a root of its own, and this is about
     // bytes with nothing but the prefetch hold behind them.
     releaseSession(localHash);

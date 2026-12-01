@@ -4,41 +4,48 @@ import {
   RunnerHostInvoke,
 } from "../ipc-contracts/ipc-channels";
 import type {
-  DraftImageListing,
+  DraftImageLegacyImport,
+  DraftImageList,
   DraftImagePrepare,
+  DraftImageRead,
   DraftImageSettled,
   DraftImagesBridge,
+  DraftImageWriteOutcome,
 } from "../ipc-contracts/draft-image-types";
 import { subscribe } from "./subscribe";
 
 export function buildDraftImagesBridge(): DraftImagesBridge {
   return {
-    put: (hash, bytes) =>
+    put: (hash, bytes, clearRevision) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.draftImagesPut,
         hash,
         bytes,
-      ) as Promise<void>,
+        clearRevision,
+      ) as Promise<DraftImageWriteOutcome>,
     get: (hash) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.draftImagesGet,
         hash,
-      ) as Promise<Uint8Array | null>,
+      ) as Promise<DraftImageRead>,
     list: () =>
-      ipcRenderer.invoke(RunnerHostInvoke.draftImagesList) as Promise<
-        readonly DraftImageListing[]
-      >,
-    importedPartitions: () =>
       ipcRenderer.invoke(
-        RunnerHostInvoke.draftImagesImportedPartitions,
-      ) as Promise<readonly string[]>,
-    markImported: (partition) =>
+        RunnerHostInvoke.draftImagesList,
+      ) as Promise<DraftImageList>,
+    legacyImport: () =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.draftImagesLegacyImport,
+      ) as Promise<DraftImageLegacyImport>,
+    markImported: (partition, clearRevision) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.draftImagesMarkImported,
         partition,
+        clearRevision,
+      ) as Promise<DraftImageWriteOutcome>,
+    clearCompleted: () =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.draftImagesClearCompleted,
       ) as Promise<void>,
-    clear: () =>
-      ipcRenderer.invoke(RunnerHostInvoke.draftImagesClear) as Promise<void>,
     collect: () =>
       ipcRenderer.invoke(RunnerHostInvoke.draftImagesCollect) as Promise<void>,
     onPrepare: (handler) =>
@@ -52,7 +59,5 @@ export function buildDraftImagesBridge(): DraftImagesBridge {
     },
     onSettled: (handler) =>
       subscribe<DraftImageSettled>(RunnerHostEvent.draftImagesSettled, handler),
-    onCleared: (handler) =>
-      subscribe<null>(RunnerHostEvent.draftImagesCleared, () => handler()),
   };
 }

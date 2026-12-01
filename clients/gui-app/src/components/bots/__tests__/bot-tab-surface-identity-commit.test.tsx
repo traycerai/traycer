@@ -681,8 +681,11 @@ describe("<BotTabSurface /> the account's stored drafts and the bot tab", () => 
   it("opens the thread box for editing as soon as its own image is read, while the channel box still waits for its own", async () => {
     installFreshIndexedDb();
     const channelHash = await storeImageBytes();
-    const { putImage } = await import("@/lib/composer/landing-image-store");
-    const threadHash = await putImage(new Uint8Array([9, 8, 7, 6]));
+    const { startImageWrite } =
+      await import("@/lib/composer/landing-image-store");
+    const threadHash = await startImageWrite().put(
+      new Uint8Array([9, 8, 7, 6]),
+    );
     // The channel's image read is held until the thread box has opened.
     const channelGate = Promise.withResolvers<void>();
     channelHandles.imageGates.set(channelHash, channelGate);

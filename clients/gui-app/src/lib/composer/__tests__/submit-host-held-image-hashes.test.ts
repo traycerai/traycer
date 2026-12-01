@@ -18,7 +18,7 @@ import {
   resetDraftBlobTransportForTests,
   type DraftBlobClient,
 } from "@/lib/drafts/draft-blob-transport";
-import { putImage } from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -60,7 +60,7 @@ function docWithHashOnlyImages(hashes: ReadonlyArray<string>): JsonContent {
 }
 
 async function confirmedHash(): Promise<string> {
-  const hash = await putImage(pngBytes());
+  const hash = await startImageWrite().put(pngBytes());
   const confirmed = await putDraftBlobs(HOST, OK_CLIENT, [hash], OWNER);
   expect(confirmed).toEqual([hash]);
   return hash;

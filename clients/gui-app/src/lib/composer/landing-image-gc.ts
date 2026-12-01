@@ -153,7 +153,7 @@ export async function reconcile(): Promise<void> {
   }
   // Read the persisted keys FIRST, then snapshot the roots. Both root reads are
   // synchronous, so capturing them AFTER the `await` means a paste that completed
-  // DURING the IndexedDB read — writing its bytes and (per `putImage`) seeding the
+  // DURING the IndexedDB read — writing its bytes and (per `LandingImageWrite.put`) seeding the
   // session before that write — is reflected in `liveRoots`/`sessionKeys` and is
   // not mistaken for an orphan and deleted. [C2: the paste↔reconcile-await race]
   // Before anything else: a previous sweep can be holding bytes whose durable
@@ -232,7 +232,7 @@ export async function reconcile(): Promise<void> {
   // A hash that was session-protected THIS sweep but is no longer referenced had
   // its bytes spared (the session is a delete-root) and its session just
   // released; only the NEXT sweep can reclaim those now-unprotected bytes. Kick
-  // one so a partial-failure orphan (a successful sibling of a failed putImage)
+  // one so a partial-failure orphan (a successful sibling of a failed image write)
   // is reclaimed promptly instead of lingering until an unrelated later sweep.
   // Terminates: the follow-up finds the hash session-free and deletes it,
   // releasing nothing new.

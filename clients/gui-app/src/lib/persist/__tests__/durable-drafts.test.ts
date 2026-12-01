@@ -20,9 +20,14 @@ import {
 } from "@/lib/drafts/draft-ids";
 import {
   DesktopStateTestAuthSession,
-  DesktopStateTestMain,
   type DesktopStateTestBridge,
+  DesktopStateTestMain,
 } from "./desktop-state-test-bridge";
+import {
+  installRealDraftImages,
+  realDraftImagesMain,
+  type RealDraftImagesMain,
+} from "@/lib/composer/__tests__/real-draft-images-main";
 
 const COMPOSER_KEY = "traycer-gui-app:composer-drafts-by-task";
 const ACCOUNT_A = "account-a";
@@ -132,8 +137,21 @@ async function openDraftWindow(
   main: DesktopStateTestMain,
   windowId: string,
 ): Promise<DraftWindow> {
+  return openDraftWindowWithImages(main, windowId, null);
+}
+
+/** {@link openDraftWindow}, its draft images in `images` where not `null`. */
+async function openDraftWindowWithImages(
+  main: DesktopStateTestMain,
+  windowId: string,
+  images: RealDraftImagesMain | null,
+): Promise<DraftWindow> {
   vi.resetModules();
-  Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
+  if (images === null) {
+    Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
+  } else {
+    installRealDraftImages(images, windowId);
+  }
   const entry = await import("../../../../preferences");
   const folded = entry.foldDraftsForDesktopImport(window.localStorage);
   await entry.openDesktopPreferences(main.openWindow(windowId));
@@ -197,6 +215,39 @@ async function openDraftWindowLateAttach(
       await preferenceStorage.whenServed(COMPOSER_KEY);
     },
   };
+}
+
+/**
+ * A composer open in a late-attaching window, showing what was typed before
+ * its preferences' first open answered.
+ */
+async function renderLateComposer(late: { window: DraftWindow }) {
+  const { useChatComposerDraft } =
+    await import("@/components/chat/composer/use-chat-composer-draft");
+  const { createFakeComposerPromptEditorHandle, EMPTY_COMPOSER_DOC } =
+    await import("@/components/chat/composer/__tests__/composer-prompt-editor-handle-fixtures");
+  late.window.composer.useComposerDraftStore
+    .getState()
+    .setSnapshot(ADDRESS, doc("typed before the open answered"), null);
+  const editor = createFakeComposerPromptEditorHandle({
+    ready: true,
+    content: doc("typed before the open answered"),
+    selection: null,
+    isEmpty: false,
+    onFocus: null,
+    onClear: null,
+  });
+  const view = renderHook(() =>
+    useChatComposerDraft({
+      address: ADDRESS,
+      hostId: "host-1",
+      editorRef: editor.editorRef,
+      editorReadyTick: 0,
+      chatTitle: null,
+      epicTitle: null,
+    }),
+  );
+  return { editor, view, EMPTY_COMPOSER_DOC };
 }
 
 /**
@@ -982,7 +1033,7 @@ describe("Clear local app state", () => {
       bridge.holdCleared = deliver === "snapshot first";
     });
     const preferences = await import("@/lib/persist/preference-storage");
-    const applied: number[] = [];
+    const applied: (number | null)[] = [];
     preferences.subscribeAppliedClear(() =>
       applied.push(preferences.appliedClearRevision()),
     );
@@ -1179,6 +1230,87 @@ describe("Clear local app state", () => {
       to: 1,
     });
     expect(view.result.current.draftHasText).toBe(false);
+    view.unmount();
+  });
+
+  it("empties an open composer once at a clear the retried open's snapshot tells its window of before the notice", async () => {
+    const main = await launchMain();
+    const late = await openDraftWindowLateAttach(main, "w2", (bridge) => {
+      bridge.holdCleared = true;
+    });
+    const { editor, view, EMPTY_COMPOSER_DOC } = await renderLateComposer(late);
+
+    await act(async () => {
+      await main.service.clear({ requestId: "clear" });
+      await late.attach();
+    });
+    expect(editor.resetContent).toHaveBeenLastCalledWith(EMPTY_COMPOSER_DOC, {
+      from: 1,
+      to: 1,
+    });
+    act(() => {
+      late.bridge.releaseCleared();
+    });
+
+    expect(editor.resetContent).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
+  it("empties an open composer once for its own clear, which both its reply and the broadcast name", async () => {
+    const main = await launchMain();
+    const late = await openDraftWindowLateAttach(main, "w2", () => undefined);
+    const { editor, view } = await renderLateComposer(late);
+    await act(async () => {
+      await late.attach();
+    });
+    const preferences = await import("@/lib/persist/preference-storage");
+
+    await act(async () => {
+      await preferences.clearDesktopPreferences();
+    });
+
+    expect(preferences.appliedClearCount()).toBe(1);
+    expect(editor.resetContent).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
+  it("keeps an open composer when its window first learns the clear revision, and empties it at the next clear", async () => {
+    const main = await launchMain();
+    const late = await openDraftWindowLateAttach(main, "w2", () => undefined);
+    const { editor, view, EMPTY_COMPOSER_DOC } = await renderLateComposer(late);
+
+    await act(async () => {
+      await late.attach();
+    });
+    expect(editor.resetContent).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await main.service.clear({ requestId: "clear" });
+    });
+    expect(editor.resetContent).toHaveBeenLastCalledWith(EMPTY_COMPOSER_DOC, {
+      from: 1,
+      to: 1,
+    });
+    view.unmount();
+  });
+
+  it("empties an open composer at a clear whose notice comes before its window's preferences first open", async () => {
+    const main = await launchMain();
+    const late = await openDraftWindowLateAttach(main, "w2", () => undefined);
+    const { editor, view, EMPTY_COMPOSER_DOC } = await renderLateComposer(late);
+
+    await act(async () => {
+      await main.service.clear({ requestId: "clear" });
+    });
+    expect(editor.resetContent).toHaveBeenLastCalledWith(EMPTY_COMPOSER_DOC, {
+      from: 1,
+      to: 1,
+    });
+
+    await act(async () => {
+      await late.attach();
+    });
+    expect(editor.resetContent).toHaveBeenCalledTimes(1);
     view.unmount();
   });
 
@@ -1728,6 +1860,79 @@ describe("Clear local app state", () => {
       draftMoves: {},
       boxNotices: {},
     });
+  });
+
+  it("stores again an image a bot box held before the clear, pasted again with the same bytes into the box still open", async () => {
+    const pasted = new TextEncoder().encode("pasted into the bot box");
+    const b64content = btoa(String.fromCharCode(...pasted));
+    const hash = Array.from(
+      new Uint8Array(await crypto.subtle.digest("SHA-256", pasted)),
+      (byte) => byte.toString(16).padStart(2, "0"),
+    ).join("");
+    const inline = (text: string): JsonContent => ({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text },
+            { type: "imageAttachment", attrs: { b64content } },
+          ],
+        },
+      ],
+    });
+    const typeInline = async (
+      draftWindow: DraftWindow,
+      text: string,
+    ): Promise<void> => {
+      draftWindow.bots.useBotDraftsStore
+        .getState()
+        .typeThreadBox(BOT, ANCHOR, { text, content: inline(text), held: [] });
+      await vi.advanceTimersByTimeAsync(
+        draftWindow.storage.BOT_BOX_DRAFT_WRITE_DEBOUNCE_MS,
+      );
+    };
+    const main = await launchMain();
+    const images = await realDraftImagesMain(main.directory, main.service);
+    const open = await openDraftWindowWithImages(main, "w2", images);
+    await readAccountBoxes(open, ACCOUNT_A);
+    await typeInline(open, "before the clear");
+    await vi.waitFor(async () => {
+      expect((await images.store.get(hash)).bytes).not.toBeNull();
+    });
+
+    // Another window's Clear: this one only hears of it.
+    await main.service.clear({ requestId: "clear" });
+    await images.store.clearCompleted();
+    expect((await images.store.get(hash)).bytes).toBeNull();
+    await typeInline(open, "after the clear");
+    await vi.waitFor(async () => {
+      expect((await images.store.get(hash)).bytes).not.toBeNull();
+    });
+    await main.flush();
+    images.store.dispose();
+
+    await main.quit();
+    window.localStorage.clear();
+    const next = await launchMain();
+    const reopened = await realDraftImagesMain(next.directory, next.service);
+    const record = await readFile(
+      join(next.directory, "bot-box-drafts-by-account.json"),
+      "utf8",
+    );
+    expect(record).toContain(hash);
+    expect(record).toContain("after the clear");
+    expect((await reopened.store.get(hash)).bytes).toEqual(Buffer.from(pasted));
+    const shown = await openDraftWindowWithImages(next, "w1", reopened);
+    await readAccountBoxes(shown, ACCOUNT_A);
+    await vi.waitFor(() => {
+      expect(shown.bots.useBotDraftsStore.getState().boxesReading).toEqual({});
+    });
+    expect(
+      shown.bots.useBotDraftsStore.getState().threadBoxes[BOT]?.[ANCHOR]
+        ?.content,
+    ).toEqual(inline("after the clear"));
+    reopened.store.dispose();
   });
 
   it("empties every window's bot boxes, and a window's next keystroke brings none back", async () => {

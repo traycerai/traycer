@@ -33,7 +33,7 @@ import {
   mintPendingIngestHolderId,
   releasePendingIngestImageHashes,
 } from "@/lib/composer/pending-ingest-image-roots";
-import { putImage } from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import {
   LANDING_IMAGE_MAX_BYTES_PER_IMAGE,
@@ -114,7 +114,7 @@ export const FILE_PATH_RESOLUTION_TIMEOUT_MS = 20_000;
  * dropped two guarantees that reader had: a 15-second deadline, and a rejection
  * that fires the MOMENT the signal aborts rather than whenever the underlying
  * promise gets round to settling. Without them a stalled `arrayBuffer()` or
- * `putImage()` leaves `pendingImageCount` positive forever - Send disabled, the
+ * `LandingImageWrite.put` leaves `pendingImageCount` positive forever - Send disabled, the
  * budget reservation charged, and cancelling or unmounting unable to settle it.
  *
  * The underlying promise is NOT cancellable, so a late completion still
@@ -1471,6 +1471,7 @@ async function hashImageAttrsFromFiles(
   signal: AbortSignal,
   session: ImagePreparationSession,
 ): Promise<ComposerImageConversionResult> {
+  const write = startImageWrite();
   const trackRejected = (): void => {
     Analytics.getInstance().track(AnalyticsEvent.AttachmentRejected, {
       kind: "image",
@@ -1483,12 +1484,12 @@ async function hashImageAttrsFromFiles(
   const storable = accepted.filter(hostStorableImage);
   // Reserved BEFORE any bytes are written, against this partition's live roots
   // plus every other outstanding reservation, exactly as landing does. The hash
-  // is unknown until `putImage` hashes the bytes, so each candidate reserves
+  // is unknown until `LandingImageWrite.put` hashes the bytes, so each candidate reserves
   // anonymously.
   //
   // The charge is the SOURCE size capped at the per-image ceiling, because the
   // bytes this path can actually store are bounded by that ceiling and not by
-  // the file: preparation runs below and every arm that reaches `putImage` -
+  // the file: preparation runs below and every arm that reaches `LandingImageWrite.put` -
   // the re-encode and the fallback alike - has already refused anything over
   // `PREPARED_IMAGE_MAX_BYTES`. Uncapped, a 30 MB photo reserved 30 MB of a
   // 64 MiB budget to store at most 3.75 MiB, and two of them refused the batch
@@ -1564,7 +1565,7 @@ async function hashImageAttrsFromFiles(
         // batch handle releases it with the rest.
         if (prepared === null) return null;
         const bytes = prepared.bytes;
-        // Checked BEFORE `putImage` is called, not after it settles. The
+        // Checked BEFORE `LandingImageWrite.put` is called, not after it settles. The
         // argument to `withAbortableDeadline` is evaluated eagerly, so a
         // cancellation landing in the gap between the read finishing and this
         // line would otherwise still start a store write - work for a batch
@@ -1572,7 +1573,7 @@ async function hashImageAttrsFromFiles(
         signal.throwIfAborted();
         // Hoisted so the WRITE can be observed independently of the WAIT. The
         // deadline below ends this batch's wait; it cannot cancel an IndexedDB
-        // write already issued, so a stalled `putImage` that later succeeds
+        // write already issued, so a stalled `LandingImageWrite.put` that later succeeds
         // seeds the session cache and the store with bytes no node references.
         // The timeout path schedules a reconcile, but that sweep can run
         // BEFORE the late write lands - and nothing scheduled another, so the
@@ -1582,7 +1583,7 @@ async function hashImageAttrsFromFiles(
         // sweep is debounced and root-aware, so an on-time write (already
         // rooted by `holdPendingIngestImageHash` by the time it runs) costs a
         // coalesced no-op, and a rejection is nothing to reconcile.
-        const storing = putImage(bytes);
+        const storing = write.put(bytes);
         void storing.then(
           () => {
             scheduleLandingImageReconcile();
@@ -1646,7 +1647,7 @@ async function hashImageAttrsFromFiles(
   );
   if (rejected !== undefined) {
     // Every started read/write has settled by now - `allSettled`, not `all` -
-    // so releasing here cannot strand a slower sibling `putImage` landing bytes
+    // so releasing here cannot strand a slower sibling `LandingImageWrite.put` landing bytes
     // nothing will ever reference. The hash hold goes too: nothing is being
     // inserted, so those bytes are exactly what the sweep should reclaim.
     reservation?.release();
