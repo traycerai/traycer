@@ -27,8 +27,8 @@ import { recordCredentialsSignOut } from "./credentials-sign-out";
  * provably landed) or rolls it back (it did not).
  *
  * The sidecar also carries the sign-out tombstone (`lastMutation: "signOut"`)
- * and the monotonic mtime floor that survives a delete->recreate, so the host's
- * mtime-equality owner cache can never serve a stale owner.
+ * and the mtime floor that keeps writes to the managed credentials file
+ * advancing across deletion and recreation.
  */
 export type MutationKind = "signIn" | "rotate" | "signOut" | "updateProfile";
 
@@ -267,37 +267,16 @@ export async function recoverPending(args: {
     return recovered;
   }
 
-  // Apply never landed -> roll back to the committed base, dropping the intent.
-  // If that base is a sign-out tombstone, F must be absent: a stale/foreign
-  // writer may have left a *different* valid file that the sidecar-blind host
-  // would otherwise adopt, resurrecting the logged-out session. Restore absence,
-  // carrying the floor above any stray file's mtime so a later sign-in outranks.
+  // A mismatching file over a committed sign-out is not a landed write.
+  // Restore absence before any write. The existing tombstone also makes an
+  // absent-file retry publish the sign-out before it clears the pending write.
   if (state.lastMutation === "signOut") {
-    let floorCandidate = Math.max(state.mtimeFloorMs, pending.floorCandidate);
-    if (raw !== null) {
-      try {
-        floorCandidate = Math.max(
-          floorCandidate,
-          await fileMtimeMsOrZero(paths.credentialsPath),
-        );
-        await writeSidecarState(paths.metaPath, {
-          ...state,
-          pending: {
-            op: "signOut",
-            nextEpoch: state.epoch,
-            targetDigest: null,
-            floorCandidate,
-          },
-        });
-      } finally {
-        // The on-disk tombstone already requires absence, even if a full
-        // disk prevents saving the stray file's floor.
-        await deleteCredentialsFile(paths.credentialsPath);
-      }
-    }
-    // A missing file can mean a prior unlink succeeded while the intent write
-    // failed. The committed tombstone still owes publication before rollback.
-    return finalizeSignOut(paths, state.epoch, floorCandidate);
+    await deleteCredentialsFile(paths.credentialsPath);
+    return finalizeSignOut(
+      paths,
+      state.epoch,
+      Math.max(state.mtimeFloorMs, pending.floorCandidate),
+    );
   }
   return finalize(paths.metaPath, { ...state, pending: null });
 }
