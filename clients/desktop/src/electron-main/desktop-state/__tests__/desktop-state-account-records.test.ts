@@ -10,6 +10,7 @@ import type {
   DesktopStateRoute,
   JsonValue,
 } from "../../../ipc-contracts/desktop-state-types";
+import type { CredentialAccountRetirement } from "@traycer/protocol/config/credentials-wal";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
 import {
   DesktopStateService,
@@ -1958,7 +1959,183 @@ describe("account records", () => {
     );
     expect(valueOf(again, RUN_KEY)).toEqual(own);
   });
+
+  it("keeps every account's records and the ledger when import.json reads again after a launch it could not, with sign-out receipts in the WAL", async () => {
+    const dir = requireDirectory();
+    const receipts: CredentialAccountRetirement[] = [];
+    const startWithReceipts = (fs: TrackedFs): Harness => {
+      const clock = new FakeClock(START_MS);
+      const service = new DesktopStateService({
+        directory: dir,
+        routes,
+        fs,
+        clock,
+        logger: new RecordingLogger(),
+        readAccountRetirements: async () => [...receipts],
+      });
+      return { clock, fs, service };
+    };
+    const pins = (
+      selections: Record<string, string>,
+    ): DesktopStateRecordValue => ({
+      version: 1,
+      state: { selections },
+    });
+
+    // Launch 1: A and B each signed out once, then signed in again and saved.
+    const first = startWithReceipts(createTrackedFs(new FsControl()));
+    await first.service.load();
+    for (const accountId of [ACCOUNT_A, ACCOUNT_B]) {
+      receipts.push({
+        accountHash: accountHash(accountId),
+        id: `signed-out-${accountId}`,
+        epoch: receipts.length + 1,
+      });
+      await first.service.observeAccountRetirements([...receipts]);
+      await first.service.flush();
+      await first.service.setItem({
+        requestId: `saved-run-${accountId}`,
+        id: { key: RUN_KEY, accountId },
+        value: record(`saved-${accountId}`),
+      });
+      await first.service.setItem({
+        requestId: `saved-pins-${accountId}`,
+        id: { key: PINS_KEY, accountId },
+        value: pins({ saved: `host-${accountId}` }),
+      });
+    }
+    await first.service.flush();
+    const ledgerBefore = await ledgerFields(dir);
+    expect(ledgerBefore.accountRetirements).toEqual({
+      [accountHash(ACCOUNT_A)]: `signed-out-${ACCOUNT_A}`,
+      [accountHash(ACCOUNT_B)]: `signed-out-${ACCOUNT_B}`,
+    });
+
+    // Launch 2: import.json cannot be read; each of A's two windows picks.
+    const fs = createTrackedFs(new FsControl());
+    const readFile = fs.readFile;
+    let ledgerUnavailable = true;
+    fs.readFile = async (path) => {
+      if (ledgerUnavailable && basename(path) === "import.json") {
+        throw transientIoError();
+      }
+      return readFile(path);
+    };
+    const second = startWithReceipts(fs);
+    const fences: string[] = [];
+    second.service.onAccountFence((fence) => fences.push(fence.kind));
+    await second.service.load();
+    await load(second.service, "window-1-a", ACCOUNT_A, scan({}));
+    await load(second.service, "window-2-a", ACCOUNT_A, scan({}));
+    for (const windowId of ["window-1", "window-2"]) {
+      const answer = await second.service.setPins({
+        requestId: `fault-pick-${windowId}`,
+        id: { key: PINS_KEY, accountId: ACCOUNT_A },
+        version: 1,
+        changes: [{ surfaceKey: windowId, hostId: `fault-${windowId}` }],
+        clearRevision: 0,
+      });
+      expect(answer.outcome).toBe("held");
+    }
+
+    ledgerUnavailable = false;
+    await second.service.flush();
+    // Windows are told of no sign-out: none happened.
+    expect(fences).not.toContain("retirement");
+
+    const expected = {
+      [ACCOUNT_A]: {
+        run: record(`saved-${ACCOUNT_A}`),
+        pins: pins({
+          saved: `host-${ACCOUNT_A}`,
+          "window-1": "fault-window-1",
+          "window-2": "fault-window-2",
+        }),
+      },
+      [ACCOUNT_B]: {
+        run: record(`saved-${ACCOUNT_B}`),
+        pins: pins({ saved: `host-${ACCOUNT_B}` }),
+      },
+    };
+    const expectKept = async (service: DesktopStateService): Promise<void> => {
+      expect(await ledgerFields(dir)).toEqual(ledgerBefore);
+      for (const [accountId, kept] of Object.entries(expected)) {
+        const loaded = await load(
+          service,
+          `reopen-${accountId}`,
+          accountId,
+          scan({}),
+        );
+        expect(valueOf(loaded, RUN_KEY)).toEqual(kept.run);
+        expect(valueOf(loaded, PINS_KEY)).toEqual(kept.pins);
+      }
+    };
+    await expectKept(second.service);
+    await expectKept(
+      startWithReceipts(createTrackedFs(new FsControl())).service,
+    );
+  });
+
+  it("keeps an account a sign-out notice names with a receipt the unread ledger already holds", async () => {
+    const dir = requireDirectory();
+    const receipt: CredentialAccountRetirement = {
+      accountHash: accountHash(ACCOUNT_A),
+      id: "signed-out-once",
+      epoch: 1,
+    };
+    const first = start(dir, new FsControl());
+    await first.service.load();
+    await first.service.observeAccountRetirements([receipt]);
+    await first.service.flush();
+    await first.service.setItem({
+      requestId: "saved-after-sign-in",
+      id: { key: RUN_KEY, accountId: ACCOUNT_A },
+      value: record("saved-after-sign-in"),
+    });
+    await first.service.flush();
+    const ledgerBefore = await ledgerFields(dir);
+
+    const fs = createTrackedFs(new FsControl());
+    const readFile = fs.readFile;
+    let ledgerUnavailable = true;
+    fs.readFile = async (path) => {
+      if (ledgerUnavailable && basename(path) === "import.json") {
+        throw transientIoError();
+      }
+      return readFile(path);
+    };
+    const second = startWithFs(dir, fs, routes);
+    await second.service.load();
+    await second.service.retireAccount({
+      requestId: receipt.id,
+      accountId: ACCOUNT_A,
+      retirementId: receipt.id,
+      accepted: () => undefined,
+    });
+    ledgerUnavailable = false;
+    await second.service.flush();
+
+    expect(await ledgerFields(dir)).toEqual(ledgerBefore);
+    const fresh = start(dir, new FsControl());
+    const loaded = await load(fresh.service, "reopen-a", ACCOUNT_A, scan({}));
+    expect(valueOf(loaded, RUN_KEY)).toEqual(record("saved-after-sign-in"));
+  });
 });
+
+/** The ledger's cutoffs and receipts, without the list of retired keys. */
+async function ledgerFields(
+  directory: string,
+): Promise<Record<string, unknown>> {
+  const parsed: unknown = JSON.parse(
+    await readFile(join(directory, "import.json"), "utf8"),
+  );
+  if (typeof parsed !== "object" || parsed === null) {
+    throw new Error("import.json is not an object");
+  }
+  const fields: Record<string, unknown> = { ...parsed };
+  delete fields.body;
+  return fields;
+}
 
 async function clockAdvance(clock: FakeClock, fs: TrackedFs): Promise<void> {
   clock.advance(100);

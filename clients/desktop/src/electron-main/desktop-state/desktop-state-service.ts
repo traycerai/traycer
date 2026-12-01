@@ -485,6 +485,13 @@ export class DesktopStateService {
   private readonly retirementLifetimeListeners = new Set<() => void>();
   private accountEvidenceRead = false;
   private accountEvidenceUnavailable = false;
+  /** `ledger.cutoffs` holds what import.json holds, not the defaults it starts from. */
+  private ledgerRead = false;
+  /** The latest receipts read while the ledger was not known, judged once it is. */
+  private deferredReceipts: {
+    readonly receipts: readonly CredentialAccountRetirement[];
+    readonly observation: number;
+  } | null = null;
   private accountObservation = 0;
   private accountRead: {
     readonly observation: number;
@@ -1348,6 +1355,12 @@ export class DesktopStateService {
       const accountChoiceCutoffs = new Map(previous.accountChoiceCutoffs);
       for (const { account } of this.scopedDeletes) {
         if (account === null) continue;
+        // As at `commitScopedDeletes`: a receipt the ledger holds is retired.
+        if (
+          account.receipt !== undefined &&
+          previous.accountRetirements.get(account.hash) === account.receipt
+        )
+          continue;
         accountChoiceCutoffs.set(account.hash, generation);
         if (account.receipt !== undefined)
           accountRetirements.set(account.hash, account.receipt);
@@ -1377,6 +1390,9 @@ export class DesktopStateService {
         );
       }
       await this.finishClear();
+      // A clear that read a blocked ledger has made it known.
+      await this.judgeDeferredReceipts();
+      if (this.scopedDeletes.length > 0) await this.flushLedger();
       return { requestId: request.requestId, revision };
     });
   }
@@ -1595,10 +1611,35 @@ export class DesktopStateService {
     receipts: readonly CredentialAccountRetirement[],
   ): Promise<void> {
     const observation = this.accountObservation;
-    const firstRead = !this.accountEvidenceRead;
-    this.accountEvidenceRead = true;
     this.accountReadRetry?.cancel();
     this.accountReadRetry = null;
+    // A receipt is new only against the ledger's own receipts. Judged before
+    // the ledger reads, every receipt looks new and retires its account again.
+    if (!this.ledgerKnown()) {
+      this.deferredReceipts = { receipts, observation };
+      return;
+    }
+    const pending = this.judgeReceipts(receipts);
+    if (pending.length === 0 && !this.accountEvidenceUnavailable) return;
+    const loaded = this.load();
+    await this.turn(async () => {
+      await loaded;
+      await this.queueReceiptDeletes(pending);
+      await this.flushLedger();
+      await this.settleAccountEvidence(observation);
+    });
+  }
+
+  private ledgerKnown(): boolean {
+    return this.ledgerRead && !this.ledger.blocked;
+  }
+
+  /** Fence and announce each receipt the ledger does not hold; answers those. */
+  private judgeReceipts(
+    receipts: readonly CredentialAccountRetirement[],
+  ): readonly CredentialAccountRetirement[] {
+    const firstRead = !this.accountEvidenceRead;
+    this.accountEvidenceRead = true;
     const pending = receipts.filter(({ accountHash: hash, id, emailHash }) => {
       if (this.knownReceipt(hash, id)) return false;
       if (emailHash !== undefined)
@@ -1611,47 +1652,62 @@ export class DesktopStateService {
       return true;
     });
     if (firstRead || pending.length > 0) this.announceRetirementLifetime();
-    if (pending.length === 0 && !this.accountEvidenceUnavailable) return;
-    const loaded = this.load();
-    await this.turn(async () => {
-      await loaded;
-      for (const { accountHash: hash, id } of pending) {
-        if (this.accountFences.get(hash) !== id) continue;
-        const deletion: ScopedDelete = {
-          units: this.hashedAccountRecords(hash),
-          requestId: id,
-          account: { hash, receipt: id },
-        };
-        if (this.ledger.cutoffs.accountRetirements.get(hash) === id) {
-          this.releaseAccountFence(deletion);
-          continue;
+    return pending;
+  }
+
+  /** Queue the scoped delete of each newly retired account. Runs in a turn. */
+  private async queueReceiptDeletes(
+    pending: readonly CredentialAccountRetirement[],
+  ): Promise<void> {
+    for (const { accountHash: hash, id } of pending) {
+      if (this.accountFences.get(hash) !== id) continue;
+      const deletion: ScopedDelete = {
+        units: this.hashedAccountRecords(hash),
+        requestId: id,
+        account: { hash, receipt: id },
+      };
+      if (this.ledger.cutoffs.accountRetirements.get(hash) === id) {
+        this.releaseAccountFence(deletion);
+        continue;
+      }
+      if (this.ledgerRead) {
+        for (const unit of deletion.units) {
+          if (!unit.undiscovered) continue;
+          unit.undiscovered = false;
+          unit.blocked = false;
+          await this.loadRecord(unit);
         }
-        if (!this.ledger.blocked) {
-          for (const unit of deletion.units) {
-            if (!unit.undiscovered) continue;
-            unit.undiscovered = false;
-            unit.blocked = false;
-            await this.loadRecord(unit);
-          }
-        }
-        this.queueDelete(deletion);
       }
-      await this.flushLedger();
-      if (
-        observation !== this.accountObservation ||
-        !this.accountEvidenceUnavailable
-      )
-        return;
-      this.accountEvidenceUnavailable = false;
-      this.announceRetirementLifetime();
-      if (!this.ledger.blocked) {
-        await this.publishRecoveredAccounts();
-      }
-      if (observation === this.accountObservation) {
-        for (const listener of this.accountFenceListeners)
-          listener({ kind: "evidence-changed" });
-      }
-    });
+      this.queueDelete(deletion);
+    }
+  }
+
+  /** The receipts read again after a failed read: account records are served again. */
+  private async settleAccountEvidence(observation: number): Promise<void> {
+    if (
+      observation !== this.accountObservation ||
+      !this.accountEvidenceUnavailable
+    )
+      return;
+    this.accountEvidenceUnavailable = false;
+    this.announceRetirementLifetime();
+    if (!this.ledger.blocked) {
+      await this.publishRecoveredAccounts();
+    }
+    if (observation === this.accountObservation) {
+      for (const listener of this.accountFenceListeners)
+        listener({ kind: "evidence-changed" });
+    }
+  }
+
+  /** Judge the receipts read before the ledger was. Runs in a turn, once the cutoffs are read. */
+  private async judgeDeferredReceipts(): Promise<void> {
+    const deferred = this.deferredReceipts;
+    this.deferredReceipts = null;
+    if (deferred === null || deferred.observation !== this.accountObservation)
+      return;
+    await this.queueReceiptDeletes(this.judgeReceipts(deferred.receipts));
+    await this.settleAccountEvidence(deferred.observation);
   }
 
   private knownReceipt(hash: string, id: string): boolean {
@@ -1762,6 +1818,17 @@ export class DesktopStateService {
     while (this.scopedDeletes.length > 0) {
       const deletion = this.scopedDeletes[0];
       const previous = this.ledger.cutoffs;
+      // Queued before the ledger was read: a receipt it already holds was
+      // retired then, and retiring it again would delete what came after.
+      if (
+        deletion.account?.receipt !== undefined &&
+        previous.accountRetirements.get(deletion.account.hash) ===
+          deletion.account.receipt
+      ) {
+        this.scopedDeletes.shift();
+        this.releaseAccountFence(deletion);
+        continue;
+      }
       const generation = previous.clearGeneration + 1;
       const recordCutoffs = new Map(previous.recordCutoffs);
       const accountChoiceCutoffs = new Map(previous.accountChoiceCutoffs);
@@ -1963,6 +2030,7 @@ export class DesktopStateService {
     }
 
     this.ledger.cutoffs = read.cutoffs;
+    this.ledgerRead = true;
     for (const key of read.keys) {
       this.ledger.retired.add(key);
       this.ledger.retiredOnDisk.add(key);
@@ -1988,6 +2056,7 @@ export class DesktopStateService {
         this.retireInMemory([unit.retireKey, ...emailSourceKeys(unit)]);
       }
     }
+    await this.judgeDeferredReceipts();
     if (phase === "retry") await this.commitScopedDeletes();
     this.ledger.blocked = false;
     if (phase === "retry") {
@@ -2034,6 +2103,11 @@ export class DesktopStateService {
     }
     await this.finishClear();
     this.emit({ kind: "ledger-ready" });
+    // Windows admitted while the ledger was blocked hold no receipt or
+    // cutoffs; they hear the ones it holds.
+    this.announceRetirementLifetime();
+    for (const listener of this.accountFenceListeners)
+      listener({ kind: "evidence-changed" });
   }
 
   private async replayAccountScans(): Promise<void> {
@@ -2722,6 +2796,7 @@ export class DesktopStateService {
     this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome, "retry");
     if (outcome.kind === "failed") return outcome;
     this.ledger.cutoffs = cutoffs;
+    this.ledgerRead = true;
     this.retireInMemory(keys);
     try {
       accept();

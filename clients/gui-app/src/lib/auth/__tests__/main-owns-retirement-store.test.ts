@@ -9,6 +9,8 @@ import {
   jwksResponse,
   userBearerClaims,
 } from "../../../../../desktop/src/electron-main/auth/__tests__/jws-fixture";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
+import type { StagingCutoffs } from "@traycer-clients/shared/preference-field-edits";
 import { worktreeIntentStagingKey } from "@/lib/persist";
 
 describe("main owns retirement: store ownership", () => {
@@ -496,6 +498,38 @@ describe("main owns retirement: store ownership", () => {
       } finally {
         built.disposeRemovalIpc();
       }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "keeps a window's mounted staging when the ledger it waited on reads, and resets it for a new receipt",
+    async () => {
+      const pair = await shared.bootOnA();
+      let receipt: string | null = null;
+      let cutoffs: StagingCutoffs | null = null;
+      pair.main.admissions.trackRetirementReceipts(
+        () => receipt,
+        () => cutoffs,
+      );
+      // import.json is unread: the admission names no receipt or cutoffs.
+      pair.main.admissions.renewAccountView();
+      shared.stageMounted(pair.first, "/picked-while-unread");
+
+      // It reads, and holds A's earlier sign-out.
+      receipt = "earlier-sign-out-of-a";
+      cutoffs = {
+        global: 0,
+        accounts: { [credentialAccountHash(shared.ACCOUNT_A.id)]: 1 },
+      };
+      pair.main.admissions.renewAccountView();
+      expect(shared.mountedStaging(pair.first)).toMatchObject({
+        entries: [{ workspacePath: "/picked-while-unread" }],
+      });
+
+      receipt = "new-sign-out-of-a";
+      pair.main.admissions.renewAccountView();
+      expect(shared.mountedStaging(pair.first)).toBeNull();
     },
     shared.TEST_TIMEOUT_MS,
   );
