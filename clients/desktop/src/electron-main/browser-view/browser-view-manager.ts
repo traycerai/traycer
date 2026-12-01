@@ -795,6 +795,7 @@ export class BrowserViewManager {
           input.target,
           command,
           issuedAt,
+          input.refusal,
         ),
       );
     }

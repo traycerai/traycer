@@ -217,6 +217,7 @@ export class BrowserViewNativeCapture {
         source.stop();
         if (started) this.captureEnded(entry);
       },
+      settledNavigationGeneration: () => source.settledNavigationGeneration(),
     };
   }
 

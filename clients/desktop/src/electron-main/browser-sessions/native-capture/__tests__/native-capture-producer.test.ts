@@ -47,6 +47,7 @@ function setup(maxFrameBytes: number) {
     },
     configure: () => undefined,
     stop: () => undefined,
+    settledNavigationGeneration: () => null,
   };
   const producer = new NativeCaptureProducer({
     captureGeneration: 7,

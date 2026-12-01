@@ -170,7 +170,15 @@ function encodeCdpParams(command: BrowserCdpCommand): Record<string, unknown> {
   const params: Record<string, unknown> = {};
   for (const field of Object.keys(fields)) {
     const value = fields[field];
-    if (field === "kind" || field === "target" || value === null) continue;
+    // A pointer's frame document is the desktop's check, not a CDP param.
+    if (
+      field === "kind" ||
+      field === "target" ||
+      field === "frameDocument" ||
+      value === null
+    ) {
+      continue;
+    }
     params[field] = value;
   }
   if (command.kind === "cdpCallFunctionOn") {

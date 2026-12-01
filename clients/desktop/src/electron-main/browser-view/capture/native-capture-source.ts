@@ -47,4 +47,10 @@ export interface NativeCaptureSource {
   /** New parameters, and one fresh frame as soon as the guest can draw. */
   configure(params: NativeCaptureParams): void;
   stop(): void;
+  /**
+   * The navigation generation of the document on screen, which every frame
+   * carries until a navigation; `null` while one could change the document
+   * (from its start until a frame shows the settled one) and once stopped.
+   */
+  settledNavigationGeneration(): number | null;
 }

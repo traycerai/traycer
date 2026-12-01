@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import { log } from "../../app/logger";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
+import { NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE } from "@traycer/protocol/host/browser/contracts";
 import type { MainConfirmation } from "../../app/confirm-destructive";
 import {
   BrowserViewDownloads,
@@ -160,7 +161,11 @@ const REMOTE_POINTER_PRESS = {
   clickCount: 1,
   deltaX: null,
   deltaY: null,
+  frameDocument: null,
 } as const;
+
+/** A dispatch the sending side lets through whatever the page does. */
+const noRefusal = (): string | null => null;
 
 type PopupWindowOpenHandler = NonNullable<FakeWebContents["windowOpenHandler"]>;
 
@@ -1421,6 +1426,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
 
     await expect(
       harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
         ...capability,
         target: { kind: "root" },
         command: REMOTE_POINTER_PRESS,
@@ -1437,6 +1443,43 @@ describe("BrowserViewManager native tab lifecycle", () => {
         }),
       }),
     );
+  });
+
+  it("sends nothing for a remote pointer event its sender refuses at the send", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+
+    await expect(
+      harness.manager.dispatchElectronTabCdp({
+        ...capability,
+        target: { kind: "root" },
+        command: {
+          ...REMOTE_POINTER_PRESS,
+          frameDocument: { captureGeneration: 1, navigationGeneration: 2 },
+        },
+        refusal: () => NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+      }),
+    ).resolves.toEqual({
+      kind: "cdpDispatchPointerEvent",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+        code: null,
+      },
+    });
+    expect(
+      view.debugger.commands.some(
+        (command) =>
+          command.method === "Input.dispatchMouseEvent" &&
+          command.params.button === "left",
+      ),
+    ).toBe(false);
   });
 
   it("fences a remote pointer press from takeover and interaction while capture runs", async () => {
@@ -1478,6 +1521,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
 
     await expect(
       harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
         ...capability,
         target: { kind: "root" },
         command: REMOTE_POINTER_PRESS,
@@ -1548,6 +1592,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     );
     const dispatch = (command: typeof REMOTE_POINTER_PRESS) =>
       harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
         ...capability,
         target: { kind: "root" },
         command,
@@ -1667,6 +1712,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     // That detach reset the attachment, so an agent driving the tab later
     // enables the domains again instead of dispatching against a stale one.
     await harness.manager.dispatchElectronTabCdp({
+      refusal: noRefusal,
       hostId: "host-1",
       sessionId: "session-1",
       tabId: "tab-1",
@@ -1700,6 +1746,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     await harness.manager.acceptTab(ready);
     const dispatch = () =>
       harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
         ...nativeKey,
         registrationId: ready.registrationId,
         target: { kind: "root" },
@@ -1751,6 +1798,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         .map(({ params }) => params);
 
     await harness.manager.dispatchElectronTabCdp({
+      refusal: noRefusal,
       ...nativeKey,
       registrationId: ready.registrationId,
       target: { kind: "root" },
@@ -1820,6 +1868,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       }),
     ).toBe(true);
     await harness.manager.dispatchElectronTabCdp({
+      refusal: noRefusal,
       ...nativeKey,
       registrationId: ready.registrationId,
       target: { kind: "root" },
@@ -2178,6 +2227,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     expect(view.debugger.commands).toEqual([]);
 
     await harness.manager.dispatchElectronTabCdp({
+      refusal: noRefusal,
       ...nativeKey,
       registrationId: ready.registrationId,
       target: { kind: "root" },
@@ -2295,6 +2345,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     // An agent command is what attaches this tab's debugger, and its lease is
     // what makes a later detach worth recovering from.
     await harness.manager.dispatchElectronTabCdp({
+      refusal: noRefusal,
       hostId: "host-1",
       sessionId: "session-1",
       tabId: "tab-1",
@@ -2343,6 +2394,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     if (view === undefined) throw new Error("expected native guest");
     const dispatch = () =>
       harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
         ...nativeKey,
         registrationId: ready.registrationId,
         target: { kind: "root" },
@@ -2525,6 +2577,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     // sees neither `navigate()` nor `will-navigate`.
     await expect(
       harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
         ...nativeKey,
         registrationId: ready.registrationId,
         target: { kind: "root" },
@@ -2542,6 +2595,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     // And an allowed one still reaches CDP, so the gate is a scheme check and
     // not a disabled command.
     await harness.manager.dispatchElectronTabCdp({
+      refusal: noRefusal,
       ...nativeKey,
       registrationId: ready.registrationId,
       target: { kind: "root" },
@@ -3201,6 +3255,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
 
     await expect(
       harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
         ...nativeKey,
         registrationId: "stale-registration",
         target: { kind: "root" },
@@ -3213,6 +3268,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     });
     await expect(
       harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
         ...nativeKey,
         registrationId: firstReady.registrationId,
         target: { kind: "root" },
@@ -3972,6 +4028,7 @@ describe("BrowserViewManager annotation session", () => {
     const debug = view.debugger;
     await expect(
       harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
         hostId: "host-1",
         sessionId: "session-1",
         tabId: BASE_TILE_KEY.pageSessionId,
@@ -5061,6 +5118,7 @@ describe("BrowserViewManager renderer guest capability", () => {
 
     await expect(
       harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
         ...nativeKey,
         registrationId: ready.registrationId,
         target: { kind: "root" },
@@ -5136,6 +5194,7 @@ describe("BrowserViewManager renderer guest capability", () => {
     expect(live.reloadCalls).toBe(0);
     await expect(
       harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
         ...nativeKey,
         registrationId: first.registrationId,
         target: { kind: "root" },
@@ -5784,6 +5843,7 @@ describe("BrowserViewManager renderer guest capability", () => {
     // incarnation" above), which is exactly the kind of live debug session
     // `destroyEntry` has to dispose of.
     await harness.manager.dispatchElectronTabCdp({
+      refusal: noRefusal,
       ...nativeKey,
       registrationId: ready.registrationId,
       target: { kind: "root" },
@@ -6646,7 +6706,12 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     capability: BrowserViewNativeTabCapability,
     command: BrowserViewElectronTabCdpDispatch["command"],
   ): BrowserViewElectronTabCdpDispatch {
-    return { ...capability, target: { kind: "root" }, command };
+    return {
+      ...capability,
+      target: { kind: "root" },
+      command,
+      refusal: noRefusal,
+    };
   }
 
   async function attach(harness: Harness): Promise<{

@@ -274,11 +274,13 @@ describe("BrowserViewNativeCapture navigations", () => {
     const capture = await captureFrames(h);
     capture.frame();
     capture.frame();
+    expect(capture.source.settledNavigationGeneration()).toBeNull();
     h.capture.observeNavigation(h.entry, "stop");
     capture.frame();
     capture.frame();
 
     expect(capture.generations).toEqual([1, 2, 3, 3]);
+    expect(capture.source.settledNavigationGeneration()).toBe(3);
     capture.source.stop();
   });
 

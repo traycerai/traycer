@@ -49,6 +49,7 @@ function setup() {
       },
       configure: () => undefined,
       stop: () => undefined,
+      settledNavigationGeneration: () => null,
     }),
     openStream: (capture, streamHandlers) => {
       handlers.set(capture.captureGeneration, streamHandlers);

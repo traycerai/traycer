@@ -407,13 +407,17 @@ export class BrowserViewAgentFocus {
     this.send = options.send;
   }
 
-  /** Runs one agent input on `entry` and leaves the person's focus where it was. */
+  /**
+   * Runs one agent input on `entry` and leaves the person's focus where it
+   * was. `refusal` is read as the input is sent, after preparation.
+   */
   async dispatchInput(
     entry: BrowserViewEntry,
     session: BrowserDebugSession,
     target: BrowserCdpTarget,
     command: BrowserCdpInputCommand,
     issuedAt: number,
+    refusal: () => string | null,
   ): Promise<BrowserCdpResult> {
     // Blink drops a press with no button before any page sees it, so its only
     // effect would be Chromium's focus move; and Chromium then delivers no
@@ -429,8 +433,12 @@ export class BrowserViewAgentFocus {
       if (this.guards.has(entry.identity.lifecycleWindowId)) {
         return notSent(command);
       }
-      return session.dispatchAround(target, command, issuedAt, (send) =>
-        send(),
+      return session.dispatchAround(
+        target,
+        command,
+        issuedAt,
+        (send) => send(),
+        refusal,
       );
     }
     // Counted before the first wait: another tab's input ending while this one
@@ -445,6 +453,7 @@ export class BrowserViewAgentFocus {
         target,
         command,
         issuedAt,
+        refusal,
       );
     } finally {
       window.inputs -= 1;
@@ -463,6 +472,7 @@ export class BrowserViewAgentFocus {
     target: BrowserCdpTarget,
     command: BrowserCdpInputCommand,
     issuedAt: number,
+    refusal: () => string | null,
   ): Promise<BrowserCdpResult> {
     // Preparation waits: the tab or its window may have closed meanwhile.
     if (!this.isLive(window, entry)) return notSent(command);
@@ -497,6 +507,7 @@ export class BrowserViewAgentFocus {
           if (!opened) throw new Error(NOT_SENT_MESSAGE);
           return this.inject(window, entry, kind, moved.resolve, send);
         },
+        refusal,
       );
     } finally {
       if (kind === "press") {

@@ -209,6 +209,7 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
         await gate;
         return send();
       },
+      () => null,
     );
     await enteredGate;
     browserDebugger.emitDetach("target closed");
@@ -226,6 +227,59 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     expect(
       browserDebugger.commands.some(
         (command) => command.method === "Input.insertText",
+      ),
+    ).toBe(false);
+  });
+
+  it("refuses a command its sender refuses by the time around sends it, and sends nothing", async () => {
+    const harness = createHarness();
+    await harness.session.acquire().ready();
+    const browserDebugger = harness.webContents.debugger;
+    let entered!: () => void;
+    const enteredGate = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let refusal: string | null = null;
+    const pending = harness.session.dispatchAround(
+      ROOT_TARGET,
+      {
+        kind: "cdpDispatchPointerEvent",
+        type: "mousePressed",
+        x: 1,
+        y: 2,
+        button: "left",
+        buttons: 1,
+        modifiers: 0,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+        frameDocument: { captureGeneration: 1, navigationGeneration: 2 },
+      },
+      harness.session.inputResetCount(),
+      async (send) => {
+        entered();
+        await gate;
+        return send();
+      },
+      () => refusal,
+    );
+    await enteredGate;
+
+    refusal = "the page changed";
+    release();
+
+    await expect(pending).resolves.toEqual({
+      kind: "cdpDispatchPointerEvent",
+      ok: false,
+      error: { kind: "cdp_error", message: "the page changed", code: null },
+    });
+    expect(
+      browserDebugger.commands.some(
+        (command) => command.method === "Input.dispatchMouseEvent",
       ),
     ).toBe(false);
   });
@@ -251,6 +305,7 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
         await gate;
         return send();
       },
+      () => null,
     );
     await enteredGate;
 

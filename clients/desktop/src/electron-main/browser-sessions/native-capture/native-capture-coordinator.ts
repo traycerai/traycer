@@ -24,6 +24,12 @@ export interface NativeCaptureStart extends NativeCaptureBinding {
   readonly params: NativeCaptureParams;
 }
 
+/** The document a capture frame showed, as that frame names it. */
+export interface NativeCaptureFrameDocument {
+  readonly captureGeneration: number;
+  readonly navigationGeneration: number;
+}
+
 export interface NativeCaptureStop extends NativeCaptureBinding {
   readonly captureGeneration: number;
 }
@@ -69,6 +75,7 @@ export interface NativeCaptureCoordinatorDeps {
 
 interface ActiveCapture {
   readonly start: NativeCaptureStart;
+  readonly source: NativeCaptureSource;
   readonly producer: NativeCaptureProducer;
   stream: NativeCaptureStream | null;
 }
@@ -100,6 +107,22 @@ export class NativeCaptureCoordinator {
       active !== undefined &&
       active.start.registrationId === binding.registrationId &&
       active.start.sessionId === binding.sessionId
+    );
+  }
+
+  /**
+   * Whether the tab's running capture is the named generation, which names
+   * one capture since the host never reuses one, and still shows the named
+   * document: its navigation generation is settled at the named value, so
+   * no navigation has started or committed since.
+   */
+  showsDocument(tabId: string, document: NativeCaptureFrameDocument): boolean {
+    const active = this.activeByTab.get(tabId);
+    return (
+      active !== undefined &&
+      active.start.captureGeneration === document.captureGeneration &&
+      active.source.settledNavigationGeneration() ===
+        document.navigationGeneration
     );
   }
 
@@ -138,7 +161,7 @@ export class NativeCaptureCoordinator {
       },
       now: this.deps.now,
     });
-    active = { start, producer, stream: null };
+    active = { start, source, producer, stream: null };
     this.activeByTab.set(start.tabId, active);
     const stream = this.deps.openStream(start, {
       onOpened: () => {

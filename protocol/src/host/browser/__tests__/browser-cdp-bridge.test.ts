@@ -57,6 +57,7 @@ const COMMANDS: readonly BrowserCdpCommand[] = [
     clickCount: 1,
     deltaX: null,
     deltaY: null,
+    frameDocument: { captureGeneration: 3, navigationGeneration: 5 },
   },
   {
     kind: "cdpDispatchMouseEvent",
@@ -320,6 +321,7 @@ describe("browser.sessions@2.3 CDP additions", () => {
       calls.push({ method, params });
       return method === "Page.getNavigationHistory" ? reply : {};
     };
+    // The frame's document is for the desktop's check, never a CDP param.
     const pointer = await dispatchCuratedCdp(send, {
       kind: "cdpDispatchPointerEvent",
       type: "mousePressed",
@@ -331,6 +333,7 @@ describe("browser.sessions@2.3 CDP additions", () => {
       clickCount: 1,
       deltaX: null,
       deltaY: null,
+      frameDocument: { captureGeneration: 3, navigationGeneration: 5 },
     });
     const history = await dispatchCuratedCdp(send, {
       kind: "cdpGetNavigationHistory",
@@ -420,5 +423,22 @@ describe("browser.sessions@2.3 CDP additions", () => {
     expect(
       browserCdpCommandSchema.safeParse({ ...pointer, clickCount: -1 }).success,
     ).toBe(false);
+    const { frameDocument: _named, ...unnamed } = pointer;
+    expect(browserCdpCommandSchema.safeParse(unnamed).success).toBe(false);
+    expect(
+      browserCdpCommandSchema.safeParse({ ...pointer, frameDocument: null })
+        .success,
+    ).toBe(true);
+    for (const frameDocument of [
+      { captureGeneration: 3, navigationGeneration: -1 },
+      { captureGeneration: 3, navigationGeneration: 1.5 },
+      { captureGeneration: 3 },
+      { captureGeneration: 3, navigationGeneration: 5, extra: true },
+    ]) {
+      expect(
+        browserCdpCommandSchema.safeParse({ ...pointer, frameDocument })
+          .success,
+      ).toBe(false);
+    }
   });
 });

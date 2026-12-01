@@ -2256,6 +2256,35 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
+  it("names a settled navigation generation only while no navigation can change the document", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.frame(9.99);
+    expect(h.source.settledNavigationGeneration()).toBe(0);
+
+    h.navigate("start");
+    expect(h.source.settledNavigationGeneration()).toBeNull();
+    h.debuggerPort.frameTrees.push(frameTree("next"));
+    h.navigate("commit");
+    await vi.advanceTimersByTimeAsync(0);
+    h.frame(9.995);
+    expect(h.source.settledNavigationGeneration()).toBeNull();
+    h.painted("next", "firstPaint");
+    await h.debuggerPort.waitForStarts(2);
+    // Settled, but no frame has shown the new document yet.
+    expect(h.source.settledNavigationGeneration()).toBeNull();
+
+    vi.setSystemTime(new Date(10_100));
+    h.frame(10.05);
+    expect(h.generations).toEqual([0, 1, 2]);
+    expect(h.source.settledNavigationGeneration()).toBe(2);
+
+    h.source.stop();
+    expect(h.source.settledNavigationGeneration()).toBeNull();
+  });
+
   it("releases its debugger lease, draw hold, and listeners on stop", async () => {
     const h = setup({});
     await waitForScreencastStarts(h.debuggerPort, undefined);

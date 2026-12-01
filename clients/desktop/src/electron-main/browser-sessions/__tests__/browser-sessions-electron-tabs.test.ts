@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BROWSER_DIALOG_MESSAGE_MAX_CHARS,
   BROWSER_DIALOG_URL_MAX_CHARS,
+  NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
   browserSessionsServerFrameSchema,
 } from "@traycer/protocol/host/browser/contracts";
 import type {
@@ -25,6 +26,7 @@ import type {
   NativeCaptureSource,
   NativeCaptureSourceSink,
 } from "../../browser-view/capture/native-capture-source";
+import type { BrowserViewElectronTabCdpDispatch } from "../../browser-view/browser-view-port";
 import type {
   BrowserViewNativeDialogEvent,
   BrowserViewNativeTakeover,
@@ -117,6 +119,8 @@ interface NativeCaptureHarness extends Harness {
   readonly openCaptureStream: (index: number | undefined) => void;
   readonly emitDialog: (event: BrowserViewNativeDialogEvent) => void;
   readonly emitTakeover: (event: BrowserViewNativeTakeover) => void;
+  /** What the capture source answers for its settled navigation generation. */
+  readonly setSettled: (generation: number | null) => void;
 }
 
 function setup(
@@ -166,12 +170,14 @@ function setupWithNativeCapture(
   const takeoverListeners = new Set<
     (event: BrowserViewNativeTakeover) => void
   >();
+  let settled: number | null = 0;
   const source: NativeCaptureSource = {
     start: (_params, sink) => {
       sinks.push(sink);
     },
     configure: () => undefined,
     stop: () => undefined,
+    settledNavigationGeneration: () => settled,
   };
   const port: BrowserSessionsNativeCapturePort = {
     createNativeCaptureSource: () => source,
@@ -238,6 +244,9 @@ function setupWithNativeCapture(
     },
     emitTakeover: (event) => {
       for (const listener of takeoverListeners) listener(event);
+    },
+    setSettled: (generation) => {
+      settled = generation;
     },
   };
 }
@@ -1132,6 +1141,149 @@ describe("createElectronTabs", () => {
         },
       },
     ]);
+  });
+
+  it("lets an aimed pointer event go only while its capture still shows the document its frame named, read at the send", async () => {
+    const recorder = createTabRecorder();
+    const inputs: BrowserViewElectronTabCdpDispatch[] = [];
+    const h = setupWithNativeCapture(
+      {
+        ...recorder.port,
+        dispatchElectronTabCdp: (input) => {
+          inputs.push(input);
+          return Promise.resolve({ kind: "cdpDispatchPointerEvent", ok: true });
+        },
+      },
+      () => "connection-1",
+      () => true,
+      undefined,
+    );
+    h.electronTabs.handleFrame(CREATE);
+    await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
+    h.electronTabs.handleFrame(acceptedFrame("registration-1"));
+    h.electronTabs.handleFrame({
+      kind: "startNativeCapture",
+      hasBinaryPayload: false,
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      captureGeneration: 4,
+      captureToken: "capture-token-0004",
+      format: "jpeg",
+      quality: 80,
+      maxFramesPerSecond: 30,
+      maxWidth: 800,
+      maxHeight: 600,
+    });
+    expect(h.starts).toHaveLength(1);
+    h.setSettled(7);
+    const pointer = (
+      requestId: string,
+      frameDocument: {
+        captureGeneration: number;
+        navigationGeneration: number;
+      } | null,
+    ): CdpRequestFrame => ({
+      kind: "cdpRequest",
+      hasBinaryPayload: false,
+      requestId,
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      target: { kind: "root" },
+      command: {
+        kind: "cdpDispatchPointerEvent",
+        type: "mousePressed",
+        x: 1,
+        y: 2,
+        button: "left",
+        buttons: 1,
+        modifiers: 0,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+        frameDocument,
+      },
+    });
+    h.electronTabs.handleFrame(
+      pointer("cdp-1", { captureGeneration: 4, navigationGeneration: 7 }),
+    );
+    h.electronTabs.handleFrame(
+      pointer("cdp-2", { captureGeneration: 3, navigationGeneration: 7 }),
+    );
+    h.electronTabs.handleFrame(pointer("cdp-3", null));
+    await vi.waitFor(() => expect(inputs).toHaveLength(3));
+    const [aimed, earlierCapture, unaimed] = inputs.map(
+      (input) => input.refusal,
+    );
+    if (
+      aimed === undefined ||
+      earlierCapture === undefined ||
+      unaimed === undefined
+    ) {
+      throw new Error("expected three dispatches");
+    }
+    expect(aimed()).toBeNull();
+    expect(earlierCapture()).toBe(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    expect(unaimed()).toBeNull();
+
+    // The page moves on after the request arrived: the send reads it then.
+    h.setSettled(null);
+    expect(aimed()).toBe(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    h.setSettled(8);
+    expect(aimed()).toBe(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    h.setSettled(7);
+    expect(aimed()).toBeNull();
+
+    h.electronTabs.handleFrame({
+      kind: "stopNativeCapture",
+      hasBinaryPayload: false,
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      captureGeneration: 4,
+    });
+    expect(aimed()).toBe(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    expect(unaimed()).toBeNull();
+  });
+
+  it("refuses an aimed pointer event on a desktop that cannot capture", async () => {
+    const recorder = createTabRecorder();
+    const inputs: BrowserViewElectronTabCdpDispatch[] = [];
+    const { sent, electronTabs } = setup(
+      {
+        ...recorder.port,
+        dispatchElectronTabCdp: (input) => {
+          inputs.push(input);
+          return Promise.resolve({ kind: "cdpDispatchPointerEvent", ok: true });
+        },
+      },
+      () => "connection-1",
+    );
+    electronTabs.handleFrame(CREATE);
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    electronTabs.handleFrame({
+      kind: "cdpRequest",
+      hasBinaryPayload: false,
+      requestId: "cdp-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      target: { kind: "root" },
+      command: {
+        kind: "cdpDispatchPointerEvent",
+        type: "mouseMoved",
+        x: 1,
+        y: 2,
+        button: null,
+        buttons: 0,
+        modifiers: 0,
+        clickCount: null,
+        deltaX: null,
+        deltaY: null,
+        frameDocument: { captureGeneration: 1, navigationGeneration: 0 },
+      },
+    });
+    await vi.waitFor(() => expect(inputs).toHaveLength(1));
+    expect(inputs[0]?.refusal()).toBe(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
   });
 
   it("drops a CDP result that resolves after the connection generation has moved on", async () => {

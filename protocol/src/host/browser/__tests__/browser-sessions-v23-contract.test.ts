@@ -371,6 +371,7 @@ function commandForKind(
         clickCount: 1,
         deltaX: null,
         deltaY: null,
+        frameDocument: null,
       };
     case "cdpGetNavigationHistory":
       return { kind };

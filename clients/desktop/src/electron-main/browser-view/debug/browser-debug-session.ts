@@ -258,8 +258,12 @@ export class BrowserDebugSession {
     target: BrowserCdpTarget,
     command: BrowserCdpCommand,
   ): Promise<BrowserCdpResult> {
-    return this.dispatchAround(target, command, this.inputResets, (send) =>
-      send(),
+    return this.dispatchAround(
+      target,
+      command,
+      this.inputResets,
+      (send) => send(),
+      () => null,
     );
   }
 
@@ -268,13 +272,15 @@ export class BrowserDebugSession {
    * `send`, after any frame routing: Chromium moves keyboard focus for
    * injected input inside that call. A throw from `around` fails the command.
    * `issuedAt` is {@link inputResetCount} when the command arrived; after a
-   * later renewal the command is not sent.
+   * later renewal the command is not sent. `refusal` is read in the same step
+   * that sends the command: a reason it gives fails the command unsent.
    */
   async dispatchAround(
     target: BrowserCdpTarget,
     command: BrowserCdpCommand,
     issuedAt: number,
     around: (send: () => Promise<unknown>) => Promise<unknown>,
+    refusal: () => string | null,
   ): Promise<BrowserCdpResult> {
     if (issuedAt !== this.inputResets) {
       return cdpFailure(command, "not_attached", INPUT_RESET_MESSAGE, null);
@@ -298,6 +304,8 @@ export class BrowserDebugSession {
             if (issuedAt !== this.inputResets) {
               throw new Error(INPUT_RESET_MESSAGE);
             }
+            const refused = refusal();
+            if (refused !== null) throw new Error(refused);
             const sent = await this.webContents.debugger.sendCommand(
               method,
               params,

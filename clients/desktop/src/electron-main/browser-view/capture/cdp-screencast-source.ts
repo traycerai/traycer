@@ -345,6 +345,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
       });
   }
 
+  settledNavigationGeneration(): number | null {
+    return this.stopped || this.unstable ? null : this.navigationGeneration;
+  }
+
   configure(params: NativeCaptureParams): void {
     if (this.stopped) return;
     this.params = params;

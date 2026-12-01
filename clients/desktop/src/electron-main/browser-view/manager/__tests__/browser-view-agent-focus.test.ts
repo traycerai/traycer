@@ -49,6 +49,7 @@ const POINTER_PRESS = {
   clickCount: 1,
   deltaX: null,
   deltaY: null,
+  frameDocument: null,
 } as const satisfies BrowserCdpInputCommand;
 const POINTER_BUTTONLESS_PRESS = {
   ...POINTER_PRESS,
@@ -594,6 +595,8 @@ class FocusHarness {
   refuseMouse = false;
   moveOnDelivery = true;
   failEvaluates = 0;
+  /** While set, the tab's focus emulation answers only once it resolves. */
+  focusEmulationGate: Promise<void> | null = null;
   tileFrame: FocusedFrame = TILE_FRAME;
   beforeRealPress: (() => void) | null = null;
   readonly focus: BrowserViewAgentFocus;
@@ -658,12 +661,21 @@ class FocusHarness {
   }
 
   dispatch(command: BrowserCdpInputCommand): Promise<BrowserCdpResult> {
+    return this.dispatchChecked(command, () => null);
+  }
+
+  /** `refusal` is read as the input is sent, after any preparation. */
+  dispatchChecked(
+    command: BrowserCdpInputCommand,
+    refusal: () => string | null,
+  ): Promise<BrowserCdpResult> {
     return this.focus.dispatchInput(
       this.entry,
       this.session,
       TARGET,
       command,
       this.session.inputResetCount(),
+      refusal,
     );
   }
 
@@ -685,6 +697,7 @@ class FocusHarness {
       TARGET,
       command,
       session.inputResetCount(),
+      () => null,
     );
   }
 
@@ -883,6 +896,12 @@ class FocusHarness {
   ): Promise<unknown> {
     if (method === "Page.getFrameTree") {
       return Promise.resolve({ frameTree: { frame: { id: "main-frame" } } });
+    }
+    if (
+      method === "Emulation.setFocusEmulationEnabled" &&
+      this.focusEmulationGate !== null
+    ) {
+      return this.focusEmulationGate.then(() => ({}));
     }
     if (method === "Page.createIsolatedWorld") {
       this.nextContextId += 1;
@@ -1200,6 +1219,35 @@ describe("BrowserViewAgentFocus", () => {
         .map((command) => command.params),
     ).toEqual([{ text: "new-input" }]);
     lease.release();
+  });
+
+  it("refuses a pointer event whose page changed while focus was being prepared, and sends the guest nothing", async () => {
+    const h = new FocusHarness();
+    let prepared!: () => void;
+    h.focusEmulationGate = new Promise<void>((resolve) => {
+      prepared = resolve;
+    });
+    let changed = false;
+    const pending = h.dispatchChecked(POINTER_PRESS, () =>
+      changed ? "the page changed" : null,
+    );
+    // Preparation is waiting on the tab's focus emulation.
+    await vi.waitFor(() =>
+      expect(
+        h.matching("agent", "Emulation.setFocusEmulationEnabled"),
+      ).toHaveLength(1),
+    );
+    expect(h.mousePresses("agent")).toBe(0);
+
+    changed = true;
+    prepared();
+
+    await expect(pending).resolves.toEqual({
+      kind: "cdpDispatchPointerEvent",
+      ok: false,
+      error: { kind: "cdp_error", message: "the page changed", code: null },
+    });
+    expect(h.mousePresses("agent")).toBe(0);
   });
 
   it("hands desktop focus back after a remote pointer press", async () => {

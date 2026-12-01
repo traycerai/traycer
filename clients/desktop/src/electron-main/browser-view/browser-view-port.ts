@@ -43,6 +43,11 @@ export interface BrowserViewEnsureTab extends BrowserViewNativeTabKey {
 export interface BrowserViewElectronTabCdpDispatch extends BrowserViewNativeTabCapability {
   readonly target: BrowserCdpTarget;
   readonly command: BrowserCdpCommand;
+  /**
+   * For an input command: why it may no longer be sent, or `null`. Read in
+   * the same step that sends it, after every wait before that.
+   */
+  readonly refusal: () => string | null;
 }
 
 /**
