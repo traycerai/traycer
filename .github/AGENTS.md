@@ -46,7 +46,9 @@ github.event_name != 'pull_request'
 
 Every push to `main` starts a run of every workflow, each running what the
 merged commit reaches, once, and a later merge never cancels an earlier merge's
-run.
+run. Use the narrow local checks in the root `AGENTS.md` and fix CI failures
+forward. Never manually trigger test or check workflows, replay CI shards, or
+rerun CI.
 
 - No test may need a retry: a test passes on its first attempt (owner ruling,
   3 Nov 2026). `trunk-red.yml` re-runs nothing. A failed merge run is red on

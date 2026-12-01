@@ -14,7 +14,7 @@ import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import { useComposerTileId } from "@/components/home/composer/composer-tile-hooks";
 import { ComposerStagedSurfaceKeyContext } from "@/components/composer/composer-staged-surface-key";
 import {
-  nonDefaultServiceTiersForModel,
+  selectableServiceTiersForModel,
   selectedServiceTierOption,
   serviceTierControlForModel,
   standardServiceTierLabel,
@@ -1910,7 +1910,7 @@ function serviceTierTooltip(
       value: selected?.label ?? standardServiceTierLabel(selectedModel),
     };
   }
-  const upgrade = nonDefaultServiceTiersForModel(selectedModel)[0];
+  const upgrade = selectableServiceTiersForModel(selectedModel)[0];
   return {
     label: "Fast",
     value: `${upgrade.label} ${selected === null ? "off" : "on"}`,

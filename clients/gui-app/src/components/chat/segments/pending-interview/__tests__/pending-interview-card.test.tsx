@@ -37,6 +37,8 @@ import {
   type StoredInterviewDraft,
 } from "@/stores/composer/interview-draft-store";
 import type { ChatForkMode } from "@/components/chat/chat-message";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 // Slightly longer than the card's ~110ms highlight-then-advance window.
 const ADVANCE_MS = 200;
@@ -58,7 +60,6 @@ function expectStoredInterviewDraft(
     answers: payload.answers,
     draftId: actual.draftId,
     hostRevision: 0,
-    targetEpicId: null,
     lastTouchedAt: actual.lastTouchedAt,
     generation: actual.generation,
     syncedGeneration: 0,
@@ -448,6 +449,7 @@ function renderCardFor(args: {
   return render(
     <TooltipProvider>
       <PendingInterviewCard
+        epicId="epic-1"
         chatId={args.chatId}
         blockId={args.blockId}
         questions={args.questions}
@@ -484,6 +486,7 @@ function cardElement(args: {
 }) {
   return (
     <PendingInterviewCard
+      epicId="epic-1"
       chatId={args.chatId}
       blockId={args.blockId}
       questions={args.questions}
@@ -515,7 +518,7 @@ function proceedButton(): HTMLButtonElement {
 describe("PendingInterviewCard navigation highlight", () => {
   afterEach(() => {
     cleanup();
-    useInterviewDraftStore.setState({ draftsByChat: {} });
+    useInterviewDraftStore.setState({ draftsByAddress: {} });
     window.localStorage.clear();
     setMobileApp(false);
   });
@@ -524,6 +527,7 @@ describe("PendingInterviewCard navigation highlight", () => {
     render(
       <TooltipProvider>
         <PendingInterviewCard
+          epicId="epic-1"
           chatId="chat-1"
           blockId="interview-1"
           questions={[singleSelect("q", "Question?", ["Alpha"])]}
@@ -546,6 +550,7 @@ describe("PendingInterviewCard navigation highlight", () => {
     const ui = (generation: number) => (
       <TooltipProvider>
         <PendingInterviewCard
+          epicId="epic-1"
           chatId="chat-1"
           blockId="interview-1"
           questions={[singleSelect("q", "Question?", ["Alpha"])]}
@@ -577,7 +582,7 @@ describe("PendingInterviewCard navigation highlight", () => {
 describe("PendingInterviewCard keyboard navigation", () => {
   afterEach(() => {
     cleanup();
-    useInterviewDraftStore.setState({ draftsByChat: {} });
+    useInterviewDraftStore.setState({ draftsByAddress: {} });
     window.localStorage.clear();
     setMobileApp(false);
   });
@@ -732,7 +737,9 @@ describe("PendingInterviewCard keyboard navigation", () => {
       target: { value: "Ready to send" },
     });
     expect(
-      useInterviewDraftStore.getState().draftsByChat["chat-1"]?.["interview-1"],
+      useInterviewDraftStore.getState().draftsByAddress[
+        chatDraftKey(epic1Chat("chat-1"))
+      ]?.["interview-1"],
     ).toBeDefined();
 
     fireEvent.click(screen.getByRole("button", { name: /Submit/ }));
@@ -740,7 +747,9 @@ describe("PendingInterviewCard keyboard navigation", () => {
     // Clearing is deferred to the host interviewAnswered frame; the isolated
     // card never clears on dispatch acceptance.
     expect(
-      useInterviewDraftStore.getState().draftsByChat["chat-1"]?.["interview-1"],
+      useInterviewDraftStore.getState().draftsByAddress[
+        chatDraftKey(epic1Chat("chat-1"))
+      ]?.["interview-1"],
     ).toBeDefined();
   });
 
@@ -757,7 +766,9 @@ describe("PendingInterviewCard keyboard navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: /Skip/ }));
 
     expect(
-      useInterviewDraftStore.getState().draftsByChat["chat-1"]?.["interview-1"],
+      useInterviewDraftStore.getState().draftsByAddress[
+        chatDraftKey(epic1Chat("chat-1"))
+      ]?.["interview-1"],
     ).toBeDefined();
   });
 
@@ -783,7 +794,9 @@ describe("PendingInterviewCard keyboard navigation", () => {
       target: { value: "Retryable answer" },
     });
     expect(
-      useInterviewDraftStore.getState().draftsByChat["chat-1"]?.["interview-1"],
+      useInterviewDraftStore.getState().draftsByAddress[
+        chatDraftKey(epic1Chat("chat-1"))
+      ]?.["interview-1"],
     ).toBeDefined();
 
     // Simulate in-flight/accepted action: parent drives isBusy true.
@@ -821,7 +834,9 @@ describe("PendingInterviewCard keyboard navigation", () => {
       screen.getByLabelText<HTMLTextAreaElement>("Interview answer").value,
     ).toBe("Retryable answer");
     expect(
-      useInterviewDraftStore.getState().draftsByChat["chat-1"]?.["interview-1"],
+      useInterviewDraftStore.getState().draftsByAddress[
+        chatDraftKey(epic1Chat("chat-1"))
+      ]?.["interview-1"],
     ).toBeDefined();
 
     // Rejected ack clears busy; draft retained for retry.
@@ -848,7 +863,9 @@ describe("PendingInterviewCard keyboard navigation", () => {
     fireEvent.click(submitUnlocked);
     expect(onSubmit).toHaveBeenCalledTimes(1);
     expect(
-      useInterviewDraftStore.getState().draftsByChat["chat-1"]?.["interview-1"],
+      useInterviewDraftStore.getState().draftsByAddress[
+        chatDraftKey(epic1Chat("chat-1"))
+      ]?.["interview-1"],
     ).toBeDefined();
   });
 
@@ -977,13 +994,15 @@ describe("PendingInterviewCard keyboard navigation", () => {
       singleSelect("q1", "First question?", ["Alpha", "Beta"]),
       singleSelect("q2", "Second question?", ["Gamma"]),
     ];
-    useInterviewDraftStore.getState().saveDraft("chat-1", "interview-1", {
-      pageIndex: 0,
-      answers: [
-        { selected: ["Alpha"], otherText: "", otherSelected: false },
-        { selected: [], otherText: "", otherSelected: false },
-      ],
-    });
+    useInterviewDraftStore
+      .getState()
+      .saveDraft(epic1Chat("chat-1"), "interview-1", {
+        pageIndex: 0,
+        answers: [
+          { selected: ["Alpha"], otherText: "", otherSelected: false },
+          { selected: [], otherText: "", otherSelected: false },
+        ],
+      });
 
     render(
       <TooltipProvider>
@@ -1053,7 +1072,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     expect(onSkip).not.toHaveBeenCalled();
     expect(onFork).not.toHaveBeenCalled();
     expectStoredInterviewDraft(
-      readInterviewDraftSnapshot("chat-1", "interview-1"),
+      readInterviewDraftSnapshot(epic1Chat("chat-1"), "interview-1"),
       {
         pageIndex: 0,
         answers: [
@@ -1195,16 +1214,18 @@ describe("PendingInterviewCard keyboard navigation", () => {
     // `draftFromStoredAnswer` and this reddens - the values carry the text
     // through a channel that cannot deliver it.
     const onSubmit = vi.fn();
-    useInterviewDraftStore.getState().saveDraft("chat-1", "interview-1", {
-      pageIndex: 0,
-      answers: [
-        {
-          selected: ["Alpha"],
-          otherText: "typed before the withdrawal",
-          otherSelected: true,
-        },
-      ],
-    });
+    useInterviewDraftStore
+      .getState()
+      .saveDraft(epic1Chat("chat-1"), "interview-1", {
+        pageIndex: 0,
+        answers: [
+          {
+            selected: ["Alpha"],
+            otherText: "typed before the withdrawal",
+            otherSelected: true,
+          },
+        ],
+      });
 
     renderCardFor({
       chatId: "chat-1",
@@ -1397,7 +1418,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
       expect(cardB.getByText("First question?")).toBeTruthy();
       expect(onSubmit).not.toHaveBeenCalled();
       expectStoredInterviewDraft(
-        readInterviewDraftSnapshot("chat-1", "interview-1"),
+        readInterviewDraftSnapshot(epic1Chat("chat-1"), "interview-1"),
         {
           pageIndex: 0,
           answers: [
@@ -1469,7 +1490,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
 
       expect(onSubmit).not.toHaveBeenCalled();
       expectStoredInterviewDraft(
-        readInterviewDraftSnapshot("chat-1", "interview-1"),
+        readInterviewDraftSnapshot(epic1Chat("chat-1"), "interview-1"),
         {
           pageIndex: 0,
           answers: [
@@ -1813,7 +1834,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
       expect(cardA.getByText("First question?")).toBeTruthy();
       expect(cardB.getByText("First question?")).toBeTruthy();
       expectStoredInterviewDraft(
-        readInterviewDraftSnapshot("chat-1", "interview-1"),
+        readInterviewDraftSnapshot(epic1Chat("chat-1"), "interview-1"),
         {
           pageIndex: 0,
           answers: [
@@ -1894,7 +1915,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
       expect(cardA.getByText("Third question?")).toBeTruthy();
       expect(cardB.getByText("Third question?")).toBeTruthy();
       expectStoredInterviewDraft(
-        readInterviewDraftSnapshot("chat-1", "interview-1"),
+        readInterviewDraftSnapshot(epic1Chat("chat-1"), "interview-1"),
         {
           pageIndex: 2,
           answers: [
@@ -1954,11 +1975,11 @@ describe("PendingInterviewCard keyboard navigation", () => {
       ],
     };
     window.localStorage.setItem(
-      interviewDraftKey("chat-1", "interview-1"),
+      interviewDraftKey("epic-1", "chat-1", "interview-1"),
       JSON.stringify(draft),
     );
     // Simulate a cold process: empty in-memory map, then hydrate from keys.
-    useInterviewDraftStore.setState({ draftsByChat: {} });
+    useInterviewDraftStore.setState({ draftsByAddress: {} });
     rehydrateInterviewDraftsFromStorage();
 
     renderCard(questions, vi.fn(), null);
@@ -1989,10 +2010,10 @@ describe("PendingInterviewCard keyboard navigation", () => {
       ],
     };
     window.localStorage.setItem(
-      interviewDraftKey("chat-1", "interview-1"),
+      interviewDraftKey("epic-1", "chat-1", "interview-1"),
       JSON.stringify(draft),
     );
-    useInterviewDraftStore.setState({ draftsByChat: {} });
+    useInterviewDraftStore.setState({ draftsByAddress: {} });
     rehydrateInterviewDraftsFromStorage();
 
     renderCard(questions, vi.fn(), null);
@@ -2335,10 +2356,12 @@ describe("PendingInterviewCard keyboard navigation", () => {
   });
 
   it("downgrades legacy label-only drafts to neutral selection evidence", () => {
-    useInterviewDraftStore.getState().saveDraft("chat-1", "interview-1", {
-      pageIndex: 0,
-      answers: [{ selected: ["Same"], otherText: "", otherSelected: false }],
-    });
+    useInterviewDraftStore
+      .getState()
+      .saveDraft(epic1Chat("chat-1"), "interview-1", {
+        pageIndex: 0,
+        answers: [{ selected: ["Same"], otherText: "", otherSelected: false }],
+      });
     const onSubmit = vi.fn();
     renderCard(
       [
@@ -2352,8 +2375,9 @@ describe("PendingInterviewCard keyboard navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Next question" }));
     fireEvent.click(screen.getByRole("button", { name: "Previous question" }));
     expect(
-      useInterviewDraftStore.getState().draftsByChat["chat-1"]?.["interview-1"]
-        ?.answers[0]?.selectedOptionIndices,
+      useInterviewDraftStore.getState().draftsByAddress[
+        chatDraftKey(epic1Chat("chat-1"))
+      ]?.["interview-1"]?.answers[0]?.selectedOptionIndices,
     ).toBeUndefined();
 
     fireEvent.click(screen.getByRole("button", { name: "Next question" }));
@@ -2372,10 +2396,12 @@ describe("PendingInterviewCard keyboard navigation", () => {
   });
 
   it("promotes an explicit multi-select edit to exact selection evidence", () => {
-    useInterviewDraftStore.getState().saveDraft("chat-1", "interview-1", {
-      pageIndex: 0,
-      answers: [{ selected: ["Same"], otherText: "", otherSelected: false }],
-    });
+    useInterviewDraftStore
+      .getState()
+      .saveDraft(epic1Chat("chat-1"), "interview-1", {
+        pageIndex: 0,
+        answers: [{ selected: ["Same"], otherText: "", otherSelected: false }],
+      });
     const onSubmit =
       vi.fn<
         (
@@ -2401,10 +2427,12 @@ describe("PendingInterviewCard keyboard navigation", () => {
   });
 
   it("promotes an explicit Other choice to exact selection evidence", () => {
-    useInterviewDraftStore.getState().saveDraft("chat-1", "interview-1", {
-      pageIndex: 0,
-      answers: [{ selected: ["Same"], otherText: "", otherSelected: false }],
-    });
+    useInterviewDraftStore
+      .getState()
+      .saveDraft(epic1Chat("chat-1"), "interview-1", {
+        pageIndex: 0,
+        answers: [{ selected: ["Same"], otherText: "", otherSelected: false }],
+      });
     const onSubmit =
       vi.fn<
         (
@@ -2521,6 +2549,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     render(
       <TooltipProvider>
         <PendingInterviewCard
+          epicId="epic-1"
           chatId="chat-1"
           blockId="bg"
           questions={[singleSelect("q", "Question?", ["Alpha", "Beta"])]}
@@ -2543,6 +2572,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     render(
       <TooltipProvider>
         <PendingInterviewCard
+          epicId="epic-1"
           chatId="chat-1"
           blockId="fg"
           questions={[singleSelect("q", "Question?", ["Alpha", "Beta"])]}
@@ -2574,6 +2604,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
       >
         <TooltipProvider>
           <PendingInterviewCard
+            epicId="epic-1"
             chatId="chat-1"
             blockId="unfocused-surface"
             questions={[singleSelect("q", "Question?", ["Alpha", "Beta"])]}
@@ -2602,6 +2633,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
       >
         <TooltipProvider>
           <PendingInterviewCard
+            epicId="epic-1"
             chatId="chat-1"
             blockId="unfocused-free-text"
             questions={[singleSelect("q", "Describe it", [])]}
@@ -2637,6 +2669,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
       <PaneFocusProbeContext.Provider value={() => false}>
         <TooltipProvider>
           <PendingInterviewCard
+            epicId="epic-1"
             chatId="chat-1"
             blockId="stale-registration"
             questions={[singleSelect("q", "Question?", ["Alpha", "Beta"])]}
@@ -2755,7 +2788,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
 describe("PendingInterviewCard long option labels", () => {
   afterEach(() => {
     cleanup();
-    useInterviewDraftStore.setState({ draftsByChat: {} });
+    useInterviewDraftStore.setState({ draftsByAddress: {} });
     window.localStorage.clear();
   });
 
@@ -2829,7 +2862,7 @@ describe("PendingInterviewCard long option labels", () => {
 describe("PendingInterviewCard choice mode chrome", () => {
   afterEach(() => {
     cleanup();
-    useInterviewDraftStore.setState({ draftsByChat: {} });
+    useInterviewDraftStore.setState({ draftsByAddress: {} });
     window.localStorage.clear();
     setMobileApp(false);
   });

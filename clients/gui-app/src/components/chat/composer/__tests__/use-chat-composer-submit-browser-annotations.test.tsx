@@ -23,6 +23,7 @@ import {
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import type { BrowserAnnotationSource } from "@traycer/protocol/persistence/epic/schemas";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 /** Flat test overrides: the browser source's fields sit beside the record's own. */
 type BrowserRecordOverrides = Partial<
@@ -206,6 +207,7 @@ function mountSubmit(args: {
   return renderHook(() =>
     useChatComposerSubmit({
       taskId: args.taskId,
+      draftAddress: epic1Chat(args.taskId),
       editorRef: { current: args.editor },
       pickerStore: createComposerPickerStore(),
       toolbarStore,
@@ -309,7 +311,9 @@ describe("useChatComposerSubmit: the retry re-resolves the live sidecar", () => 
   it("an annotation removed during the read is not sent", async () => {
     const taskId = "chat-ann-removed-mid-read";
     const record = annotationRecord(null);
-    useComposerDraftStore.getState().addBrowserAnnotation(taskId, record);
+    useComposerDraftStore
+      .getState()
+      .addBrowserAnnotation(epic1Chat(taskId), record);
     const read = coldDocumentImageRead();
 
     const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
@@ -334,7 +338,7 @@ describe("useChatComposerSubmit: the retry re-resolves the live sidecar", () => 
     act(() => {
       useComposerDraftStore
         .getState()
-        .removeBrowserAnnotation(taskId, ANNOTATION_ID);
+        .removeBrowserAnnotation(epic1Chat(taskId), ANNOTATION_ID);
     });
 
     await act(async () => {
@@ -359,7 +363,7 @@ describe("useChatComposerSubmit: the retry re-resolves the live sidecar", () => 
     const taskId = "chat-ann-emptied-mid-read";
     useComposerDraftStore
       .getState()
-      .addBrowserAnnotation(taskId, annotationRecord(null));
+      .addBrowserAnnotation(epic1Chat(taskId), annotationRecord(null));
     const read = coldDocumentImageRead();
     const editor = mutableFakeEditor(COLD_IMAGE_DOC);
 
@@ -383,7 +387,7 @@ describe("useChatComposerSubmit: the retry re-resolves the live sidecar", () => 
       editor.setJSON(EMPTY_DOC);
       useComposerDraftStore
         .getState()
-        .removeBrowserAnnotation(taskId, ANNOTATION_ID);
+        .removeBrowserAnnotation(epic1Chat(taskId), ANNOTATION_ID);
     });
 
     await act(async () => {
@@ -419,7 +423,9 @@ describe("useChatComposerSubmit: the retry re-resolves the live sidecar", () => 
     expect(submit).not.toHaveBeenCalled();
 
     act(() => {
-      useComposerDraftStore.getState().addBrowserAnnotation(taskId, record);
+      useComposerDraftStore
+        .getState()
+        .addBrowserAnnotation(epic1Chat(taskId), record);
     });
 
     await act(async () => {
@@ -446,7 +452,9 @@ describe("useChatComposerSubmit browser annotations", () => {
   it("sends the record and the crop image atom together with matching id/filename", async () => {
     const taskId = "chat-ann-send";
     const record = annotationRecord(null);
-    useComposerDraftStore.getState().addBrowserAnnotation(taskId, record);
+    useComposerDraftStore
+      .getState()
+      .addBrowserAnnotation(epic1Chat(taskId), record);
     imageStoreMocks.sessionImageBytes.mockReturnValue(CROP_BYTES);
 
     const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
@@ -492,7 +500,9 @@ describe("useChatComposerSubmit browser annotations", () => {
   it("falls back to getImageBytes when the session cache misses", async () => {
     const taskId = "chat-ann-idb";
     const record = annotationRecord(null);
-    useComposerDraftStore.getState().addBrowserAnnotation(taskId, record);
+    useComposerDraftStore
+      .getState()
+      .addBrowserAnnotation(epic1Chat(taskId), record);
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);
     imageStoreMocks.getImageBytes.mockResolvedValue(CROP_BYTES);
 
@@ -522,7 +532,7 @@ describe("useChatComposerSubmit browser annotations", () => {
     const taskId = "chat-ann-missing";
     useComposerDraftStore
       .getState()
-      .addBrowserAnnotation(taskId, annotationRecord(null));
+      .addBrowserAnnotation(epic1Chat(taskId), annotationRecord(null));
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);
     imageStoreMocks.getImageBytes.mockResolvedValue(undefined);
 
@@ -554,7 +564,7 @@ describe("useChatComposerSubmit browser annotations", () => {
     const taskId = "chat-ann-idb-throws";
     useComposerDraftStore
       .getState()
-      .addBrowserAnnotation(taskId, annotationRecord(null));
+      .addBrowserAnnotation(epic1Chat(taskId), annotationRecord(null));
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);
     imageStoreMocks.getImageBytes.mockRejectedValue(
       new Error("IndexedDB unavailable"),
@@ -587,7 +597,7 @@ describe("useChatComposerSubmit browser annotations", () => {
     const taskId = "chat-ann-double";
     useComposerDraftStore
       .getState()
-      .addBrowserAnnotation(taskId, annotationRecord(null));
+      .addBrowserAnnotation(epic1Chat(taskId), annotationRecord(null));
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);
     let release: (() => void) | null = null;
     imageStoreMocks.getImageBytes.mockImplementation(
@@ -623,7 +633,7 @@ describe("useChatComposerSubmit browser annotations", () => {
     const taskId = "chat-ann-typing";
     useComposerDraftStore
       .getState()
-      .addBrowserAnnotation(taskId, annotationRecord(null));
+      .addBrowserAnnotation(epic1Chat(taskId), annotationRecord(null));
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);
     let release: (() => void) | null = null;
     imageStoreMocks.getImageBytes.mockImplementation(() => {
@@ -659,7 +669,7 @@ describe("useChatComposerSubmit browser annotations", () => {
       editor.setJSON(TYPED_DOC);
       useComposerDraftStore
         .getState()
-        .setSnapshot(taskId, TYPED_DOC, { from: 1, to: 2 });
+        .setSnapshot(epic1Chat(taskId), TYPED_DOC, { from: 1, to: 2 });
     });
     await act(async () => {
       release?.();
@@ -690,7 +700,9 @@ describe("useChatComposerSubmit browser annotations", () => {
       imageFileName: "browser-annotation-ann-late.png",
       imageHash: "hash-ann-late",
     });
-    useComposerDraftStore.getState().addBrowserAnnotation(taskId, first);
+    useComposerDraftStore
+      .getState()
+      .addBrowserAnnotation(epic1Chat(taskId), first);
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);
     let release: (() => void) | null = null;
     imageStoreMocks.getImageBytes.mockImplementation(() => {
@@ -714,7 +726,9 @@ describe("useChatComposerSubmit browser annotations", () => {
     // Attached while the IndexedDB read is in flight, so the first pass has a
     // record it resolved no crop atom for.
     act(() => {
-      useComposerDraftStore.getState().addBrowserAnnotation(taskId, late);
+      useComposerDraftStore
+        .getState()
+        .addBrowserAnnotation(epic1Chat(taskId), late);
     });
     await act(async () => {
       release?.();
@@ -747,13 +761,12 @@ describe("browser annotation image gating", () => {
     act(() => {
       useComposerDraftStore
         .getState()
-        .addBrowserAnnotation(taskId, annotationRecord(null));
+        .addBrowserAnnotation(epic1Chat(taskId), annotationRecord(null));
     });
 
     const draft = renderHook(() =>
       useChatComposerDraft({
-        chatId: taskId,
-        epicId: "epic-1",
+        address: epic1Chat(taskId),
         hostId: "host-1",
         editorRef,
         editorReadyTick: 1,
@@ -811,7 +824,7 @@ describe("useChatComposerSubmit: a refusal at the live re-check is logged", () =
     const taskId = "chat-ann-recheck";
     useComposerDraftStore
       .getState()
-      .addBrowserAnnotation(taskId, annotationRecord(null));
+      .addBrowserAnnotation(epic1Chat(taskId), annotationRecord(null));
     let release: (() => void) | null = null;
     imageStoreMocks.getImageBytes.mockImplementation(
       () =>
@@ -845,6 +858,7 @@ describe("useChatComposerSubmit: a refusal at the live re-check is logged", () =
       (props: { readonly sendDisabled: boolean }) =>
         useChatComposerSubmit({
           taskId,
+          draftAddress: epic1Chat(taskId),
           editorRef: { current: editor },
           pickerStore,
           toolbarStore,
