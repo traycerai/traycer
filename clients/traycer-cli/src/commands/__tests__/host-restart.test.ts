@@ -1229,16 +1229,23 @@ describe("buildHostRestartCommand", () => {
       resolveCli: async () => cli,
       predictCli: async () => cli,
     });
+    const binding = createHttpServer((_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end('{"busy":false}');
+    });
     const evidence: import("../../service/platforms/windows").WindowsStartEvidenceDeps =
       {
         captureBaseline: captureSpawnEvidenceBaseline,
         createEvidenceReader: () => ({
-          collect: async () => ({
-            kind: "starting-marker",
-            reason: "fixture task started",
-            marker: null,
-            pid: null,
-          }),
+          collect: async () =>
+            binding.listening
+              ? {
+                  kind: "starting-marker",
+                  reason: "fixture task started",
+                  marker: null,
+                  pid: null,
+                }
+              : null,
         }),
         sleep: async () => undefined,
         verifyTimeoutMs: fault === "successor during diagnostic" ? 0 : 500,
@@ -1247,10 +1254,6 @@ describe("buildHostRestartCommand", () => {
     windows.setWindowsStartEvidenceDepsForTests(evidence);
     mocks.shortRecoveryReadinessWait = true;
 
-    const binding = createHttpServer((_request, response) => {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end('{"busy":false}');
-    });
     let demands = 0;
     let instances = 0;
     let diagnostics = 0;
@@ -1277,6 +1280,13 @@ describe("buildHostRestartCommand", () => {
     };
     const controller = windows.createWindowsController(
       async (command, argv) => {
+        if (
+          (argv[3] ?? "").includes("[Console]::Out.Write([int]$task.State)")
+        ) {
+          expect(command).toMatch(/powershell\.exe$/i);
+          expect(binding.listening).toBe(false);
+          return { stdout: "3", stderr: "", exitCode: 0 };
+        }
         expect(command).toBe("schtasks");
         if (argv[0] === "/Query") {
           expect(fault).toBe("successor during diagnostic");

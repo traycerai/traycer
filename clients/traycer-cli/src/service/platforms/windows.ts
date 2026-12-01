@@ -121,7 +121,7 @@ import {
   taskUsesUnattendedRegistration,
   type PermittedWindowsTask,
   type ScheduledTaskXmlQuery,
-  type WindowsTaskRunGate,
+  type WindowsTaskRunExecutor,
   type StartedWindowsTask,
   type WindowsTaskCreateStager,
   type WindowsTaskOwnership,
@@ -2446,7 +2446,9 @@ async function runTaskAndVerifyStart(
     }
   }
 
-  let demand = start;
+  let demandTask = start.task;
+  let executeDemand: WindowsTaskRunExecutor = (runner, options) =>
+    start.exec(runner, options);
   if (definition !== null) {
     const successorObserved = async (): Promise<boolean> => {
       try {
@@ -2538,19 +2540,20 @@ async function runTaskAndVerifyStart(
       const current = await gateWindowsTaskRun(label, ownershipDeps);
       if (current.kind === "not-owned") throw current.error;
       if (await successorObserved()) return;
-      demand = current;
+      demandTask = current.task;
+      executeDemand = (runner, options) => current.exec(runner, options);
     }
   }
 
   if (
     strict &&
-    demand.task.kind !== "absent" &&
-    demand.task.xml !== null &&
-    taskXmlEnabledState(demand.task.xml).kind === "enabled" &&
-    !windowsTaskIgnoresNew(demand.task.xml)
+    demandTask.kind !== "absent" &&
+    demandTask.xml !== null &&
+    taskXmlEnabledState(demandTask.xml).kind === "enabled" &&
+    !windowsTaskIgnoresNew(demandTask.xml)
   ) {
     throw windowsTaskDemandFailure(
-      demand.task,
+      demandTask,
       taskName,
       "scheduler-refused",
       null,
@@ -2560,7 +2563,8 @@ async function runTaskAndVerifyStart(
 
   await demandWindowsTaskStart(
     taskName,
-    demand,
+    demandTask,
+    executeDemand,
     runDemand ?? run,
     edgeRefusal,
     WINDOWS_SCHTASKS_RUN_TIMEOUT_MS,
@@ -2597,7 +2601,8 @@ async function runTaskAndVerifyStart(
 
 async function demandWindowsTaskStart(
   taskName: string,
-  start: Extract<WindowsTaskRunGate, { readonly kind: "permitted" }>,
+  task: StartedWindowsTask,
+  execute: WindowsTaskRunExecutor,
   run: ProcessRunner,
   edgeRefusal: RefusedSpawnEdgeReport | null,
   timeoutMs: number,
@@ -2612,7 +2617,7 @@ async function demandWindowsTaskStart(
     await atServiceSpawnEdgeReporting(edgeRefusal);
   }
   try {
-    await start.exec(run, {
+    await execute(run, {
       env: undefined,
       cwd: undefined,
       timeoutMs,
@@ -2639,7 +2644,7 @@ async function demandWindowsTaskStart(
     // carried as `registrationDisabled`, so the caller deciding what to do
     // about the refusal does not query again either.
     throw windowsTaskDemandFailure(
-      start.task,
+      task,
       taskName,
       windowsFailureClass(cause),
       cause instanceof ProcessRunError ? cause.exitCode : null,
