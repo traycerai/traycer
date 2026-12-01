@@ -162,7 +162,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
-import type { ComponentType, ReactNode } from "react";
+import { useLayoutEffect, type ComponentType, type ReactNode } from "react";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -1428,6 +1428,43 @@ describe("A computer chosen inside a configuration that left the account: Machin
     );
     expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
     expect(sentTo(away.messenger, "environment.setup")).toEqual([]);
+  });
+
+  it("drops only that entry, keeping a choice made after the page rendered", () => {
+    recordRegionManifests();
+    chooseAwayInPersonalAndTeam();
+    removeAwayComputer(false);
+    const harness = mountWindowHost(setupHandlers());
+    const windowChoice = { hostId: WINDOW_HOST_ID, name: "Window computer" };
+    const OTHER_TEAM = environmentPickValue({
+      kind: "team",
+      environmentId: "env-other-team",
+    });
+    // Lands after the page rendered and before its effects ran.
+    function LaterChoice(): null {
+      useLayoutEffect(() => {
+        useSettingsHostScopeStore.setState((state) => ({
+          hostByEnvironment: {
+            ...state.hostByEnvironment,
+            personal: windowChoice,
+            [OTHER_TEAM]: windowChoice,
+          },
+        }));
+      }, []);
+      return null;
+    }
+
+    render(
+      <>
+        {settingsPage(harness, "machine-setup")}
+        <LaterChoice />
+      </>,
+    );
+
+    expect(chosenInside()).toEqual({
+      personal: windowChoice,
+      [OTHER_TEAM]: windowChoice,
+    });
   });
 
   it("keeps it while the account's host list could not be read", () => {

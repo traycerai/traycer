@@ -1,4 +1,3 @@
-import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
@@ -7,10 +6,6 @@ import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  setSettingsHostSelection,
-  settingsHostSelection,
-} from "@/stores/settings/__tests__/settings-host-scope-test-support";
 import { useWatchHostStore } from "@/stores/host-scope/watch-host-store";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
@@ -169,9 +164,7 @@ describe("<EpicSessionLifecycleBridge />", () => {
     resetAuth("signed-out", null, null);
     // Module-level stores: without this a leaked pick or an open dialog would
     // travel between the cases below and the assertions would stop meaning
-    // anything.
-    useSettingsHostScopeStore.getState().reset();
-    // This one PERSISTS, so it needs both halves and in this order: the store
+    // anything. The watch pick PERSISTS, so it needs both halves and in this order: the store
     // first, then the storage the persist middleware just rewrote. Two cases
     // below set it and rely on the bridge's own transition to clear it - a
     // case that fails or exits before that transition would otherwise hand the
@@ -280,42 +273,6 @@ describe("<EpicSessionLifecycleBridge />", () => {
     expect(nextChat.userId).toBe("bob@example.com");
     expect(chatRegistry.size()).toBe(1);
     expect(c2.closeCount()).toBe(0);
-  });
-
-  it("drops the Settings host scope on user-switch so it cannot name the prior account's machine", () => {
-    // A host id belongs to an ACCOUNT. Carrying account A's pick into account
-    // B's session opened Settings on a `vanished` host B has never seen and
-    // cannot dismiss without re-picking. `null` restores "follow the active
-    // host", which is the store's unset state, not an empty one.
-    setSettingsHostSelection("host-owned-by-alice");
-
-    render(
-      <EpicSessionLifecycleBridge>
-        <div />
-      </EpicSessionLifecycleBridge>,
-    );
-
-    act(() => {
-      resetAuth("signed-in", "bob@example.com", "user-bob");
-    });
-
-    expect(settingsHostSelection()?.hostId ?? null).toBeNull();
-  });
-
-  it("drops the Settings host scope on sign-out", () => {
-    setSettingsHostSelection("host-owned-by-alice");
-
-    render(
-      <EpicSessionLifecycleBridge>
-        <div />
-      </EpicSessionLifecycleBridge>,
-    );
-
-    act(() => {
-      resetAuth("signed-out", null, null);
-    });
-
-    expect(settingsHostSelection()?.hostId ?? null).toBeNull();
   });
 
   it("drops the shared watch-host pick on user-switch", () => {
@@ -777,22 +734,6 @@ describe("<EpicSessionLifecycleBridge />", () => {
 
     expect(useAddHostDialogStore.getState().open).toBe(true);
     expect(useAddHostDialogStore.getState().knownHostIds).toEqual(["host-a"]);
-  });
-
-  it("keeps the Settings host scope when the same identity merely re-mounts", () => {
-    // The counterpart of the sessions case below: a hydration is not a
-    // transition, so an explicit pick must survive it. Without this the two
-    // assertions above would also pass for a bridge that cleared the scope on
-    // every render.
-    setSettingsHostSelection("host-a");
-
-    render(
-      <EpicSessionLifecycleBridge>
-        <div />
-      </EpicSessionLifecycleBridge>,
-    );
-
-    expect(settingsHostSelection()?.hostId ?? null).toBe("host-a");
   });
 
   it("does not clear sessions on the initial mount when already signed-in", () => {

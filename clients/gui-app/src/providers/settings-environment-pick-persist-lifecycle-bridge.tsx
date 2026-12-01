@@ -161,15 +161,21 @@ export function SettingsEnvironmentPickPersistLifecycleBridge(): ReactNode {
   }, [readWindowId]);
 
   // In the auth store's own update, so no render sees one account's pick
-  // under the next.
+  // under the next. Only a retirement or another account clears: a failed
+  // sign-in attempt holds the account (`useAuthIdentityTransition`), and its
+  // re-admission restores nothing.
   useLayoutEffect(
     () =>
       useAuthStore.subscribe((next, previous) => {
-        const switched =
-          next.contextMetadata?.userId !== previous.contextMetadata?.userId;
-        const signedOut =
-          next.status === "signed-out" && previous.status !== "signed-out";
-        if (!switched && !signedOut) return;
+        const nextUserId = next.contextMetadata?.userId ?? null;
+        const held = account.current;
+        const retired =
+          next.status === "signed-out" &&
+          previous.status !== "signed-out" &&
+          next.signedOutCause === "retired";
+        const anotherAccount =
+          held !== null && nextUserId !== null && nextUserId !== held.userId;
+        if (!retired && !anotherAccount) return;
         useSettingsEnvironmentPickStore.setState({ pick: null });
         useSettingsHostScopeStore.getState().reset();
       }),

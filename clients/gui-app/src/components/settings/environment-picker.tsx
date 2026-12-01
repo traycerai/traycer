@@ -57,6 +57,7 @@ import {
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
@@ -171,17 +172,29 @@ export function EnvironmentPickUpkeep(): ReactNode {
   }, [removedHostId]);
   const { hosts, listsResolved, listsFailed } = useHostOptions();
   const chosen = useSettingsHostScopeStore((state) => state.hostByEnvironment);
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   useEffect(() => {
     if (!listsResolved || listsFailed) return;
     const listed = new Set(hosts.map((host) => host.hostId));
-    const kept = Object.entries(chosen).filter(
-      ([, host]) => host === undefined || listed.has(host.hostId),
+    const removed = Object.entries(chosen).filter(
+      ([, host]) => host !== undefined && !listed.has(host.hostId),
     );
-    if (kept.length === Object.keys(chosen).length) return;
-    useSettingsHostScopeStore.setState({
-      hostByEnvironment: Object.fromEntries(kept),
+    if (removed.length === 0) return;
+    // These lists judge this account's choices, as they stood when rendered:
+    // a choice made since, or another account's, is not theirs to drop.
+    if ((useAuthStore.getState().contextMetadata?.userId ?? null) !== userId) {
+      return;
+    }
+    useSettingsHostScopeStore.setState((state) => {
+      const hostByEnvironment = { ...state.hostByEnvironment };
+      for (const [environment, host] of removed) {
+        if (hostByEnvironment[environment]?.hostId === host?.hostId) {
+          delete hostByEnvironment[environment];
+        }
+      }
+      return { hostByEnvironment };
     });
-  }, [hosts, listsResolved, listsFailed, chosen]);
+  }, [hosts, listsResolved, listsFailed, chosen, userId]);
   return null;
 }
 

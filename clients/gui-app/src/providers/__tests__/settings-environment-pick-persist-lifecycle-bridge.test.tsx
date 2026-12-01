@@ -63,7 +63,11 @@ function signIn(userId: string): void {
 
 function signOut(): void {
   act(() => {
-    useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+    useAuthStore.setState({
+      status: "signed-out",
+      signedOutCause: "retired",
+      contextMetadata: null,
+    });
   });
 }
 
@@ -94,7 +98,11 @@ function mountBridge(): void {
 function resetState(): void {
   window.localStorage.clear();
   tab.id = "tab-1";
-  useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  useAuthStore.setState({
+    status: "signed-out",
+    signedOutCause: "retired",
+    contextMetadata: null,
+  });
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useSettingsHostScopeStore.getState().reset();
 }
@@ -237,14 +245,88 @@ describe("<SettingsEnvironmentPickPersistLifecycleBridge />", () => {
     );
   });
 
-  it("forgets the pick on sign-out", () => {
-    saveBeforeReload(ALICE_ID, { pick: ALICE_TEAM, host: null });
+  it("restores each account's own computer across switches both ways, in memory and in storage", () => {
+    const DESKTOP = { hostId: "host-desktop", name: "Desktop" };
+    const aliceRecord = {
+      pick: PERSONAL_PICK,
+      host: { environment: "personal", ...LAPTOP },
+    };
+    const bobRecord = {
+      pick: PERSONAL_PICK,
+      host: { environment: "personal", ...DESKTOP },
+    };
+    saveBeforeReload(ALICE_ID, aliceRecord);
+    saveBeforeReload(BOB_ID, bobRecord);
+    render(
+      <EpicSessionLifecycleBridge>
+        <SettingsEnvironmentPickPersistLifecycleBridge />
+      </EpicSessionLifecycleBridge>,
+    );
+
+    signIn(ALICE_ID);
+    expect(shownInPersonal()).toEqual(LAPTOP);
+    signIn(BOB_ID);
+    expect(shownInPersonal()).toEqual(DESKTOP);
+    expect(savedFor(BOB_ID, "tab-1")).toMatchObject({ state: bobRecord });
+    signIn(ALICE_ID);
+    expect(shownInPersonal()).toEqual(LAPTOP);
+    expect(savedFor(ALICE_ID, "tab-1")).toMatchObject({ state: aliceRecord });
+  });
+
+  it("keeps the pick through a failed sign-in attempt that re-admits the same account", () => {
+    saveBeforeReload(ALICE_ID, {
+      pick: ALICE_TEAM,
+      host: { environment: "team:env-alice-team", ...LAPTOP },
+    });
+    mountBridge();
+    const alice = { userId: ALICE_ID, username: ALICE_ID };
+    act(() => {
+      useAuthStore.setState({
+        status: "unverified",
+        signedOutCause: null,
+        contextMetadata: alice,
+      });
+    });
+
+    act(() => {
+      useAuthStore.setState({ status: "signing-in", signedOutCause: null });
+    });
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-out",
+        signedOutCause: "attempt-failed",
+        contextMetadata: null,
+      });
+    });
+    act(() => {
+      useAuthStore.setState({
+        status: "unverified",
+        signedOutCause: null,
+        contextMetadata: alice,
+      });
+    });
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(ALICE_TEAM);
+    expect(savedFor(ALICE_ID, "tab-1")).toMatchObject({
+      state: {
+        pick: ALICE_TEAM,
+        host: { environment: "team:env-alice-team", ...LAPTOP },
+      },
+    });
+  });
+
+  it("forgets the pick and the computer chosen inside it on sign-out", () => {
+    saveBeforeReload(ALICE_ID, {
+      pick: ALICE_TEAM,
+      host: { environment: "team:env-alice-team", ...LAPTOP },
+    });
     mountBridge();
     signIn(ALICE_ID);
 
     signOut();
 
     expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+    expect(useSettingsHostScopeStore.getState().hostByEnvironment).toEqual({});
     expect(savedFor(ALICE_ID, "tab-1")).toBeNull();
   });
 
