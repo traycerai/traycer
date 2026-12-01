@@ -53,10 +53,12 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
  *   screenshot, pointer move, wheel or viewport change on a tab while its
  *   window is unseen, the window keeps drawing (measured at about the cost of
  *   a shown window) until a person next shows, restores or uncovers it. No
- *   public Electron API re-hides it. The tab itself goes back to how it drew
- *   before the command, one that reached its deadline included: as the hold
- *   ends the renderer makes the guest's frame not rendered for one pass, which
- *   needs no frame from the guest or the window, and Chromium hides the guest
+ *   public Electron API re-hides it. A viewport change holds only the window.
+ *   When a guest draw hold ends (a screenshot, pointer move or wheel, its
+ *   deadline included), the renderer makes the guest's frame not rendered for
+ *   one pass if the guest is parked, or presented in a window whose visibility
+ *   reads off screen. That needs no frame from the guest or the window, and
+ *   Chromium hides the guest
  *   (`browser-view/manager/browser-view-guest-drawing.ts`). Where Chromium
  *   still treats the window's own page as visible (measured on macOS for a
  *   minimised or hidden window), it shows a tab presented in that window again
