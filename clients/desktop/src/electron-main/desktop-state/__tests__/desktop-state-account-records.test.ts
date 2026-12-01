@@ -2080,19 +2080,71 @@ describe("account records", () => {
     const ledger = unreadableLedger();
     const second = startWithFs(dir, ledger.fs, routes);
     await second.service.load();
+    await load(second.service, "window-a", ACCOUNT_A, scan({}));
+    expect(
+      await second.service.setPins({
+        requestId: "pick-before-notice",
+        id: { key: PINS_KEY, accountId: ACCOUNT_A },
+        version: 1,
+        changes: [{ surfaceKey: "window-1", hostId: "picked" }],
+        clearRevision: 0,
+      }),
+    ).toMatchObject({ outcome: "held" });
+    const fences: string[] = [];
+    second.service.onAccountFence((fence) => fences.push(fence.kind));
+    const firstNotices: boolean[] = [];
     await second.service.retireAccount({
       requestId: receipt.id,
       accountId: ACCOUNT_A,
       retirementId: receipt.id,
+      accepted: (firstNotice) => firstNotices.push(firstNotice),
+    });
+    // The credential ends at once; its windows hear of no sign-out.
+    expect(firstNotices).toEqual([false]);
+    ledger.recover();
+    await second.service.flush();
+
+    expect(fences).not.toContain("retirement");
+    expect(await ledgerFields(dir)).toEqual(ledgerBefore);
+    const fresh = start(dir, new FsControl());
+    const loaded = await load(fresh.service, "reopen-a", ACCOUNT_A, scan({}));
+    expect(valueOf(loaded, RUN_KEY)).toEqual(record("saved-after-sign-in"));
+    expect(valueOf(loaded, PINS_KEY)).toEqual({
+      version: 1,
+      state: { selections: { "window-1": "picked" } },
+    });
+  });
+
+  it("removes an account a sign-out notice names with a new receipt while import.json cannot be read, once it reads", async () => {
+    const dir = requireDirectory();
+    const first = start(dir, new FsControl());
+    await first.service.load();
+    await first.service.setItem({
+      requestId: "saved-run",
+      id: { key: RUN_KEY, accountId: ACCOUNT_A },
+      value: record("saved-before-sign-out"),
+    });
+    await first.service.flush();
+
+    const ledger = unreadableLedger();
+    const second = startWithFs(dir, ledger.fs, routes);
+    await second.service.load();
+    const fences: string[] = [];
+    second.service.onAccountFence((fence) => fences.push(fence.kind));
+    await second.service.retireAccount({
+      requestId: "new-sign-out",
+      accountId: ACCOUNT_A,
+      retirementId: "new-sign-out",
       accepted: () => undefined,
     });
     ledger.recover();
     await second.service.flush();
 
-    expect(await ledgerFields(dir)).toEqual(ledgerBefore);
-    const fresh = start(dir, new FsControl());
-    const loaded = await load(fresh.service, "reopen-a", ACCOUNT_A, scan({}));
-    expect(valueOf(loaded, RUN_KEY)).toEqual(record("saved-after-sign-in"));
+    expect(fences).toContain("retirement");
+    expect((await ledgerFields(dir)).accountRetirements).toEqual({
+      [accountHash(ACCOUNT_A)]: "new-sign-out",
+    });
+    expect(await fileExists(accountPath(dir, RUN_FILE, ACCOUNT_A))).toBe(false);
   });
 
   it("removes an account signed out while import.json could not be read, with the pick its window made meanwhile", async () => {
@@ -2150,6 +2202,76 @@ describe("account records", () => {
     const loaded = await load(fresh.service, "reopen-a", ACCOUNT_A, scan({}));
     expect(valueOf(loaded, RUN_KEY)).toBeNull();
     expect(valueOf(loaded, PINS_KEY)).toBeNull();
+  });
+
+  it("judges a sign-out that arrives while recovery commits another, before the held picks replay", async () => {
+    const dir = requireDirectory();
+    const receipts: CredentialAccountRetirement[] = [];
+    const first = startReadingReceipts(
+      dir,
+      createTrackedFs(new FsControl()),
+      receipts,
+    );
+    await first.service.load();
+    for (const accountId of [ACCOUNT_A, ACCOUNT_B]) {
+      await first.service.setItem({
+        requestId: `saved-${accountId}`,
+        id: { key: RUN_KEY, accountId },
+        value: record("saved"),
+      });
+    }
+    await first.service.flush();
+
+    const ledger = unreadableLedger();
+    const second = startReadingReceipts(dir, ledger.fs, receipts);
+    await second.service.load();
+    await load(second.service, "window-b", ACCOUNT_B, scan({}));
+    expect(
+      await second.service.setPins({
+        requestId: "pick-of-b",
+        id: { key: PINS_KEY, accountId: ACCOUNT_B },
+        version: 1,
+        changes: [{ surfaceKey: "window-b", hostId: "picked" }],
+        clearRevision: 0,
+      }),
+    ).toMatchObject({ outcome: "held" });
+    receipts.push({
+      accountHash: accountHash(ACCOUNT_A),
+      id: "sign-out-a",
+      epoch: 1,
+    });
+    await second.service.observeAccountRetirements([...receipts]);
+    // B is signed out while A's cutoff is being written.
+    const writeFile = ledger.fs.writeFile;
+    let observedB = false;
+    ledger.fs.writeFile = async (path, text) => {
+      if (!observedB && basename(path).startsWith("import.")) {
+        observedB = true;
+        receipts.push({
+          accountHash: accountHash(ACCOUNT_B),
+          id: "sign-out-b",
+          epoch: 2,
+        });
+        await second.service.observeAccountRetirements([...receipts]);
+      }
+      await writeFile(path, text);
+    };
+    ledger.recover();
+    await second.service.flush();
+
+    expect(observedB).toBe(true);
+    expect((await ledgerFields(dir)).accountRetirements).toEqual({
+      [accountHash(ACCOUNT_A)]: "sign-out-a",
+      [accountHash(ACCOUNT_B)]: "sign-out-b",
+    });
+    await expect(
+      second.service.awaitDurable({ requestId: "pick-of-b" }),
+    ).resolves.toMatchObject({ outcome: "refused" });
+    for (const accountId of [ACCOUNT_A, ACCOUNT_B]) {
+      for (const file of [RUN_FILE, PINS_FILE]) {
+        expect(await fileExists(accountPath(dir, file, accountId))).toBe(false);
+      }
+    }
   });
 });
 

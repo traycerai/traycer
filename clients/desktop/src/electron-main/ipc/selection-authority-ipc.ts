@@ -63,6 +63,9 @@ import { onHostControllerStatusBroadcast } from "./host-controller-status-broadc
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
 import type { FleetRefreshOutcome } from "@traycer-clients/shared/platform/runner-host";
 
+const PRUNE_RETRY_BASE_MS = 1_000;
+const PRUNE_RETRY_MAX_MS = 30_000;
+
 const authorityLog: AuthorityLog = {
   debug: (message, detail) => {
     log.debug(message, detail);
@@ -140,13 +143,33 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
 
   if (desktopState !== undefined) {
     // Every account, not just the current one: a sign-out deletes the
-    // account's choice from the file, not only from what is served.
-    const pruneRetiredChoices = (): void =>
-      preferredStore.pruneRetired((accountId) =>
-        desktopState.accountChoiceRetirementCutoff(accountId),
+    // account's choice from the file, not only from what is served. A prune
+    // the file refused is tried again, each time against the live record.
+    let pruneRetry: NodeJS.Timeout | null = null;
+    let pruneAttempt = 0;
+    const pruneRetiredChoices = (): void => {
+      if (pruneRetry !== null) clearTimeout(pruneRetry);
+      pruneRetry = null;
+      if (
+        preferredStore.pruneRetired((accountId) =>
+          desktopState.accountChoiceRetirementCutoff(accountId),
+        )
+      ) {
+        pruneAttempt = 0;
+        return;
+      }
+      const delay = Math.min(
+        PRUNE_RETRY_MAX_MS,
+        PRUNE_RETRY_BASE_MS * 2 ** Math.min(pruneAttempt, 5),
       );
+      pruneAttempt += 1;
+      pruneRetry = setTimeout(pruneRetiredChoices, delay);
+    };
     pruneRetiredChoices();
     bridge.disposeFns.push(
+      () => {
+        if (pruneRetry !== null) clearTimeout(pruneRetry);
+      },
       desktopState.onRetirementLifetimeChanged(() => {
         pruneRetiredChoices();
         engine.reloadPreferredHost();

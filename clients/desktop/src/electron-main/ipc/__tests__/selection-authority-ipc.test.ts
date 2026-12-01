@@ -1237,9 +1237,16 @@ describe("local auth-session restore", () => {
           id: "signed-out-a",
           epoch: 1,
         });
+        // The file cannot be replaced during the sign-out; the deletion waits.
+        const blocked = `${preferredPath}.tmp`;
+        await mkdir(blocked);
         await first.desktopState.observeAccountRetirements(receipts);
-        await vi.waitFor(async () =>
-          expect(await savedIdentities()).toEqual(["user-b"]),
+        expect(await savedIdentities()).toEqual(["user-a", "user-b"]);
+        await rm(blocked, { recursive: true });
+        // The first retry is a second out.
+        await vi.waitFor(
+          async () => expect(await savedIdentities()).toEqual(["user-b"]),
+          { timeout: 3_000 },
         );
       } finally {
         first.bridge.dispose();
@@ -1274,7 +1281,7 @@ describe("local auth-session restore", () => {
       preferredHostPath.override = null;
       await rm(directory, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 
   it("restores a saved preferred host after an outside A to B to A switch", async () => {
     const directory = await mkdtemp(join(tmpdir(), "traycer-preferred-host-"));

@@ -174,10 +174,12 @@ export class DesktopPreferredHostStore implements PreferredHostStore {
    * Delete every entry saved under an account lifetime a sign-out has since
    * ended. Reads the live record, so a choice saved under the current
    * lifetime stays; an account whose cutoff is not known yet is left alone.
+   * Answers `false` when the file could not be read or written, so the
+   * caller tries again.
    */
-  pruneRetired(cutoff: (identityKey: string) => number | null): void {
+  pruneRetired(cutoff: (identityKey: string) => number | null): boolean {
     const current = this.read();
-    if (current === null) return;
+    if (current === null) return false;
     const retired = new Map<string, number>();
     for (const identityKey of current.keys()) {
       const known = cutoff(identityKey);
@@ -187,18 +189,18 @@ export class DesktopPreferredHostStore implements PreferredHostStore {
       )
         retired.set(identityKey, known);
     }
-    if (retired.size === 0) return;
+    if (retired.size === 0) return true;
     const next = new Map(current);
     const cutoffs = new Map(this.retirementCutoffs);
     for (const identityKey of retired.keys()) {
       next.delete(identityKey);
       cutoffs.delete(identityKey);
     }
-    this.write(next, cutoffs, () =>
+    return this.write(next, cutoffs, () =>
       [...retired].every(
         ([identityKey, known]) => cutoff(identityKey) === known,
       ),
-    );
+    ).ok;
   }
 
   /** A queued automatic clear can only finish for its originating account lifetime. */

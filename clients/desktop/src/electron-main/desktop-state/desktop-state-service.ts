@@ -492,6 +492,12 @@ export class DesktopStateService {
     readonly receipts: readonly CredentialAccountRetirement[];
     readonly observation: number;
   } | null = null;
+  /** Credential removals naming a receipt while the ledger was not known, by account. */
+  private readonly deferredNotices = new Map<
+    string,
+    CredentialAccountRetirement
+  >();
+  private readonly clearNameSources = new Set<() => readonly string[]>();
   private accountObservation = 0;
   private accountRead: {
     readonly observation: number;
@@ -1640,6 +1646,15 @@ export class DesktopStateService {
   ): readonly CredentialAccountRetirement[] {
     const firstRead = !this.accountEvidenceRead;
     this.accountEvidenceRead = true;
+    const pending = this.fenceNewReceipts(receipts);
+    if (firstRead && pending.length === 0) this.announceRetirementLifetime();
+    return pending;
+  }
+
+  /** Fence and announce each receipt the ledger does not hold; answers those. */
+  private fenceNewReceipts(
+    receipts: readonly CredentialAccountRetirement[],
+  ): readonly CredentialAccountRetirement[] {
     const pending = receipts.filter(({ accountHash: hash, id, emailHash }) => {
       if (this.knownReceipt(hash, id)) return false;
       if (emailHash !== undefined)
@@ -1651,7 +1666,7 @@ export class DesktopStateService {
       }
       return true;
     });
-    if (firstRead || pending.length > 0) this.announceRetirementLifetime();
+    if (pending.length > 0) this.announceRetirementLifetime();
     return pending;
   }
 
@@ -1700,14 +1715,27 @@ export class DesktopStateService {
     }
   }
 
-  /** Judge the receipts read before the ledger was. Runs in a turn, once the cutoffs are read. */
+  /**
+   * Judge the receipts and removal notices that came before the ledger was
+   * read, and any that come while this runs. Runs in a turn, once the
+   * cutoffs are read.
+   */
   private async judgeDeferredReceipts(): Promise<void> {
-    const deferred = this.deferredReceipts;
-    this.deferredReceipts = null;
-    if (deferred === null || deferred.observation !== this.accountObservation)
-      return;
-    await this.queueReceiptDeletes(this.judgeReceipts(deferred.receipts));
-    await this.settleAccountEvidence(deferred.observation);
+    while (this.deferredReceipts !== null || this.deferredNotices.size > 0) {
+      const deferred = this.deferredReceipts;
+      const notices = [...this.deferredNotices.values()];
+      this.deferredReceipts = null;
+      this.deferredNotices.clear();
+      await this.queueReceiptDeletes(this.fenceNewReceipts(notices));
+      if (deferred === null || deferred.observation !== this.accountObservation)
+        continue;
+      await this.queueReceiptDeletes(this.judgeReceipts(deferred.receipts));
+      await this.settleAccountEvidence(deferred.observation);
+    }
+  }
+
+  private hasDeferredReceipts(): boolean {
+    return this.deferredReceipts !== null || this.deferredNotices.size > 0;
   }
 
   private knownReceipt(hash: string, id: string): boolean {
@@ -1738,6 +1766,25 @@ export class DesktopStateService {
       request.retirementId !== undefined &&
       this.knownReceipt(hash, request.retirementId)
     ) {
+      request.accepted(false);
+      return Promise.resolve();
+    }
+    if (request.retirementId !== undefined && !this.ledgerKnown()) {
+      // Whether this receipt is new is unknown until the ledger reads: the
+      // credential ends now, and its fence, its windows' notice and its
+      // deletes wait to be judged with the receipts read meanwhile. Every
+      // record is held until then.
+      const legacyEmail = request.legacyEmail;
+      this.deferredNotices.set(hash, {
+        accountHash: hash,
+        id: request.retirementId,
+        epoch: 0,
+        ...(legacyEmail === undefined ||
+        legacyEmail === null ||
+        legacyEmail.length === 0
+          ? {}
+          : { emailHash: accountHash(legacyEmail) }),
+      });
       request.accepted(false);
       return Promise.resolve();
     }
@@ -1970,6 +2017,18 @@ export class DesktopStateService {
   }
 
   /**
+   * Names every clear accepts beside the files it lists, whether or not they
+   * exist yet: a file made after the listing and before the acceptance is
+   * still from before the clear.
+   */
+  removeOnClear(names: () => readonly string[]): () => void {
+    this.clearNameSources.add(names);
+    return () => {
+      this.clearNameSources.delete(names);
+    };
+  }
+
+  /**
    * Retire the import key of a store kept outside the routes, once its own
    * file holds the import: the ledger then answers that store's import once,
    * across a clear and a lost file, as it does a route's.
@@ -2066,8 +2125,12 @@ export class DesktopStateService {
         this.retireInMemory([unit.retireKey, ...emailSourceKeys(unit)]);
       }
     }
-    await this.judgeDeferredReceipts();
-    if (phase === "retry") await this.commitScopedDeletes();
+    // A receipt that arrives while a delete commits is judged too, before
+    // the ledger opens and held edits replay.
+    do {
+      await this.judgeDeferredReceipts();
+      if (phase === "retry") await this.commitScopedDeletes();
+    } while (this.hasDeferredReceipts());
     this.ledger.blocked = false;
     if (phase === "retry") {
       await this.finishLedgerRecovery();
@@ -2672,12 +2735,14 @@ export class DesktopStateService {
     }
     // The draft image folder and the undelivered sends are not records here;
     // each has its own clear.
-    return names.filter(
+    const listed = names.filter(
       (name) =>
         name !== IMPORT_FILE_NAME &&
         name !== DRAFT_IMAGES_DIRECTORY_NAME &&
         !UNDELIVERED_SENDS_CLEARED_BY_STORE.has(name),
     );
+    const named = [...this.clearNameSources].flatMap((source) => source());
+    return [...new Set([...listed, ...named])];
   }
 
   /** Retry cleanup of the accepted clear, comparing every file to its cutoff. */

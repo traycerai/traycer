@@ -299,6 +299,7 @@ describe("UndeliveredSendsStore", () => {
         clearFence: () => first.service.clearFence(),
         liveClearRevision: () => first.service.liveClearRevision(),
         clearOwes: (name) => first.service.clearOwes(name),
+        removeOnClear: (names) => first.service.removeOnClear(names),
         onChange: (listener) => first.service.onChange(listener),
         retireImportKey: () => undefined,
         importKeyRetired: (key) => first.service.importKeyRetired(key),
@@ -727,6 +728,133 @@ describe("UndeliveredSendsStore", () => {
         kind: "written",
         outcomes: ["written"],
       });
+    });
+
+    it("removes a held send its journal took after a clear listed the folder, across a crash", async () => {
+      await launch();
+      const ledger = unreadableLedger();
+      let afterList: (() => void) | null = null;
+      const readdir = serviceFs.readdir;
+      serviceFs.readdir = async (path) => {
+        const names = await readdir(path);
+        afterList?.();
+        afterList = null;
+        return names;
+      };
+      const second = await launch();
+      ledger.recover();
+      // The journal's first write lands after the clear's listing.
+      afterList = () => {
+        expect(
+          put(second, sendKey("late"), send("late", {}), null),
+        ).toMatchObject({ kind: "written", outcomes: ["written"] });
+      };
+      const unlink = serviceFs.unlink;
+      serviceFs.unlink = async (path) => {
+        if (basename(path).startsWith("undelivered-sends.held-"))
+          throw ioError("EIO");
+        return unlink(path);
+      };
+      await second.service.clear({ requestId: "clear-1" });
+      expect(read(second, sendKey("late"))).toBeNull();
+      expect(await heldJournals()).toHaveLength(1);
+      second.store.dispose();
+
+      serviceFs = nodeDesktopStateFs;
+      const third = await launch();
+      expect(read(third, sendKey("late"))).toBeNull();
+      expect(await heldJournals()).toEqual([]);
+    });
+
+    it("answers a held change saved when its unproven journal could not be rolled back, and keeps it on reopen", async () => {
+      await launch();
+      const ledger = unreadableLedger();
+      const second = await launch();
+      const held = send("held", {});
+      put(second, sendKey("held"), held, null);
+      const stopped = send("held", { stopRequested: true });
+      // The rename lands, its folder sync fails, and so does the rollback.
+      fs.failSyncs = 1;
+      const writeFile = fs.writeFile.bind(fs);
+      let writes = 0;
+      fs.writeFile = (path, data) => {
+        writes += 1;
+        if (writes === 2) throw ioError("EIO");
+        writeFile(path, data);
+      };
+      expect(put(second, sendKey("held"), stopped, held)).toMatchObject({
+        kind: "written",
+        outcomes: ["written"],
+      });
+      expect(read(second, sendKey("held"))).toBe(stopped);
+      second.store.dispose();
+
+      fs = new FailingFs();
+      ledger.recover();
+      expect(read(await launch(), sendKey("held"))).toBe(stopped);
+    });
+
+    it("refuses a held change whose unproven journal was rolled back, and keeps the saved one on reopen", async () => {
+      await launch();
+      const ledger = unreadableLedger();
+      const second = await launch();
+      const held = send("held", {});
+      put(second, sendKey("held"), held, null);
+      fs.failSyncs = 1;
+      expect(
+        put(
+          second,
+          sendKey("held"),
+          send("held", { stopRequested: true }),
+          held,
+        ),
+      ).toMatchObject({ kind: "unavailable" });
+      expect(read(second, sendKey("held"))).toBe(held);
+      second.store.dispose();
+
+      ledger.recover();
+      expect(read(await launch(), sendKey("held"))).toBe(held);
+    });
+
+    it("keeps the newest delivered sends across the file and the held sends at the store's limit", async () => {
+      // `DELIVERED_KEPT` in the pending sandbox send store.
+      const kept = 50;
+      const first = await launch();
+      for (let index = 0; index < kept; index += 1) {
+        put(
+          first,
+          sendKey(`old-${index}`),
+          send(`old-${index}`, { delivery: {}, createdAt: index }),
+          null,
+        );
+      }
+      const ledger = unreadableLedger();
+      const second = await launch();
+      const fresh = send("fresh", { delivery: {}, createdAt: kept });
+      expect(
+        second.call({
+          kind: "write",
+          clearRevision: revisionOf(second),
+          writes: [
+            {
+              kind: "put",
+              key: sendKey("fresh"),
+              value: fresh,
+              expected: null,
+            },
+            { kind: "cap-delivered", name: SENDS, keep: kept },
+          ],
+        }),
+      ).toMatchObject({ kind: "written" });
+
+      ledger.recover();
+      await second.service.flush();
+      const live = Object.entries(listed(second, SENDS)).filter(
+        ([, value]) => value !== UNDELIVERED_TOMBSTONE,
+      );
+      expect(live).toHaveLength(kept);
+      expect(read(second, sendKey("fresh"))).toBe(fresh);
+      expect(read(second, sendKey("old-0"))).toBe(UNDELIVERED_TOMBSTONE);
     });
 
     it("keeps serving the held sends while their replay fails, and a clear accepted meanwhile removes them across a crash", async () => {
