@@ -786,8 +786,7 @@ export function HostOverviewSettingsCardSlot(props: {
   // Settings shows from its account row while it still places it: that
   // opening is the entry's own, and counting it would refuse the entry's
   // environment follow.
-  const ownOpening = useRef<RailFollowOwner | null>(null);
-  const railFollowRef = useContext(HostOverviewOpeningContext) ?? ownOpening;
+  const railFollowRef = useOverviewOpening();
   const { hostId } = props;
   const { shownFromRow, isLocalMachine } = props;
   useEffect(() => {
@@ -821,6 +820,12 @@ function TransferReceipt(props: { readonly value: string | null }): ReactNode {
 
 const HostOverviewOpeningContext =
   createContext<RefObject<RailFollowOwner | null> | null>(null);
+
+/** The opening held above the page's remount, or this card's own outside one. */
+function useOverviewOpening(): RefObject<RailFollowOwner | null> {
+  const own = useRef<RailFollowOwner | null>(null);
+  return useContext(HostOverviewOpeningContext) ?? own;
+}
 
 /**
  * Holds the Overview's opening above the page's per-host remount
