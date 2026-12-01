@@ -4,7 +4,11 @@ import {
   persist,
   type PersistStorage,
 } from "zustand/middleware";
-import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import {
+  fleetConfirmsHostAbsent,
+  type HostLeaseSnapshot,
+  type SelectionFleetMembership,
+} from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   basePersistOptions,
   CURRENT_PERSIST_VERSION,
@@ -12,6 +16,9 @@ import {
 } from "@/lib/persist";
 import {
   accountPreferenceStorage,
+  desktopPreferencesBridged,
+  withPreferenceOperation,
+  withPreferenceBaseline,
   type PreferencePinChange,
 } from "@/lib/persist/preference-storage";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
@@ -165,56 +172,31 @@ export interface SurfacePinFleetView {
   readonly authorityAttached: boolean;
   /** `useHostLeases()` - one lease per fleet host, empty before attach. */
   readonly leases: readonly HostLeaseSnapshot[];
+  readonly membership?: SelectionFleetMembership | undefined;
 }
 
 /**
- * Whether a pin has been DEPOSED - the pinned host cannot serve this surface
- * right now, so resolution falls through to `effective` until it can again.
- *
- * This is the per-surface miniature of the app's preferred/effective pair, and
- * it derives from exactly the vocabulary the app-wide failover derives from:
- * the lease. Three rules, each load-bearing in a different direction.
- *
- * **Positive evidence only.** A `null` lease is not death - it is what every
- * host reads before the kernel attaches, and what a host outside the account's
- * fleet reads forever. Reading absence as death would re-point every pinned
- * surface to `effective` during every cold start, which is both the
- * false-Offline class this epic exists to delete and a silent discard of the
- * user's placement. Hence the `authorityAttached` and non-empty guards: they
- * are the same "absence of an answer is not an answer" rule the engine writes
- * as `clearPreferredOutsideFleet`'s empty-fleet guard.
- *
- * **`dead` only, never `!isUsableForSelection`.** That predicate is also false
- * for `restarting-expected`, and the difference is the whole point: the engine
- * HOLDS its effective host across an expected restart rather than dragging the
- * user onto a third machine for 15-30s. A pin is an incumbent, not a
- * candidate, so it holds too. "Auto switch just like the global host failover"
- * means the failover's behaviour, and the failover does not move here.
- *
- * **A host absent from a known fleet is gone, not merely quiet.** Leases are
- * enumerated from the fleet, and a deregistered host's lease VANISHES rather
- * than turning `dead("removed")` - that is the contract's design, with
- * `clearPreferredOutsideFleet` owning the selection consequence. Without this
- * arm a pin whose host was deregistered while its surface was unmounted would
- * be served on the next mount, addressing a machine that no longer exists,
- * until the prune effect caught up a render later.
- *
- * Known exposure, deliberately mirrored rather than fixed here: the fleet is
- * the ACCOUNT REGISTRY plus this machine's synthesized local id, so a host the
- * runtime directory can dial but the registry has not listed ("hasn't reported
- * to your account yet") reads as absent. `clearPreferredOutsideFleet` has the
- * same exposure for the preferred host and accepts it; diverging here would
- * give the two tiers different membership rules.
+ * A desktop pin needs a lease in the current account's fleet, even during
+ * discovery. The saved pin can outlive that lease. An expected restart keeps
+ * the incumbent pinned, and clients without membership retain their existing
+ * behavior before the authority first publishes leases.
  */
 export function isSurfacePinDeposed(
   pinnedHostId: string,
   fleet: SurfacePinFleetView,
 ): boolean {
-  if (!fleet.authorityAttached) return false;
-  if (fleet.leases.length === 0) return false;
-  const lease = fleet.leases.find((entry) => entry.hostId === pinnedHostId);
-  if (lease === undefined) return true;
-  return lease.status === "dead";
+  if (
+    fleet.membership === undefined &&
+    (!fleet.authorityAttached || fleet.leases.length === 0)
+  )
+    return false;
+  if (
+    !fleet.authorityAttached ||
+    fleet.membership?.hostIds.includes(pinnedHostId) === false
+  )
+    return true;
+  const lease = fleet.leases.find((lease) => lease.hostId === pinnedHostId);
+  return lease === undefined || lease.status === "dead";
 }
 
 /**
@@ -235,13 +217,22 @@ export function resolvedSurfaceHostId(
   return selection;
 }
 
-/**
- * Whether the fleet is known well enough to conclude a host has LEFT it.
- * The prune below and {@link isSurfacePinDeposed}'s absence arm must agree on
- * this, or a pin could resolve away without ever being cleared.
- */
+/** Whether fleet membership can establish that a saved pin should be pruned. */
 export function isSurfacePinFleetKnown(fleet: SurfacePinFleetView): boolean {
-  return fleet.authorityAttached && fleet.leases.length > 0;
+  return (
+    fleet.authorityAttached &&
+    (fleet.membership?.complete ?? fleet.leases.length > 0)
+  );
+}
+
+export function surfacePinFleetMissing(
+  fleet: SurfacePinFleetView,
+  hostId: string,
+): boolean {
+  if (!isSurfacePinFleetKnown(fleet)) return false;
+  if (fleet.membership !== undefined)
+    return fleetConfirmsHostAbsent(fleet.membership, hostId);
+  return !fleet.leases.some((lease) => lease.hostId === hostId);
 }
 
 export type FollowingSurfaceResetListener = (input: {
@@ -320,7 +311,7 @@ interface SurfaceHostSelectionStoreState {
    * host left the account for all of them at once.
    *
    * The CALLER owns the "is it really gone" question
-   * ({@link isSurfacePinFleetKnown}); this is the write.
+   * ({@link surfacePinFleetMissing}); this is the write.
    */
   readonly clearPinsForHost: (hostId: string) => void;
   readonly resetForTests: () => void;
@@ -406,6 +397,16 @@ function crossWindowSafeStorage(): PersistStorage<PersistedSurfaceSelections> {
     },
     setItem: (name, value) => {
       const own = value.state.selections;
+      if (desktopPreferencesBridged()) {
+        const before = JSON.stringify({
+          state: { selections: base },
+          version: value.version,
+        });
+        base = { ...own };
+        return withPreferenceBaseline(name, before, false, () =>
+          inner.setItem(name, value),
+        );
+      }
       // ONLY THE KEYS THIS INSTANCE ACTUALLY CHANGED are written; the rest of
       // `own` is stale hydrated state and must assert nothing.
       //
@@ -458,27 +459,44 @@ export const useSurfaceHostSelectionStore =
             if (existing === undefined) return;
             const next = { ...current };
             delete next[surfaceKey];
-            set({ selections: next });
+            withPreferenceOperation(
+              { kind: "pin-set", surfaceKey, hostId: null },
+              () => set({ selections: next }),
+            );
             return;
           }
           if (existing === selection) return;
-          set({ selections: { ...current, [surfaceKey]: selection } });
+          withPreferenceOperation(
+            { kind: "pin-set", surfaceKey, hostId: selection },
+            () => set({ selections: { ...current, [surfaceKey]: selection } }),
+          );
         },
         migrateSelection: (fromKey, toKey) => {
           if (fromKey === toKey) return;
           const current = get().selections;
           const moving = current[fromKey];
-          if (moving === undefined) return;
+          if (
+            moving === undefined ||
+            (desktopPreferencesBridged() && current[toKey] !== undefined)
+          )
+            return;
           const next = { ...current };
           delete next[fromKey];
           if (current[toKey] === undefined) next[toKey] = moving;
-          set({ selections: next });
+          withPreferenceOperation(
+            { kind: "pin-move", fromKey, toKey, hostId: moving },
+            () => set({ selections: next }),
+          );
         },
         latchOnFirstUse: (surfaceKey, resolvedHostId) => {
           if (resolvedHostId.length === 0) return;
           const current = get().selections;
           if (current[surfaceKey] !== undefined) return;
-          set({ selections: { ...current, [surfaceKey]: resolvedHostId } });
+          withPreferenceOperation(
+            { kind: "pin-latch", surfaceKey, hostId: resolvedHostId },
+            () =>
+              set({ selections: { ...current, [surfaceKey]: resolvedHostId } }),
+          );
         },
         clearPinsForHost: (hostId) => {
           if (hostId.length === 0) return;
@@ -496,7 +514,9 @@ export const useSurfaceHostSelectionStore =
           // No-op writes would notify every subscribed surface on every fleet
           // publish, which is most of them, most of the time.
           if (!removed) return;
-          set({ selections: next });
+          withPreferenceOperation({ kind: "pin-prune", hostId }, () =>
+            set({ selections: next }),
+          );
         },
         resetForTests: () => {
           set({ selections: {} });

@@ -111,6 +111,10 @@ class RecordingBridge {
   readonly fanOuts: FanOutCall[] = [];
   readonly sent: SentCall[] = [];
   readonly disposeFns: Array<() => void> = [];
+  departedPinHost: string | null = null;
+  pinHostAbsentFromCompleteFleet(hostId: string): boolean {
+    return hostId === this.departedPinHost;
+  }
   private readonly windows = new Map<number, string>();
 
   constructor(readonly authSession: DesktopAuthSession) {
@@ -656,6 +660,177 @@ describe("desktop state admissions", () => {
     } finally {
       globalThis.fetch = previous;
     }
+  });
+});
+
+describe("surface pin IPC", () => {
+  it.each([
+    {
+      cause: "prune after a sibling repins",
+      live: { slot: "replacement" },
+      departed: "removed",
+      operation: { kind: "pin-prune", hostId: "removed" },
+      expected: { slot: "replacement" },
+    },
+    {
+      cause: "prune after membership returns",
+      live: { slot: "removed" },
+      departed: null,
+      operation: { kind: "pin-prune", hostId: "removed" },
+      expected: { slot: "removed" },
+    },
+    {
+      cause: "prune after complete removal",
+      live: { slot: "removed" },
+      departed: "removed",
+      operation: { kind: "pin-prune", hostId: "removed" },
+      expected: {},
+    },
+    {
+      cause: "latch after a sibling fills the slot",
+      live: { slot: "replacement" },
+      departed: null,
+      operation: { kind: "pin-latch", surfaceKey: "slot", hostId: "removed" },
+      expected: { slot: "replacement" },
+    },
+    {
+      cause: "move after a sibling fills the destination",
+      live: { slot: "removed", destination: "replacement" },
+      departed: null,
+      operation: {
+        kind: "pin-move",
+        fromKey: "slot",
+        toKey: "destination",
+        hostId: "removed",
+      },
+      expected: { slot: "removed", destination: "replacement" },
+    },
+    {
+      cause: "move after a sibling changes the source",
+      live: { slot: "replacement" },
+      departed: null,
+      operation: {
+        kind: "pin-move",
+        fromKey: "slot",
+        toKey: "destination",
+        hostId: "removed",
+      },
+      expected: { slot: "replacement" },
+    },
+  ])(
+    "decides $cause against the live records",
+    async ({ live, departed, operation, expected }) => {
+      await withHarness(new FsControl(), async (harness) => {
+        const { bridge, session, accounts, service, directory } = harness;
+        session.set(signedIn(ACCOUNT_A, EMAIL_A));
+        await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-pruning-window");
+        await bindWindow(harness, CONTENTS_2, ACCOUNT_A, "bind-pinning-window");
+        const id = { key: PINS_KEY, accountId: ACCOUNT_A };
+        const admissionId = accounts.current().admissionId;
+        await invoke(bridge, RunnerHostInvoke.desktopStateSetItem, CONTENTS_1, {
+          requestId: "seed-pin",
+          admissionId,
+          id,
+          value: { version: 1, state: { selections: { slot: "removed" } } },
+        });
+        bridge.departedPinHost = "removed";
+        const queuedEdit = {
+          requestId: "late-pin-edit",
+          admissionId,
+          id,
+          clearRevision: 0,
+          value: { version: 1, state: { selections: {} } },
+          edit: {
+            version: 1,
+            fields: [],
+            operation,
+          },
+        };
+        await invoke(bridge, RunnerHostInvoke.desktopStateSetItem, CONTENTS_2, {
+          requestId: "sibling-pin",
+          admissionId,
+          id,
+          value: { version: 1, state: { selections: live } },
+        });
+        bridge.departedPinHost = departed;
+        await invoke(
+          bridge,
+          RunnerHostInvoke.desktopStateSetItem,
+          CONTENTS_1,
+          queuedEdit,
+        );
+        await service.flush();
+        const reopened = new DesktopStateService({
+          directory,
+          routes,
+          fs: createTrackedFs(new FsControl()),
+          clock: new FakeClock(START_MS),
+          logger: new RecordingLogger(),
+        });
+        const loaded = await reopened.loadAccount({
+          requestId: "reopen",
+          accountId: ACCOUNT_A,
+          importReport: EMPTY_SCAN,
+          emailImport: null,
+          admit: () => true,
+          stillAdmitted: () => true,
+        });
+        expect(loaded?.records[PINS_KEY]?.value?.state).toEqual({
+          selections: expected,
+        });
+      });
+    },
+  );
+  it("rechecks membership when a held prune finally applies", async () => {
+    await withHeldLedger(async (harness, recover) => {
+      const { bridge, session, accounts, service, directory } = harness;
+      session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-held-pin");
+      const id = { key: PINS_KEY, accountId: ACCOUNT_A };
+      const admissionId = accounts.current().admissionId;
+      const selections = { slot: "remote" };
+      await invoke(bridge, RunnerHostInvoke.desktopStateSetItem, CONTENTS_1, {
+        requestId: "held-pin",
+        admissionId,
+        id,
+        value: { version: 1, state: { selections } },
+      });
+      bridge.departedPinHost = "remote";
+      await expect(
+        invoke(bridge, RunnerHostInvoke.desktopStateSetItem, CONTENTS_1, {
+          requestId: "held-prune",
+          admissionId,
+          id,
+          clearRevision: 0,
+          value: { version: 1, state: { selections: {} } },
+          edit: {
+            version: 1,
+            fields: [],
+            operation: { kind: "pin-prune", hostId: "remote" },
+          },
+        }),
+      ).resolves.toMatchObject({ outcome: "held" });
+      bridge.departedPinHost = null;
+      recover();
+      await service.flush();
+
+      const reopened = new DesktopStateService({
+        directory,
+        routes,
+        fs: createTrackedFs(new FsControl()),
+        clock: new FakeClock(START_MS),
+        logger: new RecordingLogger(),
+      });
+      const loaded = await reopened.loadAccount({
+        requestId: "reopen-after-held-prune",
+        accountId: ACCOUNT_A,
+        importReport: EMPTY_SCAN,
+        emailImport: null,
+        admit: () => true,
+        stillAdmitted: () => true,
+      });
+      expect(loaded?.records[PINS_KEY]?.value?.state).toEqual({ selections });
+    });
   });
 });
 

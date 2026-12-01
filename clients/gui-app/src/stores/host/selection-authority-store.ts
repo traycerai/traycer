@@ -1,5 +1,8 @@
 import { create } from "zustand";
-import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import type {
+  HostLeaseSnapshot,
+  SelectionFleetMembership,
+} from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { SelectionKernelSnapshot } from "@traycer-clients/shared/host-selection/selection-evidence-kernel";
 
 /**
@@ -29,6 +32,7 @@ import type { SelectionKernelSnapshot } from "@traycer-clients/shared/host-selec
 export interface SelectionAuthorityStoreState {
   /** False until this window's kernel has attached (or after it detached). */
   readonly attached: boolean;
+  readonly fleetMembership: SelectionFleetMembership | undefined;
   readonly preferredHostId: string | null;
   /** Preferred, or the local host when preferred is null (M5), or null. */
   readonly targetHostId: string | null;
@@ -41,6 +45,7 @@ export interface SelectionAuthorityStoreState {
 
 const DETACHED = {
   attached: false,
+  fleetMembership: undefined,
   preferredHostId: null,
   targetHostId: null,
   effectiveHostId: null,
@@ -53,6 +58,7 @@ export const useSelectionAuthorityStore =
     applyKernelSnapshot: (snapshot) => {
       set({
         attached: snapshot.attached,
+        fleetMembership: snapshot.fleetMembership,
         preferredHostId: snapshot.preferredHostId,
         targetHostId: snapshot.targetHostId,
         effectiveHostId: snapshot.effectiveHostId,

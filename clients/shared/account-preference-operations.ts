@@ -11,6 +11,23 @@ const updatedAt = z.number();
 
 export const accountPreferenceOperationSchema = z.discriminatedUnion("kind", [
   z.strictObject({
+    kind: z.literal("pin-set"),
+    surfaceKey: z.string(),
+    hostId: hostId.nullable(),
+  }),
+  z.strictObject({
+    kind: z.literal("pin-latch"),
+    surfaceKey: z.string(),
+    hostId,
+  }),
+  z.strictObject({
+    kind: z.literal("pin-move"),
+    fromKey: z.string(),
+    toKey: z.string(),
+    hostId,
+  }),
+  z.strictObject({ kind: z.literal("pin-prune"), hostId }),
+  z.strictObject({
     kind: z.literal("run-global"),
     hostId,
     settings: chatRunSettingsSchema,
@@ -80,6 +97,7 @@ export type AccountPreferenceOperation = z.infer<
 export function accountPreferenceOperationRoute(
   operation: AccountPreferenceOperation,
 ): string {
+  if (operation.kind.startsWith("pin-")) return "surface-host-selection";
   if (operation.kind.startsWith("run-")) return "composer-run-settings";
   if (operation.kind.startsWith("harness-")) return "composer-harness-memory";
   return "worktree-intent-memory";

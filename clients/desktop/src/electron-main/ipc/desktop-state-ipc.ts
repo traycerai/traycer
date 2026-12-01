@@ -29,6 +29,7 @@ import type { FileTokenStore } from "../auth/file-token-store";
 
 /** The main-process services used by the desktop state invokes. */
 export interface DesktopStateIpcBridge {
+  pinHostAbsentFromCompleteFleet?(hostId: string): boolean;
   readonly authSession: Pick<
     DesktopAuthSession,
     "get" | "getProjection" | "fenceRemovedToken" | "recordCredentialEnd"
@@ -201,19 +202,22 @@ export function registerDesktopStateIpc(
     admission: { readonly admissionId: number | null },
   ): DesktopStateWrites => {
     const windowId = windowOf(event);
-    return service.admitting((id) => {
-      if (service.routeOf(id.key)?.scope !== "account") return;
-      if (
-        id.accountId === null ||
-        windowId === null ||
-        admission.admissionId === null ||
-        !accounts.canWrite(windowId, id.accountId, admission.admissionId)
-      ) {
-        throw new Error(
-          `window is not bound under this admission for ${id.key}`,
-        );
-      }
-    });
+    return service.admitting(
+      (id) => {
+        if (service.routeOf(id.key)?.scope !== "account") return;
+        if (
+          id.accountId === null ||
+          windowId === null ||
+          admission.admissionId === null ||
+          !accounts.canWrite(windowId, id.accountId, admission.admissionId)
+        ) {
+          throw new Error(
+            `window is not bound under this admission for ${id.key}`,
+          );
+        }
+      },
+      (hostId) => bridge.pinHostAbsentFromCompleteFleet?.(hostId) === true,
+    );
   };
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateAdmission, () =>

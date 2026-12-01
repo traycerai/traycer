@@ -630,6 +630,7 @@ export interface IpcHostController {
 }
 
 export interface RunnerIpcOptions {
+  readonly desktopState?: DesktopStateService;
   readonly sandboxArtifacts?: SandboxArtifactServer;
   readonly host: IpcHostLifecycle;
   readonly hostController: IpcHostController;
@@ -648,6 +649,7 @@ export interface RunnerIpcOptions {
 }
 
 export interface RunnerIpcRegistryOptions {
+  readonly desktopState?: DesktopStateService;
   readonly sandboxArtifacts?: SandboxArtifactServer;
   readonly host: IpcHostLifecycle;
   readonly hostController: IpcHostController;
@@ -690,6 +692,7 @@ interface FreshSnapshotWaiter {
  * the interface, it only passes serializable payloads.
  */
 export class RunnerIpcBridge {
+  pinHostAbsentFromCompleteFleet: (hostId: string) => boolean = () => false;
   readonly options: RunnerIpcBridgeOptions;
   readonly windowRegistry: IpcWindowRegistry;
   readonly ownership: IpcEpicWindowOwnership;

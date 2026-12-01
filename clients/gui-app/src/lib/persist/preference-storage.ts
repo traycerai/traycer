@@ -2581,7 +2581,16 @@ class DesktopPreferences implements PreferenceBackend {
     if (copy.inFlight.size > 0) return;
     const held = copy.held;
     copy.held = null;
-    if (held !== null) this.applyIfNewer(key, copy, held);
+    if (held === null) return;
+    if (
+      held.revision <= Math.max(copy.revision, this.snapshotRevision) &&
+      storeLabel(key) === "traycer-gui-app:surface-host-selection"
+    ) {
+      // Main can reject a guarded pin change without advancing the record.
+      this.rebase(key, copy);
+      return;
+    }
+    this.applyIfNewer(key, copy, held);
   }
 
   private applyIfNewer(

@@ -21,6 +21,7 @@ import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
  */
 import { app } from "electron";
 import {
+  fleetConfirmsHostAbsent,
   parseSelectionAttachRequest,
   parseSelectionAttachSeq,
   parseSelectionEvidenceReport,
@@ -110,6 +111,18 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
     readStatus: () => bridge.options.hostController.getStatus(),
     log: authorityLog,
   });
+  const desktopState = bridge.options.desktopState;
+  const preferredHostRetirementCutoff = (accountId: string): number | null =>
+    identity.current().identityKey === accountId
+      ? desktopState === undefined
+        ? 0
+        : desktopState.preferredHostRetirementCutoff(accountId)
+      : null;
+  const preferredStore = new DesktopPreferredHostStore(
+    resolvePreferredHostFilePath(),
+    authorityLog,
+  );
+  preferredStore.fenceByRetirement(preferredHostRetirementCutoff);
   const engine = new SelectionAuthorityEngineImpl({
     fleet,
     identity,
@@ -117,15 +130,27 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
       bridge.options.hostController,
     ),
     localOutage,
-    preferredStore: new DesktopPreferredHostStore(
-      resolvePreferredHostFilePath(),
-      authorityLog,
-    ),
+    preferredStore,
+    preferenceRetiredByCredentials: true,
+    preferredHostRetirementCutoff,
     clock: systemAuthorityClock,
     newIncarnationId: createIncrementingIncarnationIds(),
     log: authorityLog,
   });
 
+  if (desktopState !== undefined) {
+    bridge.disposeFns.push(
+      desktopState.onRetirementLifetimeChanged(() =>
+        engine.reloadPreferredHost(),
+      ),
+      desktopState.onChange((change) => {
+        if (change.kind === "ledger-ready") engine.reloadPreferredHost();
+      }),
+    );
+  }
+
+  bridge.pinHostAbsentFromCompleteFleet = (hostId) =>
+    fleetConfirmsHostAbsent(engine.snapshot().fleetMembership, hostId);
   registerAttachSeqSync(bridge, engine);
   registerInvokes(bridge, engine);
   registerFleetRefresh(bridge, fleet);
