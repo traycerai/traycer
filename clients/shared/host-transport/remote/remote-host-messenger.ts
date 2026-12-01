@@ -87,6 +87,10 @@ export class RemoteHostMessenger<
         new HostCapabilityMissingError(requiredLocalHostCapability, "", method),
       );
     }
+    const version =
+      callerContract === undefined
+        ? requiredHostMethodVersion
+        : { ...callerContract, requiredHostMethodVersion };
     return this.session.sendUnary(
       method,
       params,
@@ -95,9 +99,9 @@ export class RemoteHostMessenger<
       null,
       responseTimeoutMs,
       options.replayMustBeKeyed,
-      callerContract === undefined
-        ? requiredHostMethodVersion
-        : { ...callerContract, requiredHostMethodVersion },
+      options.beforeDispatch === undefined
+        ? version
+        : { version, beforeDispatch: options.beforeDispatch },
     );
   }
 }

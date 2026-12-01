@@ -1,5 +1,14 @@
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type {
+  HostClient,
+  HostRequestDispatchOptions,
+} from "@traycer-clients/shared/host-client/host-client";
 import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
+import {
+  hostRefusalOf,
+  isAdmittingAnswer,
+} from "@traycer-clients/shared/host-transport/host-door-state";
+import { HostUpdateRestartError } from "@traycer-clients/shared/host-transport/retrying-messenger";
+import { isCredentialRefusal } from "@traycer/protocol/host-transport/door-refusal";
 import { getNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   HostRpcError,
@@ -477,16 +486,34 @@ export function createLocalMaintenanceFallbackClient(input: {
     method: Method,
     params: RequestOfMethod<HostRpcRegistry, Method>,
     signal: AbortSignal | undefined,
-    delegate: () => Promise<ResponseOfMethod<HostRpcRegistry, Method>>,
+    dispatch: {
+      readonly request: () => Promise<
+        ResponseOfMethod<HostRpcRegistry, Method>
+      >;
+      readonly watchRestart?: () => boolean;
+    },
   ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> => {
     try {
-      return await delegate();
+      return await dispatch.request();
     } catch (error) {
       // A cancelled call is not a refusal — the caller stopped wanting the
       // answer, so re-issuing it over the bridge would resurrect work the
       // query layer just abandoned.
-      if (signal?.aborted === true) throw error;
+      if (signal?.aborted === true || error instanceof HostUpdateRestartError)
+        throw error;
       if (!shouldServe(method)) throw error;
+      if (dispatch.watchRestart?.() === true) {
+        if (error instanceof HostRpcError) {
+          const refusal = hostRefusalOf(error);
+          if (
+            error.code === "UNAUTHORIZED" ||
+            isAdmittingAnswer(error) ||
+            (refusal !== null && isCredentialRefusal(refusal))
+          )
+            throw error;
+        }
+        throw new HostUpdateRestartError(method, "update-restart");
+      }
       return serveRespectingSignal<Method>(method, params, signal);
     }
   };
@@ -544,9 +571,33 @@ export function createLocalMaintenanceFallbackClient(input: {
         ) =>
           shouldServe(method)
             ? serveFallbackRequest<Method>(serve, method, params)
-            : delegateThenServeIfAbsent(method, params, undefined, () =>
-                target.request(method, params),
-              );
+            : delegateThenServeIfAbsent(method, params, undefined, {
+                request: () => target.request(method, params),
+              });
+      }
+      if (property === "requestWithOptions") {
+        return async <Method extends keyof HostRpcRegistry & string>(
+          method: Method,
+          params: RequestOfMethod<HostRpcRegistry, Method>,
+          options: HostRequestDispatchOptions,
+        ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> => {
+          const dispatch = () =>
+            target.requestWithOptions(method, params, options);
+          const watchRestart = options.watchUpdateRestart;
+          if (method !== "host.update.install" || watchRestart === undefined) {
+            return dispatch();
+          }
+          if (!shouldServe(method)) {
+            return delegateThenServeIfAbsent(method, params, options.signal, {
+              request: dispatch,
+              watchRestart,
+            });
+          }
+          if (options.signal?.aborted !== true && watchRestart()) {
+            throw new HostUpdateRestartError(method, "update-restart");
+          }
+          return serveRespectingSignal<Method>(method, params, options.signal);
+        };
       }
       if (property === "requestWithSignal") {
         return <Method extends keyof HostRpcRegistry & string>(
@@ -556,9 +607,9 @@ export function createLocalMaintenanceFallbackClient(input: {
         ) =>
           shouldServe(method)
             ? serveRespectingSignal<Method>(method, params, signal)
-            : delegateThenServeIfAbsent(method, params, signal, () =>
-                target.requestWithSignal(method, params, signal),
-              );
+            : delegateThenServeIfAbsent(method, params, signal, {
+                request: () => target.requestWithSignal(method, params, signal),
+              });
       }
       if (property === "requestWithResponseTimeout") {
         // None of the intercepted four is a long-poll method today; this is
@@ -571,13 +622,14 @@ export function createLocalMaintenanceFallbackClient(input: {
         ) =>
           shouldServe(method)
             ? serveFallbackRequest<Method>(serve, method, params)
-            : delegateThenServeIfAbsent(method, params, undefined, () =>
-                target.requestWithResponseTimeout(
-                  method,
-                  params,
-                  responseTimeoutMs,
-                ),
-              );
+            : delegateThenServeIfAbsent(method, params, undefined, {
+                request: () =>
+                  target.requestWithResponseTimeout(
+                    method,
+                    params,
+                    responseTimeoutMs,
+                  ),
+              });
       }
       // Same fall-through discipline as `createPinnedRequester`: everything
       // else binds to the wrapped client, which owns identity, context and

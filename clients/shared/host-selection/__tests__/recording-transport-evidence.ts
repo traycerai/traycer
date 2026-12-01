@@ -2,6 +2,7 @@ import type {
   SelectionIncompatibility,
   SelectionTransportKind,
 } from "../selection-authority-contract";
+import type { HostRestartCause } from "@traycer/protocol/framework/ws-protocol";
 import type { TransportEvidenceReporter } from "../transport-evidence";
 
 export type RecordedTransportEvidence =
@@ -63,6 +64,7 @@ export type RecordedTransportEvidence =
       readonly hostId: string;
       readonly tombstoneId: string;
       readonly expiresAt: number | null;
+      readonly cause?: HostRestartCause;
     };
 
 /** Recording {@link TransportEvidenceReporter} for producer-suite tests. */
@@ -197,12 +199,14 @@ export class RecordingTransportEvidence implements TransportEvidenceReporter {
     hostId: string,
     tombstoneId: string,
     expiresAt: number | null,
+    cause: HostRestartCause | undefined,
   ): void {
     this.events.push({
       kind: "restartIntent",
       hostId,
       tombstoneId,
       expiresAt,
+      ...(cause === undefined ? {} : { cause }),
     });
   }
 }

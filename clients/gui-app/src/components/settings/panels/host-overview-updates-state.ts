@@ -14,6 +14,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 import { toast } from "sonner";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { HostUpdateRestartError } from "@traycer-clients/shared/host-transport/retrying-messenger";
+import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 import {
   baseDispatchAckReason,
   dispatchAckReasonClosedStaleAttempt,
@@ -329,12 +331,28 @@ export function useHostOverviewUpdates(input: {
     onSettled: (() => void) | null,
   ): void => {
     setForceRefusal(null);
+    const watchRestart =
+      input.hostId === null
+        ? undefined
+        : transportEvidenceRelay.watchUpdateRestart(input.hostId);
+    if (watchRestart?.() === true) {
+      showAlreadyUpdating(hostName);
+      onSettled?.();
+      return;
+    }
     if (!storeFloor.prepareInstall(version, acceptStoreFormatLoss)) {
       onSettled?.();
       return;
     }
     installMutation.mutate(
-      { version, force, acceptStoreFormatLoss },
+      {
+        version,
+        force,
+        acceptStoreFormatLoss,
+        ...(watchRestart === undefined
+          ? {}
+          : { watchUpdateRestart: watchRestart }),
+      },
       {
         onSettled: () => onSettled?.(),
         // MOUNTED UI state only. The `host.status` invalidation this
@@ -377,8 +395,18 @@ export function useHostOverviewUpdates(input: {
         // (`deferred`, `busy`) arrives as a plain `RPC_ERROR` whose message IS
         // the reason - a host started in a terminal, say - and the bare
         // fallback sentence would drop it.
-        onError: (error) =>
-          toastFromHostErrorWithDetail(error, "Couldn't start the update."),
+        onError: (error) => {
+          if (
+            error instanceof HostUpdateRestartError ||
+            (error.requestId === "client-unavailable" &&
+              watchRestart?.() === true)
+          ) {
+            setInstallFailure(null);
+            showAlreadyUpdating(hostName);
+            return;
+          }
+          toastFromHostErrorWithDetail(error, "Couldn't start the update.");
+        },
       },
     );
   };
@@ -988,11 +1016,23 @@ function useBoundUpdateDispatches(input: {
     variables: BoundDispatchInput,
   ): void => {
     input.beforeDispatch();
+    const watchRestart =
+      input.hostId === null
+        ? undefined
+        : transportEvidenceRelay.watchUpdateRestart(input.hostId);
+    if (watchRestart?.() === true) {
+      showAlreadyUpdating(input.hostName);
+      variables.onSettled();
+      return;
+    }
     mutation.mutate(
       {
         attemptId: variables.attemptId,
         force: variables.force,
         expected: variables.expected,
+        ...(watchRestart === undefined
+          ? {}
+          : { watchUpdateRestart: watchRestart }),
       },
       {
         onSettled: () => variables.onSettled(),
@@ -1004,8 +1044,18 @@ function useBoundUpdateDispatches(input: {
             onAccepted: input.onAccepted,
           });
         },
-        onError: (error) =>
-          toastFromHostError(error, "Couldn't start the update."),
+        onError: (error) => {
+          if (
+            error instanceof HostUpdateRestartError ||
+            (error.requestId === "client-unavailable" &&
+              watchRestart?.() === true)
+          ) {
+            input.onAccepted();
+            showAlreadyUpdating(input.hostName);
+            return;
+          }
+          toastFromHostError(error, "Couldn't start the update.");
+        },
       },
     );
   };
@@ -1903,6 +1953,10 @@ function stickyDegradeFor(
   return null;
 }
 
+function showAlreadyUpdating(hostName: string): void {
+  toast.info(`${hostName} is already installing an update.`);
+}
+
 function handleInstallOutcome(input: {
   readonly outcome:
     | "accepted"
@@ -1941,7 +1995,7 @@ function handleInstallOutcome(input: {
     // This arm is what a second window, a direct CLI caller, or a click inside
     // that blind gap gets told.
     input.onAccepted();
-    toast.info(`${input.hostName} is already installing an update.`);
+    showAlreadyUpdating(input.hostName);
     return;
   }
   if (input.outcome === "dispatch-indeterminate") {
@@ -2163,7 +2217,7 @@ function handleBoundDispatchOutcome(input: {
   }
   if (input.response.outcome === "already-updating") {
     input.onAccepted();
-    toast.info(`${hostName} is already installing an update.`);
+    showAlreadyUpdating(hostName);
     return;
   }
   if (input.response.outcome === "dispatch-indeterminate") {

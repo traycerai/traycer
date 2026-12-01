@@ -91,6 +91,16 @@ import type {
   StoredCliInstallManifest,
 } from "@traycer/protocol/config/installation-records";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type {
+  HostRequestOptions,
+  IHostMessenger,
+  RequestOfMethod,
+  ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  createDoorAwareRetryingMessenger,
+  NO_RETRY_TRANSPORT_POLICY,
+} from "@traycer-clients/shared/host-transport/retrying-messenger";
 import {
   recordNegotiatedHostManifest,
   recordNegotiatedHostMethods as recordNegotiatedHostMethodsByName,
@@ -98,6 +108,7 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ManifestMethodEntry } from "@traycer/protocol/framework/index";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import type { HostRpcRegistry } from "@/lib/host";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import {
@@ -115,6 +126,9 @@ import {
   type OverviewHostFixture,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { hostQueryEntryKey } from "@/hooks/host/use-host-query";
+import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   useHostOverviewUpdates,
   type HostOverviewUpdatesState,
@@ -4432,5 +4446,127 @@ describe("Overview updates — record-leg liveness and entry-level floor gates",
     });
     await waitFor(() => expect(checks).toBeGreaterThan(checksBeforeRecheck));
     await screen.findByTestId("host-overview-operation-force-update");
+  });
+});
+
+interface HeldInstallDispatch {
+  readonly promise: Promise<void>;
+  readonly entered: Promise<void>;
+  markEntered(): void;
+  release(): void;
+}
+
+function heldInstallDispatch(): HeldInstallDispatch {
+  let releasePromise = (): void => undefined;
+  let signalEntered = (): void => undefined;
+  const promise = new Promise<void>((resolve) => {
+    releasePromise = resolve;
+  });
+  const entered = new Promise<void>((resolve) => {
+    signalEntered = resolve;
+  });
+  return {
+    promise,
+    entered,
+    markEntered: signalEntered,
+    release: releasePromise,
+  };
+}
+
+function holdInstallAtReadyGate(
+  inner: IHostMessenger<HostRpcRegistry>,
+  gate: HeldInstallDispatch,
+): IHostMessenger<HostRpcRegistry> {
+  const request = async <Method extends keyof HostRpcRegistry & string>(
+    method: Method,
+    params: RequestOfMethod<HostRpcRegistry, Method>,
+    options: HostRequestOptions,
+  ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> => {
+    if (method === "host.update.install") {
+      gate.markEntered();
+      await gate.promise;
+    }
+    options.beforeDispatch?.(`held-${method}`);
+    return inner.request(method, params, options);
+  };
+  return {
+    request,
+    requestWithResponseTimeout: (
+      method,
+      params,
+      responseTimeoutMs,
+      options,
+    ) => {
+      void responseTimeoutMs;
+      return request(method, params, options);
+    },
+  };
+}
+
+describe("HostOverviewPanel — an update restart that races an Install click", () => {
+  it("shows the existing busy sentence and skips the install RPC when the typed restart arrives first", async () => {
+    const hostId = "update-pick-install-toast";
+    const installCalls: unknown[] = [];
+    const readyGate = heldInstallDispatch();
+    const fixture = buildOverviewHostFixture({
+      hostId,
+      isLocalMachine: true,
+      overrideHandlers: {
+        "host.update.install": (request) => {
+          installCalls.push(request);
+          return { outcome: "accepted" as const, attemptId: "install-1" };
+        },
+      },
+      wrapMessenger: (messenger) =>
+        createDoorAwareRetryingMessenger(
+          holdInstallAtReadyGate(messenger, readyGate),
+          NO_RETRY_TRANSPORT_POLICY,
+          () => false,
+        ),
+    });
+    recordNegotiatedHostMethods(hostId, ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom(hostId, fixture);
+    const queryClient = newQueryClient();
+    queryClient.setQueryData(
+      hostQueryEntryKey({
+        hostId,
+        effectiveHostId: useSelectionAuthorityStore.getState().effectiveHostId,
+        method: "host.update.check",
+        params: {},
+        cacheKeyIdentity: undefined,
+      }),
+      {
+        outcome: "ok" as const,
+        effectiveIncludePreReleases: false,
+        includePreReleasesSource: "stable-default" as const,
+        manifest: multiVersionManifest(["1.6.0"]),
+      },
+    );
+    vi.mocked(toast.info).mockClear();
+    vi.mocked(toast.error).mockClear();
+    render(panelElement(queryClient));
+    await selectHostOverviewTab("updates");
+    const install = await screen.findByRole("button", {
+      name: "Install 1.6.0",
+    });
+
+    fireEvent.click(install);
+    await readyGate.entered;
+    transportEvidenceRelay.reportRestartIntent(
+      hostId,
+      "install-click-update-restart",
+      null,
+      "update",
+    );
+    readyGate.release();
+
+    await waitFor(() => {
+      expect(toast.info).toHaveBeenCalledWith(
+        `${hostId} is already installing an update.`,
+      );
+    });
+    expect(installCalls).toEqual([]);
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });

@@ -1,4 +1,8 @@
 import {
+  HOST_RESTARTING_FATAL_CODE,
+  type HostRestartCause,
+} from "../../framework/ws-protocol";
+import {
   CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
   CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1,
   checkCompatibility,
@@ -428,6 +432,7 @@ export interface RemoteSessionEvidence<
     hostId: string,
     tombstoneId: string,
     expiresAt: number | null,
+    cause: HostRestartCause | undefined,
   ): void;
 }
 
@@ -641,6 +646,7 @@ interface BoundSessionEvidence {
     hostId: string,
     tombstoneId: string,
     expiresAt: number | null,
+    cause: HostRestartCause | undefined,
   ): void;
 }
 
@@ -665,8 +671,8 @@ function bindSessionEvidence<Kind extends RemoteSessionTransportKind>(
       evidence.reportHostAbsenceEnded(hostId, parkId, kind),
     dialIndeterminate: (hostId, attemptId) =>
       evidence.reportDialIndeterminate(hostId, attemptId, kind),
-    restartIntent: (hostId, tombstoneId, expiresAt) =>
-      evidence.reportRestartIntent(hostId, tombstoneId, expiresAt),
+    restartIntent: (hostId, tombstoneId, expiresAt, cause) =>
+      evidence.reportRestartIntent(hostId, tombstoneId, expiresAt, cause),
   };
 }
 
@@ -940,6 +946,7 @@ interface PendingUnary {
   readonly onWireRequest: unknown;
   /** This connection promised replay-by-key, so an unheard result may retry. */
   readonly replaySafe: boolean;
+  readonly beforeDispatch: ((requestId: string) => void) | undefined;
   readonly resolve: (result: unknown) => void;
   readonly reject: (error: HostRpcError) => void;
   timer: TimerHandle | null;
@@ -1832,11 +1839,16 @@ export class RemoteSession<
     replayMustBeKeyed: boolean,
     versionSelection: UnaryRequestVersionSelection,
   ): Promise<unknown> {
-    const selectedCaller =
-      versionSelection !== null && "callerVersion" in versionSelection;
+    const guarded =
+      versionSelection !== null && "beforeDispatch" in versionSelection;
+    const beforeDispatch = guarded
+      ? versionSelection.beforeDispatch
+      : undefined;
+    const selected = guarded ? versionSelection.version : versionSelection;
+    const selectedCaller = selected !== null && "callerVersion" in selected;
     const requiredHostMethodVersion = selectedCaller
-      ? versionSelection.requiredHostMethodVersion
-      : versionSelection;
+      ? selected.requiredHostMethodVersion
+      : selected;
     this.start();
     const requestId = this.options.requestId();
     if (abortSignal !== null && abortSignal.aborted) {
@@ -1906,6 +1918,7 @@ export class RemoteSession<
       // expected back, and the call stays unsealed if it is not.
       return Promise.reject(this.hostDetachedRejection(requestId, method));
     }
+    beforeDispatch?.(requestId);
     const hostManifest = connection.hostManifest;
     if (hostManifest === null) {
       return Promise.reject(
@@ -1945,11 +1958,11 @@ export class RemoteSession<
     }
 
     const clientCanonical = selectedCaller
-      ? versionSelection.callerVersion
+      ? selected.callerVersion
       : this.clientRpcMerged[method];
     const hostCanonical = selectUnaryPeerVersion(
       connection.hostRpcMerged?.[method],
-      selectedCaller ? versionSelection : undefined,
+      selectedCaller ? selected : undefined,
       method,
       requestId,
     );
@@ -1979,6 +1992,7 @@ export class RemoteSession<
         responseTimeoutMs,
         idempotencyKey,
         replayMustBeKeyed,
+        beforeDispatch,
       );
     }
 
@@ -1994,6 +2008,7 @@ export class RemoteSession<
       responseTimeoutMs,
       idempotencyKey,
       replayMustBeKeyed,
+      beforeDispatch,
     );
     noteHostUpdateIdleCapability(
       method,
@@ -2187,6 +2202,7 @@ export class RemoteSession<
     responseTimeoutMs: number | undefined,
     idempotencyKey: string | null,
     replayMustBeKeyed: boolean,
+    beforeDispatch: ((requestId: string) => void) | undefined,
   ): Promise<unknown> {
     const refusal = connection.refusedMethods.get(method);
     if (refusal !== undefined) {
@@ -2281,6 +2297,7 @@ export class RemoteSession<
           methodRegistry,
           onWireRequest: prepared.onWirePayload,
           replaySafe,
+          beforeDispatch,
           resolve,
           reject,
           timer,
@@ -3822,6 +3839,7 @@ export class RemoteSession<
     responseTimeoutMs: number | undefined,
     idempotencyKey: string | null,
     replayMustBeKeyed: boolean,
+    beforeDispatch: ((requestId: string) => void) | undefined,
   ): Promise<unknown> {
     return resolveUnavailableMethodDegrade({
       registry: this.options.rpcRegistry,
@@ -3857,6 +3875,7 @@ export class RemoteSession<
           // replay: a degrade must not become the unkeyed dispatch the
           // direct path just refused.
           replayMustBeKeyed,
+          beforeDispatch,
         ),
     });
   }
@@ -6937,6 +6956,23 @@ export class RemoteSession<
     if (connection === null) {
       return;
     }
+    const pending = this.pendingUnary.get(frame.streamId);
+    if (
+      pending !== undefined &&
+      !pending.sealed &&
+      pending.beforeDispatch !== undefined
+    ) {
+      try {
+        pending.beforeDispatch(pending.requestId);
+      } catch (cause) {
+        this.takeUnsentBearer(connection, frame);
+        this.rejectUnary(
+          frame.streamId,
+          asHostRpcError(cause, pending.requestId, pending.method),
+        );
+        return;
+      }
+    }
     // Taken here: once written, a frame is resent only from the ledger, whose
     // bytes carry the bearer themselves.
     const carried = this.takeUnsentBearer(connection, frame);
@@ -6961,7 +6997,6 @@ export class RemoteSession<
     // the scheduler runs one write at a time, so ring order is wire order, and
     // a write that fails below leaves the frame in the gap rather than nowhere.
     connection.ledger.append(plaintext);
-    const pending = this.pendingUnary.get(frame.streamId);
     if (pending !== undefined) {
       pending.sealed = true;
     }
@@ -7502,6 +7537,10 @@ export class RemoteSession<
       this.options.hostId,
       restartIntent.tombstoneId,
       restartIntent.expiresAt,
+      details.code === HOST_RESTARTING_FATAL_CODE &&
+        !isCredentialRefusal(details)
+        ? restartIntent.cause
+        : undefined,
     );
   }
 

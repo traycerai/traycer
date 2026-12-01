@@ -68,6 +68,13 @@ export interface UnaryCallerContract<
 }
 
 export type UnaryRequestVersionSelection =
+  | UnaryVersionSelection
+  | {
+      readonly version: UnaryVersionSelection;
+      readonly beforeDispatch: (requestId: string) => void;
+    };
+
+type UnaryVersionSelection =
   | RequiredHostMethodVersion
   | (UnaryCallerContract & {
       readonly requiredHostMethodVersion: RequiredHostMethodVersion | null;

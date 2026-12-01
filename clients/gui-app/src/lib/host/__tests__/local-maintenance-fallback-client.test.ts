@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
+import { TransportEvidenceRelay } from "@traycer-clients/shared/host-selection/transport-evidence";
+import { HostUpdateRestartError } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   recordNegotiatedHostMethods,
@@ -790,6 +792,41 @@ describe("createLocalMaintenanceFallbackClient", () => {
     expect(install).toEqual({ outcome: "accepted", attemptId: null });
     expect(served.management.installVersion).not.toHaveBeenCalled();
     expect(served.management.getHostControllerStatus).not.toHaveBeenCalled();
+  });
+
+  it("does not send a guarded pick through IPC after its host reports an update restart", async () => {
+    const relay = new TransportEvidenceRelay();
+    const served = servingManagement();
+    const { client, rpcCalls } = decorateThrowing(
+      LOCAL_HOST_ID,
+      served.management,
+      LOCAL_HOST_ID,
+      () => {
+        handshakeAbsent(LOCAL_HOST_ID);
+        relay.reportRestartIntent(
+          LOCAL_HOST_ID,
+          "committed-update",
+          null,
+          "update",
+        );
+      },
+    );
+
+    await expect(
+      client.requestWithOptions(
+        "host.update.install",
+        { version: "1.2.0", force: false, acceptStoreFormatLoss: false },
+        {
+          idempotencyKey: null,
+          responseTimeoutMs: null,
+          requiredHostMethodVersion: null,
+          signal: undefined,
+          watchUpdateRestart: relay.watchUpdateRestart(LOCAL_HOST_ID),
+        },
+      ),
+    ).rejects.toBeInstanceOf(HostUpdateRestartError);
+    expect(rpcCalls).toEqual(["host.update.install"]);
+    expect(served.installCalls).toEqual([]);
   });
 
   it("delegates when the wrapped client's active host is not the local host, even on handshake-false", async () => {

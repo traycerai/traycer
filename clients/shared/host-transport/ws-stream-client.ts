@@ -1,4 +1,7 @@
-import { schemaVersionSchema } from "@traycer/protocol/framework/ws-protocol";
+import {
+  HOST_RESTARTING_FATAL_CODE,
+  schemaVersionSchema,
+} from "@traycer/protocol/framework/ws-protocol";
 import type { HostTransportEndpoint } from "./host-messenger";
 import {
   LocalOpenAuth,
@@ -2903,12 +2906,39 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
   private handleMessage(event: StreamWebSocketMessageEvent): void {
     // Every frame from an instance of the host that is no longer the one
     // observed ends here, before any dispatch: it marks, plans and spends
-    // nothing, and reaches no door, manifest, announcement, availability edge,
-    // credential report or consumer. Its socket is lost like any other, with
+    // nothing for the successor. A committed update is still evidence for a
+    // pick outstanding on this very instance. The socket is lost as usual, with
     // that loss's status and pacing, and the next dial asks the instance now
     // observed with no plan inherited.
     const owner = this.socketOwner;
     if (owner !== null && !this.config.hosts.isCurrent(owner)) {
+      const evidence = this.config.evidence;
+      if (
+        this.openAcknowledged &&
+        event.type === "text" &&
+        evidence.reportReplacedLocalUpdateRestart !== undefined
+      ) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(event.data);
+        } catch {
+          parsed = null;
+        }
+        const fatal = hostStreamFatalErrorFrameSchema.safeParse(parsed);
+        if (fatal.success) {
+          const { details } = fatal.data;
+          if (
+            details.code === HOST_RESTARTING_FATAL_CODE &&
+            details.restartIntent?.cause === "update" &&
+            !isCredentialRefusal(details)
+          ) {
+            evidence.reportReplacedLocalUpdateRestart(
+              owner,
+              details.restartIntent.tombstoneId,
+            );
+          }
+        }
+      }
       this.teardownSocket(1000, "earlier-host-instance");
       this.onTransportDrop();
       return;
@@ -3378,7 +3408,16 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     streamSessionSeq += 1;
     const sessionId = `local-stream:s${streamSessionSeq}`;
     this.announcedSession = { hostId, sessionId };
-    this.config.evidence.sessionEstablished(hostId, sessionId, "local-ws");
+    const evidence = this.config.evidence;
+    if (evidence.pendingSessionEstablished === undefined) {
+      evidence.sessionEstablished(hostId, sessionId, "local-ws");
+    } else {
+      evidence.pendingSessionEstablished(hostId, sessionId, "local-ws");
+      evidence.restartHostAdmitted?.(
+        hostId,
+        this.socketOwner?.observed ?? null,
+      );
+    }
   }
 
   /**
@@ -3539,10 +3578,26 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       // lease, and a fatal this early means nothing was serving anyway.
       return;
     }
-    this.config.evidence.reportRestartIntent(
+    const cause =
+      details.code === HOST_RESTARTING_FATAL_CODE &&
+      !isCredentialRefusal(details)
+        ? restartIntent.cause
+        : undefined;
+    const evidence = this.config.evidence;
+    if (cause === "update" && evidence.reportLocalRestartIntent !== undefined) {
+      evidence.reportLocalRestartIntent(
+        hostId,
+        restartIntent.tombstoneId,
+        restartIntent.expiresAt,
+        this.socketOwner?.observed ?? null,
+      );
+      return;
+    }
+    evidence.reportRestartIntent(
       hostId,
       restartIntent.tombstoneId,
       restartIntent.expiresAt,
+      cause,
     );
   }
 

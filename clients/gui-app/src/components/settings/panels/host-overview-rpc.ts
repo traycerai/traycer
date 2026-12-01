@@ -10,6 +10,7 @@ import {
   type HostRpcError,
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import { HostUpdateRestartError } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import type {
   HostDoctorResponse,
   HostGetInstallationInfoResponse,
@@ -619,6 +620,10 @@ export function useHostServiceDeregister(
   });
 }
 
+type UpdateInstallVariables = HostUpdateInstallRequestV13 & {
+  readonly watchUpdateRestart?: () => boolean;
+};
+
 /**
  * `host.update.install` — start the CLI-owned, detached update swap.
  *
@@ -648,7 +653,7 @@ export function useHostUpdateInstall(
 ): UseMutationResult<
   HostUpdateInstallResponseV13,
   HostRpcError,
-  HostUpdateInstallRequestV13,
+  UpdateInstallVariables,
   HostUpdateDispatchContext
 > {
   const queryClient = useQueryClient();
@@ -656,10 +661,11 @@ export function useHostUpdateInstall(
     HostRpcRegistry,
     "host.update.install",
     HostUpdateDispatchContext,
-    HostUpdateInstallRequestV13
+    UpdateInstallVariables
   >({
     client,
     method: "host.update.install",
+    watchUpdateRestartFor: (variables) => variables.watchUpdateRestart,
     mapVariables: (variables) => ({
       version: variables.version,
       force: variables.force,
@@ -735,6 +741,12 @@ export function useHostUpdateInstall(
         // observation corrects the page within one poll. Here the socket is
         // down — the reason register's arm invalidates with
         // `refetchType: "none"` — and no observation is coming.
+        if (error instanceof HostUpdateRestartError) {
+          settleUpdateDispatch(queryClient, context, {
+            kind: "already-updating",
+          });
+          return;
+        }
         if (error instanceof HostTransportFailureError) return;
         useHostServiceWriteLatchStore
           .getState()
@@ -774,6 +786,7 @@ export function useHostUpdateActivate(
   >({
     client,
     method: "host.update.activate",
+    watchUpdateRestartFor: (variables) => variables.watchUpdateRestart,
     mapVariables: (variables) => ({
       attemptId: variables.attemptId,
       force: variables.force,
@@ -811,6 +824,7 @@ export function useHostUpdateContinue(
   >({
     client,
     method: "host.update.continue",
+    watchUpdateRestartFor: (variables) => variables.watchUpdateRestart,
     mapVariables: (variables) => ({
       attemptId: variables.attemptId,
       force: variables.force,
@@ -874,6 +888,12 @@ function boundDispatchOptions(
       // observation corrects the page within one poll. Here the socket is
       // down — the reason register's arm invalidates with
       // `refetchType: "none"` — and no observation is coming.
+      if (error instanceof HostUpdateRestartError) {
+        settleUpdateDispatch(queryClient, context, {
+          kind: "already-updating",
+        });
+        return;
+      }
       if (error instanceof HostTransportFailureError) return;
       useHostServiceWriteLatchStore
         .getState()
@@ -884,6 +904,7 @@ function boundDispatchOptions(
 
 /** The request both bound methods take, as the page's callers express it. */
 export interface BoundDispatchVariables {
+  readonly watchUpdateRestart?: () => boolean;
   readonly attemptId: string;
   readonly force: boolean;
   /**

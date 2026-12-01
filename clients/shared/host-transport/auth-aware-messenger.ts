@@ -20,6 +20,7 @@ import {
   type ResponseOfMethod,
 } from "./host-messenger";
 import {
+  HostUpdateRestartError,
   withEarlierAttemptDispatch,
   withEpisodeDispatch,
 } from "./retrying-messenger";
@@ -233,6 +234,7 @@ export function createAuthAwareMessenger<Registry extends VersionedRpcRegistry>(
       try {
         return await answered();
       } catch (retryCause) {
+        if (retryCause instanceof HostUpdateRestartError) throw cause;
         await reportRefusedAgain(auth, authority, retryCause);
         throw withEarlierAttemptDispatch(retryCause, method, sentEarlier);
       }

@@ -1498,6 +1498,7 @@ describe("WsStreamClient", () => {
           restartIntent: {
             tombstoneId: "tombstone-d1",
             expiresAt: 1_700_000_000_000,
+            cause: "update",
           },
         },
       });
@@ -1507,6 +1508,7 @@ describe("WsStreamClient", () => {
       expect(tombstones[0].hostId).toBe(mockLocalHostEntry.hostId);
       expect(tombstones[0].tombstoneId).toBe("tombstone-d1");
       expect(tombstones[0].expiresAt).toBe(1_700_000_000_000);
+      expect(tombstones[0].cause).toBe("update");
       expect(sawClosed).toBe(false);
 
       // Retryable, so the transport reconnects rather than going terminal -

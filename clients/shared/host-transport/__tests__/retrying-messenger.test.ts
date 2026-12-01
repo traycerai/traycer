@@ -5,6 +5,11 @@ import {
   defineVersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
 import {
+  HOST_RESTARTING_FATAL_CODE,
+  type FatalErrorDetails,
+  type HostRestartCause,
+} from "@traycer/protocol/framework/ws-protocol";
+import {
   HostAuthoritySupersededError,
   HostMethodVersionUnsatisfiedError,
   HostRequestAbortedError,
@@ -18,11 +23,14 @@ import {
 import {
   createDoorAwareRetryingMessenger,
   createRetryingMessenger,
+  HostUpdateRestartError,
   NO_RETRY_TRANSPORT_POLICY,
   RetryEpisodeOutcomeUnknownError,
   type TransportRetryPolicy,
 } from "../retrying-messenger";
 import { jitteredBackoffFor } from "../backoff";
+import { asHostAnswer } from "../host-door-state";
+import { TransportEvidenceRelay } from "../../host-selection/transport-evidence";
 
 const echoV10 = defineRpcContract({
   method: "host.echo",
@@ -31,11 +39,61 @@ const echoV10 = defineRpcContract({
   responseSchema: z.object({ echoed: z.string() }),
 });
 
+const updateResponseSchema = z.object({
+  outcome: z.enum(["accepted", "already-updating"]),
+});
+const updateRequestSchema = z.object({ message: z.string() });
+const updateInstallV10 = defineRpcContract({
+  method: "host.update.install",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: updateRequestSchema,
+  responseSchema: updateResponseSchema,
+});
+const updateContinueV10 = defineRpcContract({
+  method: "host.update.continue",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: updateRequestSchema,
+  responseSchema: updateResponseSchema,
+});
+const updateActivateV10 = defineRpcContract({
+  method: "host.update.activate",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: updateRequestSchema,
+  responseSchema: updateResponseSchema,
+});
+
 const testRegistry = defineVersionedRpcRegistry({
   "host.echo": {
     1: {
       latestMinor: 0,
       versions: { 0: { contract: echoV10, upgradeFromPreviousVersion: null } },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.update.install": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: updateInstallV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.update.continue": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: updateContinueV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.update.activate": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: updateActivateV10, upgradeFromPreviousVersion: null },
+      },
       downgradePathsFromLatest: {},
     },
   },
@@ -117,11 +175,22 @@ function fakeInner(
         return Promise.resolve({ echoed: params.message.toUpperCase() });
       },
     );
+  const requestWithResponseTimeout = vi
+    .fn()
+    .mockImplementation(
+      (
+        method: string,
+        params: { message: string },
+        responseTimeoutMs: number,
+        options: HostRequestOptions,
+      ) => {
+        void responseTimeoutMs;
+        return request(method, params, options);
+      },
+    );
   const messenger: IHostMessenger<typeof testRegistry> = {
     request,
-    // The retry wrapper drives both paths through the same `runWithRetries`,
-    // so the long-poll variant shares this mock (and its call counter).
-    requestWithResponseTimeout: request,
+    requestWithResponseTimeout,
   };
   return {
     messenger,
@@ -688,5 +757,469 @@ describe("createRetryingMessenger", () => {
       jitteredBackoffFor(0, 100, 1_000, random),
       jitteredBackoffFor(1, 100, 1_000, random),
     ]);
+  });
+});
+
+type UpdateMethod =
+  | "host.update.install"
+  | "host.update.continue"
+  | "host.update.activate";
+
+interface HeldEvent {
+  readonly promise: Promise<void>;
+  readonly entered: Promise<void>;
+  markEntered(): void;
+  release(): void;
+}
+
+function heldEvent(): HeldEvent {
+  let releasePromise = (): void => undefined;
+  let signalEntered = (): void => undefined;
+  const promise = new Promise<void>((resolve) => {
+    releasePromise = resolve;
+  });
+  const entered = new Promise<void>((resolve) => {
+    signalEntered = resolve;
+  });
+  return {
+    promise,
+    entered,
+    markEntered: signalEntered,
+    release: releasePromise,
+  };
+}
+
+function releasedEvent(): HeldEvent {
+  const event = heldEvent();
+  event.release();
+  return event;
+}
+
+function fakeUpdateInner(
+  outcomes: ReadonlyArray<HostRpcError>,
+  ready: HeldEvent,
+  response: HeldEvent,
+): {
+  readonly messenger: IHostMessenger<typeof testRegistry>;
+  readonly sentMethods: () => ReadonlyArray<string>;
+} {
+  let attempt = 0;
+  const sentMethods: string[] = [];
+  const request = vi
+    .fn()
+    .mockImplementation(
+      async (
+        method: string,
+        params: { message: string },
+        options: HostRequestOptions,
+      ) => {
+        const index = attempt;
+        attempt += 1;
+        ready.markEntered();
+        await ready.promise;
+        options.beforeDispatch?.(`update-request-${index}`);
+        sentMethods.push(method);
+        response.markEntered();
+        await response.promise;
+        const outcome = outcomes[index];
+        if (outcome !== undefined) throw outcome;
+        void params;
+        return { outcome: "accepted" as const };
+      },
+    );
+  const requestWithResponseTimeout = vi
+    .fn()
+    .mockImplementation(
+      (
+        method: string,
+        params: { message: string },
+        responseTimeoutMs: number,
+        options: HostRequestOptions,
+      ) => {
+        void responseTimeoutMs;
+        return request(method, params, options);
+      },
+    );
+  const messenger: IHostMessenger<typeof testRegistry> = {
+    request,
+    requestWithResponseTimeout,
+  };
+  return { messenger, sentMethods: () => [...sentMethods] };
+}
+
+function updateOptions(
+  hostId: string,
+  signal: AbortSignal,
+  watchUpdateRestart: (() => boolean) | undefined,
+): HostRequestOptions {
+  return {
+    idempotencyKey: null,
+    authority: {
+      endpoint: { hostId, websocketUrl: `ws://${hostId}/rpc` },
+      bearer: {
+        identity: { userId: "u1" },
+        getBearerToken: () => "token",
+      },
+      abortSignal: signal,
+    },
+    replayMustBeKeyed: false,
+    requiredHostMethodVersion: null,
+    ...(watchUpdateRestart === undefined ? {} : { watchUpdateRestart }),
+  };
+}
+
+function updateError(
+  method: UpdateMethod,
+  cause: HostRestartCause | undefined,
+  doorReason: "token_expired" | null,
+): HostRpcError {
+  const fatalDetails: FatalErrorDetails = {
+    code: HOST_RESTARTING_FATAL_CODE,
+    reason: "The host is restarting",
+    incompatibleMethods: null,
+    upgradeGuidance: null,
+    retryable: true,
+    restartIntent: {
+      tombstoneId: `${method}-tombstone`,
+      expiresAt: null,
+      ...(cause === undefined ? {} : { cause }),
+    },
+    ...(doorReason === null ? {} : { doorReason }),
+  };
+  return new HostRpcError({
+    code: "RPC_ERROR",
+    message: "The host is restarting",
+    requestId: "update-request",
+    method,
+    fatalDetails,
+  });
+}
+
+function updateDrop(method: UpdateMethod): RetryableTransportError {
+  return new RetryableTransportError({
+    replaySafetyFromKey: true,
+    code: "RPC_ERROR",
+    message: "The update request was sent and its answer was lost",
+    requestId: "update-request",
+    method,
+    fatalDetails: null,
+  });
+}
+
+function updateTimeout(method: UpdateMethod): HostTransportFailureError {
+  return new HostTransportFailureError({
+    code: "RPC_ERROR",
+    message: "The host did not answer before the request deadline",
+    requestId: "update-request",
+    method,
+    fatalDetails: null,
+  });
+}
+
+function updatePolicy(
+  relay: TransportEvidenceRelay,
+  sleep: HeldEvent,
+  maxRetries: number,
+): TransportRetryPolicy {
+  return {
+    maxRetries,
+    initialDelayMs: 100,
+    maxDelayMs: 1_000,
+    sleep: () => {
+      sleep.markEntered();
+      return sleep.promise;
+    },
+    random: () => 0.5,
+    watchUpdateRestart: (hostId) => relay.watchUpdateRestart(hostId),
+  };
+}
+
+function dispatchUpdatePick(
+  inner: IHostMessenger<typeof testRegistry>,
+  method: UpdateMethod,
+  policy: TransportRetryPolicy,
+  options: HostRequestOptions,
+) {
+  return createDoorAwareRetryingMessenger(inner, policy, () => false).request(
+    method,
+    { message: "pick" },
+    options,
+  );
+}
+
+describe("update restart episodes around a Settings pick", () => {
+  it("checks the captured update episode after readiness and before the first send", async () => {
+    const relay = new TransportEvidenceRelay();
+    const hostId = "pick-before-send";
+    const watcher = relay.watchUpdateRestart(hostId);
+    const ready = heldEvent();
+    const response = releasedEvent();
+    const inner = fakeUpdateInner([], ready, response);
+    const sleep = releasedEvent();
+    const result = dispatchUpdatePick(
+      inner.messenger,
+      "host.update.install",
+      updatePolicy(relay, sleep, 2),
+      updateOptions(hostId, new AbortController().signal, watcher),
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    await ready.entered;
+    relay.reportRestartIntent(hostId, "before-send-update", null, "update");
+    relay.sessionEstablished(hostId, "successor-session", "local-ws");
+    ready.release();
+
+    const failure = await result;
+    expect(failure).toBeInstanceOf(HostUpdateRestartError);
+    expect(inner.sentMethods()).toEqual([]);
+    expect(relay.watchUpdateRestart(hostId)()).toBe(false);
+  });
+
+  it("ends a sent-and-dropped pick during the held backoff instead of resending to the successor", async () => {
+    const relay = new TransportEvidenceRelay();
+    const hostId = "pick-after-send";
+    const ready = releasedEvent();
+    const response = releasedEvent();
+    const inner = fakeUpdateInner(
+      [updateDrop("host.update.install")],
+      ready,
+      response,
+    );
+    const sleep = heldEvent();
+    const result = dispatchUpdatePick(
+      inner.messenger,
+      "host.update.install",
+      updatePolicy(relay, sleep, 2),
+      updateOptions(hostId, new AbortController().signal, undefined),
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    await sleep.entered;
+    relay.reportRestartIntent(hostId, "after-send-update", null, "update");
+    relay.sessionEstablished(hostId, "successor-session", "local-ws");
+    sleep.release();
+
+    const failure = await result;
+    expect(failure).toBeInstanceOf(HostUpdateRestartError);
+    expect(inner.sentMethods()).toEqual(["host.update.install"]);
+    expect(relay.watchUpdateRestart(hostId)()).toBe(false);
+  });
+
+  it("turns a terminal timeout into the same update result when evidence arrives during the held observation grace", async () => {
+    const relay = new TransportEvidenceRelay();
+    const hostId = "pick-timeout-with-update-evidence";
+    const inner = fakeUpdateInner(
+      [updateTimeout("host.update.continue")],
+      releasedEvent(),
+      releasedEvent(),
+    );
+    const sleep = heldEvent();
+    const result = dispatchUpdatePick(
+      inner.messenger,
+      "host.update.continue",
+      updatePolicy(relay, sleep, 2),
+      updateOptions(hostId, new AbortController().signal, undefined),
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    await sleep.entered;
+    relay.reportRestartIntent(hostId, "timeout-update", null, "update");
+    sleep.release();
+
+    expect(await result).toBeInstanceOf(HostUpdateRestartError);
+    expect(inner.sentMethods()).toEqual(["host.update.continue"]);
+  });
+
+  it("preserves a terminal timeout when the held observation grace finds no update evidence", async () => {
+    const relay = new TransportEvidenceRelay();
+    const hostId = "pick-timeout-without-evidence";
+    const timeout = updateTimeout("host.update.activate");
+    const inner = fakeUpdateInner([timeout], releasedEvent(), releasedEvent());
+    const sleep = heldEvent();
+    const result = dispatchUpdatePick(
+      inner.messenger,
+      "host.update.activate",
+      updatePolicy(relay, sleep, 2),
+      updateOptions(hostId, new AbortController().signal, undefined),
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    await sleep.entered;
+    sleep.release();
+
+    expect(await result).toBe(timeout);
+    expect(inner.sentMethods()).toEqual(["host.update.activate"]);
+  });
+
+  it("recognizes an update-cause door refusal directly and keeps a credential refusal carrying that cause", async () => {
+    const method = "host.update.install";
+    const relay = new TransportEvidenceRelay();
+    const updateRefusal = updateError(method, "update", null);
+    const updateInner = fakeUpdateInner(
+      [updateRefusal],
+      releasedEvent(),
+      releasedEvent(),
+    );
+    const updateResult = dispatchUpdatePick(
+      updateInner.messenger,
+      method,
+      updatePolicy(relay, releasedEvent(), 2),
+      updateOptions(
+        "pick-update-refusal",
+        new AbortController().signal,
+        undefined,
+      ),
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(await updateResult).toBeInstanceOf(HostUpdateRestartError);
+    expect(updateInner.sentMethods()).toEqual([method]);
+
+    const credentialRefusal = updateError(method, "update", "token_expired");
+    const credentialInner = fakeUpdateInner(
+      [credentialRefusal],
+      releasedEvent(),
+      releasedEvent(),
+    );
+    const credentialResult = dispatchUpdatePick(
+      credentialInner.messenger,
+      method,
+      updatePolicy(relay, releasedEvent(), 2),
+      updateOptions(
+        "pick-credential-refusal",
+        new AbortController().signal,
+        undefined,
+      ),
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(await credentialResult).toBe(credentialRefusal);
+    expect(credentialInner.sentMethods()).toEqual([method]);
+  });
+
+  it("lets an admitted typed host answer win if the update announcement arrives after its request was sent", async () => {
+    const relay = new TransportEvidenceRelay();
+    const hostId = "pick-answer-before-update-tombstone";
+    const answer = asHostAnswer(
+      new HostRpcError({
+        code: "RPC_ERROR",
+        message: "The host answered with its own refusal",
+        requestId: "update-request",
+        method: "host.update.install",
+        fatalDetails: null,
+      }),
+      "UPDATE_ALREADY_PARKED",
+    );
+    const response = heldEvent();
+    const inner = fakeUpdateInner([answer], releasedEvent(), response);
+    const result = dispatchUpdatePick(
+      inner.messenger,
+      "host.update.install",
+      updatePolicy(relay, releasedEvent(), 2),
+      updateOptions(hostId, new AbortController().signal, undefined),
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    await response.entered;
+    relay.reportRestartIntent(hostId, "answer-raced-update", null, "update");
+    response.release();
+
+    expect(await result).toBe(answer);
+    expect(inner.sentMethods()).toEqual(["host.update.install"]);
+  });
+
+  it("preserves stop, crash, parked-update, and no-cause restart answers and lets caller cancellation win over update evidence", async () => {
+    const method = "host.update.continue";
+    const stop = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "The host is stopping",
+      requestId: "update-request",
+      method,
+      fatalDetails: null,
+    });
+    const crash = updateTimeout(method);
+    const parked = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "The update is parked until work finishes",
+      requestId: "update-request",
+      method,
+      fatalDetails: null,
+    });
+    const scenarios: ReadonlyArray<HostRpcError> = [
+      updateError(method, undefined, null),
+      stop,
+      crash,
+      parked,
+    ];
+
+    for (const expected of scenarios) {
+      const relay = new TransportEvidenceRelay();
+      const inner = fakeUpdateInner(
+        [expected],
+        releasedEvent(),
+        releasedEvent(),
+      );
+      const result = dispatchUpdatePick(
+        inner.messenger,
+        method,
+        updatePolicy(relay, releasedEvent(), 1),
+        updateOptions(
+          "pick-legacy-answer",
+          new AbortController().signal,
+          undefined,
+        ),
+      ).then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+      expect(await result).toBe(expected);
+      expect(inner.sentMethods()).toEqual([method]);
+    }
+
+    const relay = new TransportEvidenceRelay();
+    const hostId = "pick-cancel-during-update-restart";
+    const controller = new AbortController();
+    const inner = fakeUpdateInner(
+      [updateDrop(method)],
+      releasedEvent(),
+      releasedEvent(),
+    );
+    const sleep = heldEvent();
+    const result = dispatchUpdatePick(
+      inner.messenger,
+      method,
+      updatePolicy(relay, sleep, 2),
+      updateOptions(hostId, controller.signal, undefined),
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    await sleep.entered;
+    relay.reportRestartIntent(hostId, "cancelled-update", null, "update");
+    controller.abort();
+    sleep.release();
+
+    const failure = await result;
+    expect(failure).toBeInstanceOf(HostRequestAbortedError);
+    expect(
+      failure instanceof HostRequestAbortedError && failure.mayHaveDispatched,
+    ).toBe(true);
+    expect(inner.sentMethods()).toEqual([method]);
   });
 });

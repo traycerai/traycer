@@ -157,6 +157,57 @@ function leaseFor(engine: SelectionAuthorityEngineImpl): HostLeaseSnapshot {
 }
 
 describe("TransportEvidenceRelay - inventory replay across a kernel replacement", () => {
+  it("keeps a typed update restart for its observing pick, while a returning host admits fresh picks", () => {
+    const fixture = buildFixture();
+    const inFlightPick = fixture.relay.watchUpdateRestart(HOST_ID);
+
+    fixture.relay.reportRestartIntent(HOST_ID, "update-tomb-1", null, "update");
+    expect(inFlightPick()).toBe(true);
+
+    fixture.relay.sessionEstablished(HOST_ID, "update-session", "remote-relay");
+
+    const successorPick = fixture.relay.watchUpdateRestart(HOST_ID);
+    expect(successorPick()).toBe(false);
+    expect(inFlightPick()).toBe(true);
+
+    fixture.dispose();
+  });
+
+  it("does not classify a tombstone without an update cause as an update pick restart", () => {
+    const fixture = buildFixture();
+    const pick = fixture.relay.watchUpdateRestart(HOST_ID);
+
+    fixture.relay.reportRestartIntent(HOST_ID, "plain-tomb-1", null, undefined);
+
+    expect(pick()).toBe(false);
+    fixture.dispose();
+  });
+
+  it("keeps a local update episode open for its observed process ACK and closes only for a different process", () => {
+    const fixture = buildFixture();
+    const alreadyWatching = fixture.relay.watchUpdateRestart(HOST_ID);
+
+    fixture.relay.reportLocalRestartIntent(
+      HOST_ID,
+      "local-update-tomb-1",
+      null,
+      "pid-41:start-identity-a",
+    );
+    expect(alreadyWatching()).toBe(true);
+
+    fixture.relay.restartHostAdmitted(HOST_ID, "pid-41:start-identity-a");
+    const sameProcessPick = fixture.relay.watchUpdateRestart(HOST_ID);
+    expect(sameProcessPick()).toBe(true);
+
+    fixture.relay.restartHostAdmitted(HOST_ID, "pid-42:start-identity-b");
+    const successorPick = fixture.relay.watchUpdateRestart(HOST_ID);
+    expect(successorPick()).toBe(false);
+    expect(alreadyWatching()).toBe(true);
+    expect(sameProcessPick()).toBe(true);
+
+    fixture.dispose();
+  });
+
   it("carries a live session into the REPLACEMENT kernel's attach inventory, so refusals cannot kill a host that is answering", async () => {
     const fixture = buildFixture();
     const first = fixture.newKernel();
@@ -224,7 +275,7 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
     // No kernel bound: a host-runtime remount or an account switch. The host
     // announces it is going down deliberately, and before this fix the report
     // hit a `?.` and vanished.
-    fixture.relay.reportRestartIntent(HOST_ID, "tomb-1", null);
+    fixture.relay.reportRestartIntent(HOST_ID, "tomb-1", null, undefined);
 
     const kernel = fixture.newKernel();
     fixture.relay.bind(kernel.kernel);
@@ -246,7 +297,7 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
   it("NEGATIVE: a host that came back before the bind is not held restarting - the retention is cleared by its own proof of life", async () => {
     const fixture = buildFixture();
 
-    fixture.relay.reportRestartIntent(HOST_ID, "tomb-1", null);
+    fixture.relay.reportRestartIntent(HOST_ID, "tomb-1", null, undefined);
     // ...and then, still unbound, the host comes back. The condition the
     // tombstone announced is over, and replaying it would hold a HEALTHY host
     // out of selection for a full episode.
@@ -264,7 +315,7 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
 
   it("CONSUMED: the relay hands a retained tombstone over ONCE - a later bind does not re-open a settled episode", async () => {
     const fixture = buildFixture();
-    fixture.relay.reportRestartIntent(HOST_ID, "tomb-1", null);
+    fixture.relay.reportRestartIntent(HOST_ID, "tomb-1", null, undefined);
 
     const first = fixture.newKernel();
     const release = fixture.relay.bind(first.kernel);
@@ -304,7 +355,7 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
     const fixture = buildFixture();
     const kernel = fixture.newKernel();
     fixture.relay.bind(kernel.kernel);
-    fixture.relay.reportRestartIntent(HOST_ID, "tomb-1", null);
+    fixture.relay.reportRestartIntent(HOST_ID, "tomb-1", null, undefined);
 
     await kernel.kernel.start();
     await settle();
@@ -345,7 +396,7 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
     // reports land in the relay's map and the kernel is never involved.
     fixture.relay.bind(kernel.kernel);
 
-    fixture.relay.reportRestartIntent(HOST_ID, "tomb-1", null);
+    fixture.relay.reportRestartIntent(HOST_ID, "tomb-1", null, undefined);
     fixture.relay.sessionEstablished(HOST_ID, "s1", "remote-relay");
 
     await kernel.kernel.start();
@@ -366,14 +417,14 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
     const release = fixture.relay.bind(first.kernel);
     await first.kernel.start();
 
-    fixture.relay.reportRestartIntent(HOST_ID, "tomb-1", null);
+    fixture.relay.reportRestartIntent(HOST_ID, "tomb-1", null, undefined);
     await settle();
     expect(leaseFor(fixture.engine).status).toBe("restarting-expected");
 
     // The same tombstone observed again during an unbound window - another
     // transport on the same connection, a reconnect replay.
     release();
-    fixture.relay.reportRestartIntent(HOST_ID, "tomb-1", null);
+    fixture.relay.reportRestartIntent(HOST_ID, "tomb-1", null, undefined);
 
     // The original episode lapses on the engine's own ceiling.
     fixture.clock.advance(RESTART_INTENT_EPISODE_MS + 1);

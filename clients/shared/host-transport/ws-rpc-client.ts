@@ -1,3 +1,4 @@
+import { HOST_RESTARTING_FATAL_CODE } from "@traycer/protocol/framework/ws-protocol";
 import {
   LocalOpenAuth,
   SESSION_GRANT_REQUIRED,
@@ -1783,6 +1784,7 @@ export class WsRpcClient<
         publish.legacy();
         published = true;
       }
+      options.beforeDispatch?.(requestId);
       // The caller's version floor, answered by THIS connection rather than by
       // whatever the registry above remembers. First check after the manifest
       // lands and before anything is written: the point of carrying the
@@ -2588,7 +2590,11 @@ class LocalHostLiveness {
     // client instance that ever reports into this renderer's kernel.
     const sessionId = `local-ws:s${localRpcSessionSeq}`;
     this.announcedByHost.set(hostId, sessionId);
-    this.evidence.sessionEstablished(hostId, sessionId, "local-ws");
+    if (this.evidence.pendingSessionEstablished === undefined) {
+      this.evidence.sessionEstablished(hostId, sessionId, "local-ws");
+    } else {
+      this.evidence.pendingSessionEstablished(hostId, sessionId, "local-ws");
+    }
   }
 
   socketClosed(hostId: string): void {
@@ -2668,6 +2674,7 @@ function openSession(options: SessionOptions): Session {
 
   let opened = false;
   let closed = false;
+  let openFrameSent = false;
   /**
    * Set by `onerror` when it fires before the socket ever opened. Under Blink
    * a pre-open `error` event is followed by the awaiting caller's `finally`
@@ -3032,14 +3039,29 @@ function openSession(options: SessionOptions): Session {
       return;
     }
     const frame = frameParse.data;
+    const updateRestartIntent =
+      openFrameSent &&
+      frame.kind === "fatalError" &&
+      frame.details.code === HOST_RESTARTING_FATAL_CODE &&
+      frame.details.restartIntent?.cause === "update" &&
+      !isCredentialRefusal(frame.details)
+        ? frame.details.restartIntent
+        : undefined;
     // The one entry for every frame of this socket. A frame from a host
     // process that is no longer the host's is never handed on as an answer:
-    // nothing that host refused, admitted or advertised reaches any caller.
+    // its refusal, admission and advertisement cannot reach the successor.
+    // A typed update announcement can still settle an old process's pick.
     // Only a call's own answer that it ran there passes once its request was
     // written. Any other frame is the socket's loss, failed as a close before
     // the next frame is: a written request is as uncertain as that leaves it,
     // and only an unwritten one dials again.
     if (!isCurrent(owner)) {
+      if (updateRestartIntent !== undefined) {
+        evidence.reportReplacedLocalUpdateRestart?.(
+          owner,
+          updateRestartIntent.tombstoneId,
+        );
+      }
       if (multiplex !== null) {
         multiplex.onReplacedProcessFrame(frame);
         return;
@@ -3052,6 +3074,22 @@ function openSession(options: SessionOptions): Session {
         failAll(lost);
         return;
       }
+    }
+    if (updateRestartIntent !== undefined) {
+      const { tombstoneId, expiresAt, cause } = updateRestartIntent;
+      if (evidence.reportLocalRestartIntent === undefined) {
+        evidence.reportRestartIntent(hostId, tombstoneId, expiresAt, cause);
+      } else {
+        evidence.reportLocalRestartIntent(
+          hostId,
+          tombstoneId,
+          expiresAt,
+          owner.observed,
+        );
+      }
+    }
+    if (frame.kind === "openAck") {
+      evidence.restartHostAdmitted?.(hostId, owner.observed);
     }
     if (multiplex !== null) {
       multiplex.onFrame(frame);
@@ -3242,6 +3280,7 @@ function openSession(options: SessionOptions): Session {
         requestSent = true;
         requestReplaySafe = typeof frame.idempotencyKey === "string";
       }
+      if (frame.kind === "open") openFrameSent = true;
       socket.send(JSON.stringify(frame));
     },
 

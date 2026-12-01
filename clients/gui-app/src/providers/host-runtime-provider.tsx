@@ -49,6 +49,7 @@ import {
 import { subscribeTaskHostRefusalReset } from "@/hooks/epic/use-task-hosts-query";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { recordingRefusedHost } from "@/lib/host/refused-host";
+import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 import { acquireRendererSelectionKernel } from "@/lib/host/renderer-selection-kernel";
 import {
   mountSelectionAuthorityBridge,
@@ -428,7 +429,11 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
       const messenger: IHostMessenger<Registry> = recordingRefusedHost(
         createDoorAwareRetryingMessenger(
           createAuthAwareMessenger(rawMessenger, unaryRecovery, "always"),
-          DEFAULT_TRANSPORT_RETRY_POLICY,
+          {
+            ...DEFAULT_TRANSPORT_RETRY_POLICY,
+            watchUpdateRestart: (hostId) =>
+              transportEvidenceRelay.watchUpdateRestart(hostId),
+          },
           hostNobodySignedIn,
         ),
       );

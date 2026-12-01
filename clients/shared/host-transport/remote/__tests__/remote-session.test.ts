@@ -6,6 +6,7 @@ import type {
   SelectionIncompatibility,
   SelectionTransportKind,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import type { HostRestartCause } from "@traycer/protocol/framework/ws-protocol";
 import {
   afterEach,
   beforeEach,
@@ -378,6 +379,7 @@ type RecordedEvidenceCall =
       readonly hostId: string;
       readonly tombstoneId: string;
       readonly expiresAt: number | null;
+      readonly cause?: HostRestartCause;
     };
 
 /**
@@ -517,12 +519,14 @@ class RecordingEvidence implements TransportEvidenceReporter {
     hostId: string,
     tombstoneId: string,
     expiresAt: number | null,
+    cause: HostRestartCause | undefined,
   ): void {
     this.calls.push({
       method: "reportRestartIntent",
       hostId,
       tombstoneId,
       expiresAt,
+      ...(cause === undefined ? {} : { cause }),
     });
   }
 }
@@ -8002,6 +8006,7 @@ describe("RemoteSession restart tombstone forwarding (P1.4 / D5 / M1)", () => {
           restartIntent: {
             tombstoneId: "tombstone-c1",
             expiresAt: 1_700_000_000_000,
+            cause: "update",
           },
         });
 
@@ -8017,6 +8022,7 @@ describe("RemoteSession restart tombstone forwarding (P1.4 / D5 / M1)", () => {
         expect(tombstones[0].hostId).toBe("host-1");
         expect(tombstones[0].tombstoneId).toBe("tombstone-c1");
         expect(tombstones[0].expiresAt).toBe(1_700_000_000_000);
+        expect(tombstones[0].cause).toBe("update");
 
         // The session must NOT go terminal - it reconnects, exactly like any
         // other retryable session-fatal.

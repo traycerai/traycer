@@ -339,6 +339,12 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
       });
       return;
     }
+    try {
+      call.options.beforeDispatch?.(call.requestId);
+    } catch (cause) {
+      this.settle(call, { ok: false, error: cause });
+      return;
+    }
     const capability = call.options.requiredLocalHostCapability;
     if (capability !== undefined && !this.capabilities.includes(capability)) {
       this.settle(call, {
@@ -532,6 +538,7 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
       token = this.usesSessionGrant
         ? undefined
         : readBearer(call.options.authority, call.requestId, call.method);
+      call.options.beforeDispatch?.(call.requestId);
     } catch (cause) {
       return { accepted: false, error: cause };
     }

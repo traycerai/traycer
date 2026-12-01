@@ -136,6 +136,9 @@ export interface HostRequestOptions {
    * transports must refuse and answer ambiguously instead of dispatching.
    */
   readonly replayMustBeKeyed: boolean;
+  /** Last check before this request may be written, including after a dial. */
+  readonly beforeDispatch?: (requestId: string) => void;
+  readonly watchUpdateRestart?: () => boolean;
   /**
    * A floor this dispatch's OWN handshake must clear, or the request must not
    * go out at all.
