@@ -33,6 +33,7 @@ export type MutationKind = "signIn" | "rotate" | "signOut" | "updateProfile";
 
 export interface CredentialAccountRetirement {
   readonly accountHash: string;
+  readonly emailHash?: string;
   readonly id: string;
   readonly epoch: number;
 }
@@ -87,6 +88,7 @@ export type WalTarget =
       readonly kind: "delete";
       readonly undoTokenDigest?: string;
       readonly retirementAccountHash?: string;
+      readonly retirementEmailHash?: string;
     };
 
 export type CommitOutcome =
@@ -202,6 +204,10 @@ export async function commitMutation(args: {
     ACCOUNT_HASH_PATTERN.test(target.retirementAccountHash)
       ? {
           accountHash: target.retirementAccountHash,
+          ...(typeof target.retirementEmailHash === "string" &&
+          ACCOUNT_HASH_PATTERN.test(target.retirementEmailHash)
+            ? { emailHash: target.retirementEmailHash }
+            : {}),
           id: randomUUID(),
           epoch: nextEpoch,
         }
@@ -520,7 +526,16 @@ function parseAccountRetirement(
     "epoch" in value &&
     isEpoch(value.epoch)
   ) {
-    return { accountHash: value.accountHash, id: value.id, epoch: value.epoch };
+    return {
+      accountHash: value.accountHash,
+      id: value.id,
+      epoch: value.epoch,
+      ...("emailHash" in value &&
+      typeof value.emailHash === "string" &&
+      ACCOUNT_HASH_PATTERN.test(value.emailHash)
+        ? { emailHash: value.emailHash }
+        : {}),
+    };
   }
   return undefined;
 }

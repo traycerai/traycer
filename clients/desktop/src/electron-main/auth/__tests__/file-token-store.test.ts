@@ -560,6 +560,94 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     }
   });
 
+  it("declines the legacy email bucket on cold upgrade after an offline desktop sign-out", async () => {
+    const { createCredentialsMutationStore } =
+      await import("@traycer/protocol/config/credentials-mutation");
+    const path = credentialsPath();
+    const cli = createCredentialsMutationStore({
+      paths: {
+        credentialsPath: path,
+        metaPath: `${path}.meta.json`,
+        lockPath: `${path}.lock`,
+      },
+      refresh: () =>
+        Promise.reject(new Error("sign-in and sign-out do not refresh")),
+      onDiskPressure: null,
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 10,
+      continuationRetryMs: 1_000,
+    });
+    const replacement = {
+      id: "new-owner",
+      email: IDENTITY.email,
+      name: "New owner",
+    };
+    const signIn = (token: string, user: typeof replacement) =>
+      cli.signIn(
+        {
+          token,
+          refreshToken: `${token}-refresh`,
+          savedAt: new Date().toISOString(),
+          user,
+        },
+        false,
+        null,
+      );
+    try {
+      expect((await signIn("legacy-a", IDENTITY)).outcome).toBe("applied");
+      expect((await cli.signOut(null)).outcome).toBe("deleted");
+      expect((await signIn("new-owner-token", replacement)).outcome).toBe(
+        "applied",
+      );
+    } finally {
+      cli.dispose();
+    }
+
+    expect(existsSync(join(homeDir, "desktop-state", "import.json"))).toBe(
+      false,
+    );
+    const fixture = await registerAccountRetirement(makeStore(), null, {
+      seedPicks: false,
+    });
+    try {
+      fixture.session.set({
+        status: "signed-in",
+        token: "new-owner-token",
+        profile: {
+          userId: replacement.id,
+          userName: replacement.name,
+          email: replacement.email,
+        },
+        credentialVersion: 0,
+      });
+      const loaded = await fixture.invoke(
+        RunnerHostInvoke.desktopStateLoadAccount,
+        {
+          requestId: "first-desktop-admission",
+          admissionId: fixture.admissions.current().admissionId,
+          accountId: replacement.id,
+          importReport: { kind: "complete", values: {} },
+          emailImport: {
+            email: replacement.email,
+            values: {
+              [fixture.key]: JSON.stringify({
+                version: 1,
+                state: { harness: "legacy A's settings" },
+              }),
+            },
+          },
+        },
+      );
+      expect(loaded).toMatchObject({
+        kind: "loaded",
+        records: { [fixture.key]: { value: null } },
+        retiredEmailKeys: expect.arrayContaining([fixture.key]),
+      });
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it.each([
     "switch and logout",
     "replacement observed",

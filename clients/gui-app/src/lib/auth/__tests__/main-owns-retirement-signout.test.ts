@@ -24,6 +24,28 @@ import type {
   RendererAccountRetirementStatus,
 } from "@traycer-clients/shared/auth/account-retirement";
 
+function installReceiptLocks(): () => void {
+  const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+  let lockQueue = Promise.resolve();
+  Object.defineProperty(navigator, "locks", {
+    configurable: true,
+    value: {
+      request: (_name: string, run: () => Promise<boolean>) => {
+        const result = lockQueue.then(run);
+        lockQueue = result.then(
+          () => undefined,
+          () => undefined,
+        );
+        return result;
+      },
+    },
+  });
+  return () => {
+    if (originalLocks === undefined) Reflect.deleteProperty(navigator, "locks");
+    else Object.defineProperty(navigator, "locks", originalLocks);
+  };
+}
+
 describe("main owns retirement: sign-out lifecycle", () => {
   shared.setupMainRetirementSuite();
 
@@ -101,21 +123,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
             );
         },
       };
-      const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
-      let lockQueue = Promise.resolve();
-      Object.defineProperty(navigator, "locks", {
-        configurable: true,
-        value: {
-          request: (_name: string, run: () => Promise<boolean>) => {
-            const result = lockQueue.then(run);
-            lockQueue = result.then(
-              () => undefined,
-              () => undefined,
-            );
-            return result;
-          },
-        },
-      });
+      const restoreLocks = installReceiptLocks();
       const first = await shared.openWindow(
         pair.host,
         new DesktopStateTestBridge(
@@ -175,11 +183,139 @@ describe("main owns retirement: sign-out lifecycle", () => {
       } finally {
         readReply.resolve();
         first.unmount();
-        if (originalLocks === undefined)
-          Reflect.deleteProperty(navigator, "locks");
-        else Object.defineProperty(navigator, "locks", originalLocks);
+        restoreLocks();
         dispose();
         admissions.dispose();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses staging from a window whose retirement and auth end have not arrived",
+    async () => {
+      const pair = await shared.bootPair(
+        "before-held-delivery",
+        shared.ACCOUNT_A,
+        shared.PROFILE_A,
+        { realWatcher: false },
+      );
+      pair.first.unmount();
+      pair.second.unmount();
+      const receipts =
+        Promise.withResolvers<
+          (channel: string, ...args: unknown[]) => Promise<unknown>
+        >();
+      const stop = shared.registerDesktopStateRemovalIpcFor({
+        session: pair.session,
+        service: pair.main.service,
+        admissions: pair.main.admissions,
+        fileStore: pair.file.store,
+        bus: pair.bus,
+        onAccountRetired: (event) => pair.bus.emitAccountRetired(event),
+        captureInvoke: receipts.resolve,
+      });
+      const invoke = await receipts.promise;
+      const read = async () =>
+        (await invoke(RunnerHostInvoke.authSessionReadAccountRetirements)) as
+          | readonly RendererAccountRetirementStatus[]
+          | null;
+      const live = {
+        ...pair.bus.api(),
+        readAccountRetirements: read,
+        acknowledgeAccountRetirements: async (
+          values: readonly RendererAccountRetirement[],
+        ) => {
+          await invoke(
+            RunnerHostInvoke.authSessionAcknowledgeAccountRetirements,
+            values,
+          );
+        },
+      };
+      const delayed: Array<() => void> = [];
+      const stale: typeof live = {
+        ...live,
+        onChange: (hear) =>
+          live.onChange((projection) => {
+            delayed.push(() => hear(projection));
+          }),
+        onAccountRetired: (hear) =>
+          live.onAccountRetired((receipt) => {
+            delayed.push(() => hear(receipt));
+          }),
+      };
+      const windows: shared.OpenedWindow[] = [];
+      const restoreLocks = installReceiptLocks();
+      const key = worktreeIntentStagingKey(shared.ACCOUNT_A.id);
+      const open = async (
+        id: string,
+        auth: typeof live,
+      ): Promise<shared.OpenedWindow> => {
+        const window = await shared.openWindow(
+          pair.host,
+          pair.main.openWindow(id),
+          auth,
+        );
+        windows.push(window);
+        await vi.waitFor(() => {
+          expect(
+            window.staging.useWorktreeIntentStagingStore.persist.getOptions()
+              .name,
+          ).toBe(key);
+        });
+        return window;
+      };
+      try {
+        const first = await open("receipt-w1", live);
+        const second = await open("receipt-w2", stale);
+        shared.stageMounted(second, "/before-retirement");
+        await vi.waitFor(() =>
+          expect(localStorage.getItem(key)).toContain("/before-retirement"),
+        );
+        pair.file.gate.open = false;
+        await pair.file.store.deleteIfAccount(shared.ACCOUNT_A.id);
+        await vi.waitFor(async () => {
+          expect(await read()).toEqual([
+            expect.objectContaining({ pending: false }),
+          ]);
+          expect(localStorage.getItem(key)).toBeNull();
+        });
+        expect(shared.windowFace(second).userId).toBe(shared.ACCOUNT_A.id);
+        expect(delayed.length).toBeGreaterThanOrEqual(2);
+        shared.stageMounted(second, "/stale-after-ack");
+        await navigator.locks.request(
+          "traycer-account-retirement",
+          () => undefined,
+        );
+
+        await shared.signInAs(first, pair.host, "after-held-delivery");
+        const reopened = await open("receipt-reopen", live);
+        expect(shared.mountedStaging(reopened)).toBeNull();
+        expect(localStorage.getItem(key)).toBeNull();
+
+        shared.stageMounted(reopened, "/fresh-after-held-delivery");
+        await vi.waitFor(() =>
+          expect(localStorage.getItem(key)).toContain(
+            "/fresh-after-held-delivery",
+          ),
+        );
+        for (const deliver of delayed.splice(0)) deliver();
+        await navigator.locks.request(
+          "traycer-account-retirement",
+          () => undefined,
+        );
+        await vi.waitFor(() =>
+          expect(JSON.stringify(shared.mountedStaging(second))).not.toContain(
+            "/stale-after-ack",
+          ),
+        );
+        expect(localStorage.getItem(key)).toContain(
+          "/fresh-after-held-delivery",
+        );
+      } finally {
+        for (const window of windows) window.unmount();
+        restoreLocks();
+        stop();
       }
     },
     shared.TEST_TIMEOUT_MS,

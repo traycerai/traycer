@@ -5,7 +5,11 @@ import {
   useRef,
   type ReactNode,
 } from "react";
-import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
+import {
+  discardStagingOnAuthEnd,
+  retargetWorktreeStaging,
+  useWorktreeIntentStagingStore,
+} from "@/stores/worktree/worktree-intent-staging-store";
 import { worktreeIntentStagingKey } from "@/lib/persist";
 import { publishWorktreeStagingScope } from "@/lib/worktree/worktree-staging-lifetime";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
@@ -15,10 +19,7 @@ import {
 } from "@/hooks/auth/use-auth-identity-transition";
 import { subscribeNamedAccountRetirement } from "@/lib/persist/named-account-retirement";
 import { DesktopStagingReadyContext } from "@/providers/desktop-account-retirement";
-import {
-  deleteNamedPersistedBucket,
-  retargetPersistedStore,
-} from "@/lib/persist/zustand-persist-lifecycle";
+import { deleteNamedPersistedBucket } from "@/lib/persist/zustand-persist-lifecycle";
 
 export interface WorktreeIntentStagingPersistLifecycleBridgeProps {
   readonly children: ReactNode;
@@ -48,7 +49,10 @@ function finishMountedRetirement(accountId: string): void {
     console.error("could not reset the signed-out staging bucket", error);
   } finally {
     const retiredName = worktreeIntentStagingKey(accountId);
-    if (mountedName === retiredName) dropRetiredStaging(retiredName);
+    if (mountedName === retiredName)
+      discardStagingOnAuthEnd(retiredName, () =>
+        dropRetiredStaging(retiredName),
+      );
     publishWorktreeStagingScope(accountId);
   }
 }
@@ -74,20 +78,13 @@ export function WorktreeIntentStagingPersistLifecycleBridge(
       ) {
         const name = worktreeIntentStagingKey(transition.userId);
         const retiredDuringRetarget = pendingReset === name;
-        // A retirement can arrive after the account changed but before this
-        // effect. Only remove the empty document this retarget may produce.
-        const startsEmpty =
-          retiredDuringRetarget && window.localStorage.getItem(name) === null;
-        retargetPersistedStore({
-          store: useWorktreeIntentStagingStore,
+        retargetWorktreeStaging(
           name,
           // A pending retirement already discarded this account's staging.
-          legacyName:
-            retiredDuringRetarget || legacyEmail === null
-              ? null
-              : worktreeIntentStagingKey(legacyEmail),
-        });
-        if (startsEmpty) dropRetiredStaging(name);
+          retiredDuringRetarget || legacyEmail === null
+            ? null
+            : worktreeIntentStagingKey(legacyEmail),
+        );
         publishWorktreeStagingScope(null);
         return;
       }

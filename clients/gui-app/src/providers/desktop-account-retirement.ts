@@ -13,12 +13,16 @@ import {
   EMAIL_BUCKETED_ACCOUNT_KEYS,
 } from "@/lib/persist/routed-preference-keys";
 import { emitNamedAccountRetirement } from "@/lib/persist/named-account-retirement";
-import { publishWorktreeStagingScope } from "@/lib/worktree/worktree-staging-lifetime";
+import {
+  publishWorktreeStagingScope,
+  WORKTREE_STAGING_RETIREMENT_LOCK,
+} from "@/lib/worktree/worktree-staging-lifetime";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   holdStagingAccount,
   reloadMountedStaging,
   releaseStagingAccounts,
+  trackStagingRetirements,
   useWorktreeIntentStagingStore,
 } from "@/stores/worktree/worktree-intent-staging-store";
 
@@ -88,6 +92,16 @@ export function startDesktopAccountRetirements(options: {
   readonly failed: (error: unknown) => void;
 }): { hear(hash: string): void; dispose(): void } {
   const seen = new Map<string, string>();
+  const stopTracking = trackStagingRetirements({
+    mounted: seen,
+    current: async (hash) => {
+      const receipts = await options.read();
+      if (receipts === null) return undefined;
+      return (
+        receipts.find((receipt) => receipt.accountHash === hash)?.id ?? null
+      );
+    },
+  });
   let disposed = false;
   let inFlight = false;
   let revision = 0;
@@ -100,6 +114,10 @@ export function startDesktopAccountRetirements(options: {
       if (receipt.pending) {
         removeRetiredBuckets(receipt);
         completed.push({ accountHash: receipt.accountHash, id: receipt.id });
+      } else {
+        const marker = rendererAccountRetirementKey(receipt.accountHash);
+        if (window.localStorage.getItem(marker) !== receipt.id)
+          window.localStorage.setItem(marker, receipt.id);
       }
       if (seen.get(receipt.accountHash) !== receipt.id) {
         refreshMountedBucket(receipt.accountHash);
@@ -115,7 +133,10 @@ export function startDesktopAccountRetirements(options: {
     retry = null;
     inFlight = true;
     const startedAt = revision;
-    const pending = navigator.locks.request("traycer-account-retirement", sync);
+    const pending = navigator.locks.request(
+      WORKTREE_STAGING_RETIREMENT_LOCK,
+      sync,
+    );
     void pending
       .catch((error: unknown) => {
         if (!disposed) options.failed(error);
@@ -144,6 +165,7 @@ export function startDesktopAccountRetirements(options: {
     dispose: () => {
       disposed = true;
       if (retry !== null) window.clearTimeout(retry);
+      stopTracking();
       releaseStagingAccounts();
     },
   };

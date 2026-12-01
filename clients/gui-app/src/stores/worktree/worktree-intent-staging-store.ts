@@ -19,6 +19,9 @@ import {
 } from "@/lib/persist/preference-storage";
 import { basePersistOptions, worktreeIntentStagingKey } from "@/lib/persist";
 import { worktreeIntentStagingKeyPrefix } from "@/lib/persist/keys";
+import { appLogger, describeLogError } from "@/lib/logger";
+import { retargetPersistedStore } from "@/lib/persist/zustand-persist-lifecycle";
+import { WORKTREE_STAGING_RETIREMENT_LOCK } from "@/lib/worktree/worktree-staging-lifetime";
 import {
   worktreeFolderIntentReferencesRemoved,
   type RemovedBranchRepo,
@@ -1079,7 +1082,32 @@ function incrementStagingRevision(
 }
 
 const heldStagingAccounts = new Set<string>();
+interface StagingReceiptFence {
+  readonly mounted: ReadonlyMap<string, string>;
+  /** Undefined while main cannot safely decide the receipt. */
+  readonly current: (hash: string) => Promise<string | null | undefined>;
+}
+let stagingReceipts: StagingReceiptFence | null | undefined;
 let reloadingStaging = false;
+
+export function trackStagingRetirements(
+  receipts: StagingReceiptFence,
+): () => void {
+  stagingReceipts = receipts;
+  return () => {
+    if (stagingReceipts === receipts) stagingReceipts = null;
+  };
+}
+
+/** Receipt cleanup owns the shared bucket even if the auth end arrives later. */
+export function discardStagingOnAuthEnd(
+  name: string,
+  discard: () => void,
+): void {
+  persistStagingWrite(name, (receipt) => {
+    if (receipt === null) discard();
+  });
+}
 
 export function holdStagingAccount(hash: string): void {
   heldStagingAccounts.add(hash);
@@ -1089,20 +1117,93 @@ export function releaseStagingAccounts(): void {
   heldStagingAccounts.clear();
 }
 
-/** Refresh a mounted copy after another renderer may already have written fresh staging. */
-export function reloadMountedStaging(reset: () => void): void {
+function withoutStagingPersistence(update: () => void): void {
+  const wasReloading = reloadingStaging;
   reloadingStaging = true;
   try {
+    update();
+  } finally {
+    reloadingStaging = wasReloading;
+  }
+}
+
+/** Refresh a mounted copy after another renderer may already have written fresh staging. */
+export function reloadMountedStaging(reset: () => void): void {
+  withoutStagingPersistence(() => {
     reset();
     void useWorktreeIntentStagingStore.persist.rehydrate();
-  } finally {
-    reloadingStaging = false;
+  });
+}
+
+export function retargetWorktreeStaging(
+  name: string,
+  legacyName: string | null,
+): void {
+  const store = useWorktreeIntentStagingStore;
+  if (stagingReceipts === undefined) {
+    retargetPersistedStore({ store, name, legacyName });
+    return;
   }
+  // A mount reading an empty bucket must not enqueue a deletion of a pick
+  // another window writes between this read and acquiring the origin lock.
+  withoutStagingPersistence(() =>
+    retargetPersistedStore({ store, name, legacyName: null }),
+  );
+  if (legacyName === null || window.localStorage.getItem(legacyName) === null)
+    return;
+  const intents = store.getState().intentByKey;
+  persistStagingWrite(name, (receipt) => {
+    if (
+      receipt === null &&
+      store.persist.getOptions().name === name &&
+      store.getState().intentByKey === intents
+    ) {
+      withoutStagingPersistence(() =>
+        retargetPersistedStore({ store, name, legacyName }),
+      );
+    }
+  });
 }
 
 const stagingStorage = createJSONStorage<
   Pick<WorktreeIntentStagingStore, "intentByKey">
 >(() => window.localStorage);
+
+function persistStagingWrite(
+  name: string,
+  write: (receipt: string | null) => void,
+): void {
+  if (reloadingStaging) return;
+  const receipts = stagingReceipts;
+  if (receipts === undefined || name === worktreeIntentStagingKey(null)) {
+    write(null);
+    return;
+  }
+  if (receipts === null) return;
+  const hash = accountBucketHash(
+    name.slice(worktreeIntentStagingKeyPrefix().length),
+  );
+  if (heldStagingAccounts.has(hash)) return;
+  const receipt = receipts.mounted.get(hash) ?? null;
+  // Check the writer's mounted lifetime while holding the cleanup lock. A
+  // sibling can retire it before the IPC events or Local Storage changes
+  // reach this window, so read the current receipt from main.
+  void navigator.locks
+    .request(WORKTREE_STAGING_RETIREMENT_LOCK, async () => {
+      const current = await receipts.current(hash);
+      if (
+        stagingReceipts === receipts &&
+        !heldStagingAccounts.has(hash) &&
+        current === receipt
+      )
+        write(receipt);
+    })
+    .catch((error: unknown) => {
+      appLogger.warn("[preferences] could not save worktree staging", {
+        error: describeLogError(error),
+      });
+    });
+}
 
 export const useWorktreeIntentStagingStore =
   create<WorktreeIntentStagingStore>()(
@@ -1600,22 +1701,15 @@ export const useWorktreeIntentStagingStore =
         storage: stagingStorage && {
           ...stagingStorage,
           setItem(name, value) {
-            if (reloadingStaging) return;
-            if (
-              heldStagingAccounts.size > 0 &&
-              heldStagingAccounts.has(
-                accountBucketHash(
-                  name.slice(worktreeIntentStagingKeyPrefix().length),
-                ),
-              )
-            )
-              return;
-            // Transient metadata updates also reach persist. An empty staging
-            // slot has no record, including after a named retirement.
-            if (Object.keys(value.state.intentByKey).length === 0) {
-              return stagingStorage.removeItem(name);
-            }
-            return stagingStorage.setItem(name, value);
+            persistStagingWrite(name, () => {
+              // Transient metadata updates also reach persist. An empty staging
+              // slot has no record, including after a named retirement.
+              if (Object.keys(value.state.intentByKey).length === 0) {
+                stagingStorage.removeItem(name);
+              } else {
+                stagingStorage.setItem(name, value);
+              }
+            });
           },
         },
         partialize: (state) => ({

@@ -1146,8 +1146,10 @@ export class DesktopStateService {
     this.accountEvidenceRead = true;
     this.accountReadRetry?.cancel();
     this.accountReadRetry = null;
-    const pending = receipts.filter(({ accountHash: hash, id }) => {
+    const pending = receipts.filter(({ accountHash: hash, id, emailHash }) => {
       if (this.knownReceipt(hash, id)) return false;
+      if (emailHash !== undefined)
+        this.retireInMemory([accountEmailKey(hash, emailHash)]);
       this.rendererReceipts.set(hash, id);
       this.accountFences.set(hash, id);
       for (const listener of this.accountFenceListeners) {

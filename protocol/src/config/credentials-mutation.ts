@@ -36,6 +36,20 @@ import {
   type SidecarState,
 } from "./credentials-wal";
 
+function retirementHashes(file: StoredCredentials | null): {
+  readonly retirementAccountHash?: string;
+  readonly retirementEmailHash?: string;
+} {
+  if (file === null) return {};
+  const { id, email } = file.user;
+  return {
+    retirementAccountHash: credentialAccountHash(id),
+    ...(email.length === 0
+      ? {}
+      : { retirementEmailHash: credentialAccountHash(email) }),
+  };
+}
+
 /**
  * The cross-process credentials mutation store (credentials-file token-store
  * tech plan, §2) - the stateful core shared by the desktop main process, the
@@ -1343,9 +1357,7 @@ export function createCredentialsMutationStore(
           op: "signOut",
           target: {
             kind: "delete",
-            ...(file === null
-              ? {}
-              : { retirementAccountHash: credentialAccountHash(file.user.id) }),
+            ...retirementHashes(file),
           },
           currentState: state,
         });
@@ -1470,13 +1482,7 @@ export function createCredentialsMutationStore(
             restored === null
               ? {
                   kind: "delete",
-                  ...(file === null
-                    ? {}
-                    : {
-                        retirementAccountHash: credentialAccountHash(
-                          file.user.id,
-                        ),
-                      }),
+                  ...retirementHashes(file),
                 }
               : { kind: "write", credentials: restored },
           currentState: state,

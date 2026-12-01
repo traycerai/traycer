@@ -30,7 +30,11 @@ import {
 //   5. Reload last             — re-hydrate from the now-cleared storage / host
 //      state without racing a pending write.
 
-import { PERSIST_PREFIX, persistKey } from "@/lib/persist/keys";
+import {
+  PERSIST_PREFIX,
+  persistKey,
+  RENDERER_ACCOUNT_RETIREMENT_PREFIX,
+} from "@/lib/persist/keys";
 import { clearDesktopPreferences } from "@/lib/persist/preference-storage";
 import { LEDGER_KEY_PREFIX } from "@/lib/rate-limits/rate-limit-read-ledger";
 import {
@@ -89,6 +93,8 @@ function sweepStorage(storage: Storage): number {
     const key = storage.key(index);
     if (
       key !== null &&
+      // A still-mounted window must stay fenced after the staging data is swept.
+      !key.startsWith(RENDERER_ACCOUNT_RETIREMENT_PREFIX) &&
       SWEPT_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))
     ) {
       keysToRemove.push(key);

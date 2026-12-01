@@ -65,7 +65,7 @@ describe("credentials WAL", () => {
     rmSync(workDir, { recursive: true, force: true });
   });
 
-  it("keeps a token-free retirement receipt across new writers and accepts an old writer dropping it", async () => {
+  it("keeps token-free receipt hashes across new writers and accepts older writer projections", async () => {
     const old = defaultSidecarState(0);
     const signedIn = committed(
       await commitMutation({
@@ -76,17 +76,23 @@ describe("credentials WAL", () => {
       }),
     ).state;
     const accountHash = credentialAccountHash(CREDS.user.id);
+    const emailHash = credentialAccountHash(CREDS.user.email);
     const signedOut = committed(
       await commitMutation({
         paths,
         op: "signOut",
-        target: { kind: "delete", retirementAccountHash: accountHash },
+        target: {
+          kind: "delete",
+          retirementAccountHash: accountHash,
+          retirementEmailHash: emailHash,
+        },
         currentState: signedIn,
       }),
     ).state;
     expect(signedOut.accountRetirements).toEqual([
       {
         accountHash,
+        emailHash,
         id: expect.stringMatching(/^[a-f0-9-]{36}$/),
         epoch: signedOut.epoch,
       },
@@ -133,6 +139,46 @@ describe("credentials WAL", () => {
       state: newWrite,
     });
 
+    // A receipt-aware older reader projects only the three original fields
+    // before the next mutation. The newer reader still sees its account cutoff.
+    const legacyPayload: unknown =
+      "accountRetirements" in legacyRead &&
+      Array.isArray(legacyRead.accountRetirements)
+        ? legacyRead.accountRetirements[0]
+        : undefined;
+    if (
+      legacyPayload === null ||
+      typeof legacyPayload !== "object" ||
+      !("accountHash" in legacyPayload) ||
+      legacyPayload.accountHash !== accountHash ||
+      !("id" in legacyPayload) ||
+      typeof legacyPayload.id !== "string" ||
+      !("epoch" in legacyPayload) ||
+      legacyPayload.epoch !== legacyProjection.epoch
+    )
+      throw new Error("the old receipt fields did not parse");
+    const olderReceipt = {
+      accountHash,
+      id: legacyPayload.id,
+      epoch: legacyPayload.epoch,
+    };
+    const receiptAwareWrite = committed(
+      await commitMutation({
+        paths,
+        op: "signIn",
+        target: { kind: "write", credentials: CREDS },
+        currentState: {
+          ...legacyProjection,
+          accountRetirements: [olderReceipt],
+        },
+      }),
+    ).state;
+    expect(receiptAwareWrite.accountRetirements).toEqual([olderReceipt]);
+    expect(await readSidecar(paths.metaPath)).toEqual({
+      kind: "present",
+      state: receiptAwareWrite,
+    });
+
     const legacyWrite = committed(
       await commitMutation({
         paths,
@@ -159,6 +205,7 @@ describe("credentials WAL", () => {
     }));
     const receipt = {
       accountHash: credentialAccountHash(CREDS.user.id),
+      emailHash: credentialAccountHash(CREDS.user.email),
       id: "00000000-0000-4000-8000-000000000080",
       epoch: 65,
     };
