@@ -608,6 +608,8 @@ export function useScreencastSession(
     ): void => {
       if (stream !== null && !isCurrent()) return;
       if (status !== "open" && continuity !== "held") {
+        videoPlane.resetAttachment();
+        attemptedVideo = false;
         controller.retirePresentedFrame();
         // Plane state cannot outlive the transport that established it: the
         // next subscription starts on JPEG until the host says otherwise.
@@ -703,6 +705,10 @@ export function useScreencastSession(
             image: null,
             frameSize: null,
             lifecycle: base.lifecycle === "live" ? "waiting" : base.lifecycle,
+            heldPresentation:
+              base.heldPresentation?.lifecycle === "live"
+                ? { lifecycle: "waiting", details: null }
+                : base.heldPresentation,
           }));
         }
       } else if (frame.kind === "agentCursor") {
@@ -881,7 +887,9 @@ export function useScreencastSession(
   useEffect(() => {
     const element = videoRef.current;
     const media = videoView.media;
-    if (element === null || media === null) return;
+    const plane = videoPlaneRef.current;
+    if (element === null || media === null || plane === null) return;
+    let attached = true;
     element.srcObject = media;
     const noteSize = (): void => {
       setVideoFrameSize(
@@ -893,7 +901,7 @@ export function useScreencastSession(
     // loadeddata supplies the first decoded frame even when the document is
     // hidden and presentation callbacks are paused.
     const noteFrame = (): void => {
-      videoPlaneRef.current?.noteVideoFrame(null);
+      if (attached) plane.noteVideoFrame(media, null);
     };
     let frameHandle: number | null = null;
     // The metadata argument is the whole glass-to-glass measurement:
@@ -901,7 +909,8 @@ export function useScreencastSession(
     // client-side view of capture-to-paint there is, and discarding them was
     // what left `glassToGlassMs` null on every sample.
     const onDecodedFrame: VideoFrameRequestCallback = (_now, metadata) => {
-      videoPlaneRef.current?.noteVideoFrame(metadata);
+      if (!attached) return;
+      plane.noteVideoFrame(media, metadata);
       frameHandle = element.requestVideoFrameCallback(onDecodedFrame);
     };
     if (typeof element.requestVideoFrameCallback === "function") {
@@ -918,6 +927,7 @@ export function useScreencastSession(
     noteSize();
     startPlayback(element);
     return () => {
+      attached = false;
       // Snapshot before anything else touches the element: `srcObject`
       // clearing below (and, on a real unmount, DOM removal right after
       // this cleanup returns) is the deadline - the element still has its

@@ -65,9 +65,7 @@ export interface VideoPlaneView {
 
 export interface VideoPlaneSession {
   /**
-   * Consumes `sdpOffer` / `iceCandidate`, and `inputPong` (the DataChannel
-   * RTT probe's reply - this session is the only sender of `ping` on the
-   * stream); ignores every other frame kind.
+   * Consumes video signaling, the JPEG fallback and the DataChannel RTT reply.
    */
   readonly handleServerFrame: (frame: BrowserScreencastServerFrame) => void;
   /**
@@ -77,8 +75,11 @@ export interface VideoPlaneSession {
    * frame still counts for liveness, it just carries no timings.
    */
   readonly noteVideoFrame: (
+    source: MediaStream,
     metadata: VideoFrameCallbackMetadata | null,
   ) => void;
+  /** Retires the peer and resets round numbering for the next attachment. */
+  readonly resetAttachment: () => void;
   /** Drops the snapshot subscription and releases the registry entry. */
   readonly close: () => void;
 }
@@ -172,7 +173,7 @@ export function createVideoPlaneSession(options: {
         }
         deadlineRound = null;
         // Only a connected media path can establish a playback failure.
-        // Before the input channels open, let the broker try the relay.
+        // Before the path opens, let the broker try the relay.
         entry.reportFailure(
           waitingForFirstFrame ? "no-first-frame" : "connection-failed",
         );
@@ -259,7 +260,13 @@ export function createVideoPlaneSession(options: {
         // A round superseded while the read was in flight: the report describes
         // a peer that is gone, and `latency` is already the NEW round's window,
         // so publishing here would date one round's stats to the other's.
-        if (entry.getSnapshot().negotiationId !== negotiationId) return;
+        const current = entry.getSnapshot();
+        if (
+          current.negotiationId !== negotiationId ||
+          current.stream !== snapshot.stream
+        ) {
+          return;
+        }
         const reportFields =
           report === null ? null : mapWebrtcVideoStats(report);
         const sample: WebrtcVideoStatsSample | null =
@@ -314,7 +321,7 @@ export function createVideoPlaneSession(options: {
   return {
     handleServerFrame: (frame) => {
       if (frame.kind === "captureMode" && frame.mode === "jpeg") {
-        entry.retireRound(port);
+        entry.retireRound(port, "jpeg");
         return;
       }
       if (frame.kind === "inputPong") {
@@ -356,12 +363,17 @@ export function createVideoPlaneSession(options: {
         sdpMLineIndex: frame.sdpMLineIndex,
       });
     },
-    noteVideoFrame: (metadata) => {
-      latency.note(metadata);
+    noteVideoFrame: (source, metadata) => {
+      if (closed) return;
       const snapshot = entry.getSnapshot();
-      if (snapshot.phase !== "streaming" || snapshot.negotiationId === null) {
+      if (
+        snapshot.phase !== "streaming" ||
+        snapshot.negotiationId === null ||
+        snapshot.stream !== source
+      ) {
         return;
       }
+      latency.note(metadata);
       // Before the `liveRound` gate: a same-id ICE restart reopens the
       // registry's per-round latch, and only a fresh `live` report cancels the
       // host's restart deadline. The latch keeps this idempotent.
@@ -369,6 +381,11 @@ export function createVideoPlaneSession(options: {
       if (snapshot.negotiationId === liveRound) return;
       liveRound = snapshot.negotiationId;
       publish();
+    },
+    resetAttachment: () => {
+      liveRound = null;
+      measuredRound = null;
+      entry.retireRound(port, "attachment-lost");
     },
     close: () => {
       if (closed) return;

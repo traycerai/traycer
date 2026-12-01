@@ -1298,6 +1298,7 @@ class FakeConnection {
 }
 
 const NOOP_HANDLERS: MediaPeerHandlers = {
+  onConnected: () => {},
   onLocalIceCandidate: () => {},
   onIceGatheringComplete: () => {},
   onStream: () => {},

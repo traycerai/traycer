@@ -101,6 +101,7 @@ function fakeStatsReport(input: {
 }
 
 interface PlaneState {
+  readonly stream: MediaStream;
   readonly answers: {
     negotiationId: number;
     sdp: string;
@@ -157,6 +158,7 @@ function setupWithAnswer(
     readControlPlaneRttMs,
   };
   keyCounter += 1;
+  const stream = fakeStream(`track-${keyCounter}`);
   const media = acquireBrowserMediaEntry({
     key: {
       hostId: "host-1",
@@ -199,7 +201,16 @@ function setupWithAnswer(
     readControlPlaneRttMs,
   });
   openSessions.push(session);
-  return { answers, states, statsFrames, statsSamples, views, peers, session };
+  return {
+    stream,
+    answers,
+    states,
+    statsFrames,
+    statsSamples,
+    views,
+    peers,
+    session,
+  };
 }
 
 /** Every setup takes a registry lease; `afterEach` gives them all back. */
@@ -268,7 +279,7 @@ async function goLive(
   plane.session.handleServerFrame(offerFrame(negotiationId, "offer-sdp"));
   await settle();
   const peer = plane.peers[0];
-  peer.handlers.onStream(fakeStream("track"));
+  peer.handlers.onStream(plane.stream);
   const reliable = fakeChannel("input-reliable");
   const lossy = fakeChannel("input-lossy");
   peer.handlers.onDataChannel(reliable);
@@ -281,7 +292,7 @@ async function goLive(
     roundTripTime: 0.01,
     candidateType: "relay",
   });
-  plane.session.noteVideoFrame(null);
+  plane.session.noteVideoFrame(plane.stream, null);
   return { reliable, lossy };
 }
 
@@ -317,25 +328,25 @@ describe("video plane session", () => {
 
     // The track alone is not liveness: the element mounts to decode, but the
     // tile stays on its connecting loader until a pixel actually lands.
-    plane.peers[0]?.handlers.onStream(fakeStream("track"));
+    plane.peers[0]?.handlers.onStream(plane.stream);
     expect(plane.views.at(-1)).toEqual({
-      media: fakeStream("track"),
+      media: plane.stream,
       active: false,
     });
     expect(plane.states).toEqual([]);
 
-    plane.session.noteVideoFrame(null);
+    plane.session.noteVideoFrame(plane.stream, null);
 
     expect(plane.states).toEqual([
       { negotiationId: 3, state: "live", reason: null, detail: null },
     ]);
     expect(plane.views.at(-1)).toEqual({
-      media: fakeStream("track"),
+      media: plane.stream,
       active: true,
     });
 
-    plane.session.noteVideoFrame(null);
-    plane.session.noteVideoFrame(null);
+    plane.session.noteVideoFrame(plane.stream, null);
+    plane.session.noteVideoFrame(plane.stream, null);
     expect(plane.states).toHaveLength(1);
   });
 
@@ -347,9 +358,9 @@ describe("video plane session", () => {
     );
     plane.session.handleServerFrame(offerFrame(3, "offer-sdp"));
     await settle();
-    plane.peers[0]?.handlers.onStream(fakeStream("track"));
+    plane.peers[0]?.handlers.onStream(plane.stream);
 
-    plane.session.noteVideoFrame(null);
+    plane.session.noteVideoFrame(plane.stream, null);
     expect(plane.states).toEqual([]);
 
     answer.resolve("answer-for:offer-sdp");
@@ -384,8 +395,8 @@ describe("video plane session", () => {
     const plane = setup();
     plane.session.handleServerFrame(offerFrame(3, "offer-sdp"));
     await settle();
-    plane.peers[0]?.handlers.onStream(fakeStream("track"));
-    plane.session.noteVideoFrame(null);
+    plane.peers[0]?.handlers.onStream(plane.stream);
+    plane.session.noteVideoFrame(plane.stream, null);
     expect(plane.states).toHaveLength(1);
 
     // The host restarts ICE on the SAME negotiationId; its restart deadline
@@ -393,8 +404,8 @@ describe("video plane session", () => {
     // the restart must re-report it - and only once.
     plane.session.handleServerFrame(offerFrame(3, "restart-sdp"));
     await settle();
-    plane.session.noteVideoFrame(null);
-    plane.session.noteVideoFrame(null);
+    plane.session.noteVideoFrame(plane.stream, null);
+    plane.session.noteVideoFrame(plane.stream, null);
 
     expect(plane.states).toEqual([
       { negotiationId: 3, state: "live", reason: null, detail: null },
@@ -406,8 +417,8 @@ describe("video plane session", () => {
     const plane = setup();
     plane.session.handleServerFrame(offerFrame(3, "offer-sdp"));
     await settle();
-    plane.peers[0]?.handlers.onStream(fakeStream("track"));
-    plane.session.noteVideoFrame(null);
+    plane.peers[0]?.handlers.onStream(plane.stream);
+    plane.session.noteVideoFrame(plane.stream, null);
 
     plane.peers[0]?.handlers.onFailure("track-ended");
 
@@ -421,12 +432,12 @@ describe("video plane session", () => {
     // Liveness goes back to the JPEG pump's clock the moment video stops.
   });
 
-  it("fails the round when no frame is decoded before the deadline", async () => {
+  it("uses the connected path as playback evidence without optional input channels", async () => {
     const plane = setup();
     plane.session.handleServerFrame(offerFrame(1, "offer-sdp"));
     await settle();
-    plane.peers[0]?.handlers.onStream(fakeStream("track"));
-    openInputChannels(plane);
+    plane.peers[0]?.handlers.onStream(plane.stream);
+    plane.peers[0]?.handlers.onConnected();
 
     vi.advanceTimersByTime(15_000);
 
@@ -441,11 +452,26 @@ describe("video plane session", () => {
     expect(plane.views.at(-1)).toEqual({ media: null, active: false });
   });
 
+  it("ignores a decoded-frame callback from a different media source", async () => {
+    const plane = setup();
+    plane.session.handleServerFrame(offerFrame(1, "offer-sdp"));
+    await settle();
+    plane.peers[0]?.handlers.onStream(plane.stream);
+
+    plane.session.noteVideoFrame(fakeStream("retired-source"), null);
+    expect(plane.states).toEqual([]);
+
+    plane.session.noteVideoFrame(plane.stream, null);
+    expect(plane.states).toEqual([
+      { negotiationId: 1, state: "live", reason: null, detail: null },
+    ]);
+  });
+
   it("reports connectivity failure when no input channel opens before the frame deadline", async () => {
     const plane = setup();
     plane.session.handleServerFrame(offerFrame(1, "offer-sdp"));
     await settle();
-    plane.peers[0]?.handlers.onStream(fakeStream("track"));
+    plane.peers[0]?.handlers.onStream(plane.stream);
 
     vi.advanceTimersByTime(15_000);
 
@@ -463,8 +489,8 @@ describe("video plane session", () => {
     const plane = setup();
     plane.session.handleServerFrame(offerFrame(1, "offer-sdp"));
     await settle();
-    plane.peers[0]?.handlers.onStream(fakeStream("track"));
-    plane.session.noteVideoFrame(null);
+    plane.peers[0]?.handlers.onStream(plane.stream);
+    plane.session.noteVideoFrame(plane.stream, null);
 
     vi.advanceTimersByTime(60_000);
 
@@ -511,8 +537,8 @@ describe("video plane session", () => {
     const plane = setup();
     plane.session.handleServerFrame(offerFrame(3, "offer-sdp"));
     await settle();
-    plane.peers[0]?.handlers.onStream(fakeStream("track"));
-    plane.session.noteVideoFrame(null);
+    plane.peers[0]?.handlers.onStream(plane.stream);
+    plane.session.noteVideoFrame(plane.stream, null);
     const peer = plane.peers[0];
     peer.statsReport = fakeStatsReport({
       framesDecoded: 150,
@@ -594,8 +620,8 @@ describe("video plane session", () => {
     const plane = setup();
     plane.session.handleServerFrame(offerFrame(1, "offer-sdp"));
     await settle();
-    plane.peers[0]?.handlers.onStream(fakeStream("track"));
-    plane.session.noteVideoFrame(null);
+    plane.peers[0]?.handlers.onStream(plane.stream);
+    plane.session.noteVideoFrame(plane.stream, null);
     await settle();
     const sampledWhileLive = plane.statsFrames.length;
 
@@ -612,7 +638,7 @@ describe("video plane session", () => {
     const plane = setupWithRtt(() => 3_000);
     plane.session.handleServerFrame(offerFrame(1, "offer-sdp"));
     await settle();
-    plane.peers[0]?.handlers.onStream(fakeStream("track"));
+    plane.peers[0]?.handlers.onStream(plane.stream);
     openInputChannels(plane);
 
     vi.advanceTimersByTime(15_000);
@@ -636,7 +662,7 @@ describe("video plane session", () => {
     const plane = setupWithRtt(() => null);
     plane.session.handleServerFrame(offerFrame(1, "offer-sdp"));
     await settle();
-    plane.peers[0]?.handlers.onStream(fakeStream("track"));
+    plane.peers[0]?.handlers.onStream(plane.stream);
     openInputChannels(plane);
 
     vi.advanceTimersByTime(14_999);
@@ -660,7 +686,7 @@ describe("video plane session", () => {
     const seen = plane.views.length;
 
     plane.session.close();
-    plane.peers[0]?.handlers.onStream(fakeStream("track"));
+    plane.peers[0]?.handlers.onStream(plane.stream);
     vi.advanceTimersByTime(60_000);
 
     expect(plane.views).toHaveLength(seen);
@@ -679,6 +705,7 @@ describe("video plane session", () => {
       await goLive(plane, 1);
 
       plane.session.noteVideoFrame(
+        plane.stream,
         frameMetadata({
           captureTime: 0,
           receiveTime: 20,
@@ -686,6 +713,7 @@ describe("video plane session", () => {
         }),
       );
       plane.session.noteVideoFrame(
+        plane.stream,
         frameMetadata({
           captureTime: 0,
           receiveTime: 20,
@@ -707,8 +735,8 @@ describe("video plane session", () => {
     it("keeps every latency field null for metadata-less frames, never NaN", async () => {
       const plane = setup();
       await goLive(plane, 1);
-      plane.session.noteVideoFrame(null);
-      plane.session.noteVideoFrame(null);
+      plane.session.noteVideoFrame(plane.stream, null);
+      plane.session.noteVideoFrame(plane.stream, null);
 
       await settle();
       vi.advanceTimersByTime(5_000);
@@ -769,7 +797,7 @@ describe("video plane session", () => {
       plane.session.handleServerFrame(offerFrame(1, "offer-sdp"));
       await settle();
       const peer = plane.peers[0];
-      peer.handlers.onStream(fakeStream("track"));
+      peer.handlers.onStream(plane.stream);
       // No `onDataChannel` calls here - channels never open, so `inputReady`
       // stays false and `sendInput` (and thus the ping) is refused.
       peer.statsReport = fakeStatsReport({
@@ -780,7 +808,7 @@ describe("video plane session", () => {
         roundTripTime: 0.01,
         candidateType: "relay",
       });
-      plane.session.noteVideoFrame(null);
+      plane.session.noteVideoFrame(plane.stream, null);
 
       await settle();
       vi.advanceTimersByTime(5_000);

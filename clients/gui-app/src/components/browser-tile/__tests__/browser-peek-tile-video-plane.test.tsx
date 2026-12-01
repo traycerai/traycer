@@ -133,6 +133,83 @@ function renderTile(): void {
   });
 }
 
+type QueuedVideoFrame = {
+  readonly source: HTMLVideoElement["srcObject"];
+  readonly callback: VideoFrameRequestCallback;
+};
+
+const originalRequestVideoFrameCallback = Object.getOwnPropertyDescriptor(
+  HTMLVideoElement.prototype,
+  "requestVideoFrameCallback",
+);
+const originalCancelVideoFrameCallback = Object.getOwnPropertyDescriptor(
+  HTMLVideoElement.prototype,
+  "cancelVideoFrameCallback",
+);
+
+function installQueuedVideoFrameCallbacks(): QueuedVideoFrame[] {
+  const queued: QueuedVideoFrame[] = [];
+  Object.defineProperty(
+    HTMLVideoElement.prototype,
+    "requestVideoFrameCallback",
+    {
+      configurable: true,
+      value: function requestVideoFrameCallback(
+        this: HTMLVideoElement,
+        callback: VideoFrameRequestCallback,
+      ): number {
+        queued.push({ source: this.srcObject, callback });
+        return queued.length;
+      },
+    },
+  );
+  Object.defineProperty(
+    HTMLVideoElement.prototype,
+    "cancelVideoFrameCallback",
+    {
+      configurable: true,
+      value: () => {},
+    },
+  );
+  return queued;
+}
+
+function restoreQueuedVideoFrameCallbacks(): void {
+  if (originalRequestVideoFrameCallback === undefined) {
+    Reflect.deleteProperty(
+      HTMLVideoElement.prototype,
+      "requestVideoFrameCallback",
+    );
+  } else {
+    Object.defineProperty(
+      HTMLVideoElement.prototype,
+      "requestVideoFrameCallback",
+      originalRequestVideoFrameCallback,
+    );
+  }
+  if (originalCancelVideoFrameCallback === undefined) {
+    Reflect.deleteProperty(
+      HTMLVideoElement.prototype,
+      "cancelVideoFrameCallback",
+    );
+  } else {
+    Object.defineProperty(
+      HTMLVideoElement.prototype,
+      "cancelVideoFrameCallback",
+      originalCancelVideoFrameCallback,
+    );
+  }
+}
+
+const TEST_VIDEO_FRAME_METADATA: VideoFrameCallbackMetadata = {
+  expectedDisplayTime: 50,
+  height: 600,
+  mediaTime: 1,
+  presentationTime: 40,
+  presentedFrames: 1,
+  width: 800,
+};
+
 /** The cast's geometry, which the host announces once and never re-sends. */
 function emitStarted(): void {
   act(() => {
@@ -367,6 +444,7 @@ describe("BrowserPeekTile video plane", () => {
     cleanup();
     clearScreencastOwner();
     vi.useRealTimers();
+    restoreQueuedVideoFrameCallbacks();
     clearLastBrowserPeekFrame(browserPeekFrameKey(peekNode));
     restoreCanvasPrototype();
     restoreVisibility();
@@ -430,6 +508,39 @@ describe("BrowserPeekTile video plane", () => {
         detail: null,
       },
     ]);
+  });
+
+  it("ignores a queued decoded-frame callback from a superseded stream", async () => {
+    const callbacks = installQueuedVideoFrameCallbacks();
+    renderTile();
+    const stream = liveStream();
+    await offer(1);
+    const oldVideo = attachTrack(0);
+    const oldSource = oldVideo.srcObject;
+    const oldCallback = callbacks.find((queued) => queued.source === oldSource);
+    if (oldCallback === undefined) {
+      throw new Error("expected a queued callback for the old stream");
+    }
+
+    act(() => {
+      oldCallback.callback(40, TEST_VIDEO_FRAME_METADATA);
+    });
+    expect(planeStates(stream)).toHaveLength(1);
+    expect(planeStates(stream).at(-1)).toMatchObject({
+      negotiationId: 1,
+      state: "live",
+    });
+
+    await offer(2);
+    const replacementVideo = attachTrack(1);
+    expect(replacementVideo.srcObject).not.toBe(oldSource);
+    expect(planeStates(stream)).toHaveLength(1);
+
+    act(() => {
+      oldCallback.callback(80, TEST_VIDEO_FRAME_METADATA);
+    });
+
+    expect(planeStates(stream)).toHaveLength(1);
   });
 
   it("drops the JPEG frame for the loader when a renegotiation stops the cast, then paints video", async () => {
@@ -805,6 +916,86 @@ describe("BrowserPeekTile video plane", () => {
 
     expect(screen.getByText("Live")).toBeTruthy();
     expect(screen.queryByText("Stale")).toBeNull();
+  });
+
+  it("retires the old peer on a fresh reopen before JPEG-only frames arrive", async () => {
+    renderTile();
+    const stream = liveStream();
+    await offer(1);
+    attachTrack(0);
+    decodeFrame(screen.getByTestId("browser-screencast-video"));
+    const peer = peers[0];
+
+    act(() => {
+      stream.emitStatus("reconnecting");
+    });
+    expect(peer.closed).toBe(true);
+
+    act(() => {
+      stream.emitStatus("open");
+    });
+    paintJpeg(2, [4, 5, 6]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected the reopened JPEG frame");
+    markImageComplete(image);
+    fireEvent.load(image);
+
+    expect(screen.queryByTestId("browser-screencast-video")).toBeNull();
+    expect(screen.getByText("Live")).toBeTruthy();
+
+    // A host restart can reuse the same ID. It owns a fresh peer even if
+    // an event from the retired peer is delivered after the new offer.
+    await offer(1);
+    const replacement = attachTrack(1);
+    act(() => {
+      peer.handlers.onFailure("track-ended");
+    });
+    expect(peers[1].closed).toBe(false);
+    decodeFrame(replacement);
+    expect(screen.getByText("Live")).toBeTruthy();
+  });
+
+  it("preserves the active peer across held and continued status", async () => {
+    renderTile();
+    const stream = liveStream();
+    await offer(1);
+    attachTrack(0);
+    decodeFrame(screen.getByTestId("browser-screencast-video"));
+    const peer = peers[0];
+
+    act(() => {
+      stream.emitContinuityStatus("reconnecting", "held");
+    });
+    expect(peer.closed).toBe(false);
+
+    act(() => {
+      stream.emitContinuityStatus("open", "continued");
+    });
+
+    expect(peer.closed).toBe(false);
+    expect(screen.getByText("Live")).toBeTruthy();
+  });
+
+  it("does not restore JPEG Live after capture switches to video while held", () => {
+    renderTile();
+    const stream = liveStream();
+    paintJpeg(1, [1, 2, 3]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected the initial JPEG frame");
+    markImageComplete(image);
+    fireEvent.load(image);
+    expect(screen.getByText("Live")).toBeTruthy();
+
+    act(() => {
+      stream.emitContinuityStatus("reconnecting", "held");
+      stream.emit(
+        { kind: "captureMode", hasBinaryPayload: false, mode: "video" },
+        null,
+      );
+      stream.emitContinuityStatus("open", "continued");
+    });
+
+    expect(screen.queryByText("Live")).toBeNull();
   });
 
   it("gives a round a full window of observable time after the window returns", async () => {
