@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
+import type { CredentialAccountRetirement } from "@traycer/protocol/config/credentials-wal";
 import type { IpcMainInvokeEvent } from "electron";
 import { describe, expect, it } from "vitest";
 import type {
@@ -116,6 +118,46 @@ class RecordingBridge {
     this.windows.set(CONTENTS_2, WINDOW_2);
   }
 
+  private readonly removals = new Set<
+    (removed: RemovedAccountCredentials, cancelled: string | null) => void
+  >();
+
+  private readonly retirementListeners = new Set<
+    (receipts: readonly CredentialAccountRetirement[] | null) => void
+  >();
+
+  readonly authTokenStore = {
+    onAccountRetirements: (
+      listener: (
+        receipts: readonly CredentialAccountRetirement[] | null,
+      ) => void,
+    ): (() => void) => {
+      this.retirementListeners.add(listener);
+      return () => {
+        this.retirementListeners.delete(listener);
+      };
+    },
+    onCredentialRemoved: (
+      listener: (
+        removed: RemovedAccountCredentials,
+        cancelled: string | null,
+      ) => void,
+    ): (() => void) => {
+      this.removals.add(listener);
+      return () => {
+        this.removals.delete(listener);
+      };
+    },
+  };
+
+  accountEvidenceFailed(): void {
+    for (const listener of this.retirementListeners) listener(null);
+  }
+
+  credentialRemoved(removed: RemovedAccountCredentials): void {
+    for (const listener of this.removals) listener(removed, null);
+  }
+
   private readonly registryListeners = new Set<() => void>();
 
   readonly windowRegistry = {
@@ -178,13 +220,16 @@ async function withHarness(
   control: FsControl,
   run: (harness: Harness) => Promise<void>,
 ): Promise<void> {
-  await withHarnessUsingRoutes(control, routes, run);
+  await withHarnessUsingRoutes(control, routes, run, undefined);
 }
 
 async function withHarnessUsingRoutes(
   control: FsControl,
   serviceRoutes: readonly DesktopStateRoute[],
   run: (harness: Harness) => Promise<void>,
+  readAccountRetirements:
+    | (() => Promise<readonly CredentialAccountRetirement[]>)
+    | undefined,
 ): Promise<void> {
   const directory = await mkdtemp(
     join(tmpdir(), "traycer-desktop-state-admissions-"),
@@ -199,6 +244,7 @@ async function withHarnessUsingRoutes(
     fs,
     clock,
     logger: new RecordingLogger(),
+    ...(readAccountRetirements === undefined ? {} : { readAccountRetirements }),
   });
   const bridge = new RecordingBridge(session);
   registerDesktopStateIpc(bridge, service, accounts);
@@ -211,6 +257,22 @@ async function withHarnessUsingRoutes(
     await fs.settled();
     await rm(directory, { recursive: true, force: true });
   }
+}
+
+async function withHeldLedger(
+  run: (harness: Harness, recover: () => void) => Promise<void>,
+): Promise<void> {
+  const control = new FsControl();
+  let failRead = true;
+  control.readFileError = (path) =>
+    failRead && basename(path) === "import.json"
+      ? Object.assign(new Error("ledger EIO"), { code: "EIO" })
+      : null;
+  await withHarness(control, (harness) =>
+    run(harness, () => {
+      failRead = false;
+    }),
+  );
 }
 
 function signedIn(userId: string, email: string): DesktopAuthSessionSnapshot {
@@ -300,6 +362,14 @@ function invoke(
   const handler = bridge.invokes.get(channel);
   if (handler === undefined) {
     return Promise.reject(new Error(`no handler for ${channel}`));
+  }
+  // Production `handleInvoke` rejects a sender the window registry no longer
+  // has before the desktop-state handler runs. These events have no
+  // `senderFrame`, so this is the registry half of that check.
+  if (bridge.windowRegistry.getRecordByWebContentsId(webContentsId) === null) {
+    return Promise.reject(
+      new Error(`IPC sender not trusted for channel ${channel}`),
+    );
   }
   // A handler's refusal is thrown synchronously; surface it as a rejection.
   return Promise.resolve().then(() =>
@@ -590,6 +660,302 @@ describe("desktop state admissions", () => {
 });
 
 describe("desktop state account ipc", () => {
+  it.each(["canonical", "email", "departed"] as const)(
+    "checks admission when replaying a held account scan (%s)",
+    async (source) => {
+      await withHeldLedger(
+        async ({ bridge, session, accounts, service, directory }, recover) => {
+          session.set(signedIn(ACCOUNT_A, EMAIL_A));
+          const legacy = record(source);
+          const loaded = loadResult(
+            await invoke(
+              bridge,
+              RunnerHostInvoke.desktopStateLoadAccount,
+              CONTENTS_2,
+              {
+                requestId: "held-account-scan",
+                admissionId: accounts.current().admissionId,
+                accountId: ACCOUNT_A,
+                importReport:
+                  source === "email" ? EMPTY_SCAN : importing(source),
+                emailImport:
+                  source === "email"
+                    ? {
+                        email: EMAIL_A,
+                        values: { [RUN_KEY]: JSON.stringify(legacy) },
+                      }
+                    : null,
+              },
+            ),
+          );
+          expect(loaded.kind).toBe("loaded");
+          if (loaded.kind === "loaded")
+            expect(loaded.records[RUN_KEY]?.value).toBeNull();
+
+          if (source === "departed") bridge.closeWindow(CONTENTS_2);
+          recover();
+          await service.flush();
+          if (source === "departed") {
+            expect(await reopenedLabel(directory, ACCOUNT_A)).toBeNull();
+            return;
+          }
+          expect(bridge.sent).toContainEqual({
+            windowId: WINDOW_2,
+            channel: RunnerHostEvent.desktopStateChange,
+            payload: expect.objectContaining({
+              id: { key: RUN_KEY, accountId: ACCOUNT_A },
+              record: expect.objectContaining({ value: legacy }),
+            }),
+          });
+          expect(await reopenedLabel(directory, ACCOUNT_A)).toBe(source);
+        },
+      );
+    },
+  );
+
+  it("does not replay a held edit after its window's binding is gone", async () => {
+    await withHeldLedger(async (harness, recover) => {
+      const { bridge, session, accounts, service, directory } = harness;
+      session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await bindWindow(harness, CONTENTS_2, ACCOUNT_A, "hold-edit-window");
+      await invoke(bridge, RunnerHostInvoke.desktopStateSetItem, CONTENTS_2, {
+        requestId: "held-departed-edit",
+        admissionId: accounts.current().admissionId,
+        id: { key: RUN_KEY, accountId: ACCOUNT_A },
+        value: record("departed-edit"),
+      });
+      bridge.closeWindow(CONTENTS_2);
+      recover();
+      await service.flush();
+      expect(await reopenedLabel(directory, ACCOUNT_A)).toBeNull();
+    });
+  });
+
+  it("refuses W2's departing admission while the sign-out cutoff waits for retry", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      const { bridge, session, accounts, service, fs, directory } = harness;
+      const signedInA = signedIn(ACCOUNT_A, EMAIL_A);
+      session.set(signedInA);
+      await bindWindow(
+        harness,
+        CONTENTS_1,
+        ACCOUNT_A,
+        "bind-w1-before-sign-out",
+      );
+      await bindWindow(
+        harness,
+        CONTENTS_2,
+        ACCOUNT_A,
+        "bind-w2-before-sign-out",
+      );
+      const admissionId = accounts.current().admissionId;
+      await invoke(bridge, RunnerHostInvoke.desktopStateSetItem, CONTENTS_1, {
+        requestId: "pick-before-sign-out",
+        admissionId,
+        id: { key: RUN_KEY, accountId: ACCOUNT_A },
+        value: record("old-pick"),
+      });
+      await service.flush();
+
+      const writeFile = fs.writeFile;
+      let failCutoff = true;
+      fs.writeFile = async (path, data) => {
+        if (failCutoff && isStoreTemp(path, "import"))
+          throw Object.assign(new Error("cutoff EIO"), { code: "EIO" });
+        await writeFile(path, data);
+      };
+      bridge.credentialRemoved({
+        accountId: ACCOUNT_A,
+        token: `token-${ACCOUNT_A}`,
+        legacyEmail: EMAIL_A,
+      });
+      await service.flush();
+      const lateEdit = invoke(
+        bridge,
+        RunnerHostInvoke.desktopStateSetItem,
+        CONTENTS_2,
+        {
+          requestId: "late-w2-edit",
+          admissionId,
+          id: { key: RUN_KEY, accountId: ACCOUNT_A },
+          value: record("late-departing-pick"),
+        },
+      );
+      await expect(lateEdit).rejects.toThrow(/not bound under this admission/);
+
+      failCutoff = false;
+      await service.flush();
+      expect(await reopenedLabel(directory, ACCOUNT_A)).toBeNull();
+    });
+  });
+
+  it("resets an installed account and owns a fresh retry despite an older WAL read", async () => {
+    const olderRead =
+      Promise.withResolvers<readonly CredentialAccountRetirement[]>();
+    const started = Promise.withResolvers<void>();
+    let holdNext = false;
+    let recoveryReads = 0;
+    const readRetirements = (): Promise<
+      readonly CredentialAccountRetirement[]
+    > => {
+      if (holdNext) {
+        holdNext = false;
+        started.resolve();
+        return olderRead.promise;
+      }
+      recoveryReads += 1;
+      return Promise.resolve([]);
+    };
+    await withHarnessUsingRoutes(
+      new FsControl(),
+      DESKTOP_STATE_ROUTES,
+      async (harness) => {
+        const { bridge, clock, accounts, session, service } = harness;
+        try {
+          session.set(signedIn(ACCOUNT_A, EMAIL_A));
+          await bindWindow(harness, CONTENTS_2, ACCOUNT_A, "before-wal-fault");
+          const oldAdmission = accounts.current().admissionId;
+          await invoke(
+            bridge,
+            RunnerHostInvoke.desktopStateSetItem,
+            CONTENTS_2,
+            {
+              id: { key: RUN_KEY, accountId: ACCOUNT_A },
+              requestId: "seed-before-fault",
+              admissionId: oldAdmission,
+              value: record("mounted-picks"),
+            },
+          );
+          await service.flush();
+
+          holdNext = true;
+          const supersededLoad = invoke(
+            bridge,
+            RunnerHostInvoke.desktopStateLoadAccount,
+            CONTENTS_2,
+            {
+              accountId: ACCOUNT_A,
+              admissionId: oldAdmission,
+              requestId: "superseded-read",
+              importReport: EMPTY_SCAN,
+              emailImport: null,
+            },
+          );
+          await started.promise;
+          bridge.accountEvidenceFailed();
+          expect(admissionFans(bridge).at(-1)).toEqual({
+            accountId: ACCOUNT_A,
+            admissionId: oldAdmission + 1,
+            writeAdmissionId: oldAdmission,
+          });
+
+          const count = recoveryReads;
+          clock.advance(1_000);
+          const device = await invoke(
+            bridge,
+            RunnerHostInvoke.desktopStateOpen,
+            CONTENTS_2,
+            {
+              requestId: "device-during-account-fault",
+              importReport: EMPTY_SCAN,
+            },
+          );
+          const deviceKey = "traycer-gui-app:settings";
+          expect(device).toMatchObject({
+            records: { [deviceKey]: { value: null } },
+          });
+          await expect(
+            invoke(
+              bridge,
+              RunnerHostInvoke.desktopStateSaveConfirmed,
+              CONTENTS_2,
+              {
+                requestId: "device-confirm",
+                admissionId: null,
+                id: { key: deviceKey, accountId: null },
+                value: record("device-during-retry"),
+                baseRevision: 0,
+              },
+            ),
+          ).resolves.toMatchObject({ saved: true });
+          expect(recoveryReads).toBeGreaterThan(count);
+
+          // The retry returns before the first read is released.
+          await bindWindow(harness, CONTENTS_2, ACCOUNT_A, "after-owned-retry");
+          olderRead.resolve([]);
+          await expect(supersededLoad).resolves.toMatchObject({
+            kind: "stale",
+          });
+          expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
+            "mounted-picks",
+          );
+        } finally {
+          olderRead.resolve([]);
+        }
+      },
+      readRetirements,
+    );
+  });
+
+  it("commits a bound account edit after WAL evidence recovers in the same write lifetime", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      const { accounts, bridge, service, session } = harness;
+      session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "before-wal-hold-edit");
+      const beforeHold = accounts.current().admissionId;
+      bridge.accountEvidenceFailed();
+      await invoke(bridge, RunnerHostInvoke.desktopStateSetItem, CONTENTS_1, {
+        requestId: "edit-during-wal-hold",
+        admissionId: beforeHold,
+        id: { key: RUN_KEY, accountId: ACCOUNT_A },
+        value: record("pick-during-wal-hold"),
+      });
+      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
+      await service.observeAccountRetirements([]);
+      await service.flush();
+      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
+        "pick-during-wal-hold",
+      );
+    });
+  });
+
+  it("preserves the last clear revision when a receipt renews the admission", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      const { accounts, bridge, service, session } = harness;
+      session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "before-clear");
+      const cleared = await invoke(
+        bridge,
+        RunnerHostInvoke.desktopStateClear,
+        CONTENTS_1,
+        { requestId: "clear-before-receipt" },
+      );
+      const afterClear = accounts.current();
+      expect(afterClear).toMatchObject({ clearRevision: expect.any(Number) });
+      expect(cleared).toMatchObject({ revision: afterClear.clearRevision });
+
+      const receipt = {
+        accountHash: createHash("sha256")
+          .update(ACCOUNT_A)
+          .digest("hex")
+          .slice(0, 16),
+        id: "8b5fd151-a0a6-4c44-b7f8-fefa61ed8bbb",
+        epoch: 1,
+      };
+      await service.observeAccountRetirements([receipt]);
+
+      expect(admissionFans(bridge).at(-1)).toMatchObject({
+        accountId: afterClear.accountId,
+        clearRevision: afterClear.clearRevision,
+        admissionId: afterClear.admissionId + 1,
+        retirementReceipt: receipt.id,
+      });
+      expect(accounts.current().stagingCutoffs).toMatchObject({
+        accounts: { [receipt.accountHash]: expect.any(Number) },
+      });
+    });
+  });
+
   it("a loadAccount for an admission that is not current writes nothing", async () => {
     await withHarness(
       new FsControl(),
@@ -625,17 +991,22 @@ describe("desktop state account ipc", () => {
       new FsControl(),
       async ({ directory, session, accounts, bridge }) => {
         session.set(signedIn(ACCOUNT_A, EMAIL_A));
-        const result = loadResult(
-          await invoke(bridge, RunnerHostInvoke.desktopStateLoadAccount, 99, {
+        // The registry has no window 99, so production `handleInvoke` rejects
+        // the sender before the desktop-state handler runs.
+        const loading = invoke(
+          bridge,
+          RunnerHostInvoke.desktopStateLoadAccount,
+          99,
+          {
             requestId: "load-unknown-window",
             admissionId: accounts.current().admissionId,
             accountId: ACCOUNT_A,
             importReport: importing("unknown-window"),
             emailImport: null,
-          }),
+          },
         );
 
-        expect(result.kind).toBe("stale");
+        await expect(loading).rejects.toThrow(/IPC sender not trusted/);
         expect(await writtenNames(directory, RUN_FILE, ACCOUNT_A)).toEqual([]);
       },
     );
@@ -900,60 +1271,98 @@ describe("desktop state account ipc", () => {
     });
   });
 
-  it("a closed window gets no account changes, its write is refused, and its removeItem deletes the file", async () => {
-    await withHarness(new FsControl(), async (harness) => {
-      harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
-      const admissionId = harness.accounts.current().admissionId;
-      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-window-1-close");
-      await bindWindow(harness, CONTENTS_2, ACCOUNT_A, "bind-window-2-close");
-      harness.bridge.closeWindow(CONTENTS_1);
-      harness.bridge.sent.splice(0);
+  it("a closed window gets no account changes, a remove started while it was open still deletes, and a later invoke is refused", async () => {
+    const control = new FsControl();
+    await withHarness(control, async (harness) => {
+      let held: HeldWrite | null = null;
+      try {
+        harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+        const admissionId = harness.accounts.current().admissionId;
+        await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-window-1-close");
+        await bindWindow(harness, CONTENTS_2, ACCOUNT_A, "bind-window-2-close");
+        await invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateSetItem,
+          CONTENTS_2,
+          {
+            requestId: "seed-before-close",
+            admissionId,
+            id: { key: RUN_KEY, accountId: ACCOUNT_A },
+            value: record("seeded"),
+          },
+        );
+        harness.clock.advance(BATCH_MS);
+        await harness.fs.settled();
+        expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
+          "seeded",
+        );
 
-      await invoke(
-        harness.bridge,
-        RunnerHostInvoke.desktopStateSetItem,
-        CONTENTS_2,
-        {
-          requestId: "write-after-close",
-          admissionId,
-          id: { key: RUN_KEY, accountId: ACCOUNT_A },
-          value: record("after-close"),
-        },
-      );
+        // The remove passes the sender check while the window is registered.
+        // The first write of that turn is held, the window closes, then the
+        // turn finishes and deletes the file.
+        const hold = holdFirstWrite(control, () => true);
+        harness.bridge.sent.splice(0);
+        const removing = invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateRemoveItem,
+          CONTENTS_1,
+          {
+            requestId: "remove-across-close",
+            id: { key: RUN_KEY, accountId: ACCOUNT_A },
+          },
+        );
+        held = await hold.wait();
+        harness.bridge.closeWindow(CONTENTS_1);
+        held.finish(null);
+        held = null;
+        expect(isRemoveResult(await removing)).toBe(true);
+        harness.clock.advance(BATCH_MS);
+        await harness.fs.settled();
+        expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
 
-      expect(sentWindows(harness.bridge, ACCOUNT_A)).toEqual([WINDOW_2]);
+        const writing = invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateSetItem,
+          CONTENTS_1,
+          {
+            requestId: "write-from-closed-window",
+            admissionId,
+            id: { key: RUN_KEY, accountId: ACCOUNT_A },
+            value: record("from-closed-window"),
+          },
+        );
+        const removingLate = invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateRemoveItem,
+          CONTENTS_1,
+          {
+            requestId: "remove-from-closed-window",
+            id: { key: RUN_KEY, accountId: ACCOUNT_A },
+          },
+        );
+        await Promise.allSettled([writing, removingLate]);
+        harness.clock.advance(BATCH_MS);
+        await harness.fs.settled();
+        await expect(writing).rejects.toThrow(/IPC sender not trusted/);
+        await expect(removingLate).rejects.toThrow(/IPC sender not trusted/);
+        expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
 
-      const writing = invoke(
-        harness.bridge,
-        RunnerHostInvoke.desktopStateSetItem,
-        CONTENTS_1,
-        {
-          requestId: "write-from-closed-window",
-          admissionId,
-          id: { key: RUN_KEY, accountId: ACCOUNT_A },
-          value: record("from-closed-window"),
-        },
-      );
-      const removing = invoke(
-        harness.bridge,
-        RunnerHostInvoke.desktopStateRemoveItem,
-        CONTENTS_1,
-        {
-          requestId: "remove-from-closed-window",
-          id: { key: RUN_KEY, accountId: ACCOUNT_A },
-        },
-      );
-      await Promise.allSettled([writing, removing]);
-      harness.clock.advance(BATCH_MS);
-      await harness.fs.settled();
-
-      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
-      await expect(writing).rejects.toThrow(/not bound/);
-      expect(isRemoveResult(await removing)).toBe(true);
-      expect(sentWindows(harness.bridge, ACCOUNT_A)).toEqual([
-        WINDOW_2,
-        WINDOW_2,
-      ]);
+        harness.bridge.sent.splice(0);
+        await invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateSetItem,
+          CONTENTS_2,
+          {
+            requestId: "write-after-close",
+            admissionId,
+            id: { key: RUN_KEY, accountId: ACCOUNT_A },
+            value: record("after-close"),
+          },
+        );
+        expect(sentWindows(harness.bridge, ACCOUNT_A)).toEqual([WINDOW_2]);
+      } finally {
+        held?.finish(null);
+      }
     });
   });
 

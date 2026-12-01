@@ -861,8 +861,9 @@ export async function openWindow(
       return slot.service;
     },
   }));
+  const windowsBridge = { authSession };
   vi.doMock("@/providers/windows-bridge-context", () => ({
-    useWindowsBridge: () => ({ authSession }),
+    useWindowsBridge: () => windowsBridge,
   }));
   return mountWindow(host, preferenceBridge, slot, true);
 }
@@ -1317,7 +1318,28 @@ export interface DesktopStateRemovalRegistration {
   readonly service: DesktopStateService;
   readonly admissions: DesktopStateAdmissions;
   readonly bus: AuthBus | null;
+  readonly captureInvoke?: (
+    invoke: (channel: string, ...args: unknown[]) => Promise<unknown>,
+  ) => void;
   onAccountRetired(retirement: DesktopAccountRetirement): void;
+}
+
+function accountRetirementEvent(
+  payload: unknown,
+): DesktopAccountRetirement | null {
+  const accountHash = objectField(payload, "accountHash");
+  if (typeof accountHash === "string") return { accountHash };
+  const accountId = objectField(payload, "accountId");
+  const legacyEmail = objectField(payload, "legacyEmail");
+  const retirementId = objectField(payload, "retirementId");
+  return typeof accountId === "string" &&
+    (legacyEmail === null || typeof legacyEmail === "string")
+    ? {
+        accountId,
+        legacyEmail,
+        ...(typeof retirementId === "string" ? { retirementId } : {}),
+      }
+    : null;
 }
 
 export function registerDesktopStateRemovalIpcFor(
@@ -1346,22 +1368,8 @@ export function registerDesktopStateRemovalIpcFor(
     },
     fanOut: (channel, payload) => {
       if (channel === RunnerHostEvent.authAccountRetired) {
-        if (
-          payload === null ||
-          typeof payload !== "object" ||
-          Array.isArray(payload)
-        ) {
-          return;
-        }
-        const accountId = objectField(payload, "accountId");
-        const legacyEmail = objectField(payload, "legacyEmail");
-        if (
-          typeof accountId !== "string" ||
-          (legacyEmail !== null && typeof legacyEmail !== "string")
-        ) {
-          return;
-        }
-        args.onAccountRetired({ accountId, legacyEmail });
+        const retirement = accountRetirementEvent(payload);
+        if (retirement !== null) args.onAccountRetired(retirement);
         return;
       }
       if (channel === RunnerHostEvent.authSessionChange) {
@@ -1375,6 +1383,14 @@ export function registerDesktopStateRemovalIpcFor(
     safeSendToWindow: () => false,
   };
   registerDesktopStateIpc(bridge, args.service, args.admissions);
+  args.captureInvoke?.((channel, ...payload) =>
+    Promise.resolve().then(() =>
+      invokeHandlers.get(channel)?.(
+        { sender: { id: 1 } } as IpcMainInvokeEvent,
+        ...payload,
+      ),
+    ),
+  );
   return () => {
     while (disposeFns.length > 0) {
       const disposeFn = disposeFns.pop();
@@ -1480,14 +1496,8 @@ export function registerMainAuthIpc(
         return;
       }
       if (channel === RunnerHostEvent.authAccountRetired) {
-        const accountId = objectField(payload, "accountId");
-        const legacyEmail = objectField(payload, "legacyEmail");
-        if (
-          typeof accountId === "string" &&
-          (legacyEmail === null || typeof legacyEmail === "string")
-        ) {
-          pair.bus.emitAccountRetired({ accountId, legacyEmail });
-        }
+        const retirement = accountRetirementEvent(payload);
+        if (retirement !== null) pair.bus.emitAccountRetired(retirement);
       }
     },
     resolveSenderWindowId: () => "window-1",
@@ -1705,7 +1715,6 @@ export async function runQueuedRetirement(): Promise<LaneObservation> {
     });
     await built.file.store.deleteIfAccount("user-1");
     built.session.set(signedInSnapshot("account-a2-token", PROFILE_A));
-    const admittedId = built.admissions.current().admissionId;
     releaseHold(built.hold);
     await blocking;
     await built.service.flush();
@@ -1716,30 +1725,19 @@ export async function runQueuedRetirement(): Promise<LaneObservation> {
       a2Load.kind === "loaded"
         ? (a2Load.records[SURFACE]?.value ?? null)
         : a2Load.admission.accountId;
-    await built.bridge
-      .setItem({
+    await expect(
+      built.bridge.setItem({
         requestId: "old-admission",
         id: { key: SURFACE, accountId: "user-1" },
         value: surfacePick("old-admission"),
-        admissionId: admittedId,
-      })
-      .then(
-        () => undefined,
-        (error: unknown) => {
-          if (
-            error instanceof Error &&
-            error.message === "window cannot write this admission"
-          ) {
-            return;
-          }
-          throw error;
-        },
-      );
+        admissionId: oldAdmissionId,
+      }),
+    ).rejects.toThrow("window cannot write this admission");
     await built.service.flush();
     return {
       surface: await readDirectorySurface(built.directory, "user-1"),
       admissionId: built.admissions.current().admissionId,
-      admittedId,
+      admittedId: oldAdmissionId,
       sessionStatus: built.session.get().status,
       sessionUserId: built.session.get().profile?.userId ?? null,
       sessionToken: built.session.get().token,

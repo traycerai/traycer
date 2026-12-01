@@ -78,13 +78,24 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
     },
   );
 
-  bridge.handleInvoke(RunnerHostInvoke.perWindowStateClear, (event) => {
+  bridge.handleInvoke(RunnerHostInvoke.perWindowStateClear, async (event) => {
     const windowId = bridge.resolveSenderWindowId(event);
     if (windowId === null) {
       log.warn("[runner-ipc] perWindowState.clear from unknown window", {});
       return;
     }
-    bridge.perWindowState.clear(windowId);
+    const current = bridge.perWindowState.get(windowId);
+    const { revision: _revision, ...empty } = createEmptyPerWindowSnapshot();
+    const canvasByTabId = Object.fromEntries(
+      Object.keys(current.canvasByTabId).map((key) => [key, null]),
+    );
+    // Clearing local data leaves the native window open and restorable.
+    beginEchoSuppression(windowId);
+    try {
+      await bridge.perWindowState.update(windowId, { ...empty, canvasByTabId });
+    } finally {
+      endEchoSuppression(windowId);
+    }
   });
 
   const onPerWindowStateChange = (change: PerWindowStateChange): void => {
@@ -95,8 +106,7 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
     // window that dropped from the registry snapshot while its BrowserWindow is
     // still alive (a reload / re-registration) would be clobbered with an empty
     // snapshot — wiping a live draft and, downstream, reaping its image bytes.
-    // The durable delete still happened (genuine close cleanup is preserved); the
-    // "Clear local app state" path reloads the window, so it needs no echo.
+    // The durable delete still happened for genuine close cleanup.
     if (change.origin === "clear") return;
     bridge.safeSendToWindow(
       change.windowId,

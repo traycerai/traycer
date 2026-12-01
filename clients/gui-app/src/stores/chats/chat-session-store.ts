@@ -173,7 +173,6 @@ import type {
   StreamFlushLease,
 } from "@/stores/chats/stream-flush-coordinator";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
-import { mergeWorktreeIntentEntry } from "@/components/home/host-workspace-selector/worktree-intent-merge";
 import {
   accountContextsEqual,
   useAccountContextStore,
@@ -3448,13 +3447,15 @@ function restoreStagedWorktreeIntent(
   // rejection has not read yet.
   const lifetime = source.worktreeWriteLifetime;
   if (lifetime === undefined) return false;
-  return applyWorktreeStagingWrite(lifetime, (staging) => {
-    staging.restoreIntentForDispatch(
+  let restoring = false;
+  applyWorktreeStagingWrite(lifetime, (staging) => {
+    restoring = staging.restoreIntentForDispatch(
       stagingKey,
       survivors,
       source.clientActionId,
     );
   });
+  return restoring;
 }
 
 const liveChatSessionStores = new Set<{
@@ -3915,14 +3916,8 @@ export function createChatSessionStoreWithNotificationDependencies(
     source: StagedWorktreeIntentSource | null,
     handedBack: boolean,
   ): void => {
-    // ONLY on a write, and only AFTER it. The hand-back refuses at three
-    // doors before writing, and a refusal bumps no revision - so an
-    // unconditional capture still matches at displacement and the release
-    // deletes whatever is standing at the key, which on the refusal path is
-    // the user's own pick. Capturing the pre-write revision is the mirror
-    // error: the write moves it, the release never matches, and the binding
-    // stays attached to the newer draft. What the release needs is the
-    // revision the hand-back LEFT BEHIND.
+    // The hand-back's revision lets a release withdraw that operation.
+    // A refused guard expires the revision even if the live pick looks the same.
     const lifetime = source?.worktreeWriteLifetime;
     if (!handedBack || source === null || lifetime === undefined) return;
     stagingRevisionByRestoredAction.set(source.clientActionId, {
@@ -7426,14 +7421,13 @@ export function createChatSessionStoreWithNotificationDependencies(
         true,
       );
       if (survivors === null) return dropped;
-      const merged = survivors.entries.reduce<WorktreeIntent>(
-        (acc, entry) => mergeWorktreeIntentEntry(acc, entry),
-        readStagedWorktreeIntent(ownerStagingKey) ?? { entries: [] },
-      );
-      // A hand-back, not a pick: another send's dispatch mark stays its own.
       useWorktreeIntentStagingStore
         .getState()
-        .restoreIntentForDispatch(ownerStagingKey, merged, clientActionId);
+        .adoptReturnedWorktreeIntent(
+          ownerStagingKey,
+          survivors,
+          clientActionId,
+        );
       return dropped;
     };
 

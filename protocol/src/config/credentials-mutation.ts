@@ -23,15 +23,32 @@ import {
 } from "./credentials-lock";
 import {
   commitMutation,
+  credentialAccountHash,
+  currentAccountRetirement,
   defaultSidecarState,
   digestCredentials,
   hasTombstone,
   readSidecar,
   recoverPending,
   type CommitPaths,
+  type CredentialAccountRetirement,
   type SidecarReadResult,
   type SidecarState,
 } from "./credentials-wal";
+
+function retirementHashes(file: StoredCredentials | null): {
+  readonly retirementAccountHash?: string;
+  readonly retirementEmailHash?: string;
+} {
+  if (file === null) return {};
+  const { id, email } = file.user;
+  return {
+    retirementAccountHash: credentialAccountHash(id),
+    ...(email.length === 0
+      ? {}
+      : { retirementEmailHash: credentialAccountHash(email) }),
+  };
+}
 
 /**
  * The cross-process credentials mutation store (credentials-file token-store
@@ -288,11 +305,14 @@ export interface CredentialsStoreObservation {
     | "unavailable";
   readonly file: StoredCredentials | null;
   readonly served: StoredCredentials | null;
+  readonly accountRetirement?: CredentialAccountRetirement;
+  readonly accountRetirements?: readonly CredentialAccountRetirement[];
 }
 
 export interface SignInFileChange {
   readonly saved: StoredCredentials;
   readonly displaced: StoredCredentials | null;
+  readonly accountRetirements: readonly CredentialAccountRetirement[];
 }
 
 export interface ObservableCredentialsMutationStore extends CredentialsMutationStore {
@@ -320,6 +340,7 @@ export interface RemovedAccountCredentials {
   readonly accountId: string;
   readonly token: string;
   readonly legacyEmail: string;
+  readonly accountRetirement?: CredentialAccountRetirement;
 }
 
 /**
@@ -1015,21 +1036,46 @@ export function createCredentialsMutationStore(
   async function observe(
     precedingToken: string | null,
   ): Promise<CredentialsStoreObservation> {
-    if (precedingToken === null) return observeFile(null, null);
-    // A present pair can still be observed when its WAL is unreadable.
     let before = await readSidecar(paths.metaPath).catch(() => null);
     for (let attempt = 0; attempt < WATCH_OBSERVATION_ATTEMPTS; attempt += 1) {
       const observed = await observeFile(precedingToken, before);
-      if (observed.kind !== "absent" && observed.kind !== "undo-absent") {
-        return observed;
-      }
-      // A save can replace an undo tombstone while the credentials read still
-      // reports the old unlink. Only classify absence within one WAL revision.
-      const after = await readSidecar(paths.metaPath);
+      if (observed.kind === "unavailable") return observed;
+      const absence =
+        observed.kind === "absent" || observed.kind === "undo-absent";
+      // Classify an unlink and attach its account evidence within one WAL revision.
+      // A present pair is still usable for auth when its WAL can't be read.
+      const after =
+        absence && precedingToken !== null
+          ? await readSidecar(paths.metaPath)
+          : await readSidecar(paths.metaPath).catch(() => null);
       if (isDeepStrictEqual(before, after)) {
-        if (after.kind !== "malformed") return observed;
+        if (after?.kind === "present") {
+          const state = after.state;
+          const history = state.accountRetirements ?? [];
+          const receipt =
+            observed.kind === "absent"
+              ? currentAccountRetirement(state)
+              : undefined;
+          return receipt === undefined
+            ? { ...observed, accountRetirements: history }
+            : {
+                ...observed,
+                accountRetirement: receipt,
+                accountRetirements: [
+                  ...history.filter(
+                    (item) => item.accountHash !== receipt.accountHash,
+                  ),
+                  receipt,
+                ],
+              };
+        }
+        if (after?.kind === "missing")
+          return { ...observed, accountRetirements: [] };
+        if (!absence || precedingToken === null) return observed;
         break;
       }
+      if (attempt === WATCH_OBSERVATION_ATTEMPTS - 1 && !absence)
+        return observed;
       before = after;
     }
     return { kind: "unresolved-absence", file: null, served: null };
@@ -1273,7 +1319,11 @@ export function createCredentialsMutationStore(
         // session wholesale, so any spent-base marker is an orphan - clear it
         // rather than leave it to lazy cleanup.
         if (commit.kind === "committed") {
-          onSaved?.({ saved: resolved, displaced });
+          onSaved?.({
+            saved: resolved,
+            displaced,
+            accountRetirements: commit.state.accountRetirements ?? [],
+          });
           await clearSpentBaseMarker(paths.credentialsPath);
           return { outcome: "applied", credentials: resolved, rejection: null };
         }
@@ -1301,11 +1351,14 @@ export function createCredentialsMutationStore(
       true,
       false,
       false,
-      async ({ state }): Promise<MutationBodyResult> => {
+      async ({ state, file }): Promise<MutationBodyResult> => {
         const commit = await commitMutation({
           paths: commitPaths,
           op: "signOut",
-          target: { kind: "delete" },
+          target: {
+            kind: "delete",
+            ...retirementHashes(file),
+          },
           currentState: state,
         });
         // A failed explicit sign-out must surface and stay signed in (§5), never
@@ -1427,7 +1480,10 @@ export function createCredentialsMutationStore(
           op: restored === null ? "signOut" : "signIn",
           target:
             restored === null
-              ? { kind: "delete" }
+              ? {
+                  kind: "delete",
+                  ...retirementHashes(file),
+                }
               : { kind: "write", credentials: restored },
           currentState: state,
         });
@@ -1442,10 +1498,12 @@ export function createCredentialsMutationStore(
         if (file === null) {
           captured.decision = { kind: "absent" };
         } else {
+          const accountRetirement = currentAccountRetirement(commit.state);
           const removed: RemovedAccountCredentials = {
             accountId: file.user.id,
             token: file.token,
             legacyEmail: file.user.email,
+            ...(accountRetirement === undefined ? {} : { accountRetirement }),
           };
           if (restored === null) {
             captured.decision = { kind: "deleted", ...removed };

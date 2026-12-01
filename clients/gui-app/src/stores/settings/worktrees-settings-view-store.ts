@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import {
   WORKTREE_TIER_ORDER,
   type WorktreeTier,
@@ -70,7 +71,7 @@ function persistedTierFilters(
 
 export const useWorktreesSettingsViewStore =
   create<WorktreesSettingsViewStoreState>()(
-    persist(
+    persistRouted(
       (set, get) => ({
         searchText: "",
         sortMode: DEFAULT_WORKTREE_SORT_MODE,

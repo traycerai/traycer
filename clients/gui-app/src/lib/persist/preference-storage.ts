@@ -1,3 +1,8 @@
+import {
+  accountPreferenceOperationRoute,
+  type AccountPreferenceOperation,
+} from "@traycer-clients/shared/account-preference-operations";
+import { applyAccountPreferenceOperation } from "./apply-account-preference-operation";
 // Imports only leaves (the key list, key spelling and the legacy-bucket move):
 // the desktop entry loads this module, opens the snapshot and installs it
 // before any store module is evaluated.
@@ -9,6 +14,92 @@ import {
 } from "@/lib/persist/routed-preference-keys";
 
 import { worktreeStagingGeneration } from "@/lib/worktree/worktree-staging-lifetime";
+import {
+  applyPreferenceEdit,
+  isFieldRecord,
+  preferenceFieldEdits,
+  type PreferenceEdit,
+  type StagingCutoffs,
+} from "@traycer-clients/shared/preference-field-edits";
+
+let routeBaseline: {
+  readonly name: string;
+  readonly before: string | undefined;
+} | null = null;
+let accountOperation: AccountPreferenceOperation | undefined;
+
+export function withAccountPreferenceOperation(
+  operation: AccountPreferenceOperation,
+  write: () => void,
+): void {
+  const previous = accountOperation;
+  accountOperation = operation;
+  try {
+    write();
+  } finally {
+    accountOperation = previous;
+  }
+}
+
+export function withPreferenceBaseline<T>(
+  name: string,
+  before: string | undefined,
+  write: () => T,
+): T {
+  const previous = routeBaseline;
+  routeBaseline = { name, before };
+  try {
+    return write();
+  } finally {
+    routeBaseline = previous;
+  }
+}
+
+function preferenceBaseline(name: string): PreferenceRecordValue | null {
+  const before =
+    routeBaseline?.name === name ? routeBaseline.before : undefined;
+  return before === undefined ? null : parseRecordValue(before);
+}
+
+const compoundValues = new Set([
+  "legacyGlobalLastRunSettings",
+  "globalLastRunSettingsByHostId",
+  "epicRunSettingsByEpicHost",
+  "legacyEpicRunSettingsByEpicId",
+  "filtersByKey",
+  "legacyFolderIntentByPath",
+  "legacyEpicIntentByEpicId",
+  "folderIntentByPath",
+  "epicIntentByEpicId",
+]);
+
+function projectedEdit(
+  name: string,
+  value: PreferenceRecordValue,
+): PreferenceEdit | undefined {
+  if (
+    routeBaseline?.name !== name ||
+    !isFieldRecord(value.state) ||
+    typeof value.version !== "number"
+  )
+    return undefined;
+  if (
+    accountOperation !== undefined &&
+    name.startsWith(
+      `traycer-gui-app:${accountPreferenceOperationRoute(accountOperation)}:`,
+    )
+  )
+    return { version: value.version, fields: [], operation: accountOperation };
+  const before = preferenceBaseline(name) ?? {};
+  return {
+    version: value.version,
+    fields: preferenceFieldEdits(before, value.state, (path) => {
+      const field = path.at(-1);
+      if (field === "legacyGlobalLastRunSettings") return false;
+      return !path.slice(0, -1).some((segment) => compoundValues.has(segment));
+    }),
+  };
+}
 
 export type PreferenceJson =
   | string
@@ -49,6 +140,8 @@ interface PreferenceEmailImport {
 export interface PreferenceSnapshot {
   readonly requestId: string;
   readonly revision: number;
+  readonly clearRevision?: number;
+  readonly ledgerHeld?: boolean;
   readonly records: Readonly<Record<string, PreferenceRecord>>;
   readonly localStorageKeys: readonly string[];
   readonly retiredKeys: readonly string[];
@@ -70,6 +163,9 @@ export type PreferenceChange =
       /** Keys whose move is now on disk, including after `open()` answered. */
       readonly kind: "retired";
       readonly keys: readonly string[];
+    }
+  | {
+      readonly kind: "ledger-ready";
     };
 
 interface PreferenceWriteResult {
@@ -84,7 +180,10 @@ interface PreferenceWriteResult {
 export interface PreferenceAdmission {
   readonly admissionId: number;
   readonly accountId: string | null;
+  readonly writeAdmissionId?: number;
   readonly clearRevision?: number;
+  readonly retirementReceipt?: string | null;
+  readonly stagingCutoffs?: StagingCutoffs | null;
 }
 
 type PreferenceAccountLoadResult =
@@ -97,6 +196,7 @@ type PreferenceAccountLoadResult =
       readonly records: Readonly<Record<string, PreferenceRecord>>;
       readonly retiredKeys: readonly string[];
       readonly retiredEmailKeys: readonly string[];
+      readonly held?: boolean;
     }
   | {
       readonly kind: "stale";
@@ -125,10 +225,13 @@ export interface DesktopPreferenceBridge {
     /** The admission an account copy was installed under; `null` for a device record. */
     readonly admissionId: number | null;
     readonly value: PreferenceRecordValue;
+    readonly edit?: PreferenceEdit;
+    readonly clearRevision?: number;
   }): Promise<PreferenceWriteResult>;
   removeItem(request: {
     readonly requestId: string;
     readonly id: PreferenceRecordId;
+    readonly admissionId?: number;
   }): Promise<PreferenceWriteResult & { readonly removeLocalStorage: true }>;
   saveConfirmed(request: {
     readonly requestId: string;
@@ -137,7 +240,12 @@ export interface DesktopPreferenceBridge {
     readonly admissionId: number | null;
     readonly value: PreferenceRecordValue;
     readonly baseRevision: number;
-  }): Promise<PreferenceWriteResult & { readonly saved: boolean }>;
+  }): Promise<
+    PreferenceWriteResult & {
+      readonly saved: boolean;
+      readonly revisionConflict?: true;
+    }
+  >;
   setClearTime(request: {
     readonly requestId: string;
     readonly id: PreferenceRecordId;
@@ -228,6 +336,11 @@ export interface PreferenceStorage {
    * answer, which updates it either way.
    */
   saveConfirmed(key: string, value: string): Promise<boolean>;
+  /** Distinguish a newer record from a refusal when replaying an edit. */
+  saveConfirmedWithConflict(
+    key: string,
+    value: string,
+  ): Promise<ConfirmedSaveStatus>;
   /**
    * Hear a change to `key` this window's copy did not already hold: another
    * window's write, or the main process's answer to a confirmed save.
@@ -251,6 +364,7 @@ export interface PreferenceStorage {
  * can never write a record back.
  */
 export type PreferenceNotice = "changed" | "reset";
+type ConfirmedSaveStatus = "saved" | "conflict" | "refused";
 
 interface PreferenceBackend {
   readonly getItem: (key: string) => string | null;
@@ -258,7 +372,10 @@ interface PreferenceBackend {
   readonly removeItem: (key: string) => void;
   readonly markSeen: (mark: PreferenceSeenMark) => void;
   readonly setClearTime: (time: PreferenceClearTime) => void;
-  readonly saveConfirmed: (key: string, value: string) => Promise<boolean>;
+  readonly saveConfirmed: (
+    key: string,
+    value: string,
+  ) => Promise<ConfirmedSaveStatus>;
   /** Also whether Local Storage's `storage` event reports another window's change to `key`. */
   readonly servesFromLocalStorage: (key: string) => boolean;
 }
@@ -292,9 +409,9 @@ const localStorageBackend: PreferenceBackend = {
   saveConfirmed: (key, value) => {
     try {
       window.localStorage.setItem(key, value);
-      return Promise.resolve(true);
+      return Promise.resolve("saved");
     } catch {
-      return Promise.resolve(false);
+      return Promise.resolve("refused");
     }
   },
   servesFromLocalStorage: () => true,
@@ -307,10 +424,72 @@ let backend: PreferenceBackend = localStorageBackend;
  * `null` on the web and the phone.
  */
 let desktopBridge: DesktopPreferenceBridge | null = null;
+let desktopPreferences: DesktopPreferences | null = null;
+let observedDesktopAdmission: PreferenceAdmission | null = null;
+const desktopAccountClearListeners = new Set<() => void>();
+const receiptFenceListeners = new Set<(accountId: string) => void>();
+
+export function onDesktopReceiptFence(
+  listener: (accountId: string) => void,
+): () => void {
+  receiptFenceListeners.add(listener);
+  return () => {
+    receiptFenceListeners.delete(listener);
+  };
+}
+
+export function onDesktopAccountClear(listener: () => void): () => void {
+  desktopAccountClearListeners.add(listener);
+  return () => {
+    desktopAccountClearListeners.delete(listener);
+  };
+}
+
+function observeDesktopAdmission(admission: PreferenceAdmission): void {
+  const previous = observedDesktopAdmission;
+  if (previous !== null && previous.admissionId >= admission.admissionId)
+    return;
+  observedDesktopAdmission = admission;
+  if (
+    previous !== null &&
+    admission.accountId !== null &&
+    previous.accountId === admission.accountId &&
+    typeof admission.retirementReceipt === "string" &&
+    previous.retirementReceipt !== admission.retirementReceipt
+  ) {
+    for (const listener of receiptFenceListeners) listener(admission.accountId);
+  }
+  if (
+    previous !== null &&
+    (admission.clearRevision ?? 0) > (previous.clearRevision ?? 0)
+  ) {
+    for (const listener of desktopAccountClearListeners) listener();
+  }
+}
+
+export function desktopWriteAdmission(): PreferenceAdmission | null {
+  return observedDesktopAdmission;
+}
+
+export function readDesktopWriteAdmission(): Promise<PreferenceAdmission | null> {
+  return desktopBridge?.admission() ?? Promise.resolve(null);
+}
 /** The account backend of a window whose open failed; `null` otherwise. */
 let memoryAccount: MemoryAccountPreferences | null = null;
 const listeners = new Map<string, Set<(notice: PreferenceNotice) => void>>();
+const ledgerReadyListeners = new Set<() => void>();
 let storageEventsHeard = false;
+
+export function preferenceLedgerHeld(): boolean {
+  return desktopPreferences?.ledgerHeld() ?? false;
+}
+
+export function onPreferenceLedgerReady(listener: () => void): () => void {
+  ledgerReadyListeners.add(listener);
+  return () => {
+    ledgerReadyListeners.delete(listener);
+  };
+}
 
 function notify(key: string, notice: PreferenceNotice): void {
   const keyListeners = listeners.get(key);
@@ -356,6 +535,12 @@ export const preferenceStorage: PreferenceStorage = {
     backend.setClearTime(time);
   },
   saveConfirmed: (key, value) => {
+    requireRouted(key);
+    return backend
+      .saveConfirmed(key, value)
+      .then((status) => status === "saved");
+  },
+  saveConfirmedWithConflict: (key, value) => {
     requireRouted(key);
     return backend.saveConfirmed(key, value);
   },
@@ -541,8 +726,7 @@ function captureLifetime(kind: AccountWriteKind): AccountWriteLifetime {
     kind,
     accountId,
     scope: accountBackend.writeScope(kind),
-    clearRevision:
-      kind === "folder-seed" ? accountBackend.folderSeedClearRevision() : 0,
+    clearRevision: accountBackend.folderSeedClearRevision(),
     stagingGeneration: worktreeStagingGeneration(accountId),
   };
 }
@@ -738,6 +922,8 @@ interface InstalledAccount {
 interface AccountCopiesOwner {
   readonly accountId: string | null;
   readonly admissionId: number | null;
+  readonly writeAdmissionId: number | null;
+  readonly writeScope: object;
   readonly awaitingFirstAdmission: boolean;
   readonly folderSeedScope: object;
 }
@@ -747,15 +933,20 @@ function nextAccountCopiesOwner(
   previous: AccountCopiesOwner | null,
   accountId: string | null,
   admissionId: number | null,
+  writeAdmissionId: number | null,
 ): AccountCopiesOwner {
   const sameAccount = previous !== null && previous.accountId === accountId;
+  const sameWriteAdmission =
+    sameAccount && previous.writeAdmissionId === writeAdmissionId;
   return {
     accountId,
     admissionId,
+    writeAdmissionId,
+    writeScope: sameWriteAdmission ? previous.writeScope : {},
     awaitingFirstAdmission:
       accountId !== null && admissionId === null && !sameAccount,
     folderSeedScope:
-      sameAccount && previous.awaitingFirstAdmission
+      sameAccount && (previous.awaitingFirstAdmission || sameWriteAdmission)
         ? previous.folderSeedScope
         : {},
   };
@@ -808,14 +999,23 @@ class DesktopPreferences implements PreferenceBackend {
   private unavailablePlacementOwner: AccountCopiesOwner | null = null;
   /** The account the auth store holds in this window. */
   private target: AccountPreferenceTarget | null = null;
-  private owner = nextAccountCopiesOwner(null, null, null);
+  private owner = nextAccountCopiesOwner(null, null, null, null);
   /** Always the owner's admission and account, or `null`. */
   private installed: InstalledAccount | null = null;
+  private writerAdmission: PreferenceAdmission | null = null;
   /** Always under the owner's admission and account, or `null`. */
   private loading: AccountLoad | null = null;
   private accountRetryTimer: number | null = null;
   private accountLoadRetries = 0;
-  private accountLoadExhausted = false;
+  private accountLoadDelayed = false;
+  private pendingAccountEdits: Array<{
+    readonly clearRevision: number;
+    readonly run: () => void;
+  }> = [];
+  /** A failed read keeps edits until this write lifetime can install a record. */
+  private replayPendingAccountEdits = false;
+  private clearRevision = 0;
+  private heldLedger: boolean;
 
   constructor(
     bridge: DesktopPreferenceBridge,
@@ -825,6 +1025,8 @@ class DesktopPreferences implements PreferenceBackend {
     this.bridge = bridge;
     this.snapshotRevision = snapshot.revision;
     this.latestClearRevision = snapshot.revision;
+    this.clearRevision = snapshot.clearRevision ?? 0;
+    this.heldLedger = snapshot.ledgerHeld ?? false;
     for (const key of snapshot.localStorageKeys) {
       if (DEVICE_KEYS.has(key)) this.localKeys.add(key);
     }
@@ -854,7 +1056,20 @@ class DesktopPreferences implements PreferenceBackend {
       throw new Error(`preference record is not a JSON object: ${key}`);
     }
     const copy = this.copyOf(key);
-    copy.value = value;
+    let edit = projectedEdit(key, parsed);
+    if (edit?.fields.length === 0 && edit.operation === undefined) {
+      if (
+        this.heldLedger ||
+        copy.value !== null ||
+        !isFieldRecord(parsed.state)
+      )
+        return;
+      edit = { ...edit, initialize: parsed.state };
+    }
+    copy.value =
+      edit === undefined
+        ? value
+        : serialize(applyPreferenceEdit(asObject(parseCopy(copy)), edit));
     this.send(key, copy, (requestId) =>
       this.bridge
         .setItem({
@@ -862,6 +1077,8 @@ class DesktopPreferences implements PreferenceBackend {
           id: deviceId(key),
           admissionId: null,
           value: parsed,
+          ...(edit === undefined ? {} : { edit }),
+          clearRevision: this.clearRevision,
         })
         .then((result) => result.record),
     );
@@ -894,8 +1111,7 @@ class DesktopPreferences implements PreferenceBackend {
     }
     const copy = this.copyOf(mark.key);
     const next = withSeenMark(parseCopy(copy), mark);
-    if (next === null) return;
-    copy.value = serialize(next);
+    if (next !== null) copy.value = serialize(next);
     this.send(mark.key, copy, (requestId) =>
       this.bridge
         .markSeen({
@@ -934,13 +1150,17 @@ class DesktopPreferences implements PreferenceBackend {
     );
   };
 
-  saveConfirmed = (key: string, value: string): Promise<boolean> => {
-    if (this.resetting) return Promise.resolve(false);
+  saveConfirmed = (
+    key: string,
+    value: string,
+  ): Promise<ConfirmedSaveStatus> => {
+    if (this.resetting) return Promise.resolve("refused");
     if (this.localKeys.has(key))
       return localStorageBackend.saveConfirmed(key, value);
     const parsed = parseRecordValue(value);
-    if (parsed === null) return Promise.resolve(false);
+    if (parsed === null) return Promise.resolve("refused");
     const copy = this.copyOf(key);
+    const clearRevision = this.clearRevision;
     const requestId = newRequestId();
     copy.inFlight.add(requestId);
     return this.bridge
@@ -957,7 +1177,10 @@ class DesktopPreferences implements PreferenceBackend {
           // A save a later record superseded (another window's write, or a
           // reset) is not what the record holds: answer as not saved.
           const latest = Math.max(copy.revision, copy.held?.revision ?? 0);
-          return result.saved && result.record.revision >= latest;
+          if (result.saved && result.record.revision >= latest) return "saved";
+          if (result.revisionConflict && clearRevision === this.clearRevision)
+            return "conflict";
+          return "refused";
         },
         (error: unknown) => {
           console.warn("[preferences] a confirmed save failed", {
@@ -965,15 +1188,28 @@ class DesktopPreferences implements PreferenceBackend {
             error,
           });
           this.settle(key, copy, requestId, null);
-          return false;
+          return "refused";
         },
       );
   };
 
   servesFromLocalStorage = (key: string): boolean => this.localKeys.has(key);
 
+  ledgerHeld(): boolean {
+    return this.heldLedger;
+  }
+
+  private releaseLedger(): void {
+    if (!this.heldLedger) return;
+    this.heldLedger = false;
+    for (const listener of ledgerReadyListeners) listener();
+  }
+
   receive(change: PreferenceChange): void {
     switch (change.kind) {
+      case "ledger-ready":
+        this.releaseLedger();
+        return;
       case "retired":
         // A key this window serves from Local Storage keeps its copy there.
         for (const key of change.keys) {
@@ -1016,6 +1252,10 @@ class DesktopPreferences implements PreferenceBackend {
   private receiveCleared(revision: number): void {
     if (revision <= this.latestClearRevision) return;
     this.latestClearRevision = revision;
+    this.clearRevision = revision;
+    this.pendingAccountEdits = this.pendingAccountEdits.filter(
+      (edit) => edit.clearRevision >= revision,
+    );
     const advanced: string[] = [];
     for (const key of DEVICE_PREFERENCE_KEYS) {
       // The clear retired every key: one this window served from Local
@@ -1033,6 +1273,7 @@ class DesktopPreferences implements PreferenceBackend {
       }
     }
     this.heardReset(advanced);
+    this.releaseLedger();
   }
 
   private receiveRecord(
@@ -1094,7 +1335,7 @@ class DesktopPreferences implements PreferenceBackend {
         this.unavailablePlacementOwner === this.owner ||
         (this.admission === null && this.admissionReadUnavailable)) &&
       this.loading === null &&
-      this.accountRetryTimer === null
+      (this.accountRetryTimer === null || this.accountLoadDelayed)
     );
   }
 
@@ -1135,13 +1376,21 @@ class DesktopPreferences implements PreferenceBackend {
           this.copies.delete(accountNameOf(key, owner.accountId).name);
         }
       }
-      this.owner = nextAccountCopiesOwner(owner, accountId, admissionId);
+      this.owner = nextAccountCopiesOwner(
+        owner,
+        accountId,
+        admissionId,
+        admissionId === null
+          ? null
+          : (admission?.writeAdmissionId ?? admissionId),
+      );
+      this.movePendingAccountEdits(owner);
       if (this.accountRetryTimer !== null) {
         window.clearTimeout(this.accountRetryTimer);
         this.accountRetryTimer = null;
       }
       this.accountLoadRetries = 0;
-      this.accountLoadExhausted = false;
+      this.accountLoadDelayed = false;
       this.installed = null;
       this.loading = null;
       notifyAccountReset();
@@ -1151,6 +1400,21 @@ class DesktopPreferences implements PreferenceBackend {
     notifyAccountPlacement();
   }
 
+  private movePendingAccountEdits(previous: AccountCopiesOwner): void {
+    const owner = this.owner;
+    if (previous.writeScope === owner.writeScope) return;
+    const attaches =
+      previous.accountId === owner.accountId &&
+      previous.awaitingFirstAdmission &&
+      owner.admissionId !== null;
+    this.pendingAccountEdits = attaches
+      ? this.pendingAccountEdits.filter(
+          (edit) => edit.clearRevision === this.writeClearRevision(),
+        )
+      : [];
+    this.replayPendingAccountEdits = attaches && this.admissionReadUnavailable;
+  }
+
   private loadIfDue(): void {
     const target = this.target;
     const { accountId, admissionId } = this.owner;
@@ -1158,8 +1422,7 @@ class DesktopPreferences implements PreferenceBackend {
     if (
       this.installed !== null ||
       this.loading !== null ||
-      this.accountRetryTimer !== null ||
-      this.accountLoadExhausted
+      this.accountRetryTimer !== null
     )
       return;
     // The old email-named buckets are reported as themselves and stay where
@@ -1193,19 +1456,19 @@ class DesktopPreferences implements PreferenceBackend {
           if (this.loading !== load) return;
           this.loading = null;
           console.error("[preferences] could not load the account's records");
-          const delay = ACCOUNT_LOAD_RETRY_DELAYS_MS.at(
-            this.accountLoadRetries,
-          );
-          if (delay === undefined) {
-            this.accountLoadExhausted = true;
-            notifyAccountPlacement();
-            return;
-          }
+          const last = ACCOUNT_LOAD_RETRY_DELAYS_MS.length - 1;
+          this.accountLoadDelayed = this.accountLoadRetries > last;
+          const delay =
+            ACCOUNT_LOAD_RETRY_DELAYS_MS[
+              Math.min(this.accountLoadRetries, last)
+            ] ?? 1_000;
           this.accountLoadRetries += 1;
+          this.replayPendingAccountEdits = true;
           this.accountRetryTimer = window.setTimeout(() => {
             this.accountRetryTimer = null;
             this.loadIfDue();
           }, delay);
+          notifyAccountPlacement();
         },
       );
   }
@@ -1218,6 +1481,7 @@ class DesktopPreferences implements PreferenceBackend {
     load: AccountLoad,
     result: Extract<PreferenceAccountLoadResult, { kind: "loaded" }>,
   ): void {
+    this.writerAdmission = this.admission;
     for (const key of ACCOUNT_PREFERENCE_KEYS) {
       const record = Object.hasOwn(result.records, key)
         ? result.records[key]
@@ -1258,11 +1522,24 @@ class DesktopPreferences implements PreferenceBackend {
       }
     }
     for (const change of load.early) this.receive(change);
+    const replayPending =
+      result.held === true || this.replayPendingAccountEdits;
+    this.replayPendingAccountEdits = false;
+    this.accountLoadRetries = 0;
+    this.accountLoadDelayed = false;
+    const pending = this.pendingAccountEdits.splice(0);
+    if (replayPending) {
+      for (const edit of pending) {
+        if (edit.clearRevision === this.writeClearRevision()) edit.run();
+      }
+    }
     notifyAccountListeners();
   }
 
   writeScope(kind: AccountWriteKind): object {
-    return kind === "folder-seed" ? this.owner.folderSeedScope : this.owner;
+    return kind === "folder-seed"
+      ? this.owner.folderSeedScope
+      : this.owner.writeScope;
   }
 
   folderSeedClearRevision(): number {
@@ -1289,13 +1566,34 @@ class DesktopPreferences implements PreferenceBackend {
 
   /** The admission an edit of `name` is written under, or `null` when it stays in memory. */
   private writableUnder(name: AccountName): number | null {
-    const installed = this.installed;
-    return installed !== null && installed.accountId === name.bucket
-      ? installed.admissionId
+    const bound = this.writerAdmission;
+    const current = this.admission;
+    return bound !== null &&
+      current !== null &&
+      bound.accountId === name.bucket &&
+      current.accountId === name.bucket &&
+      (bound.writeAdmissionId ?? bound.admissionId) ===
+        (current.writeAdmissionId ?? current.admissionId)
+      ? bound.admissionId
       : null;
   }
 
-  setAccountItem(name: AccountName, value: string): void {
+  private writeClearRevision(): number {
+    return Math.max(this.clearRevision, this.admission?.clearRevision ?? 0);
+  }
+
+  private holdAccountEdit(run: () => void): void {
+    this.pendingAccountEdits.push({
+      clearRevision: this.writeClearRevision(),
+      run,
+    });
+  }
+
+  setAccountItem(
+    name: AccountName,
+    value: string,
+    queuedEdit: PreferenceEdit | undefined,
+  ): void {
     if (name.bucket === ANONYMOUS_BUCKET) {
       window.localStorage.setItem(name.name, value);
       return;
@@ -1305,10 +1603,20 @@ class DesktopPreferences implements PreferenceBackend {
     if (parsed === null) {
       throw new Error(`preference record is not a JSON object: ${name.key}`);
     }
+    const edit = queuedEdit ?? projectedEdit(name.name, parsed);
+    if (edit?.fields.length === 0 && edit.operation === undefined) return;
     const copy = this.copyOf(name.name);
-    copy.value = value;
+    copy.value =
+      edit === undefined
+        ? value
+        : serialize(
+            applyAccountPreferenceOperation(asObject(parseCopy(copy)), edit),
+          );
     const admissionId = this.writableUnder(name);
-    if (admissionId === null) return;
+    if (admissionId === null) {
+      this.holdAccountEdit(() => this.setAccountItem(name, value, edit));
+      return;
+    }
     this.send(name.name, copy, (requestId) =>
       this.bridge
         .setItem({
@@ -1316,6 +1624,8 @@ class DesktopPreferences implements PreferenceBackend {
           id: accountIdOf(name),
           admissionId,
           value: parsed,
+          ...(edit === undefined ? {} : { edit }),
+          clearRevision: this.writeClearRevision(),
         })
         .then((result) => result.record),
     );
@@ -1325,6 +1635,11 @@ class DesktopPreferences implements PreferenceBackend {
     // Gone from Local Storage before anything is sent, whatever main answers.
     removeFromLocalStorage(name.name);
     if (name.bucket === ANONYMOUS_BUCKET) return;
+    const admissionId = this.writableUnder(name);
+    if (this.owner.accountId === name.bucket && admissionId === null) {
+      this.holdAccountEdit(() => this.removeAccountItem(name));
+      return;
+    }
     let copy: PreferenceCopy;
     if (this.owner.accountId === name.bucket) {
       copy = this.copyOf(name.name);
@@ -1334,7 +1649,11 @@ class DesktopPreferences implements PreferenceBackend {
     }
     this.send(name.name, copy, (requestId) =>
       this.bridge
-        .removeItem({ requestId, id: accountIdOf(name) })
+        .removeItem({
+          requestId,
+          id: accountIdOf(name),
+          ...(admissionId === null ? {} : { admissionId }),
+        })
         .then((result) => result.record),
     );
   }
@@ -1347,10 +1666,12 @@ class DesktopPreferences implements PreferenceBackend {
     if (this.owner.accountId !== name.bucket) return;
     const copy = this.copyOf(name.name);
     const next = withPins(parseCopy(copy), pins);
-    if (next === null) return;
-    copy.value = serialize(next);
+    if (next !== null) copy.value = serialize(next);
     const admissionId = this.writableUnder(name);
-    if (admissionId === null) return;
+    if (admissionId === null) {
+      this.holdAccountEdit(() => this.setAccountPins(name, pins));
+      return;
+    }
     this.send(name.name, copy, (requestId) =>
       this.bridge
         .setPins({
@@ -1542,6 +1863,8 @@ export async function openDesktopPreferences(
   bridge: DesktopPreferenceBridge,
 ): Promise<void> {
   desktopBridge = bridge;
+  desktopPreferences = null;
+  observedDesktopAdmission = null;
   const importReport = scanLocalStorage();
   // Changes heard before the snapshot is installed are replayed into it; the
   // snapshot's revision drops the ones it already holds.
@@ -1573,6 +1896,7 @@ export async function openDesktopPreferences(
     return;
   }
   const opened = new DesktopPreferences(bridge, snapshot, importReport);
+  desktopPreferences = opened;
   receiveChange = (change) => opened.receive(change);
   for (const change of early) receiveChange(change);
   early.length = 0;
@@ -1594,18 +1918,37 @@ function hearAdmissions(
     readonly admissionReadFailed?: () => void;
   },
 ): void {
-  bridge.onAdmission((admission) => {
+  let timer: number | null = null;
+  let attempts = 0;
+  let heard = false;
+  const hear = (admission: PreferenceAdmission): void => {
+    if (desktopBridge !== bridge) return;
+    heard = true;
+    if (timer !== null) window.clearTimeout(timer);
+    timer = null;
+    observeDesktopAdmission(admission);
     listener.hearAdmission(admission);
+  };
+  bridge.onAdmission((admission) => {
+    hear(admission);
   });
-  bridge.admission().then(
-    (admission) => {
-      listener.hearAdmission(admission);
-    },
-    () => {
-      console.error("[preferences] could not read the account admission");
-      listener.admissionReadFailed?.();
-    },
-  );
+  const query = (): void => {
+    if (desktopBridge !== bridge || heard) return;
+    void bridge.admission().then(hear, () => {
+      if (desktopBridge !== bridge || heard) return;
+      if (attempts === 0) {
+        console.error("[preferences] could not read the account admission");
+        listener.admissionReadFailed?.();
+      }
+      const delay =
+        ACCOUNT_LOAD_RETRY_DELAYS_MS[
+          Math.min(attempts, ACCOUNT_LOAD_RETRY_DELAYS_MS.length - 1)
+        ];
+      attempts += 1;
+      timer = window.setTimeout(query, delay);
+    });
+  };
+  query();
 }
 
 function desktopAccountBackend(
@@ -1614,7 +1957,7 @@ function desktopAccountBackend(
   return {
     getItem: (name) => preferences.getAccountItem(name),
     setItem: (name, value) => {
-      preferences.setAccountItem(name, value);
+      preferences.setAccountItem(name, value, undefined);
     },
     removeItem: (name) => {
       preferences.removeAccountItem(name);
@@ -1656,7 +1999,7 @@ function memoryAccountPreferences(
 ): MemoryAccountPreferences {
   let target: AccountPreferenceTarget | null = null;
   let admission: PreferenceAdmission | null = null;
-  let owner = nextAccountCopiesOwner(null, null, null);
+  let owner = nextAccountCopiesOwner(null, null, null, null);
   let latestClearRevision = 0;
   const values = new Map<string, string>();
   const reconcile = (): void => {
@@ -1670,7 +2013,14 @@ function memoryAccountPreferences(
     if (owner.accountId === accountId && owner.admissionId === admissionId) {
       return;
     }
-    owner = nextAccountCopiesOwner(owner, accountId, admissionId);
+    owner = nextAccountCopiesOwner(
+      owner,
+      accountId,
+      admissionId,
+      admissionId === null
+        ? null
+        : (admission?.writeAdmissionId ?? admissionId),
+    );
     values.clear();
     notifyAccountReset();
     notifyAccountListeners();
@@ -1717,7 +2067,7 @@ function memoryAccountPreferences(
     },
     boundTarget: () => target,
     writeScope: (kind) =>
-      kind === "folder-seed" ? owner.folderSeedScope : owner,
+      kind === "folder-seed" ? owner.folderSeedScope : owner.writeScope,
     folderSeedClearRevision: () =>
       Math.max(latestClearRevision, admission?.clearRevision ?? 0),
     installedAccount: () => null,
@@ -1814,6 +2164,7 @@ export async function clearDesktopPreferences(): Promise<void> {
   if (desktopBridge === null) return;
   const requestId = newRequestId();
   const result = await desktopBridge.clear({ requestId });
+  observeDesktopAdmission(result.admission);
   // A confirmed wipe clears routed local copies, including edits made after startup.
   for (const key of DEVICE_PREFERENCE_KEYS) removeFromLocalStorage(key);
   // The broadcasts say the same, but this window's copy must not wait on
@@ -1861,10 +2212,12 @@ function withSeenMark(
 ): PreferenceJson | null {
   return updateStateMap(record, mark.version, "seen", (map) => {
     if (Object.hasOwn(map, mark.markKey)) return;
-    const entries: [string, number][] = [[mark.markKey, mark.seenAt]];
+    const entries: [string, number][] = [];
     for (const [key, at] of Object.entries(map)) {
       if (typeof at === "number") entries.push([key, at]);
     }
+    // Stable sort keeps the fresh mark last among equal timestamps.
+    entries.push([mark.markKey, mark.seenAt]);
     const kept = entries
       .toSorted((a, b) => a[1] - b[1])
       .slice(Math.max(0, entries.length - mark.cap));

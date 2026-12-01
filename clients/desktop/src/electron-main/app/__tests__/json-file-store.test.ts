@@ -1,4 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,12 +12,25 @@ import { createJsonFileStore } from "../json-file-store";
 
 const durableControl = vi.hoisted(() => ({
   failSync: false,
+  failDurableWrite: false,
 }));
 
 vi.mock("../durable-file-write", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../durable-file-write")>();
   return {
     ...actual,
+    writeFileDurably: async (
+      path: string,
+      data: string,
+      mode: number,
+    ): Promise<void> => {
+      await actual.writeFileDurably(path, data, mode);
+      if (durableControl.failDurableWrite) {
+        const error: NodeJS.ErrnoException = new Error("EIO");
+        error.code = "EIO";
+        throw error;
+      }
+    },
     syncDirectory: (path: string): Promise<void> => {
       if (durableControl.failSync) {
         const error: NodeJS.ErrnoException = new Error("EIO");
@@ -27,6 +46,7 @@ let directoryPath: string;
 
 beforeEach(() => {
   durableControl.failSync = false;
+  durableControl.failDurableWrite = false;
   directoryPath = mkdtempSync(join(tmpdir(), "traycer-json-file-store-"));
 });
 
@@ -77,6 +97,25 @@ describe("JsonFileStore", () => {
     await expect(store.saveStrict({ enabled: true })).rejects.toMatchObject({
       code: "EISDIR",
     });
+    expect(
+      readdirSync(directoryPath).some((name) => name.endsWith(".tmp")),
+    ).toBe(false);
+  });
+
+  it("removes the temp file when the durable write fails after creating it", async () => {
+    durableControl.failDurableWrite = true;
+    const store = createJsonFileStore(
+      join(directoryPath, "preferences.json"),
+      { enabled: false },
+      (value) => ({ enabled: value === true }),
+    );
+
+    await expect(store.saveStrict({ enabled: true })).rejects.toMatchObject({
+      code: "EIO",
+    });
+    expect(
+      readdirSync(directoryPath).some((name) => name.endsWith(".tmp")),
+    ).toBe(false);
   });
 
   it("rejects a strict save when the folder sync fails and still resolves a best-effort save", async () => {

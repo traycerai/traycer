@@ -389,6 +389,9 @@ vi.mock("../../auth/file-token-store", () => ({
         throw new Error("stop-after-released-host-listener");
       }
     }
+    readAccountRetirements(): Promise<readonly []> {
+      return Promise.resolve([]);
+    }
   },
 }));
 vi.mock("../../host/host-lifecycle-policy", () => ({

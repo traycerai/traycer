@@ -217,7 +217,7 @@ describe("mounted landing worktree staging at account retirement", () => {
     },
   );
 
-  it("drops reseeding when the delayed A1 retirement reaches a mounted A2 workspace", async () => {
+  it("suppresses retired A1 staging in A2 while the preference cutoff is held", async () => {
     const lane = await shared.openHeldLane();
     lane.hold.left = 0;
     const first = await shared.openWindow(
@@ -244,7 +244,7 @@ describe("mounted landing worktree staging at account retirement", () => {
         await shared.signInAs(first, lane.host, a2);
       });
       expect(lane.session.get().token).toBe(a2);
-      expect(localStorage.getItem(key)).toContain(WORKSPACE);
+      expect(localStorage.getItem(key)).toBeNull();
 
       await act(async () => {
         shared.releaseHold(lane.hold);

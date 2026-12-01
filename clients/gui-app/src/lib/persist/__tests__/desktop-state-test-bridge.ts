@@ -340,15 +340,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
     );
   }
 
-  setItem(request: {
-    readonly requestId: string;
-    readonly id: { readonly key: string; readonly accountId: string | null };
-    readonly value: PreferenceRecordValue;
-    readonly admissionId: number | null;
-  }): Promise<{
-    readonly requestId: string;
-    readonly record: PreferenceRecord;
-  }> {
+  setItem: DesktopPreferenceBridge["setItem"] = (request) => {
     if (!this.canWrite(request.id.accountId, request.admissionId)) {
       return Promise.reject(new Error("window cannot write this admission"));
     }
@@ -358,13 +350,17 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
           requestId: request.requestId,
           id: request.id,
           value: preferenceToRecord(request.value),
+          ...(request.edit === undefined ? {} : { edit: request.edit }),
+          ...(request.clearRevision === undefined
+            ? {}
+            : { clearRevision: request.clearRevision }),
         })
         .then((result) => ({
           requestId: result.requestId,
           record: toPreferenceRecord(result.record),
         })),
     );
-  }
+  };
 
   removeItem(request: {
     readonly requestId: string;
@@ -569,6 +565,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
             ),
             retiredKeys: result.retiredKeys,
             retiredEmailKeys: result.retiredEmailKeys,
+            ...(result.held === undefined ? {} : { held: result.held }),
           };
     let pending = Promise.resolve(answer);
     if (this.holdNextLoad) {
@@ -702,6 +699,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
 }
 
 function toPreferenceChange(change: DesktopStateChange): PreferenceChange {
+  if (change.kind === "ledger-ready") return change;
   if (change.kind === "retired") return { kind: "retired", keys: change.keys };
   if (change.kind === "cleared") {
     return {
@@ -726,6 +724,7 @@ function toPreferenceSnapshot(
     records[key] = toPreferenceRecord(record);
   }
   return {
+    ...snapshot,
     requestId: snapshot.requestId,
     revision: snapshot.revision,
     records,

@@ -1,0 +1,2 @@
+export const MISSING_LAYOUT_VERSION = 0;
+export const SHIPPED_LAYOUT_VERSION = 1;

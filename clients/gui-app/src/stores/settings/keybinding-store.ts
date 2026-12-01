@@ -2,7 +2,8 @@
  * Update the keybindings docs whenever the persisted shape or storage key changes.
  */
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import {
@@ -44,7 +45,7 @@ const NAV_FORWARD_CHORD: ChordString = "mod+shift+.";
 const KEYBINDING_STORE_KEY = persistKey(STORE_KEYS.keybinding);
 
 export const useKeybindingStore = create<KeybindingState>()(
-  persist(
+  persistRouted(
     (set) => ({
       bindings: getDefaultBindings(),
       setBinding: (id, chord) => {

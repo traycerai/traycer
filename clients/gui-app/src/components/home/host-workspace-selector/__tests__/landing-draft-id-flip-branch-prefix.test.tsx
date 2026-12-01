@@ -27,6 +27,7 @@ import {
   useWorktreeIntentStagingStore,
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
+import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { ActiveHostWorkspaceControls } from "../host-workspace-selector";
 
@@ -374,6 +375,15 @@ function mintLandingDraftMidSetup(
 }
 
 beforeEach(() => {
+  // Resolved host metadata does not select a folder or establish its seed lifetime.
+  useWorkspaceFoldersStore.getState().addResolvedFolders("host-test", [
+    {
+      path: RESOLVED_FOLDER.path,
+      name: RESOLVED_FOLDER.name,
+      repoIdentifier: RESOLVED_FOLDER.repoIdentifier,
+      hostId: "host-test",
+    },
+  ]);
   mocks.resolvedWorkspace.current = { folders: [RESOLVED_FOLDER] };
   mocks.setRepoBranchPrefixMutate.mockReset();
   useWorktreeIntentStagingStore.getState().resetForTests();
@@ -381,7 +391,10 @@ beforeEach(() => {
   useSettingsStore.setState({ worktreeBranchPrefix: "traycer/" });
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useWorkspaceFoldersStore.getState().removeFolder("host-test", WORKSPACE_PATH);
+});
 
 describe("landing draftId flip preserves Environment branch-prefix edit", () => {
   it("opens the landing workspace picker below its trigger", async () => {

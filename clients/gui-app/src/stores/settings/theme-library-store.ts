@@ -1,7 +1,11 @@
 import { create } from "zustand";
 import { z } from "zod";
 import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
-import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  onPreferenceLedgerReady,
+  preferenceLedgerHeld,
+  preferenceStorage,
+} from "@/lib/persist/preference-storage";
 import {
   ensureVisibleThemeBorders,
   themeDefinitionSchema,
@@ -153,12 +157,45 @@ interface PendingChange {
    * reset), so it still saves over a stored library that cannot be read.
    */
   readonly readsLibrary: boolean;
+  /** A change made during the ledger hold can reapply to a sibling's save. */
+  readonly retryConflict: boolean;
   /** The error shown when the save is refused. */
   readonly failure: string;
   readonly resolve: (saved: boolean) => void;
 }
 
 const SAVE_FAILED = "Theme changes could not be saved.";
+
+function prepareBatch(batch: readonly PendingChange[]): {
+  readonly library: Library | null;
+  readonly accepted: readonly PendingChange[];
+  readonly refused: string | null;
+} {
+  let library: Library | null = null;
+  let unreadable: string | null = null;
+  try {
+    library = readLibrary();
+  } catch (error) {
+    unreadable = error instanceof Error ? error.message : SAVE_FAILED;
+  }
+  const accepted: PendingChange[] = [];
+  let refused: string | null = null;
+  for (const item of batch) {
+    if (item.readsLibrary && library === null) {
+      refused = unreadable;
+      item.resolve(false);
+      continue;
+    }
+    try {
+      library = librarySchema.parse(item.change(library ?? emptyLibrary));
+      accepted.push(item);
+    } catch (error) {
+      refused = error instanceof Error ? error.message : item.failure;
+      item.resolve(false);
+    }
+  }
+  return { library, accepted, refused };
+}
 
 /**
  * Durable writes precede state changes: a change shows only once storage
@@ -178,56 +215,53 @@ const SAVE_FAILED = "Theme changes could not be saved.";
 export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
   let pending: PendingChange[] = [];
   let saving = false;
+  let resetRevision = 0;
   const takeBatch = (): PendingChange[] => {
-    const resetAt = pending.findIndex((item) => !item.readsLibrary);
-    if (resetAt === -1) return pending.splice(0);
-    return pending.splice(0, Math.max(resetAt, 1));
+    const retryConflict = pending[0]?.retryConflict;
+    const boundary = pending.findIndex(
+      (item) => !item.readsLibrary || item.retryConflict !== retryConflict,
+    );
+    if (boundary === -1) return pending.splice(0);
+    return pending.splice(0, Math.max(boundary, 1));
   };
   const saveBatch = async (batch: readonly PendingChange[]): Promise<void> => {
-    let library: Library | null = null;
-    let unreadable: string | null = null;
-    try {
-      library = readLibrary();
-    } catch (error) {
-      unreadable = error instanceof Error ? error.message : SAVE_FAILED;
-    }
-    const accepted: PendingChange[] = [];
+    const startedAt = resetRevision;
+    const retryConflict = batch[0]?.retryConflict;
+    let remaining = batch;
     let refused: string | null = null;
-    for (const item of batch) {
-      if (item.readsLibrary && library === null) {
-        refused = unreadable;
-        item.resolve(false);
-        continue;
+    for (;;) {
+      const prepared = prepareBatch(remaining);
+      const { library, accepted } = prepared;
+      refused = prepared.refused ?? refused;
+      const last = accepted.at(-1);
+      if (last === undefined || library === null) {
+        set({ error: refused });
+        return;
       }
-      try {
-        library = librarySchema.parse(item.change(library ?? emptyLibrary));
-        accepted.push(item);
-      } catch (error) {
-        refused = error instanceof Error ? error.message : item.failure;
-        item.resolve(false);
+      const value = JSON.stringify(library);
+      // oxlint-disable-next-line react-doctor/async-await-in-loop -- The reply installs the newer library before a retry reads it.
+      const result = await (retryConflict
+        ? preferenceStorage.saveConfirmedWithConflict(key, value)
+        : preferenceStorage
+            .saveConfirmed(key, value)
+            .then((saved) => (saved ? "saved" : "refused")));
+      const sameLifetime = startedAt === resetRevision;
+      if (sameLifetime) {
+        if (result === "conflict") {
+          remaining = accepted;
+          continue;
+        }
+        if (result === "saved") set({ ...library, error: refused });
+        else set({ error: last.failure });
       }
-    }
-    const last = accepted.at(-1);
-    if (last === undefined || library === null) {
-      set({ error: refused });
+      for (const item of accepted)
+        item.resolve(sameLifetime && result === "saved");
       return;
     }
-    // A clear heard before the answer supersedes the save, and the storage
-    // answers it not saved.
-    const saved = await preferenceStorage.saveConfirmed(
-      key,
-      JSON.stringify(library),
-    );
-    if (saved) {
-      set({ ...library, error: refused });
-    } else {
-      set({ error: last.failure });
-    }
-    for (const item of accepted) item.resolve(saved);
   };
   const drain = async (): Promise<void> => {
     saving = true;
-    while (pending.length > 0) {
+    while (pending.length > 0 && !preferenceLedgerHeld()) {
       await saveBatch(takeBatch());
     }
     saving = false;
@@ -238,12 +272,22 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
     readsLibrary: boolean,
   ): Promise<boolean> =>
     new Promise((resolve) => {
-      pending.push({ change, readsLibrary, failure, resolve });
+      pending.push({
+        change,
+        readsLibrary,
+        retryConflict: readsLibrary && preferenceLedgerHeld(),
+        failure,
+        resolve,
+      });
       if (!saving) void drain();
     });
   if (typeof window !== "undefined") {
+    onPreferenceLedgerReady(() => {
+      if (!saving) void drain();
+    });
     preferenceStorage.subscribe(key, (notice) => {
       if (notice === "reset") {
+        resetRevision += 1;
         const discarded = pending;
         pending = [];
         for (const item of discarded) item.resolve(false);

@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { z } from "zod";
 import type { BotConversationSearchHit } from "@traycer/protocol/host/bot/conversation-schemas";
 import {
@@ -158,7 +159,7 @@ function sameScope(left: BotSearchScope, right: BotSearchScope): boolean {
  * device, each with the scope it ran in.
  */
 export const useBotSearchStore = create<BotSearchState>()(
-  persist(
+  persistRouted(
     (set) => ({
       ...SESSION,
       opens: 0,

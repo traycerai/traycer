@@ -1,4 +1,5 @@
 import { reloadRendererWindow } from "@/lib/windows/browser-unload-protection";
+import { withAccountStorageLock } from "./account-storage-lock";
 import { resetTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import {
   CANVAS_BROWSER_DB_NAME,
@@ -30,7 +31,11 @@ import {
 //   5. Reload last             — re-hydrate from the now-cleared storage / host
 //      state without racing a pending write.
 
-import { PERSIST_PREFIX, persistKey } from "@/lib/persist/keys";
+import {
+  PERSIST_PREFIX,
+  persistKey,
+  RENDERER_ACCOUNT_RETIREMENT_PREFIX,
+} from "@/lib/persist/keys";
 import { clearDesktopPreferences } from "@/lib/persist/preference-storage";
 import { LEDGER_KEY_PREFIX } from "@/lib/rate-limits/rate-limit-read-ledger";
 import {
@@ -89,6 +94,8 @@ function sweepStorage(storage: Storage): number {
     const key = storage.key(index);
     if (
       key !== null &&
+      // A still-mounted window must stay fenced after the staging data is swept.
+      !key.startsWith(RENDERER_ACCOUNT_RETIREMENT_PREFIX) &&
       SWEPT_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))
     ) {
       keysToRemove.push(key);
@@ -259,28 +266,33 @@ export async function clearAllPersistedStores(args: {
   //    reset that fails before this step keeps the person's choices. So does
   //    a clear the main process refuses before accepting it (its ledger
   //    unreadable, its folder unlistable). A clear it accepted has already
-  //    reset every window's choices; if a delete then fails it rejects, the
-  //    sweep is skipped, and the main process keeps retrying the delete.
-  try {
-    await clearDesktopPreferences();
-  } catch (error) {
-    appLogger.warn("[persist] preference files clear failed", {
-      error: describeLogError(error),
+  //    reset every window's choices. Main retries file cleanup independently
+  //    of the renderer sweep.
+  const { localStorageCount, sessionStorageCount } =
+    await withAccountStorageLock(async () => {
+      try {
+        await clearDesktopPreferences();
+      } catch (error) {
+        appLogger.warn("[persist] preference files clear failed", {
+          error: describeLogError(error),
+        });
+        // The main process's reason is for the log; the person is told only
+        // that local app state was not cleared.
+        throw new Error("", { cause: error });
+      }
+
+      // Stop writes only after the authoritative clears succeed. A failed
+      // clear leaves the mounted editors and draft writers usable. The sweep
+      // below can now remove their journal without a pagehide write recreating it.
+      await fileEditRuntimeRegistry.teardown();
+      stopBotBoxDraftWrites();
+
+      // 3. Sweep before writers under the new clear revision take the lock.
+      return {
+        localStorageCount: sweepStorage(window.localStorage),
+        sessionStorageCount: sweepStorage(window.sessionStorage),
+      };
     });
-    // The main process's reason is for the log; the person is told only
-    // that local app state was not cleared.
-    throw new Error("", { cause: error });
-  }
-
-  // Stop writes only after the authoritative clears succeed. A failed
-  // clear leaves the mounted editors and draft writers usable. The sweep
-  // below can now remove their journal without a pagehide write recreating it.
-  await fileEditRuntimeRegistry.teardown();
-  stopBotBoxDraftWrites();
-
-  // 3. Blanket-prefix sweep across BOTH storages.
-  const localStorageCount = sweepStorage(window.localStorage);
-  const sessionStorageCount = sweepStorage(window.sessionStorage);
   appLogger.info("[persist] browser storage sweep complete", {
     localStorageCount,
     sessionStorageCount,

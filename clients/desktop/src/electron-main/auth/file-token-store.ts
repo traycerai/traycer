@@ -25,7 +25,12 @@ import {
   type SignInFileChange,
 } from "@traycer/protocol/config/credentials-mutation";
 import { isDiskFullSignInError } from "@traycer-clients/shared/auth/sign-in-storage";
-import { runInitGate } from "@traycer/protocol/config/credentials-wal";
+import {
+  credentialAccountHash,
+  readSidecar,
+  runInitGate,
+  type CredentialAccountRetirement,
+} from "@traycer/protocol/config/credentials-wal";
 import { isCredentialsReserveComplete } from "@traycer/protocol/config/credentials-reserve";
 import { runLegacyCredentialsMigration } from "./credentials-migration";
 import { describeLogError, log } from "../app/logger";
@@ -125,6 +130,10 @@ export class FileTokenStore {
   private readonly credentialsBasename: string;
   private readonly listeners = new Set<ChangeListener>();
   private readonly removalListeners = new Set<RemovalListener>();
+  private readonly absenceListeners = new Set<DiscardListener>();
+  private readonly retirementListeners = new Set<
+    (receipts: readonly CredentialAccountRetirement[] | null) => void
+  >();
   private readonly discardListeners = new Set<DiscardListener>();
   // In-process serialization of the owning-store mutations. The file lock is the
   // real cross-process guarantee (§3); this just keeps a single main process
@@ -139,6 +148,7 @@ export class FileTokenStore {
   private revision = 0;
   private nextObservation = 0;
   private latestObservation = 0;
+  private latestRetirementObservation = 0;
   private fileIdentity: RemovedAccountCredentials | null = null;
   // Another save can supersede the rollback pair while the original window
   // still has an outstanding cancellation for its own saved bearer.
@@ -429,11 +439,26 @@ export class FileTokenStore {
     const previous = this.fileIdentity;
     if (
       observation.kind !== "unavailable" &&
-      this.rememberFile(observation.file, revision) &&
-      observation.kind === "absent" &&
-      previous !== null
+      this.rememberFile(observation.file, revision)
     ) {
-      this.publishRemoval(previous, null);
+      if (observation.kind === "absent" && previous !== null) {
+        const receipt = observation.accountRetirement;
+        if (receipt === undefined) {
+          this.publishRemoval(previous, null);
+        } else if (
+          receipt.accountHash === credentialAccountHash(previous.accountId)
+        ) {
+          this.publishRemoval(
+            { ...previous, accountRetirement: receipt },
+            null,
+          );
+        } else {
+          // The empty file ends our auth view. The WAL names a different
+          // retirement, which was delivered separately by hash.
+          for (const listener of this.absenceListeners) listener(previous);
+        }
+      }
+      this.publishAccountRetirements(observation.accountRetirements, revision);
     }
     const file = observation.served;
     this.revision += 1;
@@ -473,8 +498,14 @@ export class FileTokenStore {
       ) {
         throw new Error("credentials file is unavailable");
       }
-      if (observation.kind === "present") {
-        this.rememberFile(observation.file, revision);
+      if (
+        observation.kind === "present" &&
+        this.rememberFile(observation.file, revision)
+      ) {
+        this.publishAccountRetirements(
+          observation.accountRetirements,
+          revision,
+        );
       }
       return observation.served;
     });
@@ -523,7 +554,9 @@ export class FileTokenStore {
           (change) => {
             this.signInOwners.set(change.saved.token, change.saved.user);
             this.lastSignIn = change;
-            this.rememberFile(change.saved, ++this.nextObservation);
+            const revision = ++this.nextObservation;
+            this.rememberFile(change.saved, revision);
+            this.publishAccountRetirements(change.accountRetirements, revision);
           },
         );
         this.applyDiskPressure(result.diskPressure);
@@ -569,7 +602,14 @@ export class FileTokenStore {
         result.outcome === "superseded" ||
         result.outcome === "user-mismatch"
       ) {
+        const previousToken = this.fileIdentity?.token;
         this.rememberFile(result.credentials, ++this.nextObservation);
+        if (
+          result.credentials !== null &&
+          result.credentials.token !== previousToken
+        ) {
+          await this.reconcileAccountRetirements();
+        }
       }
       return {
         diskPressure: result.diskPressure,
@@ -660,7 +700,9 @@ export class FileTokenStore {
       cancellation,
       signal: null,
       onRemoved: (removed) => {
-        this.rememberFile(null, ++this.nextObservation);
+        const revision = ++this.nextObservation;
+        this.rememberFile(null, revision);
+        this.latestRetirementObservation = revision;
         // A rotation may have replaced the bearer the window is cancelling.
         this.publishRemoval(removed, cancellation?.token ?? null);
       },
@@ -689,10 +731,80 @@ export class FileTokenStore {
     };
   }
 
+  async reconcileAccountRetirements(): Promise<void> {
+    const revision = ++this.nextObservation;
+    const receipts = await this.readAccountRetirements().catch(() => undefined);
+    this.publishAccountRetirements(receipts, revision);
+  }
+
+  /** Credential WAL evidence for preference cutoffs this directory may still owe. */
+  async readAccountRetirements(): Promise<
+    readonly CredentialAccountRetirement[]
+  > {
+    await this.recoveryGate;
+    const sidecar = await readSidecar(`${this.credentialsPath}.meta.json`);
+    if (sidecar.kind === "missing") return [];
+    if (sidecar.kind === "malformed")
+      throw new Error("credentials WAL could not be read");
+    const history = sidecar.state.accountRetirements ?? [];
+    const pending = sidecar.state.pending?.accountRetirement;
+    if (pending === undefined) return history;
+
+    // A deferred init gate may still leave the intent on disk. Observe the
+    // unlink within the same WAL revision before calling it a removal.
+    const observed = await this.store.observe(null);
+    const after = await readSidecar(`${this.credentialsPath}.meta.json`);
+    if (
+      after.kind === "present" &&
+      after.state.accountRetirements?.some(
+        (receipt) => receipt.id === pending.id,
+      )
+    ) {
+      return after.state.accountRetirements;
+    }
+    if (
+      observed.kind !== "absent" ||
+      after.kind !== "present" ||
+      after.state.pending?.accountRetirement?.id !== pending.id
+    )
+      throw new Error("credentials sign-out is still pending");
+    return [
+      ...history.filter(
+        (receipt) => receipt.accountHash !== pending.accountHash,
+      ),
+      pending,
+    ];
+  }
+
   onCredentialRemoved(listener: RemovalListener): () => void {
     this.removalListeners.add(listener);
     return () => {
       this.removalListeners.delete(listener);
+    };
+  }
+
+  private publishAccountRetirements(
+    receipts: readonly CredentialAccountRetirement[] | undefined,
+    revision: number,
+  ): void {
+    if (revision <= this.latestRetirementObservation || this.disposed) return;
+    this.latestRetirementObservation = revision;
+    for (const listener of this.retirementListeners) listener(receipts ?? null);
+  }
+
+  onCredentialAbsent(listener: DiscardListener): () => void {
+    this.absenceListeners.add(listener);
+    return () => {
+      this.absenceListeners.delete(listener);
+    };
+  }
+
+  onAccountRetirements(
+    listener: (receipts: readonly CredentialAccountRetirement[] | null) => void,
+  ): () => void {
+    this.retirementListeners.add(listener);
+    return () => {
+      this.retirementListeners.delete(listener);
     };
   }
 
@@ -823,6 +935,8 @@ export class FileTokenStore {
     this.store.dispose();
     this.listeners.clear();
     this.removalListeners.clear();
+    this.absenceListeners.clear();
+    this.retirementListeners.clear();
     this.discardListeners.clear();
     this.signInOwners.clear();
     this.lastSignIn = null;

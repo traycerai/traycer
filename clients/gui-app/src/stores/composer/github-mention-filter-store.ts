@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { accountPreferenceStorage } from "@/lib/persist/preference-storage";
 
 import type {
@@ -64,7 +65,7 @@ function isLandingKey(key: string): boolean {
 }
 
 export const useGithubMentionFilterStore = create<GithubMentionFilterStore>()(
-  persist(
+  persistRouted(
     (set) => ({
       filtersByKey: {},
       setFilter: ({ epicId, section, filter }) => {

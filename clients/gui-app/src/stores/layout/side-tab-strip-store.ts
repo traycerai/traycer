@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import {
   SIDE_STRIP_DEFAULT_WIDTH_PX,
   SIDE_STRIP_MAX_WIDTH_PX,
@@ -55,7 +56,7 @@ function persistedField(persistedState: unknown, field: string): unknown {
 }
 
 export const useSideTabStripStore = create<SideTabStripState>()(
-  persist(
+  persistRouted(
     (set) => ({
       widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
       collapsed: false,

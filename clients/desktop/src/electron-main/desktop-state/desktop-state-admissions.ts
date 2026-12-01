@@ -1,5 +1,6 @@
 import type { DesktopStateAdmission } from "../../ipc-contracts/desktop-state-types";
 import type { DesktopAuthSessionSnapshot } from "../../ipc-contracts/window-types";
+import type { StagingCutoffs } from "@traycer-clients/shared/preference-field-edits";
 
 /** The part of the main process's auth session admissions follow. */
 export interface DesktopStateAdmissionSession {
@@ -16,6 +17,7 @@ export interface DesktopStateAdmissionSession {
 
 interface WindowBinding {
   readonly admissionId: number;
+  readonly writeAdmissionId: number;
   readonly accountId: string;
 }
 
@@ -31,6 +33,8 @@ interface WindowBinding {
  * they are not committed onto this session, so they change none either. A
  * window is bound to an account by loading its records under the current
  * admission, and stays bound until it loads another's or closes.
+ * A WAL hold refreshes the view so records disappear and must be loaded
+ * again, while the write admission survives to authorize held edits.
  *
  * - A write is accepted only when it was made under the current admission,
  *   from a window bound under it to the session's account, so a copy from a
@@ -43,6 +47,8 @@ interface WindowBinding {
 export class DesktopStateAdmissions {
   private readonly session: DesktopStateAdmissionSession;
   private admission: DesktopStateAdmission;
+  private receiptFor: ((accountId: string) => string | null) | null = null;
+  private readStagingCutoffs: (() => StagingCutoffs | null) | null = null;
   private readonly bindings = new Map<string, WindowBinding>();
   private readonly listeners = new Set<
     (admission: DesktopStateAdmission) => void
@@ -66,6 +72,27 @@ export class DesktopStateAdmissions {
     session.on("change", this.onSessionChange);
   }
 
+  trackRetirementReceipts(
+    read: (accountId: string) => string | null,
+    readStagingCutoffs: () => StagingCutoffs | null,
+  ): void {
+    this.receiptFor = read;
+    this.readStagingCutoffs = readStagingCutoffs;
+  }
+
+  /** Advance the current account's admission and keep its last clear revision. */
+  renewCurrentAccount(): void {
+    this.advance({ accountId: this.admission.accountId });
+  }
+
+  /** Refresh what windows may see without ending an admitted edit. */
+  renewAccountView(): void {
+    this.advance({
+      accountId: this.admission.accountId,
+      writeAdmissionId: this.writeAdmissionId(),
+    });
+  }
+
   /** A clear was accepted: the same account's records start again under a new admission. */
   renew(clearRevision: number): void {
     this.advance({ accountId: this.admission.accountId, clearRevision });
@@ -79,27 +106,56 @@ export class DesktopStateAdmissions {
    * account changes nothing here.
    */
   retire(accountId: string): void {
-    if (this.admission.accountId === accountId) this.advance({ accountId });
+    if (this.admission.accountId === accountId) this.renewCurrentAccount();
   }
 
   private advance(fields: Omit<DesktopStateAdmission, "admissionId">): void {
+    const receipt =
+      fields.accountId === null ? null : this.receiptFor?.(fields.accountId);
     this.admission = {
-      ...this.admission,
+      ...(this.admission.clearRevision === undefined
+        ? {}
+        : { clearRevision: this.admission.clearRevision }),
       ...fields,
+      ...(typeof receipt === "string" ? { retirementReceipt: receipt } : {}),
       admissionId: this.admission.admissionId + 1,
     };
-    const admission = this.admission;
+    const admission = this.current();
     for (const listener of [...this.listeners]) listener(admission);
   }
 
   current(): DesktopStateAdmission {
-    return this.admission;
+    const { accountId, retirementReceipt } = this.admission;
+    const receipt =
+      accountId === null || retirementReceipt !== undefined
+        ? null
+        : this.receiptFor?.(accountId);
+    const stamped =
+      typeof receipt === "string"
+        ? { ...this.admission, retirementReceipt: receipt }
+        : this.admission;
+    if (this.readStagingCutoffs === null) return stamped;
+    const cutoffs = this.readStagingCutoffs();
+    return cutoffs !== null &&
+      cutoffs.global === 0 &&
+      Object.keys(cutoffs.accounts).length === 0 &&
+      cutoffs.pendingAccounts === undefined
+      ? stamped
+      : { ...stamped, stagingCutoffs: cutoffs };
+  }
+
+  private writeAdmissionId(): number {
+    return this.admission.writeAdmissionId ?? this.admission.admissionId;
   }
 
   /** Bind `windowId` to the current admission's account; `false` when `admissionId` is not current or names another account. */
   bind(windowId: string, admissionId: number, accountId: string): boolean {
     if (!this.isCurrent(admissionId, accountId)) return false;
-    this.bindings.set(windowId, { admissionId, accountId });
+    this.bindings.set(windowId, {
+      admissionId,
+      accountId,
+      writeAdmissionId: this.writeAdmissionId(),
+    });
     return true;
   }
 
@@ -116,8 +172,10 @@ export class DesktopStateAdmissions {
     return (
       binding !== undefined &&
       binding.accountId === accountId &&
-      binding.admissionId === admissionId &&
-      this.isCurrent(admissionId, accountId)
+      this.admission.accountId === accountId &&
+      binding.writeAdmissionId === this.writeAdmissionId() &&
+      admissionId >= binding.writeAdmissionId &&
+      admissionId <= binding.admissionId
     );
   }
 

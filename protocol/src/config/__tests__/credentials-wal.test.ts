@@ -16,6 +16,7 @@ import {
 } from "../credentials";
 import {
   commitMutation,
+  credentialAccountHash,
   defaultSidecarState,
   digestCredentials,
   hasTombstone,
@@ -62,6 +63,178 @@ describe("credentials WAL", () => {
 
   afterEach(() => {
     rmSync(workDir, { recursive: true, force: true });
+  });
+
+  it("keeps token-free receipt hashes across new writers and accepts older writer projections", async () => {
+    const old = defaultSidecarState(0);
+    const signedIn = committed(
+      await commitMutation({
+        paths,
+        op: "signIn",
+        target: { kind: "write", credentials: CREDS },
+        currentState: old,
+      }),
+    ).state;
+    const accountHash = credentialAccountHash(CREDS.user.id);
+    const emailHash = credentialAccountHash(CREDS.user.email);
+    const signedOut = committed(
+      await commitMutation({
+        paths,
+        op: "signOut",
+        target: {
+          kind: "delete",
+          retirementAccountHash: accountHash,
+          retirementEmailHash: emailHash,
+        },
+        currentState: signedIn,
+      }),
+    ).state;
+    expect(signedOut.accountRetirements).toEqual([
+      {
+        accountHash,
+        emailHash,
+        id: expect.stringMatching(/^[a-f0-9-]{36}$/),
+        epoch: signedOut.epoch,
+      },
+    ]);
+    const raw = readFileSync(paths.metaPath, "utf8");
+    expect(raw).not.toContain(CREDS.user.id);
+    expect(raw).not.toContain(CREDS.user.email);
+    expect(raw).not.toContain(CREDS.token);
+    expect(raw).not.toContain(CREDS.refreshToken);
+
+    // The old reader validates the core fields and projects only those fields.
+    const legacyRead: unknown = JSON.parse(raw);
+    if (
+      legacyRead === null ||
+      typeof legacyRead !== "object" ||
+      !("epoch" in legacyRead) ||
+      typeof legacyRead.epoch !== "number" ||
+      !("lastMutation" in legacyRead) ||
+      legacyRead.lastMutation !== "signOut" ||
+      !("mtimeFloorMs" in legacyRead) ||
+      typeof legacyRead.mtimeFloorMs !== "number" ||
+      !("pending" in legacyRead) ||
+      legacyRead.pending !== null
+    )
+      throw new Error("legacy reader rejected the receipt-bearing WAL");
+    const legacyProjection: SidecarState = {
+      epoch: legacyRead.epoch,
+      lastMutation: legacyRead.lastMutation,
+      mtimeFloorMs: legacyRead.mtimeFloorMs,
+      pending: legacyRead.pending,
+    };
+    expect(hasTombstone(legacyProjection)).toBe(true);
+    const newWrite = committed(
+      await commitMutation({
+        paths,
+        op: "signIn",
+        target: { kind: "write", credentials: CREDS },
+        currentState: signedOut,
+      }),
+    ).state;
+    expect(newWrite.accountRetirements).toEqual(signedOut.accountRetirements);
+    expect(await readSidecar(paths.metaPath)).toEqual({
+      kind: "present",
+      state: newWrite,
+    });
+
+    // A receipt-aware older reader projects only the three original fields
+    // before the next mutation. The newer reader still sees its account cutoff.
+    const legacyPayload: unknown =
+      "accountRetirements" in legacyRead &&
+      Array.isArray(legacyRead.accountRetirements)
+        ? legacyRead.accountRetirements[0]
+        : undefined;
+    if (
+      legacyPayload === null ||
+      typeof legacyPayload !== "object" ||
+      !("accountHash" in legacyPayload) ||
+      legacyPayload.accountHash !== accountHash ||
+      !("id" in legacyPayload) ||
+      typeof legacyPayload.id !== "string" ||
+      !("epoch" in legacyPayload) ||
+      legacyPayload.epoch !== legacyProjection.epoch
+    )
+      throw new Error("the old receipt fields did not parse");
+    const olderReceipt = {
+      accountHash,
+      id: legacyPayload.id,
+      epoch: legacyPayload.epoch,
+    };
+    const receiptAwareWrite = committed(
+      await commitMutation({
+        paths,
+        op: "signIn",
+        target: { kind: "write", credentials: CREDS },
+        currentState: {
+          ...legacyProjection,
+          accountRetirements: [olderReceipt],
+        },
+      }),
+    ).state;
+    expect(receiptAwareWrite.accountRetirements).toEqual([olderReceipt]);
+    expect(await readSidecar(paths.metaPath)).toEqual({
+      kind: "present",
+      state: receiptAwareWrite,
+    });
+
+    const legacyWrite = committed(
+      await commitMutation({
+        paths,
+        op: "signIn",
+        target: { kind: "write", credentials: CREDS },
+        currentState: legacyProjection,
+      }),
+    ).state;
+    expect(legacyWrite.accountRetirements).toBeUndefined();
+    expect(await readSidecar(paths.metaPath)).toEqual({
+      kind: "present",
+      state: legacyWrite,
+    });
+    expect((await readCredentialsFile(paths.credentialsPath))?.user).toEqual(
+      CREDS.user,
+    );
+  });
+
+  it("recovers a prepared sign-out and keeps only the newest bounded account receipts", async () => {
+    const oldReceipts = Array.from({ length: 64 }, (_, index) => ({
+      accountHash: index.toString(16).padStart(16, "0"),
+      id: `00000000-0000-4000-8000-${index.toString(16).padStart(12, "0")}`,
+      epoch: index + 1,
+    }));
+    const receipt = {
+      accountHash: credentialAccountHash(CREDS.user.id),
+      emailHash: credentialAccountHash(CREDS.user.email),
+      id: "00000000-0000-4000-8000-000000000080",
+      epoch: 65,
+    };
+    await writeCredentialsFile(paths.credentialsPath, CREDS, 0);
+    await writeSidecarState(paths.metaPath, {
+      epoch: 64,
+      lastMutation: "signIn",
+      mtimeFloorMs: 0,
+      accountRetirements: oldReceipts,
+      pending: {
+        op: "signOut",
+        nextEpoch: receipt.epoch,
+        targetDigest: null,
+        floorCandidate: 0,
+        accountRetirement: receipt,
+      },
+    });
+    expect(
+      await runInitGate({ paths, lockPath, waitMs: 1_000, pollIntervalMs: 10 }),
+    ).toBe("ready");
+    expect(await readCredentialsFile(paths.credentialsPath)).toBeNull();
+    const read = await readSidecar(paths.metaPath);
+    expect(read).toMatchObject({
+      kind: "present",
+      state: {
+        pending: null,
+        accountRetirements: [...oldReceipts.slice(1), receipt],
+      },
+    });
   });
 
   describe("digestCredentials", () => {

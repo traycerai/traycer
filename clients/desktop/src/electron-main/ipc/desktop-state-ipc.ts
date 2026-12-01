@@ -1,3 +1,4 @@
+import { accountPreferenceOperationSchema } from "@traycer-clients/shared/account-preference-operations";
 import { randomUUID } from "node:crypto";
 import type { IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
@@ -21,6 +22,7 @@ import {
 } from "../desktop-state/desktop-state-service";
 import { describeLogError, log } from "../app/logger";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import type { DesktopAuthSession } from "../auth/desktop-auth-session";
 import type { FileTokenStore } from "../auth/file-token-store";
 
@@ -31,7 +33,10 @@ export interface DesktopStateIpcBridge {
     "get" | "getProjection" | "fenceRemovedToken" | "recordCredentialEnd"
   >;
   readonly authTokenStore?: Partial<
-    Pick<FileTokenStore, "onCredentialRemoved">
+    Pick<
+      FileTokenStore,
+      "onCredentialRemoved" | "onCredentialAbsent" | "onAccountRetirements"
+    >
   >;
   readonly disposeFns: Array<() => void>;
   readonly windowRegistry: {
@@ -92,10 +97,32 @@ const writeSchema = z.strictObject({
   id: recordIdSchema,
   admissionId: writeAdmissionSchema,
   value: z.unknown(),
+  clearRevision: revisionSchema.optional(),
+  edit: z
+    .strictObject({
+      version: revisionSchema,
+      initialize: z.unknown().optional(),
+      operation: accountPreferenceOperationSchema.optional(),
+      fields: z.array(
+        z.discriminatedUnion("kind", [
+          z.strictObject({
+            kind: z.literal("delete"),
+            path: z.array(z.string()).min(1).max(32),
+          }),
+          z.strictObject({
+            kind: z.literal("set"),
+            path: z.array(z.string()).min(1).max(32),
+            value: z.unknown(),
+          }),
+        ]),
+      ),
+    })
+    .optional(),
 });
 const removeSchema = z.strictObject({
   requestId: requestIdSchema,
   id: recordIdSchema,
+  admissionId: z.number().int().positive().optional(),
 });
 const saveConfirmedSchema = z.strictObject({
   requestId: requestIdSchema,
@@ -133,11 +160,21 @@ const markSeenSchema = z.strictObject({
   seenAt: timeSchema,
 });
 const clearSchema = z.strictObject({ requestId: requestIdSchema });
+const rendererReceiptsSchema = z.array(
+  z.strictObject({
+    accountHash: z.string().regex(/^[0-9a-f]{16}$/),
+    id: z.uuid(),
+  }),
+);
 export function registerDesktopStateIpc(
   bridge: DesktopStateIpcBridge,
   service: DesktopStateService,
   accounts: DesktopStateAdmissions,
 ): void {
+  accounts.trackRetirementReceipts(
+    (accountId) => service.accountRetirementReceipt(accountId),
+    () => service.stagingCutoffs(),
+  );
   const windowOf = (event: IpcMainInvokeEvent): string | null =>
     bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)?.windowId ??
     null;
@@ -152,7 +189,7 @@ export function registerDesktopStateIpc(
   ): DesktopStateWrites => {
     const windowId = windowOf(event);
     return service.admitting((id, operation) => {
-      if (operation === "remove") return;
+      if (operation === "remove" && admission.admissionId === null) return;
       if (service.routeOf(id.key)?.scope !== "account") return;
       if (
         id.accountId === null ||
@@ -170,6 +207,14 @@ export function registerDesktopStateIpc(
   bridge.handleInvoke(RunnerHostInvoke.desktopStateAdmission, () =>
     accounts.current(),
   );
+  bridge.handleInvoke(RunnerHostInvoke.authSessionReadAccountRetirements, () =>
+    service.rendererAccountRetirements(),
+  );
+  bridge.handleInvoke(
+    RunnerHostInvoke.authSessionAcknowledgeAccountRetirements,
+    (_event, raw) =>
+      service.acknowledgeRendererRetirements(rendererReceiptsSchema.parse(raw)),
+  );
 
   bridge.handleInvoke(
     RunnerHostInvoke.desktopStateLoadAccount,
@@ -177,12 +222,15 @@ export function registerDesktopStateIpc(
       const request = loadAccountSchema.parse(raw);
       const windowId = windowOf(event);
       const importReport: DesktopStateImportReport = request.importReport;
+      const profile = bridge.authSession.get().profile;
       const loaded =
         windowId === null
           ? null
           : await service.loadAccount({
               requestId: request.requestId,
               accountId: request.accountId,
+              legacyEmail:
+                profile?.userId === request.accountId ? profile.email : null,
               importReport,
               emailImport: request.emailImport,
               // A window that closed while the load was queued is not bound again.
@@ -190,7 +238,11 @@ export function registerDesktopStateIpc(
                 bridge.windowRegistry.getRecordById(windowId) !== null &&
                 accounts.bind(windowId, request.admissionId, request.accountId),
               stillAdmitted: () =>
-                accounts.isCurrent(request.admissionId, request.accountId),
+                accounts.canWrite(
+                  windowId,
+                  request.accountId,
+                  request.admissionId,
+                ),
             });
       if (loaded === null) {
         return {
@@ -221,12 +273,37 @@ export function registerDesktopStateIpc(
       requestId: request.requestId,
       id: request.id,
       value: parseRecordValue(request.value),
+      ...(request.clearRevision === undefined
+        ? {}
+        : { clearRevision: request.clearRevision }),
+      ...(request.edit === undefined
+        ? {}
+        : {
+            edit: {
+              version: request.edit.version,
+              ...(request.edit.initialize === undefined
+                ? {}
+                : { initialize: parseRecordValue(request.edit.initialize) }),
+              ...(request.edit.operation === undefined
+                ? {}
+                : { operation: request.edit.operation }),
+              fields: request.edit.fields.map((field) => {
+                if (field.kind === "delete") return field;
+                const value = parseJsonValue(field.value);
+                if (value === undefined)
+                  throw new Error("invalid preference field value");
+                return { ...field, value };
+              }),
+            },
+          }),
     });
   });
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateRemoveItem, (event, raw) => {
     const request = removeSchema.parse(raw);
-    return writes(event, { admissionId: null }).removeItem({
+    return writes(event, {
+      admissionId: request.admissionId ?? null,
+    }).removeItem({
       requestId: request.requestId,
       id: request.id,
     });
@@ -272,60 +349,96 @@ export function registerDesktopStateIpc(
     },
   );
 
-  const retireRemovedCredential = (
-    { accountId, token, legacyEmail }: RemovedAccountCredentials,
+  const endRemovedCredential = (
+    { accountId, token }: RemovedAccountCredentials,
     cancelledToken: string | null,
-  ): Promise<void> => {
+    retired: boolean,
+  ): void => {
     bridge.authSession.fenceRemovedToken(token);
     if (cancelledToken !== null)
       bridge.authSession.fenceRemovedToken(cancelledToken);
     const live = bridge.authSession.get();
-    const endingToken = live.profile?.userId === accountId ? live.token : null;
-    return service.retireAccount({
-      requestId: randomUUID(),
+    const committedToken =
+      live.profile?.userId === accountId &&
+      bridge.authSession.get().credentialVersion === live.credentialVersion
+        ? live.token
+        : null;
+    const ended = bridge.authSession.recordCredentialEnd({
       accountId,
-      accepted: () => {
-        bridge.fanOut(RunnerHostEvent.authAccountRetired, {
-          accountId,
-          legacyEmail,
-        });
-        const committedToken =
-          bridge.authSession.get().credentialVersion === live.credentialVersion
-            ? endingToken
-            : null;
-        const ended = bridge.authSession.recordCredentialEnd({
-          accountId,
-          token,
-          committedToken,
-          ...(cancelledToken === null ? {} : { cancelledToken }),
-          retired: true,
-        });
-        if (ended) return;
-        accounts.retire(accountId);
-        // A window may have displayed the removed pair before verification.
-        // Re-send the committed identity even when it did not change in main.
-        bridge.fanOut(
-          RunnerHostEvent.authSessionChange,
-          bridge.authSession.getProjection(),
-        );
-      },
+      token,
+      committedToken,
+      ...(cancelledToken === null ? {} : { cancelledToken }),
+      retired,
     });
+    if (ended) return;
+    accounts.retire(accountId);
+    bridge.fanOut(
+      RunnerHostEvent.authSessionChange,
+      bridge.authSession.getProjection(),
+    );
   };
 
+  const logRetirementFailure = (error: unknown): void => {
+    log.error("[desktop-state] could not retire the removed credential", {
+      error: describeLogError(error),
+    });
+  };
   const unsubscribeRemoval = bridge.authTokenStore?.onCredentialRemoved?.(
     (removed, cancelledToken) => {
-      void retireRemovedCredential(removed, cancelledToken).catch(
-        (error: unknown) => {
-          log.error("[desktop-state] could not retire the removed credential", {
-            error: describeLogError(error),
-          });
-        },
-      );
+      const receipt = removed.accountRetirement;
+      void service
+        .retireAccount({
+          requestId: receipt?.id ?? randomUUID(),
+          accountId: removed.accountId,
+          retirementId: receipt?.id,
+          legacyEmail: removed.legacyEmail,
+          accepted: (firstNotice) => {
+            const before = accounts.current();
+            if (firstNotice)
+              bridge.fanOut(RunnerHostEvent.authAccountRetired, {
+                accountId: removed.accountId,
+                legacyEmail: removed.legacyEmail,
+                ...(receipt === undefined ? {} : { retirementId: receipt.id }),
+              });
+            endRemovedCredential(removed, cancelledToken, true);
+            if (firstNotice && accounts.current() === before)
+              accounts.retire(removed.accountId);
+          },
+        })
+        .catch(logRetirementFailure);
     },
   );
-  if (unsubscribeRemoval !== undefined) {
-    bridge.disposeFns.push(unsubscribeRemoval);
+  const unsubscribeAbsence = bridge.authTokenStore?.onCredentialAbsent?.(
+    (previous) => endRemovedCredential(previous, null, false),
+  );
+  const unsubscribeReceipts = bridge.authTokenStore?.onAccountRetirements?.(
+    (receipts) => {
+      void service
+        .observeAccountRetirements(receipts)
+        .catch(logRetirementFailure);
+    },
+  );
+  for (const unsubscribe of [
+    unsubscribeRemoval,
+    unsubscribeAbsence,
+    unsubscribeReceipts,
+  ]) {
+    if (unsubscribe !== undefined) bridge.disposeFns.push(unsubscribe);
   }
+  bridge.disposeFns.push(
+    service.onAccountFence((fence) => {
+      if (fence.kind === "retirement") {
+        bridge.fanOut(RunnerHostEvent.authAccountRetired, {
+          accountHash: fence.accountHash,
+        });
+      }
+      const accountId = accounts.current().accountId;
+      if (accountId === null) return;
+      if (fence.kind === "evidence-changed") accounts.renewAccountView();
+      else if (credentialAccountHash(accountId) === fence.accountHash)
+        accounts.renewCurrentAccount();
+    }),
+  );
 
   // A closed window's binding goes with it.
   const forgetClosedWindows = (): void => {

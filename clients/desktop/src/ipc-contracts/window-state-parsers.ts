@@ -69,7 +69,7 @@ function parseJsonValueAtDepth(value: unknown, depth: number): ParsedJsonValue {
       const parsed = parseJsonValueAtDepth(entry, depth + 1);
       if (parsed === DEPTH_EXCEEDED) return DEPTH_EXCEEDED;
       if (parsed !== undefined) {
-        out[key] = parsed;
+        assignJsonProperty(out, key, parsed);
       }
     }
     return out;
@@ -87,10 +87,27 @@ export function parseJsonRecord(
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
     const parsed = parseJsonValue(entry);
     if (parsed !== undefined) {
-      out[key] = parsed;
+      assignJsonProperty(out, key, parsed);
     }
   }
   return out;
+}
+
+/**
+ * `__proto__` is an own data property when the sender kept one. Assignment
+ * would set the prototype instead, and `JSON.stringify` would then drop it.
+ */
+function assignJsonProperty(
+  out: Record<string, JsonValue>,
+  key: string,
+  value: JsonValue,
+): void {
+  Object.defineProperty(out, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
 }
 
 export function parseLandingDraft(

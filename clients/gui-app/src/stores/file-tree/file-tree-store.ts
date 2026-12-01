@@ -13,7 +13,8 @@
  * pruning needs.
  */
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import { isWithinDirectory } from "@/lib/workspace/workspace-file-list-tree";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
@@ -114,7 +115,7 @@ function writeExpandedPaths(
 }
 
 export const useFileTreeStore = create<FileTreeStore>()(
-  persist(
+  persistRouted(
     (set) => ({
       selectedWorkspaceByEpicAndHost: {},
       expandedPathsByScope: {},

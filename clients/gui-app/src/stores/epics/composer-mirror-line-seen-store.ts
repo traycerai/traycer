@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import { installCrossWindowRehydrate } from "@/lib/persist/cross-window-rehydrate";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
@@ -65,7 +66,7 @@ function persistedSeen(persistedState: unknown): SeenRecord {
 
 export const useComposerMirrorLineSeenStore =
   create<ComposerMirrorLineSeenState>()(
-    persist(
+    persistRouted(
       (set, get) => ({
         seen: {},
         markSeen: (viewerUserId, epicId) => {

@@ -2856,7 +2856,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         // already marked the binding dirty, so "Update" is enabled even before
         // this seeds).
         applyWorktreeStagingWrite(lifetime, (staging) => {
-          staging.stageIntent(stagedKey, { entries: [intent] });
+          staging.seedIntent(stagedKey, { entries: [intent] });
         });
       }
     }

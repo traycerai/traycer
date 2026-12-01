@@ -1,6 +1,21 @@
-import { createHash } from "node:crypto";
+import {
+  credentialAccountHash as accountHash,
+  type CredentialAccountRetirement,
+} from "@traycer/protocol/config/credentials-wal";
+import type {
+  RendererAccountRetirement,
+  RendererAccountRetirementStatus,
+} from "@traycer-clients/shared/auth/account-retirement";
+import {
+  applyPreferenceEdit,
+  type PreferenceEdit,
+  type StagingCutoffs,
+} from "@traycer-clients/shared/preference-field-edits";
+import { migratePreferenceState } from "@/lib/persist/preference-migrations";
+import { accountPreferenceOperationRoute } from "@traycer-clients/shared/account-preference-operations";
+import { applyAccountPreferenceOperation } from "@/lib/persist/apply-account-preference-operation";
 import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type {
   DesktopStateChange,
   DesktopStateClearRequest,
@@ -79,6 +94,7 @@ export interface DesktopStateWrites {
 export interface DesktopStateAccountLoad {
   readonly requestId: string;
   readonly accountId: string;
+  readonly legacyEmail?: string | null | undefined;
   readonly importReport: DesktopStateImportReport;
   /** As the request's: the old email-named buckets, left in place. */
   readonly emailImport: DesktopStateEmailImport | null;
@@ -88,7 +104,6 @@ export interface DesktopStateAccountLoad {
   readonly stillAdmitted: () => boolean;
 }
 
-/** An account's records, shaped like the device snapshot. */
 /** An accepted clear, once all of it is on disk. */
 export interface DesktopStateClearDone {
   readonly requestId: string;
@@ -99,8 +114,10 @@ export interface DesktopStateClearDone {
 export interface DesktopStateAccountRetirement {
   readonly requestId: string;
   readonly accountId: string;
-  /** Run in the same turn the deletes are accepted, before any later operation. */
-  readonly accepted: () => void;
+  readonly retirementId?: string | undefined;
+  readonly legacyEmail?: string | null | undefined;
+  /** The in-memory fence is live. The first notice also clears renderer buckets. */
+  readonly accepted: (firstNotice: boolean) => void;
 }
 
 export interface DesktopStateAccountRecords {
@@ -108,11 +125,16 @@ export interface DesktopStateAccountRecords {
   readonly records: Readonly<Record<string, DesktopStateRecord>>;
   readonly retiredKeys: readonly string[];
   readonly retiredEmailKeys: readonly string[];
+  readonly held?: boolean;
 }
 
 /** The file operations the service performs; tests wrap it to fail one. */
 export interface DesktopStateFs {
-  mkdir(path: string): Promise<void>;
+  /**
+   * Create `path`. Resolves with the first created path when this call made
+   * the directory, and with `undefined` when it was already there.
+   */
+  mkdir(path: string): Promise<string | undefined>;
   readdir(path: string): Promise<readonly string[]>;
   readFile(path: string): Promise<string>;
   /** Write and fsync. */
@@ -123,9 +145,7 @@ export interface DesktopStateFs {
 }
 
 export const nodeDesktopStateFs: DesktopStateFs = {
-  mkdir: async (path) => {
-    await mkdir(path, { recursive: true, mode: 0o700 });
-  },
+  mkdir: (path) => mkdir(path, { recursive: true, mode: 0o700 }),
   readdir: (path) => readdir(path),
   readFile: (path) => readFile(path, "utf8"),
   writeFile: (path, data) => writeFileDurably(path, data, 0o600),
@@ -168,6 +188,9 @@ export interface DesktopStateServiceOptions {
   readonly fs: DesktopStateFs;
   readonly clock: DesktopStateClock;
   readonly logger: DesktopStateLogger;
+  readonly readAccountRetirements?: () => Promise<
+    readonly CredentialAccountRetirement[]
+  >;
 }
 
 /**
@@ -188,6 +211,8 @@ interface Revisioned {
   readonly revision: number;
 }
 
+const DEFAULT_RECORD: Revisioned = { value: null, revision: 0 };
+
 /**
  * One import, shared by every open waiting on it. A timed-out open removes
  * its waiter, so an import that never settles holds nothing of it.
@@ -204,7 +229,18 @@ interface WriteStreak {
   failing: boolean;
 }
 
+type RecordEdit = (
+  value: DesktopStateRecordValue | null,
+) => DesktopStateRecordValue | null;
+
+interface HeldEdit {
+  readonly edit: RecordEdit;
+  readonly requestId: string;
+  readonly admit: () => void;
+}
+
 interface RecordUnit extends WriteStreak {
+  readonly heldEdits: HeldEdit[];
   batch: DesktopStateTimer | null;
   readonly stem: string;
   readonly route: DesktopStateRoute;
@@ -217,17 +253,15 @@ interface RecordUnit extends WriteStreak {
   /** What is known to be on disk; `value: null` means no file. */
   durable: Revisioned;
   /**
-   * `current` is owed to disk: a write of its value, or for `value: null`
-   * an unlink of the file once the key is retired on disk.
+   * The latest edit is owed to disk.
    */
   dirty: boolean;
   /** Never written this launch: a newer build's file, a read error, or an undiscoverable bucket. */
   blocked: boolean;
-  /**
-   * A retirement deleted this blocked record's account: its file is still
-   * unlinked, retried like any delete, though the record stays unwritable.
-   */
+  /** An accepted scoped cutoff still has a file to unlink. */
   unlinkOwed: boolean;
+  /** A startup read fault hid the envelope to compare before cleanup. */
+  checkUnlink: boolean;
   /**
    * Named while the folder could not be listed, and not yet read by name by
    * a load of its account: memory only until then, whatever a clear does.
@@ -261,39 +295,54 @@ interface RecordUnit extends WriteStreak {
   emailSource: string | null;
 }
 
+interface Cutoffs {
+  /** Shared sequence for a clear, sign-out, and per-record remove. */
+  readonly clearGeneration: number;
+  readonly clearCutoff: number;
+  readonly recordCutoffs: ReadonlyMap<string, number>;
+  readonly accountRetirements: ReadonlyMap<string, string>;
+  /** Names captured by clear so even set-aside and unopened files are swept. */
+  readonly clearFiles: readonly string[];
+}
+
+interface LedgerRead {
+  readonly keys: readonly string[];
+  readonly cutoffs: Cutoffs;
+}
+
 interface ImportLedger extends WriteStreak {
   readonly retired: Set<string>;
   readonly retiredOnDisk: Set<string>;
-  /**
-   * Keys retired while a transient fault blocked the file: owed, and written
-   * with the file's own keys once it can be read again.
-   */
-  readonly pending: Set<string>;
-  /** Unreadable or unwritable: nothing is imported while it lasts. */
+  cutoffs: Cutoffs;
   blocked: boolean;
-  /**
-   * Why it is blocked. `newer`: a newer build's file, never written by this
-   * build, which therefore never imports, so a delete unlinks freely.
-   * `error`: a fault that may pass, so a delete's unlink waits for its
-   * retirement to be written over the file once it can be read.
-   */
-  blockedBy: LedgerBlock | null;
+  /** The last rename landed. These retirements wait for the directory sync. */
+  syncOwed: readonly string[] | null;
 }
 
-type LedgerBlock = "newer" | "error";
-
-/** An accepted clear's sweep: the keys it retires and the files it deletes, fixed at acceptance. */
 interface ClearWork extends WriteStreak {
-  owed: boolean;
-  keys: readonly string[];
   files: readonly string[];
 }
 
-/** `import.json` read: its keys, a file to set aside, or none this launch. */
-type LedgerRead =
-  | { readonly kind: "retired"; readonly keys: readonly string[] }
-  | { readonly kind: "bad" }
-  | { readonly kind: "blocked"; readonly by: LedgerBlock };
+export type AccountPreferenceFence =
+  | { readonly kind: "retirement"; readonly accountHash: string }
+  | { readonly kind: "evidence-changed" };
+
+interface ScopedDelete {
+  readonly units: readonly RecordUnit[];
+  readonly requestId: string;
+  readonly account: {
+    readonly hash: string;
+    readonly receipt: string | undefined;
+  } | null;
+}
+
+const EMPTY_CUTOFFS: Cutoffs = {
+  clearGeneration: 0,
+  clearCutoff: 0,
+  recordCutoffs: new Map(),
+  accountRetirements: new Map(),
+  clearFiles: [],
+};
 
 type ReadResult =
   | { readonly kind: "missing" }
@@ -304,9 +353,19 @@ type ReadResult =
       readonly imported: boolean;
       /** The email hash the envelope says the import came from. */
       readonly importedFrom: string | null;
+      /**
+       * Writes after an accepted clear carry this. Missing or zero is a
+       * file from before that clear.
+       */
+      readonly generation: number;
+      readonly fields: DesktopStateRecordValue;
     }
   | { readonly kind: "unreadable"; readonly reason: string }
-  | { readonly kind: "newer"; readonly formatVersion: number }
+  | {
+      readonly kind: "newer";
+      readonly formatVersion: number;
+      readonly generation: number;
+    }
   | { readonly kind: "error"; readonly error: unknown };
 
 /**
@@ -328,16 +387,14 @@ export class DesktopStateService {
   private readonly ledger: ImportLedger = {
     retired: new Set(),
     retiredOnDisk: new Set(),
-    pending: new Set(),
+    cutoffs: EMPTY_CUTOFFS,
     blocked: false,
-    blockedBy: null,
+    syncOwed: null,
     retry: null,
     retryAttempt: 0,
     failing: false,
   };
   private readonly clearWork: ClearWork = {
-    owed: false,
-    keys: [],
     files: [],
     retry: null,
     retryAttempt: 0,
@@ -354,10 +411,39 @@ export class DesktopStateService {
   /** Turns queued or running. */
   private pendingTurns = 0;
   private revisionCounter = 0;
+  private clearRevision = 0;
   private lane: Promise<void> = Promise.resolve();
   private loaded: Promise<void> | null = null;
   private loadDone = false;
   private tmpCounter = 0;
+  private readonly scopedDeletes: ScopedDelete[] = [];
+  private heldAccountScans: DesktopStateAccountLoad[] = [];
+  private readonly accountFences = new Map<string, string>();
+  private readonly rendererReceipts = new Map<string, string>();
+  private accountEvidenceRead = false;
+  private accountEvidenceUnavailable = false;
+  private accountObservation = 0;
+  private accountRead: {
+    readonly observation: number;
+    readonly promise: Promise<void>;
+  } | null = null;
+  private accountReadRetry: DesktopStateTimer | null = null;
+  private readonly accountFenceListeners = new Set<
+    (fence: AccountPreferenceFence) => void
+  >();
+  private heldDeviceScan: {
+    readonly values: Readonly<Record<string, string>>;
+    readonly requestId: string;
+  } | null = null;
+  private startupNames: readonly string[] = [];
+  private openedWhileLedgerBlocked = false;
+  /**
+   * Whether `desktop-state` already existed at the first look. A directory
+   * this process creates is durable only after its parent is synced, so the
+   * name survives power loss. An existing directory keeps the normal path.
+   */
+  private directoryEntryChecked = false;
+  private directoryEntryDurable = false;
   private readonly changeListeners = new Set<
     (change: DesktopStateChange) => void
   >();
@@ -392,10 +478,18 @@ export class DesktopStateService {
 
   /** Read every file. Runs once, as the first turn, before any window exists. */
   load(): Promise<void> {
-    this.loaded ??= this.turn(async () => {
-      await this.loadFiles();
-      this.loadDone = true;
-    });
+    if (this.loaded === null) {
+      this.loaded = this.turn(async () => {
+        await this.loadFiles();
+        this.loadDone = true;
+      });
+      void this.refreshAccountRetirements("join").catch((error: unknown) => {
+        this.options.logger.warn(
+          "[desktop-state] could not reconcile account retirements",
+          { error },
+        );
+      });
+    }
     return this.loaded;
   }
 
@@ -440,8 +534,12 @@ export class DesktopStateService {
 
   /** The snapshot an open answers with, freezing the import if it leaves a key in Local Storage. */
   private openAnswer(requestId: string): DesktopStateSnapshot {
+    if (this.ledger.blocked) this.openedWhileLedgerBlocked = true;
     const snapshot = this.snapshot(requestId);
-    if (snapshot.localStorageKeys.length > 0 || this.servesUnscannedFile()) {
+    if (
+      snapshot.localStorageKeys.length > 0 ||
+      (!this.ledger.blocked && this.servesUnscannedFile())
+    ) {
       this.importFrozen = true;
     }
     return snapshot;
@@ -472,6 +570,7 @@ export class DesktopStateService {
   ): Promise<DesktopStateAccountRecords | null> {
     const arrivedAt = this.options.clock.now();
     await this.load();
+    await this.refreshAccountRetirements("join");
     const decided = Promise.withResolvers<boolean>();
     const discovered = Promise.withResolvers<void>();
     discovered.promise.catch(() => undefined);
@@ -482,13 +581,19 @@ export class DesktopStateService {
         discovered.resolve();
         return;
       }
+      const email = request.legacyEmail;
+      if (email !== undefined && email !== null && email.length > 0) {
+        this.retireInMemory([
+          accountEmailKey(accountHash(request.accountId), accountHash(email)),
+        ]);
+      }
       const retiredByName = await this.readUndiscoveredRecords(
         request.accountId,
       );
       discovered.resolve();
       // The ledger and the scan stay inside the open import budget.
-      if (retiredByName) await this.flushLedger();
-      await this.applyAccountScan(request);
+      if (retiredByName || this.ledgerOwed()) await this.flushLedger();
+      await this.applyAccountScan(request, false);
     });
     applied.catch((error: unknown) => {
       decided.reject(error);
@@ -544,9 +649,59 @@ export class DesktopStateService {
       admit(request.id, "write");
       const unit = this.writableRecord(request.id);
       requireRouteRecord(unit.route, request.value);
-      this.applyOrdinary(unit, request.value, request.requestId);
+      if (
+        request.clearRevision !== undefined &&
+        request.clearRevision < this.clearRevision
+      ) {
+        return { requestId: request.requestId, record: unit.current };
+      }
+      const { edit } = request;
+      this.editRecord(
+        unit,
+        (record) =>
+          edit === undefined
+            ? request.value
+            : this.patchPersistRecord(unit, record, edit),
+        request.requestId,
+        () => admit(request.id, "write"),
+      );
       return { requestId: request.requestId, record: unit.current };
     });
+  }
+
+  private patchPersistRecord(
+    unit: RecordUnit,
+    record: DesktopStateRecordValue | null,
+    edit: PreferenceEdit,
+  ): DesktopStateRecordValue | null {
+    if (unit.route.record !== "persist") return null;
+    if (edit.operation !== undefined) {
+      if (accountPreferenceOperationRoute(edit.operation) !== unit.route.file)
+        return null;
+      return applyAccountPreferenceOperation(record, edit);
+    }
+    let live = record;
+    if (
+      record !== null &&
+      typeof record.version === "number" &&
+      record.version < edit.version
+    ) {
+      const settings = asRecordValue(
+        this.records.get("settings")?.current.value?.state ?? null,
+      );
+      const leftPanel = asRecordValue(
+        this.records.get("left-panel")?.current.value?.state ?? null,
+      );
+      const migrated = migratePreferenceState(
+        unit.route.file,
+        record.state,
+        { from: record.version, to: edit.version },
+        { settings, leftPanel },
+      );
+      const state = asRecordValue(parseJsonValue(migrated) ?? null);
+      if (state !== null) live = { ...record, state };
+    }
+    return applyPreferenceEdit(live, edit);
   }
 
   setPins(
@@ -563,21 +718,21 @@ export class DesktopStateService {
       admit(request.id, "write");
       const unit = this.writableRecord(request.id);
       requireMembers(unit, "surface-host-selection");
-      const next = updateStateMap(
-        unit.current.value,
-        request.version,
-        "selections",
-        (map) => {
-          for (const change of request.changes) {
-            if (change.hostId === null) {
-              delete map[change.surfaceKey];
-            } else {
-              map[change.surfaceKey] = change.hostId;
+      this.editRecord(
+        unit,
+        (value) =>
+          updateStateMap(value, request.version, "selections", (map) => {
+            for (const change of request.changes) {
+              if (change.hostId === null) {
+                delete map[change.surfaceKey];
+              } else {
+                map[change.surfaceKey] = change.hostId;
+              }
             }
-          }
-        },
+          }),
+        request.requestId,
+        () => admit(request.id, "write"),
       );
-      if (next !== null) this.applyOrdinary(unit, next, request.requestId);
       return { requestId: request.requestId, record: unit.current };
     });
   }
@@ -596,15 +751,15 @@ export class DesktopStateService {
       admit(request.id, "write");
       const unit = this.writableRecord(request.id);
       requireMembers(unit, "local-snapshot-clears");
-      const next = updateStateMap(
-        unit.current.value,
-        request.version,
-        "clearedAtByScope",
-        (map) => {
-          map[request.scopeKey] = request.clearedAt;
-        },
+      this.editRecord(
+        unit,
+        (value) =>
+          updateStateMap(value, request.version, "clearedAtByScope", (map) => {
+            map[request.scopeKey] = request.clearedAt;
+          }),
+        request.requestId,
+        () => admit(request.id, "write"),
       );
-      if (next !== null) this.applyOrdinary(unit, next, request.requestId);
       return { requestId: request.requestId, record: unit.current };
     });
   }
@@ -626,37 +781,39 @@ export class DesktopStateService {
       if (members?.kind !== "seen") {
         throw new Error(`${unit.route.key} does not take seen marks`);
       }
-      const next = updateStateMap(
-        unit.current.value,
-        request.version,
-        "seen",
-        (map) => {
-          if (Object.hasOwn(map, request.markKey)) return;
-          const marks: Array<[string, number]> = [
-            [request.markKey, request.seenAt],
-          ];
-          for (const [key, at] of Object.entries(map)) {
-            if (typeof at === "number") marks.push([key, at]);
-          }
-          const kept = marks
-            .toSorted((a, b) => a[1] - b[1])
-            .slice(Math.max(0, marks.length - members.cap));
-          for (const key of Object.keys(map)) delete map[key];
-          for (const [key, at] of kept) map[key] = at;
-        },
+      this.editRecord(
+        unit,
+        (value) =>
+          updateStateMap(value, request.version, "seen", (map) => {
+            if (Object.hasOwn(map, request.markKey)) return;
+            const marks: Array<[string, number]> = [
+              [request.markKey, request.seenAt],
+            ];
+            for (const [key, at] of Object.entries(map)) {
+              if (typeof at === "number") marks.push([key, at]);
+            }
+            // Equal timestamps keep the new mark. A stable sort would leave it
+            // first, and the tail slice would drop it when the map is at cap.
+            const fresh = request.markKey;
+            const kept = marks
+              .toSorted((left, right) => {
+                if (left[1] !== right[1]) return left[1] - right[1];
+                if (left[0] === fresh) return 1;
+                if (right[0] === fresh) return -1;
+                return 0;
+              })
+              .slice(Math.max(0, marks.length - members.cap));
+            for (const key of Object.keys(map)) delete map[key];
+            for (const [key, at] of kept) map[key] = at;
+          }),
+        request.requestId,
+        () => admit(request.id, "write"),
       );
-      if (next !== null) this.applyOrdinary(unit, next, request.requestId);
       return { requestId: request.requestId, record: unit.current };
     });
   }
 
-  /**
-   * Commit `value` only if the record is still at `baseRevision`, and answer
-   * `saved: true` only once exactly these bytes are on disk. Nothing is
-   * served or broadcast before that, and the save is never retried. When it
-   * fails, memory is unchanged; if its bytes may be on disk, the record is
-   * owed again, so the next write puts back what windows are served.
-   */
+  /** Save at the caller's revision and answer with the record live at the path. */
   saveConfirmed(
     request: DesktopStateSaveConfirmedRequest,
   ): Promise<DesktopStateSaveConfirmedResult> {
@@ -671,7 +828,33 @@ export class DesktopStateService {
       admit(request.id, "write");
       const unit = this.writableRecord(request.id);
       requireRouteRecord(unit.route, request.value);
-      if (unit.blocked || unit.current.revision !== request.baseRevision) {
+      if (this.recordHeld(unit) || unit.blocked) {
+        return {
+          requestId: request.requestId,
+          saved: false,
+          record: unit.current,
+        };
+      }
+      if (unit.current.revision !== request.baseRevision) {
+        return {
+          requestId: request.requestId,
+          saved: false,
+          record: unit.current,
+          ...(request.baseRevision >= this.clearRevision &&
+          request.baseRevision < unit.current.revision
+            ? { revisionConflict: true }
+            : {}),
+        };
+      }
+      const path = this.pathOf(unit.stem);
+      const previous = await this.readExistingText(path);
+      if (previous.kind === "error") {
+        this.noteOutcome(
+          unit,
+          unit.route.key,
+          { kind: "failed", error: previous.error },
+          "nothing",
+        );
         return {
           requestId: request.requestId,
           saved: false,
@@ -679,25 +862,76 @@ export class DesktopStateService {
         };
       }
       const marked = this.marks(unit);
-      const outcome = await this.writeStemFile(
-        unit.stem,
-        envelopeText(request.value, marked, unit.emailSource),
+      const text = envelopeText(
+        request.value,
+        marked,
+        unit.emailSource,
+        this.ledger.cutoffs.clearGeneration,
       );
-      this.noteOutcome(unit, unit.route.key, outcome, "nothing");
-      if (outcome.kind !== "committed") {
-        if (outcome.kind === "uncertain") {
-          unit.dirty = true;
-          this.ensureWrite(unit);
-        }
+      const outcome = await this.writeStemFile(unit.stem, text);
+      if (outcome.kind === "failed") {
+        this.noteOutcome(unit, unit.route.key, outcome, "nothing");
         return {
           requestId: request.requestId,
           saved: false,
           record: unit.current,
         };
       }
+      if (outcome.kind === "uncertain") {
+        const rollback =
+          previous.text === null
+            ? await this.unlinkStemFile(path)
+            : await this.writeStemFile(unit.stem, previous.text);
+        const live = await this.readExistingText(path);
+        // If the read also faults, the atomic operation's phase identifies the live bytes.
+        let liveText = live.kind === "text" ? live.text : previous.text;
+        if (live.kind === "error" && rollback.kind === "failed")
+          liveText = text;
+        if (liveText !== text) {
+          const old = liveText === null ? null : parseEnvelope(liveText);
+          const value =
+            old?.kind === "ok" && old.generation >= this.cutoffFor(unit)
+              ? asRouteRecord(unit.route, old.body)
+              : null;
+          if (unit.dirty && unit.current.value !== null) {
+            const held = unit.current.value;
+            unit.heldEdits.push({
+              edit: () => held,
+              requestId: request.requestId,
+              admit: () => admit(request.id, "write"),
+            });
+          }
+          const changed =
+            unit.current.value !== unit.durable.value ||
+            liveText !== previous.text;
+          if (changed) unit.current = { value, revision: this.nextRevision() };
+          unit.durable = unit.current;
+          unit.dirty = false;
+          if (unit.heldEdits.length > 0) {
+            this.scheduleRetry(unit, () => this.writeRecord(unit));
+          }
+          this.noteOutcome(unit, unit.route.key, outcome, "nothing");
+          if (changed) this.emitRecord(request.requestId, unit);
+          return {
+            requestId: request.requestId,
+            saved: false,
+            record: unit.current,
+          };
+        }
+        this.options.logger.warn(
+          "[desktop-state] confirmed change remains after rollback failed",
+          {
+            store: unit.route.key,
+            error: outcome.error,
+          },
+        );
+      }
       unit.current = { value: request.value, revision: this.nextRevision() };
       unit.durable = unit.current;
       unit.dirty = false;
+      unit.unlinkOwed = false;
+      unit.heldEdits.length = 0;
+      cancelTimers(unit);
       await this.retireAfterCommit(unit, marked);
       this.emitRecord(request.requestId, unit);
       return {
@@ -709,10 +943,8 @@ export class DesktopStateService {
   }
 
   /**
-   * Accept a delete: serve and broadcast the defaults, retire the key, and
-   * owe the unlink. Answers once the retirement and the unlink are on disk,
-   * folder synced, and rejects if they are not yet; the delete stays owed
-   * and is retried. A blocked file is never unlinked.
+   * Stage the cutoff and serve defaults once its ledger rename lands. The
+   * caller waits for sync and unlink, which are retried if still owed.
    */
   removeItem(
     request: DesktopStateRemoveItemRequest,
@@ -727,13 +959,23 @@ export class DesktopStateService {
     return this.turn(async () => {
       admit(request.id, "remove");
       const unit = this.loadedRecord(request.id);
-      this.acceptDelete(unit, this.nextRevision());
-      this.emitRecord(request.requestId, unit);
-      await this.writeRecord(unit);
-      // A blocked record is not written, so its retirement is saved here.
-      if (unit.blocked) await this.flushLedger();
-      this.requireRetired([unit.retireKey]);
-      if (unit.dirty) {
+      const deletion: ScopedDelete = {
+        units: [unit],
+        requestId: request.requestId,
+        account: null,
+      };
+      this.queueDelete(deletion);
+      await this.flushLedger();
+      if (this.ledger.blocked) {
+        throw new Error("desktop state cannot save retired keys this launch");
+      }
+      if (
+        this.scopedDeletes.includes(deletion) ||
+        this.ledger.syncOwed !== null
+      ) {
+        throw new Error("desktop state could not save the retired keys");
+      }
+      if (unit.unlinkOwed) {
         throw new Error(`desktop state could not delete ${unit.route.key} yet`);
       }
       return {
@@ -747,85 +989,460 @@ export class DesktopStateService {
   /**
    * The explicit reset: retire every routed key, serve and broadcast the
    * defaults for every record ("cleared"), and owe the deletion of every file
-   * the folder lists now, set-aside and blocked ones included. Answers once
-   * all of it is on disk and rejects if it is not yet; the clear stays owed.
+   * the folder lists now, set-aside and blocked ones included.
    *
-   * Refused before anything changes when the retirement cannot be saved (the
-   * ledger is still unreadable) or the folder cannot be listed: the files and
-   * Local Storage both stay.
+   * The ledger rename accepts the clear. Directory sync and checked unlinks
+   * stay owed and retry independently of the accepted reply.
    */
   clear(request: DesktopStateClearRequest): Promise<DesktopStateClearDone> {
     return this.turn(async () => {
       this.requireLoaded();
-      // Read again, but published only once the clear is accepted: a refused
-      // clear leaves the ledger blocked, so no window's ownership moves.
-      let recovered: LedgerRead | null = null;
-      if (this.ledger.blocked) {
-        const read = await this.readLedger();
-        if (!(await this.ledgerUsable(read))) {
-          throw new Error(
-            "desktop state cannot save retired keys; not cleared",
-          );
-        }
-        recovered = read;
-      }
       const files = await this.listClearedFiles();
-      if (recovered !== null) this.publishLedger(recovered);
-      const revision = this.nextRevision();
-      const keys: string[] = [];
-      for (const route of this.options.routes) {
-        keys.push(
-          route.scope === "device" ? route.key : everyAccountRetireKey(route),
+      const recovered = this.ledger.blocked ? await this.readLedger() : null;
+      if (this.ledger.blocked && recovered === null) {
+        throw new Error("desktop state cannot save retired keys; not cleared");
+      }
+      const keys = this.options.routes.map((route) =>
+        route.scope === "device" ? route.key : everyAccountRetireKey(route),
+      );
+      for (const unit of this.records.values()) {
+        keys.push(unit.retireKey, ...emailSourceKeys(unit));
+      }
+      for (const deletion of this.scopedDeletes) {
+        for (const unit of deletion.units) keys.push(unit.retireKey);
+      }
+      const previous = recovered?.cutoffs ?? this.ledger.cutoffs;
+      const accountRetirements = new Map(previous.accountRetirements);
+      for (const { account } of this.scopedDeletes) {
+        if (account?.receipt !== undefined)
+          accountRetirements.set(account.hash, account.receipt);
+      }
+      const generation = previous.clearGeneration + 1;
+      let revision = 0;
+      const outcome = await this.commitCutoff(
+        [...keys, ...(recovered?.keys ?? [])],
+        {
+          clearGeneration: generation,
+          clearCutoff: generation,
+          recordCutoffs: new Map(),
+          accountRetirements,
+          clearFiles: files,
+        },
+        () => {
+          revision = this.nextRevision();
+          this.acceptClear(request.requestId, revision, files);
+        },
+      );
+      if (outcome.kind === "failed") {
+        throw new Error(
+          "desktop state could not save the retired keys; not cleared",
+          {
+            cause: outcome.error,
+          },
         );
       }
-      for (const unit of this.records.values()) {
-        // A file blocked for its own reasons is deleted by the clear and may
-        // be written again; a bucket nobody could look for stays memory only.
-        if (!unit.undiscovered) unit.blocked = false;
-        this.acceptDelete(unit, revision);
-        keys.push(unit.retireKey);
-      }
-      this.retireInMemory(keys);
-      this.clearWork.owed = true;
-      this.clearWork.keys = keys;
-      this.clearWork.files = files;
-      this.emit({ kind: "cleared", requestId: request.requestId, revision });
-      for (const unit of this.records.values()) await this.writeRecord(unit);
       await this.finishClear();
-      this.requireRetired(keys);
-      const unfinished = [...this.records.values()].some((unit) => unit.dirty);
-      if (this.clearWork.owed || unfinished) {
-        throw new Error("desktop state could not finish the clear yet");
-      }
       return { requestId: request.requestId, revision };
     });
   }
 
-  /**
-   * An account's sign-out, whether or not it was admitted this launch: in
-   * one turn, delete each of its records (serve and broadcast the defaults
-   * and retire the bucket, so no later scan imports it), then `accepted` ends
-   * the write authority of every copy from before. Answers once that is
-   * accepted; the unlinks are owed and written after it, retried as any
-   * delete is, and nothing waits on them. A blocked record's file is
-   * unlinked too, or the next launch would read the account's picks back
-   * from it; the record stays unwritable for the launch.
-   */
-  async retireAccount(request: DesktopStateAccountRetirement): Promise<void> {
+  private acceptClear(
+    requestId: string,
+    revision: number,
+    files: readonly string[],
+  ): void {
+    this.clearRevision = revision;
+    this.ledger.blocked = false;
+    this.startupNames = [];
+    this.heldAccountScans.length = 0;
+    this.heldDeviceScan = null;
+    for (const unit of this.records.values()) {
+      // Until a by-name read, an unlisted bucket still owns no file.
+      if (!unit.undiscovered) unit.blocked = false;
+      unit.heldEdits.length = 0;
+      this.acceptDelete(unit, revision);
+      unit.unlinkOwed = false;
+      unit.checkUnlink = false;
+    }
+    this.clearWork.files = files;
+    this.emit({ kind: "cleared", requestId, revision });
+    for (const deletion of this.scopedDeletes.splice(0))
+      this.releaseAccountFence(deletion);
+  }
+
+  /** Renew account admissions as credential evidence changes what may be served. */
+  onAccountFence(
+    listener: (fence: AccountPreferenceFence) => void,
+  ): () => void {
+    this.accountFenceListeners.add(listener);
+    return () => {
+      this.accountFenceListeners.delete(listener);
+    };
+  }
+
+  async rendererAccountRetirements(): Promise<
+    readonly RendererAccountRetirementStatus[] | null
+  > {
     await this.load();
-    return this.turn(async () => {
-      const units = this.accountRecords(request.accountId);
-      const revision = this.nextRevision();
-      for (const unit of units) {
-        this.acceptDelete(unit, revision);
-        if (unit.blocked) unit.unlinkOwed = true;
-        this.emitRecord(request.requestId, unit);
+    if (
+      this.ledger.blocked ||
+      this.accountEvidenceUnavailable ||
+      (this.options.readAccountRetirements !== undefined &&
+        !this.accountEvidenceRead)
+    )
+      return null;
+    const receipts = new Map(this.ledger.cutoffs.accountRetirements);
+    for (const [hash, id] of this.rendererReceipts) receipts.set(hash, id);
+    return Array.from(receipts, ([accountHash, id]) => ({
+      accountHash,
+      id,
+      emailHashes: this.accountEmailHashes(accountHash),
+      pending: !this.ledger.retired.has(
+        rendererReceiptKey({ accountHash, id }),
+      ),
+    }));
+  }
+
+  accountRetirementReceipt(accountId: string): string | null {
+    const hash = accountHash(accountId);
+    return (
+      this.rendererReceipts.get(hash) ??
+      this.ledger.cutoffs.accountRetirements.get(hash) ??
+      null
+    );
+  }
+
+  stagingCutoffs(): StagingCutoffs | null {
+    if (this.ledger.blocked || !this.loadDone) return null;
+    const { clearCutoff, recordCutoffs } = this.ledger.cutoffs;
+    const prefix = "staging-account.";
+    const accounts = Object.fromEntries(
+      [...recordCutoffs].flatMap(([key, cutoff]) =>
+        key.startsWith(prefix) ? [[key.slice(prefix.length), cutoff]] : [],
+      ),
+    );
+    const pendingAccounts = [...this.accountFences.keys()];
+    return {
+      global: clearCutoff,
+      accounts,
+      ...(pendingAccounts.length === 0 ? {} : { pendingAccounts }),
+    };
+  }
+
+  acknowledgeRendererRetirements(
+    receipts: readonly RendererAccountRetirement[],
+  ): void {
+    for (const receipt of receipts) {
+      const latest =
+        this.rendererReceipts.get(receipt.accountHash) ??
+        this.ledger.cutoffs.accountRetirements.get(receipt.accountHash);
+      if (latest !== receipt.id) continue;
+      const key = rendererReceiptKey(receipt);
+      const prefix = rendererReceiptPrefix(receipt.accountHash);
+      for (const saved of this.ledger.retired) {
+        if (saved !== key && saved.startsWith(prefix))
+          this.ledger.retired.delete(saved);
       }
-      request.accepted();
-      for (const unit of units) {
-        this.runTurn(() => this.writeRecord(unit));
+      this.retireInMemory([key]);
+    }
+    if (this.ledgerOwed()) this.runTurn(() => this.flushLedger());
+  }
+
+  private accountEmailHashes(hash: string): readonly string[] {
+    const prefix = `account-email.${hash}.`;
+    return [...this.ledger.retired]
+      .filter((key) => key.startsWith(prefix))
+      .map((key) => key.slice(prefix.length));
+  }
+
+  /**
+   * Apply a coherent watcher snapshot before clients can adopt the credential
+   * that followed it. The synchronous fences cover an already-bound window.
+   */
+  observeAccountRetirements(
+    receipts: readonly CredentialAccountRetirement[] | null,
+  ): Promise<void> {
+    this.accountObservation += 1;
+    if (receipts === null) {
+      this.holdAccountEvidence();
+      return Promise.resolve();
+    }
+    return this.reconcileAccountRetirements(receipts);
+  }
+
+  /** Admission also checks the WAL when the watcher has not delivered yet. */
+  private refreshAccountRetirements(mode: "join" | "retry"): Promise<void> {
+    const read = this.options.readAccountRetirements;
+    if (read === undefined) return Promise.resolve();
+    const observation = this.accountObservation;
+    if (mode === "join" && this.accountRead?.observation === observation) {
+      return this.accountRead.promise;
+    }
+    const current = (): boolean =>
+      this.accountRead?.promise === reading &&
+      observation === this.accountObservation;
+    const reading = Promise.resolve()
+      .then(read)
+      .then(
+        async (receipts) => {
+          if (current()) await this.reconcileAccountRetirements(receipts);
+        },
+        () => {
+          if (!current()) return;
+          this.accountObservation += 1;
+          this.holdAccountEvidence();
+        },
+      )
+      .finally(() => {
+        if (this.accountRead?.promise === reading) this.accountRead = null;
+      });
+    this.accountRead = { observation, promise: reading };
+    return reading;
+  }
+
+  private holdAccountEvidence(): void {
+    if (!this.accountEvidenceUnavailable) {
+      this.accountEvidenceUnavailable = true;
+      for (const listener of this.accountFenceListeners)
+        listener({ kind: "evidence-changed" });
+      this.options.logger.warn(
+        "[desktop-state] could not read account retirements; using account defaults",
+        null,
+      );
+    }
+    this.accountReadRetry ??= this.options.clock.schedule(
+      RETRY_DELAYS_MS[0] ?? 1_000,
+      () => {
+        this.accountReadRetry = null;
+        void this.refreshAccountRetirements("retry").catch((error: unknown) => {
+          this.options.logger.warn(
+            "[desktop-state] could not reconcile account retirements",
+            { error },
+          );
+        });
+      },
+    );
+  }
+
+  private async reconcileAccountRetirements(
+    receipts: readonly CredentialAccountRetirement[],
+  ): Promise<void> {
+    const observation = this.accountObservation;
+    this.accountEvidenceRead = true;
+    this.accountReadRetry?.cancel();
+    this.accountReadRetry = null;
+    const pending = receipts.filter(({ accountHash: hash, id, emailHash }) => {
+      if (this.knownReceipt(hash, id)) return false;
+      if (emailHash !== undefined)
+        this.retireInMemory([accountEmailKey(hash, emailHash)]);
+      this.rendererReceipts.set(hash, id);
+      this.accountFences.set(hash, id);
+      for (const listener of this.accountFenceListeners) {
+        listener({ kind: "retirement", accountHash: hash });
+      }
+      return true;
+    });
+    if (pending.length === 0 && !this.accountEvidenceUnavailable) return;
+    const loaded = this.load();
+    await this.turn(async () => {
+      await loaded;
+      for (const { accountHash: hash, id } of pending) {
+        if (this.accountFences.get(hash) !== id) continue;
+        const deletion: ScopedDelete = {
+          units: this.hashedAccountRecords(hash),
+          requestId: id,
+          account: { hash, receipt: id },
+        };
+        if (this.ledger.cutoffs.accountRetirements.get(hash) === id) {
+          this.releaseAccountFence(deletion);
+          continue;
+        }
+        if (!this.ledger.blocked) {
+          for (const unit of deletion.units) {
+            if (!unit.undiscovered) continue;
+            unit.undiscovered = false;
+            unit.blocked = false;
+            await this.loadRecord(unit);
+          }
+        }
+        this.queueDelete(deletion);
+      }
+      await this.flushLedger();
+      if (
+        observation !== this.accountObservation ||
+        !this.accountEvidenceUnavailable
+      )
+        return;
+      this.accountEvidenceUnavailable = false;
+      if (!this.ledger.blocked) {
+        await this.publishRecoveredAccounts();
+      }
+      if (observation === this.accountObservation) {
+        for (const listener of this.accountFenceListeners)
+          listener({ kind: "evidence-changed" });
       }
     });
+  }
+
+  private knownReceipt(hash: string, id: string): boolean {
+    return (
+      this.ledger.cutoffs.accountRetirements.get(hash) === id ||
+      this.accountFences.get(hash) === id
+    );
+  }
+
+  private async publishRecoveredAccounts(): Promise<void> {
+    await this.replayAccountScans();
+    for (const unit of this.records.values()) {
+      if (unit.route.scope !== "account" || this.recordHeld(unit)) continue;
+      unit.current = {
+        value: unit.current.value,
+        revision: this.nextRevision(),
+      };
+      this.emitRecord(null, unit);
+      if (unit.heldEdits.length > 0 || unit.unlinkOwed)
+        await this.writeRecord(unit);
+    }
+  }
+
+  /** Fence the departing account synchronously and persist its cutoff in the lane. */
+  retireAccount(request: DesktopStateAccountRetirement): Promise<void> {
+    const hash = accountHash(request.accountId);
+    if (
+      request.retirementId !== undefined &&
+      this.knownReceipt(hash, request.retirementId)
+    ) {
+      request.accepted(false);
+      return Promise.resolve();
+    }
+    if (
+      request.legacyEmail !== undefined &&
+      request.legacyEmail !== null &&
+      request.legacyEmail.length > 0
+    ) {
+      this.retireInMemory([
+        accountEmailKey(hash, accountHash(request.legacyEmail)),
+      ]);
+    }
+    if (request.retirementId !== undefined)
+      this.rendererReceipts.set(hash, request.retirementId);
+    this.accountFences.set(hash, request.requestId);
+    const loaded = this.load();
+    const retired = this.turn(async () => {
+      await loaded;
+      await this.readUndiscoveredRecords(request.accountId);
+      const deletion: ScopedDelete = {
+        units: this.accountRecords(request.accountId),
+        requestId: request.requestId,
+        account: { hash, receipt: request.retirementId },
+      };
+      if (
+        request.retirementId !== undefined &&
+        this.ledger.cutoffs.accountRetirements.get(hash) ===
+          request.retirementId
+      ) {
+        this.releaseAccountFence(deletion);
+        return;
+      }
+      this.queueDelete(deletion);
+      await this.flushLedger();
+    });
+    request.accepted(true);
+    return retired;
+  }
+
+  private releaseAccountFence(deletion: ScopedDelete): void {
+    const hash = deletion.account?.hash;
+    if (
+      hash !== undefined &&
+      this.accountFences.get(hash) === deletion.requestId
+    ) {
+      this.accountFences.delete(hash);
+    }
+  }
+
+  private queueDelete(deletion: ScopedDelete): void {
+    for (const unit of deletion.units) unit.heldEdits.length = 0;
+    const hash = deletion.account?.hash;
+    if (hash !== undefined) {
+      this.heldAccountScans = this.heldAccountScans.filter(
+        (report) => accountHash(report.accountId) !== hash,
+      );
+    }
+    this.scopedDeletes.push(deletion);
+  }
+
+  private hasPendingDelete(unit: RecordUnit): boolean {
+    return this.scopedDeletes.some((deletion) => deletion.units.includes(unit));
+  }
+
+  private recordHeld(unit: RecordUnit): boolean {
+    return (
+      this.ledger.blocked ||
+      this.hasPendingDelete(unit) ||
+      (unit.route.scope === "account" &&
+        (this.accountEvidenceUnavailable ||
+          this.accountFences.has(unit.stem.slice(unit.route.file.length + 1))))
+    );
+  }
+
+  private async commitScopedDeletes(): Promise<boolean> {
+    while (this.scopedDeletes.length > 0) {
+      const deletion = this.scopedDeletes[0];
+      const previous = this.ledger.cutoffs;
+      const generation = previous.clearGeneration + 1;
+      const recordCutoffs = new Map(previous.recordCutoffs);
+      const accountRetirements = new Map(previous.accountRetirements);
+      const keys: string[] = [];
+      if (deletion.account?.receipt !== undefined) {
+        accountRetirements.set(deletion.account.hash, deletion.account.receipt);
+      }
+      for (const unit of deletion.units) {
+        recordCutoffs.set(unit.retireKey, generation);
+        keys.push(unit.retireKey, ...emailSourceKeys(unit));
+      }
+      if (deletion.account !== null) {
+        recordCutoffs.set(
+          `staging-account.${deletion.account.hash}`,
+          generation,
+        );
+        for (const hash of this.accountEmailHashes(deletion.account.hash)) {
+          for (const { route } of deletion.units)
+            keys.push(emailRetireKey(route, hash));
+        }
+      }
+      const outcome = await this.commitCutoff(
+        keys,
+        {
+          ...previous,
+          clearGeneration: generation,
+          recordCutoffs,
+          accountRetirements,
+        },
+        () => {
+          this.scopedDeletes.shift();
+          this.releaseAccountFence(deletion);
+          const revision = this.nextRevision();
+          for (const unit of deletion.units) {
+            this.acceptDelete(unit, revision);
+            unit.unlinkOwed = deletion.account !== null || !unit.blocked;
+            this.emitRecord(deletion.requestId, unit);
+          }
+        },
+      );
+      if (outcome.kind === "failed") return false;
+      if (!this.ledger.blocked) {
+        for (const unit of deletion.units) {
+          if (deletion.account !== null) {
+            this.runTurn(() => this.writeRecord(unit));
+          } else {
+            await this.writeRecord(unit);
+          }
+        }
+      }
+      if (outcome.kind === "uncertain") return false;
+    }
+    return true;
   }
 
   /**
@@ -836,7 +1453,6 @@ export class DesktopStateService {
   flush(): Promise<void> {
     return this.turn(async () => {
       // The ledger first: the unlinks and the sweep depend on it.
-      cancelRetry(this.ledger);
       await this.flushLedger();
       for (const unit of this.records.values()) {
         cancelTimers(unit);
@@ -864,9 +1480,11 @@ export class DesktopStateService {
   /** The stores with changes not on disk yet; a quit that stops waiting logs these. */
   unsavedStores(): readonly string[] {
     const unsaved = [...this.records.values()]
-      .filter((unit) => (unit.blocked ? unit.unlinkOwed : unit.dirty))
+      .filter(
+        (unit) => unit.unlinkOwed || unit.dirty || unit.heldEdits.length > 0,
+      )
       .map((unit) => unit.route.key);
-    if (this.clearWork.owed) unsaved.push(CLEAR_STORE);
+    if (this.clearWork.files.length > 0) unsaved.push(CLEAR_STORE);
     if (this.ledgerOwed()) unsaved.push(IMPORT_FILE_NAME);
     return unsaved;
   }
@@ -885,9 +1503,8 @@ export class DesktopStateService {
   }
 
   private async loadFiles(): Promise<void> {
-    const directory = this.options.directory;
     try {
-      await this.options.fs.mkdir(directory);
+      await this.ensureDirectoryEntry();
     } catch (error) {
       this.options.logger.warn("[desktop-state] could not create the folder", {
         error,
@@ -904,19 +1521,7 @@ export class DesktopStateService {
         error,
       });
     }
-    for (const name of names) {
-      if (!name.endsWith(".tmp")) continue;
-      try {
-        await this.options.fs.unlink(join(directory, name));
-      } catch (error) {
-        this.options.logger.warn(
-          "[desktop-state] could not remove a temp file",
-          { name, error },
-        );
-      }
-    }
-
-    await this.loadLedger();
+    this.startupNames = names;
 
     for (const route of this.options.routes) {
       if (route.scope !== "account") continue;
@@ -930,64 +1535,130 @@ export class DesktopStateService {
       }
     }
 
-    for (const unit of this.records.values()) {
-      await this.loadRecord(unit);
+    this.ledger.blocked = true;
+    if (await this.recoverLedger("startup")) {
+      await this.flushLedger();
+      await this.finishClear();
     }
-    // A marked file's key is retired, including one whose import was cut off
-    // before its retirement reached disk, and so is the email-named bucket
-    // it was imported from.
-    this.retireInMemory(
-      [...this.records.values()]
-        .filter((unit) => unit.marked)
-        .flatMap((unit) => [unit.retireKey, ...emailSourceKeys(unit)]),
-    );
-    await this.flushLedger();
   }
 
-  private async loadLedger(): Promise<void> {
+  /** Load the ledger before any record can be read, published, or cleaned up. */
+  private async recoverLedger(phase: "startup" | "retry"): Promise<boolean> {
+    if (!this.ledger.blocked) return true;
     const read = await this.readLedger();
-    if (await this.ledgerUsable(read)) {
-      this.publishLedger(read);
-    } else {
-      this.ledger.blocked = true;
-      this.ledger.blockedBy = read.kind === "blocked" ? read.by : "error";
+    if (read === null) {
+      this.scheduleRetry(this.ledger, () => this.flushLedger());
+      return false;
     }
-  }
 
-  /** `import.json` as read, changing nothing in memory. */
-  private async readLedger(): Promise<LedgerRead> {
-    const result = await this.readEnvelope(this.pathOf(IMPORT_STEM));
-    if (result.kind === "missing") return { kind: "retired", keys: [] };
-    if (result.kind === "ok") {
-      const retired = parseRetiredList(result.body);
-      return retired === null
-        ? { kind: "bad" }
-        : { kind: "retired", keys: retired };
+    this.ledger.cutoffs = read.cutoffs;
+    for (const key of read.keys) {
+      this.ledger.retired.add(key);
+      this.ledger.retiredOnDisk.add(key);
     }
-    if (result.kind === "unreadable") return { kind: "bad" };
-    this.warnBlocked(IMPORT_FILE_NAME, result);
-    return { kind: "blocked", by: result.kind === "newer" ? "newer" : "error" };
-  }
-
-  /** Whether `read` gives a ledger to use; a bad file is set aside first. */
-  private async ledgerUsable(read: LedgerRead): Promise<boolean> {
-    if (read.kind === "blocked") return false;
-    if (read.kind === "retired") return true;
-    return this.setAside(IMPORT_STEM, IMPORT_FILE_NAME, "bad retired list");
-  }
-
-  /** Use a ledger read; the retirements owed while it was blocked join it. */
-  private publishLedger(read: LedgerRead): void {
-    this.ledger.blocked = false;
-    this.ledger.blockedBy = null;
-    if (read.kind === "retired") {
-      for (const key of read.keys) {
-        this.ledger.retired.add(key);
-        this.ledger.retiredOnDisk.add(key);
+    this.clearWork.files = this.accountsUndiscovered
+      ? read.cutoffs.clearFiles
+      : read.cutoffs.clearFiles.filter((name) =>
+          this.startupNames.includes(name),
+        );
+    for (const name of this.startupNames) {
+      if (name.endsWith(".tmp")) {
+        await this.unlinkQuietly(join(this.options.directory, name));
       }
     }
-    for (const key of this.ledger.pending) this.ledger.retired.add(key);
-    this.ledger.pending.clear();
+    this.startupNames = [];
+
+    for (const unit of this.records.values()) {
+      unit.blocked = false;
+      unit.undiscovered = false;
+      await this.loadRecord(unit);
+      if (unit.marked) {
+        this.retireInMemory([unit.retireKey, ...emailSourceKeys(unit)]);
+      }
+    }
+    if (phase === "retry") await this.commitScopedDeletes();
+    this.ledger.blocked = false;
+    if (phase === "retry") {
+      await this.finishLedgerRecovery();
+    } else {
+      for (const unit of this.records.values()) {
+        if (unit.unlinkOwed) await this.writeRecord(unit);
+      }
+    }
+    return true;
+  }
+
+  /** Publish the reconciled files, then drain deferred edits and cleanup. */
+  private async finishLedgerRecovery(): Promise<void> {
+    await this.replayAccountScans();
+    for (const unit of this.records.values()) {
+      if (this.recordHeld(unit) || unit.heldEdits.length > 0) continue;
+      unit.current = {
+        value: unit.current.value,
+        revision: this.nextRevision(),
+      };
+      this.emitRecord(null, unit);
+    }
+    const scan = this.heldDeviceScan;
+    this.heldDeviceScan = null;
+    if (scan !== null) await this.applyScan(scan.values, scan.requestId);
+    for (const unit of this.records.values()) {
+      if (unit.unlinkOwed || unit.heldEdits.length > 0) {
+        const hadEdits = unit.heldEdits.length > 0;
+        const revision = unit.current.revision;
+        await this.writeRecord(unit);
+        if (
+          hadEdits &&
+          unit.heldEdits.length === 0 &&
+          unit.current.revision === revision
+        ) {
+          unit.current = {
+            value: unit.current.value,
+            revision: this.nextRevision(),
+          };
+          this.emitRecord(null, unit);
+        }
+      }
+    }
+    await this.finishClear();
+    this.emit({ kind: "ledger-ready" });
+  }
+
+  private async replayAccountScans(): Promise<void> {
+    if (this.accountEvidenceUnavailable || this.ledger.blocked) return;
+    for (const request of this.heldAccountScans.splice(0)) {
+      await this.applyAccountScan(request, true);
+    }
+  }
+
+  /** Read older ledgers without cutoffs as generation zero. */
+  private async readLedger(): Promise<LedgerRead | null> {
+    const result = await this.readEnvelope(this.pathOf(IMPORT_STEM));
+    if (result.kind === "missing") return { keys: [], cutoffs: EMPTY_CUTOFFS };
+    if (result.kind === "ok") {
+      const keys = parseRetiredList(result.body);
+      const cutoffs = parseCutoffs(result.fields);
+      if (keys !== null && cutoffs !== null) return { keys, cutoffs };
+    }
+    if (result.kind === "newer" || result.kind === "error") {
+      this.warnBlocked(IMPORT_FILE_NAME, result);
+    } else {
+      this.options.logger.warn(
+        "[desktop-state] could not read the import ledger; using defaults",
+        {
+          store: IMPORT_FILE_NAME,
+        },
+      );
+    }
+    return null;
+  }
+
+  private cutoffFor(unit: RecordUnit): number {
+    const cutoffs = this.ledger.cutoffs;
+    return Math.max(
+      cutoffs.clearCutoff,
+      cutoffs.recordCutoffs.get(unit.retireKey) ?? 0,
+    );
   }
 
   private async loadRecord(unit: RecordUnit): Promise<void> {
@@ -996,6 +1667,11 @@ export class DesktopStateService {
       case "missing":
         return;
       case "ok": {
+        if (result.generation < this.cutoffFor(unit)) {
+          unit.scanned = true;
+          unit.unlinkOwed = !this.clearWork.files.includes(`${unit.stem}.json`);
+          return;
+        }
         const body = asRouteRecord(unit.route, result.body);
         if (body !== null) {
           unit.current = { value: body, revision: 0 };
@@ -1004,15 +1680,28 @@ export class DesktopStateService {
           unit.emailSource = result.imported ? result.importedFrom : null;
           return;
         }
-        await this.setAsideRecord(unit, `not a ${unit.route.record} record`);
+        if (!this.clearWork.files.includes(`${unit.stem}.json`)) {
+          await this.setAsideRecord(unit, `not a ${unit.route.record} record`);
+        }
         return;
       }
       case "unreadable":
-        await this.setAsideRecord(unit, result.reason);
+        if (!this.clearWork.files.includes(`${unit.stem}.json`)) {
+          await this.setAsideRecord(unit, result.reason);
+        }
         return;
       case "newer":
       case "error":
         unit.blocked = true;
+        if (
+          this.ledger.cutoffs.recordCutoffs.has(unit.retireKey) &&
+          (result.kind === "error" ||
+            (unit.route.scope === "account" &&
+              result.generation < this.cutoffFor(unit)))
+        ) {
+          unit.unlinkOwed = true;
+          unit.checkUnlink = true;
+        }
         this.warnBlocked(unit.route.key, result);
     }
   }
@@ -1096,10 +1785,21 @@ export class DesktopStateService {
     values: Readonly<Record<string, string>>,
     requestId: string,
   ): Promise<void> {
-    if (this.ledger.blocked || this.importFrozen) return;
+    if (this.importFrozen) return;
+    if (this.ledger.blocked) {
+      this.heldDeviceScan ??= { values, requestId };
+      return;
+    }
     const imported: RecordUnit[] = [];
     for (const unit of this.deviceRecords()) {
-      if (unit.scanned || unit.blocked || unit.marked || this.isRetired(unit)) {
+      if (
+        unit.scanned ||
+        unit.blocked ||
+        unit.marked ||
+        this.isRetired(unit) ||
+        this.hasPendingDelete(unit) ||
+        unit.dirty
+      ) {
         continue;
       }
       unit.scanned = true;
@@ -1119,22 +1819,25 @@ export class DesktopStateService {
   /**
    * With the folder unlisted, read the account's records by their names, as
    * device records are read: a missing file is no record, and an unreadable
-   * one stays blocked. A record this launch already decided is left as it
-   * is, and nothing is read while a clear's sweep is owed, since a file it
-   * is about to delete is no longer the account's. Answers whether a mark it
-   * read retired keys in memory, which the ledger is still to record.
+   * one stays blocked. The ledger cutoff applies even without a listing.
+   * Returns whether an import mark retired keys the ledger still owes.
    */
   private async readUndiscoveredRecords(accountId: string): Promise<boolean> {
-    if (this.clearWork.owed) return false;
+    if (this.ledger.blocked) {
+      this.accountRecords(accountId);
+      return false;
+    }
     const marked: RecordUnit[] = [];
     for (const unit of this.accountRecords(accountId)) {
-      if (!unit.undiscovered || unit.current.revision > 0 || unit.unlinkOwed) {
+      if (!unit.undiscovered || this.hasPendingDelete(unit)) {
         continue;
       }
+      if (unit.current.value !== null) continue;
       unit.undiscovered = false;
       unit.blocked = false;
       await this.loadRecord(unit);
       if (unit.marked) marked.push(unit);
+      if (unit.unlinkOwed) await this.writeRecord(unit);
     }
     if (marked.length === 0) return false;
     // As `loadFiles` does for a listed file: its mark retires its key and
@@ -1148,45 +1851,46 @@ export class DesktopStateService {
   /** `applyScan` for one account's own buckets. */
   private async applyAccountScan(
     request: DesktopStateAccountLoad,
+    replayed: boolean,
   ): Promise<void> {
     const report = request.importReport;
     const units = this.accountRecords(request.accountId);
-    if (report.kind !== "complete") return;
+    if (
+      report.kind !== "complete" ||
+      (replayed && !request.stillAdmitted()) ||
+      this.accountFences.has(accountHash(request.accountId))
+    )
+      return;
+    if (this.ledger.blocked || this.accountEvidenceUnavailable) {
+      this.heldAccountScans.push(request);
+      return;
+    }
     const imported: RecordUnit[] = [];
     const declined: string[] = [];
     for (const unit of units) {
-      // A folder that could not be listed may hold this bucket's file, or
-      // may not: nothing is imported over it, and nothing is declined for it.
-      if (unit.undiscovered) continue;
+      if (unit.undiscovered || this.hasPendingDelete(unit)) continue;
+      const email = this.emailCandidate(unit, request.emailImport);
+      if (replayed && email !== null && unit.durable.value !== null) {
+        unit.scanned = true;
+        declined.push(unit.retireKey, email.retireKey);
+        continue;
+      }
       const own = Object.hasOwn(report.values, unit.route.key)
         ? report.values[unit.route.key]
         : undefined;
-      const email =
-        own === undefined
-          ? this.emailCandidate(unit, request.emailImport)
-          : null;
-      if (email !== null) {
-        // An email-named bucket only ever filled a key that had nothing of
-        // the account's own. A file, or a record written this launch, is the
-        // account's own: it wins, and the bucket is decided so no later scan,
-        // nor another account with the email, imports it. A file is known
-        // even while the ledger is blocked.
-        if (hasFile(unit) || unit.current.revision > 0) {
-          if (this.ledger.blocked && !hasFile(unit)) continue;
+      if (own !== undefined && email !== null) {
+        declined.push(email.retireKey);
+      }
+      if (own === undefined && email !== null) {
+        if (
+          hasFile(unit) ||
+          (unit.current.revision > 0 && unit.current.value !== null)
+        ) {
           unit.scanned = true;
           declined.push(unit.retireKey, email.retireKey);
           continue;
         }
-        // An earlier scan that found nothing decided nothing. A key this
-        // load cannot import into leaves the bucket for a later load.
-        if (
-          this.ledger.blocked ||
-          unit.blocked ||
-          unit.marked ||
-          this.isRetired(unit)
-        ) {
-          continue;
-        }
+        if (unit.blocked || unit.marked || this.isRetired(unit)) continue;
       } else if (
         // As for a device key, a file written without an import is replaced
         // by the bucket, so a launch whose scan failed loses nothing; a value
@@ -1196,8 +1900,7 @@ export class DesktopStateService {
         unit.blocked ||
         unit.marked ||
         this.isRetired(unit) ||
-        unit.current.revision > 0 ||
-        this.ledger.blocked
+        (unit.current.revision > 0 && unit.current.value !== null)
       ) {
         continue;
       }
@@ -1206,7 +1909,7 @@ export class DesktopStateService {
       const value = raw === undefined ? null : parseRecordText(unit.route, raw);
       if (value === null) continue;
       unit.marked = true;
-      if (email !== null) unit.emailSource = email.hash;
+      if (own === undefined && email !== null) unit.emailSource = email.hash;
       unit.importPending = { waiters: new Set() };
       unit.current = { value, revision: this.nextRevision() };
       unit.dirty = true;
@@ -1237,6 +1940,11 @@ export class DesktopStateService {
     const hash = accountHash(emailImport.email);
     const retireKey = emailRetireKey(unit.route, hash);
     if (this.isKeyRetired(unit.route, retireKey)) return null;
+    // A source already associated with a departing account stays fenced while
+    // its cutoff is waiting for the ledger.
+    for (const account of this.accountFences.keys()) {
+      if (this.ledger.retired.has(accountEmailKey(account, hash))) return null;
+    }
     for (const other of this.records.values()) {
       if (other.route.key === unit.route.key && other.emailSource === hash) {
         return null;
@@ -1246,8 +1954,47 @@ export class DesktopStateService {
   }
 
   /**
+   * A newly created `desktop-state` directory is durable only once its parent
+   * is synced. An existing directory is left on the normal write path.
+   */
+  private async ensureDirectoryEntry(): Promise<void> {
+    if (this.directoryEntryDurable) return;
+    const directory = this.options.directory;
+    // `mkdir`'s return says whether this call created the directory. A
+    // listing probe would consume the failure a caller uses to mean the
+    // folder cannot be listed, and would treat that as a missing directory.
+    if (!this.directoryEntryChecked) {
+      const created = await this.options.fs.mkdir(directory);
+      if (created === undefined) {
+        this.directoryEntryChecked = true;
+        this.directoryEntryDurable = true;
+        return;
+      }
+      this.directoryEntryChecked = true;
+    }
+    await this.options.fs.syncDirectory(dirname(directory));
+    this.directoryEntryDurable = true;
+  }
+
+  private async readExistingText(
+    path: string,
+  ): Promise<
+    | { readonly kind: "text"; readonly text: string | null }
+    | { readonly kind: "error"; readonly error: unknown }
+  > {
+    try {
+      return { kind: "text", text: await this.options.fs.readFile(path) };
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") return { kind: "text", text: null };
+      return { kind: "error", error };
+    }
+  }
+
+  /**
    * Temp file and fsync, rename over the old file, fsync the folder. A
-   * failure before the rename leaves the old file as it was.
+   * failure before the rename leaves the old file as it was. Creating the
+   * folder syncs its parent first; that failure is `failed`, not uncertain,
+   * because the rename has not happened.
    */
   private async writeStemFile(
     stem: string,
@@ -1259,6 +2006,7 @@ export class DesktopStateService {
       `${stem}.${process.pid}.${this.tmpCounter}.tmp`,
     );
     try {
+      await this.ensureDirectoryEntry();
       await this.options.fs.mkdir(this.options.directory);
       await this.options.fs.writeFile(tmp, content);
       await this.options.fs.rename(tmp, this.pathOf(stem));
@@ -1288,75 +2036,84 @@ export class DesktopStateService {
     return { kind: "committed" };
   }
 
-  /**
-   * Put a dirty record's `current` on disk: write its value, or for the
-   * defaults unlink its file, after the ledger once a delete has retired the
-   * key. A certain commit makes it durable; anything else keeps it dirty and
-   * arms a retry.
-   */
+  /** Write the latest edit, or finish an accepted unlink. */
   private async writeRecord(unit: RecordUnit): Promise<void> {
-    if (unit.blocked) {
-      await this.unlinkRetiredFile(unit);
-      return;
+    if (this.recordHeld(unit)) return;
+    if (unit.checkUnlink) {
+      if (!(await this.checkScopedUnlink(unit)) || this.recordHeld(unit))
+        return;
     }
-    if (!unit.dirty) return;
+    this.applyHeldEdits(unit);
+    if (!unit.dirty && !unit.unlinkOwed) return;
     const write = unit.current;
     const marked = this.marks(unit);
     let outcome: WriteOutcome;
-    if (write.value === null) {
-      await this.flushLedger();
-      // No delete's unlink before its retirements are on disk: the file may
-      // hold the only durable mark of the key or of its email source. The
-      // ledger warned.
-      if (this.owesRetirement(unit)) {
+    if (unit.dirty && write.value !== null && !unit.blocked) {
+      outcome = await this.writeStemFile(
+        unit.stem,
+        envelopeText(
+          write.value,
+          marked,
+          unit.emailSource,
+          this.ledger.cutoffs.clearGeneration,
+        ),
+      );
+    } else if (unit.unlinkOwed) {
+      if (this.ledger.syncOwed !== null || this.owesRetirement(unit)) {
         this.scheduleRetry(unit, () => this.writeRecord(unit));
         return;
       }
       outcome = await this.unlinkStemFile(this.pathOf(unit.stem));
     } else {
-      outcome = await this.writeStemFile(
-        unit.stem,
-        envelopeText(write.value, marked, unit.emailSource),
-      );
+      return;
     }
     this.noteOutcome(unit, unit.route.key, outcome, "retry");
     if (outcome.kind !== "committed") {
       this.scheduleRetry(unit, () => this.writeRecord(unit));
       return;
     }
-    cancelRetry(unit);
-    unit.durable = write;
+    cancelTimers(unit);
+    unit.durable = unit.blocked
+      ? { value: null, revision: write.revision }
+      : write;
     unit.dirty = false;
-    if (write.value !== null) await this.retireAfterCommit(unit, marked);
-  }
-
-  /**
-   * A retirement's unlink of a blocked record's file, after the ledger once
-   * its key is retired: owed, logged and retried as any delete's is.
-   */
-  private async unlinkRetiredFile(unit: RecordUnit): Promise<void> {
-    if (!unit.unlinkOwed) return;
-    await this.flushLedger();
-    // As for any delete: the retirements are on disk first. The ledger warned.
-    if (this.owesRetirement(unit)) {
-      this.scheduleRetry(unit, () => this.writeRecord(unit));
-      return;
-    }
-    const outcome = await this.unlinkStemFile(this.pathOf(unit.stem));
-    this.noteOutcome(unit, unit.route.key, outcome, "retry");
-    if (outcome.kind !== "committed") {
-      this.scheduleRetry(unit, () => this.writeRecord(unit));
-      return;
-    }
-    cancelRetry(unit);
     unit.unlinkOwed = false;
+    unit.checkUnlink = false;
+    if (write.value !== null && !unit.blocked)
+      await this.retireAfterCommit(unit, marked);
   }
 
-  /**
-   * The files a clear deletes: the folder as listed now, less the ledger. A
-   * folder that cannot be listed refuses the clear before anything changes,
-   * since no other list holds the set-aside copies.
-   */
+  /** Retry a read that obscured a scoped cutoff's leftover file on startup. */
+  private async checkScopedUnlink(unit: RecordUnit): Promise<boolean> {
+    const result = await this.readEnvelope(this.pathOf(unit.stem));
+    if (result.kind === "error") {
+      this.scheduleRetry(unit, () => this.writeRecord(unit));
+      return false;
+    }
+    const later =
+      (result.kind === "ok" || result.kind === "newer") &&
+      result.generation >= this.cutoffFor(unit);
+    unit.blocked = later && result.kind === "newer";
+    if (later || result.kind === "missing") {
+      unit.checkUnlink = false;
+      unit.unlinkOwed = false;
+      cancelRetry(unit);
+      if (result.kind === "ok") {
+        const value = asRouteRecord(unit.route, result.body);
+        if (value !== null) {
+          unit.current = { value, revision: this.nextRevision() };
+          unit.durable = unit.current;
+          unit.marked = result.imported;
+          unit.emailSource = result.importedFrom;
+          this.emitRecord(null, unit);
+          await this.retireAfterCommit(unit, result.imported);
+        }
+      }
+    }
+    return true;
+  }
+
+  /** List the files a clear accepts, including set-aside copies. */
   private async listClearedFiles(): Promise<readonly string[]> {
     let names: readonly string[];
     try {
@@ -1369,49 +2126,57 @@ export class DesktopStateService {
     return names.filter((name) => name !== IMPORT_FILE_NAME);
   }
 
-  /**
-   * The rest of an accepted clear, once its keys are retired on disk: delete
-   * the files listed when it was accepted, then fsync the folder. A file a
-   * later write now owns is kept, so that write is never undone; a blocked
-   * placeholder owns nothing.
-   */
+  /** Retry cleanup of the accepted clear, comparing every file to its cutoff. */
   private async finishClear(): Promise<void> {
     const work = this.clearWork;
-    if (!work.owed) return;
-    await this.flushLedger();
-    if (!work.keys.every((key) => this.ledger.retiredOnDisk.has(key))) {
-      // The ledger warned; the sweep retries on its own schedule.
+    if (work.files.length === 0) return;
+    if (this.ledger.syncOwed !== null) {
       this.scheduleRetry(work, () => this.finishClear());
       return;
     }
-    const outcome = await this.sweepFiles(work.files);
-    this.noteOutcome(work, CLEAR_STORE, outcome, "retry");
-    if (outcome.kind !== "committed") {
-      this.scheduleRetry(work, () => this.finishClear());
-      return;
-    }
-    cancelRetry(work);
-    work.owed = false;
-    work.files = [];
-  }
-
-  private async sweepFiles(files: readonly string[]): Promise<WriteOutcome> {
-    const owned = new Set(
-      [...this.records.values()]
-        .filter((unit) => !unit.blocked && unit.current.value !== null)
-        .map((unit) => `${unit.stem}.json`),
-    );
+    const retry: string[] = [];
     let failure: unknown = null;
-    for (const name of files) {
-      if (owned.has(name)) continue;
+    for (const name of work.files) {
+      const path = join(this.options.directory, name);
+      const result = await this.readEnvelope(path);
+      if (result.kind === "missing") continue;
+      if (
+        (result.kind === "ok" || result.kind === "newer") &&
+        result.generation >= this.ledger.cutoffs.clearCutoff
+      ) {
+        continue;
+      }
+      if (result.kind === "error") {
+        failure = result.error;
+        retry.push(name);
+        continue;
+      }
       try {
-        await this.unlinkIfPresent(join(this.options.directory, name));
+        await this.unlinkIfPresent(path);
       } catch (error) {
         failure = error;
+        retry.push(name);
       }
     }
-    if (failure !== null) return { kind: "failed", error: failure };
-    return this.syncFolder();
+    const synced = await this.syncFolder();
+    if (synced.kind !== "committed") {
+      this.noteOutcome(work, CLEAR_STORE, synced, "retry");
+      this.scheduleRetry(work, () => this.finishClear());
+      return;
+    }
+    work.files = retry;
+    if (failure !== null) {
+      this.noteOutcome(
+        work,
+        CLEAR_STORE,
+        { kind: "failed", error: failure },
+        "retry",
+      );
+      this.scheduleRetry(work, () => this.finishClear());
+      return;
+    }
+    this.noteOutcome(work, CLEAR_STORE, synced, "retry");
+    cancelRetry(work);
   }
 
   /**
@@ -1458,7 +2223,7 @@ export class DesktopStateService {
     unit: RecordUnit,
     marked: boolean,
   ): Promise<void> {
-    if (marked && !this.ledger.blocked) {
+    if (marked) {
       const unwritten = [unit.retireKey, ...emailSourceKeys(unit)].filter(
         (key) => !this.ledger.retiredOnDisk.has(key),
       );
@@ -1470,64 +2235,112 @@ export class DesktopStateService {
     this.settleImports();
   }
 
-  /** Throw unless the ledger holds `keys` on disk. */
-  private requireRetired(keys: readonly string[]): void {
-    if (this.ledger.blocked) {
-      throw new Error("desktop state cannot save retired keys this launch");
+  /** A cutoff and its legacy retirements are accepted at the same rename. */
+  private async commitCutoff(
+    keys: readonly string[],
+    cutoffs: Cutoffs,
+    accept: () => void,
+  ): Promise<WriteOutcome> {
+    if (!Number.isSafeInteger(cutoffs.clearGeneration)) {
+      return {
+        kind: "failed",
+        error: new Error("desktop state generation exhausted"),
+      };
     }
-    if (keys.some((key) => !this.ledger.retiredOnDisk.has(key))) {
-      throw new Error("desktop state could not save the retired keys");
+    const written = [...new Set([...this.ledger.retired, ...keys])].toSorted();
+    const outcome = await this.writeLedger(written, cutoffs);
+    this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome, "retry");
+    if (outcome.kind === "failed") return outcome;
+    this.ledger.cutoffs = cutoffs;
+    this.retireInMemory(keys);
+    try {
+      accept();
+    } finally {
+      this.noteLedgerRename(written, outcome);
     }
+    return outcome;
+  }
+
+  private async writeLedger(
+    keys: readonly string[],
+    cutoffs: Cutoffs,
+  ): Promise<WriteOutcome> {
+    return this.writeStemFile(
+      IMPORT_STEM,
+      `${JSON.stringify(
+        {
+          formatVersion: FORMAT_VERSION,
+          body: keys,
+          clearGeneration: cutoffs.clearGeneration,
+          clearCutoff: cutoffs.clearCutoff,
+          recordCutoffs: Object.fromEntries(cutoffs.recordCutoffs),
+          accountRetirements: Object.fromEntries(cutoffs.accountRetirements),
+          clearFiles: cutoffs.clearFiles,
+        },
+        null,
+        2,
+      )}
+`,
+    );
+  }
+
+  private noteLedgerRename(
+    keys: readonly string[],
+    outcome: WriteOutcome,
+  ): void {
+    if (outcome.kind === "committed") {
+      this.ledger.syncOwed = null;
+      this.noteLedgerSynced(keys);
+    } else if (outcome.kind === "uncertain") {
+      this.ledger.syncOwed = keys;
+      this.scheduleRetry(this.ledger, () => this.flushLedger());
+    }
+  }
+
+  private noteLedgerSynced(keys: readonly string[]): void {
+    cancelRetry(this.ledger);
+    const newlyRetired = keys.filter(
+      (key) => !this.ledger.retiredOnDisk.has(key),
+    );
+    for (const key of keys) this.ledger.retiredOnDisk.add(key);
+    this.settleImports();
+    const deviceKeys = newlyRetired.filter(
+      (key) => this.routesByKey.get(key)?.scope === "device",
+    );
+    if (deviceKeys.length > 0) this.emit({ kind: "retired", keys: deviceKeys });
   }
 
   private async flushLedger(): Promise<void> {
-    if (this.ledger.blocked) {
-      if (this.ledger.pending.size === 0) return;
-      // Written over the file's own keys, never in place of them: read it
-      // again, and keep owing the retirements until it can be read.
-      const read = await this.readLedger();
-      if (read.kind === "blocked" && read.by === "newer") {
-        // Never written now, and never imported from: the deletes unlink.
-        this.ledger.blockedBy = "newer";
-        this.ledger.pending.clear();
-        return;
-      }
-      if (!(await this.ledgerUsable(read))) {
+    if (!(await this.recoverLedger("retry"))) return;
+    if (this.ledger.syncOwed !== null) {
+      const outcome = await this.syncFolder();
+      this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome, "retry");
+      if (outcome.kind !== "committed") {
         this.scheduleRetry(this.ledger, () => this.flushLedger());
         return;
       }
-      this.publishLedger(read);
+      const keys = this.ledger.syncOwed;
+      this.ledger.syncOwed = null;
+      this.noteLedgerSynced(keys);
     }
-    if (!this.ledgerOwed()) return;
-    const written = [...this.ledger.retired].toSorted();
-    const outcome = await this.writeStemFile(
-      IMPORT_STEM,
-      `${JSON.stringify(
-        { formatVersion: FORMAT_VERSION, body: written },
-        null,
-        2,
-      )}\n`,
-    );
-    this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome, "retry");
-    if (outcome.kind !== "committed") {
+    if (!(await this.commitScopedDeletes())) {
       this.scheduleRetry(this.ledger, () => this.flushLedger());
       return;
     }
-    cancelRetry(this.ledger);
-    const newlyRetired = written.filter(
-      (key) => !this.ledger.retiredOnDisk.has(key),
-    );
-    for (const key of written) this.ledger.retiredOnDisk.add(key);
-    this.settleImports();
-    const keys = newlyRetired.filter((key) => {
-      const route = this.routesByKey.get(key);
-      return route !== undefined && route.scope === "device";
-    });
-    if (keys.length > 0) this.emit({ kind: "retired", keys });
+    if (!this.ledgerOwed()) return;
+    const written = [...this.ledger.retired].toSorted();
+    const outcome = await this.writeLedger(written, this.ledger.cutoffs);
+    this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome, "retry");
+    if (outcome.kind === "failed") {
+      this.scheduleRetry(this.ledger, () => this.flushLedger());
+      return;
+    }
+    this.noteLedgerRename(written, outcome);
   }
 
   private ledgerOwed(): boolean {
-    if (this.ledger.pending.size > 0) return true;
+    if (this.ledger.syncOwed !== null || this.scopedDeletes.length > 0)
+      return true;
     for (const key of this.ledger.retired) {
       if (!this.ledger.retiredOnDisk.has(key)) return true;
     }
@@ -1550,11 +2363,31 @@ export class DesktopStateService {
     });
   }
 
-  /** Make sure a dirty record has a write coming. */
-  private ensureWrite(unit: RecordUnit): void {
-    if (!unit.dirty || unit.blocked) return;
-    if (unit.batch !== null || unit.retry !== null) return;
-    this.scheduleRetry(unit, () => this.writeRecord(unit));
+  private editRecord(
+    unit: RecordUnit,
+    edit: RecordEdit,
+    requestId: string,
+    admit: () => void,
+  ): void {
+    if (this.recordHeld(unit) || unit.checkUnlink) {
+      unit.heldEdits.push({ edit, requestId, admit });
+      return;
+    }
+    this.applyHeldEdits(unit);
+    const value = edit(unit.current.value);
+    if (value !== null) this.applyOrdinary(unit, value, requestId);
+  }
+
+  private applyHeldEdits(unit: RecordUnit): void {
+    for (const { edit, requestId, admit } of unit.heldEdits.splice(0)) {
+      try {
+        admit();
+      } catch {
+        continue;
+      }
+      const value = edit(unit.current.value);
+      if (value !== null) this.applyOrdinary(unit, value, requestId);
+    }
   }
 
   /** An ordinary change: served and broadcast at once, written after the batch. */
@@ -1564,7 +2397,7 @@ export class DesktopStateService {
     requestId: string,
   ): void {
     unit.current = { value, revision: this.nextRevision() };
-    unit.dirty = true;
+    unit.dirty = !unit.blocked;
     this.emitRecord(requestId, unit);
     if (unit.blocked || unit.batch !== null || unit.retry !== null) return;
     unit.batch = this.options.clock.schedule(BATCH_MS, () => {
@@ -1576,17 +2409,15 @@ export class DesktopStateService {
   /** Serve the defaults at `revision`, owe the unlink, and retire the key. */
   private acceptDelete(unit: RecordUnit, revision: number): void {
     unit.current = { value: null, revision };
-    unit.dirty = !unit.blocked;
+    unit.durable = unit.current;
+    unit.dirty = false;
+    cancelTimers(unit);
     unit.scanned = true;
     unit.servedLocally = false;
     if (unit.importPending !== null) {
       settlePending(unit.importPending);
       unit.importPending = null;
     }
-    // The email-named bucket the record took goes with it, in the same
-    // ledger write its unlink waits for. The record keeps naming it until
-    // then: the file may be its only durable record.
-    this.retireInMemory([unit.retireKey, ...emailSourceKeys(unit)]);
   }
 
   /** A retirement of the record's key or of its email source is not on disk yet. */
@@ -1598,13 +2429,8 @@ export class DesktopStateService {
     );
   }
 
-  /** While the ledger is blocked by a fault, a key's retirement is owed in `pending`. */
   private retireInMemory(keys: readonly string[]): void {
-    if (this.ledger.blockedBy === "newer") return;
-    const into = this.ledger.blocked
-      ? this.ledger.pending
-      : this.ledger.retired;
-    for (const key of keys) into.add(key);
+    for (const key of keys) this.ledger.retired.add(key);
   }
 
   /** Settle the imports whose key reached the ledger on disk. */
@@ -1660,6 +2486,10 @@ export class DesktopStateService {
     const localStorageKeys: string[] = [];
     const retiredKeys: string[] = [];
     for (const unit of this.deviceRecords()) {
+      if (this.ledger.blocked) {
+        records[unit.route.key] = DEFAULT_RECORD;
+        continue;
+      }
       if (this.servedFromLocalStorage(unit)) {
         unit.servedLocally = true;
         localStorageKeys.push(unit.route.key);
@@ -1678,6 +2508,8 @@ export class DesktopStateService {
       records,
       localStorageKeys,
       retiredKeys,
+      clearRevision: this.clearRevision,
+      ledgerHeld: this.ledger.blocked,
     };
   }
 
@@ -1688,7 +2520,15 @@ export class DesktopStateService {
     const records: Record<string, DesktopStateRecord> = {};
     const retiredKeys: string[] = [];
     const retiredEmailKeys: string[] = [];
+    const held =
+      this.ledger.blocked ||
+      this.accountEvidenceUnavailable ||
+      this.accountFences.has(accountHash(accountId));
     for (const unit of this.accountRecords(accountId)) {
+      if (held) {
+        records[unit.route.key] = DEFAULT_RECORD;
+        continue;
+      }
       records[unit.route.key] = unit.current;
       if (this.isRetiredOnDisk(unit.route, unit.retireKey)) {
         retiredKeys.push(unit.route.key);
@@ -1708,6 +2548,7 @@ export class DesktopStateService {
       records,
       retiredKeys,
       retiredEmailKeys,
+      held,
     };
   }
 
@@ -1717,13 +2558,19 @@ export class DesktopStateService {
    * scan does not run still serves it.
    */
   private servedFromLocalStorage(unit: RecordUnit): boolean {
+    if (
+      this.ledger.blocked ||
+      this.openedWhileLedgerBlocked ||
+      this.hasPendingDelete(unit)
+    )
+      return false;
     if (unit.servedLocally) return true;
     return (
       unit.route.scope === "device" &&
       unit.current.value === null &&
       !unit.scanned &&
       !hasFile(unit) &&
-      (this.ledger.blocked || !this.isRetired(unit))
+      !this.isRetired(unit)
     );
   }
 
@@ -1811,6 +2658,20 @@ export class DesktopStateService {
       .map((route) => this.loadedRecord({ key: route.key, accountId }));
   }
 
+  private hashedAccountRecords(hash: string): RecordUnit[] {
+    return this.options.routes
+      .filter((route) => route.scope === "account")
+      .map((route) => {
+        const stem = `${route.file}.${hash}`;
+        const existing = this.records.get(stem);
+        if (existing !== undefined) return existing;
+        const unit = newRecordUnit(route, null, stem);
+        unit.undiscovered = this.accountsUndiscovered;
+        this.records.set(stem, unit);
+        return unit;
+      });
+  }
+
   private deviceRecords(): RecordUnit[] {
     return [...this.records.values()].filter(
       (unit) => unit.route.scope === "device",
@@ -1826,7 +2687,6 @@ export class DesktopStateService {
   private isKeyRetired(route: DesktopStateRoute, retireKey: string): boolean {
     return (
       this.ledger.retired.has(retireKey) ||
-      this.ledger.pending.has(retireKey) ||
       (route.scope === "account" &&
         this.ledger.retired.has(everyAccountRetireKey(route)))
     );
@@ -1902,19 +2762,11 @@ export class DesktopStateService {
   }
 }
 
-function accountHash(accountId: string): string {
-  return createHash("sha256")
-    .update(accountId, "utf8")
-    .digest("hex")
-    .slice(0, ACCOUNT_HASH_LENGTH);
-}
-
 function newRecordUnit(
   route: DesktopStateRoute,
   accountId: string | null,
   stem: string,
 ): RecordUnit {
-  const none: Revisioned = { value: null, revision: 0 };
   return {
     stem,
     route,
@@ -1923,11 +2775,13 @@ function newRecordUnit(
       route.scope === "device"
         ? route.key
         : `${route.key}@${stem.slice(route.file.length + 1)}`,
-    current: none,
-    durable: none,
+    current: DEFAULT_RECORD,
+    durable: DEFAULT_RECORD,
+    heldEdits: [],
     dirty: false,
     blocked: false,
     unlinkOwed: false,
+    checkUnlink: false,
     batch: null,
     retry: null,
     retryAttempt: 0,
@@ -1944,6 +2798,18 @@ function newRecordUnit(
 /** The retired-list entry of an account key's old bucket named by the email with `hash`. */
 function emailRetireKey(route: DesktopStateRoute, hash: string): string {
   return `${route.key}@email.${hash}`;
+}
+
+function accountEmailKey(account: string, email: string): string {
+  return `account-email.${account}.${email}`;
+}
+
+function rendererReceiptKey(receipt: RendererAccountRetirement): string {
+  return `${rendererReceiptPrefix(receipt.accountHash)}${receipt.id}`;
+}
+
+function rendererReceiptPrefix(hash: string): string {
+  return `renderer-receipt.${hash}.`;
 }
 
 /** The retired-list entry of the email-named bucket `unit` imported, if any. */
@@ -1997,7 +2863,11 @@ function parseEnvelope(raw: string): ReadResult {
     return { kind: "unreadable", reason: "no format version" };
   }
   if (formatVersion > FORMAT_VERSION) {
-    return { kind: "newer", formatVersion };
+    return {
+      kind: "newer",
+      formatVersion,
+      generation: envelopeGeneration(envelope),
+    };
   }
   const body = envelope.body;
   if (formatVersion !== FORMAT_VERSION || body === undefined) {
@@ -2013,6 +2883,8 @@ function parseEnvelope(raw: string): ReadResult {
       ACCOUNT_HASH_PATTERN.test(importedFrom)
         ? importedFrom
         : null,
+    generation: envelopeGeneration(envelope),
+    fields: envelope,
   };
 }
 
@@ -2024,20 +2896,30 @@ function envelopeText(
   value: DesktopStateRecordValue,
   imported: boolean,
   importedFrom: string | null,
+  generation: number,
 ): string {
-  if (!imported) {
-    return `${JSON.stringify({ formatVersion: FORMAT_VERSION, body: value }, null, 2)}\n`;
+  const envelope: Record<string, JsonValue> = {
+    formatVersion: FORMAT_VERSION,
+  };
+  envelope.generation = generation;
+  if (imported) {
+    envelope.imported = true;
+    if (importedFrom !== null) envelope.importedFrom = importedFrom;
   }
-  const envelope =
-    importedFrom === null
-      ? { formatVersion: FORMAT_VERSION, imported: true, body: value }
-      : {
-          formatVersion: FORMAT_VERSION,
-          imported: true,
-          importedFrom,
-          body: value,
-        };
+  envelope.body = value;
   return `${JSON.stringify(envelope, null, 2)}\n`;
+}
+
+function envelopeGeneration(envelope: DesktopStateRecordValue): number {
+  const generation = envelope.generation;
+  if (
+    typeof generation === "number" &&
+    Number.isSafeInteger(generation) &&
+    generation > 0
+  ) {
+    return generation;
+  }
+  return 0;
 }
 
 function parseJsonText(raw: string): JsonValue | null {
@@ -2081,6 +2963,79 @@ function requireRouteRecord(
   if (asRouteRecord(route, value) === null) {
     throw new Error(`${route.key} takes only a ${route.record} record`);
   }
+}
+
+function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
+  const generation = fields.clearGeneration;
+  const clear = fields.clearCutoff;
+  const scoped = fields.recordCutoffs;
+  const files = fields.clearFiles;
+  const receipts = fields.accountRetirements;
+  if (
+    generation === undefined &&
+    clear === undefined &&
+    scoped === undefined &&
+    files === undefined
+  ) {
+    return EMPTY_CUTOFFS;
+  }
+  if (
+    typeof generation !== "number" ||
+    !Number.isSafeInteger(generation) ||
+    typeof clear !== "number" ||
+    !Number.isSafeInteger(clear) ||
+    clear < 0 ||
+    clear > generation ||
+    scoped === undefined ||
+    files === undefined ||
+    !isJsonArray(files)
+  )
+    return null;
+  const recorded = asRecordValue(scoped);
+  if (recorded === null) return null;
+  const recordCutoffs = new Map<string, number>();
+  for (const [key, cutoff] of Object.entries(recorded)) {
+    if (
+      typeof cutoff !== "number" ||
+      !Number.isSafeInteger(cutoff) ||
+      cutoff <= clear ||
+      cutoff > generation
+    ) {
+      return null;
+    }
+    recordCutoffs.set(key, cutoff);
+  }
+  const accountRetirements = new Map<string, string>();
+  if (receipts !== undefined) {
+    const map = asRecordValue(receipts);
+    if (map === null) return null;
+    for (const [hash, id] of Object.entries(map)) {
+      if (!ACCOUNT_HASH_PATTERN.test(hash) || typeof id !== "string")
+        return null;
+      accountRetirements.set(hash, id);
+    }
+  }
+  const clearFiles: string[] = [];
+  for (const name of files) {
+    if (
+      typeof name !== "string" ||
+      name === "" ||
+      name === "." ||
+      name === ".." ||
+      name === IMPORT_FILE_NAME ||
+      basename(name) !== name
+    ) {
+      return null;
+    }
+    clearFiles.push(name);
+  }
+  return {
+    clearGeneration: generation,
+    clearCutoff: clear,
+    recordCutoffs,
+    accountRetirements,
+    clearFiles,
+  };
 }
 
 function parseRetiredList(body: JsonValue): readonly string[] | null {

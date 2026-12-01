@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import {
   basePersistOptions,
   installCrossWindowRehydrate,
@@ -70,7 +71,7 @@ function persistedWidth(persistedState: unknown, pane: BotPane): number {
 }
 
 export const useBotPaneWidthsStore = create<BotPaneWidthsState>()(
-  persist(
+  persistRouted(
     (set) => ({
       widthPx: DEFAULT_WIDTHS,
       setWidthPx: (pane, widthPx) => {

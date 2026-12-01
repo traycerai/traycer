@@ -715,31 +715,39 @@ describe("account records", () => {
     expect(loaded.retiredEmailKeys).toContain(RUN_KEY);
   });
 
-  it("uses the account bucket ahead of its email bucket without deciding the email source", async () => {
+  it("declines the email bucket when the account's own bucket wins", async () => {
     const dir = requireDirectory();
     const { service } = start(dir, new FsControl());
     await service.load();
     const own = record("canonical-wins");
     const emailValue = record("email-loses");
+    const emailImport = {
+      email: EMAIL_E,
+      values: { [RUN_KEY]: JSON.stringify(emailValue) },
+    };
     const loaded = await loadWithEmail(
       service,
       "canonical-email-precedence",
       ACCOUNT_A,
       scan({ [RUN_KEY]: JSON.stringify(own) }),
-      {
-        email: EMAIL_E,
-        values: { [RUN_KEY]: JSON.stringify(emailValue) },
-      },
+      emailImport,
     );
 
     expect(valueOf(loaded, RUN_KEY)).toEqual(own);
-    expect(loaded.retiredEmailKeys).not.toContain(RUN_KEY);
+    expect(loaded.retiredEmailKeys).toContain(RUN_KEY);
     expect(await retiredList(dir)).toContain(
       `${RUN_KEY}@${accountHash(ACCOUNT_A)}`,
     );
-    expect(await retiredList(dir)).not.toContain(
-      emailRetireKey(RUN_KEY, EMAIL_E),
+    expect(await retiredList(dir)).toContain(emailRetireKey(RUN_KEY, EMAIL_E));
+
+    const other = await loadWithEmail(
+      service,
+      "email-declined-for-account-b",
+      ACCOUNT_B,
+      scan({}),
+      emailImport,
     );
+    expect(valueOf(other, RUN_KEY)).toBeNull();
   });
 
   it("reports an email decline only after its ledger write commits", async () => {
@@ -879,7 +887,7 @@ describe("account records", () => {
     expect(ownerAfterCommit.retiredEmailKeys).toContain(RUN_KEY);
   });
 
-  it("declines only known-file email buckets while a ledger read is blocked", async () => {
+  it("declines the account's email bucket despite a blocked ledger and B opening first", async () => {
     const dir = requireDirectory();
     const edit = record("known-file");
     await seedAccountRecord(dir, ACCOUNT_A, RUN_KEY, edit);
@@ -892,7 +900,7 @@ describe("account records", () => {
       }
       return readFile(path);
     };
-    const { clock, service } = startWithFs(dir, fs, DESKTOP_STATE_ROUTES);
+    const { service } = startWithFs(dir, fs, DESKTOP_STATE_ROUTES);
     await service.load();
     const emailImport = {
       email: EMAIL_E,
@@ -905,24 +913,34 @@ describe("account records", () => {
       service,
       "blocked-email-decision",
       ACCOUNT_A,
-      scan({}),
+      scan({ [RUN_KEY]: JSON.stringify(record("a-legacy-own")) }),
       emailImport,
     );
-    expect(valueOf(blocked, RUN_KEY)).toEqual(edit);
+    ledgerUnavailable = false;
+    await service.retireAccount({
+      requestId: "recover-through-retirement",
+      accountId: "another-account",
+      accepted: () => undefined,
+    });
+    await service.flush();
+    const fresh = start(dir, new FsControl());
+    await fresh.service.load();
+    const b = await loadWithEmail(
+      fresh.service,
+      "other-account-first-after-recovery",
+      ACCOUNT_B,
+      scan({}),
+      { email: EMAIL_E, values: { [RUN_KEY]: emailImport.values[RUN_KEY] } },
+    );
+    expect(valueOf(b, RUN_KEY)).toBeNull();
+    expect(valueOf(blocked, RUN_KEY)).toBeNull();
     expect(valueOf(blocked, PINS_KEY)).toBeNull();
     expect(blocked.retiredEmailKeys).toEqual([]);
-    expect(await fileExists(join(dir, "import.json"))).toBe(false);
-
-    ledgerUnavailable = false;
-    clock.advance(OPEN_IMPORT_WAIT_MS);
-    await fs.settled();
     const retired = await retiredList(dir);
     expect(retired).toContain(`${RUN_KEY}@${accountHash(ACCOUNT_A)}`);
     expect(retired).toContain(emailRetireKey(RUN_KEY, EMAIL_E));
-    expect(retired).not.toContain(emailRetireKey(PINS_KEY, EMAIL_E));
+    expect(retired).toContain(emailRetireKey(PINS_KEY, EMAIL_E));
 
-    const fresh = start(dir, new FsControl());
-    await fresh.service.load();
     const reopened = await loadWithEmail(
       fresh.service,
       "blocked-email-reopen",
@@ -981,6 +999,7 @@ describe("account records", () => {
     ledgerWriteFailed = false;
     second.clock.advance(OPEN_IMPORT_WAIT_MS);
     await fs.settled();
+    expect(await retiredList(dir)).toContain(emailRetireKey(RUN_KEY, EMAIL_E));
     const third = start(dir, new FsControl());
     await third.service.load();
     const afterRetry = await loadWithEmail(
@@ -1324,13 +1343,11 @@ describe("account records", () => {
     expect(await readFile(path, "utf8")).toContain('"imported": true');
   });
 
-  it("keeps an unlisted account file unread while a clear sweep is owed", async () => {
+  it("holds an unlisted account's pre-clear file while unlink is owed", async () => {
     const dir = requireDirectory();
     await seedAccountPicks(dir);
     const runPath = accountPath(dir, RUN_FILE, ACCOUNT_A);
-    const control = new FsControl();
-    const hold = holdFirstWrite(control, (path) => isStoreTemp(path, "import"));
-    const fs = createTrackedFs(control);
+    const fs = createTrackedFs(new FsControl());
     const readdir = fs.readdir;
     let failListing = true;
     fs.readdir = async (path) => {
@@ -1340,21 +1357,17 @@ describe("account records", () => {
       }
       return readdir(path);
     };
-    let failLedgerWrites = false;
-    const writeFile = fs.writeFile;
-    fs.writeFile = async (path, data) => {
-      if (failLedgerWrites && isStoreTemp(path, "import")) {
-        throw transientIoError();
-      }
-      return writeFile(path, data);
+    let failUnlink = true;
+    const unlink = fs.unlink;
+    fs.unlink = async (path) => {
+      if (failUnlink && path === runPath) throw transientIoError();
+      await unlink(path);
     };
     const { service } = startWithFs(dir, fs, DESKTOP_STATE_ROUTES);
     await service.load();
-    const clearing = service.clear({ requestId: "unlisted-clear-sweep" });
-    const held = await hold.wait();
-    failLedgerWrites = true;
-    held.finish(transientIoError());
-    await expect(clearing).rejects.toThrow(/could not save the retired keys/);
+    await expect(
+      service.clear({ requestId: "unlisted-clear-sweep" }),
+    ).resolves.toMatchObject({ requestId: "unlisted-clear-sweep" });
     expect(await fileExists(runPath)).toBe(true);
 
     const whileOwed = await load(
@@ -1365,7 +1378,7 @@ describe("account records", () => {
     );
     expect(valueOf(whileOwed, RUN_KEY)).toBeNull();
 
-    failLedgerWrites = false;
+    failUnlink = false;
     await service.flush();
     const fresh = start(dir, new FsControl());
     await fresh.service.load();
@@ -1572,12 +1585,13 @@ describe("account records", () => {
     expect(b.retiredEmailKeys).toContain(RUN_KEY);
   });
 
-  it("keeps a deleted record's email source through a re-creation while the ledger cannot be written", async () => {
+  it("keeps a re-entry edit and its email provenance after a sign-out unlink fails", async () => {
     const dir = requireDirectory();
     const fs = createTrackedFs(new FsControl());
+    let failLedger = true;
     const writeFile = fs.writeFile;
     fs.writeFile = async (path, data) => {
-      if (isStoreTemp(path, "import")) throw transientIoError();
+      if (failLedger && isStoreTemp(path, "import")) throw transientIoError();
       return writeFile(path, data);
     };
     const { clock, service } = startWithFs(dir, fs, DESKTOP_STATE_ROUTES);
@@ -1604,6 +1618,12 @@ describe("account records", () => {
       `"importedFrom": "${emailHash(EMAIL_E)}"`,
     );
 
+    failLedger = false;
+    const unlink = fs.unlink;
+    fs.unlink = async (file) => {
+      if (file === path) throw transientIoError();
+      await unlink(file);
+    };
     let accepted = false;
     await service.retireAccount({
       requestId: "email-x-sticky-retire",
@@ -1638,13 +1658,7 @@ describe("account records", () => {
       `"importedFrom": "${emailHash(EMAIL_E)}"`,
     );
 
-    const freshFs = createTrackedFs(new FsControl());
-    const freshWriteFile = freshFs.writeFile;
-    freshFs.writeFile = async (file, data) => {
-      if (isStoreTemp(file, "import")) throw transientIoError();
-      return freshWriteFile(file, data);
-    };
-    const fresh = startWithFs(dir, freshFs, DESKTOP_STATE_ROUTES);
+    const fresh = start(dir, new FsControl());
     await fresh.service.load();
     const b = await loadWithEmail(
       fresh.service,
@@ -1654,6 +1668,13 @@ describe("account records", () => {
       emailImportX,
     );
     expect(valueOf(b, RUN_KEY)).toBeNull();
+    const reopened = await load(
+      fresh.service,
+      "re-entry-reopen",
+      ACCOUNT_A,
+      scan({}),
+    );
+    expect(valueOf(reopened, RUN_KEY)).toEqual(recreatedValue);
   });
 
   it("waits for the email source's retirement when the record's key is already on disk", async () => {

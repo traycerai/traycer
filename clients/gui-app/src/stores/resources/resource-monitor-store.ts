@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
 
@@ -48,7 +49,7 @@ function persistedSortOption(persistedState: unknown): ResourceSortOption {
 }
 
 export const useResourceMonitorStore = create<ResourceMonitorStoreState>()(
-  persist(
+  persistRouted(
     (set, get) => ({
       sortOption: DEFAULT_SORT_OPTION,
       setSortOption: (sortOption) => {

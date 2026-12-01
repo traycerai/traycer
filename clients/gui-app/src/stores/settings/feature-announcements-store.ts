@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
 
@@ -83,7 +84,7 @@ function consumeInto(
 }
 
 export const useFeatureAnnouncementsStore = create<FeatureAnnouncementsState>()(
-  persist(
+  persistRouted(
     (set, get) => ({
       consumed: {},
       consume: (id) => {
