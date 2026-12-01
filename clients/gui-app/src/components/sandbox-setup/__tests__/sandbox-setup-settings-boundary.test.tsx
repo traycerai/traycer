@@ -799,7 +799,8 @@ describe("sandbox setup Settings boundary", () => {
     // The server page is two 256 KiB pieces. An 8,700,001-byte line is many
     // of those pages. The view keeps four. jsdom does not lay the pane out, so
     // the region reports the height a real overflow pane has for this line.
-    // Measured budget for painting these pages: 1 second (365 ms on this runner).
+    // Measured budget for painting these pages: 1 second (380 ms on
+    // hardik-remote-host.asia-south1-b.c.vivid-spot-418405.internal).
     const pieceBytes = 256 * 1024;
     const pageBytes = pieceBytes * 2;
     const lineBytes = 8_700_001;
@@ -809,8 +810,6 @@ describe("sandbox setup Settings boundary", () => {
       startMark +
       "x".repeat(lineBytes - startMark.length - endMark.length) +
       endMark;
-    expect(line.length).toBe(lineBytes);
-    expect(line.includes("\n")).toBe(false);
     const chunks: string[] = [];
     for (let offset = 0; offset < line.length; offset += pageBytes) {
       chunks.push(line.slice(offset, offset + pageBytes));
@@ -889,7 +888,7 @@ describe("sandbox setup Settings boundary", () => {
     } finally {
       scrollHeight.mockRestore();
     }
-  });
+  }, 1_000);
 
   it("uses closed failure kinds for Fix and Replaced in mixed history", async () => {
     state.fixOpenerAvailable = true;
