@@ -8656,196 +8656,310 @@ describe("Windows cooperative stop", () => {
     },
   );
 
-  it("retires only the proved predecessor instance after RUNNING outlives the READY deadline", async () => {
-    setStrictTaskPolicy("IgnoreNew");
-    const predecessor = "{11111111-2222-4333-8444-555555555555}";
-    const hostPid = 4242;
-    const hostIdentity = "windows:boot-a 4242";
-    mocks.readHostPidMetadata.mockResolvedValue({
-      pid: hostPid,
-      hostId: "host-test",
-      version: "1.0.0",
-      websocketUrl: "ws://127.0.0.1:54321/rpc",
-      startedAt: "2026-01-01T00:00:00.000Z",
-      processStartIdentity: hostIdentity,
-    });
-    livenessProbe.answer = () => "current";
-    mocks.requestStrictCooperativeShutdown.mockImplementation(
-      async (
-        _environment: string,
-        _intent: ShutdownClaimIntent,
-        _onHostAddressed: (() => void) | null,
-        beforeCommit: BeforeCooperativeCommit | undefined,
-      ) => {
-        if (beforeCommit !== undefined) await beforeCommit();
-        return { kind: "stopped" as const };
-      },
-    );
+  it.each([
+    ["exact Stop succeeds", true, false],
+    ["exact Stop fails after the pin disappears", false, false],
+    ["exact Stop fails while the unchanged pin is still RUNNING", false, true],
+  ] as const)(
+    "ends the single READY window and issues released /Run when $0",
+    async (_case, stopSucceeds, pinRemainsRunning) => {
+      setStrictTaskPolicy("IgnoreNew");
+      const definitionHash = createHash("sha256")
+        .update(strictTaskXml("IgnoreNew"), "utf8")
+        .digest("hex");
+      const predecessor = "{11111111-2222-4333-8444-555555555555}";
+      const hostPid = 4242;
+      const hostIdentity = "windows:boot-a 4242";
+      mocks.readHostPidMetadata.mockResolvedValue({
+        pid: hostPid,
+        hostId: "host-test",
+        version: "1.0.0",
+        websocketUrl: "ws://127.0.0.1:54321/rpc",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        processStartIdentity: hostIdentity,
+      });
+      livenessProbe.answer = () => "current";
+      mocks.requestStrictCooperativeShutdown.mockImplementation(
+        async (
+          _environment: string,
+          _intent: ShutdownClaimIntent,
+          _onHostAddressed: (() => void) | null,
+          beforeCommit: BeforeCooperativeCommit | undefined,
+        ) => {
+          if (beforeCommit !== undefined) await beforeCommit();
+          return { kind: "stopped" as const };
+        },
+      );
 
-    let taskState = "4";
-    let runIssued = false;
-    let predecessorWasRetired = false;
-    const calls: RecordedCall[] = [];
-    const events: string[] = [];
-    const { promise: waitingForDeadline, resolve: signalWaitingForDeadline } =
-      Promise.withResolvers<void>();
-    const { promise: releaseDeadline, resolve: releasePastDeadline } =
-      Promise.withResolvers<void>();
-    const { promise: predecessorRetired, resolve: signalPredecessorRetired } =
-      Promise.withResolvers<void>();
-    const {
-      promise: waitingAfterRetirement,
-      resolve: signalWaitingAfterRetirement,
-    } = Promise.withResolvers<void>();
-    const { promise: releaseReadyWait, resolve: releaseReadyWaiter } =
-      Promise.withResolvers<void>();
-    const runner: ProcessRunner = async (command, args) => {
-      calls.push({ command, args });
-      const script = args[3] ?? "";
-      if (isRegisteredTaskStateRead(command, args)) {
-        events.push(`state:${taskState}`);
-        return success(taskState);
-      }
-      if (script.includes("$guid = [string]$instance.InstanceGuid")) {
-        events.push("pin-predecessor");
-        return success(predecessor);
-      }
-      if (script.includes("$instance.Stop()")) {
-        events.push("retire-predecessor");
-        predecessorWasRetired = true;
-        signalPredecessorRetired();
-        return success("observed");
-      }
-      if (command === "schtasks" && args[0] === "/Run") {
-        events.push("/Run");
-        runIssued = true;
-      }
-      return success("");
-    };
-    const controller = createWindowsController(runner, noTimingDeps);
-    setWindowsStartEvidenceDepsForTests({
-      captureBaseline: async () => emptySpawnBaseline(),
-      createEvidenceReader: () => ({
-        collect: async () =>
-          runIssued
-            ? {
-                kind: "starting-marker",
-                reason: "post-baseline starting marker",
-                marker: null,
-                pid: null,
-              }
-            : null,
-      }),
-      sleep: async () => {
-        if (predecessorWasRetired) {
-          events.push("waiting-for-ready-after-retirement");
-          signalWaitingAfterRetirement();
-          await releaseReadyWait;
-          return;
+      let runIssued = false;
+      const calls: RecordedCall[] = [];
+      const events: string[] = [];
+      const { promise: waitingForDeadline, resolve: signalWaitingForDeadline } =
+        Promise.withResolvers<void>();
+      const { promise: releaseDeadline, resolve: releasePastDeadline } =
+        Promise.withResolvers<void>();
+      let readyWaits = 0;
+      const runner: ProcessRunner = async (command, args) => {
+        calls.push({ command, args });
+        const script = args[3] ?? "";
+        if (isRegisteredTaskStateRead(command, args)) {
+          events.push("state:running");
+          return success("4");
         }
-        events.push("waiting-for-ready");
-        signalWaitingForDeadline();
-        await releaseDeadline;
-      },
-      verifyTimeoutMs: 20,
-      verifyPollMs: 5,
-    });
+        if (script.includes("$guid = [string]$instance.InstanceGuid")) {
+          events.push("pin-predecessor");
+          return success(predecessor);
+        }
+        if (script.includes("$instance.Stop()")) {
+          events.push("retire-predecessor");
+          return stopSucceeds
+            ? success("observed")
+            : { stdout: "", stderr: "fixture Stop failure", exitCode: 1 };
+        }
+        if (script.includes("[Console]::Out.Write('running')")) {
+          events.push("verify-pin-running");
+          return pinRemainsRunning ? success("running") : success("");
+        }
+        if (isScanCall(command, args)) {
+          events.push("process-sweep");
+          return success("[]");
+        }
+        if (command === "schtasks" && args[0] === "/End") {
+          events.push("/End");
+        }
+        if (command === "schtasks" && args[0] === "/Run") {
+          events.push("/Run");
+          runIssued = true;
+        }
+        return success("");
+      };
+      const controller = createWindowsController(runner, noTimingDeps);
+      setWindowsStartEvidenceDepsForTests({
+        captureBaseline: async () => emptySpawnBaseline(),
+        createEvidenceReader: () => ({
+          collect: async () => {
+            events.push("successor-observation");
+            return runIssued
+              ? {
+                  kind: "starting-marker",
+                  reason: "post-baseline starting marker",
+                  marker: null,
+                  pid: null,
+                }
+              : null;
+          },
+        }),
+        sleep: async () => {
+          readyWaits += 1;
+          events.push("waiting-for-ready");
+          signalWaitingForDeadline();
+          await releaseDeadline;
+        },
+        verifyTimeoutMs: 20,
+        verifyPollMs: 5,
+      });
 
-    const stopped = await controller.stopForRestart(label, {
-      force: false,
-      shutdownMode: "require-cooperative",
-    });
-    expect(stopped.cooperativeExit).toBe(true);
-    expect(stopped.windowsPredecessorTaskInstance).toBe(predecessor);
-    const clock = { value: 10_000 };
-    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => clock.value);
-    const publish = vi.fn(async () => ({
-      waitForSpawn: async () => undefined,
-      cancel: async () => undefined,
-    }));
-    const callsBeforeRelaunch = calls.length;
-    const relaunch = runWithLeaseAtServiceSpawnEdge(publish, () =>
-      controller.relaunchAfterRestart(label, stopped),
-    );
+      const stopped = await controller.stopForRestart(label, {
+        force: false,
+        shutdownMode: "require-cooperative",
+      });
+      expect(stopped.cooperativeExit).toBe(true);
+      expect(stopped.windowsPredecessorTaskInstance).toBe(predecessor);
+      const clock = { value: 10_000 };
+      const nowSpy = vi
+        .spyOn(Date, "now")
+        .mockImplementation(() => clock.value);
+      const publish = vi.fn(async () => ({
+        waitForSpawn: async () => undefined,
+        cancel: async () => undefined,
+      }));
+      const callsBeforeRelaunch = calls.length;
+      const relaunch = runWithLeaseAtServiceSpawnEdge(publish, () =>
+        controller.relaunchAfterRestart(label, stopped),
+      );
 
-    try {
-      await waitingForDeadline;
-      const beforeRetirement = calls.slice(callsBeforeRelaunch);
-      expect(taskState).toBe("4");
+      try {
+        await waitingForDeadline;
+        const beforeRetirement = calls.slice(callsBeforeRelaunch);
+        expect(
+          beforeRetirement.some((call) =>
+            (call.args[3] ?? "").includes("$instance.Stop()"),
+          ),
+        ).toBe(false);
+        expect(
+          beforeRetirement.some(
+            (call) => call.command === "schtasks" && call.args[0] === "/End",
+          ),
+        ).toBe(false);
+        clock.value = 1_000_000;
+        releasePastDeadline();
+        await relaunch;
+      } finally {
+        nowSpy.mockRestore();
+        livenessProbe.answer = null;
+      }
+
+      const relaunchCalls = calls.slice(callsBeforeRelaunch);
+      const retire = relaunchCalls.find((call) =>
+        (call.args[3] ?? "").includes("$instance.Stop()"),
+      );
+      expect(retire?.args[3]).toContain(`$pin = '${predecessor}'`);
+      expect(retire?.args[3]).toContain(
+        "if ($instance.InstanceGuid -ne $pin) { continue }",
+      );
+      expect(retire?.args[3]).toContain("[Console]::Out.Write('observed')");
       expect(
-        beforeRetirement.some((call) =>
+        calls
+          .filter((call) => call.command === "schtasks")
+          .map((call) => call.args[0]),
+      ).toEqual(
+        pinRemainsRunning && !stopSucceeds ? ["/End", "/Run"] : ["/Run"],
+      );
+      expect(
+        calls.filter((call) =>
+          (call.args[3] ?? "").includes("$process.Kill()"),
+        ),
+      ).toEqual([]);
+      expect(
+        relaunchCalls.some((call) => isScanCall(call.command, call.args)),
+      ).toBe(false);
+      const processTableReads = calls.filter((call) =>
+        (call.args[3] ?? "").includes("Get-CimInstance Win32_Process"),
+      );
+      expect(processTableReads).toHaveLength(1);
+      expect(processTableReads[0]?.args[3]).toContain(
+        "$guid = [string]$instance.InstanceGuid",
+      );
+      const stateReads = relaunchCalls.filter((call) =>
+        isRegisteredTaskStateRead(call.command, call.args),
+      );
+      expect(stateReads).toHaveLength(1);
+      expect(readyWaits).toBe(1);
+      expect(events.indexOf("retire-predecessor")).toBeGreaterThan(
+        events.indexOf("waiting-for-ready"),
+      );
+      if (pinRemainsRunning && !stopSucceeds) {
+        const pinCheckIndex = events.indexOf("verify-pin-running");
+        expect(pinCheckIndex).toBeGreaterThan(
+          events.indexOf("retire-predecessor"),
+        );
+        expect(events[pinCheckIndex - 1]).toBe("successor-observation");
+        expect(events.indexOf("/End")).toBeGreaterThan(pinCheckIndex);
+        const pinCheck = relaunchCalls.find((call) =>
+          (call.args[3] ?? "").includes("[Console]::Out.Write('running')"),
+        );
+        expect(pinCheck?.args[3]).toContain(
+          `if ($digest -ne '${definitionHash}')`,
+        );
+      } else if (!stopSucceeds) {
+        expect(events.indexOf("/Run")).toBeGreaterThan(
+          events.indexOf("verify-pin-running"),
+        );
+      }
+      expect(events.indexOf("/Run")).toBeGreaterThan(
+        pinRemainsRunning && !stopSucceeds
+          ? events.indexOf("/End")
+          : events.indexOf("retire-predecessor"),
+      );
+    },
+  );
+
+  it.each([
+    ["strict relaunch has no captured instance", true],
+    ["ordinary recovery has no predecessor pin", false],
+  ] as const)(
+    "%s releases /Run after one RUNNING window",
+    async (_case, strict) => {
+      setStrictTaskPolicy("IgnoreNew");
+      const calls: RecordedCall[] = [];
+      let runIssued = false;
+      let readyWaits = 0;
+      const runner: ProcessRunner = async (command, args) => {
+        calls.push({ command, args });
+        if (isRegisteredTaskStateRead(command, args)) return success("4");
+        if (command === "schtasks" && args[0] === "/Run") runIssued = true;
+        if (isScanCall(command, args)) return success("[]");
+        return success("");
+      };
+      const controller = createWindowsController(runner, noTimingDeps);
+      setWindowsStartEvidenceDepsForTests({
+        captureBaseline: async () => emptySpawnBaseline(),
+        createEvidenceReader: () => ({
+          collect: async () =>
+            runIssued
+              ? {
+                  kind: "starting-marker",
+                  reason: "post-baseline starting marker",
+                  marker: null,
+                  pid: null,
+                }
+              : null,
+        }),
+        sleep: async () => {
+          readyWaits += 1;
+          waitingForDeadline.resolve();
+          await releaseDeadline.promise;
+        },
+        verifyTimeoutMs: 20,
+        verifyPollMs: 5,
+      });
+      const waitingForDeadline = Promise.withResolvers<void>();
+      const releaseDeadline = Promise.withResolvers<void>();
+      const stopped = strict
+        ? await controller.stopForRestart(label, {
+            force: false,
+            shutdownMode: "require-cooperative",
+          })
+        : undefined;
+      expect(stopped?.windowsPredecessorTaskInstance).toBeUndefined();
+      const clock = { value: 10_000 };
+      const nowSpy = vi
+        .spyOn(Date, "now")
+        .mockImplementation(() => clock.value);
+      const publish = vi.fn(async () => ({
+        waitForSpawn: async () => undefined,
+        cancel: async () => undefined,
+      }));
+      const callsBeforeStart = calls.length;
+      const start = runWithLeaseAtServiceSpawnEdge(publish, () =>
+        stopped === undefined
+          ? controller.startForWindowsRecovery(label, undefined)
+          : controller.relaunchAfterRestart(label, stopped),
+      );
+
+      try {
+        await waitingForDeadline.promise;
+        clock.value = 1_000_000;
+        releaseDeadline.resolve();
+        await start;
+      } finally {
+        nowSpy.mockRestore();
+      }
+
+      const startCalls = calls.slice(callsBeforeStart);
+      expect(
+        startCalls.filter(
+          (call) => call.command === "schtasks" && call.args[0] === "/Run",
+        ),
+      ).toHaveLength(1);
+      expect(
+        startCalls.some(
+          (call) => call.command === "schtasks" && call.args[0] === "/End",
+        ),
+      ).toBe(false);
+      expect(
+        startCalls.some((call) =>
           (call.args[3] ?? "").includes("$instance.Stop()"),
         ),
       ).toBe(false);
       expect(
-        beforeRetirement.some(
-          (call) => call.command === "schtasks" && call.args[0] === "/End",
+        startCalls.filter((call) =>
+          isRegisteredTaskStateRead(call.command, call.args),
         ),
-      ).toBe(false);
-      clock.value = 1_000_000;
-      releasePastDeadline();
-      await predecessorRetired;
-      await waitingAfterRetirement;
-      expect(taskState).toBe("4");
-      expect(
-        calls
-          .slice(callsBeforeRelaunch)
-          .some(
-            (call) => call.command === "schtasks" && call.args[0] === "/Run",
-          ),
-      ).toBe(false);
-      taskState = "3";
-      releaseReadyWaiter();
-      await relaunch;
-    } finally {
-      nowSpy.mockRestore();
-      livenessProbe.answer = null;
-    }
-
-    const relaunchCalls = calls.slice(callsBeforeRelaunch);
-    const retire = relaunchCalls.find((call) =>
-      (call.args[3] ?? "").includes("$instance.Stop()"),
-    );
-    expect(retire?.args[3]).toContain(`$pin = '${predecessor}'`);
-    expect(retire?.args[3]).toContain(
-      "if ($instance.InstanceGuid -ne $pin) { continue }",
-    );
-    expect(retire?.args[3]).toContain("[Console]::Out.Write('observed')");
-    expect(
-      calls
-        .filter((call) => call.command === "schtasks")
-        .map((call) => call.args[0]),
-    ).toEqual(["/Run"]);
-    expect(
-      calls.filter((call) => (call.args[3] ?? "").includes("$process.Kill()")),
-    ).toEqual([]);
-    expect(
-      calls.some(
-        (call) => call.command === "schtasks" && call.args[0] === "/End",
-      ),
-    ).toBe(false);
-    const processTableReads = calls.filter((call) =>
-      (call.args[3] ?? "").includes("Get-CimInstance Win32_Process"),
-    );
-    expect(processTableReads).toHaveLength(1);
-    expect(processTableReads[0]?.args[3]).toContain(
-      "$guid = [string]$instance.InstanceGuid",
-    );
-    expect(
-      relaunchCalls.filter((call) =>
-        (call.args[3] ?? "").includes("Get-CimInstance Win32_Process"),
-      ),
-    ).toHaveLength(0);
-    expect(events.indexOf("retire-predecessor")).toBeGreaterThan(
-      events.indexOf("waiting-for-ready"),
-    );
-    expect(
-      events.indexOf("waiting-for-ready-after-retirement"),
-    ).toBeGreaterThan(events.indexOf("retire-predecessor"));
-    expect(events.indexOf("/Run")).toBeGreaterThan(
-      events.indexOf("retire-predecessor"),
-    );
-  });
+      ).toHaveLength(1);
+      expect(readyWaits).toBe(1);
+    },
+  );
 
   it("does not retire a running task without a proved cooperative exit", async () => {
     setStrictTaskPolicy("IgnoreNew");
@@ -8864,7 +8978,17 @@ describe("Windows cooperative stop", () => {
     const controller = createWindowsController(runner, noTimingDeps);
     setWindowsStartEvidenceDepsForTests({
       captureBaseline: async () => emptySpawnBaseline(),
-      createEvidenceReader: () => ({ collect: async () => null }),
+      createEvidenceReader: () => ({
+        collect: async () =>
+          runIssued
+            ? {
+                kind: "starting-marker",
+                reason: "recorded start",
+                marker: null,
+                pid: null,
+              }
+            : null,
+      }),
       sleep: async () => {
         signalWaitingForDeadline();
         await releaseDeadline;
@@ -8888,14 +9012,12 @@ describe("Windows cooperative stop", () => {
       await waitingForDeadline;
       nowSpy.mockImplementation(() => 1_000_000);
       releasePastDeadline();
-      await expect(relaunch).rejects.toMatchObject({
-        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-      });
+      await expect(relaunch).resolves.toBeUndefined();
     } finally {
       nowSpy.mockRestore();
     }
 
-    expect(runIssued).toBe(false);
+    expect(runIssued).toBe(true);
     expect(
       calls.some((call) => (call.args[3] ?? "").includes("$instance.Stop()")),
     ).toBe(false);
@@ -8961,15 +9083,111 @@ describe("Windows cooperative stop", () => {
     ).toHaveLength(2);
   });
 
-  it("strict Windows declines a task definition change in its bounded READY recheck", async () => {
+  it.each([
+    ["enabled changed IgnoreNew", "changed", "changed-ignore-new"],
+    ["disabled replacement", "1", "disabled"],
+    ["absent replacement", "changed", "absent"],
+    ["unreadable replacement", "0", "unreadable"],
+  ] as const)(
+    "strict READY observation releases demand through the fresh gate for an $0 task",
+    async (_case, stateAfterStop, releasedDefinition) => {
+      let queryCount = 0;
+      const xml = strictTaskXml("IgnoreNew");
+      const changedXml = xml.replace(
+        "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+        "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>",
+      );
+      setWindowsDefinitionDepsForTests({
+        ...ownedDefinitionDeps(label),
+        queryTaskXml: async () => {
+          queryCount += 1;
+          if (queryCount < 3) return { kind: "xml", xml };
+          if (releasedDefinition === "changed-ignore-new") {
+            return { kind: "xml", xml: changedXml };
+          }
+          if (releasedDefinition === "disabled") {
+            return {
+              kind: "xml",
+              xml: xml.replace(
+                "<Enabled>true</Enabled>",
+                "<Enabled>false</Enabled>",
+              ),
+            };
+          }
+          if (releasedDefinition === "absent") return { kind: "absent" };
+          return { kind: "failed", reason: "temporary query failure" };
+        },
+      });
+      mocks.requestStrictCooperativeShutdown.mockResolvedValue({
+        kind: "no-host",
+      });
+      let taskState = "3";
+      let runIssued = false;
+      setWindowsStartEvidenceDepsForTests({
+        captureBaseline: async () => emptySpawnBaseline(),
+        createEvidenceReader: () => ({
+          collect: async () =>
+            runIssued
+              ? {
+                  kind: "starting-marker",
+                  reason: "post-baseline starting marker",
+                  marker: null,
+                  pid: null,
+                }
+              : null,
+        }),
+        sleep: async () => undefined,
+        verifyTimeoutMs: 5_000,
+        verifyPollMs: 1,
+      });
+      const { controller, calls } = windowsTaskStateController(
+        () => taskState,
+        (command, args) => {
+          if (command === "schtasks" && args[0] === "/Run") runIssued = true;
+        },
+      );
+      const stopped = await controller.stopForRestart(label, {
+        force: false,
+        shutdownMode: "require-cooperative",
+      });
+      taskState = stateAfterStop;
+
+      const publish = vi.fn(async () => ({
+        waitForSpawn: async () => undefined,
+        cancel: async () => undefined,
+      }));
+      await runWithLeaseAtServiceSpawnEdge(publish, () =>
+        controller.relaunchAfterRestart(label, stopped),
+      );
+
+      expect(queryCount).toBe(3);
+      const stateReads = calls.filter((call) =>
+        isRegisteredTaskStateRead(call.command, call.args),
+      );
+      expectTaskStateFingerprint(stateReads, xml, 2);
+      expect(
+        calls.filter(
+          (call) => call.command === "schtasks" && call.args[0] === "/Run",
+        ),
+      ).toHaveLength(1);
+      expect(
+        calls.some(
+          (call) => call.command === "schtasks" && call.args[0] === "/End",
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it("refuses a positively read enabled non-IgnoreNew replacement without /Run", async () => {
     let queryCount = 0;
-    const xml = strictTaskXml("IgnoreNew");
+    const originalXml = strictTaskXml("IgnoreNew");
+    const replacementXml = strictTaskXml("StopExisting");
     setWindowsDefinitionDepsForTests({
       ...ownedDefinitionDeps(label),
-      queryTaskXml: async () => {
-        queryCount += 1;
-        return { kind: "xml", xml };
-      },
+      queryTaskXml: async () => ({
+        kind: "xml",
+        xml: queryCount++ < 2 ? originalXml : replacementXml,
+      }),
     });
     mocks.requestStrictCooperativeShutdown.mockResolvedValue({
       kind: "no-host",
@@ -8982,23 +9200,122 @@ describe("Windows cooperative stop", () => {
       verifyTimeoutMs: 5_000,
       verifyPollMs: 1,
     });
-    const { controller, calls } = windowsTaskStateController(
-      () => taskState,
-      () => undefined,
-    );
+    const calls: RecordedCall[] = [];
+    const runner: ProcessRunner = async (command, args) => {
+      calls.push({ command, args });
+      return isRegisteredTaskStateRead(command, args)
+        ? success(taskState)
+        : success("");
+    };
+    const controller = createWindowsController(runner, noTimingDeps);
     const stopped = await controller.stopForRestart(label, {
       force: false,
       shutdownMode: "require-cooperative",
     });
     taskState = "changed";
-
-    await expect(
+    const publish = vi.fn(async () => ({
+      waitForSpawn: async () => undefined,
+      cancel: async () => undefined,
+    }));
+    const rejection = await runWithLeaseAtServiceSpawnEdge(publish, () =>
       controller.relaunchAfterRestart(label, stopped),
-    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+    ).then(
+      () => null,
+      (cause: unknown) => cause,
+    );
 
-    expect(queryCount).toBe(2);
+    expect(rejection).toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      message: `schtasks /Run failed for ${windowsTaskName(label)} (scheduler-refused).`,
+    });
+    expect(queryCount).toBe(3);
     expectOnlyTaskStateReads(calls, 2);
-    expectTaskStateFingerprint(calls, xml, 2);
+    expect(
+      calls.some(
+        (call) => call.command === "schtasks" && call.args[0] === "/Run",
+      ),
+    ).toBe(false);
+    expect(
+      calls.some((call) => (call.args[3] ?? "").includes("$instance.Stop()")),
+    ).toBe(false);
+    expect(
+      calls.some(
+        (call) => call.command === "schtasks" && call.args[0] === "/End",
+      ),
+    ).toBe(false);
+  });
+
+  it("queries Last Run Result after a released demand is accepted but spawns nothing", async () => {
+    setStrictTaskPolicy("IgnoreNew");
+    mocks.requestStrictCooperativeShutdown.mockResolvedValue({
+      kind: "no-host",
+    });
+    let taskState = "3";
+    let runAccepted = false;
+    const calls: RecordedCall[] = [];
+    const runner: ProcessRunner = async (command, args) => {
+      calls.push({ command, args });
+      if (isRegisteredTaskStateRead(command, args)) return success(taskState);
+      if (command === "schtasks" && args[0] === "/Run") {
+        runAccepted = true;
+        return success("");
+      }
+      if (command === "schtasks" && args[0] === "/Query") {
+        return success(
+          '"DESKTOP","\\\\Traycer\\\\Host-Staging","N/A","Ready","Interactive only","01/01/2026 00:00:00","0x41301","user","wscript.exe //B host-start-hidden.vbs"',
+        );
+      }
+      return success("");
+    };
+    const controller = createWindowsController(runner, noTimingDeps);
+    setWindowsStartEvidenceDepsForTests({
+      captureBaseline: async () => emptySpawnBaseline(),
+      createEvidenceReader: () => ({ collect: async () => null }),
+      sleep: async () => undefined,
+      verifyTimeoutMs: 1,
+      verifyPollMs: 1,
+    });
+    const stopped = await controller.stopForRestart(label, {
+      force: false,
+      shutdownMode: "require-cooperative",
+    });
+    taskState = "0";
+    const publish = vi.fn(async () => ({
+      waitForSpawn: async () => undefined,
+      cancel: async () => undefined,
+    }));
+    const rejection = await runWithLeaseAtServiceSpawnEdge(publish, () =>
+      controller.relaunchAfterRestart(label, stopped),
+    ).then(
+      () => null,
+      (cause: unknown) => cause,
+    );
+
+    expect(rejection).toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      message: expect.stringContaining("Last Run Result: 0x41301"),
+    });
+    expect(runAccepted).toBe(true);
+    const runIndex = calls.findIndex(
+      (call) => call.command === "schtasks" && call.args[0] === "/Run",
+    );
+    const resultQueryIndex = calls.findIndex(
+      (call) =>
+        call.command === "schtasks" &&
+        call.args[0] === "/Query" &&
+        call.args.includes("/V"),
+    );
+    expect(resultQueryIndex).toBeGreaterThan(runIndex);
+    expect(
+      calls.filter(
+        (call) => call.command === "schtasks" && call.args[0] === "/Run",
+      ),
+    ).toHaveLength(1);
+    expect(
+      calls.filter((call) =>
+        isRegisteredTaskStateRead(call.command, call.args),
+      ),
+    ).toHaveLength(2);
   });
 
   it("asks the host to shut down before the first OS mutation, and mutates only once that settles", async () => {

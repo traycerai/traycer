@@ -897,7 +897,7 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
       calls
         .filter((call) => call.command === "schtasks")
         .map((call) => call.args[0]),
-    ).toEqual(["/Run"]);
+    ).toEqual(["/Run", "/Query"]);
     expect(await readHostStartAdoptionNonce(ENVIRONMENT, LABEL.id)).toBeNull();
 
     const reacquired = await withUpdateContender(
@@ -1010,7 +1010,7 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
       calls
         .filter((call) => call.command === "schtasks")
         .map((call) => call.args[0]),
-    ).toEqual(["/Run"]);
+    ).toEqual(["/Run", "/Query"]);
     expect(await readHostStartAdoptionNonce(ENVIRONMENT, LABEL.id)).toBeNull();
 
     const reacquired = await withUpdateContender(
