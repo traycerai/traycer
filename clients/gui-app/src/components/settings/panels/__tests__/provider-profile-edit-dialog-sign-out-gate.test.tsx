@@ -110,9 +110,14 @@ vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({
 }));
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersList: () => ({
-    data: fixture.offersSignIns
-      ? { offersSignIns: true, scope: fixture.listScope }
-      : undefined,
+    data:
+      fixture.offersSignIns || fixture.profileRecordsEnvironmentId !== undefined
+        ? {
+            offersSignIns: fixture.offersSignIns,
+            profileRecordsEnvironmentId: fixture.profileRecordsEnvironmentId,
+            scope: fixture.listScope,
+          }
+        : undefined,
   }),
 }));
 vi.mock("@/hooks/bots/use-environment-list-query", async (importOriginal) => ({
@@ -694,10 +699,9 @@ describe("<ProfileEditDialog /> sign-out gate", () => {
     expect(fixture.authnRequests).toEqual([]);
   });
 
-  it("signs out in the listed environment without a host binding read or local credentials", async () => {
+  it("signs out in the listed environment when the host cannot offer sign-ins", async () => {
     fixture.profileRecordsEnvironmentId = "listed-environment";
     fixture.supportsSignOut = false;
-    fixture.offersSignIns = true;
     const messenger = installSignOutClient();
     const mirrorProfile = {
       ...profile(undefined, undefined),

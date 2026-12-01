@@ -1155,6 +1155,7 @@ export function useProviderDestinationLoginFlow(
           message: HOST_UNSUPPORTED_MESSAGE,
           refusal: null,
         });
+        onFailed(HOST_UNSUPPORTED_MESSAGE, true);
         return;
       }
       if (outcome.kind === "list-unread") {
@@ -1169,7 +1170,7 @@ export function useProviderDestinationLoginFlow(
       );
       setState(outcome);
     },
-    [fail, failureMessages, mode, providerId, settleAttempt],
+    [fail, failureMessages, mode, onFailed, providerId, settleAttempt],
   );
 
   const beginLogin = useCallback(

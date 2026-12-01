@@ -777,10 +777,7 @@ export function ProfileEditDialog(props: {
     enabled: false,
     subscribed: false,
   }).data;
-  const recordAccount =
-    profileUsesRecord(props.profile) &&
-    (props.profileRecordsEnvironmentId === undefined ||
-      listOffersSignIns(providersList));
+  const recordAccount = profileUsesRecord(props.profile);
   const environmentName = useProfileEnvironmentName(
     props.profile,
     providersList,

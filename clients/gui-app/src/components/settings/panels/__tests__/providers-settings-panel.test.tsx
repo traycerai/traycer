@@ -8288,6 +8288,54 @@ describe("<ProvidersSettingsPanel />", () => {
     });
   });
 
+  it("keeps the host update message in Settings when Add lacks the outcome environment", async () => {
+    const list = {
+      providers: [codexWithManaged(workProfileSignedInAs("work@example.test"))],
+      native: null,
+      offersSignIns: true,
+    };
+    const { client } = buildEnvironmentClient({
+      hostId: "host-update-fixture",
+      handlers: {
+        "providers.list": () => list,
+        "providers.awaitLogin": () => ({
+          state: null,
+          existingProfileId: null,
+          codeRejected: false,
+          refusal: null,
+          profileOutcome: { kind: "signed-in", profileId: "new-profile" },
+        }),
+      },
+    });
+    providerMocks.liveList = true;
+    providerMocks.liveClient = client;
+    hostScopeMocks.hostId = "host-update-fixture";
+    hostScopeMocks.client = { getActiveHostId: () => "host-update-fixture" };
+    providerMocks.startLoginMutate.mockImplementation((_variables, options) => {
+      options.onSuccess({
+        url: "https://example.test/sign-in",
+        started: true,
+        profileId: "new-profile",
+      });
+    });
+
+    render(
+      <TooltipProvider>
+        <ProvidersSettingsPanel />
+      </TooltipProvider>,
+    );
+    await screen.findByRole("tab", { name: "Profiles & Limits" });
+    openProfilesTab();
+    fireEvent.click(screen.getByRole("button", { name: "Add a profile" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a profile" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+
+    await within(dialog).findByText(HOST_UNSUPPORTED_MESSAGE);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.getByText(HOST_UNSUPPORTED_MESSAGE)).toBeTruthy();
+    expect(providerMocks.cancelLoginMutate).not.toHaveBeenCalled();
+  });
+
   it("clears the sign-in failure banner when a new attempt starts and stays clear through its success", async () => {
     providerMocks.listResult.data = {
       providers: [

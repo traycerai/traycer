@@ -48,7 +48,13 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 }));
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersList: () => ({
-    data: fixture.offersSignIns ? { offersSignIns: true } : undefined,
+    data:
+      fixture.offersSignIns || fixture.profileRecordsEnvironmentId !== undefined
+        ? {
+            offersSignIns: fixture.offersSignIns,
+            profileRecordsEnvironmentId: fixture.profileRecordsEnvironmentId,
+          }
+        : undefined,
   }),
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
@@ -358,8 +364,7 @@ describe("<ProfileEditDialog /> remove gate by profile kind", () => {
     ).toBeTruthy();
   });
 
-  it("removes the sole enabled record through its listed environment, then selects the remaining profile", async () => {
-    fixture.offersSignIns = true;
+  it("removes the sole enabled record when the host cannot offer sign-ins and selects the remaining profile", async () => {
     fixture.profileRecordsEnvironmentId = "listed-environment";
     fixture.remainingProfiles = [
       { ...profileOfKind("managed"), profileId: "remaining-profile" },
