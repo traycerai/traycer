@@ -6,6 +6,7 @@ import {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
 import type { HostRpcRegistry } from "@/lib/host";
+import { STOP_CLEANUP_READS } from "@/lib/environment/delta-fed-reads";
 import { environmentMutationKeys, hostQueryKeys } from "@/lib/query-keys";
 
 /** Stops this computer sharing Personal, after every needs-choice row has an answer. */
@@ -21,7 +22,7 @@ export function useEnvironmentMoveStopMutation(
         : { method: "environment.move.stop", version: { major: 1, minor: 2 } },
     mutationKey: environmentMutationKeys.moveStop(),
     errorMessage: "Couldn't stop using Personal on this computer.",
-    invalidateMethods: ["environment.status"],
+    invalidateMethods: ["environment.status", ...STOP_CLEANUP_READS],
     captureContext: (request) => request.profileMode !== null,
     onSettled: (hostId, refreshProviders) => {
       if (!refreshProviders || hostId === null) return;

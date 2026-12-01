@@ -43,6 +43,7 @@ import {
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import {
   acknowledgeSettingsOpenIntent,
+  settingsOpenIntentHostId,
   useSettingsOpenIntent,
 } from "@/stores/tabs/settings-open-intent-store";
 
@@ -107,8 +108,9 @@ export function PermissionsSettingsPanel(): ReactNode {
 function TeamPermissionsUnlessMachineAsked(): ReactNode {
   const intent = useSettingsOpenIntent("permissions");
   const scope = usePersonalHostScope();
-  const setPick = useSettingsEnvironmentPickStore((state) => state.setPick);
-  const hostId = intent?.hostId ?? null;
+  // An open superseded by a later act names no machine: the team stays.
+  const hostId = intent === null ? null : settingsOpenIntentHostId(intent);
+  const act = intent?.act ?? 0;
   const hostName =
     hostId === null
       ? null
@@ -116,12 +118,16 @@ function TeamPermissionsUnlessMachineAsked(): ReactNode {
         UNNAMED_HOST_LABEL);
   // Under a team pick the scope is this window's own machine.
   const windowHostId = scope.hostId;
+  // As the open's act: a pick made since the open stays.
   useLayoutEffect(() => {
     if (hostId === null || hostName === null) return;
-    setPick(
-      hostId === windowHostId ? null : { kind: "local", hostId, hostName },
-    );
-  }, [hostId, hostName, windowHostId, setPick]);
+    useSettingsEnvironmentPickStore
+      .getState()
+      .followPick(
+        act,
+        hostId === windowHostId ? null : { kind: "local", hostId, hostName },
+      );
+  }, [hostId, hostName, windowHostId, act]);
   return hostId === null ? (
     <TeamPermissions>
       {/* A team's page has no tab bar, so the Browser tab's search anchor
@@ -208,7 +214,7 @@ function HostPermissionsSettingsPanel(): ReactNode {
   // previous machine.
   useLayoutEffect(() => {
     if (intent === null) return;
-    carryViewedHostIntoSettingsScope(intent.hostId);
+    carryViewedHostIntoSettingsScope(settingsOpenIntentHostId(intent));
     if (intent.draft !== null) enqueueIntentDraft(intent.id, intent.draft);
     acknowledgeSettingsOpenIntent(intent.id);
   }, [intent, enqueueIntentDraft]);

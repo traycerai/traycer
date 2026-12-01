@@ -8,7 +8,6 @@ import { clearSessionCreatedEpics } from "@/lib/epics/session-created-epics";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
-import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { useSoundtrackStore } from "@/stores/soundtrack/soundtrack-store";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
@@ -88,9 +87,10 @@ export function EpicSessionLifecycleBridge(
       clearSessionCreatedEpics();
       // A released computer this window remembered was the outgoing person's.
       processReleasedHosts.forgetAll();
-      // Settings selections and pending entries belong to this account.
-      // Signing out clears every environment's view before another signs in.
-      useSettingsHostScopeStore.getState().reset();
+      // Settings selections and pending entries are cleared, and the
+      // incoming account's restored, by the Environment pick bridge, in the
+      // auth store's own update: a reset here, after that restore, would
+      // erase it.
       // The shared watch pick — the one host the usage gauge and the resource
       // monitor READ — is a host id on the same account-owned terms, and it
       // PERSISTS: left standing it survives the restart into the next sign-in

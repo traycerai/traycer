@@ -462,6 +462,31 @@ describe("EnvOverrideEditor on a phone", () => {
     expect(onCommit).toHaveBeenCalledWith("", "FOO", "one");
   });
 
+  it("keeps Enter in the add sheet value as a newline", async () => {
+    const onCommit = vi.fn<EnvCommit>();
+    renderEditor({
+      ...NO_REFUSAL,
+      overrides: [],
+      onCommit,
+      onDelete: vi.fn<EnvDelete>(),
+    });
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Add a variable" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(
+      within(dialog).getByLabelText("New variable name"),
+      "FOO",
+    );
+    const value = within(dialog).getByLabelText("New variable value");
+    await userEvent.type(value, "first{Enter}second");
+
+    expect(value).toHaveProperty("value", "first\nsecond");
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBe(dialog);
+  });
+
   it.each([640, 767])(
     "keeps inline blur commit after widening to %ipx",
     (width) => {

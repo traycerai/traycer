@@ -100,6 +100,18 @@ export const githubMentionFiltersKey = (identity: string | null): string =>
 export const settingsSaveMemoryKey = (identity: string | null): string =>
   scopedPersistKey(STORE_KEYS.settingsSaveMemory, scopeBucket(identity));
 
+// The configuration Settings ▸ Environment shows in one window, for one
+// account: a pick names that account's computers and teams. Wiped on sign-out.
+export const settingsEnvironmentPickKey = (
+  identity: string | null,
+  windowId: string,
+): string =>
+  scopedPersistKey(
+    STORE_KEYS.settingsEnvironmentPick,
+    scopeBucket(identity),
+    encodeURIComponent(windowId),
+  );
+
 // What each bot channel's and thread's box holds unsent, by account. A box can
 // hold a member's private answer to a team bot's question, moved there when a
 // teammate answered first, so another account signed in on this profile never
@@ -303,6 +315,11 @@ export const PERSIST_STORES = [
   {
     camelName: "settingsSaveMemory",
     leaf: "settings-save-memory",
+    kind: "scoped",
+  },
+  {
+    camelName: "settingsEnvironmentPick",
+    leaf: "settings-environment-pick",
     kind: "scoped",
   },
   // What each bot channel's and thread's message box holds unsent, by

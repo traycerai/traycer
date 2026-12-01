@@ -712,6 +712,28 @@ describe("TeamTextItems on a phone", () => {
     expect(previewButton("FOO", "one")).toBeTruthy();
   });
 
+  it("keeps Enter in the add sheet value as a newline", async () => {
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({ items: [] }),
+    });
+    renderPhone(<TextItemsPage />, harness);
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Add a variable" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(
+      within(dialog).getByLabelText("New variable name"),
+      "FOO",
+    );
+    const value = within(dialog).getByLabelText("New variable value");
+    await userEvent.type(value, "first{Enter}second");
+
+    expect(value).toHaveProperty("value", "first\nsecond");
+    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([]);
+    expect(screen.getByRole("dialog")).toBe(dialog);
+  });
+
   it("drops the editor when the same page becomes read-only", async () => {
     const harness = mountTeamPage(poolSource("editor"), {
       "environment.configuration.items": () => ({

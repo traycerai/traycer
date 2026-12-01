@@ -14,7 +14,7 @@ import {
 } from "../internal/bot-host";
 import { resolveHostAuth } from "../internal/host-auth";
 import {
-  HOST_OWNERSHIP_UNCONFIRMED_MESSAGE,
+  ownershipUnconfirmedCliError,
   signedOutCliError,
 } from "../internal/host-door-words";
 import type { CommandFn } from "../runner/runner";
@@ -190,15 +190,6 @@ async function environmentsOnThisComputer(
     },
   );
   return environmentsOf(signedIn.environments, read);
-}
-
-function ownershipUnconfirmedCliError(): CliError {
-  return cliError({
-    code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
-    message: HOST_OWNERSHIP_UNCONFIRMED_MESSAGE,
-    details: null,
-    exitCode: 1,
-  });
 }
 
 function environmentsOf(

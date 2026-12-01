@@ -789,6 +789,15 @@ function materialisedArgs(
   return deviation != null ? [...deviation] : [...defaultShellArgs(path)];
 }
 
+/** The args `setShell(path, null)` would select for `config`, without writing it. */
+export function pickedShellArgs(config: CliConfig, path: string): string[] {
+  return materialisedArgs(
+    withSeededShellEntries(config),
+    path,
+    osPlatform() === "win32",
+  );
+}
+
 /**
  * Upsert `{ path, args }` into `entries`, replacing any spec for the same path.
  * This is the single canonicalisation choke point: args deeply equal to the
@@ -918,6 +927,30 @@ export async function setShell(
         shell: { path: nextPath, args: nextArgs, entries },
       },
       result: { path: nextPath, args: nextArgs },
+    };
+  });
+}
+
+/**
+ * `setShell`'s change to the remembered shells alone: `path`'s entry takes
+ * `args`, and the selection (`shell.path`/`shell.args`) is left as it is. For
+ * a computer whose selection is its environment's.
+ */
+export async function rememberShellArgs(
+  path: string,
+  args: readonly string[],
+): Promise<void> {
+  await updateCliConfig((config) => {
+    const current = withSeededShellEntries(config);
+    const entries = upsertShellEntry(
+      current.shell.entries,
+      path,
+      args,
+      osPlatform() === "win32",
+    );
+    return {
+      next: { ...current, shell: { ...current.shell, entries } },
+      result: undefined,
     };
   });
 }

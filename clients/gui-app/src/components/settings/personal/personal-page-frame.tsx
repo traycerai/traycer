@@ -47,6 +47,7 @@ import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { UnresolvedEnvironmentPage } from "@/components/settings/environment/unresolved-environment-page";
+import { GoneTeamPickUpkeep } from "@/components/settings/environment/configuration-source-boundary";
 import { useTeamEnvironmentReviewRead } from "@/hooks/environment/use-team-environment-review";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 
@@ -172,7 +173,15 @@ export function PersonalPageFrame(props: {
     );
   }
   return (
-    <HostPageFrame section={props.section}>{props.children}</HostPageFrame>
+    <HostPageFrame section={props.section}>
+      {pick.kind === "team" ? (
+        <GoneTeamPickUpkeep
+          key={pick.environmentId}
+          environmentId={pick.environmentId}
+        />
+      ) : null}
+      {props.children}
+    </HostPageFrame>
   );
 }
 

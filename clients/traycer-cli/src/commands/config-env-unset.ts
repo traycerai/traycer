@@ -24,11 +24,11 @@ export function buildConfigEnvUnsetCommand(
         exitCode: 1,
       });
     }
-    const response = await writeConfigViaRunningHost("config.env.set", {
-      key: args.key,
-      value: null,
-      executableWriteGrant: null,
-    });
+    const response = await writeConfigViaRunningHost(
+      "config.env.set",
+      { key: args.key, value: null, executableWriteGrant: null },
+      null,
+    );
     if (response === null) await setEnvOverride(args.key, null);
     return {
       data: { key: args.key, value: null },
