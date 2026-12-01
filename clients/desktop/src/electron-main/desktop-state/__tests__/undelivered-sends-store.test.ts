@@ -802,8 +802,9 @@ describe("UndeliveredSendsStore", () => {
       const key = sendKey("held");
       const held = send("held", {});
       expect(put(second, key, held, null)).toMatchObject({ kind: "written" });
-      // The rename lands; nothing can be synced, and no new bytes written.
-      fs.failSyncs = Number.MAX_SAFE_INTEGER;
+      // The rename lands and cannot be synced, and no new bytes can be
+      // written; the rename back can be.
+      fs.failSyncs = 2;
       const writeOnce = fs.writeFile.bind(fs);
       let writes = 0;
       fs.writeFile = (path, data) => {
@@ -822,6 +823,47 @@ describe("UndeliveredSendsStore", () => {
       ledger.recover();
       expect(read(await launch(), key)).toBe(held);
     });
+
+    it.each(["forward", "previous"] as const)(
+      "answers undecided when the journal is put back but that cannot be synced, and the disk keeps the %s version",
+      async (kept) => {
+        await launch();
+        const ledger = unreadableLedger();
+        const second = await launch();
+        const key = sendKey("held");
+        const held = send("held", {});
+        const stopped = send("held", { stopRequested: true });
+        put(second, key, held, null);
+        const [name] = await heldJournals();
+        if (name === undefined) throw new Error("no journal");
+        const journalPath = join(directory, name);
+        const previousText = await readFile(journalPath, "utf8");
+        let forwardText: string | null = null;
+        fs.syncDirectory = () => {
+          forwardText ??= nodeUndeliveredSendsFs.readFile(journalPath);
+          throw ioError("EIO");
+        };
+        expect(put(second, key, stopped, held)).toMatchObject({
+          kind: "undecided",
+        });
+        expect(second.call({ kind: "get", key })).toMatchObject({
+          kind: "undecided",
+        });
+        second.store.dispose();
+
+        // Power loss: the failed sync may have kept either version.
+        if (forwardText === null) throw new Error("no forward journal");
+        await writeFile(
+          journalPath,
+          kept === "forward" ? forwardText : previousText,
+        );
+        fs = new FailingFs();
+        ledger.recover();
+        expect(read(await launch(), key)).toBe(
+          kept === "forward" ? stopped : held,
+        );
+      },
+    );
 
     it("answers undecided when the change can be neither proven nor put back, and holds every call until it settles", async () => {
       await launch();
@@ -896,6 +938,65 @@ describe("UndeliveredSendsStore", () => {
 
       fs.failUnlinks = false;
       second.clock.advance(60_000);
+      expect(await heldJournals()).toEqual([]);
+    });
+
+    it("keeps retrying an earlier journal's removal when a later replay removes its own", async () => {
+      await launch();
+      const firstLedger = unreadableLedger();
+      const first = await launch();
+      put(first, sendKey("older"), send("older", {}), null);
+      const [firstName] = await heldJournals();
+      if (firstName === undefined) throw new Error("no journal");
+      let blockFirst = true;
+      fs.unlink = (path) => {
+        if (blockFirst && basename(path) === firstName) throw ioError("EIO");
+        nodeUndeliveredSendsFs.unlink(path);
+      };
+      firstLedger.recover();
+      await first.service.flush();
+      expect(await heldJournals()).toEqual([firstName]);
+      first.store.dispose();
+
+      const secondLedger = unreadableLedger();
+      const second = await launch();
+      const later = send("later", {});
+      put(second, sendKey("later"), later, null);
+      secondLedger.recover();
+      await second.service.flush();
+      expect(read(second, sendKey("later"))).toBe(later);
+      expect(await heldJournals()).toEqual([firstName]);
+
+      blockFirst = false;
+      second.clock.advance(60_000);
+      expect(await heldJournals()).toEqual([]);
+    });
+
+    it("removes a kept copy an earlier launch left behind, without replaying it", async () => {
+      await launch();
+      const ledger = unreadableLedger();
+      const second = await launch();
+      const key = sendKey("held");
+      const held = send("held", {});
+      const stopped = send("held", { stopRequested: true });
+      put(second, key, held, null);
+      const [name] = await heldJournals();
+      if (name === undefined) throw new Error("no journal");
+      let backupUnlinks = 0;
+      fs.unlink = (path) => {
+        if (path.endsWith(".prev") && ++backupUnlinks > 1) throw ioError("EIO");
+        nodeUndeliveredSendsFs.unlink(path);
+      };
+      expect(put(second, key, stopped, held)).toMatchObject({
+        kind: "written",
+      });
+      ledger.recover();
+      await second.service.flush();
+      expect(await heldJournals()).toEqual([`${name}.prev`]);
+      second.store.dispose();
+
+      fs = new FailingFs();
+      expect(read(await launch(), key)).toBe(stopped);
       expect(await heldJournals()).toEqual([]);
     });
 

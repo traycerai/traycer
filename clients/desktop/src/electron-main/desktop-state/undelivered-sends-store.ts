@@ -238,7 +238,8 @@ export class UndeliveredSendsStore {
    * until the journal it was told of is proven on disk again.
    */
   private undecidedJournal: HeldJournal | null = null;
-  /** Journals the file holds whose removal is retried. */
+  /** Held files no longer needed whose removal is not proven yet, across batches. */
+  private readonly owedRemovals = new Set<string>();
   private cleanup: DesktopStateTimer | null = null;
   private cleanupAttempt = 0;
 
@@ -571,7 +572,16 @@ export class UndeliveredSendsStore {
     // The file holds these; once the folder is proven synced it is durable
     // and they can go.
     const held = replayed.filter((name) => names.includes(name));
-    if (held.length > 0 && this.syncFolder()) this.removeJournals(held);
+    if (held.length > 0 && this.syncFolder())
+      this.removeHeldFiles(held.flatMap(withBackup));
+    // A journal's kept copy is never replayed; one left by an earlier launch goes.
+    let backups: readonly string[];
+    try {
+      backups = this.heldFileNames().filter((name) => name.endsWith(".prev"));
+    } catch {
+      backups = [];
+    }
+    if (backups.length > 0) this.removeHeldFiles(backups);
     const journals: HeldJournal[] = [];
     for (const name of names) {
       // An accepted clear removes it: its sends came before the clear.
@@ -635,39 +645,56 @@ export class UndeliveredSendsStore {
     this.replayedJournals = replayedAfter;
     this.settleRewrite();
     if (imported) this.retireImport();
-    this.removeJournals(journals.map(({ name }) => name));
+    this.removeHeldFiles(journals.flatMap(({ name }) => withBackup(name)));
     return next;
   }
 
-  /** Remove journals the proven file holds. One that comes back is not replayed: the file names it. */
-  private removeJournals(names: readonly string[]): void {
+  /**
+   * Remove held files nothing needs any more: journals the proven file
+   * holds, and kept copies. Every file owed so far is retried with backoff
+   * until its removal and the folder sync are proven. A journal that comes
+   * back meanwhile is not replayed: the file names it.
+   */
+  private removeHeldFiles(files: readonly string[]): void {
+    for (const file of files) this.owedRemovals.add(file);
     cancelTimer(this.cleanup);
     this.cleanup = null;
-    try {
-      for (const name of names) {
-        this.unlinkIfPresent(join(this.options.directory, name));
-        this.unlinkIfPresent(join(this.options.directory, `${name}.prev`));
-        this.unprovenUnlinks.add(name);
+    let failure: unknown = null;
+    const removed: string[] = [];
+    for (const file of this.owedRemovals) {
+      try {
+        this.unlinkIfPresent(join(this.options.directory, file));
+        if (file.endsWith(".json")) this.unprovenUnlinks.add(file);
+        removed.push(file);
+      } catch (error) {
+        failure = error;
       }
+    }
+    try {
       this.options.fs.syncDirectory(this.options.directory);
       this.unprovenUnlinks.clear();
-      this.cleanupAttempt = 0;
+      for (const file of removed) this.owedRemovals.delete(file);
     } catch (error) {
-      if (this.cleanupAttempt === 0)
-        this.options.logger.warn(
-          "[desktop-state] could not prove the replayed held sends removed; will retry",
-          { error },
-        );
-      const delay = Math.min(
-        RETRY_MAX_MS,
-        RETRY_BASE_MS * 2 ** Math.min(this.cleanupAttempt, 5),
-      );
-      this.cleanupAttempt += 1;
-      this.cleanup = this.options.clock.schedule(delay, () => {
-        this.cleanup = null;
-        this.removeJournals(names);
-      });
+      failure = error;
     }
+    if (failure === null) {
+      this.cleanupAttempt = 0;
+      return;
+    }
+    if (this.cleanupAttempt === 0)
+      this.options.logger.warn(
+        "[desktop-state] could not prove the replayed held sends removed; will retry",
+        { error: failure },
+      );
+    const delay = Math.min(
+      RETRY_MAX_MS,
+      RETRY_BASE_MS * 2 ** Math.min(this.cleanupAttempt, 5),
+    );
+    this.cleanupAttempt += 1;
+    this.cleanup = this.options.clock.schedule(delay, () => {
+      this.cleanup = null;
+      this.removeHeldFiles([]);
+    });
   }
 
   /** Stay on the held view and retry; a send is never refused for this. */
@@ -677,6 +704,13 @@ export class UndeliveredSendsStore {
   }
 
   private journalNames(): readonly string[] {
+    return this.heldFileNames()
+      .filter((name) => name.endsWith(".json"))
+      .sort();
+  }
+
+  /** Every journal and kept copy in the folder. */
+  private heldFileNames(): readonly string[] {
     let names: readonly string[];
     try {
       names = this.options.fs.readdir(this.options.directory);
@@ -684,12 +718,7 @@ export class UndeliveredSendsStore {
       if (errorCode(error) === "ENOENT") return [];
       throw error;
     }
-    return names
-      .filter(
-        (name) =>
-          name.startsWith(HELD_JOURNAL_PREFIX) && name.endsWith(".json"),
-      )
-      .sort();
+    return names.filter((name) => name.startsWith(HELD_JOURNAL_PREFIX));
   }
 
   private readJournal(
@@ -742,8 +771,9 @@ export class UndeliveredSendsStore {
    * Put `next` on disk in place of `previous`, answering `null` once its
    * folder is proven synced. Otherwise the journal windows were last told of
    * is put back by a rename of its kept name, which needs no new bytes, and
-   * the change is refused. Only when that fails too is the answer
-   * `undecided`, and every call waits until the journal is settled.
+   * the change is refused once that is synced. When it cannot be put back or
+   * synced the answer is `undecided`, and every call waits until the journal
+   * is settled.
    */
   private writeJournal(
     previous: HeldJournal,
@@ -788,6 +818,12 @@ export class UndeliveredSendsStore {
       );
       this.undecidedJournal = previous;
       return undecided("the change could be neither saved nor put back");
+    }
+    // The failed sync may still have kept the change; only a synced
+    // rollback makes the refusal hold across a power loss.
+    if (!this.syncFolder()) {
+      this.undecidedJournal = previous;
+      return undecided("the change could not be proven put back");
     }
     return unavailable("the change could not be saved");
   }
@@ -1228,6 +1264,10 @@ function unavailable(reason: string): UndeliveredSendsAnswer {
 
 function undecided(reason: string): UndeliveredSendsAnswer {
   return { response: { kind: "undecided", reason }, changedKeys: [] };
+}
+
+function withBackup(name: string): readonly string[] {
+  return [name, `${name}.prev`];
 }
 
 /** Nothing written yet: there is no file to put back. */
