@@ -33,6 +33,10 @@ import type {
   IpcWindowRecord,
   IpcWindowRegistry,
 } from "../runner-ipc-bridge";
+import {
+  parseReattachRequired,
+  parseRevisionedSelectionChange,
+} from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import {
   createHostTokenSource,
@@ -5026,19 +5030,41 @@ describe("RunnerIpcBridge", () => {
       attempt: null,
     });
     expect(authSession.get()).toEqual(adopted);
-    // Signing in is an IDENTITY TRANSITION for the selection authority (null
-    // -> userId), so every window is also told to re-attach: the transition
-    // voids every incarnation, and `reattachRequired` is the mandatory
-    // trigger that guarantees a post-transition attach.
     const expectedFanOut = [
       { channel: RunnerHostEvent.authSessionChange, payload: adopted },
       {
+        channel: RunnerHostEvent.selectionChanged,
+        payload: {
+          revision: expect.any(Number),
+          change: {
+            cause: "fleet-shift",
+            preferredHostId: null,
+            targetHostId: null,
+            effectiveHostId: null,
+            previousEffectiveHostId: null,
+            fleetMembership: {
+              accountId: signedIn.profile?.userId,
+              complete: false,
+              hostIds: [],
+            },
+          },
+        },
+      },
+      {
         channel: RunnerHostEvent.selectionReattachRequired,
-        payload: { revision: 1 },
+        payload: { revision: expect.any(Number) },
       },
     ];
     expect(windowA.sentMessages).toEqual(expectedFanOut);
-    expect(windowB.sentMessages).toEqual(expectedFanOut);
+    expect(windowB.sentMessages).toEqual(windowA.sentMessages);
+    const selection = parseRevisionedSelectionChange(
+      windowA.sentMessages[1]?.payload,
+    );
+    const reattach = parseReattachRequired(windowA.sentMessages[2]?.payload);
+    if (selection === null || reattach === null) {
+      throw new Error("selection transition fan-out is missing");
+    }
+    expect(reattach.revision).toBeGreaterThan(selection.revision);
     bridge.dispose();
   });
 
