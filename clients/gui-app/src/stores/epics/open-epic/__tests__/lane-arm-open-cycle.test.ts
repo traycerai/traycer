@@ -54,8 +54,10 @@ import {
   type LogicalStreamPort,
 } from "@traycer-clients/shared/host-transport/remote/logical-stream";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { QosClass } from "@traycer/protocol/host-transport/mux";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { EpicMigrationStatus } from "@traycer/protocol/host/epic/status-subscribe";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
@@ -66,7 +68,9 @@ import type {
 import type { EpicWriteCommandIntent } from "../runtime/epic-write-command";
 import {
   openStoreForTest,
+  openStoreForTestAtHost,
   type OpenedStoreForTest,
+  type OpenStoreForTestOptions,
 } from "../test-support/open-store-for-test";
 import { absentLaneUnaries } from "../test-support/absent-lane-unaries";
 
@@ -98,6 +102,8 @@ interface LaneRigOptions {
    * opens only the records lane here, with `openStateLane`.
    */
   readonly statusStreamClientFactory?: EpicStatusStreamClientFactory;
+  /** Host identity selects the pool runtime path when the pool is under test. */
+  readonly hostId?: string;
 }
 
 interface LaneRig {
@@ -135,6 +141,10 @@ interface LaneRig {
   readonly emitPermissionChanged: (role: PermissionRole | null) => void;
   /** A second/later status SNAPSHOT on an already-open control lane. */
   readonly emitStatusSnapshot: (role: PermissionRole) => void;
+  /** A terminal close reported by the control lane's host transport. */
+  readonly emitStatusFatal: (details: FatalErrorDetails) => void;
+  /** A terminal close reported by the records lane's host transport. */
+  readonly emitStateFatal: (details: FatalErrorDetails) => void;
 }
 
 function statusSnapshot(
@@ -222,7 +232,7 @@ function openLaneRig(options: LaneRigOptions): LaneRig {
     artifactStreamClientFactory: artifactFactory,
   };
 
-  const handle = openStoreForTest({
+  const storeOptions: OpenStoreForTestOptions = {
     epicId: EPIC_ID,
     userId: null,
     factories: {
@@ -240,7 +250,11 @@ function openLaneRig(options: LaneRigOptions): LaneRig {
       received.push({ commandId, intent });
       return Promise.resolve({ hostId: ANSWERING_HOST });
     },
-  });
+  };
+  const handle =
+    options.hostId === undefined
+      ? openStoreForTest(storeOptions)
+      : openStoreForTestAtHost(storeOptions, options.hostId);
 
   function openLanes(): void {
     if (statusCallbacks === null || stateCallbacks === null) {
@@ -292,6 +306,30 @@ function openLaneRig(options: LaneRigOptions): LaneRig {
     statusCallbacks.onSnapshot(
       statusSnapshot(options.migration, role, currentSecurityEpoch),
       true,
+    );
+  }
+
+  function emitStatusFatal(details: FatalErrorDetails): void {
+    if (statusCallbacks === null) {
+      throw new Error("the status lane factory was not invoked");
+    }
+    statusCallbacks.onConnectionStatus(
+      "closed",
+      { kind: "fatalError", details, signInVerdict: null },
+      null,
+      null,
+    );
+  }
+
+  function emitStateFatal(details: FatalErrorDetails): void {
+    if (stateCallbacks === null) {
+      throw new Error("the records lane factory was not invoked");
+    }
+    stateCallbacks.onConnectionStatus(
+      "closed",
+      { kind: "fatalError", details, signInVerdict: null },
+      null,
+      null,
     );
   }
 
@@ -378,6 +416,8 @@ function openLaneRig(options: LaneRigOptions): LaneRig {
     emitMigrationProgress,
     emitPermissionChanged,
     emitStatusSnapshot,
+    emitStatusFatal,
+    emitStateFatal,
   };
 }
 
@@ -1009,6 +1049,106 @@ describe("accessLost clears on a real snapshot regrant, not on a workspace-conte
     await settle(rig.handle);
     expect(rig.received).toHaveLength(1);
 
+    rig.handle.dispose();
+  });
+});
+
+describe("pool status retry followed by confirmed access loss", () => {
+  it("keeps an unavailable status retry separate from the later permission loss", async () => {
+    const rig = openLaneRig({
+      unaries: absentLaneUnaries(),
+      migration: null,
+      hostId: POOL_HOST_ID,
+    });
+    rig.openLanes();
+    await settle(rig.handle);
+    expect(rig.handle.store.getState().snapshotLoaded).toBe(true);
+    expect(rig.handle.store.getState().poolTaskStatus).toBe("status-ready");
+
+    rig.emitStatusFatal({
+      code: "TASK_READ_UNAVAILABLE",
+      reason: "Cloud task access could not be confirmed",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+      retryable: true,
+    });
+    await settle(rig.handle);
+    expect(rig.handle.store.getState().snapshotFetchError?.code).toBe(
+      "TASK_READ_UNAVAILABLE",
+    );
+    expect(rig.handle.store.getState().accessLost).toBe(false);
+    expect(rig.handle.store.getState().permissionRole).toBe("editor");
+    expect(rig.handle.store.getState().poolTaskStatus).toBe("status-ready");
+
+    rig.reconnectControlLane();
+    await settle(rig.handle);
+    expect(rig.handle.store.getState().poolTaskStatus).toBe("status-ready");
+
+    rig.emitStatusFatal({
+      code: "EPIC_ACCESS_DENIED",
+      reason: "The task is no longer available to this viewer",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+      retryable: false,
+    });
+    await settle(rig.handle);
+
+    expect(rig.handle.store.getState().accessLost).toBe(true);
+    expect(rig.handle.store.getState().permissionRole).toBeNull();
+    expect(rig.handle.store.getState().poolTaskStatus).toBe("status-ready");
+    const commandId = await rig.handle.store.getState().enqueueWriteCommand({
+      kind: "update-epic-title",
+      title: "must not be sent after confirmed access loss",
+      updatedAt: 8000,
+    });
+    expect(commandId).toBeNull();
+    expect(rig.received).toHaveLength(0);
+
+    rig.handle.dispose();
+  });
+
+  it("does not infer access loss from a records-lane fatal close", async () => {
+    const rig = openLaneRig({
+      unaries: absentLaneUnaries(),
+      migration: null,
+      hostId: POOL_HOST_ID,
+    });
+    rig.openLanes();
+    await settle(rig.handle);
+    expect(rig.handle.store.getState().poolTaskStatus).toBe("status-ready");
+
+    rig.emitStateFatal({
+      code: "EPIC_ACCESS_DENIED",
+      reason: "The task is no longer available to this viewer",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+      retryable: false,
+    });
+    await settle(rig.handle);
+
+    expect(rig.handle.store.getState().accessLost).toBe(false);
+    expect(rig.handle.store.getState().permissionRole).toBe("editor");
+    expect(rig.handle.store.getState().poolTaskStatus).toBe("status-ready");
+    rig.handle.dispose();
+  });
+
+  it("keeps a non-pool terminal status denial on its existing control path", async () => {
+    const rig = openLaneRig({ unaries: absentLaneUnaries(), migration: null });
+    rig.openLanes();
+    await settle(rig.handle);
+
+    rig.emitStatusFatal({
+      code: "EPIC_ACCESS_DENIED",
+      reason: "The task is no longer available to this viewer",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+      retryable: false,
+    });
+    await settle(rig.handle);
+
+    expect(rig.handle.store.getState().accessLost).toBe(false);
+    expect(rig.handle.store.getState().permissionRole).toBe("editor");
+    expect(rig.handle.store.getState().poolTaskStatus).toBeNull();
     rig.handle.dispose();
   });
 });

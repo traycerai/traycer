@@ -1477,10 +1477,20 @@ export function createEpicReplicaRuntime(
                 event.kind === "transport-status" &&
                 event.status === "closed" &&
                 event.reason?.kind === "fatalError" &&
-                event.reason.details.retryable !== true &&
-                (event.ownsControlCycle ||
-                  event.reason.details.code !== "EPIC_ACCESS_DENIED")
+                event.reason.details.retryable !== true
               ) {
+                if (event.reason.details.code === "EPIC_ACCESS_DENIED") {
+                  if (!event.ownsControlCycle) return;
+                  // A retry can prove revocation before its status snapshot.
+                  if (poolTaskReady) {
+                    if (!control.sink.read().accessLost)
+                      applyControlEvent({
+                        kind: "permission-changed",
+                        role: null,
+                      });
+                    return;
+                  }
+                }
                 fencePoolTask("failed");
               }
             });
