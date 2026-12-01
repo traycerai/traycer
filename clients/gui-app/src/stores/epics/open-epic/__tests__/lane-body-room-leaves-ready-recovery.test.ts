@@ -65,6 +65,12 @@ import type {
   EpicStatusSnapshotFrame,
   EpicStatusStreamCallbacks,
 } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
+import type {
+  ReplayCompletion,
+  RuntimeWorkerCallKind,
+  RuntimeWorkerCallRequest,
+  RuntimeWorkerCallResponse,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { artifactSubscribeServerFrameSchemaV10 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicStatusSubscribeServerFrameSchemaV12 } from "@traycer/protocol/host/epic/status-subscribe";
@@ -165,8 +171,15 @@ interface RecoveryRig {
   continueBodyTransport(): Promise<void>;
   /** Re-serve a compatible seed from the same Yjs lineage. */
   reseed(donor: Y.Doc, docGuid: string, authorityEpoch: string): Promise<void>;
+  reseedFresh(donor: Y.Doc): Promise<void>;
   /** Captured client body writes, including their document generation. */
   writes(): readonly BodyWrite[];
+  captureBodyAcknowledger(): (authority: Y.Doc) => Promise<void>;
+  changePermission(role: "editor" | null, securityEpoch: number): Promise<void>;
+  restatePermission(
+    role: "editor" | null,
+    securityEpoch: number,
+  ): Promise<void>;
   /** The authority applies one captured write and acknowledges its coverage. */
   applyAndAcknowledgeWrite(
     writeIndex: number,
@@ -174,12 +187,141 @@ interface RecoveryRig {
     authority: Y.Doc,
     authorityEpoch: string,
   ): Promise<string>;
+  holdNextBodyMaterialize(): Promise<HeldBodyMaterialize>;
+  /** Hold the next renderer-to-worker body/update until the test chooses when
+   * B receives it and when main sees B's correlated reply. */
+  holdNextBodyUpdate(): Promise<HeldBodyUpdate>;
+  bodyUpdateRequests(): readonly BodyUpdateRequest[];
+}
+
+type BodyUpdateRequest = RuntimeWorkerCallRequest<"body/update">;
+type BodyUpdateResponse = RuntimeWorkerCallResponse<"body/update">;
+type BodyMaterializeRequest = RuntimeWorkerCallRequest<"body/materialize">;
+type BodyMaterializeResponse = RuntimeWorkerCallResponse<"body/materialize">;
+
+interface HeldBodyUpdate {
+  readonly request: BodyUpdateRequest;
+  /** Invoke the real in-process worker call, once. */
+  runWorker(): Promise<BodyUpdateResponse>;
+  /** Deliver that worker's response to the renderer-side caller. */
+  deliver(): Promise<BodyUpdateResponse>;
+  /** Reject before the worker receives this call. */
+  rejectBeforeWorker(error: Error): void;
+  /** Let B answer, then make the renderer-side caller lose that reply. */
+  rejectAfterWorker(error: Error): Promise<BodyUpdateResponse>;
+}
+
+interface HeldBodyMaterialize {
+  readonly request: BodyMaterializeRequest;
+  /** Invoke B's real materialize and establish its hold. */
+  runWorker(): Promise<BodyMaterializeResponse>;
+  /** Deliver the materialize reply to the renderer-side attempt. */
+  deliver(): Promise<BodyMaterializeResponse>;
+  /** Replace only the bytes delivered to the renderer after B has answered. */
+  deliverWithUpdate(update: Uint8Array): Promise<BodyMaterializeResponse>;
+}
+
+function bodyAck(docGuid: string, authorityEpoch: string, authority: Y.Doc) {
+  const parsed = artifactSubscribeServerFrameSchemaV10.parse({
+    kind: "docAck",
+    hasBinaryPayload: false,
+    authorityEpoch,
+    artifactId: ARTIFACT,
+    docGuid,
+    coverageStateVectorBase64: encodeDocStateVectorBase64(authority),
+  });
+  if (parsed.kind !== "docAck") throw new Error("expected a docAck frame");
+  return parsed;
 }
 
 interface BodyWrite {
   readonly authorityEpoch: string;
   readonly docGuid: string;
   readonly update: Uint8Array;
+}
+
+function bodyDocument(content: string): Y.Doc {
+  const doc = new Y.Doc();
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText(content)]);
+  doc.getXmlFragment(artifactBodyFragmentName(ARTIFACT)).insert(0, [paragraph]);
+  return doc;
+}
+
+function appendUnsupportedXmlElement(
+  base: Y.Doc,
+  update: Uint8Array,
+): { readonly update: Uint8Array; readonly bodyJson: string } {
+  const candidate = new Y.Doc();
+  Y.applyUpdate(candidate, Y.encodeStateAsUpdate(base));
+  Y.applyUpdate(candidate, update);
+  const body = candidate.getXmlFragment(artifactBodyFragmentName(ARTIFACT));
+  body.insert(body.length, [new Y.XmlElement("unsupported")]);
+  const result = {
+    update: Y.encodeStateAsUpdate(candidate),
+    bodyJson: JSON.stringify(body.toJSON()),
+  };
+  candidate.destroy();
+  return result;
+}
+
+function appendText(fragment: Y.XmlFragment, suffix: string): void {
+  const paragraph = fragment.get(0);
+  if (!(paragraph instanceof Y.XmlElement)) {
+    throw new Error("expected the seeded paragraph");
+  }
+  const text = paragraph.get(0);
+  if (!(text instanceof Y.XmlText)) {
+    throw new Error("expected the seeded paragraph text");
+  }
+  text.insert(text.length, suffix);
+}
+
+function residentFragment(rig: RecoveryRig): Y.XmlFragment {
+  const fragment = rig.handle.store.getState().getArtifactFragment(ARTIFACT);
+  if (fragment === null || fragment.doc === null) {
+    throw new Error("expected the mounted body to be resident");
+  }
+  return fragment;
+}
+
+async function editBody(rig: RecoveryRig, suffix: string): Promise<void> {
+  const fragment = residentFragment(rig);
+  const doc = fragment.doc;
+  if (doc === null) throw new Error("expected the body document");
+  doc.transact(() => appendText(fragment, suffix));
+  await rig.handle.flush();
+  await rig.handle.flush();
+}
+
+function bodyText(doc: Y.Doc): string {
+  return JSON.stringify(
+    doc.getXmlFragment(artifactBodyFragmentName(ARTIFACT)).toJSON(),
+  );
+}
+
+function completionOf(request: BodyUpdateRequest): ReplayCompletion {
+  const completion = maybeCompletionOf(request);
+  if (completion === null) {
+    throw new Error("expected a completion-bound body/update request");
+  }
+  return completion;
+}
+
+function maybeCompletionOf(
+  request: BodyUpdateRequest,
+): ReplayCompletion | null {
+  return request.completion ?? null;
+}
+
+function expectAdmission(response: unknown, kind: string): void {
+  expect(response).toHaveProperty("admission.kind", kind);
+}
+
+function writeIndexFor(rig: RecoveryRig, docGuid: string): number {
+  const index = rig.writes().findIndex((write) => write.docGuid === docGuid);
+  if (index < 0) throw new Error(`no body write for ${docGuid}`);
+  return index;
 }
 
 function createRecoveryRig(): RecoveryRig {
@@ -240,6 +382,134 @@ function createRecoveryRig(): RecoveryRig {
     writeCommand: null,
   });
 
+  // Keep the real in-process worker and bridge. Only the selected call's
+  // admission/reply boundary is stepped by the test: `runWorker` lets B
+  // accept before main observes the response, while an unstarted call can be
+  // carried past attachment replacement and admitted late.
+  const originalWorkerCall = handle.workerPort.call.bind(handle.workerPort);
+  const bodyUpdateRequests: BodyUpdateRequest[] = [];
+  let shouldHoldNextMaterialize = false;
+  let resolveHeldMaterialize: ((held: HeldBodyMaterialize) => void) | null =
+    null;
+  let shouldHoldNextBodyUpdate = false;
+  let resolveHeldBodyUpdate: ((held: HeldBodyUpdate) => void) | null = null;
+  handle.workerPort.call = async function <K extends RuntimeWorkerCallKind>(
+    kind: K,
+    request: RuntimeWorkerCallRequest<K>,
+    transfer: readonly ArrayBuffer[],
+  ): Promise<RuntimeWorkerCallResponse<K>> {
+    if (kind === "body/update") {
+      bodyUpdateRequests.push(request as BodyUpdateRequest);
+    }
+    if (kind === "body/materialize" && shouldHoldNextMaterialize) {
+      shouldHoldNextMaterialize = false;
+      const materializeRequest = request as BodyMaterializeRequest;
+      let settleForRenderer:
+        | ((response: BodyMaterializeResponse) => void)
+        | null = null;
+      const responseForRenderer = new Promise<BodyMaterializeResponse>(
+        (resolve) => {
+          settleForRenderer = resolve;
+        },
+      );
+      let workerResponse: Promise<BodyMaterializeResponse> | null = null;
+      const runWorker = (): Promise<BodyMaterializeResponse> => {
+        workerResponse ??= originalWorkerCall(
+          "body/materialize",
+          materializeRequest,
+          transfer,
+        );
+        return workerResponse;
+      };
+      const deliverResponse = (
+        response: BodyMaterializeResponse,
+      ): BodyMaterializeResponse => {
+        if (settleForRenderer === null) {
+          throw new Error("materialize renderer response was already settled");
+        }
+        settleForRenderer(response);
+        settleForRenderer = null;
+        return response;
+      };
+      const held: HeldBodyMaterialize = {
+        request: materializeRequest,
+        runWorker,
+        async deliver(): Promise<BodyMaterializeResponse> {
+          return deliverResponse(await runWorker());
+        },
+        async deliverWithUpdate(
+          update: Uint8Array,
+        ): Promise<BodyMaterializeResponse> {
+          return deliverResponse({ ...(await runWorker()), update });
+        },
+      };
+      resolveHeldMaterialize?.(held);
+      resolveHeldMaterialize = null;
+      return responseForRenderer;
+    }
+    if (kind !== "body/update" || !shouldHoldNextBodyUpdate) {
+      return originalWorkerCall(kind, request, transfer);
+    }
+    shouldHoldNextBodyUpdate = false;
+    const bodyRequest = request as BodyUpdateRequest;
+    let settleForRenderer: ((response: BodyUpdateResponse) => void) | null =
+      null;
+    let rejectForRenderer: ((error: Error) => void) | null = null;
+    const responseForRenderer = new Promise<BodyUpdateResponse>(
+      (resolve, reject) => {
+        settleForRenderer = resolve;
+        rejectForRenderer = reject;
+      },
+    );
+    let workerResponse: Promise<BodyUpdateResponse> | null = null;
+    const runWorker = (): Promise<BodyUpdateResponse> => {
+      workerResponse ??= originalWorkerCall(
+        "body/update",
+        bodyRequest,
+        transfer,
+      );
+      return workerResponse;
+    };
+    const held: HeldBodyUpdate = {
+      request: bodyRequest,
+      runWorker,
+      async deliver(): Promise<BodyUpdateResponse> {
+        const response = await runWorker();
+        if (settleForRenderer === null) {
+          throw new Error("body/update renderer response was already settled");
+        }
+        settleForRenderer(response);
+        settleForRenderer = null;
+        rejectForRenderer = null;
+        return response;
+      },
+      rejectBeforeWorker(error: Error): void {
+        if (workerResponse !== null) {
+          throw new Error("cannot reject a body/update after B received it");
+        }
+        if (rejectForRenderer === null) {
+          throw new Error("body/update renderer response was already settled");
+        }
+        rejectForRenderer(error);
+        rejectForRenderer = null;
+        settleForRenderer = null;
+      },
+      async rejectAfterWorker(error: Error): Promise<BodyUpdateResponse> {
+        const response = await runWorker();
+        if (rejectForRenderer === null) {
+          throw new Error("body/update renderer response was already settled");
+        }
+        rejectForRenderer(error);
+        rejectForRenderer = null;
+        settleForRenderer = null;
+        return response;
+      },
+    };
+    resolveHeldBodyUpdate?.(held);
+    resolveHeldBodyUpdate = null;
+    return responseForRenderer;
+  };
+
   function liveStatus(): EpicStatusStreamCallbacks {
     if (statusCallbacks === null) throw new Error("no status client");
     return statusCallbacks;
@@ -261,6 +531,29 @@ function createRecoveryRig(): RecoveryRig {
   async function settle(): Promise<void> {
     await handle.flush();
     await handle.flush();
+  }
+
+  function sendBodySeed(
+    donor: Y.Doc,
+    docGuid: string,
+    authorityEpoch: string,
+    delta: boolean,
+  ): void {
+    const common = {
+      kind: "doc",
+      hasBinaryPayload: true,
+      authorityEpoch,
+      artifactId: ARTIFACT,
+      docGuid,
+      stateVectorBase64: encodeDocStateVectorBase64(donor),
+    } as const;
+    const parsed = artifactSubscribeServerFrameSchemaV10.parse(
+      delta ? { ...common, seededFromOffer: true } : common,
+    );
+    if (parsed.kind !== "doc") {
+      throw new Error(`expected a doc frame, got ${parsed.kind}`);
+    }
+    liveBody().onDoc(parsed, Y.encodeStateAsUpdate(donor));
   }
 
   return {
@@ -361,24 +654,61 @@ function createRecoveryRig(): RecoveryRig {
       docGuid: string,
       authorityEpoch: string,
     ): Promise<void> {
-      const common = {
-        kind: "doc",
-        hasBinaryPayload: true,
-        authorityEpoch,
-        artifactId: ARTIFACT,
-        docGuid,
-        stateVectorBase64: encodeDocStateVectorBase64(donor),
-      } as const;
-      const parsed = artifactSubscribeServerFrameSchemaV10.parse(
-        docGuid === DOC_GUID ? { ...common, seededFromOffer: true } : common,
-      );
-      if (parsed.kind !== "doc") {
-        throw new Error(`expected a doc frame, got ${parsed.kind}`);
-      }
-      liveBody().onDoc(parsed, Y.encodeStateAsUpdate(donor));
+      sendBodySeed(donor, docGuid, authorityEpoch, docGuid === DOC_GUID);
+      await settle();
+    },
+    async reseedFresh(donor) {
+      sendBodySeed(donor, DOC_GUID, EPOCH, false);
       await settle();
     },
     writes: () => bodyWrites,
+    captureBodyAcknowledger() {
+      const callbacks = liveBody();
+      return async (authority) => {
+        callbacks.onDocAck(bodyAck(DOC_GUID, EPOCH, authority));
+        await settle();
+      };
+    },
+    async changePermission(role, securityEpoch) {
+      const parsed = epicStatusSubscribeServerFrameSchemaV12.parse({
+        kind: "permissionChanged",
+        hasBinaryPayload: false,
+        authorityEpoch: EPOCH,
+        securityEpoch,
+        permissionRole: role,
+      });
+      if (parsed.kind !== "permissionChanged") {
+        throw new Error("expected a permissionChanged frame");
+      }
+      liveStatus().onTransition(parsed, true);
+      await settle();
+    },
+    async restatePermission(role, securityEpoch) {
+      liveStatus().onSnapshot(
+        { ...statusSnapshot(EPOCH), permissionRole: role, securityEpoch },
+        true,
+      );
+      await settle();
+    },
+    bodyUpdateRequests: () => bodyUpdateRequests,
+    holdNextBodyMaterialize(): Promise<HeldBodyMaterialize> {
+      if (shouldHoldNextMaterialize || resolveHeldMaterialize !== null) {
+        throw new Error("a materialize hold is already armed");
+      }
+      shouldHoldNextMaterialize = true;
+      return new Promise((resolve) => {
+        resolveHeldMaterialize = resolve;
+      });
+    },
+    holdNextBodyUpdate(): Promise<HeldBodyUpdate> {
+      if (shouldHoldNextBodyUpdate || resolveHeldBodyUpdate !== null) {
+        throw new Error("a body/update hold is already armed");
+      }
+      shouldHoldNextBodyUpdate = true;
+      return new Promise((resolve) => {
+        resolveHeldBodyUpdate = resolve;
+      });
+    },
     async applyAndAcknowledgeWrite(
       writeIndex: number,
       docGuid: string,
@@ -390,21 +720,10 @@ function createRecoveryRig(): RecoveryRig {
         throw new Error(`no body write at index ${writeIndex} to acknowledge`);
       }
       Y.applyUpdate(authority, write.update);
-      const coverageStateVectorBase64 = encodeDocStateVectorBase64(authority);
-      const parsed = artifactSubscribeServerFrameSchemaV10.parse({
-        kind: "docAck",
-        hasBinaryPayload: false,
-        authorityEpoch,
-        artifactId: ARTIFACT,
-        docGuid,
-        coverageStateVectorBase64,
-      });
-      if (parsed.kind !== "docAck") {
-        throw new Error(`expected a docAck frame, got ${parsed.kind}`);
-      }
-      liveBody().onDocAck(parsed);
+      const ack = bodyAck(docGuid, authorityEpoch, authority);
+      liveBody().onDocAck(ack);
       await settle();
-      return coverageStateVectorBase64;
+      return ack.coverageStateVectorBase64;
     },
     async dropRoom(): Promise<void> {
       const parsed = artifactSubscribeServerFrameSchemaV10.parse({
@@ -429,6 +748,31 @@ function createRecoveryRig(): RecoveryRig {
     closeCount: () => closes,
     subscriptionIsOpen: () => subscribes > 0 && closes < subscribes,
   };
+}
+
+async function changeBodyText(
+  rig: RecoveryRig,
+  change: (text: Y.XmlText) => void,
+): Promise<void> {
+  const fragment = rig.handle.store.getState().getArtifactFragment(ARTIFACT);
+  const paragraph = fragment?.get(0);
+  const text = paragraph instanceof Y.XmlElement ? paragraph.get(0) : null;
+  if (!(text instanceof Y.XmlText))
+    throw new Error("expected a live body text");
+  change(text);
+  await rig.handle.flush();
+  await rig.handle.flush();
+}
+
+function applyFirstWriteWithoutAcknowledging(
+  rig: RecoveryRig,
+  authority: Y.Doc,
+): void {
+  const first = rig.writes().at(0);
+  if (first === undefined)
+    throw new Error("expected an outstanding body write");
+  expect(first.docGuid).toBe(DOC_GUID);
+  Y.applyUpdate(authority, first.update);
 }
 
 describe("a body whose room leaves ready while a lease is still held", () => {
@@ -581,6 +925,130 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     expect(rig.handle.store.getState().isDirty).toBe(false);
     expect(rig.handle.isClean()).toBe(true);
     tile.release();
+  });
+
+  it("fences a late same-GUID ACK on discard and restores the lane for both holders", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch();
+    const firstTile = await rig.mountTile();
+    const secondTile = await rig.mountTile();
+    const authority = await rig.seed("abcd");
+    try {
+      const oldAcknowledge = rig.captureBodyAcknowledger();
+      await changeBodyText(rig, (text) =>
+        text.insert(text.length, " old write"),
+      );
+      expect(rig.writes()).toHaveLength(1);
+      applyFirstWriteWithoutAcknowledging(rig, authority);
+
+      rig.handle.store.getState().discardUnsyncedEdits();
+      await rig.handle.flush();
+      await rig.handle.flush();
+      expect(rig.closeCount()).toBe(1);
+      expect(rig.subscriptionCount()).toBe(2);
+      await rig.recoverBodyTransport();
+      await rig.reseedFresh(authority);
+      firstTile.release();
+      expect(rig.subscriptionIsOpen()).toBe(true);
+
+      await changeBodyText(rig, (text) => text.delete(0, 1));
+      const second = rig.writes().at(1);
+      if (second === undefined) throw new Error("expected the successor write");
+      expect(second.docGuid).toBe(DOC_GUID);
+      expect(Y.parseUpdateMeta(second.update).to.size).toBe(0);
+      const oldCoverage = encodeDocStateVectorBase64(authority);
+      await oldAcknowledge(authority);
+      expect(rig.handle.store.getState().isDirty).toBe(true);
+      const currentCoverage = await rig.applyAndAcknowledgeWrite(
+        1,
+        DOC_GUID,
+        authority,
+        EPOCH,
+      );
+      expect(currentCoverage).toBe(oldCoverage);
+      expect(
+        authority.getXmlFragment(artifactBodyFragmentName(ARTIFACT)).toJSON(),
+      ).toContain("bcd old write");
+      expect(rig.handle.store.getState().isDirty).toBe(false);
+
+      rig.handle.store.getState().discardUnsyncedEdits();
+      await rig.handle.flush();
+      expect(rig.subscriptionCount()).toBe(2);
+    } finally {
+      firstTile.release();
+      secondTile.release();
+      authority.destroy();
+    }
+  });
+
+  it.each([1, 2])(
+    "keeps the abandoned lane closed until a writable regrant at security epoch %s",
+    async (securityEpoch) => {
+      const rig = rigUnderTest();
+      await rig.announceEpoch();
+      const tile = await rig.mountTile();
+      const authority = await rig.seed("abcd");
+      try {
+        const oldAcknowledge = rig.captureBodyAcknowledger();
+        await changeBodyText(rig, (text) =>
+          text.insert(text.length, " old write"),
+        );
+        expect(rig.writes()).toHaveLength(1);
+        applyFirstWriteWithoutAcknowledging(rig, authority);
+
+        await rig.changePermission(null, securityEpoch);
+        expect(rig.subscriptionIsOpen()).toBe(false);
+        expect(rig.subscriptionCount()).toBe(1);
+        rig.handle.store.getState().retryArtifactBody(ARTIFACT);
+        await rig.handle.flush();
+        await rig.restatePermission(null, securityEpoch);
+        expect(rig.subscriptionCount()).toBe(1);
+        expect(rig.writes()).toHaveLength(1);
+
+        if (securityEpoch === 1)
+          await rig.changePermission("editor", securityEpoch);
+        else await rig.restatePermission("editor", securityEpoch);
+        expect(rig.subscriptionCount()).toBe(2);
+        await rig.recoverBodyTransport();
+        await rig.reseedFresh(authority);
+        await changeBodyText(rig, (text) => text.delete(0, 1));
+        expect(rig.writes()).toHaveLength(2);
+        const successor = rig.writes().at(1);
+        if (successor === undefined)
+          throw new Error("expected the successor write");
+        expect(Y.parseUpdateMeta(successor.update).to.size).toBe(0);
+        await oldAcknowledge(authority);
+        expect(rig.handle.store.getState().isDirty).toBe(true);
+        await rig.applyAndAcknowledgeWrite(1, DOC_GUID, authority, EPOCH);
+        expect(rig.handle.store.getState().isDirty).toBe(false);
+      } finally {
+        tile.release();
+        authority.destroy();
+      }
+    },
+  );
+
+  it("does not reopen a held lane when discard clears only queued writes", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+    const authority = await rig.seed("base");
+    try {
+      await rig.holdBodyTransport();
+      await changeBodyText(rig, (text) => text.insert(text.length, " queued"));
+      expect(rig.writes()).toHaveLength(0);
+      expect(rig.handle.store.getState().isDirty).toBe(true);
+      rig.handle.store.getState().discardUnsyncedEdits();
+      await rig.handle.flush();
+      await rig.continueBodyTransport();
+      expect(rig.subscriptionCount()).toBe(1);
+      expect(rig.closeCount()).toBe(0);
+      expect(rig.writes()).toHaveLength(0);
+      expect(rig.handle.store.getState().isDirty).toBe(false);
+    } finally {
+      tile.release();
+      authority.destroy();
+    }
   });
 
   it("keeps a delete-only replay dirty until the matching second coverage ack", async () => {
@@ -795,6 +1263,376 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     tile.release();
   });
 
+  it("keeps A's cut on C when a late zero-byte B completion is superseded", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+    await rig.seed("base");
+    await rig.disconnect();
+    await editBody(rig, " owed-A");
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+    expect(rig.writes()).toHaveLength(0);
+
+    await rig.recoverRecords(RESTARTED_EPOCH, "authorityEpochChanged");
+    await rig.recoverBodyTransport();
+    const bCallReady = rig.holdNextBodyUpdate();
+    await rig.reseed(bodyDocument("base owed-A"), "guid-b", RESTARTED_EPOCH);
+    const bCall = await bCallReady;
+    const bCompletion = completionOf(bCall.request);
+    expect(bCall.request.update).toHaveLength(0);
+    expect(bCompletion.placement.kind).toBe("equal");
+    expect(bCompletion.target.docGuid).toBe("guid-b");
+
+    const cAuthority = bodyDocument("base");
+    const cCallReady = rig.holdNextBodyUpdate();
+    await rig.reseed(cAuthority, "guid-c", RESTARTED_EPOCH);
+    const cCall = await cCallReady;
+    const cCompletion = completionOf(cCall.request);
+    expect(cCompletion.placement.kind).toBe("write");
+    expect(cCompletion.target.docGuid).toBe("guid-c");
+    expect(cCompletion.target.attachment).not.toBe(
+      bCompletion.target.attachment,
+    );
+    expect(cCompletion.sources.map((source) => source.cutId)).toContain(
+      bCompletion.sources[0]?.cutId,
+    );
+
+    expectAdmission(await cCall.deliver(), "worker-owned");
+    expect(rig.writes()).toHaveLength(1);
+    expect(rig.writes()[0]?.docGuid).toBe("guid-c");
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+
+    // B's equality proof is admitted only after C owns the current target.
+    expectAdmission(await bCall.deliver(), "refused");
+    await rig.handle.flush();
+    await rig.handle.flush();
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+
+    await rig.applyAndAcknowledgeWrite(
+      writeIndexFor(rig, "guid-c"),
+      "guid-c",
+      cAuthority,
+      RESTARTED_EPOCH,
+    );
+    expect(bodyText(cAuthority).split("owed-A")).toHaveLength(2);
+    expect(rig.handle.store.getState().isDirty).toBe(false);
+    tile.release();
+  });
+
+  it("replays B's nonzero cut and later B edit on C in authored order", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+    await rig.seed("base");
+    await rig.disconnect();
+    await editBody(rig, " owed-A");
+    await rig.recoverRecords(RESTARTED_EPOCH, "authorityEpochChanged");
+    await rig.recoverBodyTransport();
+
+    const bAuthority = bodyDocument("base");
+    const bCallReady = rig.holdNextBodyUpdate();
+    await rig.reseed(bAuthority, "guid-b", RESTARTED_EPOCH);
+    const bCall = await bCallReady;
+    const bCompletion = completionOf(bCall.request);
+    expect(bCall.request.update.byteLength).toBeGreaterThan(0);
+    expect(bCompletion.placement.kind).toBe("write");
+    expect(bCompletion.target.docGuid).toBe("guid-b");
+    expectAdmission(await bCall.runWorker(), "worker-owned");
+
+    await editBody(rig, " edit-B");
+    expect(rig.writes().some((write) => write.docGuid === "guid-b")).toBe(true);
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+
+    const cAuthority = bodyDocument("base");
+    const cCallReady = rig.holdNextBodyUpdate();
+    await rig.reseed(cAuthority, "guid-c", RESTARTED_EPOCH);
+    const cCall = await cCallReady;
+    const cCompletion = completionOf(cCall.request);
+    expect(cCompletion.placement.kind).toBe("write");
+    expect(cCompletion.target.docGuid).toBe("guid-c");
+    expect(cCompletion.target.attachment).not.toBe(
+      bCompletion.target.attachment,
+    );
+    expect(cCompletion.sources.map((source) => source.cutId)).toContain(
+      bCompletion.sources[0]?.cutId,
+    );
+    expectAdmission(await cCall.deliver(), "worker-owned");
+
+    // The old B completion and its host ACK arrive after C is installed. They
+    // cannot retire C's copy of either local edit.
+    expectAdmission(await bCall.deliver(), "worker-owned");
+    const bWriteIndexes = rig
+      .writes()
+      .flatMap((write, index) => (write.docGuid === "guid-b" ? [index] : []));
+    expect(bWriteIndexes.length).toBeGreaterThan(0);
+    for (const index of bWriteIndexes) {
+      await rig.applyAndAcknowledgeWrite(
+        index,
+        "guid-b",
+        bAuthority,
+        RESTARTED_EPOCH,
+      );
+    }
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+
+    await rig.applyAndAcknowledgeWrite(
+      writeIndexFor(rig, "guid-c"),
+      "guid-c",
+      cAuthority,
+      RESTARTED_EPOCH,
+    );
+    expect(bodyText(cAuthority)).toContain("base owed-A edit-B");
+    expect(rig.handle.store.getState().isDirty).toBe(false);
+    tile.release();
+  });
+
+  it("keeps a visible B cut owed while its host batch is unconfirmed", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+    await rig.seed("base");
+    const aCallReady = rig.holdNextBodyUpdate();
+    await editBody(rig, " owed-A");
+    const aRequest = rig.bodyUpdateRequests().at(0);
+    if (aRequest === undefined) throw new Error("expected A's worker update");
+    const aCall = await aCallReady;
+    expect(aCall.request.update.byteLength).toBeGreaterThan(0);
+    aCall.rejectBeforeWorker(new Error("hold A bytes in the renderer"));
+    await rig.handle.flush();
+    await rig.handle.flush();
+    expect(rig.writes()).toHaveLength(0);
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+
+    // B loses its resident doc but keeps A's unconfirmed host batch. The new
+    // materialize establishes its worker hold while the renderer reply is
+    // parked. A scoped ordinary B update then reaches the pending attempt as
+    // target body traffic before A stages its equality completion.
+    const priorFragment = residentFragment(rig);
+    const priorDoc = priorFragment.doc;
+    if (priorDoc === null) throw new Error("expected A's displayed document");
+    await rig.dropRoom();
+    expect(rig.handle.store.getState().getArtifactFragment(ARTIFACT)).toBe(
+      priorFragment,
+    );
+    expect(bodyText(priorDoc)).toContain("owed-A");
+    const materializeReady = rig.holdNextBodyMaterialize();
+    const bAuthority = await rig.seed("base");
+    const materialize = await materializeReady;
+    const bGrant = await materialize.runWorker();
+    if (
+      bGrant.docKey === null ||
+      bGrant.docGuid === null ||
+      bGrant.update === null ||
+      bGrant.hold === undefined ||
+      bGrant.attachment === undefined ||
+      materialize.request.binding === undefined
+    ) {
+      throw new Error("expected B's scoped body materialize grant");
+    }
+
+    const bReplica = new Y.Doc();
+    Y.applyUpdate(bReplica, bGrant.update);
+    expect(bodyText(bReplica)).not.toContain("owed-A");
+    const bFragment = bReplica.getXmlFragment(
+      artifactBodyFragmentName(ARTIFACT),
+    );
+    const beforeBEdit = Y.encodeStateVector(bReplica);
+    bReplica.transact(() => appendText(bFragment, " owed-A"));
+    expect(bodyText(bReplica).split("owed-A")).toHaveLength(2);
+    const bEdit = Y.encodeStateAsUpdate(bReplica, beforeBEdit);
+    const bLocalSequence =
+      Math.max(
+        ...rig.bodyUpdateRequests().map((request) => request.localSequence),
+      ) + 1;
+    const bAdmission = await rig.handle.workerPort.call(
+      "body/update",
+      {
+        docKey: bGrant.docKey,
+        docGuid: bGrant.docGuid,
+        localSequence: bLocalSequence,
+        update: bEdit,
+        binding: materialize.request.binding,
+        attachment: bGrant.attachment,
+      },
+      [],
+    );
+    expectAdmission(bAdmission, "worker-owned");
+    expect(rig.writes()).toHaveLength(1);
+    await rig.handle.flush();
+    await rig.handle.flush();
+
+    const bCompletionReady = rig.holdNextBodyUpdate();
+    await materialize.deliver();
+    await rig.handle.flush();
+    await rig.handle.flush();
+    const bCompletionCall = await bCompletionReady;
+    const bCompletion = completionOf(bCompletionCall.request);
+    expect(bCompletion.placement.kind).toBe("equal");
+    expect(bCompletion.target.docGuid).toBe(bGrant.docGuid);
+    expect(bCompletion.rendererSequences).toContain(aRequest.localSequence);
+    expect(bCompletionCall.request.update).toHaveLength(0);
+    expectAdmission(await bCompletionCall.deliver(), "worker-owned");
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+    expect(rig.handle.isClean()).toBe(false);
+
+    // Only exact host coverage of B's pending batch retires the equality cut.
+    // The zero-byte B completion above is not itself a coverage proof.
+    const pendingBIndex = writeIndexFor(rig, bGrant.docGuid);
+    await rig.applyAndAcknowledgeWrite(
+      pendingBIndex,
+      bGrant.docGuid,
+      bAuthority,
+      EPOCH,
+    );
+    expect(bodyText(bAuthority).split("owed-A")).toHaveLength(2);
+    expect(rig.handle.store.getState().isDirty).toBe(false);
+    tile.release();
+  });
+
+  it("does not replay A on C after B is accepted before its delayed main reply", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+    await rig.seed("base");
+    await rig.disconnect();
+    await editBody(rig, " owed-A");
+    await rig.recoverRecords(RESTARTED_EPOCH, "authorityEpochChanged");
+    await rig.recoverBodyTransport();
+
+    const bCallReady = rig.holdNextBodyUpdate();
+    await rig.reseed(bodyDocument("base owed-A"), "guid-b", RESTARTED_EPOCH);
+    const bCall = await bCallReady;
+    const bCompletion = completionOf(bCall.request);
+    expect(bCall.request.update).toHaveLength(0);
+    expect(bCompletion.placement.kind).toBe("equal");
+    const coveredCutIds = new Set(
+      bCompletion.sources.map((source) => source.cutId),
+    );
+    const coveredRendererSequences = new Set(bCompletion.rendererSequences);
+    expect(coveredCutIds.size).toBeGreaterThan(0);
+    const bResponse = await bCall.runWorker();
+    expectAdmission(bResponse, "authority-covered");
+    await rig.handle.flush();
+
+    // B's exact covered proof has reached the worker before C, but the
+    // renderer-side completion remains parked until after C is materialized.
+    const requestsBeforeC = rig.bodyUpdateRequests().length;
+    const cAuthority = bodyDocument("base owed-A");
+    await rig.reseed(cAuthority, "guid-c", RESTARTED_EPOCH);
+    expect(bodyText(cAuthority).split("owed-A")).toHaveLength(2);
+    const cRequests = rig.bodyUpdateRequests().slice(requestsBeforeC);
+    for (const request of cRequests) {
+      const completion = maybeCompletionOf(request);
+      if (completion === null) continue;
+      expect(
+        completion.sources.some((source) => coveredCutIds.has(source.cutId)),
+      ).toBe(false);
+      expect(
+        completion.rendererSequences.some((sequence) =>
+          coveredRendererSequences.has(sequence),
+        ),
+      ).toBe(false);
+    }
+
+    expectAdmission(await bCall.deliver(), "authority-covered");
+    await rig.handle.flush();
+    await rig.handle.flush();
+    expect(rig.writes().some((write) => write.docGuid === "guid-c")).toBe(
+      false,
+    );
+    expect(bodyText(cAuthority).split("owed-A")).toHaveLength(2);
+    expect(rig.handle.store.getState().isDirty).toBe(false);
+    tile.release();
+  });
+
+  it("settles a lost accepted B completion from C's materialize evidence", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+    await rig.seed("base");
+
+    // A's bytes exist only in the renderer. Refuse the first update before
+    // the actual worker sees it, leaving B to prove the text is already in
+    // its authority seed.
+    const aCallReady = rig.holdNextBodyUpdate();
+    await editBody(rig, " owed-A");
+    const aCall = await aCallReady;
+    const aSequence = aCall.request.localSequence;
+    expect(aCall.request.update.byteLength).toBeGreaterThan(0);
+    aCall.rejectBeforeWorker(new Error("A update stayed renderer-only"));
+    await rig.handle.flush();
+    await rig.handle.flush();
+    expect(rig.writes()).toHaveLength(0);
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+
+    await rig.disconnect();
+    await rig.recoverRecords(RESTARTED_EPOCH, "authorityEpochChanged");
+    await rig.recoverBodyTransport();
+
+    const bCallReady = rig.holdNextBodyUpdate();
+    await rig.reseed(bodyDocument("base owed-A"), "guid-b", RESTARTED_EPOCH);
+    const bCall = await bCallReady;
+    const bCompletion = completionOf(bCall.request);
+    expect(bCall.request.update).toHaveLength(0);
+    expect(bCompletion.placement.kind).toBe("equal");
+    expect(bCompletion.rendererSequences).toContain(aSequence);
+    const aCutIds = new Set(bCompletion.sources.map((source) => source.cutId));
+
+    // B accepts the exact zero-byte coverage, but the caller loses its reply.
+    // Replace B immediately, before a retry can carry A's renderer-only bytes.
+    expectAdmission(
+      await bCall.rejectAfterWorker(
+        new Error("B response lost after acceptance"),
+      ),
+      "authority-covered",
+    );
+    const bodyUpdatesAtB = rig.bodyUpdateRequests().length;
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+
+    const cAuthority = bodyDocument("base owed-A");
+    const cMaterializeReady = rig.holdNextBodyMaterialize();
+    const cSeed = rig.reseed(cAuthority, "guid-c", RESTARTED_EPOCH);
+    const cMaterialize = await cMaterializeReady;
+    expect(cMaterialize.request).toHaveProperty(
+      "pendingCompletionIds",
+      expect.arrayContaining([bCompletion.id]),
+    );
+
+    const cResponse = await cMaterialize.runWorker();
+    const settledB = cResponse.settledCompletions?.find(
+      (completion) => completion.id === bCompletion.id,
+    );
+    expect(settledB).toBeDefined();
+    expect(settledB?.admission.kind).toBe("authority-covered");
+    await cMaterialize.deliver();
+    await cSeed;
+
+    const installed = residentFragment(rig).doc;
+    if (installed === null)
+      throw new Error("expected C's body to be installed");
+    expect(bodyText(installed)).toContain("base owed-A");
+    expect(bodyText(cAuthority).split("owed-A")).toHaveLength(2);
+    const updatesAfterB = rig.bodyUpdateRequests().slice(bodyUpdatesAtB);
+    expect(
+      updatesAfterB.every((request) => {
+        const completion = maybeCompletionOf(request);
+        return (
+          request.update.byteLength === 0 &&
+          completion !== null &&
+          completion.id !== bCompletion.id &&
+          !completion.rendererSequences.includes(aSequence) &&
+          !completion.sources.some((source) => aCutIds.has(source.cutId))
+        );
+      }),
+    ).toBe(true);
+    expect(rig.writes().some((write) => write.docGuid === "guid-c")).toBe(
+      false,
+    );
+    expect(rig.handle.store.getState().isDirty).toBe(false);
+    expect(rig.handle.isClean()).toBe(true);
+    tile.release();
+  });
+
   it("retains an offline edit across a retryable bodyUnavailable before the same-GUID reseed", async () => {
     const rig = rigUnderTest();
     await rig.announceEpoch();
@@ -868,6 +1706,100 @@ describe("a body whose room leaves ready while a lease is still held", () => {
 
     expect(rig.subscriptionIsOpen()).toBe(false);
     expect(rig.closeCount()).toBe(1);
+  });
+
+  it("refuses repairing same-GUID bytes while the worker owes an admitted edit", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+    const authority = await rig.seed("base");
+    const oldFragment = residentFragment(rig);
+    const oldDoc = oldFragment.doc;
+    if (oldDoc === null) throw new Error("expected the old body document");
+
+    const updateReady = rig.holdNextBodyUpdate();
+    const edit = editBody(rig, " worker-owned");
+    const update = await updateReady;
+    const admission = await update.runWorker();
+    expectAdmission(admission, "worker-owned");
+    expect(admission).toHaveProperty("admission.dirtyRevision");
+    await update.deliver();
+    await edit;
+    await rig.handle.flush();
+    await rig.handle.flush();
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+    expect(rig.writes()).toHaveLength(1);
+
+    await rig.disconnect();
+    await rig.recoverRecords(RESTARTED_EPOCH, "authorityEpochChanged");
+    await rig.recoverBodyTransport();
+
+    const materializeReady = rig.holdNextBodyMaterialize();
+    const targetSeed = rig.reseed(authority, DOC_GUID, RESTARTED_EPOCH);
+    const materialize = await materializeReady;
+    const actualResponse = await materialize.runWorker();
+    expect(actualResponse).toHaveProperty("workerOwesBodyWork", true);
+    expect(actualResponse.replay).toBeUndefined();
+    expect(actualResponse.sources ?? []).toEqual([]);
+    expect(actualResponse.docGuid).toBe(DOC_GUID);
+    if (actualResponse.update === null) {
+      throw new Error("expected worker materialize bytes");
+    }
+    const repairingCandidate = appendUnsupportedXmlElement(
+      authority,
+      actualResponse.update,
+    );
+    expect(repairingCandidate.bodyJson).toContain("worker-owned");
+    expect(repairingCandidate.bodyJson).toContain("unsupported");
+
+    const writesBeforeRefusal = rig.writes().length;
+    await materialize.deliverWithUpdate(repairingCandidate.update);
+    await targetSeed;
+
+    expect(rig.handle.store.getState().getArtifactFragment(ARTIFACT)).toBe(
+      oldFragment,
+    );
+    expect(bodyText(oldDoc)).toContain("worker-owned");
+    expect(bodyText(oldDoc)).not.toContain("unsupported");
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+    expect(rig.writes()).toHaveLength(writesBeforeRefusal);
+    tile.release();
+
+    const cleanRig = rigUnderTest();
+    await cleanRig.announceEpoch();
+    const cleanTile = await cleanRig.mountTile();
+    await cleanRig.reseedFresh(authority);
+    const cleanOldFragment = residentFragment(cleanRig);
+    const cleanOldDoc = cleanOldFragment.doc;
+    if (cleanOldDoc === null)
+      throw new Error("expected the clean body's original document");
+    const cleanBodyBefore = bodyText(cleanOldDoc);
+    expect(cleanRig.handle.store.getState().isDirty).toBe(false);
+    expect(cleanRig.writes()).toHaveLength(0);
+    await cleanRig.disconnect();
+    await cleanRig.recoverRecords(RESTARTED_EPOCH, "authorityEpochChanged");
+    await cleanRig.recoverBodyTransport();
+
+    const cleanMaterializeReady = cleanRig.holdNextBodyMaterialize();
+    const cleanSeed = cleanRig.reseed(authority, DOC_GUID, RESTARTED_EPOCH);
+    const cleanMaterialize = await cleanMaterializeReady;
+    const cleanResponse = await cleanMaterialize.runWorker();
+    expect(cleanResponse.workerOwesBodyWork).toBeUndefined();
+    expect(cleanResponse.replay).toBeUndefined();
+    expect(cleanResponse.sources ?? []).toEqual([]);
+    await cleanMaterialize.deliverWithUpdate(repairingCandidate.update);
+    await cleanSeed;
+
+    const cleanInstalled = residentFragment(cleanRig);
+    const cleanInstalledDoc = cleanInstalled.doc;
+    if (cleanInstalledDoc === null)
+      throw new Error("expected the clean body to remain resident");
+    expect(bodyText(cleanInstalledDoc)).not.toBe(cleanBodyBefore);
+    expect(bodyText(cleanInstalledDoc)).toBe(repairingCandidate.bodyJson);
+    expect(cleanInstalled.toJSON()).toContain("unsupported");
+    expect(cleanRig.handle.store.getState().isDirty).toBe(false);
+    expect(cleanRig.writes()).toHaveLength(0);
+    cleanTile.release();
   });
 
   it("a last release must not drop the worker's demand while another acquire is still resolving it", async () => {

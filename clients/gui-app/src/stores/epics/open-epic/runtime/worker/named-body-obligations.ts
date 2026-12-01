@@ -1,0 +1,1250 @@
+import type {
+  RuntimeScheduler,
+  RuntimeTimer,
+} from "@traycer-clients/shared/replica-runtime";
+import type {
+  Admission,
+  BodyTarget,
+  BodyCutCoverage,
+  AttachmentId,
+  CompletionId,
+  HoldId,
+  ReplayCompletion,
+  RuntimeWorkerCallResponse,
+  WriteBinding,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ArtifactBodyGrant,
+  ArtifactBodyRetention,
+  HotBodyBudget,
+  MainThreadBodyDocs,
+} from "./artifact-body-lease-bridge";
+import { bodyOwesWork, type BodyWorkHolders } from "../body-work-custody";
+import type { MainThreadBodyDocStore } from "./main-thread-body-docs";
+import {
+  captureRendererBodyCut,
+  readArchivedRendererSequences,
+  type RendererBodyBasis,
+  type RendererBodyCutEvent,
+  type RendererBodyCutRef,
+  type RendererBodyCutState,
+} from "./renderer-body-cut";
+
+export type BodyProof = Pick<BodyTarget, "attachment" | "docGuid">;
+
+export interface OwedRendererEdit {
+  readonly source: BodyProof;
+  readonly sequence: number;
+  readonly update: Uint8Array;
+}
+
+export interface StagedBodySettlement {
+  readonly update: Uint8Array;
+  readonly completion: ReplayCompletion;
+}
+
+type AcceptedAdmission = Exclude<Admission, { kind: "refused" }>;
+type Materialize = RuntimeWorkerCallResponse<"body/materialize"> & {
+  readonly settledCompletions?: readonly Readonly<{
+    id: CompletionId;
+    admission: AcceptedAdmission;
+  }>[];
+};
+
+type Frame = {
+  readonly source: BodyProof;
+  readonly kind: "update" | "awareness";
+  readonly bytes: Uint8Array;
+};
+
+interface Attempt {
+  readonly binding: WriteBinding;
+  readonly demandContinuity: object;
+  readonly proof: BodyProof | null;
+  readonly cursor: number;
+  readonly frames: Frame[];
+  completionIds: readonly CompletionId[];
+  deferredSeed: Materialize | null;
+}
+
+interface RendererPlacement {
+  readonly target: BodyTarget;
+  readonly cutSequences: ReadonlySet<number>;
+}
+
+interface PendingSettlement extends RendererPlacement {
+  readonly staged: StagedBodySettlement;
+  readonly sequence: number;
+  dirtyRevision: number | null;
+  cursor: number;
+  sending: boolean;
+  awaitingSubmission: boolean;
+}
+
+interface RendererEdit extends OwedRendererEdit {
+  readonly cut: RendererBodyCutRef | undefined;
+  readonly releaseCut: (() => void) | undefined;
+  inFlight: boolean;
+  workerAttachment: AttachmentId | null;
+  dirtyRevision: number | null;
+}
+
+type BindingEnd = "replace" | "revoke" | "dispose";
+
+interface Room {
+  readonly key: string;
+  readonly holders: Set<symbol>;
+  readonly edits: Map<number, RendererEdit>;
+  readonly submissions: Map<CompletionId, RendererPlacement>;
+  readonly acquires: Set<
+    (grant: "granted" | "awaiting-seed" | "unavailable") => void
+  >;
+  desired: BodyProof | null;
+  displayed: BodyTarget | null;
+  hold: HoldId | null;
+  adoptedHold: HoldId | null;
+  ending: HoldId | null;
+  attempt: Attempt | null;
+  pending: PendingSettlement | null;
+  installing: RendererPlacement | null;
+  transferRevision: number | null;
+  cursor: number;
+  attempted: number;
+  rank: number;
+  linger: RuntimeTimer | null;
+}
+
+type InstallSeed = NonNullable<Materialize["update"]>;
+
+interface Options {
+  readonly docs: MainThreadBodyDocs &
+    Pick<MainThreadBodyDocStore, "applyRemote" | "settleCutBasis">;
+  readonly budget: HotBodyBudget;
+  readonly scheduler: RuntimeScheduler;
+  readonly lingerMs: number;
+  readonly maxHotDocs: number;
+  readonly readCarryWork: (
+    key: string,
+  ) => Pick<BodyWorkHolders, "incomingCarry" | "outgoingCarry">;
+  readonly needsCarryInstall?: (key: string) => boolean;
+  readonly retainsProgressDemand?: (key: string) => boolean;
+  readonly beforeInstall: () => Promise<void> | null;
+  readonly readProof: (key: string) => BodyProof | null;
+  readonly isRoomUnavailable: (key: string) => boolean;
+  readonly materialize: (input: {
+    readonly key: string;
+    readonly binding: WriteBinding;
+    readonly previousHold: HoldId | null;
+    readonly sourceGuid: string | null;
+    readonly completionIds: readonly CompletionId[];
+  }) => Promise<Materialize>;
+  readonly endGrant: (
+    key: string,
+    binding: WriteBinding,
+    hold: HoldId,
+    displayed: BodyTarget | null,
+  ) => Promise<boolean>;
+  readonly send: (input: {
+    readonly key: string;
+    readonly binding: WriteBinding;
+    readonly target: BodyTarget;
+    readonly edit: { readonly sequence: number; readonly update: Uint8Array };
+    readonly completion: ReplayCompletion | undefined;
+  }) => Promise<Admission>;
+  readonly install: (input: {
+    readonly key: string;
+    readonly target: BodyTarget;
+    readonly seed: Materialize & { readonly update: InstallSeed };
+    readonly remoteUpdates: readonly Uint8Array[];
+    readonly edits: readonly OwedRendererEdit[];
+    readonly previous: StagedBodySettlement | null;
+    readonly owesBodyWork: boolean;
+  }) => StagedBodySettlement | null;
+  readonly nextSequence: () => number;
+  readonly onDirtyChange: () => void;
+  readonly reportEditFailure: (key: string, error: unknown) => void;
+  readonly reportFailure: (key: string, error: unknown) => void;
+}
+
+function sameProof(left: BodyProof | null, right: BodyProof | null): boolean {
+  return (
+    left === right ||
+    (left !== null &&
+      right !== null &&
+      left.attachment === right.attachment &&
+      left.docGuid === right.docGuid)
+  );
+}
+
+function usableDisplay(room: Room): BodyTarget | null {
+  const display = room.displayed;
+  return display !== null &&
+    display.hold === room.hold &&
+    room.ending === null &&
+    sameProof(display, room.desired)
+    ? display
+    : null;
+}
+
+function hasUnadmittedEdits(room: Room): boolean {
+  for (const edit of room.edits.values()) {
+    if (edit.dirtyRevision === null) return true;
+  }
+  return false;
+}
+
+/** Custody and grant lifetime for named bodies, keyed by canonical artifact ID. */
+export function createNamedBodyObligations(options: Options) {
+  const rooms = new Map<string, Room>();
+  const cutObservers = new Set<(event: RendererBodyCutEvent) => void>();
+  const progressListeners = new Map<string, Set<() => void>>();
+  const bindingListeners = new Set<() => void>();
+  let binding: WriteBinding = crypto.randomUUID();
+  let demandContinuity = {};
+  let appliedDirtyRevision = -1;
+  let rank = 0;
+  let active = true;
+  let attached = true;
+  let workerAlive = true;
+
+  function publishRoomProgress(key: string): void {
+    for (const listener of progressListeners.get(key) ?? []) listener();
+  }
+
+  function publishBindingProgress(): void {
+    for (const listener of bindingListeners) listener();
+  }
+
+  function hasOwedWork(room: Room, seed: Materialize | undefined): boolean {
+    return bodyOwesWork({
+      rendererTail: room.edits.size > 0,
+      rendererReplay: room.pending !== null,
+      rendererTransfer: room.transferRevision !== null,
+      archivedSource: (seed?.sources?.length ?? 0) > 0,
+      workerReadCut: seed?.workerOwesBodyWork === true,
+      ...options.readCarryWork(room.key),
+    });
+  }
+
+  function canEnd(room: Room): boolean {
+    return (
+      room.holders.size === 0 &&
+      room.hold !== null &&
+      room.ending === null &&
+      room.attempt === null &&
+      !hasOwedWork(room, undefined)
+    );
+  }
+
+  function canEvict(room: Room): boolean {
+    return (
+      canEnd(room) &&
+      room.displayed?.hold === room.hold &&
+      sameProof(room.displayed, room.desired)
+    );
+  }
+
+  function roomIsCurrent(room: Room, expected: WriteBinding): boolean {
+    return active && expected === binding && rooms.get(room.key) === room;
+  }
+
+  function cancelLinger(room: Room): void {
+    room.linger?.cancel();
+    room.linger = null;
+  }
+
+  function dropDisplay(room: Room): void {
+    if (room.displayed === null) return;
+    room.displayed = null;
+    room.adoptedHold = null;
+    options.budget.settleCold(room.key, 0);
+    options.docs.drop(room.key);
+  }
+
+  function removeEmpty(room: Room): void {
+    if (
+      room.holders.size > 0 ||
+      room.hold !== null ||
+      room.attempt !== null ||
+      room.ending !== null ||
+      hasOwedWork(room, undefined)
+    )
+      return;
+    cancelLinger(room);
+    rooms.delete(room.key);
+    dropDisplay(room);
+  }
+
+  function endGrant(room: Room): void {
+    const hold = room.hold;
+    if (!active || !attached || !canEnd(room) || hold === null) return;
+    cancelLinger(room);
+    const display = canEvict(room) ? room.displayed : null;
+    room.ending = hold;
+    const expected = binding;
+    void options
+      .endGrant(room.key, expected, hold, display)
+      .then((released) => {
+        if (!roomIsCurrent(room, expected) || room.ending !== hold) return;
+        room.ending = null;
+        if (!released || room.hold !== hold) return;
+        room.hold = null;
+        // A newer acquire may still be installing. Keep its old display
+        // available until that exact acquire decides what to install.
+        if (hasOwedWork(room, undefined)) {
+          room.cursor += 1;
+          drive(room);
+        } else if (room.holders.size === 0 && room.attempt === null) {
+          dropDisplay(room);
+        }
+        removeEmpty(room);
+      })
+      .catch((error: unknown) => {
+        if (!roomIsCurrent(room, expected) || room.ending !== hold) return;
+        room.ending = null;
+        options.reportFailure(room.key, error);
+      });
+  }
+
+  function enforceCap(): void {
+    const displayed = [...rooms.values()].filter(
+      (room) => room.displayed !== null && room.ending === null,
+    );
+    let excess = displayed.length - options.maxHotDocs;
+    if (excess <= 0) return;
+    for (const room of displayed
+      .filter(canEvict)
+      .sort((a, b) => a.rank - b.rank)) {
+      endGrant(room);
+      excess -= 1;
+      if (excess === 0) return;
+    }
+  }
+
+  function afterLastHolder(room: Room, retention: ArtifactBodyRetention): void {
+    const deferred = room.attempt?.deferredSeed ?? null;
+    if (
+      deferred !== null &&
+      room.holders.size === 0 &&
+      !hasOwedWork(room, deferred) &&
+      options.retainsProgressDemand?.(room.key) !== true
+    ) {
+      abandonMaterialize(room)?.();
+    }
+    removeEmpty(room);
+    if (!canEnd(room)) return;
+    // A probe can acquire and release during hand-back. Keep the existing
+    // linger for the adopted grant while the successor editor rebinds.
+    const adopted = room.adoptedHold === room.hold;
+    if (!canEvict(room) || (retention === "immediate" && !adopted)) {
+      endGrant(room);
+      return;
+    }
+    if (room.linger !== null) return;
+    room.linger = options.scheduler.schedule(options.lingerMs, () => {
+      room.linger = null;
+      endGrant(room);
+    });
+  }
+
+  function proveTransfer(room: Room, receipt: Admission): boolean {
+    if (receipt.kind === "refused") return false;
+    if (
+      receipt.kind === "worker-owned" &&
+      receipt.dirtyRevision > appliedDirtyRevision
+    ) {
+      room.transferRevision = Math.max(
+        room.transferRevision ?? -1,
+        receipt.dirtyRevision,
+      );
+    }
+    return true;
+  }
+
+  function publishCut(event: RendererBodyCutEvent): void {
+    for (const observer of [...cutObservers]) observer(event);
+  }
+
+  function wakeCapture(room: Room): void {
+    publishCut({ kind: "capture-ready", artifactId: room.key, binding });
+  }
+
+  function replayAttachment(room: Room, sequence: number): AttachmentId | null {
+    const pending = room.pending;
+    const placement =
+      room.installing ??
+      (pending?.sending === true || pending?.awaitingSubmission === true
+        ? pending
+        : null);
+    return placement !== null &&
+      room.hold === placement.target.hold &&
+      sameProof(room.desired, placement.target) &&
+      placement.cutSequences.has(sequence)
+      ? placement.target.attachment
+      : null;
+  }
+
+  function rememberEdit(
+    room: Room,
+    edit: OwedRendererEdit,
+    basis: RendererBodyBasis | undefined,
+  ): void {
+    let held = basis === undefined ? undefined : { basis, update: edit.update };
+    const { docGuid } = edit.source;
+    const { sequence } = edit;
+    const cut: RendererBodyCutRef | undefined =
+      held === undefined
+        ? undefined
+        : {
+            artifactId: room.key,
+            binding,
+            cutId: `${binding}:${sequence}`,
+            attachment: edit.source.attachment,
+            sequence,
+            capture: () =>
+              held === undefined
+                ? null
+                : captureRendererBodyCut(
+                    docGuid,
+                    sequence,
+                    held.basis,
+                    held.update,
+                  ),
+            isOwed: () => held !== undefined,
+            state: (): RendererBodyCutState => {
+              if (held === undefined) return "retired";
+              const current = room.edits.get(sequence);
+              if (!workerAlive || current === undefined) return "recoverable";
+              if (current.inFlight || replayAttachment(room, sequence) !== null)
+                return "pending";
+              return current.dirtyRevision === null
+                ? "recoverable"
+                : "worker-owned";
+            },
+            workerAttachment: () =>
+              held === undefined || !workerAlive
+                ? null
+                : (replayAttachment(room, sequence) ??
+                  room.edits.get(sequence)?.workerAttachment ??
+                  null),
+            retire: () => {
+              if (room.edits.get(sequence)?.cut === cut) {
+                retireEdit(room, sequence);
+                options.onDirtyChange();
+                if (room.holders.size === 0) afterLastHolder(room, "linger");
+              } else {
+                held = undefined;
+              }
+            },
+          };
+    room.edits.set(edit.sequence, {
+      ...edit,
+      cut,
+      releaseCut:
+        cut === undefined
+          ? undefined
+          : () => {
+              held = undefined;
+            },
+      inFlight: workerAlive,
+      workerAttachment: null,
+      dirtyRevision: null,
+    });
+    if (cut !== undefined) publishCut({ kind: "owed", cut });
+  }
+
+  function retireEdit(room: Room, sequence: number): boolean {
+    const edit = room.edits.get(sequence);
+    if (edit === undefined) return false;
+    room.edits.delete(sequence);
+    edit.releaseCut?.();
+    options.docs.settleCutBasis(room.key, room.edits.size === 0);
+    if (edit.cut !== undefined) publishCut({ kind: "covered", cut: edit.cut });
+    return true;
+  }
+
+  function confirmEdits(
+    room: Room,
+    sequences: Iterable<number>,
+    receipt: Admission,
+    attachment: AttachmentId,
+  ): void {
+    if (!proveTransfer(room, receipt)) return;
+    const desiredAttachment = room.desired?.attachment;
+    for (const sequence of sequences) {
+      const edit = room.edits.get(sequence);
+      if (edit === undefined) continue;
+      if (
+        receipt.kind === "worker-owned" &&
+        (edit.cut !== undefined || receipt.dirtyRevision > appliedDirtyRevision)
+      ) {
+        edit.dirtyRevision = receipt.dirtyRevision;
+        if (
+          edit.workerAttachment !== desiredAttachment ||
+          attachment === desiredAttachment
+        )
+          edit.workerAttachment = attachment;
+      } else {
+        retireEdit(room, sequence);
+      }
+    }
+    if (room.holders.size === 0) afterLastHolder(room, "linger");
+  }
+
+  function submitSettlement(room: Room, pending: PendingSettlement): void {
+    const { completion, update } = pending.staged;
+    const expected = binding;
+    pending.sending = true;
+    pending.awaitingSubmission = false;
+    pending.cursor = room.cursor;
+    room.submissions.set(completion.id, pending);
+    void options
+      .send({
+        key: room.key,
+        binding: expected,
+        target: completion.target,
+        edit: { sequence: pending.sequence, update },
+        completion,
+      })
+      .then(
+        (receipt) => finishSettlement(room, pending, expected, receipt),
+        (error: unknown) => {
+          if (roomIsCurrent(room, expected))
+            options.reportFailure(room.key, error);
+          finishSettlement(room, pending, expected, null);
+        },
+      );
+  }
+
+  function finishSettlement(
+    room: Room,
+    pending: PendingSettlement,
+    expected: WriteBinding,
+    receipt: Admission | null,
+  ): void {
+    if (!roomIsCurrent(room, expected)) return;
+    const current = room.pending === pending;
+    if (receipt !== null)
+      observeSettlement(room, pending.staged.completion.id, receipt);
+    if (current) {
+      pending.sending = false;
+      if (receipt === null || receipt.kind === "refused") {
+        if (room.cursor > pending.cursor) drive(room);
+      } else if (room.pending === null) {
+        drive(room);
+      }
+    }
+    options.onDirtyChange();
+    wakeCapture(room);
+    if (room.holders.size === 0) afterLastHolder(room, "linger");
+  }
+
+  function observeSettlement(
+    room: Room,
+    id: CompletionId,
+    receipt: Admission,
+  ): void {
+    const placement = room.submissions.get(id);
+    if (placement === undefined) return;
+    room.submissions.delete(id);
+    confirmEdits(
+      room,
+      placement.cutSequences,
+      receipt,
+      placement.target.attachment,
+    );
+    const pending = room.pending;
+    if (pending?.staged.completion.id !== id || receipt.kind === "refused")
+      return;
+    if (
+      receipt.kind === "worker-owned" &&
+      receipt.dirtyRevision > appliedDirtyRevision
+    ) {
+      pending.dirtyRevision = receipt.dirtyRevision;
+    } else {
+      room.pending = null;
+    }
+  }
+
+  function observeMaterializedReceipts(
+    room: Room,
+    attempt: Attempt,
+    seed: Materialize,
+  ): void {
+    if (seed.settledCompletions === undefined || seed.hold === undefined)
+      return;
+    const requested = new Set(attempt.completionIds);
+    for (const { id, admission } of seed.settledCompletions) {
+      if (requested.has(id)) observeSettlement(room, id, admission);
+    }
+    // A fresh exact grant has now superseded these attempts. A requested ID
+    // with no admission cannot be accepted under the old hold afterwards.
+    for (const id of requested) room.submissions.delete(id);
+  }
+
+  function settleAcquires(
+    room: Room,
+    grant: "granted" | "awaiting-seed" | "unavailable",
+  ): void {
+    const acquires = [...room.acquires];
+    room.acquires.clear();
+    for (const resolve of acquires) resolve(grant);
+  }
+
+  function applyFrame(room: Room, frame: Frame): void {
+    if (frame.kind === "update")
+      options.docs.applyRemote(room.key, frame.bytes);
+    else options.docs.applyRemoteAwareness(room.key, frame.bytes);
+  }
+
+  function releaseOrphan(
+    hold: HoldId | undefined,
+    room: Room,
+    attempt: Attempt,
+  ): void {
+    if (
+      hold === undefined ||
+      !workerAlive ||
+      rooms.get(room.key)?.hold === hold
+    ) {
+      return;
+    }
+    // Only a continuing discard transfers the worker's still-held demand.
+    // A terminal fence leaves the late result scoped to its origin.
+    const expected =
+      attempt.demandContinuity === demandContinuity ? binding : attempt.binding;
+    void options
+      .endGrant(room.key, expected, hold, null)
+      .catch((error: unknown) => {
+        if (roomIsCurrent(room, expected))
+          options.reportFailure(room.key, error);
+      });
+  }
+
+  function abandonMaterialize(room: Room): (() => void) | undefined {
+    const attempt = room.attempt;
+    room.attempt = null;
+    if (attempt === null || attempt.deferredSeed === null) return undefined;
+    const { hold } = attempt.deferredSeed;
+    attempt.deferredSeed = null;
+    return () => releaseOrphan(hold, room, attempt);
+  }
+
+  function installGrant(
+    room: Room,
+    attempt: Attempt,
+    seed: Materialize & { readonly update: Uint8Array },
+    target: BodyTarget,
+  ): void {
+    const previous = room.displayed;
+    const frames = attempt.frames.filter((frame) =>
+      sameProof(frame.source, target),
+    );
+    room.displayed = target;
+    try {
+      const edits = [...room.edits.values()];
+      const archived = readArchivedRendererSequences(
+        seed.sources ?? [],
+        edits.filter((edit) => edit.dirtyRevision !== null),
+      );
+      const rendererTail = edits.filter((edit) => edit.dirtyRevision === null);
+      const sourceAttachments = new Set(
+        seed.sources?.map((source) => source.sourceAttachment),
+      );
+      room.installing = {
+        target,
+        cutSequences: new Set([
+          ...archived,
+          ...rendererTail
+            .filter(
+              (edit) =>
+                edit.source.attachment === target.attachment ||
+                sourceAttachments.has(edit.source.attachment),
+            )
+            .map((edit) => edit.sequence),
+        ]),
+      };
+      const staged = options.install({
+        key: room.key,
+        target,
+        seed,
+        remoteUpdates: frames
+          .filter((frame) => frame.kind === "update")
+          .map((frame) => frame.bytes),
+        edits: rendererTail,
+        previous: room.pending?.staged ?? null,
+        owesBodyWork: hasOwedWork(room, seed),
+      });
+      room.pending =
+        staged === null
+          ? null
+          : {
+              staged,
+              target,
+              cutSequences: new Set([
+                ...archived,
+                ...staged.completion.rendererSequences,
+              ]),
+              sequence: options.nextSequence(),
+              dirtyRevision: null,
+              cursor: room.cursor,
+              sending: false,
+              awaitingSubmission: true,
+            };
+    } catch (error: unknown) {
+      room.displayed = previous;
+      options.reportFailure(room.key, error);
+      settleAcquires(room, "awaiting-seed");
+      return;
+    } finally {
+      room.installing = null;
+      if (room.edits.size > 0) wakeCapture(room);
+    }
+    for (const frame of seed.awarenessFrames)
+      options.docs.applyRemoteAwareness(room.key, frame);
+    for (const frame of frames) {
+      if (frame.kind === "awareness") applyFrame(room, frame);
+    }
+    options.budget.chargeHot(room.key, seed.update.byteLength);
+    room.rank = ++rank;
+    settleAcquires(room, "granted");
+    if (room.pending !== null) submitSettlement(room, room.pending);
+    options.onDirtyChange();
+    enforceCap();
+  }
+
+  function installableTarget(
+    room: Room,
+    attempt: Attempt,
+    seed: Materialize,
+  ): BodyTarget | null {
+    const { docKey, docGuid, hold, attachment } = seed;
+    if (
+      docKey !== room.key ||
+      docGuid === null ||
+      hold === undefined ||
+      attachment === undefined
+    )
+      return null;
+    if (room.holders.size === 0 && !hasOwedWork(room, undefined)) return null;
+    const target = { docGuid, hold, attachment };
+    if (sameProof(room.desired, target)) return target;
+    if (
+      room.desired !== null ||
+      attempt.proof !== null ||
+      room.cursor !== attempt.cursor
+    )
+      return null;
+    room.desired = target;
+    return target;
+  }
+
+  function settleMaterializedGrant(
+    room: Room,
+    attempt: Attempt,
+    seed: Materialize | null,
+  ): void {
+    const target =
+      seed === null ? null : installableTarget(room, attempt, seed);
+    if (seed !== null && seed.update !== null && target !== null) {
+      installGrant(room, attempt, { ...seed, update: seed.update }, target);
+    } else if (room.hold !== null) {
+      settleAcquires(room, "awaiting-seed");
+    } else if (
+      !hasOwedWork(room, undefined) &&
+      options.retainsProgressDemand?.(room.key) !== true &&
+      room.cursor === attempt.cursor
+    ) {
+      settleAcquires(room, "unavailable");
+    }
+  }
+
+  function discardRoom(
+    room: Room,
+    { continuing, terminal }: { continuing: boolean; terminal: boolean },
+  ): (() => void) | undefined {
+    cancelLinger(room);
+    // Handle disposal drops its live replica. The registry may still own
+    // the exact cut references for recovery onto its successor.
+    if (!terminal) {
+      for (const edit of room.edits.values()) edit.releaseCut?.();
+    }
+    room.edits.clear();
+    room.submissions.clear();
+    room.pending = null;
+    room.transferRevision = null;
+    if (!continuing) room.hold = null;
+    room.ending = null;
+    const release = abandonMaterialize(room);
+    room.desired = null;
+    room.cursor += 1;
+    settleAcquires(room, terminal ? "unavailable" : "awaiting-seed");
+    dropDisplay(room);
+    if (terminal || (!continuing && room.holders.size === 0))
+      rooms.delete(room.key);
+    return release;
+  }
+
+  function finishMaterialize(
+    room: Room,
+    attempt: Attempt,
+    seed: Materialize | null,
+  ): void {
+    if (!roomIsCurrent(room, attempt.binding) || room.attempt !== attempt) {
+      releaseOrphan(seed?.hold, room, attempt);
+      return;
+    }
+    room.attempt = null;
+    if (seed?.hold !== undefined) {
+      room.hold = seed.hold;
+      room.ending = null;
+      observeMaterializedReceipts(room, attempt, seed);
+    }
+    settleMaterializedGrant(room, attempt, seed);
+    if (room.cursor > attempt.cursor) drive(room);
+    if (room.holders.size === 0) afterLastHolder(room, "immediate");
+    publishRoomProgress(room.key);
+  }
+
+  function drive(room: Room): void {
+    if (
+      !active ||
+      !attached ||
+      room.attempt !== null ||
+      room.cursor === room.attempted ||
+      (room.holders.size === 0 && !hasOwedWork(room, undefined))
+    )
+      return;
+    const installed = room.displayed;
+    const pending = room.pending;
+    if (usableDisplay(room) !== null) {
+      if (
+        pending !== null &&
+        pending.staged.completion.target.hold === room.hold
+      ) {
+        if (!pending.sending && pending.dirtyRevision === null)
+          submitSettlement(room, pending);
+        return;
+      }
+      if (
+        !hasUnadmittedEdits(room) &&
+        options.needsCarryInstall?.(room.key) !== true
+      )
+        return;
+    }
+    const attempt: Attempt = {
+      binding,
+      demandContinuity,
+      proof: room.desired,
+      cursor: room.cursor,
+      frames: [],
+      completionIds: [],
+      deferredSeed: null,
+    };
+    room.attempt = attempt;
+    room.attempted = attempt.cursor;
+    const request = () => {
+      if (!roomIsCurrent(room, attempt.binding) || room.attempt !== attempt)
+        return null;
+      attempt.completionIds = [...room.submissions.keys()];
+      return options.materialize({
+        key: room.key,
+        binding: attempt.binding,
+        previousHold: room.hold,
+        sourceGuid: installed?.docGuid ?? null,
+        completionIds: attempt.completionIds,
+      });
+    };
+    const reportFailure = (error: unknown) => {
+      if (roomIsCurrent(room, attempt.binding))
+        options.reportFailure(room.key, error);
+      finishMaterialize(room, attempt, null);
+    };
+    function finishWhenDiscovered(seed: Materialize | null): void {
+      const barrier =
+        seed !== null &&
+        seed.update !== null &&
+        roomIsCurrent(room, attempt.binding) &&
+        room.attempt === attempt
+          ? options.beforeInstall()
+          : null;
+      if (barrier === null || seed === null) {
+        finishMaterialize(room, attempt, seed);
+        return;
+      }
+      attempt.deferredSeed = seed;
+      void barrier.then(
+        () => {
+          if (attempt.deferredSeed !== seed) return;
+          attempt.deferredSeed = null;
+          finishWhenDiscovered(seed);
+        },
+        (error: unknown) => {
+          if (attempt.deferredSeed !== seed) return;
+          attempt.deferredSeed = null;
+          releaseOrphan(seed.hold, room, attempt);
+          reportFailure(error);
+        },
+      );
+      if (room.holders.size === 0) afterLastHolder(room, "immediate");
+    }
+    // A cold grant starts the lane even when legacy carry discovery is still
+    // reading another body. Only a resident seed can require carry staging.
+    try {
+      void Promise.resolve(request()).then(finishWhenDiscovered, reportFailure);
+    } catch (error: unknown) {
+      reportFailure(error);
+    }
+  }
+
+  function advance(room: Room, proof: BodyProof | null): void {
+    const previous = room.desired;
+    // A transport reset can withdraw the attachment before the room is
+    // declared unavailable. Keep the displayed editor observing local edits.
+    if (
+      proof === null &&
+      options.isRoomUnavailable(room.key) &&
+      !hasOwedWork(room, undefined)
+    )
+      dropDisplay(room);
+    if (sameProof(previous, proof)) return;
+    room.desired = proof;
+    room.cursor += 1;
+    const pendingProof = room.attempt?.proof ?? previous;
+    const releaseDeferred =
+      pendingProof !== null && !sameProof(pendingProof, proof)
+        ? abandonMaterialize(room)
+        : undefined;
+    if (proof !== null) drive(room);
+    else if (room.holders.size === 0) afterLastHolder(room, "immediate");
+    releaseDeferred?.();
+    publishRoomProgress(room.key);
+  }
+
+  async function acquire(
+    key: string,
+    retention: ArtifactBodyRetention,
+    onRelease: (release: () => void) => void,
+  ): Promise<ArtifactBodyGrant> {
+    if (!active || !attached)
+      return { kind: "unavailable", reason: "body binding ended" };
+    let room = rooms.get(key);
+    if (room === undefined) {
+      room = {
+        key,
+        holders: new Set(),
+        edits: new Map(),
+        submissions: new Map(),
+        acquires: new Set(),
+        desired: options.readProof(key),
+        displayed: null,
+        hold: null,
+        adoptedHold: null,
+        ending: null,
+        attempt: null,
+        pending: null,
+        installing: null,
+        transferRevision: null,
+        cursor: 0,
+        attempted: -1,
+        rank: ++rank,
+        linger: null,
+      };
+      rooms.set(key, room);
+    }
+    const held = room;
+    const holder = Symbol();
+    let resolveGrant:
+      | ((grant: "granted" | "awaiting-seed" | "unavailable") => void)
+      | null = null;
+    held.holders.add(holder);
+    held.rank = ++rank;
+    cancelLinger(held);
+    const release = () => {
+      if (!held.holders.delete(holder)) return;
+      if (resolveGrant !== null && held.acquires.delete(resolveGrant))
+        resolveGrant("unavailable");
+      if (held.holders.size === 0 && rooms.get(key) === held)
+        afterLastHolder(held, retention);
+    };
+    onRelease(release);
+    if (usableDisplay(held) !== null)
+      return { kind: "granted", docKey: key, release };
+    if (held.attempt === null && (held.hold === null || held.ending !== null))
+      held.cursor += 1;
+    if (held.cursor === held.attempted && held.attempt === null) {
+      return { kind: "awaiting-seed", docKey: key, release };
+    }
+    const granted = await new Promise<
+      "granted" | "awaiting-seed" | "unavailable"
+    >((resolve) => {
+      resolveGrant = resolve;
+      held.acquires.add(resolve);
+      drive(held);
+    });
+    if (granted !== "unavailable")
+      return { kind: granted, docKey: key, release };
+    release();
+    return { kind: "unavailable", reason: "body unavailable" };
+  }
+
+  function readRoomCuts(room: Room | undefined): RendererBodyCutRef[] {
+    const cuts: RendererBodyCutRef[] = [];
+    for (const { cut } of room?.edits.values() ?? []) {
+      if (cut !== undefined) cuts.push(cut);
+    }
+    return cuts;
+  }
+
+  function retireReflectedLegacyEdits(room: Room, revision: number): void {
+    for (const edit of room.edits.values()) {
+      if (
+        edit.cut === undefined &&
+        edit.dirtyRevision !== null &&
+        edit.dirtyRevision <= revision
+      ) {
+        retireEdit(room, edit.sequence);
+      }
+    }
+  }
+
+  function sendEdit(
+    key: string,
+    edit: OwedRendererEdit,
+    basis: RendererBodyBasis | undefined,
+  ): boolean {
+    const room = rooms.get(key);
+    if (
+      room === undefined ||
+      room.displayed === null ||
+      !sameProof(room.displayed, edit.source) ||
+      !active
+    )
+      return false;
+    const target = room.displayed;
+    const expected = binding;
+    rememberEdit(room, edit, basis);
+    options.onDirtyChange();
+    if (!workerAlive || !roomIsCurrent(room, expected)) return true;
+    void options
+      .send({ key, binding: expected, target, edit, completion: undefined })
+      .then(
+        (receipt) => {
+          if (!roomIsCurrent(room, expected)) return;
+          const retained = room.edits.get(edit.sequence);
+          if (retained !== undefined) {
+            retained.inFlight = false;
+            confirmEdits(room, [edit.sequence], receipt, target.attachment);
+            options.onDirtyChange();
+          }
+          wakeCapture(room);
+        },
+        (error: unknown) => {
+          if (!roomIsCurrent(room, expected)) return;
+          const retained = room.edits.get(edit.sequence);
+          if (retained !== undefined) retained.inFlight = false;
+          options.reportEditFailure(room.key, error);
+          wakeCapture(room);
+        },
+      );
+    return true;
+  }
+
+  return {
+    acquire,
+    sendEdit,
+    observeBodyCuts(
+      observer: (event: RendererBodyCutEvent) => void,
+    ): () => void {
+      cutObservers.add(observer);
+      return () => {
+        cutObservers.delete(observer);
+      };
+    },
+    readOwedBodyCuts(
+      artifactId: string | undefined,
+    ): readonly RendererBodyCutRef[] {
+      if (artifactId !== undefined) return readRoomCuts(rooms.get(artifactId));
+      return Array.from(rooms.values())
+        .flatMap(readRoomCuts)
+        .sort((a, b) => a.sequence - b.sequence);
+    },
+    noteBodyCutCoverage(coverage: BodyCutCoverage): void {
+      if (!workerAlive || coverage.binding !== binding) return;
+      const room = rooms.get(coverage.docKey);
+      if (room === undefined) return;
+      let retired = false;
+      for (const sequence of coverage.sequences) {
+        retired = retireEdit(room, sequence) || retired;
+      }
+      if (!retired) return;
+      options.onDirtyChange();
+      if (room.holders.size === 0) afterLastHolder(room, "linger");
+    },
+    binding: () => binding,
+    demandBinding: () => (active && attached && workerAlive ? binding : null),
+    observeProgress(key: string, listener: () => void): () => void {
+      const listeners = progressListeners.get(key) ?? new Set<() => void>();
+      listeners.add(listener);
+      progressListeners.set(key, listeners);
+      bindingListeners.add(listener);
+      return () => {
+        bindingListeners.delete(listener);
+        listeners.delete(listener);
+        if (listeners.size === 0) progressListeners.delete(key);
+      };
+    },
+    displayed: (key: string) => rooms.get(key)?.displayed ?? null,
+    target(key: string): BodyTarget | null {
+      const room = rooms.get(key);
+      return room === undefined ? null : usableDisplay(room);
+    },
+    hasUsableDisplay(key: string): boolean {
+      const room = rooms.get(key);
+      return room !== undefined && usableDisplay(room) !== null;
+    },
+    isReconnecting(key: string): boolean {
+      const room = rooms.get(key);
+      return (
+        room !== undefined &&
+        room.displayed !== null &&
+        usableDisplay(room) === null
+      );
+    },
+    hasOwedWork(): boolean {
+      for (const room of rooms.values()) {
+        if (hasOwedWork(room, undefined)) return true;
+      }
+      return false;
+    },
+    retainAdoptedHold(key: string, target: BodyTarget): void {
+      const room = rooms.get(key);
+      if (room !== undefined && usableDisplay(room) === target)
+        room.adoptedHold = target.hold;
+    },
+    carryWorkChanged(key: string): void {
+      const room = rooms.get(key);
+      if (room !== undefined && room.holders.size === 0)
+        afterLastHolder(room, "linger");
+      options.onDirtyChange();
+    },
+    hasUncapturedRendererWork(inScope: (key: string) => boolean): boolean {
+      for (const room of rooms.values()) {
+        if (!inScope(room.key)) continue;
+        for (const edit of room.edits.values()) {
+          if (edit.cut === undefined && edit.dirtyRevision === null)
+            return true;
+        }
+      }
+      return false;
+    },
+    detach(): void {
+      attached = false;
+      for (const room of rooms.values()) {
+        cancelLinger(room);
+        abandonMaterialize(room)?.();
+        settleAcquires(room, "unavailable");
+      }
+      publishBindingProgress();
+    },
+    updateProofs(): void {
+      for (const room of rooms.values())
+        advance(room, options.readProof(room.key));
+    },
+    retry(key: string): void {
+      const room = rooms.get(key);
+      if (room === undefined) return;
+      room.cursor += 1;
+      drive(room);
+    },
+    receive(key: string, frame: Frame): void {
+      const room = rooms.get(key);
+      if (room === undefined) return;
+      if (sameProof(room.displayed, frame.source)) {
+        applyFrame(room, frame);
+      }
+      if (room.attempt !== null) {
+        room.attempt.frames.push(frame);
+      }
+    },
+    noteDirtyRevision(revision: number, dirty: boolean): void {
+      appliedDirtyRevision = revision;
+      for (const room of rooms.values()) {
+        const transferObserved =
+          room.transferRevision !== null && room.transferRevision <= revision;
+        if (transferObserved) room.transferRevision = null;
+        const owned = room.pending?.dirtyRevision;
+        const settlementObserved =
+          owned !== null && owned !== undefined && owned <= revision;
+        if (settlementObserved) room.pending = null;
+        retireReflectedLegacyEdits(room, revision);
+        if (settlementObserved) drive(room);
+        if (room.holders.size > 0) continue;
+        if (transferObserved) afterLastHolder(room, "linger");
+        else if (!dirty && room.linger === null) endGrant(room);
+      }
+    },
+    workerLost(): boolean {
+      attached = false;
+      workerAlive = false;
+      let unreflectedOwnership = false;
+      for (const room of rooms.values()) {
+        cancelLinger(room);
+        abandonMaterialize(room);
+        room.hold = null;
+        room.ending = null;
+        room.desired = null;
+        unreflectedOwnership ||= room.transferRevision !== null;
+        room.transferRevision = null;
+        if (room.pending !== null) room.pending.dirtyRevision = null;
+        for (const edit of room.edits.values()) edit.dirtyRevision = null;
+        settleAcquires(room, "unavailable");
+        if (room.edits.size > 0) wakeCapture(room);
+      }
+      publishBindingProgress();
+      return unreflectedOwnership;
+    },
+    regrant(): void {
+      if (!workerAlive || !attached) return;
+      active = true;
+      for (const room of rooms.values()) {
+        advance(room, options.readProof(room.key));
+        drive(room);
+      }
+      publishBindingProgress();
+    },
+    discard(
+      reason: BindingEnd,
+      fence:
+        | ((scope: {
+            previousBinding: WriteBinding;
+            nextBinding: WriteBinding;
+          }) => void)
+        | undefined,
+    ): void {
+      const previousBinding = binding;
+      binding = crypto.randomUUID();
+      active = false;
+      const continuing = reason === "replace";
+      if (!continuing) demandContinuity = {};
+      const terminal = reason === "dispose";
+      const releases: (() => void)[] = [];
+      for (const room of rooms.values()) {
+        const release = discardRoom(room, { continuing, terminal });
+        if (release !== undefined) releases.push(release);
+      }
+      fence?.({ previousBinding, nextBinding: binding });
+      if (!terminal) publishCut({ kind: "fenced", binding: previousBinding });
+      for (const release of releases) release();
+      if (continuing) {
+        active = true;
+        for (const room of rooms.values()) {
+          if (room.holders.size === 0) afterLastHolder(room, "immediate");
+          else drive(room);
+        }
+      }
+      options.onDirtyChange();
+      publishBindingProgress();
+    },
+  };
+}

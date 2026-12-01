@@ -892,9 +892,9 @@ describe("open-session durability status in the connection pill", () => {
         if (fragment === null || fragment.doc === null) {
           throw new Error("body doc was not materialized from the pool stream");
         }
-        const text = new Y.XmlText();
-        text.insert(0, "Unacknowledged body edit");
-        fragment.insert(0, [text]);
+        const paragraph = new Y.XmlElement("paragraph");
+        paragraph.insert(0, [new Y.XmlText("Unacknowledged body edit")]);
+        fragment.insert(0, [paragraph]);
         await act(async () => {
           await drain(handle);
         });

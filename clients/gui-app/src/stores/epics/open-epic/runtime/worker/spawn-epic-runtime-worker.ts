@@ -44,6 +44,8 @@ import {
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-transports";
 import {
   RUNTIME_BRIDGE_PROTOCOL_VERSION,
+  type AttachmentId,
+  type BodyCutCoverage,
   type LaneUnaryOutcome,
   type LaneUnaryRequest,
   type WriteCommandOutcome,
@@ -143,15 +145,19 @@ export interface RuntimeWorkerLogRelay {
  * named contract rather than an inline shape.
  */
 export interface EpicRuntimeBodyReturnTarget {
+  readonly onWorkerLost?: () => void;
+  readonly onBodyCutCoverage?: (coverage: BodyCutCoverage) => void;
   applyDocUpdate(
     docKey: string,
     update: Uint8Array,
     docGuid: string | null,
+    attachment: AttachmentId | undefined,
   ): void;
   applyAwareness(
     docKey: string,
     frame: Uint8Array,
     docGuid: string | null,
+    attachment: AttachmentId | undefined,
   ): void;
 }
 
@@ -442,6 +448,7 @@ export function spawnEpicRuntimeWorker<TProjection>(
     // explains why. Idempotent, so the `dispose()` below is not a second
     // deregistration.
     accounting.dispose();
+    options.body.onWorkerLost?.();
     options.relay.fatal(message, stack);
     // A fatal before the handshake is the handshake's answer. After it, the
     // promise has already settled and this is a no-op - the relay is what
@@ -528,10 +535,23 @@ export function spawnEpicRuntimeWorker<TProjection>(
       case "body/doc-in":
         // The return leg. Main stamps these with its own private origin on
         // apply, which is what stops its observer sending them straight back.
-        options.body.applyDocUpdate(event.docKey, event.update, event.docGuid);
+        options.body.applyDocUpdate(
+          event.docKey,
+          event.update,
+          event.docGuid,
+          event.attachment,
+        );
+        return;
+      case "body/cuts-covered":
+        options.body.onBodyCutCoverage?.(event);
         return;
       case "body/awareness-in":
-        options.body.applyAwareness(event.docKey, event.frame, event.docGuid);
+        options.body.applyAwareness(
+          event.docKey,
+          event.frame,
+          event.docGuid,
+          event.attachment,
+        );
         return;
       case "accounting/books":
       case "accounting/settle":

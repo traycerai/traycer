@@ -45,7 +45,6 @@ function snapshotWith(text: string): { update: Uint8Array; guid: string } {
  * cares about one spreads this and overrides that one.
  */
 const NOOP_SINKS: MainThreadBodyDocSinks = {
-  prepareReplay: () => () => {},
   onResidencyChange: () => {},
   onDocRetired: () => {},
   onLocalDocUpdate: () => {},
@@ -107,6 +106,28 @@ describe("install", () => {
     // A merge leaves both paragraphs and reads as a document the user never
     // authored.
     expect(text).not.toContain("original");
+  });
+
+  it("replaces a guarded same-GUID seed that lacks a resident deletion", () => {
+    const store = createStore();
+    const seed = snapshotWith("restored text");
+    const install = {
+      docKey: DOC_KEY,
+      update: seed.update,
+      docGuid: seed.guid,
+      seedMode: "full" as const,
+      hostStateVector: null,
+    };
+    store.install(install);
+    const original = store.fragment(DOC_KEY, ARTIFACT);
+    if (original === null) throw new Error("expected the original fragment");
+    original.delete(0, original.length);
+
+    store.install({ ...install, stage: () => {} });
+
+    expect(store.fragment(DOC_KEY, ARTIFACT)).not.toBe(original);
+    expect(textOf(store)).toContain("restored text");
+    store.drop(DOC_KEY);
   });
 
   it("merges when the guid is the same, and does so idempotently", () => {

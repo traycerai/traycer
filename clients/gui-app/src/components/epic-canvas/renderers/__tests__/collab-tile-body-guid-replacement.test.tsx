@@ -774,7 +774,7 @@ describe("refused old-GUID body updates across a refresh", () => {
     for (const handle of opened.splice(0)) handle.dispose();
   });
 
-  it("keeps a refused earlier edit when a later sequence is accepted across a changed seed", async () => {
+  it("keeps both causally linked typed edits in order across a changed seed after refusal", async () => {
     const rig = createGuidReplacementRig();
     opened.push(rig.handle);
     await rig.announceEpoch();
@@ -790,18 +790,18 @@ describe("refused old-GUID body updates across a refresh", () => {
     const editor = currentEditor();
     const originalCall = rig.handle.workerPort.call.bind(rig.handle.workerPort);
     let refuseFirstOldGuidUpdate = true;
-    let captureLaterAcceptedUpdate = false;
-    type AcceptedCall = {
+    let captureLaterUpdate = false;
+    type LaterCall = {
       readonly sequence: number;
       readonly kind: RuntimeWorkerCallResponse<"body/update">["outcome"]["kind"];
     };
     let markRefused: (sequence: number) => void = () => undefined;
-    let markAccepted: (result: AcceptedCall) => void = () => undefined;
+    let markLater: (result: LaterCall) => void = () => undefined;
     const refused = new Promise<number>((resolve) => {
       markRefused = resolve;
     });
-    const accepted = new Promise<AcceptedCall>((resolve) => {
-      markAccepted = resolve;
+    const later = new Promise<LaterCall>((resolve) => {
+      markLater = resolve;
     });
 
     rig.handle.workerPort.call = async <K extends RuntimeWorkerCallKind>(
@@ -816,12 +816,13 @@ describe("refused old-GUID body updates across a refresh", () => {
           markRefused(bodyRequest.localSequence);
           const answer: RuntimeWorkerCallResponse<"body/update"> = {
             outcome: { kind: "dropped", reason: "fixture refusal" },
+            admission: { kind: "refused" },
           };
           return answer;
         }
         const answer = await originalCall(kind, request, transfer);
-        if (bodyRequest.docGuid === "guid-1" && captureLaterAcceptedUpdate) {
-          markAccepted({
+        if (bodyRequest.docGuid === "guid-1" && captureLaterUpdate) {
+          markLater({
             sequence: bodyRequest.localSequence,
             kind: (answer as RuntimeWorkerCallResponse<"body/update">).outcome
               .kind,
@@ -843,17 +844,18 @@ describe("refused old-GUID body updates across a refresh", () => {
       await rig.settle();
       expect(rig.handle.store.getState().isDirty).toBe(true);
 
-      captureLaterAcceptedUpdate = true;
+      captureLaterUpdate = true;
       await act(async () => {
         editor.commands.setTextSelection(editor.state.doc.content.size);
         editor.commands.insertContent(" accepted");
         await rig.handle.flush();
         await rig.handle.flush();
       });
-      const acceptedCall = await accepted;
+      const laterCall = await later;
       await rig.settle();
-      expect(acceptedCall.sequence).toBeGreaterThan(refusedSequence);
-      expect(acceptedCall.kind).not.toBe("dropped");
+      expect(laterCall.sequence).toBeGreaterThan(refusedSequence);
+      expect(laterCall.kind).toBe("dropped");
+      expect(rig.handle.store.getState().isDirty).toBe(true);
       expect(editor.getText()).toBe("base refused accepted");
     } finally {
       rig.handle.workerPort.call = originalCall;
@@ -884,7 +886,9 @@ describe("refused old-GUID body updates across a refresh", () => {
     expect(beforeAck).not.toContain("refused");
     expect(beforeAck).not.toContain("accepted");
 
+    expect(rig.handle.store.getState().isDirty).toBe(true);
     await rig.applyAndAcknowledgeLatest(replacementAuthority);
+    expect(rig.handle.store.getState().isDirty).toBe(false);
     const afterAck = JSON.stringify(
       replacementAuthority
         .getXmlFragment(artifactBodyFragmentName(ARTIFACT))
@@ -892,6 +896,7 @@ describe("refused old-GUID body updates across a refresh", () => {
     );
     expect(afterAck.match(/refused/g)).toHaveLength(1);
     expect(afterAck.match(/accepted/g)).toHaveLength(1);
+    expect(afterAck).toContain("base refused accepted");
     expect(editorParagraphTexts(currentEditor())).toEqual([
       "server base",
       "base refused accepted",

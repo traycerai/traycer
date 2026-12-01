@@ -2184,6 +2184,10 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
 
     await mountTile(rig.handle, NODE_A);
     expect(rig.bodyAdapterOpenCount(NODE_A.id)).toBe(2);
+    expect(
+      rig.handle.store.getState().getArtifactFragment(NODE_A.id),
+    ).toBeNull();
+    await rig.seedDoc(NODE_A.id, "guid-reattach", false);
     const restoredBody = rig.handle.store
       .getState()
       .getArtifactFragment(NODE_A.id);
@@ -2194,14 +2198,21 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       "true",
     );
 
+    await rig.disconnect(NODE_A.id);
     const queuedParagraph = new Y.XmlElement("paragraph");
     queuedParagraph.insert(0, [new Y.XmlText("queued before marked seed")]);
     restoredBody.insert(restoredBody.length, [queuedParagraph]);
     await settleLeaseAttach(rig.handle);
     expect(rig.outboundWrites).toHaveLength(writesBeforeReattach);
 
+    await rig.recoverRecords();
+    await rig.recoverBodyTransport(NODE_A.id);
     await rig.seedDoc(NODE_A.id, "guid-reattach", true);
 
+    expect(screen.getByTestId("editor-content").textContent).toContain(
+      "queued before marked seed",
+    );
+    expect(rig.handle.store.getState().isDirty).toBe(true);
     expect(screen.getByTestId("editor-content").dataset.editorReady).toBe(
       "true",
     );

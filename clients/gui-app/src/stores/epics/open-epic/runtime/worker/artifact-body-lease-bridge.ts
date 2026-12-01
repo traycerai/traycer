@@ -25,10 +25,7 @@ import {
   NO_TRANSFER,
   takeBytesForTransfer,
 } from "@traycer-clients/shared/replica-runtime/worker/transferable-bytes";
-import type {
-  ArtifactBodyReplaySource,
-  ArtifactBodySeedMode,
-} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type { ArtifactBodySeedMode } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type {
   RuntimeScheduler,
   RuntimeTimer,
@@ -58,11 +55,6 @@ export interface MainThreadBodyDocs {
     readonly seedMode: ArtifactBodySeedMode;
     readonly hostStateVector: string | null;
     readonly remoteUpdates?: readonly Uint8Array[];
-    readonly replay?: {
-      readonly source: ArtifactBodyReplaySource;
-      readonly tail: readonly Uint8Array[];
-      readonly throughLocalSequence: number;
-    };
   }): void;
   /** The doc's current state, for handing back to the worker. */
   encode(docKey: string): Uint8Array;
@@ -161,26 +153,6 @@ export interface ArtifactBodyLeaseBridge {
     artifactId: string,
     retention: ArtifactBodyRetention,
   ): Promise<ArtifactBodyGrant>;
-  /** Install a replacement for a still-resident lane body, keeping its holders. */
-  refreshBody(
-    artifactId: string,
-    readDocGuid: (artifactId: string) => string | undefined,
-  ): void;
-  /** Retain each local edit until the worker accepts its exact dispatch. */
-  noteLocalEdit(
-    docKey: string,
-    docGuid: string | null,
-    sequence: number,
-    update: Uint8Array,
-  ): void;
-  confirmLocalEdit(docKey: string, sequence: number): void;
-  retireLocalEdits(docKey: string): void;
-  /** Buffer traffic emitted by the new observer before materialize returns. */
-  deferRefreshTraffic(
-    docKey: string,
-    docGuid: string,
-    traffic: BodyRefreshTraffic,
-  ): void;
   /**
    * Re-materialize every awaiting body whose room the projection now calls
    * ready.
@@ -252,25 +224,6 @@ export interface ArtifactBodyLeaseBridge {
    * teardown is a park wearing a UX feature's clothes.
    */
   flushLingering(): void;
-}
-
-interface BodyRefreshTraffic {
-  readonly kind: "update" | "awareness";
-  readonly bytes: Uint8Array;
-}
-
-interface BodyLocalEdit {
-  readonly docGuid: string;
-  readonly sequence: number;
-  readonly update: Uint8Array;
-  accepted: boolean;
-}
-
-interface BodyRefresh {
-  readonly readDocGuid: (artifactId: string) => string | undefined;
-  readonly sourceDocGuid: string | null;
-  readonly localTail: BodyLocalEdit[];
-  readonly traffic: Array<BodyRefreshTraffic & { readonly docGuid: string }>;
 }
 
 interface BodyEntry {
@@ -475,8 +428,6 @@ export function createArtifactBodyLeaseBridge(options: {
   readonly reportAwaitingStalled: (docKey: string, artifactId: string) => void;
 }): ArtifactBodyLeaseBridge {
   const entries = new Map<string, BodyEntry>();
-  const refreshing = new Map<string, BodyRefresh>();
-  const unprovenLocalEdits = new Map<string, Map<number, BodyLocalEdit>>();
   /**
    * Bodies whose demand is held worker-side with no bytes yet, by doc key.
    *
@@ -965,7 +916,6 @@ export function createArtifactBodyLeaseBridge(options: {
         seedMode: answer.seedMode,
         hostStateVector: answer.hostStateVector,
         awarenessFrames: answer.awarenessFrames,
-        ...(answer.replay === undefined ? {} : { replay: answer.replay }),
       },
       holders,
     );
@@ -1029,164 +979,7 @@ export function createArtifactBodyLeaseBridge(options: {
     };
   }
 
-  function replayForRefresh(
-    source: ArtifactBodyReplaySource | undefined,
-    refresh: BodyRefresh,
-  ): Parameters<MainThreadBodyDocs["install"]>[0]["replay"] {
-    if (source === undefined) {
-      if (refresh.localTail.length > 0) {
-        throw new Error(
-          "Replacement has no base for the renderer's local edits",
-        );
-      }
-      return undefined;
-    }
-    if (source.sourceDocGuid !== refresh.sourceDocGuid) {
-      throw new Error("Body replay source does not match the retired body");
-    }
-    // The worker's high sequence can cross a refused dispatch. Its cut
-    // excludes only rows whose exact dispatch it also accepted.
-    const tail = refresh.localTail.filter(
-      ({ accepted, sequence }) =>
-        !accepted || sequence > source.includedLocalSequence,
-    );
-    return {
-      source,
-      tail: tail.map(({ update }) => update),
-      throughLocalSequence: Math.max(
-        tail.at(-1)?.sequence ?? 0,
-        source.includedLocalSequence,
-      ),
-    };
-  }
-
-  function refreshBody(
-    artifactId: string,
-    readDocGuid: (artifactId: string) => string | undefined,
-  ): void {
-    const entry = entries.get(artifactId);
-    const requestedDocGuid = readDocGuid(artifactId);
-    if (
-      entry === undefined ||
-      requestedDocGuid === undefined ||
-      entry.docGuid === requestedDocGuid ||
-      refreshing.has(artifactId)
-    ) {
-      return;
-    }
-
-    // A demote already sent for the old identity may still reply. Once a
-    // refresh is issued only this lease can finish the rebind or release it.
-    entry.demotingGeneration = null;
-    const refresh: BodyRefresh = {
-      readDocGuid,
-      sourceDocGuid: entry.docGuid,
-      localTail: [
-        ...(unprovenLocalEdits.get(artifactId)?.values() ?? []),
-      ].filter(({ docGuid }) => docGuid === entry.docGuid),
-      traffic: [],
-    };
-    refreshing.set(artifactId, refresh);
-
-    const finish = (): void => {
-      if (refreshing.get(artifactId) !== refresh) return;
-      refreshing.delete(artifactId);
-      if (entries.get(artifactId) !== entry) return;
-      if (readDocGuid(artifactId) !== requestedDocGuid) {
-        refreshBody(artifactId, readDocGuid);
-      }
-      if (entry.leases === 0 && entry.lingerTimer === null) {
-        postLifecycleEnd(artifactId, entry);
-      }
-    };
-
-    void requestBody(artifactId, refresh.sourceDocGuid)
-      .then((answer) => {
-        if (refreshing.get(artifactId) !== refresh) return;
-        if (
-          entries.get(artifactId) === entry &&
-          answer.docKey === artifactId &&
-          answer.update !== null &&
-          answer.docGuid !== null &&
-          answer.docGuid === readDocGuid(artifactId)
-        ) {
-          const replay = replayForRefresh(answer.replay, refresh);
-          const traffic = refresh.traffic.filter(
-            (frame) => frame.docGuid === answer.docGuid,
-          );
-          options.docs.install({
-            docKey: artifactId,
-            docGuid: answer.docGuid,
-            update: answer.update,
-            seedMode: answer.seedMode,
-            hostStateVector: answer.hostStateVector,
-            remoteUpdates: traffic
-              .filter((frame) => frame.kind === "update")
-              .map((frame) => frame.bytes),
-            ...(replay === undefined ? {} : { replay }),
-          });
-          entry.docGuid = answer.docGuid;
-          for (const frame of answer.awarenessFrames) {
-            options.docs.applyRemoteAwareness(artifactId, frame);
-          }
-          for (const frame of traffic) {
-            if (frame.kind === "awareness") {
-              options.docs.applyRemoteAwareness(artifactId, frame.bytes);
-            }
-          }
-          options.budget.chargeHot(artifactId, answer.update.byteLength);
-        }
-        finish();
-      })
-      .catch((cause: unknown) => {
-        if (refreshing.get(artifactId) !== refresh) return;
-        if (!worthAskingAgain(cause)) {
-          refreshing.delete(artifactId);
-          return;
-        }
-        options.reportAwaitingStalled(artifactId, artifactId);
-        finish();
-      });
-  }
-
   return {
-    refreshBody,
-    noteLocalEdit(docKey, docGuid, sequence, update) {
-      // Replay can acknowledge an already-present edit with no Yjs bytes.
-      // This marker is not an update a later replay can apply.
-      if (docGuid === null || update.byteLength === 0) return;
-      const edit: BodyLocalEdit = {
-        docGuid,
-        sequence,
-        update,
-        accepted: false,
-      };
-      let unproven = unprovenLocalEdits.get(docKey);
-      if (unproven === undefined) {
-        unproven = new Map();
-        unprovenLocalEdits.set(docKey, unproven);
-      }
-      unproven.set(sequence, edit);
-      const refresh = refreshing.get(docKey);
-      if (refresh?.sourceDocGuid === docGuid) refresh.localTail.push(edit);
-    },
-    confirmLocalEdit(docKey, sequence) {
-      const unproven = unprovenLocalEdits.get(docKey);
-      const edit = unproven?.get(sequence);
-      if (unproven === undefined || edit === undefined) return;
-      edit.accepted = true;
-      unproven.delete(sequence);
-      if (unproven.size === 0) unprovenLocalEdits.delete(docKey);
-    },
-    retireLocalEdits(docKey) {
-      unprovenLocalEdits.delete(docKey);
-    },
-    deferRefreshTraffic(docKey, docGuid, traffic) {
-      const refresh = refreshing.get(docKey);
-      if (refresh?.readDocGuid(docKey) === docGuid) {
-        refresh.traffic.push({ docGuid, ...traffic });
-      }
-    },
     async acquire(artifactId, retention): Promise<ArtifactBodyGrant> {
       const existing = findByArtifact(entries, artifactId);
       // A sent demote may already have released the worker lease and its
@@ -1249,7 +1042,6 @@ export function createArtifactBodyLeaseBridge(options: {
       return keys;
     },
     forget(docKey): void {
-      refreshing.delete(docKey);
       const entry = entries.get(docKey);
       if (entry === undefined) return;
       cancelLinger(entry);
@@ -1298,7 +1090,6 @@ export function createArtifactBodyLeaseBridge(options: {
       options.budget.settleCold(docKey, 0);
     },
     flushLingering(): void {
-      refreshing.clear();
       // Snapshot first: `postLifecycleEnd` mutates `entries` for the
       // forward-only arm (it retires the entry inline, having no ack to wait
       // for), and mutating a Map mid-iteration skips entries.
@@ -1364,7 +1155,7 @@ export function createArtifactBodyLeaseBridge(options: {
    * by advancing the generation, because both make any outstanding ack stale.
    */
   function postLifecycleEnd(docKey: string, entry: BodyEntry): void {
-    if (refreshing.has(docKey) || awaiting.has(docKey)) return;
+    if (awaiting.has(docKey)) return;
     entry.generation += 1;
     entry.demotingGeneration = entry.generation;
     postDemote(docKey, entry.generation);
@@ -1400,7 +1191,7 @@ export function createArtifactBodyLeaseBridge(options: {
         if (
           entry.leases > 0 ||
           entry.demotingGeneration !== null ||
-          refreshing.has(docKey)
+          awaiting.has(docKey)
         ) {
           continue;
         }
@@ -1520,7 +1311,6 @@ export function createArtifactBodyLeaseBridge(options: {
           seedMode: answer.seedMode,
           hostStateVector: answer.hostStateVector,
           awarenessFrames: answer.awarenessFrames,
-          ...(answer.replay === undefined ? {} : { replay: answer.replay }),
           leases: activeAwaiting.leases,
         });
         if (!installed) {
@@ -1605,7 +1395,6 @@ export function createArtifactBodyLeaseBridge(options: {
     readonly seedMode: ArtifactBodySeedMode;
     readonly hostStateVector: string | null;
     readonly awarenessFrames: readonly Uint8Array[];
-    readonly replay?: ArtifactBodyReplaySource;
     readonly leases: number;
   }): boolean {
     const previous = entries.get(input.docKey);
@@ -1626,15 +1415,6 @@ export function createArtifactBodyLeaseBridge(options: {
         docGuid: input.docGuid,
         seedMode: input.seedMode,
         hostStateVector: input.hostStateVector,
-        ...(input.replay === undefined
-          ? {}
-          : {
-              replay: {
-                source: input.replay,
-                tail: [],
-                throughLocalSequence: input.replay.includedLocalSequence,
-              },
-            }),
       });
     } catch {
       if (entries.get(input.docKey) === entry) {

@@ -485,6 +485,8 @@ async function openResidentStore(
               docKey: call.request.artifactId,
               update: initialUpdate,
               docGuid: `guid-${call.request.artifactId}`,
+              hold: "comment-repair-hold",
+              attachment: "comment-repair-attachment",
               seedMode: "full",
               hostStateVector: null,
               awarenessFrames: [],
@@ -546,7 +548,10 @@ async function openResidentStore(
           callId,
           result: {
             outcome: "ok",
-            value: { outcome: { kind: "dropped", reason: "not applied" } },
+            value: {
+              outcome: { kind: "dropped", reason: "not applied" },
+              admission: { kind: "refused" },
+            },
           },
         },
         [],

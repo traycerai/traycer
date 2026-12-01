@@ -1,5 +1,6 @@
 import type {
   ArtifactBodyCarryManifest,
+  BodyCutCoverage,
   ArtifactBodyTakeoverSeed,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { RuntimeWorkerCallRequest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -95,7 +96,12 @@ import {
   INITIAL_CONTROL_PROJECTION,
 } from "./epic-runtime-projection";
 import type { EpicRuntimeDelivery } from "./projection-delivery";
-import type { RuntimeWriteAdoptionRequest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  Admission,
+  AttachmentId,
+  OwedSource,
+  RuntimeWriteAdoptionRequest,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type {
   ConfirmedStructuralWrite,
   DependentAdoptionProof,
@@ -159,6 +165,7 @@ export interface EpicReplicaRuntimeOptions {
    * runtime is in a worker.
    */
   readonly delivery: EpicRuntimeDelivery;
+  readonly onBodyCutCoverage?: (coverage: BodyCutCoverage) => void;
   /**
    * Where this runtime's bytes are reported.
    *
@@ -419,6 +426,16 @@ export interface EpicReplicaRuntime {
    * availability alone would strand the lease on the stale doc.
    */
   getArtifactBodyDocKey(artifactId: string): string | null;
+  getArtifactBodyAttachment(docKey: string): AttachmentId | null;
+  noteOfferedArtifactBodyAttachment(
+    docKey: string,
+    attachment: AttachmentId,
+  ): void;
+  getArtifactBodyWriteEpoch(): number;
+  readArtifactBodyOwedSources(docKey: string): readonly OwedSource[];
+  admitArtifactBodyUpdate(
+    input: RuntimeWorkerCallRequest<"body/update">,
+  ): Admission["kind"];
   /**
    * The cold bytes for a body doc, or `null` when the tier does not hold it.
    *
@@ -508,7 +525,9 @@ export interface EpicReplicaRuntime {
   ): SendOutcome;
   acceptArtifactBodyCarry(
     input: RuntimeWorkerCallRequest<"body/accept-carry">,
+    isCurrentTarget: () => boolean,
   ): Promise<boolean>;
+  cancelArtifactBodyCarryAvailability(docKey: string): void;
   readArtifactBodyTakeoverSeed(
     input: RuntimeWorkerCallRequest<"body/takeover-seed">,
   ): Promise<ArtifactBodyTakeoverSeed | null>;
@@ -692,7 +711,7 @@ export function createEpicReplicaRuntime(
       clearLocalWritePathsAndCoverage: () => {
         // Rooms first, then the root: the root's publish recomputes divergence,
         // and it has to see rooms that are already clear.
-        tier.clearAllPending();
+        tier.clearAllPending("permission-loss");
         records.clearLocalWritePaths();
       },
       drainWritePathsAfterReconnect: () => drainWritePathsAfterReconnect(),
@@ -757,6 +776,11 @@ export function createEpicReplicaRuntime(
     // The GATED form: these fire on every keystroke-level room edit and every
     // inbound room frame, and the closure gated them for that reason.
     onDivergenceChanged: () => records.refreshDivergence(),
+    onBodyCutCoverage: (coverage) => options.onBodyCutCoverage?.(coverage),
+    onSentBatchRevoked: (artifactId) => {
+      if (installedArm === "lanes")
+        laneArm?.bodies.retireAfterPermissionLoss(artifactId);
+    },
     isDisposed,
     budget: budgetSink,
   });
@@ -848,6 +872,14 @@ export function createEpicReplicaRuntime(
 
   function applyControlEvent(event: EpicControlEvent): void {
     control.apply(event);
+    if (
+      installedArm === "lanes" &&
+      (event.kind === "control-snapshot" ||
+        event.kind === "permission-changed") &&
+      control.facts.isWritableRole()
+    ) {
+      laneArm?.bodies.reopenAfterPermissionGrant();
+    }
     if (!control.facts.hasFreshRootSnapshotForOpenCycle()) {
       records.overlay.interruptWriteSend();
     }
@@ -2106,7 +2138,14 @@ export function createEpicReplicaRuntime(
 
     discardUnsyncedEdits(): void {
       delivery.batch(() => {
-        records.discardUnsyncedEdits(() => tier.clearAllPending());
+        records.discardUnsyncedEdits(() => {
+          const discardedSentRooms = tier.clearAllPending("discard");
+          if (installedArm !== "lanes") return;
+          for (const artifactId of discardedSentRooms) {
+            laneArm?.bodies.restartAfterDiscard(artifactId);
+          }
+        });
+        rooms.republishAvailability();
       });
     },
 
@@ -2293,6 +2332,47 @@ export function createEpicReplicaRuntime(
     // tier by artifact id instead, because `artifact.subscribe` serves one body
     // per doc - that arm returns the artifact id here unchanged.
     getArtifactBodyDocKey: (artifactId) => artifactBodyDocKey(artifactId),
+    getArtifactBodyAttachment: (docKey) => tier.statedAttachment(docKey),
+    noteOfferedArtifactBodyAttachment: (docKey, attachment) =>
+      tier.noteOfferedAttachment(docKey, attachment),
+    getArtifactBodyWriteEpoch: () => tier.writeEpoch(),
+    readArtifactBodyOwedSources: (docKey) => tier.readOwedSources(docKey),
+    admitArtifactBodyUpdate: ({
+      binding,
+      docKey,
+      docGuid,
+      attachment,
+      update,
+      localSequence,
+      completion,
+    }) => {
+      if (disposed || installedArm !== "lanes" || docGuid === null) {
+        return "refused";
+      }
+      if (
+        roomsSink.read().artifactRooms.readOnlyByArtifactId?.[docKey] === true
+      ) {
+        if (completion === undefined && attachment !== undefined) {
+          tier.noteRefusedReadOnlyEdit(docKey, attachment);
+        }
+        return "refused";
+      }
+      // The outgoing held editor keeps its live binding after detaching.
+      // It can queue ordinary edits for the successor's source capture.
+      if (completion !== undefined)
+        return transportDetached
+          ? "refused"
+          : tier.admitReplay(docKey, completion, update, binding);
+      return attachment === undefined
+        ? "refused"
+        : tier.admitLocalEdit(docKey, {
+            docGuid,
+            attachment,
+            update,
+            localSequence,
+            binding,
+          });
+    },
 
     encodeArtifactBodyColdState: (docKey) => tier.encodeColdState(docKey),
     observeArtifactBodyDoc: (docKey, onUpdate) => {
@@ -2332,7 +2412,9 @@ export function createEpicReplicaRuntime(
     retryArtifactBody: (artifactId) => {
       if (installedArm === "lanes") laneArm?.bodies.retry(artifactId);
     },
-    acceptArtifactBodyCarry: async (input) => {
+    cancelArtifactBodyCarryAvailability: (docKey) =>
+      tier.cancelCarryAvailability(docKey),
+    acceptArtifactBodyCarry: async (input, isCurrentTarget) => {
       const { artifactId, docGuid, generation } = input;
       function isCurrentAttachment(): boolean {
         const rooms = roomsSink.read().artifactRooms;
@@ -2343,18 +2425,21 @@ export function createEpicReplicaRuntime(
           rooms.docGuidByArtifactId?.[artifactId] === docGuid &&
           rooms.bodyGenerationByArtifactId?.[artifactId] === generation &&
           rooms.reconnectingByArtifactId?.[artifactId] !== true &&
-          rooms.readOnlyByArtifactId?.[artifactId] !== true
+          rooms.readOnlyByArtifactId?.[artifactId] !== true &&
+          isCurrentTarget()
         );
       }
-      const current = isCurrentAttachment();
       if (
-        !current &&
+        !isCurrentAttachment() &&
         input.admission !== "commit" &&
         input.admission !== "cancel"
       ) {
         return false;
       }
-      const accepted = await tier.acceptExternalCarry(input, current);
+      const accepted = await tier.acceptExternalCarry(
+        input,
+        isCurrentAttachment,
+      );
       return accepted && isCurrentAttachment();
     },
     readArtifactBodyTakeoverSeed: ({ artifactId, cursor }) =>

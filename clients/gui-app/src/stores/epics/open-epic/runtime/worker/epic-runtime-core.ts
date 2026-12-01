@@ -34,7 +34,9 @@ import {
   type ArtifactBodyCarryManifest,
   type ArtifactBodyTakeoverSeed,
   type RuntimeWorkerCallRequest,
-  type ArtifactBodyReplayCompletion,
+  type HoldId,
+  type WriteBinding,
+  type RuntimeWorkerCallResponse,
   type EpicMutation,
   type EpicMutationResult,
   type RuntimeCommand,
@@ -128,22 +130,9 @@ export interface EpicRuntimeCorePorts {
       input: RuntimeWorkerCallRequest<"body/read-carry">,
     ): ArtifactBodyCarryManifest;
     materialize(
-      artifactId: string,
-      sourceDocGuid: string | null,
+      request: RuntimeWorkerCallRequest<"body/materialize">,
     ): Promise<ArtifactBodyMaterialization | null>;
-    settle(input: {
-      readonly docKey: string;
-      readonly generation: number;
-      /**
-       * The identity the caller materialized at. The tier refuses a settle
-       * whose guid has moved, which is a DIFFERENT refusal from the generation
-       * check above it: generation is the main thread's lifetime counter, guid
-       * is the doc's own identity, and a body replaced underneath a live
-       * editor moves the second without moving the first.
-       */
-      readonly docGuid: string;
-      readonly update: Uint8Array;
-    }): Promise<{
+    settle(input: RuntimeWorkerCallRequest<"body/demote">): Promise<{
       readonly accepted: boolean;
       readonly settledBytes: number;
       readonly reason: "not-held" | "newer-generation" | "pinned" | null;
@@ -157,7 +146,11 @@ export interface EpicRuntimeCorePorts {
      * to; this returns MEMORY and needs no identity at all. Reading the
      * identity rule as governing both is what leaked every `@1` body.
      */
-    release(docKey: string): {
+    release(
+      docKey: string,
+      binding: WriteBinding | undefined,
+      hold: HoldId | undefined,
+    ): {
       readonly released: boolean;
       readonly reason: "not-held" | "newer-generation" | "pinned" | null;
     };
@@ -182,13 +175,12 @@ export interface EpicRuntimeCorePorts {
       docGuid: string | null,
     ): void;
     /** Hand a local edit to the body lane. The lane's verdict is the answer. */
-    sendUpdate(input: {
-      readonly docKey: string;
-      readonly docGuid: string | null;
-      readonly localSequence: number;
-      readonly update: Uint8Array;
-      readonly replay?: ArtifactBodyReplayCompletion;
-    }): Promise<SendOutcome>;
+    sendUpdate(
+      input: RuntimeWorkerCallRequest<"body/update">,
+    ): Promise<SendOutcome>;
+    admitUpdate?(
+      input: RuntimeWorkerCallRequest<"body/update">,
+    ): RuntimeWorkerCallResponse<"body/update">;
   };
   /**
    * The replica's metadata mutations and its optimistic overlay.
@@ -356,14 +348,11 @@ export function createEpicRuntimeWorkerCore(
       return ports.attachments.read(hash);
     },
     async materializeBody(
-      artifactId,
-      sourceDocGuid,
+      request,
     ): Promise<ArtifactBodyMaterialization | null> {
       if (!serving) return null;
-      const materialized = await ports.bodies.materialize(
-        artifactId,
-        sourceDocGuid,
-      );
+      const materialized = await ports.bodies.materialize(request);
+      if (request.binding !== undefined) return materialized;
       // A new lifetime for this doc starts a new generation sequence, so the
       // previous lifetime's settled answer must not shadow it. The epoch bump
       // is the same statement made durably: it also invalidates any settle
@@ -387,6 +376,8 @@ export function createEpicRuntimeWorkerCore(
           reason: "not-held" as const,
         });
       }
+
+      if (input.binding !== undefined) return ports.bodies.settle(input);
 
       // A resend whose twin is still in flight gets the TWIN, not a second
       // settle - see `demotesInFlight`.
@@ -459,7 +450,11 @@ export function createEpicRuntimeWorkerCore(
       if (!serving) return;
       ports.bodies.applyAwareness(docKey, frame, localClientId, docGuid);
     },
-    releaseBody(docKey): {
+    releaseBody(
+      docKey,
+      binding,
+      hold,
+    ): {
       readonly released: boolean;
       readonly reason: "not-held" | "newer-generation" | "pinned" | null;
     } {
@@ -468,7 +463,7 @@ export function createEpicRuntimeWorkerCore(
       // do and must not resurrect bookkeeping the shutdown just finished.
       // `not-held` is the honest answer - there is no hold here any more.
       if (!serving) return { released: false, reason: "not-held" };
-      return ports.bodies.release(docKey);
+      return ports.bodies.release(docKey, binding, hold);
     },
     heldBodyDocKeysForTests(): readonly string[] {
       return ports.bodies.heldDocKeys();
@@ -507,9 +502,16 @@ export function createEpicRuntimeWorkerCore(
             kind: "dropped",
             reason: "runtime worker is shutting down",
           },
+          ...(input.binding === undefined
+            ? {}
+            : { admission: { kind: "refused" as const } }),
         };
       }
-      return { outcome: await ports.bodies.sendUpdate(input) };
+      return (
+        ports.bodies.admitUpdate?.(input) ?? {
+          outcome: await ports.bodies.sendUpdate(input),
+        }
+      );
     },
     dispose(): void {
       if (!serving) return;

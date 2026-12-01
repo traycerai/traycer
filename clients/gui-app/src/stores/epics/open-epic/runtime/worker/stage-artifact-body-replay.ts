@@ -1,5 +1,7 @@
 import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
 import { placeUncoveredBodyChanges } from "@/lib/editor/place-uncovered-body-changes";
+import { isRecord } from "@/lib/editor/prosemirror-json";
+import type { Mark, Node as ProseMirrorNode, Schema } from "@tiptap/pm/model";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import {
   applyCanvasJson,
@@ -12,12 +14,18 @@ import {
   projectCanvasJson,
   readCanvasLayout,
 } from "@traycer/protocol/persistence/epic/canvas-layout";
-import {
-  initProseMirrorDoc,
-  updateYFragment,
-  yXmlFragmentToProseMirrorRootNode,
-} from "@tiptap/y-tiptap";
+import { updateYFragment } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
+import type {
+  BodyTarget,
+  CutId,
+  OwedSource,
+  ReplayCompletion,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  OwedRendererEdit,
+  StagedBodySettlement,
+} from "./named-body-obligations";
 import type { ArtifactBodyReplaySource } from "../artifact-room-tier";
 
 type ArtifactBodyReplayPlacement =
@@ -38,6 +46,10 @@ export function stageArtifactBodyReplay(
     Y.applyUpdate(local, source.localUpdate);
     for (const update of tail) Y.applyUpdate(local, update);
 
+    if (![base, local, fresh].every(hasCompleteHistory)) {
+      return { kind: "unplaced" };
+    }
+
     const layoutRoots = [
       canvasLayoutRootKey(artifactId),
       canvasLayoutPagesKey(artifactId),
@@ -53,18 +65,19 @@ export function stageArtifactBodyReplay(
     ) {
       return { kind: "unplaced" };
     }
+    const applyMarkdown =
+      base.share.has(bodyName) || local.share.has(bodyName)
+        ? prepareMarkdownPlacement(base, local, fresh, bodyName)
+        : undefined;
+    if (applyMarkdown === null) return { kind: "unplaced" };
+
     const updates: Uint8Array[] = [];
     const record = (update: Uint8Array): void => {
       updates.push(update);
     };
     fresh.on("update", record);
     try {
-      if (
-        (base.share.has(bodyName) || local.share.has(bodyName)) &&
-        !placeMarkdownBody(base, local, fresh, bodyName)
-      ) {
-        return { kind: "unplaced" };
-      }
+      applyMarkdown?.();
       if (
         layoutRoots.some((key) => base.share.has(key) || local.share.has(key))
       ) {
@@ -95,6 +108,160 @@ export function stageArtifactBodyReplay(
     base.destroy();
     local.destroy();
   }
+}
+
+function groupRendererEdits(
+  target: BodyTarget,
+  sources: readonly OwedSource[],
+  edits: readonly OwedRendererEdit[],
+) {
+  const cutByAttachment = new Map(
+    sources.flatMap((source) =>
+      source.sourceAttachment === undefined
+        ? []
+        : [[source.sourceAttachment, source.cutId] as const],
+    ),
+  );
+  const legacyCuts = new Map(
+    sources
+      .filter((source) => source.sourceAttachment === undefined)
+      .map((source) => [source.sourceDocGuid, source.cutId]),
+  );
+  const tailByCut = new Map<CutId, OwedRendererEdit[]>();
+  const native: OwedRendererEdit[] = [];
+  for (const edit of edits) {
+    if (edit.source.attachment === target.attachment) {
+      native.push(edit);
+      continue;
+    }
+    const cut =
+      cutByAttachment.get(edit.source.attachment) ??
+      legacyCuts.get(edit.source.docGuid);
+    if (cut === undefined) {
+      throw new Error(
+        "The worker did not retain the body basis for a local edit",
+      );
+    }
+    const tail = tailByCut.get(cut) ?? [];
+    tail.push(edit);
+    tailByCut.set(cut, tail);
+  }
+  return { tailByCut, native };
+}
+
+function previousPlacementFor(
+  source: OwedSource,
+  previous: StagedBodySettlement | null,
+): Uint8Array | null {
+  if (previous === null || previous.completion.placement.kind !== "write")
+    return null;
+  const target = previous.completion.target;
+  if (target.docGuid !== source.sourceDocGuid) return null;
+  if (
+    source.sourceAttachment !== undefined &&
+    source.sourceAttachment !== target.attachment
+  )
+    return null;
+  const bytes = previous.completion.placement.carriedUpdate;
+  return bytes === undefined ? previous.update : bytes;
+}
+
+function stageOriginalBodyCuts(
+  key: string,
+  fresh: Y.Doc,
+  sources: readonly OwedSource[],
+  input: Readonly<{
+    tailByCut: ReadonlyMap<CutId, readonly OwedRendererEdit[]>;
+    previous: StagedBodySettlement | null;
+  }>,
+) {
+  const updates: Uint8Array[] = [];
+  const rendererUpdates: NonNullable<
+    ReplayCompletion["rendererUpdates"]
+  >[number][] = [];
+  for (const source of sources) {
+    const tail = input.tailByCut.get(source.cutId) ?? [];
+    const priorBytes = previousPlacementFor(source, input.previous);
+    const authored =
+      priorBytes === null
+        ? source
+        : {
+            ...source,
+            baseUpdate: Y.mergeUpdates([source.baseUpdate, priorBytes]),
+            localUpdate: Y.mergeUpdates([source.localUpdate, priorBytes]),
+          };
+    const raw = tail.map((edit) => edit.update);
+    const placed = stageArtifactBodyReplay(key, fresh, authored, raw);
+    if (placed.kind === "unplaced")
+      throw new Error("Could not place the owed body changes");
+    if (placed.update !== null) updates.push(placed.update);
+    if (raw.length > 0) {
+      rendererUpdates.push({
+        cutId: source.cutId,
+        sequences: tail.map((edit) => edit.sequence),
+        update: raw.length === 1 ? raw[0] : Y.mergeUpdates(raw),
+        ...(priorBytes === null ? {} : { basisUpdate: priorBytes }),
+      });
+    }
+  }
+  return {
+    carriedUpdate: updates.length === 0 ? null : Y.mergeUpdates(updates),
+    rendererUpdates,
+  };
+}
+
+/** Place the immutable lineage cuts in authorship order in one detached seed. */
+export function stageBodyObligation(input: {
+  readonly key: string;
+  readonly fresh: Y.Doc;
+  readonly target: BodyTarget;
+  readonly sources: readonly OwedSource[];
+  readonly edits: readonly OwedRendererEdit[];
+  readonly previous: StagedBodySettlement | null;
+}): StagedBodySettlement | null {
+  const { key, fresh, target, sources, edits, previous } = input;
+  assertCompleteReplayHistory(fresh);
+  const { tailByCut, native } = groupRendererEdits(target, sources, edits);
+  if (sources.length === 0 && native.length === 0) return null;
+  const { carriedUpdate, rendererUpdates } = stageOriginalBodyCuts(
+    key,
+    fresh,
+    sources,
+    { tailByCut, previous },
+  );
+  for (const edit of native) Y.applyUpdate(fresh, edit.update);
+  assertCompleteReplayHistory(fresh);
+  const update = mergePlacementAndNativeEdits(carriedUpdate, native);
+  const completion: ReplayCompletion = {
+    id: crypto.randomUUID(),
+    target,
+    sources: sources.map((source) => ({
+      cutId: source.cutId,
+      throughLocalSequence: source.includedLocalSequence,
+    })),
+    rendererSequences: [
+      ...rendererUpdates.flatMap(({ sequences }) => sequences),
+      ...native.map(({ sequence }) => sequence),
+    ],
+    rendererUpdates,
+    placement:
+      update.byteLength === 0
+        ? {
+            kind: "equal",
+            comparedViewSnapshot: Y.encodeSnapshot(Y.snapshot(fresh)),
+          }
+        : { kind: "write", ...(native.length === 0 ? {} : { carriedUpdate }) },
+  };
+  return { update, completion };
+}
+
+function mergePlacementAndNativeEdits(
+  carried: Uint8Array | null,
+  native: readonly OwedRendererEdit[],
+): Uint8Array {
+  if (native.length === 0) return carried ?? new Uint8Array();
+  const updates = native.map((edit) => edit.update);
+  return Y.mergeUpdates(carried === null ? updates : [carried, ...updates]);
 }
 
 function mergeCanvasReplayOrder(
@@ -224,28 +391,141 @@ function sharedSeedOrder(
   return order;
 }
 
-function placeMarkdownBody(
+function hasCompleteHistory(doc: Y.Doc): boolean {
+  return doc.store.pendingStructs === null && doc.store.pendingDs === null;
+}
+
+function assertCompleteReplayHistory(doc: Y.Doc): void {
+  if (!hasCompleteHistory(doc)) {
+    throw new Error("Cannot stage replay against an incomplete body history");
+  }
+}
+
+/** Called after the last mutation of a detached candidate carrying owed work. */
+export function assertOwedBodyCandidateCanInstall(
+  artifactId: string,
+  doc: Y.Doc,
+): void {
+  assertCompleteReplayHistory(doc);
+  const bodyName = artifactBodyFragmentName(artifactId);
+  if (!doc.share.has(bodyName)) return;
+  if (readReplayBody(doc, bodyName) === null) {
+    throw new Error("Cannot decode the body seed without changing it");
+  }
+}
+
+type ReplayBindingMetadata = Parameters<typeof updateYFragment>[3];
+
+/** y-tiptap appends an eight-character hash to overlapping mark names. */
+const OVERLAPPING_MARK_SUFFIX = /--[a-zA-Z0-9+/=]{8}$/;
+
+function readReplayMarks(schema: Schema, attributes: unknown): Mark[] {
+  if (attributes === undefined) return [];
+  if (!isRecord(attributes)) throw new Error("Invalid body text attributes");
+  return Object.entries(attributes).map(([name, value]) => {
+    // The binding accepts scalar flags for marks such as bold. They supply
+    // no named attributes, so let the schema apply defaults or reject them.
+    return schema.mark(
+      name.replace(OVERLAPPING_MARK_SUFFIX, ""),
+      isRecord(value) ? value : undefined,
+    );
+  });
+}
+
+function readReplayText(schema: Schema, text: Y.XmlText): ProseMirrorNode[] {
+  const delta: unknown = text.toDelta();
+  if (!Array.isArray(delta)) throw new Error("Invalid body text delta");
+  return delta.map((operation: unknown) => {
+    if (!isRecord(operation) || typeof operation.insert !== "string")
+      throw new Error("Invalid body text insertion");
+    return schema.text(
+      operation.insert,
+      readReplayMarks(schema, operation.attributes),
+    );
+  });
+}
+
+function readReplayElement(
+  schema: Schema,
+  element: Y.XmlElement,
+  meta: ReplayBindingMetadata,
+): ProseMirrorNode {
+  const content: ProseMirrorNode[] = [];
+  for (const child of element.toArray()) {
+    if (child instanceof Y.XmlElement) {
+      content.push(readReplayElement(schema, child, meta));
+      continue;
+    }
+    if (!(child instanceof Y.XmlText))
+      throw new Error("Invalid body element child");
+
+    for (const node of readReplayText(schema, child)) content.push(node);
+  }
+  // ProseMirror joins compatible adjacent text as it builds the fragment.
+  // Reading that run does not need the binding's Yjs-side normalization.
+  const node = schema.node(element.nodeName, element.getAttributes(), content);
+  meta.mapping.set(element, node);
+  return node;
+}
+
+function readReplayBody(doc: Y.Doc, bodyName: string) {
+  const { schema } = artifactDocumentBundle;
+  const meta: ReplayBindingMetadata = {
+    mapping: new Map(),
+    isOMark: new Map(),
+  };
+  try {
+    const fragment = doc.getXmlFragment(bodyName);
+    const nodes = fragment.toArray().map((element) => {
+      if (!(element instanceof Y.XmlElement))
+        throw new Error("Invalid body root child");
+      return readReplayElement(schema, element, meta);
+    });
+    const root =
+      nodes.length === 0
+        ? schema.topNodeType.create()
+        : schema.topNodeType.createChecked(null, nodes);
+    return { doc: root, fragment, meta };
+  } catch {
+    return null;
+  }
+}
+
+// This proof is deliberately limited to pure Markdown. Any canvas or other
+// root may carry work outside the body fragment and uses ordinary staging.
+export function readMarkdownBodyProof(doc: Y.Doc, bodyName: string) {
+  if (
+    !hasCompleteHistory(doc) ||
+    doc.share.size !== 1 ||
+    !doc.share.has(bodyName)
+  )
+    return null;
+  const body = readReplayBody(doc, bodyName);
+  return body === null ? null : { body: body.doc, snapshot: Y.snapshot(doc) };
+}
+
+function prepareMarkdownPlacement(
   base: Y.Doc,
   local: Y.Doc,
   fresh: Y.Doc,
   bodyName: string,
-): boolean {
-  const { schema } = artifactDocumentBundle;
-  const freshBody = fresh.getXmlFragment(bodyName);
-  const { doc: seed, meta } = initProseMirrorDoc(freshBody, schema);
+): (() => void) | null {
+  const original = readReplayBody(base, bodyName);
+  const edited = readReplayBody(local, bodyName);
+  const seed = readReplayBody(fresh, bodyName);
+  if (original === null || edited === null || seed === null) return null;
   const placement = placeUncoveredBodyChanges(
-    yXmlFragmentToProseMirrorRootNode(base.getXmlFragment(bodyName), schema),
-    yXmlFragmentToProseMirrorRootNode(local.getXmlFragment(bodyName), schema),
-    seed,
+    original.doc,
+    edited.doc,
+    seed.doc,
   );
-  if (placement.unplaced.length > 0) return false;
-  if (placement.steps.length === 0) return true;
-  let merged = seed;
+  if (placement.unplaced.length > 0) return null;
+  if (placement.steps.length === 0) return () => {};
+  let merged = seed.doc;
   for (const step of placement.steps) {
     const result = step.apply(merged);
-    if (result.doc === null) return false;
+    if (result.doc === null) return null;
     merged = result.doc;
   }
-  updateYFragment(fresh, freshBody, merged, meta);
-  return true;
+  return () => updateYFragment(fresh, seed.fragment, merged, seed.meta);
 }
