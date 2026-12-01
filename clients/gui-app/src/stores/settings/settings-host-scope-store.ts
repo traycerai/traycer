@@ -33,6 +33,26 @@ interface SettingsHostScopeState {
   readonly adoptHostId: (previous: string, next: string) => void;
 }
 
+let retiresSupersededEntries = false;
+
+/**
+ * A named entry is the act that requested it: any later act (a pick, another
+ * entry, an account change) retires it at once, whether or not its answer
+ * ever comes, so a hung read never holds the page. Installed with the first
+ * entry.
+ */
+function retireSupersededEntries(): void {
+  if (retiresSupersededEntries) return;
+  retiresSupersededEntries = true;
+  useSettingsEnvironmentPickStore.subscribe((picks) => {
+    const { pendingHostId, pendingAct, abandonHostEntry } =
+      useSettingsHostScopeStore.getState();
+    if (pendingHostId !== null && picks.acts !== pendingAct) {
+      abandonHostEntry(pendingHostId);
+    }
+  });
+}
+
 export const useSettingsHostScopeStore = create<SettingsHostScopeState>(
   (set) => ({
     hostByEnvironment: {},
@@ -46,11 +66,13 @@ export const useSettingsHostScopeStore = create<SettingsHostScopeState>(
         else hostByEnvironment[key] = host;
         return { hostByEnvironment, pendingHostId: null };
       }),
-    requestHost: (pendingHostId) =>
+    requestHost: (pendingHostId) => {
+      retireSupersededEntries();
       set({
         pendingHostId,
         pendingAct: useSettingsEnvironmentPickStore.getState().startFollow(),
-      }),
+      });
+    },
     completeHostEntry: (host, pick) =>
       set((state) =>
         state.pendingHostId !== host.hostId

@@ -26,6 +26,7 @@ import { queryKeys } from "@/lib/query-keys";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 
@@ -43,6 +44,9 @@ export function useSettingsHostEntry(): {
   readonly defaultResolved: boolean;
 } {
   const targetHostId = useSettingsHostScopeStore((s) => s.pendingHostId);
+  // The request this render resolves: a reopen of the same computer is a new
+  // request, and an answer read for the old one never acts on it.
+  const targetAct = useSettingsHostScopeStore((s) => s.pendingAct);
   const statusAbsent = useTargetStatusAbsent(targetHostId);
   const options = useHostOptions();
   const scope = useHostScopeFor(WINDOW_HOST_SELECTION);
@@ -123,6 +127,7 @@ export function useSettingsHostEntry(): {
   useLayoutEffect(() => {
     if (resolved === null) return;
     const store = useSettingsHostScopeStore.getState();
+    if (store.pendingAct !== targetAct) return;
     if (resolved.kind === "abandon") {
       store.abandonHostEntry(resolved.hostId);
       return;
@@ -131,13 +136,13 @@ export function useSettingsHostEntry(): {
     // The entry's request was the person's act. A later act keeps its pick
     // and its page: the entry writes neither, and ends.
     const picks = useSettingsEnvironmentPickStore.getState();
-    if (picks.acts !== store.pendingAct) {
+    if (picks.acts !== targetAct) {
       store.abandonHostEntry(resolved.host.hostId);
       return;
     }
-    picks.followPick(store.pendingAct, resolved.pick);
+    picks.followPick(targetAct, resolved.pick);
     store.completeHostEntry(resolved.host, resolved.pick);
-  }, [resolved]);
+  }, [resolved, targetAct]);
   const retryStatus = (): void => {
     if (targetHostId === null) return;
     redialHostForRetry(targetHostId);
@@ -174,33 +179,58 @@ function statusQueryKey(hostId: string) {
 
 /**
  * A named computer's status read that the connection lost is read again,
- * once, when the entry sees that computer become dialable again: its "Can't
- * reach" was about a connection that is back. A failure on the connection it
- * has, and a refusal, stay for Try again, or until the authority that refused
- * changes.
+ * once per return of that computer's connection: its "Can't reach" was about
+ * a connection that is back. A return is the computer's lease turning ready,
+ * or its entry becoming dialable again; a failure that settles after the
+ * return (a read the drop left hanging) counts against that return too. A
+ * second failure on the same connection, and any refusal, stay for Try
+ * again, or until the authority that refused changes.
  */
 function useRereadLostStatusOnReturn(
   hostId: string | null,
   target: HostScopeOption | undefined,
 ): void {
   const connectable = target?.connectable === true;
+  const ready = useHostLease(hostId)?.status === "ready";
   const queryClient = useQueryClient();
-  const seen = useRef({ hostId, connectable });
+  // Which connection of which computer this hook last saw, and whether its
+  // lost read was already read again on it.
+  const seen = useRef({ hostId, connectable, ready, epoch: 0, reread: -1 });
+  const lostStatusError = useSyncExternalStore(
+    useCallback(
+      (onChange: () => void) => queryClient.getQueryCache().subscribe(onChange),
+      [queryClient],
+    ),
+    () => {
+      if (hostId === null) return 0;
+      const state = queryClient.getQueryState(statusQueryKey(hostId));
+      if (state?.status !== "error" || state.fetchStatus !== "idle") return 0;
+      const { error } = state;
+      return error instanceof HostRpcError && isHostTransportFailure(error)
+        ? state.errorUpdateCount
+        : 0;
+    },
+  );
   useEffect(() => {
     const previous = seen.current;
-    seen.current = { hostId, connectable };
-    if (hostId === null || !connectable) return;
-    if (previous.hostId !== hostId || previous.connectable) return;
-    const state = queryClient.getQueryState(statusQueryKey(hostId));
-    if (state?.status !== "error" || state.fetchStatus !== "idle") return;
-    const { error } = state;
-    if (!(error instanceof HostRpcError) || !isHostTransportFailure(error))
-      return;
+    const returned =
+      previous.hostId === hostId &&
+      ((connectable && !previous.connectable) || (ready && !previous.ready));
+    const epoch =
+      previous.hostId !== hostId ? 0 : previous.epoch + (returned ? 1 : 0);
+    const reread =
+      previous.hostId === hostId && epoch === previous.epoch
+        ? previous.reread
+        : -1;
+    seen.current = { hostId, connectable, ready, epoch, reread };
+    if (hostId === null || !connectable || epoch === 0) return;
+    if (lostStatusError === 0 || reread === epoch) return;
+    seen.current = { ...seen.current, reread: epoch };
     void queryClient.refetchQueries(
       { queryKey: statusQueryKey(hostId) },
       { cancelRefetch: false },
     );
-  }, [connectable, hostId, queryClient]);
+  }, [connectable, ready, hostId, lostStatusError, queryClient]);
 }
 
 /** Only a completed handshake can release the legacy host from a status wait. */

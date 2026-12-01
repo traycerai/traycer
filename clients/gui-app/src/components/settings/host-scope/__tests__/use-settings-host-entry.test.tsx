@@ -1258,6 +1258,28 @@ describe("Settings entry host resolution", () => {
 
   describe("a failed status read when the computer comes back", () => {
     /** The named computer's status read, failing with `error` until `answer` is set. */
+    const TRANSPORT_LOST = new RetryableTransportError({
+      replaySafetyFromKey: false,
+      code: "RPC_ERROR",
+      message: "The relay did not answer.",
+      requestId: "req-returning",
+      method: "environment.status",
+      fatalDetails: null,
+    });
+
+    /** The computer's connection as the selection authority reports it. */
+    function leaseIs(hostId: string, status: "ready" | "degraded"): void {
+      act(() => {
+        useSelectionAuthorityStore.setState({
+          leases: [{ hostId, status, dead: null }],
+        });
+      });
+    }
+
+    /**
+     * The named computer's status read. Each read fails with `error`, or
+     * waits on `reads.hold` when one is set, until `reads.answer` is set.
+     */
     async function failedEntry(error: Error) {
       entryClient = makeClient();
       const target = targetOption("returning-computer", "remote");
@@ -1268,24 +1290,28 @@ describe("Settings entry host resolution", () => {
       const reads = {
         count: 0,
         answer: null as EnvironmentStatusResponseV13 | null,
+        hold: null as Promise<void> | null,
       };
+      const read = (): Promise<EnvironmentStatusResponseV13> =>
+        queryClient.fetchQuery(
+          queryOptions({
+            queryKey: queryKeys.hostMethod<
+              HostRpcRegistry,
+              "environment.status"
+            >(target.hostId, "environment.status", {}),
+            // Each read's outcome is decided when it is sent.
+            queryFn: async () => {
+              reads.count += 1;
+              const { answer, hold } = reads;
+              if (hold !== null) await hold;
+              if (answer === null) throw error;
+              return answer;
+            },
+            staleTime: 0,
+          }),
+        );
       await act(async () => {
-        await queryClient
-          .fetchQuery(
-            queryOptions({
-              queryKey: queryKeys.hostMethod<
-                HostRpcRegistry,
-                "environment.status"
-              >(target.hostId, "environment.status", {}),
-              queryFn: () => {
-                reads.count += 1;
-                return reads.answer === null
-                  ? Promise.reject(error)
-                  : Promise.resolve(reads.answer);
-              },
-            }),
-          )
-          .catch(() => undefined);
+        await read().catch(() => undefined);
       });
       expect(rendered.result.current.retryEntryStatus).not.toBeNull();
       reads.answer = environmentStatusFixture({});
@@ -1299,20 +1325,47 @@ describe("Settings entry host resolution", () => {
           rendered.rerender();
         });
       };
-      return { rendered, reads, reconnect };
+      return { rendered, reads, reconnect, read, hostId: target.hostId };
     }
 
-    it("reads a connection-lost status again once, by itself, when the computer is back", async () => {
-      const entry = await failedEntry(
-        new RetryableTransportError({
-          replaySafetyFromKey: false,
-          code: "RPC_ERROR",
-          message: "The relay did not answer.",
-          requestId: "req-returning",
-          method: "environment.status",
-          fatalDetails: null,
-        }),
+    it("reads a connection-lost status again once when the connection recovers while the computer stays dialable", async () => {
+      const entry = await failedEntry(TRANSPORT_LOST);
+      leaseIs(entry.hostId, "degraded");
+
+      leaseIs(entry.hostId, "ready");
+
+      await waitFor(() => expect(entry.reads.count).toBe(2));
+      await waitFor(() =>
+        expect(entry.rendered.result.current.retryEntryStatus).toBeNull(),
       );
+    });
+
+    it("reads again once when the lost read fails only after the connection recovered", async () => {
+      const entry = await failedEntry(TRANSPORT_LOST);
+      leaseIs(entry.hostId, "degraded");
+      entry.reads.answer = null;
+      let release: () => void = () => undefined;
+      entry.reads.hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const hanging = entry.read().catch(() => undefined);
+
+      leaseIs(entry.hostId, "ready");
+      entry.reads.hold = null;
+      entry.reads.answer = environmentStatusFixture({});
+      await act(async () => {
+        release();
+        await hanging;
+      });
+
+      await waitFor(() => expect(entry.reads.count).toBe(3));
+      await waitFor(() =>
+        expect(entry.rendered.result.current.retryEntryStatus).toBeNull(),
+      );
+    });
+
+    it("reads a connection-lost status again once, by itself, when the computer is back", async () => {
+      const entry = await failedEntry(TRANSPORT_LOST);
       expect(entry.reads.count).toBe(1);
 
       entry.reconnect();
@@ -1743,5 +1796,23 @@ describe("Settings entry host resolution after a later pick of the same configur
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
       PERSONAL_PICK,
     );
+  });
+
+  it("retires an entry whose answer never comes as soon as the person picks", () => {
+    entryClient = makeClient();
+    const target = targetOption("hung-entry", "remote");
+    harness.membershipState = "loading";
+    harness.resolvedBindingHostIds = [target.hostId];
+    harness.personalMembershipHostIds = [target.hostId];
+    requestEntry({ ...target, connectable: false });
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(
+      target.hostId,
+    );
+
+    act(() => {
+      useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
+    });
+
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
   });
 });
