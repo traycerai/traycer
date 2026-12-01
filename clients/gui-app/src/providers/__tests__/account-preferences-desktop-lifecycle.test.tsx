@@ -140,8 +140,6 @@ interface HeldRemove {
 }
 
 interface HeldPins {
-  readonly accountId: string;
-  readonly changes: readonly PreferencePinChange[];
   readonly result: {
     readonly requestId: string;
     readonly record: PreferenceRecord;
@@ -594,8 +592,6 @@ class FakeMain implements DesktopPreferenceBridge {
       readonly record: PreferenceRecord;
     }>();
     this.pins.push({
-      accountId,
-      changes: [...request.changes],
       result: { requestId: request.requestId, record },
       released: false,
       deferred,
@@ -2064,19 +2060,20 @@ describe("account preferences on the desktop", () => {
 
     await act(async () => {
       session.main.releaseWrite(freshAt);
-      await microtasks();
     });
-    expect(
-      storedSelections(
-        session.storage.accountPreferenceStorage.getItem(
-          surfaceHostSelectionKey(ALICE_ID),
+    await vi.waitFor(() =>
+      expect(
+        storedSelections(
+          session.storage.accountPreferenceStorage.getItem(
+            surfaceHostSelectionKey(ALICE_ID),
+          ),
         ),
-      ),
-    ).toEqual({
-      kept: "host-kept",
-      foreign: "host-foreign",
-      fresh: "host-fresh",
-    });
+      ).toEqual({
+        kept: "host-kept",
+        foreign: "host-foreign",
+        fresh: "host-fresh",
+      }),
+    );
 
     const unpinAt = session.main.writes.length;
     act(() => {
@@ -2097,15 +2094,16 @@ describe("account preferences on the desktop", () => {
 
     await act(async () => {
       session.main.releaseWrite(unpinAt);
-      await microtasks();
     });
-    expect(
-      storedSelections(
-        session.storage.accountPreferenceStorage.getItem(
-          surfaceHostSelectionKey(ALICE_ID),
+    await vi.waitFor(() =>
+      expect(
+        storedSelections(
+          session.storage.accountPreferenceStorage.getItem(
+            surfaceHostSelectionKey(ALICE_ID),
+          ),
         ),
-      ),
-    ).toEqual({ foreign: "host-foreign", fresh: "host-fresh" });
+      ).toEqual({ foreign: "host-foreign", fresh: "host-fresh" }),
+    );
   });
 
   it("a device cleared event leaves the account copy alone", async () => {
@@ -2159,10 +2157,12 @@ describe("account preferences on the desktop", () => {
     const itemsBefore = callsFor(session.main.setItemCalls, ALICE_ID);
     expect(itemsBefore).toContainEqual({ accountId: ALICE_ID, key: RUN_KEY });
     expect(itemsBefore).toContainEqual({ accountId: ALICE_ID, key: PINS_KEY });
+    const pinsBefore = callsFor(session.main.setPinsCalls, ALICE_ID);
 
     emitCleared(session, CLEAR_EVENT_REVISION);
 
     expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual(itemsBefore);
+    expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toEqual(pinsBefore);
     expectStoresDiverged(session);
     expect(modelOf(session)).toBe("model-held");
 
