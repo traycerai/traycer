@@ -118,6 +118,12 @@ export interface DesktopPerWindowSnapshot {
   readonly landingDraftLineage?: LandingDraftLineage;
   readonly landingDraftLineageOnly?: boolean;
   readonly landingDraftOwnershipChange?: string;
+  /**
+   * The drafts main let back after holding them while the import ledger
+   * could not be read: a window that already shows its drafts adds these
+   * and changes nothing else.
+   */
+  readonly landingDraftsRestored?: readonly string[];
   readonly epicTabs: readonly DesktopPerWindowEpicViewTab[];
   readonly activeTabId: string | null;
   readonly canvasByTabId: Readonly<Record<string, DesktopJsonValue>>;

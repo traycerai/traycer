@@ -521,6 +521,13 @@ export function applyLandingDraftDesktopProjection(
     };
   }
   if (snapshot.landingDraftLineageOnly === true) return;
+  if (
+    snapshot.landingDraftsRestored !== undefined &&
+    hasAppliedDesktopProjection
+  ) {
+    applyRestoredLandingDrafts(snapshot, snapshot.landingDraftsRestored);
+    return;
+  }
   if (snapshot.landingDraftOwnershipChange !== undefined) {
     applyLandingDraftOwnershipChange(
       snapshot,
@@ -599,6 +606,35 @@ export function applyLandingDraftDesktopProjection(
   // [C1] Desktop drafts arrive asynchronously over IPC, so the orphan sweep is
   // gated until they do: the FIRST projection means the draft set is now known.
   markLandingDraftsReady();
+}
+
+/**
+ * Drafts main let back into a window that already shows its own: they are
+ * added, and what the window shows and edits stays as it is.
+ */
+function applyRestoredLandingDrafts(
+  snapshot: DesktopPerWindowSnapshot,
+  draftIds: readonly string[],
+): void {
+  const ids = new Set(draftIds);
+  const restored = uniqueLandingDrafts(
+    readProjectedDrafts({
+      ...snapshot,
+      landingDrafts: snapshot.landingDrafts.filter(({ id }) => ids.has(id)),
+    }),
+  );
+  applyingDesktopProjection = true;
+  try {
+    useLandingDraftStore.setState((state) => {
+      const shown = new Set(state.drafts.map(({ id }) => id));
+      const added = restored.filter(({ id }) => !shown.has(id));
+      return added.length === 0
+        ? state
+        : { drafts: [...state.drafts, ...added] };
+    });
+  } finally {
+    applyingDesktopProjection = false;
+  }
 }
 
 function applyLandingDraftOwnershipChange(

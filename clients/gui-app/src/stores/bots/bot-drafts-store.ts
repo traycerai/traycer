@@ -1221,8 +1221,9 @@ export const useBotDraftsStore = create<BotDraftsState>()(
 // A clear in any window empties every box this window shows, with the card
 // answers, failed sends offered back, moves and files waiting for a box, and
 // what each box says about them; its next keystroke writes nothing the clear
-// removed. A read of the stored drafts still in flight reads drafts the clear
-// removed: it ends as a read of none.
+// removed. A change begun before it (a send's failure offered back, a file
+// picked) does nothing, as after a retirement. A read of the stored drafts
+// still in flight reads drafts the clear removed: it ends as a read of none.
 if (draftsServedByMainProcess()) {
   preferenceStorage.subscribe(BOT_BOX_DRAFTS_ROUTE_KEY, (notice) => {
     if (notice !== "reset") return;
@@ -1238,6 +1239,7 @@ if (draftsServedByMainProcess()) {
       boxNotices: {},
       boxesReading: {},
       boxDrops: {},
+      generation: state.generation + 1,
       ownDraftsRead: readInFlight || state.ownDraftsRead,
     }));
     botBoxDraftsCleared(readInFlight);

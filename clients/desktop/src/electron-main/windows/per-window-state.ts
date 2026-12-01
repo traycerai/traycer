@@ -94,14 +94,17 @@ export class PerWindowState {
         store.getWindowSnapshots(),
       ))
         this.takeSnapshot(windowId, snapshot);
-      store.onLandingRowsRestored((windowIds) => {
-        for (const windowId of windowIds) {
-          const restored = store.getWindowSnapshots()[windowId];
-          if (restored === undefined) continue;
-          this.takeSnapshot(windowId, restored);
+      store.onLandingRowsRestored((restored) => {
+        for (const [windowId, draftIds] of restored) {
+          const snapshot = store.getWindowSnapshots()[windowId];
+          if (snapshot === undefined) continue;
+          this.takeSnapshot(windowId, snapshot);
           this.events.emit("change", {
             windowId,
-            snapshot: this.landingProjection(windowId),
+            snapshot: {
+              ...this.landingProjection(windowId),
+              landingDraftsRestored: draftIds,
+            },
             origin: "landing-restore",
           });
         }

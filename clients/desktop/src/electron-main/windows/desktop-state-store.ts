@@ -150,7 +150,7 @@ export class DesktopStateStore {
   private clearFence: LandingClearFence | null = null;
   private heldLanding: HeldLandingRows | null = null;
   private readonly landingRestoreListeners = new Set<
-    (windowIds: readonly string[]) => void
+    (restored: ReadonlyMap<string, readonly string[]>) => void
   >();
   /** Whether the windows served are the file's; see `loadedAuthoritatively`. */
   private authoritative = false;
@@ -224,9 +224,9 @@ export class DesktopStateStore {
     return stop;
   }
 
-  /** Hear the windows whose held landing drafts the ledger let back. */
+  /** Hear the held landing drafts the ledger let back, by window. */
   onLandingRowsRestored(
-    listener: (windowIds: readonly string[]) => void,
+    listener: (restored: ReadonlyMap<string, readonly string[]>) => void,
   ): () => void {
     this.landingRestoreListeners.add(listener);
     return () => {
@@ -646,22 +646,24 @@ export class DesktopStateStore {
       return;
     }
     const windows = { ...this.payload.windows };
-    const restored: string[] = [];
+    const restored = new Map<string, readonly string[]>();
     for (const [windowId, rows] of held.windows) {
       const current = windows[windowId];
       if (current === undefined) continue;
       const present = new Set(current.landingDrafts.map(({ id }) => id));
+      const added = rows.landingDrafts.filter(({ id }) => !present.has(id));
+      if (added.length === 0) continue;
       windows[windowId] = {
         ...current,
         revision: (current.revision ?? 0) + 1,
-        landingDrafts: [
-          ...current.landingDrafts,
-          ...rows.landingDrafts.filter(({ id }) => !present.has(id)),
-        ],
+        landingDrafts: [...current.landingDrafts, ...added],
         activeLandingDraftId:
           current.activeLandingDraftId ?? rows.activeLandingDraftId,
       };
-      restored.push(windowId);
+      restored.set(
+        windowId,
+        added.map(({ id }) => id),
+      );
     }
     this.payload = { ...this.payload, windows };
     void this.scheduleWrite().catch(() => undefined);

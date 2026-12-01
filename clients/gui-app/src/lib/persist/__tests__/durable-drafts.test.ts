@@ -9,7 +9,10 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import type { DesktopPerWindowLandingDraft } from "@/lib/windows/types";
+import type {
+  DesktopPerWindowLandingDraft,
+  DesktopPerWindowSnapshot,
+} from "@/lib/windows/types";
 import type { BotThreadBoxDraft } from "@/stores/bots/bot-drafts-store";
 import {
   LEGACY_COMPOSER_DRAFT_ID_PREFIX,
@@ -1358,6 +1361,77 @@ describe("Clear local app state", () => {
     ).toEqual([]);
   });
 
+  it("adds the drafts main lets back after an unreadable ledger, and keeps what the window typed since", async () => {
+    vi.useRealTimers();
+    const { PerWindowState } =
+      await import("../../../../../desktop/src/electron-main/windows/per-window-state");
+    const { DesktopStateStore } =
+      await import("../../../../../desktop/src/electron-main/windows/desktop-state-store");
+    windowsDirectory = await mkdtemp(join(tmpdir(), "traycer-windows-"));
+    const filePath = join(windowsDirectory, "desktop-windows.json");
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const earlier = new DesktopStateStore({ filePath, logger });
+    await earlier.load();
+    await new PerWindowState(earlier).update("w2", {
+      landingDraftEdits: [
+        { kind: "create", draft: BEFORE_CLEAR, clearRevision: 0 },
+      ],
+    });
+    // The next launch cannot read the ledger yet.
+    let fence: { generation: number; cutoff: number } | null = null;
+    const ledgerListeners = new Set<(change: { kind: string }) => void>();
+    const disk = new DesktopStateStore({ filePath, logger });
+    await disk.load();
+    disk.bindClearFence({
+      clearFence: () => fence,
+      onChange: (listener) => {
+        ledgerListeners.add(listener);
+        return () => {
+          ledgerListeners.delete(listener);
+        };
+      },
+    });
+    const windows = new PerWindowState(disk);
+    vi.resetModules();
+    const landing = await import("@/stores/home/landing-draft-store");
+    landing.setLandingDraftDesktopProjectionBridge({
+      update: async (patch) => {
+        await windows.update("w2", patch).catch(() => undefined);
+      },
+      flush: () => Promise.resolve(),
+      dispose: () => undefined,
+    });
+    try {
+      landing.applyLandingDraftDesktopProjection(
+        windows.landingProjection("w2"),
+      );
+      const live = landing.useLandingDraftStore.getState().createDraft(null);
+      landing.useLandingDraftStore
+        .getState()
+        .setDraftContent(live, doc("typed"), null);
+      const delivered: DesktopPerWindowSnapshot[] = [];
+      windows.on("change", ({ snapshot }) => delivered.push(snapshot));
+      fence = { generation: 2, cutoff: 0 };
+      for (const listener of ledgerListeners)
+        listener({ kind: "ledger-ready" });
+      const restore = delivered.at(-1);
+      if (restore === undefined) throw new Error("main sent no restore");
+
+      // The window types on before the restore reaches it.
+      landing.useLandingDraftStore
+        .getState()
+        .setDraftContent(live, doc("typed more"), null);
+      landing.applyLandingDraftDesktopProjection(restore);
+      const state = landing.useLandingDraftStore.getState();
+      expect(state.drafts.map(({ id }) => id)).toEqual([live, BEFORE_CLEAR.id]);
+      expect(state.drafts[0]?.content).toEqual(doc("typed more"));
+      expect(state.activeDraftId).toBe(live);
+    } finally {
+      landing.setLandingDraftDesktopProjectionBridge(null);
+      await disk.flush().catch(() => undefined);
+    }
+  });
+
   it("puts back no landing draft from a window that takes a projection of the clear before its notice", async () => {
     const main = await launchMain();
     vi.resetModules();
@@ -1434,6 +1508,11 @@ describe("Clear local app state", () => {
       held: [],
       replyTo: null,
     });
+    // A send that fails after the clear offers back with what it had then.
+    const { result: actions } = renderHook(() =>
+      sibling.bots.useBotDraftActions(),
+    );
+    const beforeClear = actions.current;
     const before = sibling.bots.useBotDraftsStore.getState();
     expect([
       before.answers,
@@ -1444,6 +1523,14 @@ describe("Clear local app state", () => {
     ]).not.toContainEqual({});
 
     await main.service.clear({ requestId: "clear" });
+    beforeClear.offerUnsent(BOT, ANCHOR, {
+      text: "failed send",
+      wire: "failed send",
+      supersedes: null,
+      content: doc("failed send"),
+      held: [],
+      replyTo: null,
+    });
     const after = sibling.bots.useBotDraftsStore.getState();
     expect({
       answers: after.answers,
