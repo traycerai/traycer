@@ -8,7 +8,13 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
-import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
+import { applyHeldChange } from "@traycer-clients/shared/environment/environment-review";
+import {
+  useEnvironmentReviewRead,
+  useEnvironmentStatusRead,
+} from "@/hooks/environment/use-environment-reads";
+import { createReviewServiceFixture } from "@/lib/environment/__tests__/review-service-fixture";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import {
   buildEnvironmentClient,
@@ -20,6 +26,7 @@ import {
   mountTeamPage,
   personalPoolSource,
   resetTeamPageHarness,
+  setTeamEnvironmentCloudOverride,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 
 // Personal's id is read from `environment.list` under the signed-in viewer.
@@ -143,5 +150,113 @@ describe("a Personal revision change", () => {
       expect(mcpAsked).toBe(2);
       expect(skillsAsked).toBe(2);
     });
+  });
+});
+
+/** Another device's Review: the held changes it lists, beside the status that re-reads them. */
+function OtherDeviceReview(props: {
+  readonly client: HostClient<HostRpcRegistry>;
+}): ReactNode {
+  const status = useEnvironmentStatusRead(props.client, HOST_ID, true);
+  const review = useEnvironmentReviewRead(props.client, HOST_ID, true);
+  return (
+    <>
+      <p data-testid="revision">
+        {String(status.data?.receivedRevision ?? "")}
+      </p>
+      <p data-testid="held">
+        {review.data === null
+          ? ""
+          : review.data.entries.map((entry) => entry.key).join(",")}
+      </p>
+    </>
+  );
+}
+
+describe("another device's Review of a save it did not make", () => {
+  it("lists the hold, applies nothing, and drops it once the saving device has applied it", async () => {
+    const service = createReviewServiceFixture(PERSONAL.environmentId);
+    service.mayChange.add("user-me");
+    service.propose({
+      heldId: "held-own",
+      revision: 4,
+      kind: "variable",
+      key: "API_URL",
+      os: "linux",
+      hostId: HOST_ID,
+      sharingGeneration: 3,
+      op: "put",
+      value: { value: "https://api.example" },
+    });
+    let status: EnvironmentStatusResponseV13 = environmentStatusFixture({
+      principal: { kind: "personal" },
+      receivedRevision: 1,
+      appliedRevision: 1,
+    });
+    const handlers: MockHandlerMap<HostRpcRegistry> = {
+      "environment.status": () => status,
+      "environment.list": () => ({
+        environments: [
+          {
+            environmentId: PERSONAL.environmentId,
+            ownerKind: "user" as const,
+            ownerId: "user-me",
+            roomId: "room-personal",
+            label: "Personal",
+            effectiveRole: "owner" as const,
+            kind: "personal" as const,
+            hostCount: 1,
+            providerHandle: null,
+          },
+        ],
+      }),
+    };
+    const { client } = buildEnvironmentClient({ hostId: HOST_ID, handlers });
+    const harness = mountTeamPage(personalPoolSource(), handlers);
+    setTeamEnvironmentCloudOverride(service.cloudFor("user-me"));
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: "user-me",
+        userName: "user-me",
+        email: "user-me@example.test",
+      },
+      contextMetadata: { userId: "user-me", username: "user-me" },
+    });
+    recordNegotiatedHostManifest(HOST_ID, {
+      "environment.status": { major: 1, minor: 1 },
+    });
+    render(
+      <harness.Wrapper>
+        <OtherDeviceReview client={client} />
+      </harness.Wrapper>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("held").textContent).toBe("API_URL");
+    });
+    expect(service.applies).toEqual([]);
+
+    // The saving device applies its own save, as its coordinator does.
+    await applyHeldChange(service.cloudFor("user-me"), PERSONAL.environmentId, {
+      heldId: "held-own",
+      revision: 4,
+      expectedLiveRevision: null,
+    });
+    // The computer reports the revision that apply made on its next status poll.
+    status = environmentStatusFixture({
+      principal: { kind: "personal" },
+      receivedRevision: service.revision(),
+      appliedRevision: service.revision(),
+    });
+    await harness.queryClient.invalidateQueries({
+      queryKey: hostQueryKeys.methodScope(HOST_ID, "environment.status"),
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("held").textContent).toBe("");
+    });
+    expect(service.applies).toEqual([
+      { userId: "user-me", heldId: "held-own" },
+    ]);
   });
 });

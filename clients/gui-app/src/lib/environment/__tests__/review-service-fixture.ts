@@ -37,6 +37,10 @@ export interface ReviewServiceApply {
   readonly heldId: string;
 }
 
+export interface ReviewServiceApplyAttempt extends ReviewServiceApply {
+  readonly status: number;
+}
+
 export interface ReviewServiceFixture {
   reachable: boolean;
   /** The people who may change this environment's settings. */
@@ -54,6 +58,10 @@ export interface ReviewServiceFixture {
   ) => ReviewServiceLiveItem | null;
   /** Every Apply that wrote, in order. */
   readonly applies: readonly ReviewServiceApply[];
+  /** Every Apply that reached the service, with its answer's status. */
+  readonly applyAttempts: readonly ReviewServiceApplyAttempt[];
+  /** Every request sent to the service, answered or not. */
+  readonly requestCount: () => number;
   /** Settles once that many Applies have written. */
   readonly whenApplied: (count: number) => Promise<void>;
   readonly revision: () => number;
@@ -93,9 +101,11 @@ export function createReviewServiceFixture(
   const held = new Map<string, ReviewServiceHold>();
   const liveItems = new Map<string, ReviewServiceLiveItem>();
   const applies: ReviewServiceApply[] = [];
+  const applyAttempts: ReviewServiceApplyAttempt[] = [];
   const waiters: { readonly count: number; readonly resolve: () => void }[] =
     [];
   let environmentRevision = 1;
+  let requests = 0;
   const base = `https://authn.example/api/v3/environments/${environmentId}`;
 
   const reviewAnswer = (): EnvironmentTransportAnswer =>
@@ -128,15 +138,19 @@ export function createReviewServiceFixture(
     heldId: string,
     body: unknown,
   ): EnvironmentTransportAnswer => {
-    if (!fixture.mayChange.has(userId)) return json(403, { code: "forbidden" });
+    const respond = (status: number, body: unknown): EnvironmentTransportAnswer => {
+      applyAttempts.push({ userId, heldId, status });
+      return json(status, body);
+    };
+    if (!fixture.mayChange.has(userId)) return respond(403, { code: "forbidden" });
     const hold = held.get(heldId);
-    if (hold === undefined) return json(404, { code: "held_entry_not_found" });
+    if (hold === undefined) return respond(404, { code: "held_entry_not_found" });
     const sent = readApplyBody(body);
-    if (sent.revision !== hold.revision) return json(409, { code: "superseded" });
+    if (sent.revision !== hold.revision) return respond(409, { code: "superseded" });
     const address = addressKey(hold);
     const current = liveItems.get(address) ?? null;
     if ((current?.revision ?? null) !== sent.expectedLiveRevision) {
-      return json(409, {
+      return respond(409, {
         code: "revision_conflict",
         current:
           current === null
@@ -163,6 +177,7 @@ export function createReviewServiceFixture(
       });
     }
     applies.push({ userId, heldId });
+    applyAttempts.push({ userId, heldId, status: 200 });
     for (const waiter of waiters) {
       if (applies.length >= waiter.count) waiter.resolve();
     }
@@ -215,6 +230,8 @@ export function createReviewServiceFixture(
     },
     live: (address) => liveItems.get(addressKey(address)) ?? null,
     applies,
+    applyAttempts,
+    requestCount: () => requests,
     whenApplied: (count) => {
       if (applies.length >= count) return Promise.resolve();
       const applied = Promise.withResolvers<void>();
@@ -226,10 +243,12 @@ export function createReviewServiceFixture(
       authnBaseUrl: "https://authn.example/",
       bearer: { kind: "cloud", getBearerToken: () => `bearer-${userId}` },
       onOriginSignIn: () => true,
-      transport: (request) =>
-        fixture.reachable
+      transport: (request) => {
+        requests += 1;
+        return fixture.reachable
           ? Promise.resolve(answer(userId, request))
-          : Promise.reject(new TypeError("Failed to fetch")),
+          : Promise.reject(new TypeError("Failed to fetch"));
+      },
     }),
   };
   return fixture;

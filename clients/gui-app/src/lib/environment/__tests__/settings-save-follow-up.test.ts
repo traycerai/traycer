@@ -35,6 +35,7 @@ import { settingsSaveMemoryKey } from "@/lib/persist";
 import { SettingsSaveMemoryPersistLifecycleBridge } from "@/providers/settings-save-memory-persist-lifecycle-bridge";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsSaveMemoryStore } from "@/stores/settings/settings-save-memory-store";
+import { recordsGone } from "@/lib/environment/__tests__/settings-save-test-support";
 
 const ACCOUNT_ID = "account-a";
 const ENVIRONMENT_ID = "environment-a";
@@ -377,20 +378,6 @@ function createWorld(item: Item, receipt: Receipt): World {
       return arrival.promise;
     },
   };
-}
-
-function recordsGone(): Promise<void> {
-  const none = (): boolean =>
-    Object.keys(useSettingsSaveMemoryStore.getState().records).length === 0;
-  if (none()) return Promise.resolve();
-  const gone = Promise.withResolvers<void>();
-  const unsubscribe = useSettingsSaveMemoryStore.subscribe(() => {
-    if (none()) {
-      unsubscribe();
-      gone.resolve();
-    }
-  });
-  return gone.promise;
 }
 
 function recordCount(): number {
