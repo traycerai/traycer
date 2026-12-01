@@ -431,8 +431,13 @@ function readReplayBody(
   };
   try {
     const fragment = doc.getXmlFragment(bodyName);
-    const root = readArtifactDocument(fragment, schema, (element, node) => {
-      meta.mapping.set(element, node);
+    const root = readArtifactDocument(fragment, schema, {
+      trackNode: (element, node) => {
+        meta.mapping.set(element, node);
+      },
+      // Replay writes the decoded document back. An element left out of it
+      // would be deleted from the body, so every element must decode.
+      omitElements: new Set(),
     });
     return { doc: root, fragment, meta };
   } catch {

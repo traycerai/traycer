@@ -102,6 +102,19 @@ const extensions: AnyExtension[] = [
 ];
 
 const schema = getSchema(extensions);
+
+/**
+ * Elements the host writes that this schema has no node for, and that export
+ * leaves out of the file rather than failing on.
+ *
+ * The host turns a raw reference in agent-written Markdown (`spec:…`,
+ * `ticket:…`, `file:…` and the like) into an inline `mention` element. Export
+ * always produced the file without it: the binding's reader deleted the
+ * element it could not build. Leaving it out of the decoded copy keeps that
+ * file content and no longer writes to the body. Writing the reference out as
+ * text would change the exported file and is not decided here.
+ */
+const EXPORT_OMITTED_ELEMENTS: ReadonlySet<string> = new Set(["mention"]);
 // One long-lived manager for export/import; its private `marked` keeps its
 // tokenizer registrations off the module singleton like the editors do.
 const markdownManager = new MarkdownManager({
@@ -126,7 +139,10 @@ export const artifactDocumentBundle = {
     serialize(fragment: Y.XmlFragment): string {
       let json: unknown;
       try {
-        json = readArtifactDocument(fragment, schema, undefined).toJSON();
+        json = readArtifactDocument(fragment, schema, {
+          trackNode: undefined,
+          omitElements: EXPORT_OMITTED_ELEMENTS,
+        }).toJSON();
       } catch (cause: unknown) {
         throw new Error("Artifact document could not be serialized.", {
           cause,

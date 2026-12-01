@@ -4,6 +4,17 @@ import { isRecord } from "@/lib/editor/prosemirror-json";
 
 type TrackArtifactNode = (element: Y.XmlElement, node: ProseMirrorNode) => void;
 
+export interface ReadArtifactDocumentOptions {
+  /** Called with each decoded element, so replay can record its binding. */
+  readonly trackNode: TrackArtifactNode | undefined;
+  /**
+   * Element names this read leaves out of the decoded document instead of
+   * failing on them. Leaving an element out changes only the decoded copy;
+   * the Yjs element stays in the body.
+   */
+  readonly omitElements: ReadonlySet<string>;
+}
+
 /** y-tiptap appends an eight-character hash to overlapping mark names. */
 const OVERLAPPING_MARK_SUFFIX = /--[a-zA-Z0-9+/=]{8}$/;
 
@@ -36,12 +47,13 @@ function readText(schema: Schema, text: Y.XmlText): ProseMirrorNode[] {
 function readElement(
   schema: Schema,
   element: Y.XmlElement,
-  trackNode: TrackArtifactNode | undefined,
+  options: ReadArtifactDocumentOptions,
 ): ProseMirrorNode {
   const content: ProseMirrorNode[] = [];
   for (const child of element.toArray()) {
     if (child instanceof Y.XmlElement) {
-      content.push(readElement(schema, child, trackNode));
+      if (options.omitElements.has(child.nodeName)) continue;
+      content.push(readElement(schema, child, options));
       continue;
     }
     if (!(child instanceof Y.XmlText))
@@ -52,7 +64,7 @@ function readElement(
   // ProseMirror joins compatible adjacent text as it builds the fragment.
   // Reading that run does not need the binding's Yjs-side normalization.
   const node = schema.node(element.nodeName, element.getAttributes(), content);
-  trackNode?.(element, node);
+  options.trackNode?.(element, node);
   return node;
 }
 
@@ -63,12 +75,13 @@ function readElement(
 export function readArtifactDocument(
   fragment: Y.XmlFragment,
   schema: Schema,
-  trackNode: TrackArtifactNode | undefined,
+  options: ReadArtifactDocumentOptions,
 ): ProseMirrorNode {
-  const nodes = fragment.toArray().map((element) => {
+  const nodes = fragment.toArray().flatMap((element) => {
     if (!(element instanceof Y.XmlElement))
       throw new Error("Invalid body root child");
-    return readElement(schema, element, trackNode);
+    if (options.omitElements.has(element.nodeName)) return [];
+    return [readElement(schema, element, options)];
   });
   return nodes.length === 0
     ? schema.topNodeType.create()
