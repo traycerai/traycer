@@ -242,7 +242,6 @@ describe("host method poll policy table", () => {
   });
 
   it("keeps ambiguous verbs on their declared side of the command/read boundary", () => {
-    expect(HOST_METHOD_POLL_TABLE["agent.tui.prepareLaunch"].mode).toBe("fifo");
     expect(HOST_METHOD_POLL_TABLE["workspace.prepareFolders"].mode).toBe(
       "fifo",
     );

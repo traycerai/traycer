@@ -138,8 +138,7 @@ export const terminalCreateDowngradeV20ToV10 = defineDowngradePath<
 
 // Additive request-side `themeHint` (spawning client's resolved terminal
 // appearance, for host-side OSC 10/11 replies); request otherwise unchanged,
-// response identical to `@2.0`. Same minor-line pattern as
-// `agent.tui.prepareLaunch@1.1`: a v2.1 peer projects onto a v2.0 host by
+// response identical to `@2.0`. A v2.1 peer projects onto a v2.0 host by
 // re-parsing through the (non-strict) v2.0 request schema, which strips
 // `themeHint` on the wire - so no same-major downgrade path is needed.
 export const terminalCreateV21 = defineRpcContract({

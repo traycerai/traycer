@@ -1,11 +1,11 @@
 /**
- * Revision primitives shared by the two record LIST reads
- * (`epic.listChatRecords`, `epic.listTuiAgents`) and the record delta stream
+ * Revision primitives shared by the record LIST read
+ * (`epic.listChatRecords`) and the record delta stream
  * (`host.chatRecords.subscribe`).
  *
  * They live here rather than beside any one of those methods for the reason
- * `lane-cursor.ts` gives for the lane cursor: three surfaces speak one
- * ordering vocabulary, and three spellings of it would be three places for a
+ * `lane-cursor.ts` gives for the lane cursor: two surfaces speak one
+ * ordering vocabulary, and two spellings of it would be two places for a
  * consumer to compare numbers that are not comparable.
  *
  * ## What the revision is for

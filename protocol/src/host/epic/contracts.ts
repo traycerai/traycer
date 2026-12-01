@@ -49,9 +49,6 @@ import {
   createEpicResponseSchema,
   createEpicResponseSchemaPre11,
   createEpicResponseSchemaV12,
-  createTuiAgentRequestSchema,
-  createTuiAgentRequestSchemaV10,
-  createTuiAgentResponseSchema,
   deleteArtifactRequestSchema,
   deleteArtifactResponseSchema,
   deleteChatRequestSchema,
@@ -64,9 +61,6 @@ import {
   deleteCommentThreadRequestSchema,
   deleteCommentThreadRequestSchemaPreHtml,
   deleteCommentThreadResponseSchema,
-  deleteTuiAgentRequestSchema,
-  deleteTuiAgentResponseSchema,
-  deleteTuiAgentResponseSchemaV10,
   editCommentRequestSchema,
   editCommentRequestSchemaPreHtml,
   editCommentResponseSchema,
@@ -126,8 +120,6 @@ import {
   renameArtifactResponseSchema,
   renameChatRequestSchema,
   renameChatResponseSchema,
-  renameTuiAgentRequestSchema,
-  renameTuiAgentResponseSchema,
   reparentArtifactRequestSchema,
   reparentArtifactResponseSchema,
   reparentChatRequestSchema,
@@ -1383,62 +1375,6 @@ export const epicFinishArtifactImageV10 = defineRpcContract({
   responseSchema: finishArtifactImageResponseSchema,
 });
 
-export const epicCreateTuiAgentV10 = defineRpcContract({
-  method: "epic.createTuiAgent",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  // Frozen: `host-v1.1.10` shipped this line. It pointed at the live request
-  // schema until then, which is how `forkSourceHarnessSessionId` grew an
-  // already-released contract.
-  requestSchema: createTuiAgentRequestSchemaV10,
-  responseSchema: createTuiAgentResponseSchema,
-});
-
-// v1.1 adds `forkSourceHarnessSessionId`: the upstream session a forked TUI
-// agent was minted from, persisted verbatim so a provider failure between PTY
-// spawn and destination-transcript establishment still has durable provenance
-// to retry the fork from. Folded onto this method as a minor rather than a new
-// method name, which would fatally fail the equal-set handshake against an
-// already-shipped host. See the RPC backward-compat decision log.
-export const epicCreateTuiAgentV11 = defineRpcContract({
-  method: "epic.createTuiAgent",
-  schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: createTuiAgentRequestSchema,
-  responseSchema: createTuiAgentResponseSchema,
-});
-
-export const epicDeleteTuiAgentV10 = defineRpcContract({
-  method: "epic.deleteTuiAgent",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: deleteTuiAgentRequestSchema,
-  responseSchema: deleteTuiAgentResponseSchemaV10,
-});
-
-// v1.1 adds `outcome` (see `agentRecordWriteOutcomeSchema`).
-export const epicDeleteTuiAgentV11 = defineRpcContract({
-  method: "epic.deleteTuiAgent",
-  schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: deleteTuiAgentRequestSchema,
-  responseSchema: deleteTuiAgentResponseSchema,
-});
-
-// A 1.0 peer only ever enacts the delete on its own record.
-export const epicDeleteTuiAgentUpgradeV10ToV11 = defineUpgradePath<
-  typeof epicDeleteTuiAgentV10,
-  typeof epicDeleteTuiAgentV11
->({
-  from: epicDeleteTuiAgentV10.schemaVersion,
-  to: epicDeleteTuiAgentV11.schemaVersion,
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({ ...response, outcome: "applied" }),
-});
-
-export const epicRenameTuiAgentV10 = defineRpcContract({
-  method: "epic.renameTuiAgent",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: renameTuiAgentRequestSchema,
-  responseSchema: renameTuiAgentResponseSchema,
-});
-
 // `epic.updateTitle@1.0` - uses the same updateEpicRequestSchema /
 // updateEpicResponseSchema instances as cloudDataRpcRegistry["epic.update"]
 // (enforced by epic-update-title-instance-identity.test.ts).
@@ -2475,13 +2411,6 @@ export const epicGetChatRunSettingsBatchDowngradeV20ToV10 = defineDowngradePath<
     },
   }),
 });
-
-// The terminal-agent RECORD read (`epic.listTuiAgents@1.0`) lives in
-// `tui-agent-records.ts` beside its schemas - the TUI eviction's sibling of
-// the chat record channel above, optional and host-local for the same
-// reason, and owner-rows-only always (terminal agents are private by user
-// ruling). Exported from there via the epic index, not re-exported here,
-// so `export *` consumers see exactly one binding.
 
 // The three LANE stream contracts (`epic.state.subscribe`,
 // `epic.status.subscribe`, `artifact.subscribe`) and the two lane unaries
