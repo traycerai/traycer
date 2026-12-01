@@ -1,5 +1,12 @@
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import { isPlainEnter } from "@/lib/keybindings/plain-enter";
 import { Check, Plus, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -760,9 +767,13 @@ function EnvOverrideAddRow(props: {
     onAdd(nextKey, nextValue);
   };
   const canAdd = !disabled && draft.key.trim().length > 0;
-  // Enter does what the check button does, while the button is enabled.
-  const addOnEnter = (): void => {
-    if (canAdd) add();
+  // Enter does what the check button does, while the button is enabled, and
+  // is spent on it: nothing around the row acts on the same press.
+  const addOnEnter = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (props.phone || !canAdd || !isPlainEnter(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    add();
   };
 
   const editor = (
@@ -784,9 +795,7 @@ function EnvOverrideAddRow(props: {
             onChange={(event) =>
               setDraft((current) => ({ ...current, key: event.target.value }))
             }
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !props.phone) addOnEnter();
-            }}
+            onKeyDown={addOnEnter}
             font="mono"
             size="xs"
           />
@@ -803,7 +812,7 @@ function EnvOverrideAddRow(props: {
             setDraft((current) => ({ ...current, value }))
           }
           onBlur={() => undefined}
-          onEnter={addOnEnter}
+          onKeyDown={addOnEnter}
         />
         {props.phone ? null : (
           <div className={cn(ROW_ACTIONS_PLACEMENT, "flex")}>
@@ -908,7 +917,9 @@ function EnvDraftFields(props: {
         onModeChange={props.onMode}
         onValueChange={props.onValue}
         onBlur={onBlur}
-        onEnter={(field) => field.blur()}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.currentTarget.blur();
+        }}
       />
     </>
   );
@@ -924,8 +935,8 @@ function EnvValueField(props: {
   readonly onModeChange: (mode: EnvMode) => void;
   readonly onValueChange: (value: string) => void;
   readonly onBlur: () => void;
-  /** Enter in the single-line value; the multi-line one keeps it as a newline. */
-  readonly onEnter: (field: HTMLInputElement) => void;
+  /** Keys in the single-line value; the multi-line one keeps Enter as a newline. */
+  readonly onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
 }) {
   const {
     value,
@@ -936,7 +947,7 @@ function EnvValueField(props: {
     onModeChange,
     onValueChange,
     onBlur,
-    onEnter,
+    onKeyDown,
   } = props;
   return (
     <div
@@ -988,9 +999,7 @@ function EnvValueField(props: {
           placeholder={mode === "unset" ? "not set" : "value"}
           className="h-8 min-w-0 flex-1"
           onChange={(event) => onValueChange(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") onEnter(event.currentTarget);
-          }}
+          onKeyDown={onKeyDown}
           onBlur={onBlur}
           font="mono"
           size="xs"

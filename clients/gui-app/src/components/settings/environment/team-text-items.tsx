@@ -22,6 +22,7 @@ import {
 import { useIsSmallViewport } from "@/hooks/ui/use-small-viewport";
 import { configurationTextValueSchema } from "@/hooks/environment/team/configuration-item-values";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
+import { isPlainEnter } from "@/lib/keybindings/plain-enter";
 import { cn } from "@/lib/utils";
 import { useCanEditConfiguration } from "./configuration-source";
 
@@ -916,12 +917,18 @@ function EditableTextRow(props: {
   const valueLabel = isNew
     ? "New variable value"
     : `Value for ${props.displayName}`;
-  // A new row's Enter is its Apply, which refuses what the disabled button
-  // would; a saved row's Enter commits through the blur.
+  // A new row's Enter is its Apply while the button is enabled, spent on it so
+  // nothing around the row acts on the same press; a saved row's Enter
+  // commits through the blur.
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    if (event.key !== "Enter") return;
-    if (isNew) props.onApply();
-    else event.currentTarget.blur();
+    if (!isNew) {
+      if (event.key === "Enter") event.currentTarget.blur();
+      return;
+    }
+    if (!applyEnabled(props.busy, props.name) || !isPlainEnter(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    props.onApply();
   };
   return (
     <div className={GRID}>
@@ -1003,6 +1010,11 @@ function TextRowActions(props: {
   );
 }
 
+/** Whether a new row's Apply, button or Enter, may add it. */
+function applyEnabled(busy: boolean, name: string): boolean {
+  return !busy && NAME_PATTERN.test(name.trim());
+}
+
 function NewTextActions(props: {
   readonly name: string;
   readonly busy: boolean;
@@ -1015,7 +1027,7 @@ function NewTextActions(props: {
         type="button"
         size="icon-sm"
         variant="ghost"
-        disabled={props.busy || !NAME_PATTERN.test(props.name.trim())}
+        disabled={!applyEnabled(props.busy, props.name)}
         aria-label="Apply variable"
         onClick={props.onApply}
       >

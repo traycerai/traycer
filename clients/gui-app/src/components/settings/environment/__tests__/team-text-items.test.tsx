@@ -1287,6 +1287,65 @@ describe("TeamTextItems editor", () => {
     ).toHaveLength(0);
   });
 
+  it.each([
+    ["an IME composition", { isComposing: true }],
+    ["Safari's IME confirmation", { keyCode: 229 }],
+  ])("does not add on an Enter that confirms %s", async (_name, init) => {
+    const harness = mountEditor(
+      () => ({ items: [] }),
+      () => ({ outcome: "saved", revision: 2 }),
+    );
+    render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    await openAdd();
+    fireEvent.change(screen.getByLabelText("New variable name"), {
+      target: { value: "FOO" },
+    });
+    fireEvent.keyDown(screen.getByLabelText("New variable value"), {
+      key: "Enter",
+      ...init,
+    });
+    // An Apply marks the page busy in the same render that starts the write.
+    expect(
+      screen.getByRole("button", { name: "Apply variable" }),
+    ).toHaveProperty("disabled", false);
+    expect(
+      harness.paramsOf("environment.configuration.items.put"),
+    ).toHaveLength(0);
+  });
+
+  it("spends an adding Enter so an enclosing form or key handler does not also act", async () => {
+    const harness = mountEditor(
+      () => ({ items: [] }),
+      () => ({ outcome: "saved", revision: 2 }),
+    );
+    const onSubmit = vi.fn();
+    const onAncestorKeyDown = vi.fn();
+    render(
+      <form onSubmit={onSubmit}>
+        <div role="toolbar" tabIndex={-1} onKeyDown={onAncestorKeyDown}>
+          <TextItemsPage />
+        </div>
+      </form>,
+      { wrapper: harness.Wrapper },
+    );
+    await openAdd();
+    fireEvent.change(screen.getByLabelText("New variable name"), {
+      target: { value: "FOO" },
+    });
+    const delivered = fireEvent.keyDown(
+      screen.getByLabelText("New variable name"),
+      { key: "Enter" },
+    );
+    expect(delivered).toBe(false);
+    expect(onAncestorKeyDown).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toMatchObject([{ key: "FOO", revision: null }]),
+    );
+  });
+
   it("discards a new variable without writing", async () => {
     const harness = mountEditor(
       () => ({ items: [] }),

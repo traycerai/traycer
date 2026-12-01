@@ -14,6 +14,19 @@ export const SECRET_READS = [
  * stays as it is. The secrets reads are not host reads: the app reads them
  * from authn, and the same triggers re-read them as {@link SECRET_READS}.
  */
+/**
+ * The host reads a Stop using Personal can move: it removes or keeps this
+ * computer's own variables and shell per choice, and its own values stop
+ * standing in for Personal's. Re-read when the Stop settles and again as each
+ * removal it still owed finishes, since neither moves a revision.
+ */
+export const STOP_CLEANUP_READS = [
+  "config.env.list",
+  "config.shell.get",
+  "config.shell.listDetected",
+  "environment.localOverrides",
+] as const;
+
 export const DELTA_FED_READS = [
   "providers.list",
   "config.env.list",
