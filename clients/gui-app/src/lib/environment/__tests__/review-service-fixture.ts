@@ -132,7 +132,10 @@ export function createReviewServiceFixture(
   /** What each consumed hold's Apply answered, by hold id. */
   const consumed = new Map<
     string,
-    { readonly holdRevision: number; readonly answer: unknown }
+    {
+      readonly holdRevision: number;
+      readonly answer: Readonly<Record<string, unknown>>;
+    }
   >();
   const applies: ReviewServiceApply[] = [];
   const applyAttempts: ReviewServiceApplyAttempt[] = [];
@@ -235,7 +238,7 @@ export function createReviewServiceFixture(
     if (hold === undefined) {
       const replay = consumed.get(heldId);
       return replay !== undefined && replay.holdRevision === sent.revision
-        ? attempted(200, true, json(200, replay.answer))
+        ? attempted(200, true, json(200, { ...replay.answer, replayed: true }))
         : attempted(
             404,
             false,
