@@ -251,8 +251,8 @@ interface HostNotificationMutationContext {
 interface CloudFeedMutationContext {
   readonly hostId: string | null;
   readonly sessionEpoch: number;
-  /** A lane that went down and served again since the write is not the one
-   * its answer describes. */
+  /** The lane's serving stretch the write went out in; see
+   * `servingSameStretch`. */
   readonly servingGeneration: number;
   /**
    * The account the write was made as: feed versions are per account, so a
@@ -1486,12 +1486,27 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
   const markCloudUnavailable = (): void => {
     useCloudNotificationsStore.getState().setConnectionState("unavailable");
   };
-  const handleCloudMutationResult = (data: {
-    readonly status: "applied" | "unavailable";
-    readonly version: number | null;
-  }): void => {
+  /**
+   * Whether the lane still serves the stretch a write went out in. A refusal
+   * or error answered after the lane went down and served again describes
+   * the old stretch, so it must not take down the recovered one. A confirmed
+   * write's version is account-wide and needs no such fence.
+   */
+  const servingSameStretch = (
+    context: CloudFeedMutationContext | null,
+  ): boolean =>
+    context !== null &&
+    useCloudNotificationsStore.getState().servingGeneration ===
+      context.servingGeneration;
+  const handleCloudMutationResult = (
+    data: {
+      readonly status: "applied" | "unavailable";
+      readonly version: number | null;
+    },
+    context: CloudFeedMutationContext,
+  ): void => {
     if (data.status === "unavailable") {
-      markCloudUnavailable();
+      if (servingSameStretch(context)) markCloudUnavailable();
       return;
     }
     // A cached feed from before this write would show it undone on the next
@@ -1519,8 +1534,6 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       client?.getActiveHostId() === context.hostId &&
       useCloudNotificationsStore.getState().sessionEpoch ===
         context.sessionEpoch &&
-      useCloudNotificationsStore.getState().servingGeneration ===
-        context.servingGeneration &&
       (useAuthStore.getState().contextMetadata?.userId ?? null) ===
         context.accountId,
     [client],
@@ -1562,12 +1575,16 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           context.current !== null &&
           isCurrentCloudMutation(context.current)
         ) {
-          handleCloudMutationResult(data);
+          handleCloudMutationResult(data, context.current);
         }
       },
       onError: (error, _variables, context) => {
         if (error instanceof NotificationFeedChangedError) return;
-        if (context !== undefined && isCurrentCloudMutation(context.current)) {
+        if (
+          context !== undefined &&
+          isCurrentCloudMutation(context.current) &&
+          servingSameStretch(context.current)
+        ) {
           markCloudUnavailable();
         }
       },
@@ -1605,12 +1622,15 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         )
           return;
         if (data.status === "applied") {
-          handleCloudMutationResult({
-            status: "applied",
-            version: data.version,
-          });
+          handleCloudMutationResult(
+            { status: "applied", version: data.version },
+            context.current,
+          );
         } else if (data.status === "unavailable") {
-          handleCloudMutationResult({ status: "unavailable", version: null });
+          handleCloudMutationResult(
+            { status: "unavailable", version: null },
+            context.current,
+          );
         }
       },
       onError: (error, _variables, context) => {
@@ -1618,7 +1638,11 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         // This is an optional RPC. Older cloud relays still support the
         // established per-entry write used by the compatibility fallback.
         if (isHostUnsupportedError(error)) return;
-        if (context !== undefined && isCurrentCloudMutation(context.current)) {
+        if (
+          context !== undefined &&
+          isCurrentCloudMutation(context.current) &&
+          servingSameStretch(context.current)
+        ) {
           markCloudUnavailable();
         }
       },
@@ -1654,12 +1678,16 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           context.current !== null &&
           isCurrentCloudMutation(context.current)
         ) {
-          handleCloudMutationResult(data);
+          handleCloudMutationResult(data, context.current);
         }
       },
       onError: (error, _variables, context) => {
         if (error instanceof NotificationFeedChangedError) return;
-        if (context !== undefined && isCurrentCloudMutation(context.current)) {
+        if (
+          context !== undefined &&
+          isCurrentCloudMutation(context.current) &&
+          servingSameStretch(context.current)
+        ) {
           markCloudUnavailable();
         }
       },
@@ -1695,12 +1723,16 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           context.current !== null &&
           isCurrentCloudMutation(context.current)
         ) {
-          handleCloudMutationResult(data);
+          handleCloudMutationResult(data, context.current);
         }
       },
       onError: (error, _variables, context) => {
         if (error instanceof NotificationFeedChangedError) return;
-        if (context !== undefined && isCurrentCloudMutation(context.current)) {
+        if (
+          context !== undefined &&
+          isCurrentCloudMutation(context.current) &&
+          servingSameStretch(context.current)
+        ) {
           markCloudUnavailable();
         }
       },

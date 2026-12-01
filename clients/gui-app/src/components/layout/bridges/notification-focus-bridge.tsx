@@ -283,23 +283,9 @@ function useOccurrenceReadDelivery(
     authorizedAccountId === servedAccountId
       ? laneKey
       : null;
-  // Every change of `servingKey` the effect sees, to null included, is a new
-  // delivery generation; an attempt's failure is sent again at once when a
-  // newer one is serving by the time it is answered.
-  const deliveryRef = useRef<{
-    readonly key: string | null;
-    readonly generation: number;
-  }>({ key: null, generation: 0 });
   useEffect(() => {
-    if (deliveryRef.current.key !== servingKey) {
-      deliveryRef.current = {
-        key: servingKey,
-        generation: deliveryRef.current.generation + 1,
-      };
-      useCloudNotificationsStore.getState().rearmFailedOccurrenceReads();
-    }
+    useCloudNotificationsStore.getState().observeOccurrenceDelivery(servingKey);
     if (servingKey === null || servedAccountId === null) return;
-    const generation = deliveryRef.current.generation;
     const store = useCloudNotificationsStore.getState();
     const settled: string[] = [];
     for (const [entryId, read] of Object.entries(store.occurrenceReads)) {
@@ -315,17 +301,22 @@ function useOccurrenceReadDelivery(
       const attempt = store.beginOccurrenceReadAttempt(entryId);
       if (attempt === null) continue;
       void markCloudEntryRead(entryId, servedAccountId).then((outcome) => {
-        const now = deliveryRef.current;
         useCloudNotificationsStore.getState().finishOccurrenceReadAttempt({
           entryId,
           attempt,
           applied: outcome === "applied",
-          sendAgain: now.key !== null && now.generation !== generation,
         });
       });
     }
     store.dropOccurrenceReads(settled);
   }, [occurrenceReads, rows, servingKey, servedAccountId, markCloudEntryRead]);
+  // Unmounted, this sender delivers nothing: its successor starts a new
+  // generation, so an answer to one of its attempts is judged by that.
+  useEffect(
+    () => () =>
+      useCloudNotificationsStore.getState().observeOccurrenceDelivery(null),
+    [],
+  );
 }
 
 /**

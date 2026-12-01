@@ -406,6 +406,7 @@ describe("NotificationFocusBridge", () => {
         accountId: "user-a",
         delivery: "pending",
         attempt: null,
+        sentInGeneration: null,
       },
     });
     expect(markAsRead).not.toHaveBeenCalled();
@@ -606,6 +607,44 @@ describe("NotificationFocusBridge", () => {
     expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({});
   });
 
+  it("sends a failure answered after the bridge remounted on a recovered lane again at once", async () => {
+    notificationFeedModeRef.value = "cloud";
+    setSignedInUser("user-a");
+    let answerFirst: (outcome: "applied" | "failed") => void = () => {
+      throw new Error("expected the first mark to be in flight");
+    };
+    markCloudEntryRead.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerFirst = resolve;
+        }),
+    );
+    const first = renderBridge();
+    recordSuccessfulCloudClick("remount-row");
+    serveCloudLane("user-a", []);
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+
+    first.unmount();
+    act(() =>
+      useCloudNotificationsStore.getState().setConnectionState("reconnecting"),
+    );
+    act(() =>
+      useCloudNotificationsStore.getState().setConnectionState("connected"),
+    );
+    renderBridge();
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+
+    answerFirst("failed");
+    await settleMarks();
+
+    expect(markCloudEntryRead).toHaveBeenCalledTimes(2);
+    expect(markCloudEntryRead).toHaveBeenLastCalledWith(
+      "remount-row",
+      "user-a",
+    );
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({});
+  });
+
   it("queues a painted replica row's mark instead of writing the row before the lane serves", async () => {
     notificationFeedModeRef.value = "cloud";
     setSignedInUser("user-a");
@@ -635,6 +674,7 @@ describe("NotificationFocusBridge", () => {
         accountId: "user-a",
         delivery: "pending",
         attempt: null,
+        sentInGeneration: null,
       },
     });
 
@@ -658,6 +698,7 @@ describe("NotificationFocusBridge", () => {
         accountId: "user-a",
         delivery: "pending",
         attempt: null,
+        sentInGeneration: null,
       },
     });
     expect(markCloudEntryRead).not.toHaveBeenCalled();
@@ -677,6 +718,7 @@ describe("NotificationFocusBridge", () => {
         accountId: null,
         delivery: "pending",
         attempt: null,
+        sentInGeneration: null,
       },
     });
 
@@ -851,6 +893,7 @@ describe("NotificationFocusBridge", () => {
           accountId: null,
           delivery: "pending",
           attempt: null,
+          sentInGeneration: null,
         },
       },
     );

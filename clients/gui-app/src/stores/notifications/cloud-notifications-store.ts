@@ -24,9 +24,8 @@ import {
 
 /**
  * `pending`: due to go out. `sending`: awaiting the server's answer to
- * attempt `attempt`. `failed`: the server did not apply it while the lane
- * still served the generation it was sent in, so it waits for the lane to
- * serve anew.
+ * attempt `attempt`. `failed`: the server did not apply it while delivery
+ * still stood where it was sent, so it waits for delivery to open anew.
  */
 export type CloudOccurrenceReadDelivery = "pending" | "sending" | "failed";
 
@@ -36,6 +35,19 @@ export interface CloudOccurrenceRead {
   readonly delivery: CloudOccurrenceReadDelivery;
   /** The attempt in flight or last made; `null` before the first. */
   readonly attempt: number | null;
+  /** `occurrenceDelivery.generation` when that attempt went out. */
+  readonly sentInGeneration: number | null;
+}
+
+/**
+ * Where occurrence read marks can go: `key` names the lane and gate the
+ * sender serves, `null` while none. `generation` counts every change of it.
+ * Kept in the store, not by the sender, so an answer to an attempt made by a
+ * sender that has since unmounted still sees what its successor saw.
+ */
+export interface CloudOccurrenceDelivery {
+  readonly key: string | null;
+  readonly generation: number;
 }
 
 export type CloudNotificationsConnectionState =
@@ -132,23 +144,26 @@ export interface CloudNotificationsState {
   readonly occurrenceReads: Readonly<
     Partial<Record<string, CloudOccurrenceRead>>
   >;
+  /** Not cleared by `reset`, like `occurrenceReads`. */
+  readonly occurrenceDelivery: CloudOccurrenceDelivery;
   queueOccurrenceRead(entryId: string, accountId: string | null): void;
+  /**
+   * Records where marks can go now. A change starts a new generation and
+   * sends every failed mark again.
+   */
+  observeOccurrenceDelivery(key: string | null): void;
   /** Marks the entry sending; the attempt's id, `null` if it is not queued. */
   beginOccurrenceReadAttempt(entryId: string): number | null;
   /**
-   * Settles an attempt. A stale attempt is ignored. Applied drops the entry;
-   * a failure goes back to pending when `sendAgain` (the sender has seen the
-   * lane serve anew since the attempt went out), and otherwise waits for a
-   * re-arm.
+   * Settles an attempt. A stale attempt is ignored. Applied drops the entry.
+   * A failure goes back to pending when delivery is open in a newer
+   * generation than the attempt's, and otherwise waits for the next change.
    */
   finishOccurrenceReadAttempt(input: {
     readonly entryId: string;
     readonly attempt: number;
     readonly applied: boolean;
-    readonly sendAgain: boolean;
   }): void;
-  /** Sends every failed mark again: the lane is serving anew. */
-  rearmFailedOccurrenceReads(): void;
   dropOccurrenceReads(entryIds: ReadonlyArray<string>): void;
   applySnapshot(input: {
     readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV18>;
@@ -398,9 +413,32 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
       set((state) => ({
         occurrenceReads: {
           ...state.occurrenceReads,
-          [entryId]: { accountId, delivery: "pending", attempt: null },
+          [entryId]: {
+            accountId,
+            delivery: "pending",
+            attempt: null,
+            sentInGeneration: null,
+          },
         },
       })),
+    occurrenceDelivery: { key: null, generation: 0 },
+    observeOccurrenceDelivery: (key) =>
+      set((state) => {
+        if (state.occurrenceDelivery.key === key) return state;
+        const occurrenceReads = { ...state.occurrenceReads };
+        for (const [entryId, read] of Object.entries(occurrenceReads)) {
+          if (read?.delivery === "failed") {
+            occurrenceReads[entryId] = { ...read, delivery: "pending" };
+          }
+        }
+        return {
+          occurrenceDelivery: {
+            key,
+            generation: state.occurrenceDelivery.generation + 1,
+          },
+          occurrenceReads,
+        };
+      }),
     beginOccurrenceReadAttempt: (entryId) => {
       const read = get().occurrenceReads[entryId];
       if (read === undefined || read.delivery !== "pending") return null;
@@ -409,12 +447,17 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
       set((state) => ({
         occurrenceReads: {
           ...state.occurrenceReads,
-          [entryId]: { ...read, delivery: "sending", attempt },
+          [entryId]: {
+            ...read,
+            delivery: "sending",
+            attempt,
+            sentInGeneration: state.occurrenceDelivery.generation,
+          },
         },
       }));
       return attempt;
     },
-    finishOccurrenceReadAttempt: ({ entryId, attempt, applied, sendAgain }) =>
+    finishOccurrenceReadAttempt: ({ entryId, attempt, applied }) =>
       set((state) => {
         const read = state.occurrenceReads[entryId];
         if (read?.delivery !== "sending" || read.attempt !== attempt) {
@@ -425,24 +468,14 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           delete occurrenceReads[entryId];
           return { occurrenceReads };
         }
+        const delivery = state.occurrenceDelivery;
+        const sendAgain =
+          delivery.key !== null &&
+          delivery.generation !== read.sentInGeneration;
         occurrenceReads[entryId] = {
           ...read,
           delivery: sendAgain ? "pending" : "failed",
         };
-        return { occurrenceReads };
-      }),
-    rearmFailedOccurrenceReads: () =>
-      set((state) => {
-        const failed = Object.entries(state.occurrenceReads).filter(
-          ([, read]) => read?.delivery === "failed",
-        );
-        if (failed.length === 0) return state;
-        const occurrenceReads = { ...state.occurrenceReads };
-        for (const [entryId, read] of failed) {
-          if (read !== undefined) {
-            occurrenceReads[entryId] = { ...read, delivery: "pending" };
-          }
-        }
         return { occurrenceReads };
       }),
     dropOccurrenceReads: (entryIds) =>
