@@ -32,6 +32,15 @@ type ArtifactBodyReplayPlacement =
   | { readonly kind: "placed"; readonly update: Uint8Array | null }
   | { readonly kind: "unplaced" };
 
+function canvasReplayRoots(artifactId: string): string[] {
+  return [
+    canvasLayoutRootKey(artifactId),
+    canvasLayoutPagesKey(artifactId),
+    canvasLayoutBoardsKey(artifactId),
+    canvasLayoutNotesKey(artifactId),
+  ];
+}
+
 /** Stage a new-lineage edit without rebroadcasting old-lineage update bytes. */
 export function stageArtifactBodyReplay(
   artifactId: string,
@@ -50,12 +59,7 @@ export function stageArtifactBodyReplay(
       return { kind: "unplaced" };
     }
 
-    const layoutRoots = [
-      canvasLayoutRootKey(artifactId),
-      canvasLayoutPagesKey(artifactId),
-      canvasLayoutBoardsKey(artifactId),
-      canvasLayoutNotesKey(artifactId),
-    ];
+    const layoutRoots = canvasReplayRoots(artifactId);
     const bodyName = artifactBodyFragmentName(artifactId);
     const knownRoots = new Set([bodyName, ...layoutRoots]);
     if (
@@ -510,6 +514,31 @@ export function readMarkdownBodyProof(
     return null;
   const body = readReplayBody(doc, bodyName);
   return body === null ? null : { body: body.doc, snapshot: Y.snapshot(doc) };
+}
+
+export interface ArtifactBodyReplayProof {
+  readonly body: ProseMirrorNode | null;
+  readonly canvas: CanvasJsonV1 | null;
+  readonly snapshot: Y.Snapshot;
+}
+
+export function readArtifactBodyReplayProof(
+  doc: Y.Doc,
+  artifactId: string,
+): ArtifactBodyReplayProof | null {
+  if (!hasCompleteHistory(doc)) return null;
+  const bodyName = artifactBodyFragmentName(artifactId);
+  const layoutRoots = canvasReplayRoots(artifactId);
+  const knownRoots = new Set([bodyName, ...layoutRoots]);
+  if ([...doc.share.keys()].some((key) => !knownRoots.has(key))) return null;
+  const body = doc.share.has(bodyName)
+    ? readReplayBody(doc, bodyName)
+    : undefined;
+  if (body === null) return null;
+  const canvas = layoutRoots.some((key) => doc.share.has(key))
+    ? projectCanvasJson(readCanvasLayout(openCanvasLayout(doc, artifactId)))
+    : null;
+  return { body: body?.doc ?? null, canvas, snapshot: Y.snapshot(doc) };
 }
 
 function prepareMarkdownPlacement(

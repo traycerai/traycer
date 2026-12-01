@@ -9418,6 +9418,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     { mounted: false, comparable: false, shape: "before-chain" },
     { mounted: false, comparable: false, shape: "prefix" },
     { mounted: false, comparable: false, shape: "terminal" },
+    { mounted: true, comparable: false, shape: "prefix" },
+    { mounted: true, comparable: false, shape: "terminal" },
   ])(
     "replays a source-ACKed renderer edit from the original pool base seed (mounted: $mounted, comparable receipt: $comparable, $shape)",
     async ({ mounted, comparable, shape }) => {
@@ -9528,6 +9530,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           edit: W2,
         });
 
+      const displayAtTakeover = rig.sourceHandle.store
+        .getState()
+        .getArtifactFragment(ARTIFACT_ID);
       if (!mounted) rig.releaseSourceBody?.();
       const successor = await openPoolCarrySuccessor(rig, POOL_EPOCH);
       expect(rig.sourceLane.closed).toBe(true);
@@ -9535,7 +9540,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         assertHeldBodyAtTakeover(rig);
         expect(
           rig.sourceHandle.store.getState().getArtifactFragment(ARTIFACT_ID),
-        ).toBe(sourceFragment);
+        ).toBe(displayAtTakeover);
       } else {
         expect(rig.sourceHandle.mountedBodyIds?.()).toEqual([]);
         expect(

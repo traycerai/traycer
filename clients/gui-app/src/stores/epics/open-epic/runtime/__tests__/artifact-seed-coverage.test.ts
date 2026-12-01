@@ -1,9 +1,15 @@
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
+import {
+  applyCanvasJson,
+  openCanvasLayout,
+  type CanvasJsonV1,
+} from "@traycer/protocol/persistence/epic/canvas-layout";
 import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import * as Y from "yjs";
 import { describe, expect, it } from "vitest";
 import {
   compareArtifactSeedCoverage,
+  proveAcknowledgedArchive,
   seedCoversOutgoingBody,
   type ArtifactSeedRequirement,
 } from "../artifact-seed-coverage";
@@ -202,4 +208,73 @@ describe("outgoing body seed coverage", () => {
       }
     },
   );
+
+  it("proves an acknowledged canvas edit from its exact layout boundary", () => {
+    const source = new Y.Doc();
+    const seed = new Y.Doc();
+    function layout(title: string): CanvasJsonV1 {
+      return {
+        v: 1,
+        title,
+        pages: [{ id: "page-a", name: "Page A" }],
+        boards: {},
+        notes: {},
+        order: [],
+      };
+    }
+    function write(
+      doc: Y.Doc,
+      value: CanvasJsonV1,
+      baseline: CanvasJsonV1 | null,
+    ) {
+      applyCanvasJson(openCanvasLayout(doc, "spec"), value, {
+        protectedBoardPaths: [],
+        baseline,
+      });
+    }
+    try {
+      const before = layout("Before save");
+      const after = layout("Locally acknowledged");
+      write(source, before, null);
+      const baseUpdate = Y.encodeStateAsUpdate(source);
+      const baseVector = Y.encodeStateVector(source);
+      write(source, after, before);
+      const archive = [
+        {
+          artifactId: "spec",
+          binding: "binding-a",
+          attachment: "attachment-a",
+          cutId: "cut-a",
+          source: {
+            sourceDocGuid: "source-guid",
+            includedLocalSequence: 1,
+            baseUpdate,
+            localUpdate: Y.encodeStateAsUpdate(source),
+            rawUpdate: Y.encodeStateAsUpdate(source, baseVector),
+          },
+        },
+      ];
+      write(seed, before, null);
+      const proofBefore = proveAcknowledgedArchive(
+        "spec",
+        archive,
+        Y.encodeStateAsUpdate(seed),
+      );
+      expect(proofBefore?.cuts.get("cut-a")).toBe(false);
+      write(seed, after, before);
+      const proofAfter = proveAcknowledgedArchive(
+        "spec",
+        archive,
+        Y.encodeStateAsUpdate(seed),
+      );
+      expect(proofAfter?.cuts.get("cut-a")).toBe(true);
+      write(seed, layout("Different peer revision"), after);
+      expect(
+        proveAcknowledgedArchive("spec", archive, Y.encodeStateAsUpdate(seed)),
+      ).toBeNull();
+    } finally {
+      source.destroy();
+      seed.destroy();
+    }
+  });
 });

@@ -1,3 +1,4 @@
+import { replaceEqualDeep } from "@tanstack/react-query";
 import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
 import { yXmlFragmentToProseMirrorRootNode } from "@tiptap/y-tiptap";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
@@ -15,8 +16,9 @@ import {
 import type { AcknowledgedBodyCarry } from "./worker/named-body-obligations";
 import type { CapturedRendererBodyCut } from "./worker/renderer-body-cut";
 import {
+  readArtifactBodyReplayProof,
   readMarkdownBodyProof,
-  type MarkdownBodyProof,
+  type ArtifactBodyReplayProof,
 } from "./worker/stage-artifact-body-replay";
 
 export type ArtifactSeedCoverageVerdict =
@@ -78,14 +80,14 @@ export type ArtifactSeedRequirement = NonNullable<
     | undefined;
 };
 
-function decodeMarkdownAuthority(
-  bodyName: string,
+function decodeArchiveAuthority(
+  artifactId: string,
   update: Uint8Array,
-): MarkdownBodyProof | null {
+): ArtifactBodyReplayProof | null {
   const doc = new Y.Doc();
   try {
     Y.applyUpdate(doc, update);
-    return readMarkdownBodyProof(doc, bodyName);
+    return readArtifactBodyReplayProof(doc, artifactId);
   } catch {
     return null;
   } finally {
@@ -99,11 +101,20 @@ export interface AcknowledgedArchiveProof {
   readonly cuts: ReadonlyMap<string, boolean>;
 }
 
+function sameArchiveContent(
+  a: ArtifactBodyReplayProof,
+  b: ArtifactBodyReplayProof,
+): boolean {
+  const bodyMatches =
+    a.body === null ? b.body === null : b.body !== null && a.body.eq(b.body);
+  return bodyMatches && replaceEqualDeep(a.canvas, b.canvas) === a.canvas;
+}
+
 function followsArchive(
   first: AcknowledgedBodyCarry,
   entry: AcknowledgedBodyCarry,
-  previous: { proof: MarkdownBodyProof; sequence: number } | null,
-  base: MarkdownBodyProof,
+  previous: { proof: ArtifactBodyReplayProof; sequence: number } | null,
+  base: ArtifactBodyReplayProof,
 ): boolean {
   if (
     entry.binding !== first.binding ||
@@ -122,8 +133,7 @@ export function proveAcknowledgedArchive(
   archive: readonly AcknowledgedBodyCarry[],
   seed: Uint8Array,
 ): AcknowledgedArchiveProof | null {
-  const bodyName = artifactBodyFragmentName(artifactId);
-  const destination = decodeMarkdownAuthority(bodyName, seed);
+  const destination = decodeArchiveAuthority(artifactId, seed);
   const first = archive.at(0);
   if (destination === null || first === undefined) return null;
 
@@ -132,18 +142,19 @@ export function proveAcknowledgedArchive(
   let matchesChain = true;
   let coveredThrough = -1;
   let latestRequiredBoundary = 0;
-  let previous: { proof: MarkdownBodyProof; sequence: number } | null = null;
+  let previous: { proof: ArtifactBodyReplayProof; sequence: number } | null =
+    null;
   for (const [index, entry] of archive.entries()) {
     const { source } = entry;
-    const base = decodeMarkdownAuthority(bodyName, source.baseUpdate);
-    const local = decodeMarkdownAuthority(bodyName, source.localUpdate);
+    const base = decodeArchiveAuthority(artifactId, source.baseUpdate);
+    const local = decodeArchiveAuthority(artifactId, source.localUpdate);
     if (base === null || local === null) return null;
-    const matchesBase = destination.body.eq(base.body);
-    const matchesLocal = destination.body.eq(local.body);
+    const matchesBase = sameArchiveContent(destination, base);
+    const matchesLocal = sameArchiveContent(destination, local);
     if (matchesBase || matchesLocal) independent.set(entry.cutId, matchesLocal);
     else allMatchIndependently = false;
     if (!followsArchive(first, entry, previous, base)) matchesChain = false;
-    if (previous !== null && !previous.proof.body.eq(base.body))
+    if (previous !== null && !sameArchiveContent(previous.proof, base))
       latestRequiredBoundary = index;
     if (matchesBase) coveredThrough = index;
     if (matchesLocal) coveredThrough = index + 1;

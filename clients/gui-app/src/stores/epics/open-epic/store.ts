@@ -2369,7 +2369,11 @@ export function createOpenEpicStore(
   const heldBodyCarryAttempts = new Map<string, CompletionId>();
   const bodyProgressDestinations = new Map<
     string,
-    { placed: boolean; onAuthorityUpdate: () => void }
+    {
+      placed: boolean;
+      onAuthorityUpdate: () => void;
+      onCaptureReady: () => void;
+    }
   >();
   const takeoverWatchOwners = new Map<string, object>();
 
@@ -2877,7 +2881,11 @@ export function createOpenEpicStore(
           seedRead = null;
           wake("proof");
         };
-        const subscription = { placed: false, onAuthorityUpdate };
+        const subscription = {
+          placed: false,
+          onAuthorityUpdate,
+          onCaptureReady: () => wake("capture"),
+        };
         bodyProgressDestinations.set(artifactId, subscription);
         const unsubscribe = storeApi?.subscribe((state, previous) => {
           const rooms = state.artifactRooms;
@@ -3142,6 +3150,8 @@ export function createOpenEpicStore(
             () => {
               credited = true;
               capture.covered();
+              if (isCurrent())
+                bodyProgressDestinations.get(artifactId)?.onCaptureReady();
             },
           ).then((result): BodyProgressResult =>
             credited ? { kind: "wait", for: "capture" } : result,
