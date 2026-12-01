@@ -689,6 +689,39 @@ describe("worktree staging across windows on main's record", () => {
   );
 
   it(
+    "brings no cleared pick back when a window that heard Clear stages its next pick",
+    async () => {
+      const pair = await bootOnAAlone();
+      const second = await openOnMain(pair, "clear-w2", ready);
+      const first = await openOnMain(pair, "clear-w1", ready);
+      try {
+        stage(first, LANDING, "/before-clear");
+        await vi.waitFor(() => {
+          expect(shown(second, LANDING)).toContain("/before-clear");
+        });
+        await pair.main.service.clear({ requestId: "clear-staging" });
+        await vi.waitFor(() => {
+          expect(shown(first, LANDING)).toBe("null");
+          expect(shown(second, LANDING)).toBe("null");
+        });
+        stage(second, SIBLING, "/after-clear");
+        await vi.waitFor(async () => {
+          expect(await onDisk(pair)).toContain("/after-clear");
+        });
+        expect(await onDisk(pair)).not.toContain("/before-clear");
+        const reopened = await openOnMain(pair, "clear-reopen", ready);
+        await vi.waitFor(() => {
+          expect(shown(reopened, SIBLING)).toContain("/after-clear");
+        });
+        expect(shown(reopened, LANDING)).toBe("null");
+      } finally {
+        await closeWindows();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
     "evicts the same slots at the cap in the window and on disk",
     async () => {
       const pair = await bootOnAAlone();
