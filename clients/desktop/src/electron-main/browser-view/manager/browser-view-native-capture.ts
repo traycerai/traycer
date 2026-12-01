@@ -218,6 +218,7 @@ export class BrowserViewNativeCapture {
         if (started) this.captureEnded(entry);
       },
       settledNavigationGeneration: () => source.settledNavigationGeneration(),
+      newestViewGeneration: () => source.newestViewGeneration(),
     };
   }
 

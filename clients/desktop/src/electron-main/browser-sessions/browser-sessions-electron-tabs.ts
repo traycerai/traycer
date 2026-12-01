@@ -3,6 +3,7 @@ import {
   BROWSER_DIALOG_URL_MAX_CHARS,
   NATIVE_CAPTURE_MAX_FRAME_BYTES,
   NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+  NATIVE_POINTER_VIEW_CHANGED_MESSAGE,
   type BrowserCdpResult,
   type BrowserSessionsClientFrame,
   type BrowserSessionsServerFrame,
@@ -730,8 +731,8 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     };
     const command = request.command;
     // A pointer event aimed at a capture frame goes only to the document
-    // that frame showed: read as it is sent, since the guest can navigate
-    // while it waits.
+    // and view that frame showed: read as it is sent, since the guest can
+    // navigate or scroll while it waits.
     const refusal = (): string | null => {
       if (
         command.kind !== "cdpDispatchPointerEvent" ||
@@ -739,12 +740,13 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       ) {
         return null;
       }
-      return coordinator?.showsDocument(
-        binding.tabId,
-        command.frameDocument,
-      ) === true
-        ? null
-        : NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE;
+      const changed =
+        coordinator === null
+          ? "document"
+          : coordinator.changedSince(binding.tabId, command.frameDocument);
+      if (changed === "document")
+        return NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE;
+      return changed === "view" ? NATIVE_POINTER_VIEW_CHANGED_MESSAGE : null;
     };
     try {
       return await options.tabs.dispatchElectronTabCdp({

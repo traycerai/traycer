@@ -24,10 +24,14 @@ export interface NativeCaptureStart extends NativeCaptureBinding {
   readonly params: NativeCaptureParams;
 }
 
-/** The document a capture frame showed, as that frame names it. */
+/**
+ * The document and view a capture frame showed, as that frame names them;
+ * a `null` view names none.
+ */
 export interface NativeCaptureFrameDocument {
   readonly captureGeneration: number;
   readonly navigationGeneration: number;
+  readonly viewGeneration: number | null;
 }
 
 export interface NativeCaptureStop extends NativeCaptureBinding {
@@ -111,19 +115,28 @@ export class NativeCaptureCoordinator {
   }
 
   /**
-   * Whether the tab's running capture is the named generation, which names
-   * one capture since the host never reuses one, and still shows the named
-   * document: its navigation generation is settled at the named value, so
-   * no navigation has started or committed since.
+   * What changed since the named frame. `document` unless the tab's running
+   * capture is the named generation, which names one capture since the host
+   * never reuses one, and its navigation generation is settled at the named
+   * value, so no navigation has started or committed since. Then `view` if
+   * a view is named and the capture's newest frame shows another one.
    */
-  showsDocument(tabId: string, document: NativeCaptureFrameDocument): boolean {
+  changedSince(
+    tabId: string,
+    frame: NativeCaptureFrameDocument,
+  ): "document" | "view" | null {
     const active = this.activeByTab.get(tabId);
-    return (
-      active !== undefined &&
-      active.start.captureGeneration === document.captureGeneration &&
-      active.source.settledNavigationGeneration() ===
-        document.navigationGeneration
-    );
+    if (
+      active === undefined ||
+      active.start.captureGeneration !== frame.captureGeneration ||
+      active.source.settledNavigationGeneration() !== frame.navigationGeneration
+    ) {
+      return "document";
+    }
+    return frame.viewGeneration === null ||
+      active.source.newestViewGeneration() === frame.viewGeneration
+      ? null
+      : "view";
   }
 
   handleStart(start: NativeCaptureStart): void {

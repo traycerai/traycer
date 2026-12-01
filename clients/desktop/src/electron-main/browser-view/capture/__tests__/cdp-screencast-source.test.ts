@@ -292,6 +292,7 @@ function setup(options: {
   };
   const frames: Array<{ dpr: number; width: number; height: number }> = [];
   const generations: number[] = [];
+  const views: number[] = [];
   const claimed: string[] = [];
   const payloads: string[] = [];
   const states: NativeCaptureDrawState[] = [];
@@ -351,6 +352,7 @@ function setup(options: {
       });
       payloads.push(Buffer.from(frame.jpeg).toString("utf8"));
       generations.push(frame.navigationGeneration);
+      views.push(frame.viewGeneration);
     },
     drawState: (state) => states.push(state),
     failed: (reason) => {
@@ -365,6 +367,7 @@ function setup(options: {
     timestamp: number | undefined,
     data: string,
     session: string,
+    view: Partial<typeof metadata>,
   ): void => {
     const frameMetadata =
       timestamp === undefined
@@ -372,11 +375,13 @@ function setup(options: {
             ...metadata,
             deviceWidth: options.deviceWidth ?? metadata.deviceWidth,
             deviceHeight: options.deviceHeight ?? metadata.deviceHeight,
+            ...view,
           }
         : {
             ...metadata,
             deviceWidth: options.deviceWidth ?? metadata.deviceWidth,
             deviceHeight: options.deviceHeight ?? metadata.deviceHeight,
+            ...view,
             timestamp,
           };
     debuggerPort.emit(
@@ -392,6 +397,7 @@ function setup(options: {
     source,
     frames,
     generations,
+    views,
     claimed,
     payloads,
     states,
@@ -401,10 +407,13 @@ function setup(options: {
       drawListener?.();
     },
     frame: (timestamp: number | undefined) =>
-      emitFrame(timestamp, "AQI=", debuggerPort.cast()),
+      emitFrame(timestamp, "AQI=", debuggerPort.cast(), {}),
+    /** A frame whose metadata differs from the default by `view`. */
+    frameShowing: (timestamp: number, view: Partial<typeof metadata>) =>
+      emitFrame(timestamp, "AQI=", debuggerPort.cast(), view),
     /** A frame on a session the capture may have replaced. */
     frameOn: (session: string, timestamp: number) =>
-      emitFrame(timestamp, "AQI=", session),
+      emitFrame(timestamp, "AQI=", session, {}),
     navigate: (event: NativeCaptureNavigationEvent) => {
       for (const listener of Array.from(navigationListeners)) listener(event);
     },
@@ -432,7 +441,7 @@ function setup(options: {
       );
     },
     frameWithData: (timestamp: number | undefined, data: string) =>
-      emitFrame(timestamp, data, debuggerPort.cast()),
+      emitFrame(timestamp, data, debuggerPort.cast(), {}),
     drawListener: () => drawListener,
     counts: () => ({ released, drawReleased }),
     /** Commands sent since a failure stopped the capture. */
@@ -2283,6 +2292,43 @@ describe("CdpScreencastSource", () => {
 
     h.source.stop();
     expect(h.source.settledNavigationGeneration()).toBeNull();
+  });
+
+  it("names each frame's view: a repaint in place keeps it, and anything input maps through moves it", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    expect(h.source.newestViewGeneration()).toBeNull();
+    h.frame(9.9);
+    expect(h.source.newestViewGeneration()).toBe(0);
+    // A repaint in place: only the timestamp differs.
+    h.frame(9.91);
+    h.frameShowing(9.92, { scrollOffsetY: 40 });
+    h.frameShowing(9.93, { scrollOffsetY: 40 });
+    h.frameShowing(9.94, { scrollOffsetX: 5, scrollOffsetY: 40 });
+    // Back where it started is still a move.
+    h.frame(9.95);
+    h.frameShowing(9.96, { pageScaleFactor: 2 });
+    h.frameShowing(9.97, { offsetTop: 10 });
+    // Input maps through the CSS size, so a sub-pixel change that rounds to
+    // the same size keeps the view, unless it rescales the offset.
+    h.frameShowing(9.98, { offsetTop: 10, deviceHeight: 600.4 });
+    h.frameShowing(9.985, { deviceHeight: 600.4 });
+    h.frameShowing(9.99, { deviceHeight: 600.45 });
+    h.frameShowing(9.991, { deviceWidth: 700.4 });
+    h.frameShowing(9.992, { deviceWidth: 700.4, deviceHeight: 500.2 });
+    expect(h.views).toEqual([0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 7, 8, 9]);
+    expect(h.source.newestViewGeneration()).toBe(9);
+
+    // A navigation moves it even where the picture is the same.
+    h.navigate("start");
+    h.frameShowing(9.993, { deviceWidth: 700.4, deviceHeight: 500.2 });
+    expect(h.views.at(-1)).toBe(10);
+    expect(h.source.newestViewGeneration()).toBe(10);
+
+    h.source.stop();
+    expect(h.source.newestViewGeneration()).toBeNull();
   });
 
   it("releases its debugger lease, draw hold, and listeners on stop", async () => {

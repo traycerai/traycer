@@ -281,6 +281,7 @@ describe("BrowserViewNativeCapture navigations", () => {
 
     expect(capture.generations).toEqual([1, 2, 3, 3]);
     expect(capture.source.settledNavigationGeneration()).toBe(3);
+    expect(capture.source.newestViewGeneration()).toBe(2);
     capture.source.stop();
   });
 

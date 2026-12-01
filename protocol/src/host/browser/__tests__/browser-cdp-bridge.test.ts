@@ -57,7 +57,11 @@ const COMMANDS: readonly BrowserCdpCommand[] = [
     clickCount: 1,
     deltaX: null,
     deltaY: null,
-    frameDocument: { captureGeneration: 3, navigationGeneration: 5 },
+    frameDocument: {
+      captureGeneration: 3,
+      navigationGeneration: 5,
+      viewGeneration: 9,
+    },
   },
   {
     kind: "cdpDispatchMouseEvent",
@@ -333,7 +337,11 @@ describe("browser.sessions@2.3 CDP additions", () => {
       clickCount: 1,
       deltaX: null,
       deltaY: null,
-      frameDocument: { captureGeneration: 3, navigationGeneration: 5 },
+      frameDocument: {
+        captureGeneration: 3,
+        navigationGeneration: 5,
+        viewGeneration: 9,
+      },
     });
     const history = await dispatchCuratedCdp(send, {
       kind: "cdpGetNavigationHistory",
@@ -429,11 +437,25 @@ describe("browser.sessions@2.3 CDP additions", () => {
       browserCdpCommandSchema.safeParse({ ...pointer, frameDocument: null })
         .success,
     ).toBe(true);
+    expect(
+      browserCdpCommandSchema.safeParse({
+        ...pointer,
+        frameDocument: { ...pointer.frameDocument, viewGeneration: null },
+      }).success,
+    ).toBe(true);
     for (const frameDocument of [
-      { captureGeneration: 3, navigationGeneration: -1 },
-      { captureGeneration: 3, navigationGeneration: 1.5 },
-      { captureGeneration: 3 },
-      { captureGeneration: 3, navigationGeneration: 5, extra: true },
+      { captureGeneration: 3, navigationGeneration: -1, viewGeneration: 9 },
+      { captureGeneration: 3, navigationGeneration: 1.5, viewGeneration: 9 },
+      { captureGeneration: 3, viewGeneration: 9 },
+      { captureGeneration: 3, navigationGeneration: 5 },
+      { captureGeneration: 3, navigationGeneration: 5, viewGeneration: -1 },
+      { captureGeneration: 3, navigationGeneration: 5, viewGeneration: 1.5 },
+      {
+        captureGeneration: 3,
+        navigationGeneration: 5,
+        viewGeneration: 9,
+        extra: true,
+      },
     ]) {
       expect(
         browserCdpCommandSchema.safeParse({ ...pointer, frameDocument })

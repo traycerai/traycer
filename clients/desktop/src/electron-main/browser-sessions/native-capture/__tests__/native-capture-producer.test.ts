@@ -28,6 +28,7 @@ const frame = (id: number): NativeCaptureSourceFrame => ({
   },
   logicalViewport: { width: id, height: 1, dpr: 1 },
   navigationGeneration: id * 10,
+  viewGeneration: id * 100,
 });
 const params: NativeCaptureParams = {
   quality: 80,
@@ -48,6 +49,7 @@ function setup(maxFrameBytes: number) {
     configure: () => undefined,
     stop: () => undefined,
     settledNavigationGeneration: () => null,
+    newestViewGeneration: () => null,
   };
   const producer = new NativeCaptureProducer({
     captureGeneration: 7,
@@ -91,6 +93,9 @@ describe("NativeCaptureProducer", () => {
     expect(h.sent[2]?.bytes).toEqual(new Uint8Array([4]));
     expect(h.sent.map((item) => item.header.navigationGeneration)).toEqual([
       10, 20, 40,
+    ]);
+    expect(h.sent.map((item) => item.header.viewGeneration)).toEqual([
+      100, 200, 400,
     ]);
   });
 

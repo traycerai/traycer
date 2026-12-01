@@ -258,6 +258,11 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private lastZoom: number | null = null;
   /** The newest frame's navigation generation. */
   private navigationGeneration = 0;
+  /** The newest frame's view, and its generation; `null` before a frame. */
+  private view: {
+    readonly key: FrameView;
+    readonly generation: number;
+  } | null = null;
   /** Each frame gets its own value: a navigation or a fence can still change the document. */
   private unstable = false;
   /** Navigations started and neither committed nor stopped. */
@@ -347,6 +352,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
 
   settledNavigationGeneration(): number | null {
     return this.stopped || this.unstable ? null : this.navigationGeneration;
+  }
+
+  newestViewGeneration(): number | null {
+    return this.stopped ? null : (this.view?.generation ?? null);
   }
 
   configure(params: NativeCaptureParams): void {
@@ -882,6 +891,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
     const width = Math.round(metadata.deviceWidth / scale);
     const height = Math.round(metadata.deviceHeight / scale);
     if (width < 1 || height < 1) return;
+    const navigationGeneration = this.stampNavigation();
     this.sink?.frame({
       jpeg: Buffer.from(data, "base64"),
       metadata,
@@ -890,9 +900,56 @@ export class CdpScreencastSource implements NativeCaptureSource {
         height,
         dpr: this.deps.devicePixelRatio(),
       },
-      navigationGeneration: this.stampNavigation(),
+      navigationGeneration,
+      viewGeneration: this.stampView({
+        navigationGeneration,
+        width,
+        height,
+        offsetTop: (metadata.offsetTop * height) / metadata.deviceHeight,
+        pageScaleFactor: metadata.pageScaleFactor,
+        scrollOffsetX: metadata.scrollOffsetX,
+        scrollOffsetY: metadata.scrollOffsetY,
+      }),
     });
   }
+
+  /** The value the next frame, showing `key`, goes out with. */
+  private stampView(key: FrameView): number {
+    const previous = this.view;
+    if (previous !== null && sameFrameView(previous.key, key)) {
+      return previous.generation;
+    }
+    const generation = previous === null ? 0 : previous.generation + 1;
+    this.view = { key, generation };
+    return generation;
+  }
+}
+
+/**
+ * What input dispatch maps a frame through, as the host reads a frame's
+ * header: its document, CSS viewport size, `offsetTop` scaled to that size,
+ * pinch zoom and scroll. The timestamp is not one of them.
+ */
+interface FrameView {
+  readonly navigationGeneration: number;
+  readonly width: number;
+  readonly height: number;
+  readonly offsetTop: number;
+  readonly pageScaleFactor: number;
+  readonly scrollOffsetX: number;
+  readonly scrollOffsetY: number;
+}
+
+function sameFrameView(left: FrameView, right: FrameView): boolean {
+  return (
+    left.navigationGeneration === right.navigationGeneration &&
+    left.width === right.width &&
+    left.height === right.height &&
+    left.offsetTop === right.offsetTop &&
+    left.pageScaleFactor === right.pageScaleFactor &&
+    left.scrollOffsetX === right.scrollOffsetX &&
+    left.scrollOffsetY === right.scrollOffsetY
+  );
 }
 
 /**

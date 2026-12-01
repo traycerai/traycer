@@ -50,6 +50,7 @@ function setup() {
       configure: () => undefined,
       stop: () => undefined,
       settledNavigationGeneration: () => null,
+      newestViewGeneration: () => null,
     }),
     openStream: (capture, streamHandlers) => {
       handlers.set(capture.captureGeneration, streamHandlers);
@@ -200,6 +201,7 @@ describe("NativeCaptureCoordinator", () => {
       },
       logicalViewport: { width: 1, height: 1, dpr: 1 },
       navigationGeneration: 0,
+      viewGeneration: 0,
     });
     expect(h.frames).toEqual([]);
     expect(h.reported).toEqual([{ generation: 1, reason: "capture_failed" }]);
@@ -222,6 +224,7 @@ describe("NativeCaptureCoordinator", () => {
       },
       logicalViewport: { width: 1, height: 1, dpr: 1 },
       navigationGeneration: 0,
+      viewGeneration: 0,
     });
     h.handlers.get(1)?.onEnded(true);
     h.handlers.get(1)?.onAck(0);
@@ -263,6 +266,7 @@ describe("NativeCaptureCoordinator", () => {
       },
       logicalViewport: { width: 1, height: 1, dpr: 1 },
       navigationGeneration: 0,
+      viewGeneration: 0,
     });
     expect(h.frames).toEqual([1]);
   });

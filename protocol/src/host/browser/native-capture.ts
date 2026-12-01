@@ -87,6 +87,14 @@ const nativeCaptureFrameSchema = lazySchema(() =>
        * same-document one (a hash or `pushState`) does not.
        */
       navigationGeneration: z.number().int().nonnegative(),
+      /**
+       * Two frames of the generation with the same value map input the same
+       * way: same navigation generation, and the same CSS viewport size,
+       * `offsetTop` scaled to it, `pageScaleFactor` and scroll offsets as the
+       * frame before. A repaint in place keeps it; a scroll, zoom, resize or
+       * navigation changes it, and a view moved away and back gets a new one.
+       */
+      viewGeneration: z.number().int().nonnegative(),
     })
     .strict(),
 );

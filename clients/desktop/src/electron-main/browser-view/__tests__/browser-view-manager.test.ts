@@ -1460,7 +1460,11 @@ describe("BrowserViewManager native tab lifecycle", () => {
         target: { kind: "root" },
         command: {
           ...REMOTE_POINTER_PRESS,
-          frameDocument: { captureGeneration: 1, navigationGeneration: 2 },
+          frameDocument: {
+            captureGeneration: 1,
+            navigationGeneration: 2,
+            viewGeneration: null,
+          },
         },
         refusal: () => NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
       }),

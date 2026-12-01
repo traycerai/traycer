@@ -172,17 +172,22 @@ const cdpDispatchPointerEventCommandSchema = lazySchema(() =>
       deltaX: z.number().nullable(),
       deltaY: z.number().nullable(),
       /**
-       * The document shown by the native capture frame this event was aimed
-       * at, as that frame's capture and navigation generations; `null` for an
-       * event aimed at no frame, a release among them. The desktop sends a
-       * non-null one only while that capture's navigation generation is
-       * settled at the same value, and otherwise refuses it with
-       * {@link NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE}. Never a CDP param.
+       * The native capture frame this event was aimed at, as that frame's
+       * capture, navigation and view generations; `null` for an event aimed
+       * at no frame, a release among them. The desktop sends a non-null one
+       * only while that capture's navigation generation is settled at the
+       * same value, and otherwise refuses it with
+       * {@link NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE}. A non-null
+       * `viewGeneration` must also be the capture's newest frame's, or it is
+       * refused with {@link NATIVE_POINTER_VIEW_CHANGED_MESSAGE}; `null` skips
+       * that check, for an event that moves the view itself. Never a CDP
+       * param.
        */
       frameDocument: z
         .object({
           captureGeneration: z.number().int().nonnegative(),
           navigationGeneration: z.number().int().nonnegative(),
+          viewGeneration: z.number().int().nonnegative().nullable(),
         })
         .strict()
         .nullable(),
@@ -196,6 +201,13 @@ const cdpDispatchPointerEventCommandSchema = lazySchema(() =>
  */
 export const NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE =
   "Input not sent: the tab's page changed after the frame it was aimed at";
+
+/**
+ * The `cdp_error` message of a pointer event the desktop refused because the
+ * tab's page scrolled, zoomed or resized after the frame it was aimed at.
+ */
+export const NATIVE_POINTER_VIEW_CHANGED_MESSAGE =
+  "Input not sent: the tab's page moved after the frame it was aimed at";
 
 const cdpInsertTextCommandSchema = lazySchema(() =>
   z

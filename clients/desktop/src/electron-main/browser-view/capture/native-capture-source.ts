@@ -11,6 +11,8 @@ export interface NativeCaptureSourceFrame {
   readonly logicalViewport: BrowserViewportGeometry;
   /** Two frames with the same value show the same top-level document. */
   readonly navigationGeneration: number;
+  /** Two frames with the same value map input the same way. */
+  readonly viewGeneration: number;
 }
 
 /**
@@ -53,4 +55,6 @@ export interface NativeCaptureSource {
    * (from its start until a frame shows the settled one) and once stopped.
    */
   settledNavigationGeneration(): number | null;
+  /** The newest frame's view generation; `null` before one and once stopped. */
+  newestViewGeneration(): number | null;
 }

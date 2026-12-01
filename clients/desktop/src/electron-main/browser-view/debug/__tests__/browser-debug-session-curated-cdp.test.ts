@@ -257,7 +257,11 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
         clickCount: 1,
         deltaX: null,
         deltaY: null,
-        frameDocument: { captureGeneration: 1, navigationGeneration: 2 },
+        frameDocument: {
+          captureGeneration: 1,
+          navigationGeneration: 2,
+          viewGeneration: null,
+        },
       },
       harness.session.inputResetCount(),
       async (send) => {

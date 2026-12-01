@@ -55,6 +55,7 @@ const nativeClient = [
     metadata,
     logicalViewport: { width: 800, height: 600, dpr: 1 },
     navigationGeneration: 0,
+    viewGeneration: 0,
   },
   {
     kind: "drawState",
@@ -179,10 +180,14 @@ describe("native capture and loopback contracts", () => {
       }).success,
     ).toBe(false);
     const { navigationGeneration: _required, ...unnumbered } = nativeClient[0];
+    const { viewGeneration: _viewRequired, ...viewless } = nativeClient[0];
     for (const frame of [
       unnumbered,
       { ...nativeClient[0], navigationGeneration: -1 },
       { ...nativeClient[0], navigationGeneration: 1.5 },
+      viewless,
+      { ...nativeClient[0], viewGeneration: -1 },
+      { ...nativeClient[0], viewGeneration: 1.5 },
     ])
       expect(nativeCaptureClientFrameSchema.safeParse(frame).success).toBe(
         false,
