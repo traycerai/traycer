@@ -432,6 +432,25 @@ describe("BrowserViewNativeCapture navigations", () => {
 });
 
 describe("BrowserViewNativeCapture capture session", () => {
+  it("answers a dialog Electron's box shows when the entry's guest navigates", () => {
+    const h = setup();
+    // Electron's own listener, which every WebContents has before adoption.
+    const boxes: unknown[] = [];
+    h.contents.on("-run-dialog", (info: unknown) => boxes.push(info));
+    h.capture.adopt(h.entry);
+    const pageAnswers: unknown[][] = [];
+    h.contents.emit(
+      "-run-dialog",
+      { dialogType: "confirm", messageText: "Leave?" },
+      (...args: unknown[]) => pageAnswers.push(args),
+    );
+    expect(boxes).toHaveLength(1);
+
+    h.contents.emit("did-start-navigation", {}, "https://a.test/", false, true);
+
+    expect(pageAnswers).toEqual([[false, ""]]);
+  });
+
   it("keeps its own session's end out of an agent's read of the guest", async () => {
     const h = setup();
     const frameTree = {

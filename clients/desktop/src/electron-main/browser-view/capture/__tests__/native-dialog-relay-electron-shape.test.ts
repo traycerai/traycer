@@ -56,5 +56,10 @@ describe("installed Electron dialog listener shape", () => {
       ),
       ELECTRON_CHANGED,
     ).toBeGreaterThanOrEqual(0);
+    // The relay dismisses dialogs that would hold a navigation's commit.
+    expect(
+      binary.indexOf("-ready-to-commit-navigation"),
+      ELECTRON_CHANGED,
+    ).toBeGreaterThanOrEqual(0);
   });
 });
