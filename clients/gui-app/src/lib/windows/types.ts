@@ -113,6 +113,8 @@ export interface DesktopPerWindowLandingDraft {
 
 export interface DesktopPerWindowSnapshot {
   readonly revision?: number;
+  /** The last clear of local app state main applied to the landing drafts. */
+  readonly landingClearRevision?: number;
   readonly landingDraftLineage?: LandingDraftLineage;
   readonly landingDraftLineageOnly?: boolean;
   readonly landingDraftOwnershipChange?: string;

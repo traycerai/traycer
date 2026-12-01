@@ -512,8 +512,16 @@ export function registerDesktopStateIpc(
     },
     service.onChange((change) => {
       // In the clear's own turn, at acceptance: an account write that waited
-      // behind it carries the admission before it and is refused.
-      if (change.kind === "cleared") accounts.renew(change.revision);
+      // behind it carries the admission before it and is refused, and so is
+      // a landing draft's content from before it.
+      if (change.kind === "cleared") {
+        accounts.renew(change.revision);
+        windows?.clearLandingDrafts(change.revision).catch((error: unknown) => {
+          log.error("[desktop-state] could not clear the landing drafts", {
+            error: describeLogError(error),
+          });
+        });
+      }
       publishChange(bridge, accounts, change);
     }),
     accounts.onAdmission((admission) => {

@@ -450,6 +450,11 @@ let desktopProjectionBridge: DesktopPerWindowProjectionBridge | null = null;
 let applyingDesktopProjection = false;
 let hasAppliedDesktopProjection = false;
 /**
+ * The last clear of local app state this window's landing drafts went
+ * through, as main's projections or a clear heard here name it.
+ */
+let landingClearFence = 0;
+/**
  * Draft ids whose image-handoff adoption has been attempted this session.
  * Deliberately NOT "first projection only": adoption must run for whichever
  * projection first carries a given draft, and nothing guarantees that is the
@@ -491,6 +496,10 @@ export function setLandingDraftDesktopProjectionBridge(
 export function applyLandingDraftDesktopProjection(
   snapshot: DesktopPerWindowSnapshot,
 ): void {
+  const clearRevision = snapshot.landingClearRevision ?? 0;
+  // Made before a clear this window has already emptied its drafts for.
+  if (clearRevision < landingClearFence) return;
+  landingClearFence = clearRevision;
   if (snapshot.landingDraftLineage !== undefined) {
     projectedLandingLineage = {
       ...projectedLandingLineage,
@@ -1735,7 +1744,11 @@ function projectLandingDraftsToDesktop(
     if (before === draft) continue;
     const projected = projectLandingDraftForDesktop(draft);
     if (before === undefined) {
-      edits.push({ kind: "create", draft: projected });
+      edits.push({
+        kind: "create",
+        draft: projected,
+        clearRevision: landingClearFence,
+      });
       continue;
     }
     const fields = changedLandingFields(
@@ -1748,6 +1761,7 @@ function projectLandingDraftsToDesktop(
         draftId: draft.id,
         ownershipEpoch: before.ownershipEpoch ?? null,
         fields,
+        clearRevision: landingClearFence,
       });
   }
   for (const draft of old.values())
@@ -1796,7 +1810,10 @@ useLandingDraftStore.subscribe((state, previous) => {
 
 // A clear in any window empties this window's landing drafts, and the
 // subscription above removes them from the main process's copy of the window.
-subscribeDraftsClear(() => {
+// From then on this window's edits name the clear, and a projection main made
+// before it is not taken.
+subscribeDraftsClear((revision) => {
+  landingClearFence = Math.max(landingClearFence, revision);
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
 });
 

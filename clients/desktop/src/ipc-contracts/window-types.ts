@@ -123,6 +123,8 @@ export interface PerWindowLandingDraft {
 export interface PerWindowSnapshot {
   /** Monotonic, per-window persisted revision. Legacy snapshots begin at 0. */
   readonly revision?: number;
+  /** The last clear of local app state main applied to the landing drafts. */
+  readonly landingClearRevision?: number;
   readonly landingDraftLineage?: LandingDraftLineage;
   readonly landingDraftLineageOnly?: boolean;
   readonly landingDraftOwnershipChange?: string;

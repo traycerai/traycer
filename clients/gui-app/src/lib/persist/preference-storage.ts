@@ -1051,14 +1051,34 @@ export const accountPreferenceStorage: AccountPreferenceStorage = {
 };
 
 const accountResetListeners = new Set<() => void>();
-const draftsClearListeners = new Set<() => void>();
+const draftsClearListeners = new Set<(revision: number) => void>();
+const appliedClearListeners = new Set<() => void>();
+let appliedClear = 0;
+
+/**
+ * The clear revision whose reset this window has finished: every store and
+ * draft it emptied is empty by the time this moves.
+ */
+export function appliedClearRevision(): number {
+  return appliedClear;
+}
+
+/** Hear {@link appliedClearRevision} move. Answers the unsubscribe. */
+export function subscribeAppliedClear(listener: () => void): () => void {
+  appliedClearListeners.add(listener);
+  return () => {
+    appliedClearListeners.delete(listener);
+  };
+}
 
 /**
  * Hear a clear in any window, right after the routed stores reset: the
  * drafts a window keeps outside the routed records (its landing drafts) empty
  * here, before anything that needs every draft gone. Answers the unsubscribe.
  */
-export function subscribeDraftsClear(listener: () => void): () => void {
+export function subscribeDraftsClear(
+  listener: (revision: number) => void,
+): () => void {
   draftsClearListeners.add(listener);
   return () => {
     draftsClearListeners.delete(listener);
@@ -1957,7 +1977,9 @@ class DesktopPreferences implements PreferenceBackend {
       }
     }
     this.heardReset(advanced);
-    for (const listener of [...draftsClearListeners]) listener();
+    for (const listener of [...draftsClearListeners]) listener(revision);
+    appliedClear = revision;
+    for (const listener of [...appliedClearListeners]) listener();
     this.releaseLedger();
   }
 

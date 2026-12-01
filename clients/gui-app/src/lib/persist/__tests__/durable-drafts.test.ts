@@ -8,6 +8,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import type { DesktopPerWindowLandingDraft } from "@/lib/windows/types";
 import type { BotThreadBoxDraft } from "@/stores/bots/bot-drafts-store";
 import {
   LEGACY_COMPOSER_DRAFT_ID_PREFIX,
@@ -1139,6 +1140,118 @@ describe("Clear local app state", () => {
     expect(landingRow.undo?.()).toBe(false);
     expect(newChats.getState().draftPatchesByEpicId).toEqual({});
     expect(landing.getState().drafts).toEqual([]);
+  });
+
+  it("empties an open composer that renders after the clear's admission and before its notice", async () => {
+    const main = await launchMain();
+    vi.resetModules();
+    Reflect.set(globalThis, "runnerHost", { windows: { windowId: "w2" } });
+    const entry = await import("../../../../preferences");
+    const bridge = main.openWindow("w2");
+    bridge.holdCleared = true;
+    await entry.openDesktopPreferences(bridge);
+    const { useComposerDraftStore } =
+      await import("@/stores/composer/composer-draft-store");
+    const { useChatComposerDraft } =
+      await import("@/components/chat/composer/use-chat-composer-draft");
+    const { createFakeComposerPromptEditorHandle, EMPTY_COMPOSER_DOC } =
+      await import("@/components/chat/composer/__tests__/composer-prompt-editor-handle-fixtures");
+    useComposerDraftStore.getState().setSnapshot(ADDRESS, doc("before"), null);
+    const editor = createFakeComposerPromptEditorHandle({
+      ready: true,
+      content: doc("before"),
+      selection: null,
+      isEmpty: false,
+      onFocus: null,
+      onClear: null,
+    });
+    const view = renderHook(
+      (chatTitle: string) =>
+        useChatComposerDraft({
+          address: ADDRESS,
+          hostId: "host-1",
+          editorRef: editor.editorRef,
+          editorReadyTick: 0,
+          chatTitle,
+          epicTitle: null,
+        }),
+      { initialProps: "before" },
+    );
+
+    await act(async () => {
+      await main.service.clear({ requestId: "clear" });
+    });
+    view.rerender("rendered in the gap");
+    act(() => {
+      bridge.releaseCleared();
+    });
+    expect(useComposerDraftStore.getState().drafts).toEqual({});
+    expect(editor.resetContent).toHaveBeenLastCalledWith(EMPTY_COMPOSER_DOC, {
+      from: 1,
+      to: 1,
+    });
+    view.unmount();
+  });
+
+  it("clears every window's landing drafts in main, so a late projection, a late write or a reopen brings none back", async () => {
+    vi.useRealTimers();
+    const main = await launchMain();
+    await openDraftWindow(main, "w2");
+    const landing = await import("@/stores/home/landing-draft-store");
+    const { PerWindowState } =
+      await import("../../../../../desktop/src/electron-main/windows/per-window-state");
+    const { DesktopStateStore } =
+      await import("../../../../../desktop/src/electron-main/windows/desktop-state-store");
+    const context = {
+      filePath: join(main.directory, "desktop-windows.json"),
+      logger: { warn: vi.fn(), error: vi.fn() },
+    };
+    const disk = new DesktopStateStore(context);
+    await disk.load();
+    const windows = new PerWindowState(disk);
+    main.attachSavedLandingWindows(windows);
+    const saved: DesktopPerWindowLandingDraft = {
+      id: "before-clear",
+      content: {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "before" }] },
+        ],
+      },
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      composerMode: null,
+      workspace: null,
+      closed: false,
+    };
+    await windows.update("w2", {
+      landingDraftEdits: [{ kind: "create", draft: saved, clearRevision: 0 }],
+      activeLandingDraftId: "before-clear",
+    });
+    // Read before the clear, delivered after it, to a window that has not
+    // taken its first projection yet.
+    const late = windows.landingProjection("w2");
+
+    await main.service.clear({ requestId: "clear" });
+    landing.applyLandingDraftDesktopProjection(late);
+    expect(landing.useLandingDraftStore.getState().drafts).toEqual([]);
+    // A write the window made before it heard the clear lands after it.
+    await windows.update("w2", {
+      landingDraftEdits: [
+        {
+          kind: "create",
+          draft: { ...saved, id: "in-flight" },
+          clearRevision: 0,
+        },
+      ],
+    });
+    expect(windows.get("w2").landingDrafts).toEqual([]);
+    await disk.flush();
+
+    const reopened = new DesktopStateStore(context);
+    await reopened.load();
+    expect(new PerWindowState(reopened).get("w2").landingDrafts).toEqual([]);
   });
 
   it("empties every window's bot boxes, and a window's next keystroke brings none back", async () => {

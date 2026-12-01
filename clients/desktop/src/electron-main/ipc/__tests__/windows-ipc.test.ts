@@ -952,7 +952,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         })),
       });
       await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
-        landingDraftEdits: [{ kind: "create", draft: restored }],
+        landingDraftEdits: [
+          { kind: "create", draft: restored, clearRevision: 0 },
+        ],
         landingLineageEdits: [
           {
             kind: "link",
@@ -1057,6 +1059,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
             draftId: draft.id,
             ownershipEpoch: renderedEpoch,
             fields: { content },
+            clearRevision: 0,
           },
         ],
       });
@@ -1118,7 +1121,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           destination === "empty"
             ? null
             : draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 1001, {
-                landingDraftEdits: [{ kind: "create", draft: unrelated }],
+                landingDraftEdits: [
+                  { kind: "create", draft: unrelated, clearRevision: 0 },
+                ],
               });
         failRollback.resolve();
         await failed;
@@ -1150,6 +1155,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
               draftId: draft.id,
               ownershipEpoch: observedDraftEpoch(original.source, draft.id),
               fields: { content },
+              clearRevision: 0,
             },
           ],
         });

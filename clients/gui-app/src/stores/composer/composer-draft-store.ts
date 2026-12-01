@@ -326,7 +326,7 @@ function hasDraftMap(value: unknown): value is Record<string, unknown> & {
 }
 
 /** The composer record's key, in Local Storage and, on the desktop, routed. */
-export const COMPOSER_DRAFTS_KEY = persistKey(STORE_KEYS.composerDraftByTask);
+const COMPOSER_DRAFTS_KEY = persistKey(STORE_KEYS.composerDraftByTask);
 
 /**
  * Where this window keeps its drafts, decided once before any store loads.

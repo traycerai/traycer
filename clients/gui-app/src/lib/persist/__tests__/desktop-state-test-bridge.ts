@@ -138,6 +138,7 @@ export class DesktopStateTestMain {
   private readonly clock: ManualClock;
   private readonly stopChanges: () => void;
   private stopLandingLineage: (() => void) | null = null;
+  private landingWindows: PerWindowState | null = null;
   private readonly windows = new Set<DesktopStateTestBridge>();
   private readonly retirementFanOut = new Set<(accountId: string) => void>();
 
@@ -154,13 +155,17 @@ export class DesktopStateTestMain {
     this.admissions = args.admissions;
     this.clock = args.clock;
     this.stopChanges = this.service.onChange((change) => {
-      if (change.kind === "cleared") this.admissions.renew(change.revision);
+      if (change.kind === "cleared") {
+        this.admissions.renew(change.revision);
+        void this.landingWindows?.clearLandingDrafts(change.revision);
+      }
       for (const window of this.windows) window.receive(change);
     });
     this.bridge = this.openWindow("window-1");
   }
 
   attachSavedLandingWindows(windows: PerWindowState): void {
+    this.landingWindows = windows;
     this.bridge.landingMigration?.dispose();
     this.stopLandingLineage?.();
     this.stopLandingLineage = windows.onDurableLandingLineage(() =>

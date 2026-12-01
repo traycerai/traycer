@@ -9,14 +9,13 @@ import {
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
-  COMPOSER_DRAFTS_KEY,
   EMPTY_COMPOSER_DRAFT,
   EMPTY_COMPOSER_SELECTION,
   readComposerDraftSnapshot,
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
-import { useHeardClearRevision } from "@/lib/persist/use-heard-clear-revision";
+import { useAppliedClearRevision } from "@/lib/persist/use-applied-clear-revision";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   bindComposerDraftHost,
@@ -59,7 +58,7 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     readComposerDraftSnapshot(args.address),
   );
   const initialSelection = initialDraft.selection;
-  const heardClear = useHeardClearRevision(COMPOSER_DRAFTS_KEY);
+  const heardClear = useAppliedClearRevision();
   const [mountedClear] = useState(heardClear);
   // A clear heard since mount removed the draft this composer started from.
   const initialContent =

@@ -80,6 +80,8 @@ export class PerWindowState {
   private readonly snapshots = new Map<string, PerWindowSnapshot>();
   private landingDraftLineage: LandingDraftLineage;
   private readonly transferredDrafts = new Map<string, TransferredDraftOwner>();
+  /** The last clear of local app state applied to the landing drafts. */
+  private landingClearRevision = 0;
 
   constructor(store: DesktopStateStore | null) {
     this.store = store;
@@ -114,7 +116,10 @@ export class PerWindowState {
   }
 
   landingProjection(windowId: string): PerWindowSnapshot {
-    const snapshot = this.get(windowId);
+    const snapshot = {
+      ...this.get(windowId),
+      landingClearRevision: this.landingClearRevision,
+    };
     const lineage =
       this.store?.getLandingDraftLineage() ?? this.landingDraftLineage;
     return Object.keys(lineage).length === 0
@@ -123,6 +128,36 @@ export class PerWindowState {
           ...snapshot,
           landingDraftLineage: lineage,
         };
+  }
+
+  /**
+   * A clear of local app state removed every unsent draft: every window's
+   * landing drafts go, a move made before it can no longer be rolled back,
+   * and an edit or a snapshot from before it brings none back.
+   */
+  clearLandingDrafts(clearRevision: number): Promise<void> {
+    if (clearRevision <= this.landingClearRevision) return Promise.resolve();
+    this.landingClearRevision = clearRevision;
+    this.transferredDrafts.clear();
+    const cleared: Record<string, PerWindowSnapshot> = {};
+    for (const [windowId, snapshot] of this.snapshots) {
+      if (
+        snapshot.landingDrafts.length === 0 &&
+        snapshot.activeLandingDraftId === null
+      )
+        continue;
+      const next = {
+        ...snapshot,
+        revision: (snapshot.revision ?? 0) + 1,
+        landingDrafts: [],
+        activeLandingDraftId: null,
+      };
+      cleared[windowId] = next;
+      this.snapshots.set(windowId, next);
+    }
+    if (this.store === null || Object.keys(cleared).length === 0)
+      return Promise.resolve();
+    return this.store.setWindowSnapshots(cleared, [], null);
   }
 
   onDurableLandingLineage(listener: () => void): () => void {
@@ -311,6 +346,11 @@ export class PerWindowState {
   ): readonly PerWindowLandingDraft[] {
     const rows = new Map(current.map((draft) => [draft.id, draft]));
     for (const edit of edits) {
+      if (
+        edit.kind !== "remove" &&
+        edit.clearRevision < this.landingClearRevision
+      )
+        continue;
       if (edit.kind === "create") {
         const { id } = edit.draft;
         if (!rows.has(id) && !this.transferredDrafts.has(id))
