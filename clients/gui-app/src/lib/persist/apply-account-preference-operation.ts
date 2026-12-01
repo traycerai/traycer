@@ -402,6 +402,17 @@ function applyOperation(
     case "pin-move":
     case "pin-prune":
       return applySurfacePinOperation(state, operation);
+    case "run-draft":
+      return {
+        ...state,
+        landingRunSettingsByDraftId: {
+          ...objectField(state.landingRunSettingsByDraftId),
+          [operation.draftKey]: {
+            settings: { ...operation.settings },
+            followsDefault: operation.followsDefault,
+          },
+        },
+      };
     case "run-global":
     case "run-epic":
     case "run-clear":

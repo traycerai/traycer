@@ -152,6 +152,15 @@ export function parseLandingDraft(
     workspace: parseJsonValue(obj.workspace) ?? null,
     closed: typeof obj.closed === "boolean" ? obj.closed : null,
     ...(returnedSandbox === null ? {} : { returnedSandbox }),
+    ...(typeof obj.workspaceSeedPending === "boolean"
+      ? { workspaceSeedPending: obj.workspaceSeedPending }
+      : {}),
+    ...(typeof obj.ownershipEpoch === "string" && obj.ownershipEpoch.length > 0
+      ? { ownershipEpoch: obj.ownershipEpoch }
+      : {}),
+    ...(typeof obj.runSettingsKey === "string" && obj.runSettingsKey.length > 0
+      ? { runSettingsKey: obj.runSettingsKey }
+      : {}),
     ...(obj.accountFollowsDefault === true
       ? { accountFollowsDefault: true }
       : {}),

@@ -65,6 +65,41 @@ describe("createDesktopPerWindowProjectionBridge", () => {
     bridge.dispose();
   });
 
+  it("keeps draft operations ordered across coalescing and unapplied sends", async () => {
+    const main = mainWindowState();
+    const bridge = createDesktopPerWindowProjectionBridge(main);
+
+    const remove = {
+      kind: "remove",
+      draftId: "draft-a",
+      ownershipEpoch: null,
+    } as const;
+    const observe = { kind: "observe-delete", draftId: "draft-a" } as const;
+    const link = {
+      kind: "link",
+      draftId: "draft-b",
+      predecessor: "draft-a",
+    } as const;
+    main.ignoreNext = true;
+    await expect(
+      Promise.all([
+        bridge.update({
+          landingDraftEdits: [remove],
+          landingLineageEdits: [observe],
+        }),
+        bridge.update({ landingLineageEdits: [link] }),
+      ]),
+    ).rejects.toThrow("main did not apply");
+    await bridge.flush();
+    await bridge.flush();
+
+    expect(main.sent).toEqual([
+      { landingDraftEdits: [remove], landingLineageEdits: [observe, link] },
+      { landingDraftEdits: [remove], landingLineageEdits: [observe, link] },
+    ]);
+    bridge.dispose();
+  });
+
   it("does not resend a value main applied but could not write; flush answers with main's next write", async () => {
     const main = mainWindowState();
     const bridge = createDesktopPerWindowProjectionBridge(main);

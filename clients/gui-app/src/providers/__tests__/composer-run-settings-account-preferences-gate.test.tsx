@@ -5,6 +5,7 @@ import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { composerRunSettingsKey } from "@/lib/persist";
+import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 
 const ALICE_SETTINGS: ChatRunSettings = {
   ultracode: false,
@@ -43,12 +44,21 @@ function resetAuth(
     const userId = `user:${email}`;
     useAuthStore.setState({
       status,
+      namedRetirementAccountId: null,
       profile: { userId, userName: email, email },
       contextMetadata: { userId, username: email },
     });
     return;
   }
-  useAuthStore.setState({ status, profile: null, contextMetadata: null });
+  useAuthStore.setState({
+    status,
+    namedRetirementAccountId:
+      status === "signed-out"
+        ? (useAuthStore.getState().profile?.userId ?? null)
+        : null,
+    profile: null,
+    contextMetadata: null,
+  });
 }
 
 function resetComposerRunSettingsStore(): void {
@@ -106,6 +116,7 @@ function persistHostBucketSnapshot(
 
 describe("<AccountPreferencesGate />", () => {
   beforeEach(() => {
+    bindAccountPreferences(null);
     window.localStorage.clear();
     resetAuth("signed-out", null);
     resetComposerRunSettingsStore();
@@ -113,6 +124,7 @@ describe("<AccountPreferencesGate />", () => {
 
   afterEach(() => {
     cleanup();
+    bindAccountPreferences(null);
     window.localStorage.clear();
     resetAuth("signed-out", null);
     resetComposerRunSettingsStore();

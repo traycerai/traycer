@@ -234,6 +234,9 @@ export const PREFERENCE_FIELD_POLICIES: Readonly<
   ],
   "traycer-gui-app:settings": [operations("browserDevOrigins")],
   "traycer-gui-app:workspace-folders": [operations("byHost")],
+  "traycer-gui-app:composer-run-settings": [
+    operations("landingRunSettingsByDraftId"),
+  ],
   "traycer-gui-app:file-tree": [operations("expandedPathsByScope")],
   "traycer-gui-app:share-on-x-nudge": [
     operations("firstSeenAt"),

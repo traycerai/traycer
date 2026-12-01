@@ -1,3 +1,8 @@
+import type { LandingDraftProjectionEdit } from "@traycer-clients/shared/landing-draft-projection";
+import type {
+  LandingDraftLineage,
+  LandingDraftLineageEdit,
+} from "@traycer-clients/shared/landing-draft-lineage";
 /**
  * Plain-data mirrors for desktop-only multi-window bridges. These types are
  * intentionally kept out of the shared `IRunnerHost` contract; desktop
@@ -78,6 +83,8 @@ export interface PerWindowStateUpdateAcknowledgement {
 
 export interface PerWindowLandingDraft {
   readonly id: string;
+  /** Main-issued incarnation of a row that moved between windows. */
+  readonly ownershipEpoch?: string;
   /**
    * Full editor JSON (hash-only image nodes, no base64), carried opaquely as
    * `JsonValue`. The renderer validates the doc shape on parse.
@@ -101,6 +108,8 @@ export interface PerWindowLandingDraft {
    * renderer parses. Present only while the draft has one.
    */
   readonly returnedSandbox?: JsonValue;
+  readonly workspaceSeedPending?: boolean;
+  readonly runSettingsKey?: string;
   /** Present, as `true`, only while nobody chose the draft's account. */
   readonly accountFollowsDefault?: boolean;
   /**
@@ -114,6 +123,9 @@ export interface PerWindowLandingDraft {
 export interface PerWindowSnapshot {
   /** Monotonic, per-window persisted revision. Legacy snapshots begin at 0. */
   readonly revision?: number;
+  readonly landingDraftLineage?: LandingDraftLineage;
+  readonly landingDraftLineageOnly?: boolean;
+  readonly landingDraftOwnershipChange?: string;
   readonly epicTabs: readonly PerWindowEpicViewTab[];
   readonly activeTabId: string | null;
   readonly canvasByTabId: Readonly<Record<string, JsonValue>>;
@@ -129,6 +141,8 @@ export interface PerWindowStatePatch {
   readonly epicTabs?: readonly PerWindowEpicViewTab[];
   readonly activeTabId?: string | null;
   readonly canvasByTabId?: Readonly<Record<string, JsonValue>>;
+  readonly landingLineageEdits?: readonly LandingDraftLineageEdit[];
+  readonly landingDraftEdits?: readonly LandingDraftProjectionEdit<PerWindowLandingDraft>[];
   readonly landingDrafts?: readonly PerWindowLandingDraft[];
   readonly activeLandingDraftId?: string | null;
   readonly tabStripLayout?: JsonValue | null;

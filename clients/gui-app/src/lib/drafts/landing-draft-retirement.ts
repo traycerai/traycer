@@ -107,6 +107,7 @@ export function retireLandingDraftForRetract(
   const receipt = readRetirement(draftId);
   if (receipt?.pendingDelete === true) return;
   writeRetirement(draftId, {
+    ...receipt,
     hostId,
     pendingDelete: true,
     ownerResolved: true,
@@ -121,6 +122,7 @@ export function resolveLandingDraftRetirementOwner(
   const receipt = readRetirement(draftId);
   if (receipt === undefined || receipt.ownerResolved) return;
   writeRetirement(draftId, {
+    ...receipt,
     hostId,
     pendingDelete: true,
     ownerResolved: true,

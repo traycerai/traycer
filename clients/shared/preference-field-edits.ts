@@ -29,7 +29,7 @@ export interface PreferenceFieldRecord {
 
 export type PreferenceFieldEdit =
   | {
-      readonly kind: "set";
+      readonly kind: "set" | "set-if-missing";
       readonly path: readonly string[];
       readonly value: PreferenceFieldValue;
     }
@@ -117,6 +117,7 @@ export function applyPreferenceFieldEdits(
         delete next[key];
         return next;
       }
+      if (edit.kind === "set-if-missing" && value !== undefined) return current;
       return value === edit.value ? current : { ...current, [key]: edit.value };
     }
     if (!isFieldRecord(value) && edit.kind === "delete") return current;

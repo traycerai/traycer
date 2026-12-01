@@ -1,6 +1,7 @@
 import {
   applyAccountWrite,
   captureAccountWriteLifetime,
+  accountPreferencesServedByMainProcess,
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import { useCallback, useMemo, useRef, useState } from "react";
@@ -2084,17 +2085,18 @@ function ensureSubmissionDraft(
   accountChosen: boolean,
 ): string {
   if (draftId !== null) return draftId;
-  const createdDraftId = useLandingDraftStore.getState().createDraft(
-    useComposerRunSettingsStore
-      .getState()
-      // The placement host is the same one whose workspace is restored below;
-      // a pinned pristine composer must not seed either setting from the
-      // app-wide active host.
-      .getGlobalRunSettings(hostId),
-  );
-  useLandingDraftStore
+  const desktop = accountPreferencesServedByMainProcess();
+  const createdDraftId = useLandingDraftStore
     .getState()
-    .setDraftAccountFollowsDefault(createdDraftId, !accountChosen);
+    .createDraft(
+      desktop
+        ? null
+        : useComposerRunSettingsStore.getState().getGlobalRunSettings(hostId),
+    );
+  if (!desktop)
+    useLandingDraftStore
+      .getState()
+      .setDraftAccountFollowsDefault(createdDraftId, !accountChosen);
   useLandingDraftStore
     .getState()
     .restoreDraftWorkspaceForHost(createdDraftId, hostId);

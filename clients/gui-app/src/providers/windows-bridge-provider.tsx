@@ -273,9 +273,23 @@ function installDesktopWindowsBridge(
     ) {
       return;
     }
+    const first = snapshotObservation.latest === null;
     snapshotObservation.latest = snapshot;
-    applyPerWindowSnapshot(snapshot);
-    if (tabsCompatible && shouldApplyDesktopTabsSnapshot(snapshot)) {
+    if (first) {
+      const {
+        landingDraftOwnershipChange: _ownerChange,
+        landingDraftLineageOnly: _lineageOnly,
+        ...complete
+      } = snapshot;
+      applyPerWindowSnapshot(complete);
+    } else {
+      applyPerWindowSnapshot(snapshot);
+    }
+    if (
+      tabsCompatible &&
+      snapshot.landingDraftOwnershipChange === undefined &&
+      shouldApplyDesktopTabsSnapshot(snapshot)
+    ) {
       hydrateDesktopTabs(snapshot, true, null);
       commitAppliedDesktopTabsSnapshot(snapshot);
     }
@@ -411,7 +425,11 @@ function clearDesktopWindowsBridge(): void {
 
 function applyPerWindowSnapshot(snapshot: DesktopPerWindowSnapshot): void {
   const normalized = normalizePerWindowSnapshot(snapshot);
-  applyEpicCanvasDesktopProjection(normalized);
+  if (
+    normalized.landingDraftLineageOnly !== true &&
+    normalized.landingDraftOwnershipChange === undefined
+  )
+    applyEpicCanvasDesktopProjection(normalized);
   applyLandingDraftDesktopProjection(normalized);
 }
 

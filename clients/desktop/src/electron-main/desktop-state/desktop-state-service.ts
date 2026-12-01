@@ -8,6 +8,7 @@ import type {
 } from "@traycer-clients/shared/auth/account-retirement";
 import {
   type PreferenceEdit,
+  isFieldRecord,
   type StagingCutoffs,
 } from "@traycer-clients/shared/preference-field-edits";
 import { migratePreferenceState } from "@/lib/persist/preference-migrations";
@@ -101,10 +102,21 @@ export interface DesktopStateWrites {
   ): Promise<DesktopStateRemoveResult>;
 }
 
+function landingDraftPickExists(
+  value: DesktopStateRecordValue | null,
+  draftKey: string,
+): boolean {
+  const state = value?.state;
+  if (!isFieldRecord(state)) return false;
+  const settings = state.landingRunSettingsByDraftId;
+  return isFieldRecord(settings) && Object.hasOwn(settings, draftKey);
+}
+
 /** A window's request for one account's records. */
 export interface DesktopStateAccountLoad {
   readonly requestId: string;
   readonly accountId: string;
+  readonly landingDraftKeysToPrune?: () => ReadonlySet<string>;
   readonly legacyEmail?: string | null | undefined;
   readonly importReport: DesktopStateImportReport;
   /** As the request's: the old email-named buckets, left in place. */
@@ -684,6 +696,7 @@ export class DesktopStateService {
       // The ledger and the scan stay inside the open import budget.
       if (retiredByName || this.ledgerOwed()) await this.flushLedger();
       await this.applyAccountScan(request, false);
+      await this.pruneLandingDraftPicks(request);
     });
     applied.catch((error: unknown) => {
       decided.reject(error);
@@ -709,6 +722,57 @@ export class DesktopStateService {
     return this.accountSnapshot(request.accountId, request.emailImport);
   }
 
+  pruneRetiredLandingPicks(readKeys: () => ReadonlySet<string>): void {
+    this.runTurn(async () => {
+      if (!this.loadDone || readKeys().size === 0) return;
+      for (const unit of this.records.values()) {
+        if (unit.route.file === "composer-run-settings")
+          await this.pruneLandingRecord(unit, readKeys, () => undefined);
+      }
+    });
+  }
+
+  private async pruneLandingDraftPicks(
+    request: DesktopStateAccountLoad,
+  ): Promise<void> {
+    const keys = request.landingDraftKeysToPrune;
+    if (keys === undefined || keys().size === 0 || !request.stillAdmitted())
+      return;
+    const unit = this.writableRecord({
+      key: "traycer-gui-app:composer-run-settings",
+      accountId: request.accountId,
+    });
+    await this.pruneLandingRecord(unit, keys, () => {
+      if (!request.stillAdmitted())
+        throw new Error("landing prune admission ended");
+    });
+  }
+
+  private async pruneLandingRecord(
+    unit: RecordUnit,
+    keys: () => ReadonlySet<string>,
+    admit: () => void,
+  ): Promise<void> {
+    if (unit.blocked || this.holdsEdits(unit)) return;
+    const fields = [...keys()]
+      .filter((key) => landingDraftPickExists(unit.current.value, key))
+      .map((key) => ({
+        kind: "delete" as const,
+        path: ["landingRunSettingsByDraftId", key],
+      }));
+    if (fields.length === 0) return;
+    this.editRecord(
+      unit,
+      (record) =>
+        recordEditResult(
+          this.editOutcome(unit, record, { version: 2, fields }),
+        ),
+      crypto.randomUUID(),
+      admit,
+    );
+    await this.writeRecord(unit);
+  }
+
   /**
    * A snapshot serves a file the app wrote without an import before a scan
    * decided its key. A scan applied after that answer could replace what the
@@ -729,6 +793,69 @@ export class DesktopStateService {
     request: DesktopStateSetItemRequest,
   ): Promise<DesktopStateWriteResult> {
     return this.setItemIn(request, ADMIT_ALL, undefined);
+  }
+
+  async legacyLandingEligibility(
+    accountId: string,
+  ): Promise<"pending" | "retired" | "eligible"> {
+    await this.load();
+    await this.refreshAccountRetirements("join");
+    return this.turn(() =>
+      Promise.resolve(this.legacyLandingCutoff(accountId)),
+    );
+  }
+
+  private legacyLandingCutoff(
+    accountId: string,
+  ): "pending" | "retired" | "eligible" {
+    const cutoff = this.accountChoiceRetirementCutoff(accountId);
+    if (cutoff === null) return "pending";
+    return Math.max(this.ledger.cutoffs.clearCutoff, cutoff) > 0
+      ? "retired"
+      : "eligible";
+  }
+
+  async importLegacyLandingPicks(
+    accountId: string,
+    edit: PreferenceEdit,
+    admitted: () => boolean,
+  ): Promise<"durable" | "pending" | "stale" | "retired"> {
+    await this.load();
+    await this.refreshAccountRetirements("join");
+    const attempt = await this.turn(async () => {
+      if (!admitted()) return { kind: "stale" } as const;
+      const eligibility = this.legacyLandingCutoff(accountId);
+      if (eligibility !== "eligible") return { kind: eligibility } as const;
+      const unit = this.writableRecord({
+        key: "traycer-gui-app:composer-run-settings",
+        accountId,
+      });
+      if (this.holdsEdits(unit) || unit.blocked)
+        return { kind: "pending" } as const;
+      const requestId = crypto.randomUUID();
+      this.editRecord(
+        unit,
+        (record) => recordEditResult(this.editOutcome(unit, record, edit)),
+        requestId,
+        () => {
+          if (!admitted() || this.legacyLandingCutoff(accountId) !== "eligible")
+            throw new Error("legacy landing admission ended");
+        },
+      );
+      await this.writeRecord(unit);
+      return { kind: "applied", requestId } as const;
+    });
+    if (attempt.kind !== "applied") return attempt.kind;
+    const result = await this.awaitDurable({ requestId: attempt.requestId });
+    if (!admitted()) return "stale";
+    return result.outcome === "durable" &&
+      edit.fields.every(
+        (field) =>
+          field.kind === "set-if-missing" &&
+          landingDraftPickExists(result.record.value, field.path[1]),
+      )
+      ? "durable"
+      : "pending";
   }
 
   private setItemIn(
@@ -1320,8 +1447,8 @@ export class DesktopStateService {
     );
   }
 
-  /** Clear preserves preferred-host choices, but must never undo a sign-out. */
-  preferredHostRetirementCutoff(accountId: string): number | null {
+  /** A per-account retirement cutoff that survives a global clear. */
+  accountChoiceRetirementCutoff(accountId: string): number | null {
     const hash = accountHash(accountId);
     if (
       !this.loadDone ||

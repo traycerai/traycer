@@ -1,3 +1,10 @@
+import {
+  applyLandingDraftLineageEdits,
+  landingDraftLineageSchema,
+  settleSavedLandingUndoOffers,
+  type LandingDraftLineageEdit,
+  type LandingDraftLineage,
+} from "@traycer-clients/shared/landing-draft-lineage";
 import { mkdir, readFile, rename, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
@@ -23,6 +30,12 @@ const WRITE_BATCH_MS = 100;
 interface DesktopStateStoreLogger {
   warn(message: string, meta: unknown): void;
   error(message: string, meta: unknown): void;
+}
+
+interface WindowSnapshotPublication {
+  /** A newer publication of the same draft supersedes the old one. */
+  readonly draftId: string;
+  readonly publish: () => void;
 }
 
 export interface DesktopStateStoreOptions {
@@ -51,6 +64,8 @@ interface DesktopStatePayload {
   readonly version: number;
   readonly windows: Readonly<Record<string, PerWindowSnapshot>>;
   readonly ownership: readonly OwnershipEntry[];
+  readonly legacyLandingAccount?: string;
+  readonly landingDraftLineage?: LandingDraftLineage;
 }
 
 /**
@@ -60,10 +75,15 @@ interface DesktopStatePayload {
 interface UnreadChanges {
   readonly windows: Map<string, PerWindowSnapshot | null>;
   ownership: boolean;
+  readonly landingLineageEdits: LandingDraftLineageEdit[];
 }
 
 type FileRead =
-  | { readonly kind: "payload"; readonly payload: DesktopStatePayload }
+  | {
+      readonly kind: "payload";
+      readonly payload: DesktopStatePayload;
+      readonly settledUndo: boolean;
+    }
   | { readonly kind: "missing" }
   | { readonly kind: "unparsable" }
   | { readonly kind: "error"; readonly error: unknown };
@@ -99,10 +119,16 @@ export class DesktopStateStore {
   };
   /** Set while the file on disk holds windows this process could not read. */
   private unread: UnreadChanges | null = null;
+  private durableLandingDraftLineage: LandingDraftLineage = {};
+  private readonly landingLineageListeners = new Set<() => void>();
   /** Whether the windows served are the file's; see `loadedAuthoritatively`. */
   private authoritative = false;
   private dirty = false;
   private queued: Array<PromiseWithResolvers<void>> = [];
+  private readonly owedPublications = new Map<
+    string,
+    WindowSnapshotPublication
+  >();
   private inFlight: Promise<void> | null = null;
   private batchTimer: NodeJS.Timeout | null = null;
   private retryTimer: NodeJS.Timeout | null = null;
@@ -119,7 +145,9 @@ export class DesktopStateStore {
     switch (read.kind) {
       case "payload":
         this.payload = read.payload;
+        this.durableLandingDraftLineage = this.getLandingDraftLineage();
         this.authoritative = true;
+        if (read.settledUndo) void this.scheduleWrite().catch(() => undefined);
         break;
       case "missing":
         this.authoritative = true;
@@ -176,6 +204,7 @@ export class DesktopStateStore {
     );
     const nextOwnership = ownershipFromWindowSnapshots(repairedWindows.windows);
     const nextPayload = {
+      ...this.payload,
       version: DESKTOP_STATE_VERSION,
       windows: repairedWindows.windows,
       ownership: nextOwnership,
@@ -202,6 +231,31 @@ export class DesktopStateStore {
     };
   }
 
+  getLandingDraftLineage(): LandingDraftLineage {
+    return this.payload.landingDraftLineage ?? {};
+  }
+
+  getDurableLandingDraftLineage(): LandingDraftLineage {
+    return this.durableLandingDraftLineage;
+  }
+
+  onDurableLandingLineage(listener: () => void): () => void {
+    this.landingLineageListeners.add(listener);
+    return () => {
+      this.landingLineageListeners.delete(listener);
+    };
+  }
+
+  getLegacyLandingAccount(): string | null {
+    return this.payload.legacyLandingAccount ?? null;
+  }
+
+  claimLegacyLandingAccount(hash: string): Promise<void> {
+    if (this.payload.legacyLandingAccount === undefined)
+      this.payload = { ...this.payload, legacyLandingAccount: hash };
+    return this.scheduleWrite();
+  }
+
   setWindowSnapshot(
     windowId: string,
     snapshot: PerWindowSnapshot,
@@ -211,6 +265,33 @@ export class DesktopStateStore {
       windows: { ...this.payload.windows, [windowId]: snapshot },
     };
     this.unread?.windows.set(windowId, snapshot);
+    return this.scheduleWrite();
+  }
+
+  setWindowSnapshots(
+    entries: Readonly<Record<string, PerWindowSnapshot>>,
+    lineageEdits: readonly LandingDraftLineageEdit[],
+    publication: WindowSnapshotPublication | null,
+  ): Promise<void> {
+    this.payload = {
+      ...this.payload,
+      windows: { ...this.payload.windows, ...entries },
+      ...(lineageEdits.length === 0
+        ? {}
+        : {
+            landingDraftLineage: applyLandingDraftLineageEdits(
+              this.getLandingDraftLineage(),
+              lineageEdits,
+            ),
+          }),
+    };
+    if (this.unread !== null) {
+      for (const [windowId, snapshot] of Object.entries(entries))
+        this.unread.windows.set(windowId, snapshot);
+      this.unread.landingLineageEdits.push(...lineageEdits);
+    }
+    if (publication !== null)
+      this.owedPublications.set(publication.draftId, publication);
     return this.scheduleWrite();
   }
 
@@ -267,11 +348,13 @@ export class DesktopStateStore {
     }
     this.cancelRetry();
     const waiters = this.queued.splice(0);
+    const publications = [...this.owedPublications.values()];
     this.dirty = false;
     this.inFlight = this.persist().then(
       () => {
         this.retryAttempt = 0;
         for (const waiter of waiters) waiter.resolve();
+        this.publishDurableSnapshots(publications);
       },
       (err: unknown) => {
         this.dirty = true;
@@ -292,6 +375,24 @@ export class DesktopStateStore {
       this.inFlight = null;
       if (this.queued.length > 0) this.startBatch();
     });
+  }
+
+  private publishDurableSnapshots(
+    publications: readonly WindowSnapshotPublication[],
+  ): void {
+    for (const publication of publications) {
+      if (this.owedPublications.get(publication.draftId) !== publication)
+        continue;
+      this.owedPublications.delete(publication.draftId);
+      try {
+        publication.publish();
+      } catch (err) {
+        this.logger.error(
+          "[desktop-state] could not publish the saved draft ownership",
+          { err },
+        );
+      }
+    }
   }
 
   private scheduleRetry(): void {
@@ -319,14 +420,20 @@ export class DesktopStateStore {
     await mkdir(directory, { recursive: true });
     this.tmpCounter += 1;
     const tmp = `${this.filePath}.${process.pid}.${this.tmpCounter}.tmp`;
+    const written = this.payload;
     try {
-      await writeFileDurably(tmp, JSON.stringify(this.payload, null, 2), 0o600);
+      await writeFileDurably(tmp, JSON.stringify(written, null, 2), 0o600);
       await rename(tmp, this.filePath);
     } catch (err) {
       await unlink(tmp).catch(() => undefined);
       throw err;
     }
     await syncDirectory(directory);
+    const lineage = written.landingDraftLineage;
+    if (lineage !== undefined && lineage !== this.durableLandingDraftLineage) {
+      this.durableLandingDraftLineage = lineage;
+      for (const listener of this.landingLineageListeners) listener();
+    }
   }
 
   /**
@@ -374,7 +481,16 @@ export class DesktopStateStore {
           ),
         ]
       : disk.ownership;
-    this.payload = { version: DESKTOP_STATE_VERSION, windows, ownership };
+    this.payload = {
+      ...disk,
+      version: DESKTOP_STATE_VERSION,
+      windows,
+      ownership,
+      landingDraftLineage: applyLandingDraftLineageEdits(
+        disk.landingDraftLineage ?? {},
+        changes.landingLineageEdits,
+      ),
+    };
     this.unread = null;
     this.authoritative = authoritative;
     this.logger.warn(
@@ -408,7 +524,21 @@ export class DesktopStateStore {
     ) {
       return { kind: "unparsable" };
     }
-    return { kind: "payload", payload: parseDesktopStatePayload(parsed) };
+    const payload = parseDesktopStatePayload(parsed);
+    const lineage = payload.landingDraftLineage ?? {};
+    const savedRows = new Set(
+      Object.values(payload.windows).flatMap((snapshot) =>
+        snapshot.landingDrafts.map(({ id }) => id),
+      ),
+    );
+    const settled = settleSavedLandingUndoOffers(lineage, savedRows);
+    return settled === lineage
+      ? { kind: "payload", payload, settledUndo: false }
+      : {
+          kind: "payload",
+          payload: { ...payload, landingDraftLineage: settled },
+          settledUndo: true,
+        };
   }
 
   /** Rename an unparsable file aside, so the empty payload owns the name. */
@@ -439,7 +569,7 @@ export class DesktopStateStore {
 }
 
 function emptyUnreadChanges(): UnreadChanges {
-  return { windows: new Map(), ownership: false };
+  return { windows: new Map(), ownership: false, landingLineageEdits: [] };
 }
 
 function parseDesktopStatePayload(value: unknown): DesktopStatePayload {
@@ -456,6 +586,11 @@ function parseDesktopStatePayload(value: unknown): DesktopStatePayload {
     version: DESKTOP_STATE_VERSION,
     windows: parseWindowSnapshots(obj.windows),
     ownership: parseOwnershipEntries(obj.ownership),
+    landingDraftLineage:
+      landingDraftLineageSchema.safeParse(obj.landingDraftLineage).data ?? {},
+    ...(typeof obj.legacyLandingAccount === "string"
+      ? { legacyLandingAccount: obj.legacyLandingAccount }
+      : {}),
   };
 }
 

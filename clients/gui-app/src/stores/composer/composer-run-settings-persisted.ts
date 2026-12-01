@@ -52,6 +52,11 @@ export function cappedForHost(
   );
 }
 
+export interface LandingDraftRunSelection {
+  readonly settings: ChatRunSettings;
+  readonly followsDefault: boolean;
+}
+
 export interface ComposerRunSettingsStore {
   // hostId -> the last settings any composer ran with ON THAT HOST. Hosts have
   // different harness/model/profile catalogs, so a cross-host read would seed
@@ -65,6 +70,13 @@ export interface ComposerRunSettingsStore {
   // bucket and fall back here only when it has no entry.
   legacyGlobalLastRunSettings: ChatRunSettings | null;
   legacyEpicRunSettingsByEpicId: Record<string, ComposerRunSettingsEntry>;
+  landingRunSettingsByDraftId: Readonly<
+    Record<string, LandingDraftRunSelection>
+  >;
+  setLandingDraftRunSelection: (
+    draftId: string,
+    selection: LandingDraftRunSelection,
+  ) => void;
   // WRITE - `hostId === null` (no resolved target host) drops the write:
   // settings that cannot be attributed to a host must not leak across hosts.
   setGlobalRunSettings: (
@@ -129,6 +141,26 @@ function parsePersistedEntryRecord(
     Object.entries(value).flatMap(([key, entry]) => {
       const parsed = parsePersistedEntry(entry);
       return parsed === null ? [] : [[key, parsed]];
+    }),
+  );
+}
+
+export function parseLandingRunSelections(
+  value: unknown,
+): Readonly<Record<string, LandingDraftRunSelection>> {
+  if (!isRecord(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([draftId, entry]) => {
+      if (!isRecord(entry) || typeof entry.followsDefault !== "boolean")
+        return [];
+      const parsed = chatRunSettingsSchema.safeParse(entry.settings);
+      if (!parsed.success) return [];
+      return [
+        [
+          draftId,
+          { settings: parsed.data, followsDefault: entry.followsDefault },
+        ],
+      ];
     }),
   );
 }

@@ -1,3 +1,4 @@
+import { landingDraftLineageEditSchema } from "@traycer-clients/shared/landing-draft-lineage";
 import {
   ARTIFACT_OBJECT_SPAN_BYTES,
   type SandboxArtifactReply,
@@ -23,6 +24,7 @@ import type {
 import {
   parseJsonRecord,
   parseJsonValue,
+  parseLandingDraft,
   parseLandingDrafts,
 } from "../../ipc-contracts/window-state-parsers";
 import type {
@@ -372,6 +374,19 @@ export function parsePerWindowStatePatch(value: unknown): PerWindowStatePatch {
       canvasByTabId: parseJsonRecord(obj.canvasByTabId),
     });
   }
+  if (Array.isArray(obj.landingDraftEdits)) {
+    Object.assign(patch, {
+      landingDraftEdits: parseLandingDraftEdits(obj.landingDraftEdits),
+    });
+  }
+  if (Array.isArray(obj.landingLineageEdits)) {
+    Object.assign(patch, {
+      landingLineageEdits: obj.landingLineageEdits.flatMap((item) => {
+        const parsed = landingDraftLineageEditSchema.safeParse(item);
+        return parsed.success ? [parsed.data] : [];
+      }),
+    });
+  }
   if ("landingDrafts" in obj) {
     Object.assign(patch, {
       landingDrafts: parseLandingDrafts(obj.landingDrafts),
@@ -396,6 +411,35 @@ export function parsePerWindowStatePatch(value: unknown): PerWindowStatePatch {
     });
   }
   return patch;
+}
+
+function parseLandingDraftEdits(
+  values: readonly unknown[],
+): NonNullable<PerWindowStatePatch["landingDraftEdits"]> {
+  return values.flatMap<
+    NonNullable<PerWindowStatePatch["landingDraftEdits"]>[number]
+  >((value) => {
+    if (value === null || typeof value !== "object") return [];
+    if ("kind" in value && value.kind === "create" && "draft" in value) {
+      const draft = parseLandingDraft(value.draft);
+      return draft === null ? [] : [{ kind: "create", draft }];
+    }
+    if (
+      !("kind" in value) ||
+      !("draftId" in value) ||
+      typeof value.draftId !== "string" ||
+      !("ownershipEpoch" in value) ||
+      (value.ownershipEpoch !== null &&
+        typeof value.ownershipEpoch !== "string")
+    )
+      return [];
+    const { draftId, ownershipEpoch } = value;
+    if (value.kind === "remove")
+      return [{ kind: "remove", draftId, ownershipEpoch }];
+    if (value.kind !== "set" || !("fields" in value)) return [];
+    const fields = parseJsonRecord(value.fields);
+    return [{ kind: "set", draftId, ownershipEpoch, fields }];
+  });
 }
 
 export function parsePerWindowEpicTabs(

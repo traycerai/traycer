@@ -1,3 +1,5 @@
+import { LegacyLandingPickMigration } from "../../../../../desktop/src/electron-main/windows/legacy-landing-picks";
+import type { PerWindowState } from "../../../../../desktop/src/electron-main/windows/per-window-state";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -135,6 +137,7 @@ export class DesktopStateTestMain {
   private readonly session: DesktopStateTestableAuthSession;
   private readonly clock: ManualClock;
   private readonly stopChanges: () => void;
+  private stopLandingLineage: (() => void) | null = null;
   private readonly windows = new Set<DesktopStateTestBridge>();
   private readonly retirementFanOut = new Set<(accountId: string) => void>();
 
@@ -155,6 +158,21 @@ export class DesktopStateTestMain {
       for (const window of this.windows) window.receive(change);
     });
     this.bridge = this.openWindow("window-1");
+  }
+
+  attachSavedLandingWindows(windows: PerWindowState): void {
+    this.bridge.landingMigration?.dispose();
+    this.stopLandingLineage?.();
+    this.stopLandingLineage = windows.onDurableLandingLineage(() =>
+      this.service.pruneRetiredLandingPicks(() =>
+        windows.retiredLandingPickKeys(),
+      ),
+    );
+    this.bridge.savedLandingWindows = windows;
+    this.bridge.landingMigration = new LegacyLandingPickMigration(
+      windows,
+      this.service,
+    );
   }
 
   onAccountRetired(handler: (accountId: string) => void): () => void {
@@ -297,6 +315,8 @@ export class DesktopStateTestMain {
 
   /** Quits: what it owes is written, and its folder is left for the next launch. */
   async quit(): Promise<void> {
+    this.bridge.landingMigration?.dispose();
+    this.stopLandingLineage?.();
     this.stopChanges();
     this.admissions.dispose();
     await this.service.flush();
@@ -309,6 +329,8 @@ export class DesktopStateTestMain {
 }
 
 export class DesktopStateTestBridge implements DesktopPreferenceBridge {
+  landingMigration: LegacyLandingPickMigration | null = null;
+  savedLandingWindows: PerWindowState | null = null;
   holdNextLoad = false;
   holdNextAdmission = false;
   holdReplies = false;
@@ -562,6 +584,13 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
   }): Promise<PreferenceAccountLoad> {
     const result = await this.service.loadAccount({
       ...request,
+      ...(this.savedLandingWindows === null
+        ? {}
+        : {
+            landingDraftKeysToPrune: () =>
+              this.savedLandingWindows?.retiredLandingPickKeys() ??
+              new Set<string>(),
+          }),
       admit: () =>
         this.enforceAdmissions
           ? this.admissions.bind(
@@ -574,6 +603,15 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
         !this.enforceAdmissions ||
         this.admissions.isCurrent(request.admissionId, request.accountId),
     });
+    if (result !== null) {
+      this.landingMigration?.accountBound(request.accountId, () =>
+        this.admissions.canWrite(
+          this.windowId,
+          request.accountId,
+          request.admissionId,
+        ),
+      );
+    }
     const answer: PreferenceAccountLoad =
       result === null
         ? {

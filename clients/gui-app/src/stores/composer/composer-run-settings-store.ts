@@ -1,3 +1,4 @@
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import { profileBindingsEqual } from "@traycer/protocol/host/provider-profile-inheritance";
 import {
   type ComposerRunSettingsEntry,
@@ -7,6 +8,8 @@ import {
   type ComposerRunSettingsStore,
   RUN_SETTINGS_MIGRATION,
   adoptLegacyInto,
+  parseLandingRunSelections,
+  type LandingDraftRunSelection,
 } from "./composer-run-settings-persisted";
 export {
   COMPOSER_RUN_SETTINGS_EPIC_CAP,
@@ -93,6 +96,16 @@ export function selectEpicRunSettingsEntry(
     : null;
 }
 
+export function selectLandingDraftRunSelection(
+  state: Pick<ComposerRunSettingsStore, "landingRunSettingsByDraftId">,
+  draftId: string | null,
+): LandingDraftRunSelection | null {
+  return draftId !== null &&
+    Object.hasOwn(state.landingRunSettingsByDraftId, draftId)
+    ? state.landingRunSettingsByDraftId[draftId]
+    : null;
+}
+
 export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
   persistRouted(
     (set, get) => ({
@@ -100,6 +113,36 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
       epicRunSettingsByEpicHost: {},
       legacyGlobalLastRunSettings: null,
       legacyEpicRunSettingsByEpicId: {},
+      landingRunSettingsByDraftId: {},
+      setLandingDraftRunSelection: (draftId, selection) => {
+        withPreferenceOperation(
+          {
+            kind: "run-draft",
+            draftKey: draftId,
+            settings: selection.settings,
+            followsDefault: selection.followsDefault,
+          },
+          () =>
+            set((state) => {
+              const current = selectLandingDraftRunSelection(state, draftId);
+              if (
+                current !== null &&
+                current.followsDefault === selection.followsDefault &&
+                sameChatRunSettings(current.settings, selection.settings)
+              )
+                return state;
+              return {
+                landingRunSettingsByDraftId: {
+                  ...state.landingRunSettingsByDraftId,
+                  [draftId]: {
+                    ...selection,
+                    settings: { ...selection.settings },
+                  },
+                },
+              };
+            }),
+        );
+      },
       setGlobalRunSettings: (hostId, settings, _updatedAt) => {
         if (hostId === null) return;
         if (!chatRunSettingsModelResolved(settings)) return;
@@ -228,6 +271,7 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
           epicRunSettingsByEpicHost: {},
           legacyGlobalLastRunSettings: null,
           legacyEpicRunSettingsByEpicId: {},
+          landingRunSettingsByDraftId: {},
         });
       },
     }),
@@ -242,7 +286,18 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
         epicRunSettingsByEpicHost: state.epicRunSettingsByEpicHost,
         legacyGlobalLastRunSettings: state.legacyGlobalLastRunSettings,
         legacyEpicRunSettingsByEpicId: state.legacyEpicRunSettingsByEpicId,
+        landingRunSettingsByDraftId: state.landingRunSettingsByDraftId,
       }),
+      merge: (persisted, current) => {
+        const record = isRecord(persisted) ? persisted : {};
+        return {
+          ...current,
+          ...record,
+          landingRunSettingsByDraftId: parseLandingRunSelections(
+            record.landingRunSettingsByDraftId,
+          ),
+        };
+      },
     },
   ),
 );

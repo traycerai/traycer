@@ -1,3 +1,8 @@
+import type { LandingDraftProjectionEdit } from "@traycer-clients/shared/landing-draft-projection";
+import type {
+  LandingDraftLineage,
+  LandingDraftLineageEdit,
+} from "@traycer-clients/shared/landing-draft-lineage";
 import type {
   RendererAccountRetirement,
   RendererAccountRetirementStatus,
@@ -75,6 +80,7 @@ export interface DesktopPerWindowStateUpdateAcknowledgement {
 
 export interface DesktopPerWindowLandingDraft {
   readonly id: string;
+  readonly ownershipEpoch?: string;
   /**
    * Full editor JSON (hash-only image nodes, no base64). Crosses the IPC
    * boundary as opaque `DesktopJsonValue`; validated on parse, not via casts.
@@ -95,6 +101,8 @@ export interface DesktopPerWindowLandingDraft {
   readonly closed: boolean | null;
   /** The sandbox a given-back message was going to; present only while set. */
   readonly returnedSandbox?: DesktopJsonValue;
+  readonly workspaceSeedPending?: boolean;
+  readonly runSettingsKey?: string;
   /** Present, as `true`, only while nobody chose the draft's account. */
   readonly accountFollowsDefault?: boolean;
   /** The host the draft was opened for; present only while set. */
@@ -105,6 +113,9 @@ export interface DesktopPerWindowLandingDraft {
 
 export interface DesktopPerWindowSnapshot {
   readonly revision?: number;
+  readonly landingDraftLineage?: LandingDraftLineage;
+  readonly landingDraftLineageOnly?: boolean;
+  readonly landingDraftOwnershipChange?: string;
   readonly epicTabs: readonly DesktopPerWindowEpicViewTab[];
   readonly activeTabId: string | null;
   readonly canvasByTabId: Readonly<Record<string, DesktopJsonValue>>;
@@ -118,6 +129,8 @@ export interface DesktopPerWindowStatePatch {
   readonly epicTabs?: readonly DesktopPerWindowEpicViewTab[];
   readonly activeTabId?: string | null;
   readonly canvasByTabId?: Readonly<Record<string, DesktopJsonValue>>;
+  readonly landingLineageEdits?: readonly LandingDraftLineageEdit[];
+  readonly landingDraftEdits?: readonly LandingDraftProjectionEdit<DesktopPerWindowLandingDraft>[];
   readonly landingDrafts?: readonly DesktopPerWindowLandingDraft[];
   readonly activeLandingDraftId?: string | null;
   readonly tabStripLayout?: DesktopJsonValue | null;

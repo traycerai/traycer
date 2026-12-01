@@ -116,7 +116,7 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
     identity.current().identityKey === accountId
       ? desktopState === undefined
         ? 0
-        : desktopState.preferredHostRetirementCutoff(accountId)
+        : desktopState.accountChoiceRetirementCutoff(accountId)
       : null;
   const preferredStore = new DesktopPreferredHostStore(
     resolvePreferredHostFilePath(),
