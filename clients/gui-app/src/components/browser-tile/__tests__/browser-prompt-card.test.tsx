@@ -24,7 +24,7 @@ describe("BrowserPromptCard", () => {
   let bridge: FakeBrowserViewBridge;
   let stop: () => void;
   let user: UserEvent;
-  const focusPage = vi.fn(() => Promise.resolve());
+  const focusPage = vi.fn<() => void>();
 
   beforeEach(() => {
     // jsdom has no stylesheet, so the card's pointer-events-auto class does
@@ -190,23 +190,23 @@ describe("BrowserPromptCard", () => {
     );
   });
 
-  it("leaves the person's keys with the page when the card goes to the phone", async () => {
-    // Main answers the hand-off after the hold has reached this window.
-    focusPage.mockImplementation(async () => {
-      await Promise.resolve();
+  it("leaves the person's keys with the page when the card goes to the phone", () => {
+    focusPage.mockImplementation(() => {
       focusBrowserGuest(REGISTRATION);
     });
     focusGuest();
     open("p1", REGISTRATION, "Ada");
     expect(document.activeElement).toBe(input());
 
-    await act(async () => {
-      close("p1");
-      bridge.emitGuestInputHeld({ registrationId: REGISTRATION, held: true });
-      await focusPage.mock.results[0]?.value;
-    });
+    close("p1");
 
     expect(focusPage).toHaveBeenCalledOnce();
+    expect(document.activeElement?.tagName).toBe("WEBVIEW");
+
+    act(() => {
+      bridge.emitGuestInputHeld({ registrationId: REGISTRATION, held: true });
+    });
+
     expect(isBrowserGuestFocused(REGISTRATION)).toBe(true);
     expect(document.activeElement?.tagName).not.toBe("WEBVIEW");
   });

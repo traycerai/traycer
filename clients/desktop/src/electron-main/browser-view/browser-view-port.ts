@@ -151,6 +151,19 @@ export interface BrowserViewCropRect {
   readonly height: number;
 }
 
+export interface BrowserViewWebSource {
+  readonly code: string;
+}
+
+export interface BrowserViewCaptureOptions {
+  /**
+   * Copies a hidden page without making it visible for the copy. A visible
+   * copy counts the page as captured until it completes, and keeps it awake
+   * for as long as a copy that never gets a frame is pending.
+   */
+  readonly stayHidden: boolean;
+}
+
 export interface BrowserViewCapturedImage {
   getSize(): { readonly width: number; readonly height: number };
   toJPEG(quality: number): Uint8Array;
@@ -216,7 +229,17 @@ export interface BrowserViewWebContents {
   readonly navigationHistory: BrowserViewNavigationHistory | undefined;
   loadURL(url: string): Promise<unknown>;
   executeJavaScript(script: string, userGesture: boolean): Promise<unknown>;
-  capturePage(): Promise<BrowserViewCapturedImage>;
+  /** Runs in a world of its own: page scripts cannot see or replace its globals. */
+  executeJavaScriptInIsolatedWorld(
+    worldId: number,
+    scripts: readonly BrowserViewWebSource[],
+    userGesture: boolean,
+  ): Promise<unknown>;
+  /** `undefined` copies the whole view. */
+  capturePage(
+    rect: BrowserViewCropRect | undefined,
+    options: BrowserViewCaptureOptions,
+  ): Promise<BrowserViewCapturedImage>;
   getURL(): string;
   getTitle(): string;
   isDestroyed(): boolean;

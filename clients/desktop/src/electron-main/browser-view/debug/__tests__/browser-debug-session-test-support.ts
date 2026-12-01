@@ -2,8 +2,11 @@ import { EventEmitter } from "node:events";
 import { BrowserDebugSession } from "../browser-debug-session";
 import type {
   BrowserViewCapturedImage,
+  BrowserViewCaptureOptions,
+  BrowserViewCropRect,
   BrowserViewDebugger,
   BrowserViewWebContents,
+  BrowserViewWebSource,
   BrowserViewWindowOpenDetails,
   BrowserViewWindowOpenResult,
 } from "../../browser-view-port";
@@ -39,7 +42,9 @@ export class FakeDebugger implements BrowserViewDebugger {
   readonly failures = new Map<string, Error>();
   detachBeforeFailure = false;
   onSendCommand: ((command: RecordedCommand) => void) | null = null;
+  onAttach: (() => void) | null = null;
   private readonly events = new EventEmitter();
+  private readonly changeWaiters: Array<() => void> = [];
   private readonly deferredResponses = new Map<
     string,
     {
@@ -56,6 +61,8 @@ export class FakeDebugger implements BrowserViewDebugger {
   attach(_protocolVersion: string): void {
     this.attached = true;
     this.attachmentGeneration += 1;
+    this.onAttach?.();
+    this.changed();
   }
 
   detach(): void {
@@ -65,6 +72,7 @@ export class FakeDebugger implements BrowserViewDebugger {
     this.attached = false;
     this.attachmentGeneration += 1;
     this.events.emit("detach", {}, "target closed");
+    this.changed();
   }
 
   deferResponse(method: string, sessionId: string | undefined): void {
@@ -77,6 +85,7 @@ export class FakeDebugger implements BrowserViewDebugger {
       promise,
       resolve,
     });
+    this.changed();
   }
 
   resolveResponse(
@@ -91,6 +100,7 @@ export class FakeDebugger implements BrowserViewDebugger {
     }
     this.deferredResponses.delete(key);
     deferred.resolve(response);
+    this.changed();
   }
 
   sendCommand(
@@ -101,6 +111,7 @@ export class FakeDebugger implements BrowserViewDebugger {
     const command = { method, params: commandParams, sessionId };
     this.commands.push(command);
     this.onSendCommand?.(command);
+    this.changed();
     const key = commandKey(method, sessionId);
     const failure = this.failures.get(key) ?? this.failures.get(method);
     if (failure !== undefined) {
@@ -137,6 +148,17 @@ export class FakeDebugger implements BrowserViewDebugger {
     this.attached = false;
     this.attachmentGeneration += 1;
     this.events.emit("detach", {}, reason);
+    this.changed();
+  }
+
+  async until(predicate: () => boolean): Promise<void> {
+    while (!predicate()) {
+      await new Promise<void>((resolve) => this.changeWaiters.push(resolve));
+    }
+  }
+
+  private changed(): void {
+    for (const resolve of this.changeWaiters.splice(0)) resolve();
   }
 
   listenerCount(event: string): number {
@@ -204,6 +226,10 @@ export class FakeWebContents
   readonly navigationHistory = undefined;
   readonly qualities: number[] = [];
   captureCount = 0;
+  readonly captureRequests: Array<{
+    readonly rect: BrowserViewCropRect | undefined;
+    readonly options: BrowserViewCaptureOptions;
+  }> = [];
   deferCaptures = false;
   private bytes: Uint8Array = Uint8Array.from([1, 2, 3]);
   private readonly captureResolvers: Array<
@@ -228,7 +254,19 @@ export class FakeWebContents
     return Promise.resolve();
   }
 
-  capturePage(): Promise<BrowserViewCapturedImage> {
+  executeJavaScriptInIsolatedWorld(
+    _worldId: number,
+    _scripts: readonly BrowserViewWebSource[],
+    _userGesture: boolean,
+  ): Promise<unknown> {
+    return Promise.resolve(true);
+  }
+
+  capturePage(
+    rect: BrowserViewCropRect | undefined,
+    options: BrowserViewCaptureOptions,
+  ): Promise<BrowserViewCapturedImage> {
+    this.captureRequests.push({ rect, options });
     this.captureCount += 1;
     if (this.deferCaptures) {
       return new Promise((resolve) => {

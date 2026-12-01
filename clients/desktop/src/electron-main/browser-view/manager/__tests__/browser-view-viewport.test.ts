@@ -123,6 +123,7 @@ function createAcknowledgingViewport(
   order: string[],
   isScreenLocked: () => boolean,
   isWindowHeldDrawing: (windowId: string) => boolean,
+  holdWindowDrawing: (windowId: string) => { release(): void },
 ): BrowserViewViewport {
   let viewport: BrowserViewViewport;
   viewport = new BrowserViewViewport(
@@ -157,6 +158,7 @@ function createAcknowledgingViewport(
     },
     isScreenLocked,
     isWindowHeldDrawing,
+    holdWindowDrawing,
   );
   return viewport;
 }
@@ -172,6 +174,7 @@ function createUnacknowledgedViewport(
   readonly entry: BrowserViewEntry;
   readonly viewport: BrowserViewViewport;
   readonly presentedIntents: unknown[];
+  readonly releases: string[];
 } {
   const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
   const annotations = new BrowserViewAnnotationHost({
@@ -184,6 +187,7 @@ function createUnacknowledgedViewport(
     drawHolds: new BrowserViewDrawHolds(() => false),
   });
   const presentedIntents: unknown[] = [];
+  const releases: string[] = [];
   const viewport = new BrowserViewViewport(
     entries,
     annotations,
@@ -199,10 +203,11 @@ function createUnacknowledgedViewport(
     },
     isScreenLocked,
     () => false,
+    (windowId) => ({ release: () => releases.push(windowId) }),
   );
   const entry = createEntry(new ReadbackWebContents(readback, undefined));
   entries.register(entry);
-  return { entry, viewport, presentedIntents };
+  return { entry, viewport, presentedIntents, releases };
 }
 
 /** Acknowledges every presentation, refusing a Fit and applying a fixed size. */
@@ -255,6 +260,7 @@ function createFitRefusingViewport(readback: BrowserViewportGeometry): {
     },
     () => false,
     () => false,
+    () => ({ release: () => undefined }),
   );
   const entry = createEntry(new ReadbackWebContents(readback, undefined));
   entries.register(entry);
@@ -284,6 +290,7 @@ describe("BrowserViewViewport", () => {
       () => false,
       () => false,
       () => false,
+      () => ({ release: () => undefined }),
     );
     const entry = createEntry(new RejectingWebContents());
     entries.register(entry);
@@ -318,6 +325,7 @@ describe("BrowserViewViewport", () => {
       order,
       () => false,
       () => false,
+      () => ({ release: () => undefined }),
     );
     const entry = createEntry(webContents);
     // Only a tab something holds a debugger lease on has an override to clear.
@@ -392,6 +400,7 @@ describe("BrowserViewViewport", () => {
       [],
       () => false,
       () => false,
+      () => ({ release: () => undefined }),
     );
     const entry = createEntry(webContents);
     entries.register(entry);
@@ -414,10 +423,8 @@ describe("BrowserViewViewport", () => {
       height: 600,
       dpr: 1,
     };
-    const { entry, viewport, presentedIntents } = createUnacknowledgedViewport(
-      readback,
-      () => true,
-    );
+    const { entry, viewport, presentedIntents, releases } =
+      createUnacknowledgedViewport(readback, () => true);
     let failure: unknown = null;
     void viewport
       .apply(entry, {
@@ -433,6 +440,158 @@ describe("BrowserViewViewport", () => {
 
     expect(failure).toHaveProperty("message", SCREEN_LOCKED_MESSAGE);
     expect(presentedIntents).toEqual([{ mode: "fit" }]);
+    expect(releases).toEqual(["window-1"]);
+  });
+
+  it("holds window drawing until a presentation is acknowledged", async () => {
+    const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
+    const annotations = new BrowserViewAnnotationHost({
+      entries,
+      debugSessions: new BrowserViewDebugSessions({
+        onDetached: () => undefined,
+        isOnScreen: () => false,
+      }),
+      send: () => false,
+      drawHolds: new BrowserViewDrawHolds(() => false),
+    });
+    const entry = createEntry(
+      new ReadbackWebContents(viewportInput().geometry, undefined),
+    );
+    entries.register(entry);
+    const operations: string[] = [];
+    let viewport: BrowserViewViewport;
+    viewport = new BrowserViewViewport(
+      entries,
+      annotations,
+      (windowId, channel, payload) => {
+        if (channel === RunnerHostEvent.browserViewGuestViewportRequested) {
+          operations.push("presentation");
+          if (
+            typeof payload === "object" &&
+            payload !== null &&
+            "requestId" in payload &&
+            typeof payload.requestId === "string" &&
+            "registrationId" in payload &&
+            typeof payload.registrationId === "string" &&
+            "revision" in payload &&
+            typeof payload.revision === "number"
+          ) {
+            const { requestId, registrationId, revision } = payload;
+            queueMicrotask(() => {
+              viewport.reportPresentation(windowId, {
+                requestId,
+                registrationId,
+                revision,
+                applied: true,
+              });
+            });
+          }
+        }
+        return true;
+      },
+      () => false,
+      () => false,
+      (windowId) => {
+        operations.push(`held:${windowId}`);
+        return {
+          release: () => operations.push(`released:${windowId}`),
+        };
+      },
+    );
+
+    await expect(viewport.apply(entry, viewportInput())).resolves.toEqual(
+      viewportInput().geometry,
+    );
+
+    expect(operations).toEqual([
+      "held:window-1",
+      "presentation",
+      "released:window-1",
+    ]);
+  });
+
+  it("releases window drawing when a pending presentation times out", async () => {
+    vi.useFakeTimers();
+    const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
+    const annotations = new BrowserViewAnnotationHost({
+      entries,
+      debugSessions: new BrowserViewDebugSessions({
+        onDetached: () => undefined,
+        isOnScreen: () => false,
+      }),
+      send: () => false,
+      drawHolds: new BrowserViewDrawHolds(() => false),
+    });
+    const entry = createEntry(
+      new ReadbackWebContents(viewportInput().geometry, undefined),
+    );
+    entries.register(entry);
+    const releases: string[] = [];
+    const viewport = new BrowserViewViewport(
+      entries,
+      annotations,
+      () => true,
+      () => false,
+      () => false,
+      (windowId) => ({ release: () => releases.push(windowId) }),
+    );
+    const applying = viewport.apply(entry, {
+      ...viewportInput(),
+      intent: { mode: "fit" },
+    });
+    const rejection = expect(applying).rejects.toThrow(
+      /did not (apply|confirm) its viewport in time/,
+    );
+
+    await vi.advanceTimersByTimeAsync(4_000);
+    await rejection;
+
+    expect(releases).toEqual(["window-1"]);
+  });
+
+  it("releases window drawing when the entry is forgotten during a presentation", async () => {
+    const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
+    const annotations = new BrowserViewAnnotationHost({
+      entries,
+      debugSessions: new BrowserViewDebugSessions({
+        onDetached: () => undefined,
+        isOnScreen: () => false,
+      }),
+      send: () => false,
+      drawHolds: new BrowserViewDrawHolds(() => false),
+    });
+    const entry = createEntry(
+      new ReadbackWebContents(viewportInput().geometry, undefined),
+    );
+    entries.register(entry);
+    let viewport: BrowserViewViewport;
+    const releases: string[] = [];
+    const presentationSent = Promise.withResolvers<void>();
+    viewport = new BrowserViewViewport(
+      entries,
+      annotations,
+      (_windowId, channel) => {
+        if (channel === RunnerHostEvent.browserViewGuestViewportRequested)
+          presentationSent.resolve();
+        return true;
+      },
+      () => false,
+      () => false,
+      (windowId) => ({ release: () => releases.push(windowId) }),
+    );
+    const applying = viewport.apply(entry, {
+      ...viewportInput(),
+      intent: { mode: "fit" },
+    });
+    const rejection = expect(applying).rejects.toThrow(
+      "closed during viewport resize",
+    );
+    await presentationSent.promise;
+    viewport.forget(entry);
+
+    await rejection;
+
+    expect(releases).toEqual(["window-1"]);
   });
 
   it("confirms a viewport applied while the screen is locked if the window is held drawing", async () => {
@@ -467,6 +626,7 @@ describe("BrowserViewViewport", () => {
       () => true,
       (windowId) =>
         windowId === "window-1" && isBackgroundRenderingRequired(hostWindow),
+      () => ({ release: () => undefined }),
     );
     const entry = createEntry(new ReadbackWebContents(readback, undefined));
     entries.register(entry);
@@ -476,6 +636,48 @@ describe("BrowserViewViewport", () => {
     );
     expect(order).toEqual(["presentation"]);
     hold.release();
+  });
+
+  it("holds a locked window drawing so a fixed viewport can be acknowledged", async () => {
+    const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
+    const annotations = new BrowserViewAnnotationHost({
+      entries,
+      debugSessions: new BrowserViewDebugSessions({
+        onDetached: () => undefined,
+        isOnScreen: () => false,
+      }),
+      send: () => false,
+      drawHolds: new BrowserViewDrawHolds(() => false),
+    });
+    const readback: BrowserViewportGeometry = {
+      width: 390,
+      height: 844,
+      dpr: 1,
+    };
+    let throttling = true;
+    const hostWindow: BackgroundRenderingTarget = {
+      getBackgroundThrottling: () => throttling,
+      setBackgroundThrottling: (allowed) => {
+        throttling = allowed;
+      },
+    };
+    const entry = createEntry(new ReadbackWebContents(readback, undefined));
+    entries.register(entry);
+    const viewport = createAcknowledgingViewport(
+      entries,
+      annotations,
+      [],
+      () => true,
+      (windowId) =>
+        windowId === "window-1" && isBackgroundRenderingRequired(hostWindow),
+      () => holdBackgroundRendering(hostWindow),
+    );
+
+    await expect(viewport.apply(entry, viewportInput())).resolves.toEqual(
+      readback,
+    );
+
+    expect(throttling).toBe(true);
   });
 
   it("does not roll back a Fit the window never acknowledges", async () => {

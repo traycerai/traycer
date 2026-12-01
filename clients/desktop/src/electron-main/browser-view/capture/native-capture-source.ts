@@ -55,6 +55,9 @@ export interface NativeCaptureSource {
    * (from its start until a frame shows the settled one) and once stopped.
    */
   settledNavigationGeneration(): number | null;
-  /** The newest frame's view generation; `null` before one and once stopped. */
+  /**
+   * The newest frame's view generation; `null` before one, while the page may
+   * have moved since it (a zoom, a scroll), and once stopped.
+   */
   newestViewGeneration(): number | null;
 }

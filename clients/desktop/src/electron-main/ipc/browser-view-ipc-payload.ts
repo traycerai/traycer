@@ -20,6 +20,7 @@ import type {
   BrowserViewElectronTabControl,
   BrowserViewAgentFocusReport,
   BrowserViewGuestDrawHoldApplied,
+  BrowserViewGuestFrameRehideResult,
   BrowserViewGuestHeldInputReport,
   BrowserViewPagePromptAnswer,
   BrowserViewGuestViewportResult,
@@ -74,7 +75,6 @@ const electronTabControlActionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("zoomOut") }),
   z.object({ kind: z.literal("resetZoom") }),
   z.object({ kind: z.literal("openDevTools") }),
-  z.object({ kind: z.literal("personFocusesPage") }),
 ]);
 
 const annotationStartSchema: z.ZodType<BrowserAnnotationStartInput> =
@@ -107,11 +107,19 @@ const guestDrawHoldAppliedSchema: z.ZodType<BrowserViewGuestDrawHoldApplied> = z
     applied: z.boolean(),
   })
   .strict();
+const guestFrameRehideResultSchema: z.ZodType<BrowserViewGuestFrameRehideResult> =
+  z
+    .object({
+      requestId: nonEmptyStringSchema,
+      registrationId: nonEmptyStringSchema,
+      rehidden: z.boolean(),
+    })
+    .strict();
 const guestHeldInputReportSchema: z.ZodType<BrowserViewGuestHeldInputReport> =
   z.discriminatedUnion("kind", [
     z
       .object({
-        kind: z.enum(["pointer", "wheel", "focused", "blurred", "handBack"]),
+        kind: z.enum(["pointer", "wheel", "focused", "blurred"]),
         registrationId: nonEmptyStringSchema,
       })
       .strict(),
@@ -179,6 +187,12 @@ const agentFocusReportSchema: z.ZodType<BrowserViewAgentFocusReport> =
       .object({
         kind: z.literal("appFocused"),
         reclaimId: nonEmptyStringSchema.nullable(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("appFocusesTile"),
+        registrationId: nonEmptyStringSchema,
       })
       .strict(),
   ]);
@@ -336,6 +350,7 @@ export const browserViewIpcPayload = {
   downloadCancel: downloadCancelSchema,
   electronTabControl: electronTabControlSchema,
   guestDrawHoldApplied: guestDrawHoldAppliedSchema,
+  guestFrameRehideResult: guestFrameRehideResultSchema,
   guestHeldInputReport: guestHeldInputReportSchema,
   pagePromptAnswer: pagePromptAnswerSchema,
   agentFocusReport: agentFocusReportSchema,

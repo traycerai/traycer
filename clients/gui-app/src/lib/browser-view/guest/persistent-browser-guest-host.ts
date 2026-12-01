@@ -10,6 +10,7 @@ import type {
   BrowserViewBridge,
   BrowserViewGuestDrawHoldReleased,
   BrowserViewGuestDrawHoldRequested,
+  BrowserViewGuestFrameRehideRequested,
   BrowserViewGuestHeldInputReport,
   BrowserViewGuestInputHeld,
   BrowserViewGuestMountRequested,
@@ -19,6 +20,8 @@ import type {
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { cssEscape } from "@/lib/dom/css-escape";
 import { runPresentationLossBlur } from "@/components/epic-tabs/pane-visibility-context";
+import { rehideGuestFrame } from "@/lib/browser-view/guest/guest-frame-rehide";
+import { isWindowOnScreen } from "@/lib/dom/document-visibility";
 import {
   attachGuestFramePressRelay,
   isRelayedGuestFramePress,
@@ -209,9 +212,11 @@ const PARKED_CSS_TEXT = [
 // well past the window is captured cropped. A transform changes neither the
 // captured resolution nor the layout sizes `retainedSize` reads.
 const DRAW_HELD_SCALE = 0.02;
-// An unshown guest main is reading (a screenshot, a PiP frame): a capture
-// completes only on a drawn frame, and filter:opacity(0) is drawn and shows
-// nothing.
+// An unshown guest main needs frames from (a screenshot, a PiP frame, an
+// agent's pointer move): its surface is copied, and its frames run, only while
+// it is in the compositor's drawn tree, and filter:opacity(0) keeps it there
+// while showing nothing. It need not reach the screen: the app's own UI may
+// cover it.
 const DRAW_HELD_CSS_TEXT = [
   "position: fixed",
   "inset-inline-start: 0",
@@ -377,6 +382,15 @@ export function startPersistentBrowserGuestHost(
       .catch(() => undefined);
   });
   const drawReleaseSub = bridge.onGuestDrawHoldReleased(handleDrawHoldReleased);
+  const rehideSub = bridge.onGuestFrameRehideRequested((request) => {
+    void bridge
+      .reportGuestFrameRehide({
+        requestId: request.requestId,
+        registrationId: request.registrationId,
+        rehidden: rehideRequestedGuest(request),
+      })
+      .catch(() => undefined);
+  });
   const inputHeldSub = bridge.onGuestInputHeld(handleInputHeld);
   const viewportSub = bridge.onGuestViewportRequested((request) => {
     void applyViewportRequest(request)
@@ -411,6 +425,7 @@ export function startPersistentBrowserGuestHost(
     releaseSub.dispose();
     drawHoldSub.dispose();
     drawReleaseSub.dispose();
+    rehideSub.dispose();
     inputHeldSub.dispose();
     window.removeEventListener("keydown", handleCaughtKey, true);
     window.removeEventListener("wheel", claimHeldPageWheel, true);
@@ -634,20 +649,9 @@ function reportCatchersFocus(): void {
 }
 
 function handKeysBack(guest: GuestRecord): void {
-  const catcher = guest.keyCatcher;
-  if (catcher === null || document.activeElement !== catcher) return;
-  // Main records the move as the person's before it happens. It happens only
-  // if focus is still here then: someone who went elsewhere keeps their choice.
-  void running?.bridge
-    .reportGuestHeldInput({
-      kind: "handBack",
-      registrationId: guest.registrationId,
-    })
-    .catch(() => undefined)
-    .then(() => {
-      if (guest.inputHeld || document.activeElement !== catcher) return;
-      guest.webview.focus();
-    });
+  if (guest.keyCatcher === null || document.activeElement !== guest.keyCatcher)
+    return;
+  guest.webview.focus();
 }
 
 function reportHeldInput(report: BrowserViewGuestHeldInputReport): void {
@@ -766,6 +770,21 @@ function handleDrawHoldReleased(
   if (guest === undefined || guest.drawHoldId !== request.holdId) return;
   guest.drawHoldId = null;
   reapplyUnshownPresentation(guest);
+}
+
+/**
+ * False, re-hiding nothing, when the window is on screen again by the time
+ * the request lands: main then resets the guest the way such a window needs.
+ * A guest that is gone, or drawn for another read, has nothing to re-hide.
+ */
+function rehideRequestedGuest(
+  request: BrowserViewGuestFrameRehideRequested,
+): boolean {
+  const guest = guests.get(request.registrationId);
+  if (guest === undefined || guest.drawHoldId !== null) return true;
+  if (isWindowOnScreen()) return false;
+  rehideGuestFrame(guest.wrapper);
+  return true;
 }
 
 /** A shown guest is drawn anyway, and its frame owns its own layout timing. */
@@ -948,9 +967,10 @@ function applyGuestPresentation(
     applyGuestViewport(guest, placement);
     return;
   }
-  // A guest is captured (CDP and PiP) only while the compositor draws it.
+  // A guest's surface is copied only while the compositor draws it.
   // Independently composited <webview> can leak under visibility:hidden, and
-  // display:none stops it compositing altogether, so neither is used. Parked
+  // display:none stops it compositing altogether, so neither is used as a
+  // posture (`rehideGuestFrame` pulses visibility only within one task). Parked
   // is not drawn; a read in flight holds it drawn. Retained and unbound share
   // each posture - only the state attribute differs.
   applyGuestPosture(

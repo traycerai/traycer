@@ -204,6 +204,7 @@ describe("BrowserViewEntryFactory", () => {
     const navigationEnded = vi.spyOn(annotations, "end");
     const frameReadyToCommit = vi.spyOn(agentFocus, "frameReadyToCommit");
     const frameCommitted = vi.spyOn(agentFocus, "frameCommitted");
+    const navigationStarted = vi.spyOn(agentFocus, "navigationStarted");
     const loadingStopped = vi.spyOn(agentFocus, "loadingStopped");
     contents.emit(
       "did-start-navigation",
@@ -213,6 +214,15 @@ describe("BrowserViewEntryFactory", () => {
       true,
       4,
       5,
+    );
+    contents.emit(
+      "did-start-navigation",
+      {},
+      "https://example.test/frame",
+      false,
+      false,
+      6,
+      7,
     );
     contents.emit(
       READY_TO_COMMIT_EVENT,
@@ -226,6 +236,7 @@ describe("BrowserViewEntryFactory", () => {
     expect(navigationEnded).not.toHaveBeenCalled();
     expect(frameReadyToCommit).not.toHaveBeenCalled();
     expect(frameCommitted).not.toHaveBeenCalled();
+    expect(navigationStarted).not.toHaveBeenCalled();
     expect(loadingStopped).not.toHaveBeenCalled();
     contents.emit(
       READY_TO_COMMIT_EVENT,
@@ -271,9 +282,10 @@ describe("BrowserViewEntryFactory", () => {
       [entry, { processId: 3, routingId: 4 }],
     ]);
     expect(frameCommitted.mock.calls).toEqual([
-      [entry, { processId: 6, routingId: 7 }],
-      [entry, { processId: 8, routingId: 9 }],
+      [entry, { processId: 6, routingId: 7 }, true],
+      [entry, { processId: 8, routingId: 9 }, true],
     ]);
+    expect(navigationStarted.mock.calls).toEqual([[entry]]);
     expect(loadingStopped.mock.calls).toEqual([[entry]]);
   });
 

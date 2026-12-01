@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeWebContents } from "../../debug/__tests__/browser-debug-session-test-support";
 import { BrowserViewDrawHolds } from "../browser-view-draw-holds";
+import { BrowserViewGuestRest } from "../browser-view-guest-rest";
 import { BrowserViewGuestThrottling } from "../browser-view-guest-throttling";
+import { BrowserViewGuestDrawingHolds } from "../browser-view-guest-drawing";
 import type { BrowserViewEntry } from "../browser-view-entry";
 import { BrowserViewNativeCapture } from "../browser-view-native-capture";
 import { BrowserViewDebugSessions } from "../debug-session-for";
@@ -37,25 +39,37 @@ function setup() {
     onDetached: () => undefined,
     isOnScreen: () => false,
   });
+  const holdWindowDrawing = (held: BrowserViewEntry): { release(): void } => {
+    windowHolds.push(held);
+    let released = false;
+    return {
+      release: () => {
+        if (released) return;
+        released = true;
+        windowHolds.splice(windowHolds.indexOf(held), 1);
+      },
+    };
+  };
+  const drawHolds = new BrowserViewDrawHolds(() => false);
+  const throttling = new BrowserViewGuestThrottling();
   const capture = new BrowserViewNativeCapture({
     debugSessions,
-    drawHolds: new BrowserViewDrawHolds(() => false),
-    throttling: new BrowserViewGuestThrottling(),
+    drawing: new BrowserViewGuestDrawingHolds({
+      drawHolds,
+      throttling,
+      holdWindowDrawing,
+      now: () => Date.now(),
+      rest: new BrowserViewGuestRest({
+        drawHolds,
+        throttling,
+        holdWindowDrawing,
+        pickReset: () => "copy",
+      }),
+    }),
     drawSignal: { current: () => "drawing", subscribe: () => () => undefined },
     presentDialog: async () => ({ accepted: false, userInput: "" }),
     remoteDialogHeldChanged: () => undefined,
     devicePixelRatio: () => 1,
-    holdWindowDrawing: (held) => {
-      windowHolds.push(held);
-      let released = false;
-      return {
-        release: () => {
-          if (released) return;
-          released = true;
-          windowHolds.splice(windowHolds.indexOf(held), 1);
-        },
-      };
-    },
     now: () => Date.now(),
   });
   const takeovers: string[] = [];
@@ -76,6 +90,78 @@ function setup() {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+describe("BrowserViewNativeCapture dialogs", () => {
+  it("blocks an adopted capture behind an open Electron alert", async () => {
+    const h = setup();
+    // Set inside Electron's listener, where control flow cannot follow it.
+    const builtin: {
+      answer: ((accepted: boolean, userInput: string) => void) | null;
+    } = { answer: null };
+    const pageAnswers: unknown[][] = [];
+    h.contents.on("-run-dialog", (_info, callback) => {
+      if (typeof callback !== "function") return;
+      builtin.answer = (accepted, userInput) => {
+        callback(accepted, userInput);
+      };
+    });
+    expect(h.contents.listenerCount("-run-dialog")).toBe(1);
+    h.capture.adopt(h.entry);
+
+    h.contents.emit(
+      "-run-dialog",
+      { dialogType: "alert", messageText: "Page is waiting" },
+      (accepted: unknown, userInput: unknown) => {
+        pageAnswers.push([accepted, userInput]);
+      },
+    );
+    expect(builtin.answer).not.toBeNull();
+
+    h.contents.debugger.deferResponse("Page.enable", CAPTURE_SESSION);
+    const source = h.capture.createSource(h.entry);
+    const states: string[] = [];
+    const drawing = Promise.withResolvers<void>();
+    let pageEnableResolved = false;
+    try {
+      source.start(CAPTURE_PARAMS, {
+        ...SILENT_SINK,
+        drawState: (state) => {
+          states.push(state);
+          if (state === "drawing") drawing.resolve();
+        },
+      });
+      await h.contents.debugger.until(() =>
+        h.contents.debugger.commands.some(
+          (command) =>
+            command.method === "Page.enable" &&
+            command.sessionId === CAPTURE_SESSION,
+        ),
+      );
+
+      expect(states).toEqual(["blocked"]);
+      expect(h.contents.listenerCount("-run-dialog")).toBe(1);
+
+      const answer = builtin.answer;
+      if (answer === null)
+        throw new Error("expected Electron's alert callback");
+      answer(true, "");
+      expect(pageAnswers).toEqual([[true, ""]]);
+      h.contents.debugger.resolveResponse("Page.enable", CAPTURE_SESSION, {});
+      pageEnableResolved = true;
+      await drawing.promise;
+
+      expect(states).toEqual(["blocked", "drawing"]);
+    } finally {
+      if (!pageEnableResolved) {
+        h.contents.debugger.resolveResponse("Page.enable", CAPTURE_SESSION, {});
+      }
+      const answer = builtin.answer;
+      if (answer !== null && pageAnswers.length === 0) answer(false, "");
+      source.stop();
+      h.capture.forget(h.entry);
+    }
+  });
 });
 
 describe("BrowserViewNativeCapture input reporting", () => {
@@ -128,20 +214,52 @@ describe("BrowserViewNativeCapture input reporting", () => {
     source.stop();
   });
 
+  it("starts takeover pacing when capture begins after a recent interaction", () => {
+    vi.useFakeTimers();
+    const h = setup();
+    h.capture.observeDesktopInput(h.entry, "pointer");
+    vi.advanceTimersByTime(100);
+    const source = h.capture.createSource(h.entry);
+    source.start(CAPTURE_PARAMS, SILENT_SINK);
+
+    vi.advanceTimersByTime(1);
+    h.capture.observeDesktopInput(h.entry, "pointer");
+
+    expect(h.interactions).toEqual([h.entry]);
+    expect(h.takeovers).toEqual(["pointer"]);
+    source.stop();
+  });
+
+  it("starts a fresh takeover window for a new capture", () => {
+    vi.useFakeTimers();
+    const h = setup();
+    const first = h.capture.createSource(h.entry);
+    first.start(CAPTURE_PARAMS, SILENT_SINK);
+    h.capture.observeDesktopInput(h.entry, "pointer");
+    first.stop();
+
+    vi.advanceTimersByTime(100);
+    const second = h.capture.createSource(h.entry);
+    second.start(CAPTURE_PARAMS, SILENT_SINK);
+    vi.advanceTimersByTime(1);
+    h.capture.observeDesktopInput(h.entry, "keyboard");
+
+    expect(h.takeovers).toEqual(["pointer", "keyboard"]);
+    second.stop();
+  });
+
   it("fences the guest's scrolls through an injected input's 150 ms grace period", async () => {
     vi.useFakeTimers();
     const h = setup();
     const source = h.capture.createSource(h.entry);
     source.start(CAPTURE_PARAMS, SILENT_SINK);
-    await h.capture.withInjectedInput(h.entry, async () => {
-      h.capture.observeGuestScroll(h.entry);
-    });
+    await h.capture.withInjectedInput(h.entry, async () => undefined);
     vi.advanceTimersByTime(149);
-    h.capture.observeGuestScroll(h.entry);
+    h.capture.observeGuestScroll(h.entry, "begin");
     expect(h.interactions).toEqual([]);
     expect(h.takeovers).toEqual([]);
     vi.advanceTimersByTime(1);
-    h.capture.observeGuestScroll(h.entry);
+    h.capture.observeGuestScroll(h.entry, "begin");
     expect(h.interactions).toEqual([h.entry]);
     expect(h.takeovers).toEqual(["wheel"]);
     source.stop();
@@ -268,6 +386,13 @@ describe("BrowserViewNativeCapture navigations", () => {
     capture.frame();
     expect(capture.source.settledNavigationGeneration()).toBeNull();
     h.capture.observeNavigation(h.entry, "stop");
+    // The stop restarts the screencast, whose start sends the next picture.
+    await h.contents.debugger.until(
+      () =>
+        h.contents.debugger.commands.filter(
+          (command) => command.method === "Page.startScreencast",
+        ).length === 2,
+    );
     capture.frame();
     capture.frame();
 

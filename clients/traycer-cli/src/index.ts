@@ -3334,6 +3334,7 @@ function registerAgentCommands(
       .description(
         "Create a child agent. When some params are omitted, they are inherited from the sender or default values used.",
       )
+      .option("--host <name-or-id>", "Run on an existing computer or sandbox.")
       .option("--surface <surface>", "Child surface: 'gui' or 'tui'")
       .option("--name <name>", "Display name for the child agent")
       .option("--harness <id>", harnessHelp)
@@ -3374,6 +3375,7 @@ function registerAgentCommands(
     (opts) =>
       buildAgentCreateCommand({
         epicId: null,
+        host: typeof opts.host === "string" ? opts.host : null,
         permissionMode:
           typeof opts.permissionMode === "string" ? opts.permissionMode : null,
         senderAgentId: null,

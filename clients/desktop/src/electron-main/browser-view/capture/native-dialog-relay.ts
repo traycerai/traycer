@@ -149,7 +149,8 @@ interface HeldDialog {
  * desktop cannot show an alert or confirm, Electron's own listener presents it
  * instead, and a remote answer closes that box too. Disengaged, an open dialog
  * moves to the desktop presentation, and a later alert or confirm goes
- * straight to Electron's listener.
+ * straight to Electron's listener, counted until its box ends, so a capture
+ * that starts meanwhile can tell the page waits on a box it was not shown.
  *
  * Electron's listener refuses every `prompt`, so a prompt is always presented
  * here, engaged or not, and one that cannot be shown yet is tried again.
@@ -236,6 +237,14 @@ export class NativeDialogRelay {
 
   get isEngaged(): boolean {
     return this.engaged;
+  }
+
+  /**
+   * False while a box shown before the relay engaged is still up: the page
+   * waits on a dialog the host was never told of.
+   */
+  get ownsOpenDialogs(): boolean {
+    return this.passedThrough.size === 0;
   }
 
   /** Answers whether the relay stands in for Electron's listener. */
@@ -399,11 +408,19 @@ export class NativeDialogRelay {
       this.presentWaiting();
     };
     this.passedThrough.add(answerOnce);
-    void builtin(info, (accepted: unknown, userInput: unknown) => {
+    const shown = builtin(info, (accepted: unknown, userInput: unknown) => {
       answerOnce(
         accepted === true,
         typeof userInput === "string" ? userInput : "",
       );
+    });
+    if (!isPromiseLike(shown)) return;
+    shown.then(undefined, (error: unknown) => {
+      if (!this.passedThrough.delete(answerOnce)) return;
+      log.warn("[native-capture] dialog presentation by Electron failed", {
+        error: error instanceof Error ? error.name : "unknown",
+      });
+      this.presentWaiting();
     });
   }
 

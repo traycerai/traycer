@@ -67,6 +67,27 @@ export interface BrowserViewGuestDrawHoldReleased {
   readonly registrationId: string;
 }
 
+/**
+ * Main asks the app page to re-hide a guest after a read that turned its
+ * throttling off while its window was hidden or minimised: Chromium swallowed
+ * the guest's hide then, and the page re-hides it by making its frame not
+ * rendered for one style pass.
+ */
+export interface BrowserViewGuestFrameRehideRequested {
+  readonly requestId: string;
+  readonly registrationId: string;
+}
+
+/**
+ * `rehidden: false` when the page did not re-hide it because its window is on
+ * screen again, so main resets the guest the way an on-screen window needs.
+ */
+export interface BrowserViewGuestFrameRehideResult {
+  readonly requestId: string;
+  readonly registrationId: string;
+  readonly rehidden: boolean;
+}
+
 /** A page's `prompt()` for its tile to show while it is open. */
 export interface BrowserViewPagePrompt {
   readonly promptId: string;
@@ -121,13 +142,12 @@ export function browserZoomStepForKey(key: string): 1 | -1 | 0 | null {
 }
 
 /**
- * The person's input at a guest whose input is held; whether the app page
- * holds keyboard focus for that guest (`focused`, `blurred`); or `handBack`,
- * ahead of moving keyboard focus back into it.
+ * The person's input at a guest whose input is held, or whether the app page
+ * holds keyboard focus for that guest (`focused`, `blurred`).
  */
 export type BrowserViewGuestHeldInputReport =
   | {
-      readonly kind: "pointer" | "wheel" | "focused" | "blurred" | "handBack";
+      readonly kind: "pointer" | "wheel" | "focused" | "blurred";
       readonly registrationId: string;
     }
   | {
@@ -153,9 +173,8 @@ export interface BrowserViewGuestDrawHoldApplied {
  *   command causes reaches the page inside its bracket, so the page can put
  *   the person's element back and keep the move from app code. `end` follows
  *   once that move has been handed back, not the agent page's answer.
- * - `personPress` arrives before a focus move of the person's own into that
- *   guest (their press, or Enter in its address bar), so the page leaves that
- *   move alone.
+ * - `personPress` arrives before the person's press moves focus into that
+ *   guest, so the page leaves that move alone.
  * - `reclaim` asks the page to take focus back into its own frame now, and
  *   answer `reclaimed`. Chromium moves the window's focus back for a frame the
  *   page reports focused, even while the guest holding it has no focused frame
@@ -198,12 +217,16 @@ export type BrowserViewAgentFocusSignal =
  * person's or app code's, and after it the take-back's.
  * `reclaimed`: sent once the page has taken focus back for that `reclaim`.
  * Its `appFocused`: the person or app code put focus on an element of the
- * page since it last lost the window's focus, so the page took nothing back:
- * that focus is theirs. The `appFocused` report says the same of a move made
+ * page since it last lost the window's focus, or in a tile where it still is,
+ * so the page took nothing back: that focus is theirs. The `appFocused` report says the same of a move made
  * inside a bracket. Its `reclaimId`: the take-back the page last took focus
  * back for, when this move came after it with no loss of focus between; null
  * otherwise. Focus a take-back left on the page is main's until it moves on,
  * so only a move made after it overrides it.
+ * `appFocusesTile`: app code is about to focus that tile's page, a menu or
+ * dialog putting focus back included. Sent ahead of the move, on its channel:
+ * the move is the person's, as their press there is. The page has classified
+ * it itself, so no `personPress` follows.
  */
 export type BrowserViewAgentFocusReport =
   | { readonly kind: "guardStarted" }
@@ -217,7 +240,8 @@ export type BrowserViewAgentFocusReport =
       readonly reclaimId: string;
       readonly appFocused: boolean;
     }
-  | { readonly kind: "appFocused"; readonly reclaimId: string | null };
+  | { readonly kind: "appFocused"; readonly reclaimId: string | null }
+  | { readonly kind: "appFocusesTile"; readonly registrationId: string };
 
 /** Logical guest sizing only; placement remains the renderer's CSS anchor. */
 export interface BrowserViewGuestViewportRequested {
@@ -274,15 +298,7 @@ export type BrowserViewElectronTabControlAction =
   | { readonly kind: "zoomIn" }
   | { readonly kind: "zoomOut" }
   | { readonly kind: "resetZoom" }
-  | { readonly kind: "openDevTools" }
-  /**
-   * The person is handing the keyboard to this tab's page (Enter in its
-   * address bar). Main records it with its agent-focus guard as their own
-   * move, as it records their press, so an agent input in flight does not
-   * take focus back. The renderer then focuses the `<webview>`, which is
-   * what moves the keys.
-   */
-  | { readonly kind: "personFocusesPage" };
+  | { readonly kind: "openDevTools" };
 
 export type BrowserViewElectronTabControl = BrowserViewNativeTabCapability & {
   readonly action: BrowserViewElectronTabControlAction;
@@ -1122,6 +1138,12 @@ export interface BrowserViewBridge {
   ): { dispose: () => void };
   reportGuestDrawHoldApplied(
     input: BrowserViewGuestDrawHoldApplied,
+  ): Promise<void>;
+  onGuestFrameRehideRequested(
+    handler: (request: BrowserViewGuestFrameRehideRequested) => void,
+  ): { dispose: () => void };
+  reportGuestFrameRehide(
+    input: BrowserViewGuestFrameRehideResult,
   ): Promise<void>;
   onPagePromptChange(handler: (change: BrowserViewPagePromptChange) => void): {
     dispose: () => void;

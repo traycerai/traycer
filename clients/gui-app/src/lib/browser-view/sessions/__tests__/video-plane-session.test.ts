@@ -32,6 +32,7 @@ interface FakePeer extends MediaPeer {
   closeCount: number;
   /** `null` reads as "no inbound-rtp yet" - `mapWebrtcVideoStats` returns null for it. */
   statsReport: RTCStatsReport | null;
+  statsRead: (() => Promise<RTCStatsReport>) | null;
 }
 
 interface FakeChannel extends MediaDataChannel {
@@ -59,6 +60,7 @@ function fakeChannel(label: string): FakeChannel {
 /** A minimal `RTCStatsReport`-shaped report: inbound-rtp + a nominated candidate pair. */
 function fakeStatsReport(input: {
   readonly framesDecoded: number;
+  readonly framesReceived: number;
   readonly framesDropped: number;
   readonly packetsLost: number;
   readonly jitter: number;
@@ -72,6 +74,7 @@ function fakeStatsReport(input: {
         type: "inbound-rtp",
         kind: "video",
         framesDecoded: input.framesDecoded,
+        framesReceived: input.framesReceived,
         framesDropped: input.framesDropped,
         packetsLost: input.packetsLost,
         jitter: input.jitter,
@@ -116,6 +119,7 @@ interface PlaneState {
   }[];
   readonly statsFrames: ({ negotiationId: number } & WebrtcVideoStatsSample)[];
   readonly statsSamples: (WebrtcVideoStatsSample | null)[];
+  readonly trace: string[];
   readonly views: VideoPlaneView[];
   readonly peers: FakePeer[];
   readonly session: VideoPlaneSession;
@@ -149,11 +153,18 @@ function setupWithAnswer(
   const states: PlaneState["states"] = [];
   const statsFrames: PlaneState["statsFrames"] = [];
   const statsSamples: PlaneState["statsSamples"] = [];
+  const trace: string[] = [];
   const views: VideoPlaneView[] = [];
   const port: WebrtcSignalPort = {
-    sendSdpAnswer: (input) => answers.push({ ...input }),
+    sendSdpAnswer: (input) => {
+      trace.push("answer:" + String(input.negotiationId));
+      answers.push({ ...input });
+    },
     sendIceCandidate: () => {},
-    sendVideoPlaneState: (input) => states.push({ ...input }),
+    sendVideoPlaneState: (input) => {
+      trace.push(input.state + ":" + String(input.negotiationId));
+      states.push({ ...input });
+    },
     sendVideoStats: (input) => statsFrames.push({ ...input }),
     readControlPlaneRttMs,
   };
@@ -172,6 +183,7 @@ function setupWithAnswer(
         remoteCandidates: [],
         closeCount: 0,
         statsReport: null,
+        statsRead: null,
         answerOffer: (sdp) => {
           peer.offers.push(sdp);
           // Models gathering finishing before the answer settles, same as
@@ -184,7 +196,8 @@ function setupWithAnswer(
           peer.remoteCandidates.push(candidate);
           return Promise.resolve();
         },
-        getStats: () => Promise.resolve(peer.statsReport ?? new Map()),
+        getStats: () =>
+          peer.statsRead?.() ?? Promise.resolve(peer.statsReport ?? new Map()),
         close: () => {
           peer.closeCount += 1;
         },
@@ -207,6 +220,7 @@ function setupWithAnswer(
     states,
     statsFrames,
     statsSamples,
+    trace,
     views,
     peers,
     session,
@@ -286,6 +300,7 @@ async function goLive(
   peer.handlers.onDataChannel(lossy);
   peer.statsReport = fakeStatsReport({
     framesDecoded: 1,
+    framesReceived: 1,
     framesDropped: 0,
     packetsLost: 0,
     jitter: 0,
@@ -340,6 +355,7 @@ describe("video plane session", () => {
     expect(plane.states).toEqual([
       { negotiationId: 3, state: "live", reason: null, detail: null },
     ]);
+    expect(plane.trace).toEqual(["answer:3", "live:3"]);
     expect(plane.views.at(-1)).toEqual({
       media: plane.stream,
       active: true,
@@ -381,7 +397,7 @@ describe("video plane session", () => {
     // legitimate same-id ICE-restart re-offer (the case below).
     const plane = setup();
     plane.session.handleServerFrame(offerFrame(4, "offer-sdp"));
-    plane.session.handleServerFrame(offerFrame(4, "offer-again"));
+    plane.session.handleServerFrame(offerFrame(4, "offer-sdp"));
     plane.session.handleServerFrame(offerFrame(2, "older-round"));
     await settle();
 
@@ -411,6 +427,88 @@ describe("video plane session", () => {
       { negotiationId: 3, state: "live", reason: null, detail: null },
       { negotiationId: 3, state: "live", reason: null, detail: null },
     ]);
+  });
+
+  it("keeps a same-id replacement stream inactive until its first decoded frame", async () => {
+    const plane = setup();
+    await goLive(plane, 3);
+
+    plane.session.handleServerFrame(offerFrame(3, "restart-sdp"));
+    await settle();
+    const replacement = fakeStream("replacement-track");
+    plane.peers[0]?.handlers.onStream(replacement);
+    const beforeDecode = plane.views.at(-1);
+
+    plane.session.noteVideoFrame(replacement, null);
+    const afterDecode = plane.views.at(-1);
+
+    expect({ beforeDecode, afterDecode }).toEqual({
+      beforeDecode: { media: replacement, active: false },
+      afterDecode: { media: replacement, active: true },
+    });
+    expect(plane.states).toEqual([
+      { negotiationId: 3, state: "live", reason: null, detail: null },
+      { negotiationId: 3, state: "live", reason: null, detail: null },
+    ]);
+  });
+
+  it("keeps a first-frame deadline for an undecoded same-id replacement stream", async () => {
+    const plane = setup();
+    await goLive(plane, 3);
+
+    plane.session.handleServerFrame(offerFrame(3, "restart-sdp"));
+    await settle();
+    const replacement = fakeStream("replacement-track");
+    plane.peers[0]?.handlers.onStream(replacement);
+
+    vi.advanceTimersByTime(15_000);
+
+    expect(plane.states.at(-1)).toEqual({
+      negotiationId: 3,
+      state: "failed",
+      reason: "no-first-frame",
+      detail: null,
+    });
+    expect(plane.views.at(-1)).toEqual({ media: null, active: false });
+  });
+
+  it("clears published stats when JPEG retires a round with a stats read in flight", async () => {
+    const plane = setup();
+    const statsRead = Promise.withResolvers<RTCStatsReport>();
+
+    plane.session.handleServerFrame(offerFrame(1, "offer-sdp"));
+    await settle();
+    const peer = plane.peers[0];
+    peer.statsRead = () => statsRead.promise;
+    peer.handlers.onStream(plane.stream);
+    peer.handlers.onDataChannel(fakeChannel("input-reliable"));
+    peer.handlers.onDataChannel(fakeChannel("input-lossy"));
+    plane.session.noteVideoFrame(plane.stream, null);
+
+    plane.session.handleServerFrame({
+      kind: "captureMode",
+      hasBinaryPayload: false,
+      mode: "jpeg",
+    });
+
+    expect(plane.statsSamples).toEqual([null]);
+    expect(plane.statsFrames).toEqual([]);
+
+    statsRead.resolve(
+      fakeStatsReport({
+        framesDecoded: 10,
+        framesReceived: 10,
+        framesDropped: 0,
+        packetsLost: 0,
+        jitter: 0,
+        roundTripTime: 0.01,
+        candidateType: "host",
+      }),
+    );
+    await settle();
+
+    expect(plane.statsSamples).toEqual([null]);
+    expect(plane.statsFrames).toEqual([]);
   });
 
   it("reverts to jpeg and stops owning liveness when the peer fails", async () => {
@@ -542,6 +640,7 @@ describe("video plane session", () => {
     const peer = plane.peers[0];
     peer.statsReport = fakeStatsReport({
       framesDecoded: 150,
+      framesReceived: 150,
       framesDropped: 1,
       packetsLost: 0,
       jitter: 0.004,
@@ -587,6 +686,7 @@ describe("video plane session", () => {
 
     peer.statsReport = fakeStatsReport({
       framesDecoded: 300,
+      framesReceived: 300,
       framesDropped: 1,
       packetsLost: 0,
       jitter: 0.003,
@@ -598,6 +698,76 @@ describe("video plane session", () => {
 
     expect(plane.statsFrames).toHaveLength(2);
     expect(plane.statsFrames.at(-1)?.framesDecoded).toBe(300);
+  });
+
+  it("reports frames-stopped when inbound frames arrive without decode progress", async () => {
+    const plane = setup();
+    await goLive(plane, 1);
+    await settle();
+    const peer = plane.peers[0];
+
+    peer.statsReport = fakeStatsReport({
+      framesDecoded: 1,
+      framesReceived: 2,
+      framesDropped: 0,
+      packetsLost: 0,
+      jitter: 0,
+      roundTripTime: 0.01,
+      candidateType: "host",
+    });
+    vi.advanceTimersByTime(5_000);
+    await settle();
+    const afterFirstReceivingSample = [...plane.states];
+
+    peer.statsReport = fakeStatsReport({
+      framesDecoded: 1,
+      framesReceived: 3,
+      framesDropped: 0,
+      packetsLost: 0,
+      jitter: 0,
+      roundTripTime: 0.01,
+      candidateType: "host",
+    });
+    vi.advanceTimersByTime(5_000);
+    await settle();
+
+    expect(afterFirstReceivingSample).toEqual([
+      { negotiationId: 1, state: "live", reason: null, detail: null },
+    ]);
+    expect(plane.states).toEqual([
+      { negotiationId: 1, state: "live", reason: null, detail: null },
+      {
+        negotiationId: 1,
+        state: "failed",
+        reason: "frames-stopped",
+        detail: null,
+      },
+    ]);
+    expect(plane.views.at(-1)).toEqual({ media: null, active: false });
+  });
+
+  it("keeps a live video when inbound and decoded frame counters stay static", async () => {
+    const plane = setup();
+    await goLive(plane, 1);
+    await settle();
+    const peer = plane.peers[0];
+    peer.statsReport = fakeStatsReport({
+      framesDecoded: 1,
+      framesReceived: 1,
+      framesDropped: 0,
+      packetsLost: 0,
+      jitter: 0,
+      roundTripTime: 0.01,
+      candidateType: "host",
+    });
+
+    vi.advanceTimersByTime(10_000);
+    await settle();
+
+    expect(plane.states).toEqual([
+      { negotiationId: 1, state: "live", reason: null, detail: null },
+    ]);
+    expect(plane.views.at(-1)).toEqual({ media: plane.stream, active: true });
   });
 
   it("discards a stats read that a superseding round outran", async () => {
@@ -802,6 +972,7 @@ describe("video plane session", () => {
       // stays false and `sendInput` (and thus the ping) is refused.
       peer.statsReport = fakeStatsReport({
         framesDecoded: 1,
+        framesReceived: 1,
         framesDropped: 0,
         packetsLost: 0,
         jitter: 0,

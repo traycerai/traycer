@@ -726,6 +726,7 @@ describe("buildHostEnsureCommand", () => {
           tokenHash: createHash("sha256").update(MINTED_TOKEN).digest("hex"),
         },
         TEAM_INSTALL_RECEIPT_WAIT_MS,
+        "acme",
       );
       expect(result.human).toContain("This computer belongs to acme.");
       expect(result.exitCode).toBe(0);
@@ -848,6 +849,7 @@ describe("buildHostEnsureCommand", () => {
       "production",
       prepared,
       TEAM_INSTALL_RECEIPT_WAIT_MS,
+      "environment-acme",
     );
     expect(attendedTeamInstall).not.toHaveBeenCalled();
     expect(signInPreflight).not.toHaveBeenCalled();
