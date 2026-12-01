@@ -340,7 +340,28 @@ describe("task create --host", () => {
     const result = await run({ host: "host-a" });
     expect(openMock).toHaveBeenCalledWith(expect.anything(), chosen);
     expect(endpointMock).not.toHaveBeenCalled();
-    expect(sentCreate(0).epic.createdBy).toBe(TASK_CLOUD_EMAIL);
+    const created = sentCreate(0);
+    expect(created.epic).toMatchObject({
+      createdBy: TASK_CLOUD_EMAIL,
+      initialUserPrompt: "Summarise last night's failures",
+    });
+    expect(created.chat).toMatchObject({
+      hostId: "host-a",
+      initialMessage: {
+        sender: { type: "user", userId: AUTHENTICATED_USER_FIXTURE_ID },
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                { type: "text", text: "Summarise last night's failures" },
+              ],
+            },
+          ],
+        },
+      },
+    });
     expect(result.data).toMatchObject({
       alreadyCreated: false,
     });
