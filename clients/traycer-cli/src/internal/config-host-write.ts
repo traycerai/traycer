@@ -7,7 +7,7 @@ import type {
 import { isAgentSession } from "../agent-worktree-create";
 import { runByDesktop } from "../host/update-contender";
 import { CLI_ERROR_CODES, CliError } from "../runner/errors";
-import { resolveHostAuth } from "./host-auth";
+import { resolveHostAuth, type HostAuth } from "./host-auth";
 import {
   callHostRpcAtResolvedEndpoint,
   hostRpcToCliError,
@@ -24,16 +24,20 @@ type ConfigWriteMethod =
   | "config.env.set"
   | "config.env.delete";
 
-/** Null selects the existing file road, only before any request is sent. */
+/**
+ * Null selects the existing file road, only before any request is sent.
+ * `signIn`: the sign-in to ask the host under, or null for the stored one.
+ */
 export async function writeConfigViaRunningHost<
   Method extends ConfigWriteMethod,
 >(
   method: Method,
   params: RequestOfMethod<HostRpcRegistry, Method>,
+  signIn: HostAuth | null,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method> | null> {
   // Desktop's local fallback and agent commands still edit the shared file.
   if (isAgentSession(process.env) || runByDesktop()) return null;
-  const auth = await resolveHostAuth();
+  const auth = signIn ?? (await resolveHostAuth());
   if (auth === null) return null;
   let endpoint: HostTransportEndpoint;
   try {

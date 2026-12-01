@@ -7,7 +7,7 @@ import {
 } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
 import { UpdateProgressBar } from "@/components/host/update-progress-bar";
 import { OverviewCardDetailsLine } from "@/components/settings/details/overview-card-details-line";
 import type { OverviewCardLineProps } from "@/components/settings/environment/overview-card-line-props";
@@ -66,7 +66,7 @@ const MOVE_DONE_LAST_REREAD_MS = MOVE_DONE_CLOSE_DELAY_MS - MOVE_DONE_REREAD_MS;
 /**
  * The accepted move's progress, from the moment the computer took the
  * acceptance: that it runs, with no count; once the computer runs Personal,
- * that it does, with its count only once every item is applied, and the
+ * that it does, with the count from the completed move, and the
  * dialog closes itself; on a stop, today's stopped line
  * with Retry and Export diagnostics, open until the person closes it. Read
  * from the computer's own `environment.status`, the read the Overview card
@@ -129,7 +129,7 @@ function MoveProgressDialogBody(props: {
     };
   }, [moved, onClose]);
   const allApplied =
-    state?.kind === "moved" && data !== null ? allItemsApplied(data) : null;
+    state?.kind === "moved" && data !== null ? completedMoveCount(data) : null;
   const awaitingCount = moved && allApplied === null;
   // While the finished view waits on its count, this host's status is asked
   // again, until MOVE_DONE_LAST_REREAD_MS after the finish, and never over a
@@ -275,12 +275,15 @@ function moveAway(input: {
   return null;
 }
 
-/** Every item applied, once all are; `null` before. */
-function allItemsApplied(status: EnvironmentStatusResponseV11): number | null {
-  const counts = moveItemCounts(status);
-  return counts.applied === counts.total && counts.total > 0
-    ? counts.total
-    : null;
+/** The finished move's count, or every item applied once all are; `null` before. */
+function completedMoveCount(
+  status: EnvironmentStatusResponseV13,
+): number | null {
+  const move = status.move;
+  if (move?.state === "done" && move.movedItemCount !== undefined)
+    return move.movedItemCount;
+  const { applied, total } = moveItemCounts(status);
+  return applied === total && total > 0 ? total : null;
 }
 
 /**
@@ -402,7 +405,7 @@ function MoveDoneView(props: {
       <DialogHeader>
         <DialogTitle>{title}</DialogTitle>
       </DialogHeader>
-      {allApplied === null ? null : (
+      {allApplied === null || allApplied === 0 ? null : (
         <p data-testid="move-progress-dialog-done-count">
           {`${String(allApplied)} of ${String(allApplied)} items applied`}
         </p>

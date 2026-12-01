@@ -1,5 +1,9 @@
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { listEnvOverrides } from "../store/config-store";
+import {
+  listEnvironmentVariables,
+  readEnvironment,
+} from "../internal/config-env-direct";
 
 // Runner-aware `traycer config env list` (host-process scope). JSON mode
 // emits a single terminal `result` NDJSON event whose `data` is an array of
@@ -8,7 +12,13 @@ import { listEnvOverrides } from "../store/config-store";
 // host's provider-overrides (Settings → Providers), not here.
 export function buildConfigEnvListCommand(): CommandFn {
   return async (ctx): Promise<CommandResult> => {
-    const entries = Object.entries(await listEnvOverrides())
+    const merged = new Map<string, string | null>(
+      await readEnvironment(listEnvironmentVariables),
+    );
+    for (const [key, value] of Object.entries(await listEnvOverrides())) {
+      merged.set(key, value);
+    }
+    const entries = [...merged.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([key, value]) => ({ key, value }));
     if (ctx.runtime.json) {

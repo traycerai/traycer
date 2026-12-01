@@ -1,5 +1,9 @@
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { resetShell } from "../store/config-store";
+import {
+  saveConfig,
+  saveEnvironmentShell,
+} from "../internal/config-env-direct";
 import { writeConfigViaRunningHost } from "../internal/config-host-write";
 
 // Runner-aware `traycer config shell reset`. Clears ONLY the current selection
@@ -10,10 +14,16 @@ import { writeConfigViaRunningHost } from "../internal/config-host-write";
 export const configShellResetCommand: CommandFn = async (
   ctx,
 ): Promise<CommandResult> => {
-  const response = await writeConfigViaRunningHost("config.shell.reset", {
-    executableWriteGrant: null,
+  await saveConfig<unknown>({
+    inEnvironment: (target) => saveEnvironmentShell(target, { op: "reset" }),
+    viaHost: (signIn) =>
+      writeConfigViaRunningHost(
+        "config.shell.reset",
+        { executableWriteGrant: null },
+        signIn,
+      ),
+    toFile: resetShell,
   });
-  if (response === null) await resetShell();
   return {
     data: { reset: true },
     human: ctx.runtime.json

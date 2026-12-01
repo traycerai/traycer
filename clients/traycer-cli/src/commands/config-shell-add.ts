@@ -35,11 +35,15 @@ export function buildConfigShellAddCommand(args: {
         exitCode: 1,
       });
     }
-    const response = await writeConfigViaRunningHost("config.shell.add", {
-      path: args.path,
-      selection: { kind: "not_stated" },
-      executableWriteGrant: null,
-    });
+    const response = await writeConfigViaRunningHost(
+      "config.shell.add",
+      {
+        path: args.path,
+        selection: { kind: "not_stated" },
+        executableWriteGrant: null,
+      },
+      null,
+    );
     const next = response ?? (await addShell(args.path));
     return {
       data: { path: next.path, entries: next.entries },

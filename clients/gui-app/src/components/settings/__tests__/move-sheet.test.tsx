@@ -287,6 +287,8 @@ function mountWithRunning(
         const path = new URL(request.url).pathname;
         if (path.endsWith(`/environments/${ENVIRONMENT_ID}/hosts`))
           return { status: 200, body: { hosts: [{ purgePending: false }] } };
+        if (path.endsWith(`/environments/${ENVIRONMENT_ID}/profile-records`))
+          return { status: 404, body: {} };
         if (path.endsWith("/move-acceptances"))
           return { status: 201, body: { acceptanceId: ACCEPTANCE_ID } };
         throw new Error(
@@ -497,6 +499,32 @@ describe("<MoveSheet />", () => {
     expect(differs.textContent).toContain("PAGER: value differs");
     // The other sections keep the `label · detail` form.
     expect(movesRowTexts()).toEqual(["EDITOR · variable"]);
+  });
+
+  it("shows a live provider key with its Personal difference detail", async () => {
+    mount({
+      plans: [
+        plan("hash-live-provider-key", {
+          differsMasked: [
+            describedRow(
+              "secret",
+              "OPENROUTER_API_KEY",
+              "OpenRouter API key",
+              "Studio Mac switches to Personal's key.",
+            ),
+          ],
+        }),
+      ],
+    });
+    await settle();
+    toggleDetails();
+
+    const differs = screen.getByTestId("move-sheet-differsMasked");
+    expect(differs.textContent).toContain(
+      "OpenRouter API key: Studio Mac switches to Personal's key.",
+    );
+    expect(differs.textContent).not.toContain("OPENROUTER_API_KEY");
+    expect(movesRowTexts()).toEqual([]);
   });
 
   it("draws Already in Personal only when it has rows", async () => {
@@ -900,6 +928,12 @@ describe("<MoveSheet />", () => {
         }
         if (url.pathname.endsWith(`/environments/${ENVIRONMENT_ID}/secrets`))
           return { status: 200, body: { secrets: [], removed: [] } };
+        if (
+          url.pathname.endsWith(
+            `/environments/${ENVIRONMENT_ID}/profile-records`,
+          )
+        )
+          return { status: 404, body: {} };
         if (url.pathname.endsWith(`/environments/${ENVIRONMENT_ID}/hosts`))
           return { status: 200, body: { hosts: [{ purgePending: false }] } };
         if (url.pathname.endsWith("/move-acceptances"))
@@ -952,6 +986,8 @@ describe("<MoveSheet />", () => {
         const path = new URL(request.url).pathname;
         if (path.endsWith(`/environments/${ENVIRONMENT_ID}/hosts`))
           return { status: 200, body: { hosts: [{ purgePending: false }] } };
+        if (path.endsWith(`/environments/${ENVIRONMENT_ID}/profile-records`))
+          return { status: 404, body: {} };
         if (path.endsWith("/move-acceptances")) {
           acceptanceRequested.resolve();
           return acceptanceAnswer.promise;
@@ -1004,6 +1040,8 @@ describe("<MoveSheet />", () => {
         const path = new URL(request.url).pathname;
         if (path.endsWith(`/environments/${ENVIRONMENT_ID}/hosts`))
           return { status: 200, body: { hosts: [{ purgePending: false }] } };
+        if (path.endsWith(`/environments/${ENVIRONMENT_ID}/profile-records`))
+          return { status: 404, body: {} };
         if (path.endsWith("/move-acceptances")) {
           acceptanceCalls += 1;
           return acceptanceCalls === 1

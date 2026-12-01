@@ -685,6 +685,20 @@ describe("<MoveProgressDialog />", () => {
       ).toBe("45 of 45 items applied");
     });
 
+    it("uses the accepted move count instead of pre-existing Personal status items", async () => {
+      const status = movedStatusOf(itemStatusesOf(9, 9));
+      mount({
+        ...status,
+        move: { ...MOVE_ATTEMPT, state: "done", movedItemCount: 2 },
+      });
+      openDialog();
+      await settle();
+
+      expect(
+        screen.getByTestId("move-progress-dialog-done-count").textContent,
+      ).toBe("2 of 2 items applied");
+    });
+
     it.each([
       ["a computer with no items", movedStatusOf([])],
       ["an upload still pending", movedStatusWithPendingUpload()],

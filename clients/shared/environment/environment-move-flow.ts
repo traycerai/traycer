@@ -28,6 +28,7 @@ export interface EnvironmentMoveAcceptance {
   readonly planHash: string;
   readonly keyChoices: readonly EnvironmentMoveStaysChoice[];
   readonly personal: EnvironmentMovePersonal;
+  readonly providerKeysInUse?: EnvironmentMoveStageRequest["providerKeysInUse"];
 }
 
 /** `plan_changed`: the computer staged a list other than the one read, so nothing was accepted. */
@@ -89,6 +90,9 @@ export async function runEnvironmentMove(
       target: accepted.target,
       keyChoices: [...accepted.keyChoices],
       personal: accepted.personal,
+      ...(accepted.providerKeysInUse === undefined
+        ? {}
+        : { providerKeysInUse: accepted.providerKeysInUse }),
     });
     if (!cloud.onOriginSignIn()) return SIGN_IN_CHANGED;
     if (!stagedAsAccepted(staged, accepted)) return { kind: "plan_changed" };

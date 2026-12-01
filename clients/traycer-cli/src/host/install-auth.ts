@@ -32,7 +32,7 @@ import { cliCredentialsPath, hostEnrollmentRecordPath } from "../store/paths";
 import type { Environment } from "../runner/environment";
 import {
   AUTHN_UNREACHABLE_MESSAGE,
-  HOST_OWNERSHIP_UNCONFIRMED_MESSAGE,
+  ownershipUnconfirmedCliError,
   signedOutCliError,
   storedCredentialRejectedCliError,
   UNWORDED_MINT_REFUSAL_MESSAGE,
@@ -614,16 +614,6 @@ async function attendedTeamInstallAfterSignIn(
         exitCode: 1,
       });
   }
-}
-
-/** Whose this computer is was not confirmed: the team transfer's line. */
-function ownershipUnconfirmedCliError(): CliError {
-  return cliError({
-    code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
-    message: HOST_OWNERSHIP_UNCONFIRMED_MESSAGE,
-    details: null,
-    exitCode: 1,
-  });
 }
 
 /** authn refused the team install-token mint; nothing it sent is printed. */

@@ -125,7 +125,7 @@ function MoveSheetBody(props: {
   // The computer draws the sheet against what this app read of Personal, on
   // the person's own sign-in; the plan waits for that read.
   const personalRead = usePersonalForMoveQuery(supported === true);
-  const personalItems = personalRead.data ?? null;
+  const comparison = personalRead.data ?? { personal: null };
   const rerun = useMoveRerun(client, target.hostId);
   const plan = useHostQuery<HostRpcRegistry, "environment.move.plan">({
     cacheKeyIdentity: rerun.planKey,
@@ -133,7 +133,7 @@ function MoveSheetBody(props: {
     method: "environment.move.plan",
     params: {
       target: { kind: "personal", environmentId: personal.environmentId ?? "" },
-      personal: personalItems,
+      ...comparison,
     },
     options: {
       enabled:
@@ -182,7 +182,7 @@ function MoveSheetBody(props: {
         target: { kind: "personal", environmentId },
         planHash: data.planHash,
         keyChoices: moveKeyChoices(data, choices),
-        personal: personalItems,
+        ...comparison,
       },
       {
         onSuccess: (result) => {
