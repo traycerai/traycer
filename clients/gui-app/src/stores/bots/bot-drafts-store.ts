@@ -1223,7 +1223,8 @@ export const useBotDraftsStore = create<BotDraftsState>()(
 // what each box says about them; its next keystroke writes nothing the clear
 // removed. A change begun before it (a send's failure offered back, a file
 // picked) does nothing, as after a retirement. A read of the stored drafts
-// still in flight reads drafts the clear removed: it ends as a read of none.
+// still in flight comes to nothing and starts again, so it reads what the
+// clear left: drafts written after it, never one from before.
 if (draftsServedByMainProcess()) {
   preferenceStorage.subscribe(BOT_BOX_DRAFTS_ROUTE_KEY, (notice) => {
     if (notice !== "reset") return;
@@ -1240,9 +1241,9 @@ if (draftsServedByMainProcess()) {
       boxesReading: {},
       boxDrops: {},
       generation: state.generation + 1,
-      ownDraftsRead: readInFlight || state.ownDraftsRead,
     }));
-    botBoxDraftsCleared(readInFlight);
+    botBoxDraftsCleared();
+    if (readInFlight) void useBotDraftsStore.persist.rehydrate();
   });
 }
 

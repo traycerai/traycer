@@ -1882,8 +1882,7 @@ function emptyForClear(revision: number): void {
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
   if (emptied.length === 0) return;
   applyWorktreeStagingWrite(captureAccountWriteLifetime(), (staging) => {
-    for (const draftId of emptied)
-      staging.clearForAllHosts({ surface: "landing", hostId: null, draftId });
+    staging.releaseLandingDrafts(emptied);
   });
 }
 

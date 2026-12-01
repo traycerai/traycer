@@ -1031,6 +1031,53 @@ describe("Clear local app state", () => {
     expect(useSettingsStore.getState().theme).toBe("system");
   });
 
+  it("reads a bot box written after a clear when the window's read began before it and its retry snapshot tells it of the clear", async () => {
+    const main = await launchMain();
+    const late = await openDraftWindowLateAttach(main, "w2", (bridge) => {
+      bridge.holdCleared = true;
+    });
+    const { botBoxDraftsKey } = await import("@/lib/persist");
+    const bots = late.window.bots.useBotDraftsStore;
+    bots.persist.setOptions({ name: botBoxDraftsKey(ACCOUNT_A) });
+    void bots.persist.rehydrate();
+    const { revision } = await main.service.clear({ requestId: "clear" });
+    await main.service.setItem({
+      requestId: "sibling-box-after-the-clear",
+      id: { key: "traycer-gui-app:bot-box-drafts-by-account", accountId: null },
+      clearRevision: revision,
+      edit: {
+        version: 1,
+        fields: [],
+        operation: {
+          kind: "bot-box-write",
+          account: ACCOUNT_A,
+          forgetBots: [],
+          boxes: [
+            {
+              botId: BOT,
+              key: ANCHOR,
+              next: JSON.stringify({
+                text: "written after the clear",
+                content: null,
+                seedId: 0,
+                replyTo: null,
+              }),
+              when: { kind: "always" },
+            },
+          ],
+        },
+      },
+    });
+
+    await late.attach();
+    await vi.waitFor(() => {
+      expect(bots.getState().ownDraftsRead).toBe(true);
+    });
+    expect(bots.getState().threadBoxes[BOT]?.[ANCHOR]?.text).toBe(
+      "written after the clear",
+    );
+  });
+
   it("drops what a window held through a clear its retry snapshot tells it of first, and applies that clear once", async () => {
     await typeThroughClearBeforeAttach("snapshot first");
   });

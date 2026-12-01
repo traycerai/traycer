@@ -656,6 +656,12 @@ interface WorktreeIntentStagingStore {
    */
   readonly clearForAllHosts: (key: WorktreeStagingKey) => void;
   /**
+   * The landing drafts a clear emptied: each one's slots go on every host,
+   * from main's record too, even where this window's copy holds none of them
+   * yet (a write whose notice has not reached it).
+   */
+  readonly releaseLandingDrafts: (draftIds: readonly string[]) => void;
+  /**
    * Drops staged entries that reference just-removed worktrees across every
    * staging slot BELONGING TO `hostId`. Staged picks are deliberately never
    * re-validated by the seeding tiers ("a folder the user already touched is
@@ -1871,6 +1877,38 @@ export const useWorktreeIntentStagingStore =
               )
             )
               set((state) => clearStagingSlots(state, ids(state)));
+          },
+          releaseLandingDrafts: (draftIds) => {
+            for (const draftId of draftIds) {
+              const identity = hostAgnosticStagingId(
+                worktreeStagingKeyString({
+                  surface: "landing",
+                  hostId: null,
+                  draftId,
+                }),
+              );
+              const operation: StagingOperation = {
+                kind: "staging-clear-hosts",
+                identity,
+              };
+              const state = get();
+              const applied = applyToCopy(stagingContentsOf(state), operation);
+              const slots = [
+                ...Object.keys(state.intentByKey),
+                ...Object.keys(state.suspendedWorkspacePathsByKey),
+                ...Object.keys(state.consumedForDispatchByKey),
+              ].filter((id) => hostAgnosticStagingId(id) === identity);
+              writeStagingOperation(
+                operation,
+                () => {
+                  set({
+                    ...(applied === null ? {} : applied.contents),
+                    ...clearStagingSlots(state, slots),
+                  });
+                },
+                null,
+              );
+            }
           },
           purgeRemovedWorktreeIntents: (hostId, removed) => {
             stageOperation(

@@ -225,14 +225,11 @@ export function createBotBoxDraftStorage(
  * written from before it lands, a read still in flight hands over nothing,
  * and the next write compares with nothing stored. The clear also deleted
  * the images those boxes named, so no image is taken as stored by its bytes:
- * the same bytes pasted again are stored again. A read the clear overtook
- * (`readInFlight`) ends as a read of no drafts, so what is typed next is
- * written.
+ * the same bytes pasted again are stored again.
  */
-export function botBoxDraftsCleared(readInFlight: boolean): void {
+export function botBoxDraftsCleared(): void {
   dropWrites();
   writer.readGeneration += 1;
-  if (readInFlight && !writer.stopped) writer.read = true;
   writer.lastThreadBoxes = null;
   writer.baseline = {};
   writer.hashByInline = new Map();

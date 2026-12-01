@@ -479,6 +479,78 @@ describe("installed desktop account consumers", () => {
     },
   );
 
+  it("removes a cleared draft's staging from main that another window wrote after the clear, whose notice has not reached this window", async () => {
+    let deliverGapWrite = (): void => {
+      throw new Error("the gap write's notice was not held");
+    };
+    const subscribe = main.bridge.onChange.bind(main.bridge);
+    main.bridge.onChange = (listener) =>
+      subscribe((change) => {
+        if (change.kind === "record" && change.requestId === "gap-write") {
+          deliverGapWrite = () => listener(change);
+          return;
+        }
+        listener(change);
+      });
+    await openWithSavedPin(main);
+    const store = useLandingDraftStore;
+    const draftId = store.getState().createDraft(null);
+    try {
+      render(
+        <AccountPreferencesGate>
+          <div>installed</div>
+        </AccountPreferencesGate>,
+      );
+      await act(nextInstalled);
+      const sibling = main.openWindow("window-2");
+      main.bridge.holdCleared = true;
+      let revision = 0;
+      await act(async () => {
+        ({ revision } = await sibling.clear({ requestId: "clear-before-gap" }));
+        await nextInstalled();
+      });
+      await act(async () => {
+        await main.service.setItem({
+          requestId: "gap-write",
+          id: {
+            key: "traycer-gui-app:worktree-intent-staging",
+            accountId: ACCOUNT,
+          },
+          clearRevision: revision,
+          edit: {
+            version: 2,
+            fields: [],
+            operation: {
+              kind: "staging-merge",
+              slot: `landing:saved-host:${draftId}`,
+              onlyMissing: false,
+              entries: [
+                {
+                  kind: "local",
+                  workspacePath: "/repo/written-in-the-gap",
+                  repoIdentifier: null,
+                  isPrimary: true,
+                },
+              ],
+            },
+          },
+        });
+      });
+      expect(await stagedOnDisk(main)).toContain("/repo/written-in-the-gap");
+
+      act(() => main.bridge.releaseCleared());
+      expect(store.getState().drafts.some(({ id }) => id === draftId)).toBe(
+        false,
+      );
+      act(deliverGapWrite);
+      expect(await stagedOnDisk(main)).not.toContain(
+        "/repo/written-in-the-gap",
+      );
+    } finally {
+      cleanup();
+    }
+  });
+
   it("mirrors drafts to reachable hosts after desktop preferences fail to open", async () => {
     vi.spyOn(main.bridge, "open").mockRejectedValueOnce(
       new Error("desktop preferences unavailable"),
