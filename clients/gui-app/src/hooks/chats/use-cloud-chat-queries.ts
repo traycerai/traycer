@@ -403,7 +403,9 @@ export function useCloudChatRead(
         // store (an already-opened `Cache` handle survives its own deletion, and
         // the no-Cache-API fallback is not in `CacheStorage` at all), so a
         // module-level binding would go on serving the previous account's bytes.
-        cache: activeChatPartCache(),
+        cache: activeChatPartCache(
+          viewerUserId.length === 0 ? null : viewerUserId,
+        ),
         sha256Hex: webCryptoSha256Hex,
       });
     } catch (error) {

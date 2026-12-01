@@ -122,12 +122,6 @@ const MIGRATION_DEADLINE_MS = 15_000;
 // Bounded re-entry for superseded / mid-flight state changes (§6).
 const MIGRATION_MAX_ATTEMPTS = 3;
 
-/** See {@link FileTokenStore.currentCredentialRetirement}. */
-export interface CurrentCredentialRetirement {
-  readonly accountHash: string;
-  readonly receiptId: string | null;
-}
-
 export class FileTokenStore {
   private readonly store: ObservableCredentialsMutationStore;
   private readonly authnBaseUrl: string;
@@ -514,31 +508,6 @@ export class FileTokenStore {
         );
       }
       return observation.served;
-    });
-  }
-
-  /**
-   * The account the credentials file names now, and the latest retirement
-   * receipt for that account in the WAL read with it: a credential saved after
-   * a sign-out reads that sign-out's receipt here. `null` with no credential.
-   * Rejects when the file cannot be observed.
-   */
-  currentCredentialRetirement(): Promise<CurrentCredentialRetirement | null> {
-    return this.recoveryGate.then(async () => {
-      const observation = await this.store.observe(null);
-      if (
-        observation.kind === "unavailable" ||
-        observation.kind === "unresolved-absence"
-      ) {
-        throw new Error("credentials file is unavailable");
-      }
-      const served = observation.served;
-      if (served === null) return null;
-      const accountHash = credentialAccountHash(served.user.id);
-      const receipt = observation.accountRetirements?.find(
-        (retirement) => retirement.accountHash === accountHash,
-      );
-      return { accountHash, receiptId: receipt?.id ?? null };
     });
   }
 

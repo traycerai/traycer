@@ -219,7 +219,15 @@ import {
   useVerifiedProfileCacheStore,
 } from "@/stores/auth/verified-profile-cache-store";
 import { normalizeAvatarUrl } from "@/lib/avatar-url";
-import { moveAccountCacheOwner } from "@/lib/auth/account-cache-owner";
+import {
+  accountCacheLifetime,
+  expectRetirementReceipts,
+  whenAccountCacheLifetimesKnown,
+} from "@/lib/auth/account-cache-lifetime";
+import {
+  browserChatPartCacheStorage,
+  retireAccountChatParts,
+} from "@/lib/chats/cloud-chat-part-cache";
 import {
   Analytics,
   AnalyticsEvent,
@@ -845,6 +853,10 @@ export class AuthService
     readonly request: Promise<HostListResponse | null>;
   } | null = null;
   private currentProfile: AuthProfile | null = null;
+  // The last confirmed owner survives a temporary withdrawal of the live
+  // profile. Undefined means this service has yet to confirm an owner or
+  // complete a retirement.
+  private localCacheOwnerId: string | null | undefined = undefined;
   /**
    * The session main last projected as verified. While it names another
    * account than the credentials file, whose account authn has not confirmed
@@ -1093,6 +1105,8 @@ export class AuthService
   constructor(options: AuthServiceOptions) {
     this.runnerHost = options.runnerHost;
     this.tokenStore = new AuthTokenStore(options.runnerHost.tokenStore);
+    // Main retires accounts here, so account caches wait for its receipts.
+    if (this.tokenStore.retiresAccountsInMain) expectRetirementReceipts();
     // A host-only token is minted only with a sign-in authn has confirmed.
     options.runnerHost.hostTokens.bindSignIn((userId) =>
       this.currentProfile?.userId === userId ? this.cloudBearer() : null,
@@ -6133,9 +6147,20 @@ export class AuthService
   private cacheValidatedIdentity(user: AuthenticatedUser): void {
     void writeProvisionalSessionSnapshot(this.runnerHost.secureStorage, user);
     const profile = this.profileFromUser(user);
-    useVerifiedProfileCacheStore.getState().remember(profile.userId, {
-      avatarUrl: profile.avatarUrl ?? null,
-      displayName: profile.userName,
+    // Stamped with the lifetime it is written in, so a later receipt can
+    // tell it from what an earlier lifetime left.
+    whenAccountCacheLifetimesKnown(() => {
+      if (this.disposed || this.currentProfile?.userId !== profile.userId)
+        return;
+      const lifetime = accountCacheLifetime(profile.userId);
+      useVerifiedProfileCacheStore.getState().remember(
+        profile.userId,
+        {
+          avatarUrl: profile.avatarUrl ?? null,
+          displayName: profile.userName,
+        },
+        lifetime.kind === "account" ? lifetime.stamp : null,
+      );
     });
   }
 
@@ -6347,7 +6372,7 @@ export class AuthService
     this.setDeviceProgress(null);
     this.setLinkLoginProgress(null);
     this.refreshScheduler.stop();
-    if (cause === "retired" && nameRetirement) moveAccountCacheOwner(null);
+    if (cause === "retired" && nameRetirement) this.retireLocalAuthCache(null);
     // COMMIT BEFORE EMIT (see `applySignedIn`). `signOut()` announces the
     // null context synchronously and the runtime refreshes the directory
     // inside that announcement; a bearer still readable here would be sent on
@@ -6457,7 +6482,7 @@ export class AuthService
   ): void {
     const outgoingUserId = this.currentProfile?.userId ?? null;
     if (!this.disposed && profile !== null)
-      moveAccountCacheOwner(profile.userId);
+      this.retireLocalAuthCache(profile.userId);
     if ((profile?.userId ?? null) !== outgoingUserId) {
       if (
         !this.disposed &&
@@ -6478,8 +6503,7 @@ export class AuthService
    * retires them even when this window shows no session for it.
    */
   private retireDepartedCacheOwner(accountId: string): void {
-    if (useVerifiedProfileCacheStore.getState().cacheOwnerId === accountId)
-      moveAccountCacheOwner(null);
+    if (this.localCacheOwnerId === accountId) this.retireLocalAuthCache(null);
   }
 
   /** Main retired an account this window holds no session for. */
@@ -6491,6 +6515,21 @@ export class AuthService
     if (heldToken !== null && useAuthStore.getState().status !== "signed-out")
       return;
     this.retireDepartedCacheOwner(end.accountId);
+  }
+
+  private retireLocalAuthCache(currentUserId: string | null): void {
+    const previousUserId = this.localCacheOwnerId;
+    if (previousUserId === currentUserId) return;
+    this.localCacheOwnerId = currentUserId;
+    if (typeof previousUserId === "string")
+      useVerifiedProfileCacheStore.getState().forget(previousUserId);
+    // Retiring the account drops its stored parts and the renderer's handle
+    // together.
+    if (typeof previousUserId === "string" || currentUserId === null)
+      void retireAccountChatParts(
+        browserChatPartCacheStorage(),
+        previousUserId ?? null,
+      );
   }
 
   /**

@@ -3,6 +3,7 @@ import { persist } from "zustand/middleware";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import { installCrossWindowRehydrate } from "@/lib/persist/cross-window-rehydrate";
 import { appLogger, describeLogError } from "@/lib/logger";
+import { accountBucketHash } from "@traycer-clients/shared/auth/account-bucket-hash";
 
 const VERIFIED_PROFILE_CACHE_KEY = persistKey(STORE_KEYS.verifiedProfileCache);
 
@@ -15,15 +16,17 @@ export interface VerifiedProfile {
 interface VerifiedProfileCacheState {
   readonly profilesByUserId: Readonly<Record<string, VerifiedProfile>>;
   /**
-   * The account this device's account caches (these profiles and the
-   * published chat parts) were last kept for. `null` once its departure
-   * retired them; `undefined` before any account was confirmed here. Saved,
-   * so a departure seen after a restart still finds the owner.
+   * On the desktop, the account lifetime each entry was written in (see
+   * `account-cache-lifetime.ts`). An entry without one was written before
+   * this window knew it, and any receipt for its account ends it.
    */
-  readonly cacheOwnerId: string | null | undefined;
-  readonly remember: (userId: string, profile: VerifiedProfile) => void;
+  readonly lifetimesByUserId: Readonly<Record<string, string>>;
+  readonly remember: (
+    userId: string,
+    profile: VerifiedProfile,
+    lifetime: string | null,
+  ) => void;
   readonly forget: (userId: string) => void;
-  readonly setCacheOwner: (userId: string | null) => void;
 }
 
 /**
@@ -51,25 +54,33 @@ export const useVerifiedProfileCacheStore = create<VerifiedProfileCacheState>()(
   persist(
     (set) => ({
       profilesByUserId: {},
-      cacheOwnerId: undefined,
-      remember: (userId, profile) => {
+      lifetimesByUserId: {},
+      remember: (userId, profile, lifetime) => {
         bestEffort(() => {
-          set((state) => ({
-            profilesByUserId: { ...state.profilesByUserId, [userId]: profile },
-          }));
+          set((state) => {
+            const { [userId]: _previous, ...lifetimes } =
+              state.lifetimesByUserId;
+            return {
+              profilesByUserId: {
+                ...state.profilesByUserId,
+                [userId]: profile,
+              },
+              lifetimesByUserId:
+                lifetime === null
+                  ? lifetimes
+                  : { ...lifetimes, [userId]: lifetime },
+            };
+          });
         });
       },
       forget: (userId) => {
         bestEffort(() => {
           set((state) => {
             const { [userId]: _forgotten, ...rest } = state.profilesByUserId;
-            return { profilesByUserId: rest };
+            const { [userId]: _lifetime, ...lifetimes } =
+              state.lifetimesByUserId;
+            return { profilesByUserId: rest, lifetimesByUserId: lifetimes };
           });
-        });
-      },
-      setCacheOwner: (userId) => {
-        bestEffort(() => {
-          set({ cacheOwnerId: userId });
         });
       },
     }),
@@ -77,7 +88,7 @@ export const useVerifiedProfileCacheStore = create<VerifiedProfileCacheState>()(
       ...basePersistOptions(VERIFIED_PROFILE_CACHE_KEY),
       partialize: (state) => ({
         profilesByUserId: state.profilesByUserId,
-        cacheOwnerId: state.cacheOwnerId,
+        lifetimesByUserId: state.lifetimesByUserId,
       }),
     },
   ),
@@ -93,4 +104,24 @@ export function readVerifiedProfile(userId: string): VerifiedProfile | null {
   return Object.hasOwn(profilesByUserId, userId)
     ? profilesByUserId[userId]
     : null;
+}
+
+/**
+ * Main retired the account `accountHash` names, and `receipt` is its latest
+ * receipt: every entry for it written in an earlier lifetime goes. Read from
+ * storage first, so a write another window made is judged rather than lost.
+ */
+export async function forgetEndedProfiles(
+  accountHash: string,
+  receipt: string,
+): Promise<void> {
+  await useVerifiedProfileCacheStore.persist.rehydrate();
+  const state = useVerifiedProfileCacheStore.getState();
+  for (const userId of Object.keys(state.profilesByUserId)) {
+    if (
+      accountBucketHash(userId) === accountHash &&
+      state.lifetimesByUserId[userId] !== receipt
+    )
+      state.forget(userId);
+  }
 }

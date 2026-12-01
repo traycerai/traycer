@@ -22,7 +22,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCloudChatRead } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   browserChatPartCacheStorage,
-  clearChatPartCache,
+  retireAccountChatParts,
 } from "@/lib/chats/cloud-chat-part-cache";
 
 /**
@@ -119,7 +119,7 @@ describe("useCloudChatRead - head-keyed refresh", () => {
     // The part cache is a module singleton keyed purely by content digest, so
     // a stale entry from one test would silently change another test's
     // request count. Cleared both sides of every test for that reason.
-    await clearChatPartCache(browserChatPartCacheStorage());
+    await retireAccountChatParts(browserChatPartCacheStorage(), null);
   });
 
   it("re-resolves on a head EDGE, fetching only the tail shard a republish adds - the unchanged cohort's shard is served from the part cache", async () => {

@@ -1,30 +1,63 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as shared from "./main-owns-retirement.fixture";
 import { RunnerHostInvoke } from "../../../../../desktop/src/ipc-contracts/ipc-channels";
 import { DesktopAuthSession } from "../../../../../desktop/src/electron-main/auth/desktop-auth-session";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
+import { accountBucketHash } from "@traycer-clients/shared/auth/account-bucket-hash";
 import type {
   RendererAccountRetirement,
   RendererAccountRetirementStatus,
 } from "@traycer-clients/shared/auth/account-retirement";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 
-const PART_CACHE = "traycer-chat-parts-v1";
+const SHARED_PARTS = "traycer-chat-parts-v1";
 
-interface SavedAccountCaches {
-  readonly profiles: readonly string[];
-  readonly owner: unknown;
+function partsOf(accountId: string, lifetime: string): string {
+  return `${SHARED_PARTS}:${accountBucketHash(accountId)}:${lifetime}`;
 }
 
-function savedAccountCaches(): SavedAccountCaches {
+/** `CacheStorage` as the renderer sees it: named stores, listed and deleted. */
+class FakeCacheStorage {
+  readonly names = new Set<string>();
+  failDeletes = false;
+
+  open(name: string): Promise<{
+    match(): Promise<undefined>;
+    put(): Promise<void>;
+  }> {
+    this.names.add(name);
+    return Promise.resolve({
+      match: () => Promise.resolve(undefined),
+      put: () => Promise.resolve(),
+    });
+  }
+
+  keys(): Promise<readonly string[]> {
+    return Promise.resolve([...this.names]);
+  }
+
+  delete(name: string): Promise<boolean> {
+    if (this.failDeletes) return Promise.reject(new Error("storage refused"));
+    return Promise.resolve(this.names.delete(name));
+  }
+}
+
+interface SavedProfiles {
+  readonly profiles: readonly string[];
+  readonly lifetimes: unknown;
+}
+
+function savedProfiles(): SavedProfiles {
   const raw = localStorage.getItem(persistKey(STORE_KEYS.verifiedProfileCache));
   const parsed: unknown = raw === null ? null : JSON.parse(raw);
   const state = isFieldRecord(parsed) ? parsed.state : null;
-  if (!isFieldRecord(state)) return { profiles: [], owner: undefined };
-  const profiles = isFieldRecord(state.profilesByUserId)
-    ? Object.keys(state.profilesByUserId).sort()
-    : [];
-  return { profiles, owner: state.cacheOwnerId };
+  if (!isFieldRecord(state)) return { profiles: [], lifetimes: undefined };
+  return {
+    profiles: isFieldRecord(state.profilesByUserId)
+      ? Object.keys(state.profilesByUserId).sort()
+      : [],
+    lifetimes: state.lifetimesByUserId,
+  };
 }
 
 function installReceiptLocks(): () => void {
@@ -49,24 +82,28 @@ function installReceiptLocks(): () => void {
   };
 }
 
-interface Relaunch {
+type Statuses = readonly RendererAccountRetirementStatus[] | null;
+
+interface Launch {
   readonly window: shared.OpenedWindow;
-  readonly receipts: () => Promise<
-    readonly RendererAccountRetirementStatus[] | null
-  >;
+  readonly receipts: () => Promise<Statuses>;
+  /** The receipt ids this window acknowledged to main. */
+  readonly acknowledgedIds: readonly string[];
   close(): void;
 }
 
 /**
- * The app starting again on main's records: a fresh main session, the
- * production receipt IPC, and one window reading receipts through it.
- * `hold` keeps that window's receipt reads unanswered until it resolves.
+ * The app starting on main's records: a main session, the production receipt
+ * IPC, and one window reading receipts through it. `late` answers that
+ * window's first read when it resolves, with what it resolves to: a window
+ * whose read was answered before other windows moved on.
  */
-async function relaunch(
+async function launch(
   pair: shared.Pair,
   session: DesktopAuthSession,
-  hold: Promise<void> | null,
-): Promise<Relaunch> {
+  name: string,
+  late: Promise<Statuses> | null,
+): Promise<Launch> {
   const bus = shared.createBus(session);
   const captured =
     Promise.withResolvers<
@@ -83,19 +120,24 @@ async function relaunch(
   });
   const invoke = await captured.promise;
   const receipts = async () =>
-    (await invoke(RunnerHostInvoke.authSessionReadAccountRetirements)) as
-      | readonly RendererAccountRetirementStatus[]
-      | null;
+    (await invoke(
+      RunnerHostInvoke.authSessionReadAccountRetirements,
+    )) as Statuses;
+  let first = late;
+  const acknowledgedIds: string[] = [];
   const restoreLocks = installReceiptLocks();
   const auth = {
     ...bus.api(),
     readAccountRetirements: async () => {
-      if (hold !== null) await hold;
-      return receipts();
+      if (first === null) return receipts();
+      const answer = await first;
+      first = null;
+      return answer;
     },
     acknowledgeAccountRetirements: async (
       values: readonly RendererAccountRetirement[],
     ) => {
+      acknowledgedIds.push(...values.map((value) => value.id));
       await invoke(
         RunnerHostInvoke.authSessionAcknowledgeAccountRetirements,
         values,
@@ -104,12 +146,13 @@ async function relaunch(
   };
   const window = await shared.openWindow(
     pair.host,
-    pair.main.openWindow("relaunched"),
+    pair.main.openWindow(name),
     auth,
   );
   return {
     window,
     receipts,
+    acknowledgedIds,
     close: () => {
       window.unmount();
       stop();
@@ -118,113 +161,143 @@ async function relaunch(
   };
 }
 
-async function quitAndSignOutA(pair: shared.Pair) {
-  pair.first.unmount();
-  pair.second.unmount();
-  const cli = await shared.openFileStore(pair.file.environment, false);
-  await cli.delete();
-  return cli;
+function sessionOn(token: string, profile: typeof shared.PROFILE_A) {
+  const session = new DesktopAuthSession();
+  session.set(shared.signedInSnapshot(token, profile));
+  return session;
 }
 
-async function settled(launch: Relaunch): Promise<void> {
+async function acknowledged(running: Launch): Promise<void> {
   await vi.waitFor(async () => {
-    const statuses = await launch.receipts();
+    const statuses = await running.receipts();
     expect(statuses).not.toBeNull();
     expect(statuses?.every((status) => !status.pending)).toBe(true);
   });
 }
 
+/**
+ * A desktop session on A that cached A's profile and parts, then a quit and
+ * the CLI's sign-out of A, as the next launch finds them.
+ */
+async function quitAfterCachingA(storage: FakeCacheStorage) {
+  const pair = await shared.bootOnA();
+  pair.first.unmount();
+  pair.second.unmount();
+  // As main does at startup: it reads the WAL before answering receipts.
+  await pair.main.service.observeAccountRetirements(
+    await pair.file.store.readAccountRetirements(),
+  );
+  const first = await launch(
+    pair,
+    sessionOn("account-a-token", shared.PROFILE_A),
+    "first-launch",
+    null,
+  );
+  await vi.waitFor(async () => {
+    expect(await first.receipts()).toEqual([]);
+  });
+  expect(savedProfiles().profiles).toEqual(["user-1"]);
+  await storage.open(partsOf("user-1", "none"));
+  await storage.open(SHARED_PARTS);
+  first.close();
+  const cli = await shared.openFileStore(pair.file.environment, false);
+  await cli.delete();
+  return { pair, cli };
+}
+
 describe("account caches follow main's retirement receipts", () => {
   shared.setupMainRetirementSuite();
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
 
   it(
     "retires A's caches on the next launch after the CLI signed A out while the app was closed",
     async () => {
-      const deleteBrowserCache = vi.fn<(name: string) => Promise<boolean>>(() =>
-        Promise.resolve(true),
-      );
-      vi.stubGlobal("caches", { delete: deleteBrowserCache, open: vi.fn() });
-      const pair = await shared.bootOnA();
-      await vi.waitFor(() => {
-        expect(savedAccountCaches()).toEqual({
-          profiles: ["user-1"],
-          owner: "user-1",
-        });
-      });
-      const cli = await quitAndSignOutA(pair);
+      const storage = new FakeCacheStorage();
+      vi.stubGlobal("caches", storage);
+      const { pair, cli } = await quitAfterCachingA(storage);
       await pair.main.service.observeAccountRetirements(
         await cli.readAccountRetirements(),
       );
-      expect(deleteBrowserCache).not.toHaveBeenCalled();
 
-      const launch = await relaunch(pair, new DesktopAuthSession(), null);
+      const next = await launch(
+        pair,
+        new DesktopAuthSession(),
+        "next-launch",
+        null,
+      );
       try {
-        await settled(launch);
-        expect(savedAccountCaches()).toEqual({ profiles: [], owner: null });
-        expect(deleteBrowserCache).toHaveBeenCalledWith(PART_CACHE);
+        await acknowledged(next);
+        expect(savedProfiles().profiles).toEqual([]);
+        expect([...storage.names]).toEqual([]);
       } finally {
-        launch.close();
-        vi.unstubAllGlobals();
+        next.close();
       }
     },
     shared.TEST_TIMEOUT_MS,
   );
 
   it(
-    "keeps A's caches when A signed in again after the receipt",
+    "retires what A cached before its sign-out when A signed in again before the next launch, and keeps what A caches after",
     async () => {
-      const deleteBrowserCache = vi.fn<(name: string) => Promise<boolean>>(() =>
-        Promise.resolve(true),
-      );
-      vi.stubGlobal("caches", { delete: deleteBrowserCache, open: vi.fn() });
-      const pair = await shared.bootOnA();
-      await vi.waitFor(() => {
-        expect(savedAccountCaches().owner).toBe("user-1");
-      });
-      const cli = await quitAndSignOutA(pair);
+      const storage = new FakeCacheStorage();
+      vi.stubGlobal("caches", storage);
+      const { pair, cli } = await quitAfterCachingA(storage);
       await cli.signIn(
         { token: "account-a2-token", refreshToken: "account-a2-refresh" },
         shared.ACCOUNT_A,
       );
-      await pair.main.service.observeAccountRetirements(
-        await cli.readAccountRetirements(),
-      );
-      const session = new DesktopAuthSession();
-      session.set(
-        shared.signedInSnapshot("account-a2-token", shared.PROFILE_A),
-      );
+      const walReceipts = await cli.readAccountRetirements();
+      await pair.main.service.observeAccountRetirements(walReceipts);
+      const receipt = walReceipts[0].id;
 
-      const launch = await relaunch(pair, session, null);
+      const next = await launch(
+        pair,
+        sessionOn("account-a2-token", shared.PROFILE_A),
+        "next-launch",
+        null,
+      );
       try {
-        await settled(launch);
+        await acknowledged(next);
+        // A's validation in its new lifetime caches A again, stamped with
+        // the receipt it follows; nothing from before the sign-out is left.
         await vi.waitFor(() => {
-          expect(shared.windowFace(launch.window).userId).toBe("user-1");
+          expect(savedProfiles()).toEqual({
+            profiles: ["user-1"],
+            lifetimes: { "user-1": receipt },
+          });
         });
-        expect(savedAccountCaches()).toEqual({
-          profiles: ["user-1"],
-          owner: "user-1",
-        });
-        expect(deleteBrowserCache).not.toHaveBeenCalled();
+        expect([...storage.names]).toEqual([]);
+
+        await storage.open(partsOf("user-1", receipt));
+        const again = await launch(
+          pair,
+          sessionOn("account-a2-token", shared.PROFILE_A),
+          "after-that",
+          null,
+        );
+        try {
+          await acknowledged(again);
+          expect([...storage.names]).toEqual([partsOf("user-1", receipt)]);
+          expect(savedProfiles().profiles).toEqual(["user-1"]);
+        } finally {
+          again.close();
+        }
       } finally {
-        launch.close();
-        vi.unstubAllGlobals();
+        next.close();
       }
     },
     shared.TEST_TIMEOUT_MS,
   );
 
   it(
-    "leaves B's caches when A's receipt arrives after B was adopted",
+    "leaves B's caches when a window reads A's receipt after B cached",
     async () => {
-      const deleteBrowserCache = vi.fn<(name: string) => Promise<boolean>>(() =>
-        Promise.resolve(true),
-      );
-      vi.stubGlobal("caches", { delete: deleteBrowserCache, open: vi.fn() });
-      const pair = await shared.bootOnA();
-      await vi.waitFor(() => {
-        expect(savedAccountCaches().owner).toBe("user-1");
-      });
-      const cli = await quitAndSignOutA(pair);
+      const storage = new FakeCacheStorage();
+      vi.stubGlobal("caches", storage);
+      const { pair, cli } = await quitAfterCachingA(storage);
       await cli.signIn(
         { token: "account-b-token", refreshToken: "account-b-refresh" },
         shared.ACCOUNT_B,
@@ -232,32 +305,65 @@ describe("account caches follow main's retirement receipts", () => {
       await pair.main.service.observeAccountRetirements(
         await cli.readAccountRetirements(),
       );
-      const session = new DesktopAuthSession();
-      session.set(shared.signedInSnapshot("account-b-token", shared.PROFILE_B));
-      const late = Promise.withResolvers<void>();
+      const onB = sessionOn("account-b-token", shared.PROFILE_B);
+      const late = Promise.withResolvers<Statuses>();
+      const behind = await launch(pair, onB, "behind", late.promise);
+      const stale = await behind.receipts();
+      const current = await launch(pair, onB, "on-b", null);
+      try {
+        await acknowledged(current);
+        await vi.waitFor(() => {
+          expect(savedProfiles().profiles).toEqual(["user-2"]);
+        });
+        await storage.open(partsOf("user-2", "none"));
 
-      const launch = await relaunch(pair, session, late.promise);
+        // The window behind still reads A's receipt as pending.
+        late.resolve(stale);
+        await vi.waitFor(() => {
+          expect(behind.acknowledgedIds).toEqual(
+            stale?.map((status) => status.id),
+          );
+        });
+        expect([...storage.names]).toEqual([partsOf("user-2", "none")]);
+        expect(savedProfiles().profiles).toEqual(["user-2"]);
+      } finally {
+        behind.close();
+        current.close();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "keeps the receipt until A's parts are deleted, and deletes them on a later read",
+    async () => {
+      const storage = new FakeCacheStorage();
+      vi.stubGlobal("caches", storage);
+      const { pair, cli } = await quitAfterCachingA(storage);
+      await pair.main.service.observeAccountRetirements(
+        await cli.readAccountRetirements(),
+      );
+      storage.failDeletes = true;
+
+      const next = await launch(
+        pair,
+        new DesktopAuthSession(),
+        "next-launch",
+        null,
+      );
       try {
         await vi.waitFor(() => {
-          expect(shared.windowFace(launch.window).userId).toBe("user-2");
-          expect(savedAccountCaches()).toEqual({
-            profiles: ["user-2"],
-            owner: "user-2",
-          });
+          expect(savedProfiles().profiles).toEqual([]);
         });
-        // Adopting B retired A's parts as the owner moved.
-        expect(deleteBrowserCache).toHaveBeenCalledTimes(1);
+        const held = await next.receipts();
+        expect(held?.map((status) => status.pending)).toEqual([true]);
+        expect(storage.names.has(partsOf("user-1", "none"))).toBe(true);
 
-        late.resolve();
-        await settled(launch);
-        expect(savedAccountCaches()).toEqual({
-          profiles: ["user-2"],
-          owner: "user-2",
-        });
-        expect(deleteBrowserCache).toHaveBeenCalledTimes(1);
+        storage.failDeletes = false;
+        await acknowledged(next);
+        expect([...storage.names]).toEqual([]);
       } finally {
-        launch.close();
-        vi.unstubAllGlobals();
+        next.close();
       }
     },
     shared.TEST_TIMEOUT_MS,

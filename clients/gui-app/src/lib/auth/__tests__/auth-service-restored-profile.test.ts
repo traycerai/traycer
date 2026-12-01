@@ -170,7 +170,7 @@ async function start(service: AuthService): Promise<void> {
 function rememberPicture(userId: string, avatarUrl: string | null): void {
   useVerifiedProfileCacheStore
     .getState()
-    .remember(userId, { avatarUrl, displayName: "Cached Name" });
+    .remember(userId, { avatarUrl, displayName: "Cached Name" }, null);
 }
 
 beforeEach(() => {
@@ -179,20 +179,14 @@ beforeEach(() => {
   mintAuthorizations = [];
   vi.stubGlobal("fetch", answerFromAuthn);
   useAuthStore.getState().setSignedOut();
-  useVerifiedProfileCacheStore.setState({
-    profilesByUserId: {},
-    cacheOwnerId: undefined,
-  });
+  useVerifiedProfileCacheStore.setState({ profilesByUserId: {} });
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
   while (trackedServices.length > 0) trackedServices.pop()?.dispose();
   useAuthStore.getState().setSignedOut();
-  useVerifiedProfileCacheStore.setState({
-    profilesByUserId: {},
-    cacheOwnerId: undefined,
-  });
+  useVerifiedProfileCacheStore.setState({ profilesByUserId: {} });
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });

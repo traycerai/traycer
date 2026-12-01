@@ -2,6 +2,9 @@ import {
   InMemoryChatPartCache,
   type ChatPartCache,
 } from "@traycer-clients/shared/cloud-chat/part-cache";
+import type { RendererAccountRetirement } from "@traycer-clients/shared/auth/account-retirement";
+import { accountBucketHash } from "@traycer-clients/shared/auth/account-bucket-hash";
+import { accountCacheLifetime } from "@/lib/auth/account-cache-lifetime";
 
 /**
  * The renderer's content-addressed store for published chat parts.
@@ -28,9 +31,19 @@ import {
  * the whole dedup - two accounts on one machine reading the same shared task
  * would hold two copies of every shard.
  *
- * What it does NOT survive is a deliberate sign-out: {@link clearChatPartCache}
+ * What it does NOT survive is a deliberate sign-out: {@link retireAccountChatParts}
  * exists for that, because "leave the account" reasonably means "leave the
  * content", and the cost of honoring it is a cold read next time.
+ *
+ * ## On the desktop, one store per account lifetime
+ *
+ * The desktop learns of a sign-out from main's retirement receipt, which can
+ * arrive after a restart, after the account signed in again, or in another
+ * window first. So there each account's parts live under a name that carries
+ * the receipt they were written after ({@link chatPartCacheName}). A sign-out
+ * moves the account to a new name, so its earlier bytes are never opened
+ * again, and {@link sweepRetiredChatParts} deletes only names a receipt has
+ * ended: never another account's, never the current lifetime's.
  */
 
 /**
@@ -47,6 +60,12 @@ export interface ChatPartCacheStorage {
   delete(name: string): Promise<boolean>;
 }
 
+/** What the desktop sweep needs: the names to judge and their removal. */
+export interface ChatPartCacheDirectory {
+  keys(): Promise<readonly string[]>;
+  delete(name: string): Promise<boolean>;
+}
+
 export interface ChatPartCacheStore {
   match(request: string): Promise<Response | undefined>;
   put(request: string, response: Response): Promise<void>;
@@ -58,6 +77,19 @@ export interface ChatPartCacheStore {
  * not a schema version: the entries have no schema, they are the bytes.
  */
 const PART_CACHE_NAME = "traycer-chat-parts-v1";
+
+/**
+ * The renderer's one adapter, built on first use, and the store name it
+ * opened (`null` for the in-memory fallback).
+ *
+ * Module-level rather than per-caller for the reason the adapter opens its Cache
+ * once: a p99 chat is ~165 concurrent gets and they should all reach the same
+ * store. Owned HERE, next to the clear, because the two are one mechanism -
+ * dropping the entries without dropping the handle that holds them clears
+ * nothing (see {@link retireAccountChatParts}).
+ */
+let activeCache: ChatPartCache | null = null;
+let activeName: string | null | undefined;
 
 /**
  * The Cache API keys on requests, so a digest is spelled as a URL under a
@@ -77,13 +109,14 @@ function requestFor(sha256: string): string {
  */
 export function createCacheApiChatPartCache(
   storage: ChatPartCacheStorage,
+  name: string,
 ): ChatPartCache {
   // Opened once and shared. `open` on an existing name is cheap, but a read
   // burst for a p99 chat is ~165 concurrent calls and there is no reason for
   // each to pay it.
   let opened: Promise<ChatPartCacheStore> | null = null;
   const cache = (): Promise<ChatPartCacheStore> => {
-    opened = opened ?? storage.open(PART_CACHE_NAME);
+    opened = opened ?? storage.open(name);
     return opened;
   };
 
@@ -119,22 +152,6 @@ export function createCacheApiChatPartCache(
 }
 
 /**
- * The store this renderer should use, or a session-scoped one when there is no
- * Cache API to use.
- *
- * The fallback is not a degradation to nothing: within one session a reader
- * that scrolls back into a chat still asks the host for no parts at all. What
- * it loses is the across-restart property, which is the interesting half.
- */
-export function resolveChatPartCache(
-  storage: ChatPartCacheStorage | undefined,
-): ChatPartCache {
-  return storage === undefined
-    ? new InMemoryChatPartCache()
-    : createCacheApiChatPartCache(storage);
-}
-
-/**
  * The `CacheStorage` this renderer actually has, or `undefined`.
  *
  * One spelling of the `typeof` probe, because there are now two callers with
@@ -145,36 +162,88 @@ export function resolveChatPartCache(
  * the clear has nothing to do.
  */
 export function browserChatPartCacheStorage():
-  | ChatPartCacheStorage
+  | (ChatPartCacheStorage & ChatPartCacheDirectory)
   | undefined {
   return typeof globalThis.caches === "undefined"
     ? undefined
     : globalThis.caches;
 }
 
-/**
- * The renderer's one store, built on first use.
- *
- * Module-level rather than per-caller for the reason the adapter opens its Cache
- * once: a p99 chat is ~165 concurrent gets and they should all reach the same
- * store. Owned HERE, next to the clear, because the two are one mechanism -
- * dropping the entries without dropping the handle that holds them clears
- * nothing (see {@link clearChatPartCache}).
- */
-let activeCache: ChatPartCache | null = null;
+const PARTITION_PREFIX = `${PART_CACHE_NAME}:`;
 
-export function activeChatPartCache(): ChatPartCache {
-  activeCache =
-    activeCache ?? resolveChatPartCache(browserChatPartCacheStorage());
-  return activeCache;
+/**
+ * The store `accountId`'s parts are read from and written to now. On the web
+ * one store serves the device. On the desktop it is the account's store for
+ * the lifetime since its latest sign-out; `null` until this window has read
+ * main's receipts, or with no account, and then nothing outlives the session.
+ */
+export function chatPartCacheName(accountId: string | null): string | null {
+  if (accountId === null) return null;
+  const lifetime = accountCacheLifetime(accountId);
+  switch (lifetime.kind) {
+    case "device":
+      return PART_CACHE_NAME;
+    case "unknown":
+      return null;
+    case "account":
+      return `${PARTITION_PREFIX}${lifetime.accountHash}:${lifetime.stamp}`;
+  }
+}
+
+function partitionOf(
+  name: string,
+): { readonly accountHash: string; readonly stamp: string } | null {
+  if (!name.startsWith(PARTITION_PREFIX)) return null;
+  const rest = name.slice(PARTITION_PREFIX.length);
+  const split = rest.indexOf(":");
+  if (split <= 0) return null;
+  return { accountHash: rest.slice(0, split), stamp: rest.slice(split + 1) };
 }
 
 /**
- * Drops every cached part, and the adapter holding them.
+ * Deletes every desktop store a receipt has ended: an account's stores from
+ * before its latest receipt, and the store shared before stores carried a
+ * lifetime. Rejects when a delete fails, so the caller keeps the receipt to
+ * retry; a store left behind is never opened again meanwhile.
+ */
+export async function sweepRetiredChatParts(
+  directory: ChatPartCacheDirectory | undefined,
+  receipts: readonly RendererAccountRetirement[],
+): Promise<void> {
+  if (directory === undefined) return;
+  const latest = new Map(
+    receipts.map((receipt) => [receipt.accountHash, receipt.id]),
+  );
+  const ended = (await directory.keys()).filter((name) => {
+    if (name === PART_CACHE_NAME) return true;
+    const partition = partitionOf(name);
+    if (partition === null) return false;
+    const receipt = latest.get(partition.accountHash);
+    return receipt !== undefined && partition.stamp !== receipt;
+  });
+  for (const name of ended) await dropStore(directory, name);
+}
+
+async function dropStore(
+  directory: ChatPartCacheDirectory,
+  name: string,
+): Promise<void> {
+  if (activeName === name) {
+    activeCache = null;
+    activeName = undefined;
+  }
+  await directory.delete(name);
+}
+
+/**
+ * Drops `accountId`'s cached parts, and the adapter holding them: the one
+ * shared store on the web (and for `null`), or every lifetime of the
+ * account's stores on the desktop. For a sign-out, and for an account that
+ * left this window without one (another account signed in). Never rejects.
  *
- * For sign-out. Deliberately a plain function rather than a method on the cache:
- * clearing is not something a reader ever does, and putting it on the interface
- * would invite one to.
+ * Deliberately a plain function rather than a method on the cache: clearing
+ * is not something a reader ever does, and putting it on the interface would
+ * invite one to.
  *
  * Both halves are load-bearing, and deleting the storage entry alone was neither
  * of them for two live cases. `CacheStorage.delete` unlinks a NAME: an adapter
@@ -184,18 +253,44 @@ export function activeChatPartCache(): ChatPartCache {
  * is the in-memory fallback, which `CacheStorage` never knew about, so the clear
  * was a no-op over the very environment the fallback exists for.
  *
- * Dropping the singleton covers both: the next read builds a fresh adapter over
- * a fresh cache. Ordered first, so an account's bytes stop being reachable even
+ * Dropping the adapter covers both: the next read builds a fresh one over a
+ * fresh cache. Ordered first, so an account's bytes stop being reachable even
  * if the storage delete then fails.
  */
-export async function clearChatPartCache(
-  storage: ChatPartCacheStorage | undefined,
+export async function retireAccountChatParts(
+  directory: ChatPartCacheDirectory | undefined,
+  accountId: string | null,
 ): Promise<void> {
-  activeCache = null;
-  if (storage === undefined) return;
+  const prefix =
+    accountId === null || accountCacheLifetime(accountId).kind === "device"
+      ? null
+      : `${PARTITION_PREFIX}${accountBucketHash(accountId)}:`;
+  const held = activeName ?? null;
+  if (prefix === null || held === null || held.startsWith(prefix)) {
+    activeCache = null;
+    activeName = undefined;
+  }
+  if (directory === undefined) return;
   try {
-    await storage.delete(PART_CACHE_NAME);
+    const names =
+      prefix === null
+        ? [PART_CACHE_NAME]
+        : (await directory.keys()).filter((name) => name.startsWith(prefix));
+    for (const name of names) await directory.delete(name);
   } catch {
     // Nothing a caller can do, and nothing that should fail a sign-out.
   }
+}
+
+/** The store for `accountId`'s reads now; see {@link chatPartCacheName}. */
+export function activeChatPartCache(accountId: string | null): ChatPartCache {
+  const name = chatPartCacheName(accountId);
+  if (activeCache !== null && activeName === name) return activeCache;
+  const storage = browserChatPartCacheStorage();
+  activeCache =
+    name === null || storage === undefined
+      ? new InMemoryChatPartCache()
+      : createCacheApiChatPartCache(storage, name);
+  activeName = name;
+  return activeCache;
 }

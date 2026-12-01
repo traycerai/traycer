@@ -1497,9 +1497,8 @@ export class DesktopStateService {
     };
   }
 
-  /** The ledger's receipts; the IPC adds whether each account came back. */
   async rendererAccountRetirements(): Promise<
-    readonly Omit<RendererAccountRetirementStatus, "returned">[] | null
+    readonly RendererAccountRetirementStatus[] | null
   > {
     await this.load();
     if (
