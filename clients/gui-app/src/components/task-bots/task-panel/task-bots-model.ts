@@ -6,7 +6,6 @@ import {
   censusOf,
   classifiableChat,
   classifyTaskChat,
-  isSettledBot,
   type TaskChatCensus,
   type TaskChatRole,
 } from "@/lib/bots-in-tasks";
@@ -58,12 +57,6 @@ export interface TaskBotSummary {
   readonly threads: ReadonlyArray<TaskThreadSummary>;
   /** The bot's archived threads that were used, which Restore brings back. */
   readonly archivedThreadIds: ReadonlyArray<string>;
-  /**
-   * Whether the bot may be offered what only a bot has, a new thread
-   * (`isSettledBot`): `false` while its role rests on a parent the task has
-   * not shown yet.
-   */
-  readonly settled: boolean;
 }
 
 export function taskChatRowOf(chat: ChatProjection): TaskChatRow {
@@ -211,7 +204,6 @@ export function summarizeTaskBots(input: {
       ),
       threads: threads.map((thread) => thread.summary),
       archivedThreadIds: archivedThreadIds.get(chat.id) ?? [],
-      settled: isSettledBot(bot, census),
     });
   }
   return summaries;

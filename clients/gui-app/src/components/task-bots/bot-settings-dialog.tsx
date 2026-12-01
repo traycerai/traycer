@@ -903,8 +903,8 @@ function useBotChatIds(botChatId: string): ReadonlyArray<string> {
 }
 
 /**
- * The task's active bots as `pick` reads them: {@link botsForPane} for every
- * bot, {@link settledBotsForPane} for those that may take a bot's duties.
+ * The task's active bots as `pick` orders them: {@link botsForPane} in the
+ * order they were added, {@link settledBotsForPane} newest first.
  */
 function useTaskBots(pick: typeof botsForPane): ReadonlyArray<ChatProjection> {
   const chats = useEpicStore((state) => state.chats);

@@ -404,11 +404,7 @@ function TaskCardView(props: {
           key={bot.chat.id}
           bot={bot}
           contact={bot.chat.id === contactChatId}
-          startsThreads={
-            bot.settled
-              ? botStartsThreads(bot.chat.hostId, props.sessionHostId)
-              : false
-          }
+          startsThreads={botStartsThreads(bot.chat.hostId, props.sessionHostId)}
           word={botStateWord(bot.state, bot.chat, readState, now)}
           // An action on a task that is not open waits for the task to open
           // and the bot's row to arrive, then runs on the session's own view

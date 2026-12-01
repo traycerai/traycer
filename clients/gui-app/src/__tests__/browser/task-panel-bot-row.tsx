@@ -95,14 +95,12 @@ const BOTS: ReadonlyArray<TaskBotSummary> = [
     state: { kind: "idle" },
     threads: [],
     archivedThreadIds: [],
-    settled: true,
   },
   {
     chat: botRow(WORKING_BOT_ID, "Build runner"),
     state: { kind: "working", agents: 3 },
     threads: [],
     archivedThreadIds: [],
-    settled: true,
   },
 ];
 

@@ -84,8 +84,8 @@ import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import {
   censusOf,
   classifiableChat,
-  classifyTaskChat,
   isSettledBot,
+  settledTaskChatRole,
   taskArtifactIds,
 } from "@/lib/bots-in-tasks";
 import {
@@ -946,10 +946,11 @@ function autoOpenCandidates(
     if (record.type !== "chat" || !Object.hasOwn(chats, record.id)) {
       return true;
     }
-    const chat = classifiableChat(chats[record.id]);
-    const role = classifyTaskChat(chat, census);
-    if (role === "bot") return isSettledBot(chat, census);
-    return role !== "thread" && role !== "agent";
+    const role = settledTaskChatRole(
+      classifiableChat(chats[record.id]),
+      census,
+    );
+    return role !== null && role !== "thread" && role !== "agent";
   });
 }
 
@@ -1053,8 +1054,7 @@ function isSettledBotChat(chatId: string, epicState: OpenEpicState): boolean {
     terminalAgentIds: epicState.tuiAgents.allIds,
     artifactIds: taskArtifactIds(epicState),
   });
-  const chat = classifiableChat(chats[chatId]);
-  return classifyTaskChat(chat, census) === "bot" && isSettledBot(chat, census);
+  return isSettledBot(classifiableChat(chats[chatId]), census);
 }
 
 /**

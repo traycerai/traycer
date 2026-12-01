@@ -10,8 +10,8 @@ import {
   classifiableChat,
   classifiableTerminalAgent,
   classifyTaskChat,
-  isSettledBot,
   settledBotsForPane,
+  settledTaskChatRole,
   type ClassifiableTaskChat,
   type TaskChatRole,
   type TaskChatSource,
@@ -55,13 +55,13 @@ const PARENT_ID: Record<TaskChatRoleCaseParent, string | null> = {
 
 const READING: Record<
   TaskChatRoleCaseRole,
-  { readonly role: TaskChatRole; readonly settled: boolean }
+  { readonly role: TaskChatRole; readonly settledRole: TaskChatRole | null }
 > = {
-  bot: { role: "bot", settled: true },
-  "unresolved-bot": { role: "bot", settled: false },
-  thread: { role: "thread", settled: false },
-  agent: { role: "agent", settled: false },
-  "artifact-chat": { role: "artifact-chat", settled: false },
+  bot: { role: "bot", settledRole: "bot" },
+  "unresolved-bot": { role: "bot", settledRole: null },
+  thread: { role: "thread", settledRole: "thread" },
+  agent: { role: "agent", settledRole: "agent" },
+  "artifact-chat": { role: "artifact-chat", settledRole: "artifact-chat" },
 };
 
 describe("classifyTaskChat", () => {
@@ -73,12 +73,26 @@ describe("classifyTaskChat", () => {
     });
     const reading = READING[shared.role];
     expect(classifyTaskChat(record, OPEN_TASK)).toBe(reading.role);
-    expect(isSettledBot(record, OPEN_TASK)).toBe(reading.settled);
+    expect(settledTaskChatRole(record, OPEN_TASK)).toBe(reading.settledRole);
   });
 
   it("reads a chat on a deleted artifact as the artifact's", () => {
     const record = chat({ chatKind: null, parentId: DELETED_ARTIFACT });
     expect(classifyTaskChat(record, OPEN_TASK)).toBe("artifact-chat");
+  });
+
+  it("with the artifacts known, reads a parent among them as an artifact even where a chat shares its id", () => {
+    const shared = censusOf({
+      chatIds: [PARENT_CHAT, LIVE_ARTIFACT],
+      terminalAgentIds: [PARENT_TUI],
+      artifactIds: [LIVE_ARTIFACT],
+    });
+    const record = chat({ chatKind: "agent", parentId: LIVE_ARTIFACT });
+    expect(classifyTaskChat(record, shared)).toBe("artifact-chat");
+    expect(
+      classifyTaskChat(record, { ...shared, artifactIds: null }),
+      "the closed card, which knows no artifacts, reads by the chats",
+    ).toBe("agent");
   });
 
   it.each([
@@ -103,7 +117,6 @@ describe("classifyTaskChat", () => {
       archivedAt: null,
     });
     expect(classifyTaskChat(row, OPEN_TASK)).toBe("terminal-agent");
-    expect(isSettledBot(row, OPEN_TASK)).toBe(false);
   });
 });
 
@@ -142,9 +155,8 @@ describe("bot panes", () => {
   });
   const records = [person, unresolved, archived, otherTask, child];
 
-  it("lists active bots in the order they were added, unresolved ones included", () => {
+  it("lists active bots in the order they were added, leaving out one resting on an unseen parent", () => {
     expect(botsForPane(records, OPEN_TASK).map((row) => row.id)).toEqual([
-      "unresolved",
       "person",
       "other-task",
     ]);

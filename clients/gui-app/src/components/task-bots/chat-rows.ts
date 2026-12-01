@@ -2,7 +2,7 @@ import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   censusOf,
   classifiableChat,
-  classifyTaskChat,
+  settledTaskChatRole,
   taskArtifactIds,
 } from "@/lib/bots-in-tasks";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
@@ -44,7 +44,7 @@ export function taskPanelChatList(
     terminalAgentIds: state.tuiAgents.allIds,
     artifactIds: taskArtifactIds(state),
   });
-  switch (classifyTaskChat(classifiableChat(chat), census)) {
+  switch (settledTaskChatRole(classifiableChat(chat), census)) {
     case "bot":
       return "bots";
     case "thread": {
@@ -56,6 +56,7 @@ export function taskPanelChatList(
     case "agent":
     case "terminal-agent":
     case "artifact-chat":
+    case null:
       return null;
   }
 }

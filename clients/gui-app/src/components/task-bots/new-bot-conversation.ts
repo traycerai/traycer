@@ -8,7 +8,7 @@ import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   censusOf,
   classifiableChat,
-  classifyTaskChat,
+  isSettledBot,
   taskArtifactIds,
 } from "@/lib/bots-in-tasks";
 import { isFreshBot } from "@/lib/bots-in-tasks/start-thread";
@@ -129,7 +129,7 @@ function unusedBotName(
   for (const id of state.chats.allIds) {
     const chat = state.chats.byId[id];
     if (id === chatId || chat.archivedAt !== null) continue;
-    if (classifyTaskChat(classifiableChat(chat), census) !== "bot") continue;
+    if (!isSettledBot(classifiableChat(chat), census)) continue;
     taken.add(chat.title.trim().toLowerCase());
   }
   if (!taken.has(name.toLowerCase())) return name;

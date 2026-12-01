@@ -5,7 +5,7 @@ import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   censusOf,
   classifiableChat,
-  classifyTaskChat,
+  settledTaskChatRole,
   type TaskChatRole,
 } from "@/lib/bots-in-tasks";
 import { useCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
@@ -17,7 +17,10 @@ import type { ChatMessage } from "@/stores/composer/chat-store";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 
-/** This task chat's role, or `null` when the task holds no such chat. */
+/**
+ * This task chat's role by `settledTaskChatRole`, or `null` when the task
+ * holds no such chat.
+ */
 function taskChatRoleOf(s: OpenEpicState, chatId: string): TaskChatRole | null {
   if (!Object.hasOwn(s.chats.byId, chatId)) return null;
   const chat = s.chats.byId[chatId];
@@ -40,7 +43,7 @@ function taskChatRoleOf(s: OpenEpicState, chatId: string): TaskChatRole | null {
         ? [parentId]
         : [],
   });
-  return classifyTaskChat(classifiableChat(chat), census);
+  return settledTaskChatRole(classifiableChat(chat), census);
 }
 
 /**

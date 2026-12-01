@@ -156,8 +156,7 @@ function readTaskChat(
     (census.chatIds.has(parentId) || census.terminalAgentIds.has(parentId));
   if (
     parentId !== null &&
-    !parentInTask &&
-    isArtifactParent(record, parentId, census)
+    isArtifactParent(record, parentId, parentInTask, census)
   ) {
     return settled("artifact-chat");
   }
@@ -167,14 +166,19 @@ function readTaskChat(
   return { role: "bot", parentUnresolved: true };
 }
 
-/** Whether a parent this task holds no chat or terminal agent under is an artifact. */
+/**
+ * Whether the parent is one of this task's artifacts: by the artifacts where
+ * they are known, whatever else holds the same id; else a parent this task
+ * holds no chat or terminal agent under, on a chat that states no kind.
+ */
 function isArtifactParent(
   record: ClassifiableTaskChat,
   parentId: string,
+  parentInTask: boolean,
   census: TaskChatCensus,
 ): boolean {
   if (census.artifactIds !== null) return census.artifactIds.has(parentId);
-  return record.chatKind === null;
+  return !parentInTask && record.chatKind === null;
 }
 
 /** Classify one row against the task's own ids ({@link readTaskChat}). */
@@ -186,17 +190,26 @@ export function classifyTaskChat(
 }
 
 /**
- * Whether a row is a bot that may be offered what only a bot has (a new
- * thread, the factory contact, a tab of its own when the task opens): a bot
- * whose role does not rest on a parent this task has not shown yet, which
- * may still turn out to be its own chat.
+ * The row's role, or `null` for a bot whose role rests on a parent this task
+ * has not shown yet, which may still turn out to be its own chat. What only a
+ * bot has (the Bots list and its count, Bot settings, a new thread, the
+ * factory contact, the conversation view, a tab of its own when the task
+ * opens) reads this, never {@link classifyTaskChat}.
  */
+export function settledTaskChatRole(
+  record: ClassifiableTaskChat,
+  census: TaskChatCensus,
+): TaskChatRole | null {
+  const reading = readTaskChat(record, census);
+  return reading.parentUnresolved ? null : reading.role;
+}
+
+/** Whether a row is a bot by {@link settledTaskChatRole}. */
 export function isSettledBot(
   record: ClassifiableTaskChat,
   census: TaskChatCensus,
 ): boolean {
-  const reading = readTaskChat(record, census);
-  return reading.role === "bot" && !reading.parentUnresolved;
+  return settledTaskChatRole(record, census) === "bot";
 }
 
 /**
@@ -233,16 +246,14 @@ function inOrderAdded(
   });
 }
 
-/** Active bot rows, in the order they were added to the task. */
+/** Active {@link isSettledBot} rows, in the order they were added to the task. */
 export function botsForPane(
   records: ReadonlyArray<ClassifiableTaskChat>,
   census: TaskChatCensus,
 ): ReadonlyArray<ClassifiableTaskChat> {
   return inOrderAdded(
     records.filter(
-      (record) =>
-        record.archivedAt === null &&
-        classifyTaskChat(record, census) === "bot",
+      (record) => record.archivedAt === null && isSettledBot(record, census),
     ),
   );
 }

@@ -426,7 +426,7 @@ function TaskBotRow(props: {
         >
           <Settings />
         </PanelIconButton>
-        {startsThreads && bot.settled ? (
+        {startsThreads ? (
           <TooltipWrapper
             label="New thread"
             side="top"
