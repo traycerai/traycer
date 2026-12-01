@@ -435,6 +435,41 @@ describe("task create --host", () => {
   });
 });
 
+describe("task create keyed local replay", () => {
+  it("returns the original endpoint error on a legacy keyed replay when the local host is gone", async () => {
+    endpointMock.mockResolvedValue({
+      hostId: "host-1",
+      websocketUrl: "ws://127.0.0.1:9/rpc",
+    });
+    await run({
+      host: null,
+      sandbox: false,
+      idempotencyKey: "local-1",
+    });
+    expect(
+      rpcMock.mock.calls.filter((entry) => entry[0] === "epic.create"),
+    ).toHaveLength(1);
+    const stopped = new CliError({
+      code: CLI_ERROR_CODES.HOST_NOT_RUNNING,
+      message: "traycer: host not running",
+      details: null,
+      exitCode: 1,
+    });
+    endpointMock.mockRejectedValue(stopped);
+    const error = await rejection(
+      run({
+        host: null,
+        sandbox: false,
+        idempotencyKey: "local-1",
+      }),
+    );
+    expect(error).toBe(stopped);
+    expect(
+      rpcMock.mock.calls.filter((entry) => entry[0] === "epic.create"),
+    ).toHaveLength(1);
+  });
+});
+
 describe("task create --sandbox", () => {
   it("bills the named team and passes the command's harness selection", async () => {
     planMock.mockResolvedValue(TEAM_PLAN);
