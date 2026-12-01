@@ -825,7 +825,7 @@ export function buildHostTokensBridge(): HostTokensBridgeSurface {
       ),
     signIn: (userId) =>
       readSyncNullableStringFor(RunnerHostSync.hostTokensSignIn, userId),
-    obtain: (userId, hostId, fresh, expectedEra, owner) =>
+    obtain: (userId, hostId, fresh, expectedEra, owner, replaces) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.hostTokensObtain,
         userId,
@@ -833,6 +833,7 @@ export function buildHostTokensBridge(): HostTokensBridgeSurface {
         fresh,
         expectedEra,
         owner,
+        replaces,
       ) as Promise<HostTokenObtainReply>,
     renew: (userId, hostIds, expectedEra) =>
       ipcRenderer.invoke(

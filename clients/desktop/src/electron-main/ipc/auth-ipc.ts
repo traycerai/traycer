@@ -275,34 +275,53 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
       fresh: unknown,
       expectedEra: unknown,
       owner: unknown,
+      replaces: unknown,
     ): Promise<HostTokenObtainReply> => {
       assertString(userId, "hostTokensObtain.userId");
       assertString(hostId, "hostTokensObtain.hostId");
       assertBoolean(fresh, "hostTokensObtain.fresh");
       assertNumber(expectedEra, "hostTokensObtain.expectedEra");
+      // Absent from a caller that held nothing to replace.
+      const replacing = replaces === undefined ? null : replaces;
+      if (replacing !== null)
+        assertString(replacing, "hostTokensObtain.replaces");
       const asked = obtainOwnerOf(owner);
+      // A renewal (fresh, no owner) of a token main has since replaced, by
+      // its own renewal or another window's: the newer one is the answer, and
+      // nothing is minted again for a token no longer held.
+      const holding = tokens.current(userId, hostId);
+      const replacedBy =
+        fresh &&
+        asked === null &&
+        replacing !== null &&
+        holding !== null &&
+        holding.token !== replacing
+          ? holding
+          : null;
       // This ask's own: nothing else records under it.
       const mintOwner =
         asked === null ? null : { hostId, observed: asked.observed };
       let outcome: HostTokenMintOutcome;
       try {
         outcome =
-          tokens.era(userId) === expectedEra
-            ? await tokens.obtain(
-                userId,
-                hostId,
-                fresh,
-                mintOwner === null
-                  ? { signal: null, owner: null }
-                  : {
-                      signal: null,
-                      owner: mintOwner,
-                      // Main's own observation, read at the write.
-                      observedNow: () =>
-                        processReleasedHosts.currentInstance(hostId).observed,
-                    },
-              )
-            : { kind: "superseded" };
+          tokens.era(userId) !== expectedEra
+            ? { kind: "superseded" }
+            : replacedBy !== null
+              ? { kind: "ok", token: replacedBy }
+              : await tokens.obtain(
+                  userId,
+                  hostId,
+                  fresh,
+                  mintOwner === null
+                    ? { signal: null, owner: null }
+                    : {
+                        signal: null,
+                        owner: mintOwner,
+                        // Main's own observation, read at the write.
+                        observedNow: () =>
+                          processReleasedHosts.currentInstance(hostId).observed,
+                      },
+                );
       } catch (cause) {
         // A mint main's source failed and recorded as unavailable (a token it
         // could not save): the window is told what main recorded, so an

@@ -85,6 +85,8 @@ export interface HostTokensBridgeSurface {
   /**
    * `owner` is the host process the window asks for, as the window observes it
    * (`null`: none): main never joins asks for two different observed processes.
+   * `replaces` is the token the window held as it asked (`null`: none): a
+   * fresh ask with no owner for a token main has since replaced mints nothing.
    */
   obtain(
     userId: string,
@@ -92,6 +94,7 @@ export interface HostTokensBridgeSurface {
     fresh: boolean,
     expectedEra: number,
     owner: HostTokenObtainOwner | null,
+    replaces: string | null,
   ): Promise<HostTokenObtainReply>;
   renew(
     userId: string,
