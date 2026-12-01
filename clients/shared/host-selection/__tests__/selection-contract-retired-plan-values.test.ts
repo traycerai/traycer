@@ -67,6 +67,7 @@ describe("retired plan values at the selection contract's raw boundary", () => {
       hostId: "host-1",
       attemptId: "attempt-1",
       outcome: "confirmed-refusal",
+      absentParkId: null,
       transportKind: "remote-relay",
       at: 1_000,
     });

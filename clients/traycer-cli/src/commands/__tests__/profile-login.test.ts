@@ -8,6 +8,7 @@ import {
   type Mock,
 } from "vitest";
 import { providersListUpgradeV1010ToV1011 } from "@traycer/protocol/host/registry";
+import { HostMethodVersionUnsatisfiedError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
   providerCliStateSchema,
@@ -912,6 +913,75 @@ describe("profile add (create)", () => {
 });
 
 describe("profile login (existing)", () => {
+  it.each([5, 6])(
+    "sends only the listed start supported by host start 1.%s",
+    async (minor) => {
+      const provider = syncList({
+        profiles: accountRows(null, true),
+        codePaste: false,
+        selfOpensBrowser: false,
+        removedProfiles: [],
+      });
+      scenario.listEnvelope = providersListResponseSchema.parse({
+        providers: [provider],
+        native: null,
+        offersSignIns: true,
+        profileRecordsEnvironmentId: "listed-environment",
+      });
+      const handle = minor === 6 ? "prof_local_home" : "prof_work";
+      scenario.startAnswers = [startAnswer({ profileId: handle })];
+      scenario.awaitLogin = () =>
+        Promise.resolve(awaitResult({ state: signedInState([WORK_PROFILE]) }));
+      const dispatch = dispatchMock.getMockImplementation();
+      if (dispatch === undefined) throw new Error("missing fixture dispatch");
+      const sent = vi.fn();
+      dispatchMock.mockImplementation((method, request, options) => {
+        if (method === "providers.startLogin") {
+          const requirement = options.requiredHostMethodVersion;
+          if (requirement !== null && requirement.version.minor > minor)
+            return Promise.reject(
+              new HostMethodVersionUnsatisfiedError({
+                requirement,
+                negotiated: { major: 1, minor },
+                requestId: "fixture-start",
+                method,
+                hostId: "fixture-host",
+              }),
+            );
+          sent(request);
+        }
+        return dispatch(method, request, options);
+      });
+
+      await runLogin(
+        existing("prof_work"),
+        makeIo(false),
+        makeCtx(false, false),
+      );
+
+      expect(sent.mock.calls).toEqual([
+        [
+          {
+            providerId: "claude-code",
+            holderId: HOLDER_ID,
+            profileId: "prof_work",
+            createProfile: null,
+            target:
+              minor === 5
+                ? null
+                : {
+                    kind: "environment",
+                    environmentId: "listed-environment",
+                    profileId: "prof_work",
+                  },
+          },
+        ],
+      ]);
+      const [, awaited] = onlyCallTo("providers.awaitLogin");
+      expect(awaited).toEqual({ providerId: "claude-code", profileId: handle });
+    },
+  );
+
   it("passes a managed profile id through to start and await", async () => {
     scenario.listState = listState({
       ...NO_PROFILES,
