@@ -21,9 +21,10 @@ import {
   READY_TO_COMMIT_EVENT,
 } from "./browser-view-agent-focus";
 import type { BrowserViewAnnotationHost } from "./browser-view-annotation-host";
-import type {
-  BrowserViewChords,
-  BrowserViewKeyInput,
+import {
+  isBareModifierKey,
+  type BrowserViewChords,
+  type BrowserViewKeyInput,
 } from "./browser-view-chords";
 import type {
   BrowserViewEntry,
@@ -493,8 +494,11 @@ export class BrowserViewEntryFactory {
   /**
    * A key of the person's that the app page took for a guest that gets none.
    * The app runs its own chords there, so only the browser's are run here.
+   * A modifier alone takes nothing over: the dialog box the desktop shows on a
+   * takeover would get the rest of its chord.
    */
   handleHeldKey(entry: BrowserViewEntry, input: BrowserViewKeyInput): void {
+    if (isBareModifierKey(input.key)) return;
     if (!input.isAutoRepeat) this.observeDesktopInput(entry, "keyboard");
     const reserved = this.chords.match(entry.surface?.windowId ?? null, input);
     if (reserved === null) {

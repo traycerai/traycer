@@ -1638,11 +1638,17 @@ describe("BrowserViewManager native tab lifecycle", () => {
         trigger,
       })),
     );
-    harness.manager.reportHeldGuestInput("window-1", {
-      kind: "key",
-      registrationId,
-      input: { ...HELD_KEY, isAutoRepeat: true },
-    });
+    for (const input of [
+      { ...HELD_KEY, isAutoRepeat: true },
+      { ...HELD_KEY, key: "Control", code: "ControlLeft", control: true },
+    ]) {
+      harness.manager.reportHeldGuestInput("window-1", {
+        kind: "key",
+        registrationId,
+        input,
+      });
+      elapsed += 500;
+    }
     expect(takeovers).toHaveLength(3);
 
     harness.manager.setNativeTabDialogOwner(
