@@ -283,7 +283,7 @@ function HostedTileSurfaceHostMount(props: {
                 pendingTabRef.current = tab;
                 claimActivationFocus({
                   defaultPrevented: false,
-                  scope: target,
+                  scope: owner,
                   target,
                 });
               },
@@ -307,7 +307,7 @@ function HostedTileSurfaceHostMount(props: {
                 pendingTabRef.current = tab;
                 claimActivationPointerDown({
                   defaultPrevented: false,
-                  scope: target,
+                  scope: owner,
                   target,
                 });
               },

@@ -34,13 +34,12 @@ const BROWSER_GUEST_STATE_ATTRIBUTE = "data-browser-guest-state";
 
 export interface BrowserGuestActivateEvent {
   readonly defaultPrevented: boolean;
-  readonly scope: EventTarget | null;
-  readonly target: EventTarget | null;
   /**
-   * The guest's element that names its tile's owners. What the app draws over
-   * the page names none, so nothing else activates a tile from it.
+   * The guest's element that names its tile's owners, also for a press on what
+   * the app draws over the page, which names none.
    */
-  readonly owner: Element;
+  readonly scope: Element;
+  readonly target: EventTarget | null;
 }
 
 type BrowserGuestActivateHandler = (
@@ -482,14 +481,14 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
   wrapper.addEventListener(
     "pointerdown",
     (event) => {
-      handleGuestPointerDown(guest, wrapper, event);
+      handleGuestPointerDown(guest, event);
     },
     true,
   );
   wrapper.addEventListener(
     "focus",
     (event) => {
-      handleGuestFocus(guest, wrapper, event);
+      handleGuestFocus(guest, event);
       if (guest.inputHeld && event.target === webview) catchKeys(guest);
     },
     true,
@@ -498,14 +497,14 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
   overlay.addEventListener(
     "pointerdown",
     (event) => {
-      handleGuestPointerDown(guest, overlay, event);
+      handleGuestPointerDown(guest, event);
     },
     true,
   );
   overlay.addEventListener(
     "focus",
     (event) => {
-      handleGuestFocus(guest, overlay, event);
+      handleGuestFocus(guest, event);
     },
     true,
   );
@@ -796,36 +795,25 @@ function removeGuest(registrationId: string): void {
   notifyOverlayListeners();
 }
 
-/** `scope` is the page's wrapper, or the overlay over it: both are the guest's tile. */
-function handleGuestPointerDown(
-  guest: GuestRecord,
-  scope: HTMLElement,
-  event: Event,
-): void {
+function handleGuestPointerDown(guest: GuestRecord, event: Event): void {
   // The relayed press follows the guest's focus, which already activated.
   if (isRelayedGuestFramePress(event)) return;
   const placement = placements.get(guest.registrationId)?.placement;
   if (placement === undefined || !placement.presented) return;
   onActivate?.pointerDown(placement.viewTabId, placement.paneId, {
     defaultPrevented: event.defaultPrevented,
-    scope,
+    scope: guest.wrapper,
     target: event.target,
-    owner: guest.wrapper,
   });
 }
 
-function handleGuestFocus(
-  guest: GuestRecord,
-  scope: HTMLElement,
-  event: Event,
-): void {
+function handleGuestFocus(guest: GuestRecord, event: Event): void {
   const placement = placements.get(guest.registrationId)?.placement;
   if (placement === undefined || !placement.presented) return;
   onActivate?.focus(placement.viewTabId, placement.paneId, {
     defaultPrevented: event.defaultPrevented,
-    scope,
+    scope: guest.wrapper,
     target: event.target,
-    owner: guest.wrapper,
   });
 }
 

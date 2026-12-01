@@ -2016,6 +2016,7 @@ describe("persistent browser guest host", () => {
       bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
       const overlay = browserGuestOverlay(REGISTRATION_A);
       if (overlay === null) throw new Error("no overlay");
+      const { wrapper } = guestNodes(REGISTRATION_A);
       const field = document.createElement("input");
       overlay.appendChild(field);
       setOwnedPlacement(Symbol("tile"), {
@@ -2038,7 +2039,7 @@ describe("persistent browser guest host", () => {
           event.scope,
           event.target,
         ]),
-      ).toEqual([["view-1", "pane-1", overlay, field]]);
+      ).toEqual([["view-1", "pane-1", wrapper, field]]);
       expect(
         recorded.focuses.map(({ viewTabId, paneId, event }) => [
           viewTabId,
@@ -2046,7 +2047,7 @@ describe("persistent browser guest host", () => {
           event.scope,
           event.target,
         ]),
-      ).toEqual([["view-1", "pane-1", overlay, field]]);
+      ).toEqual([["view-1", "pane-1", wrapper, field]]);
       // The page's held keys stay where they are: the field keeps its focus.
       expect(document.activeElement).toBe(field);
     });
