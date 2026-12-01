@@ -9,7 +9,7 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
 
 const EPIC_ID = "epic-switcher-cancelled";
 
-it("shows a cancelled ticket under Done and hides it under In Progress", () => {
+it("shows a cancelled ticket with a muted status dot under Done and hides it under In Progress", () => {
   // jsdom cannot measure the scroll viewport used by the virtualized list.
   const width = vi
     .spyOn(HTMLElement.prototype, "offsetWidth", "get")
@@ -75,9 +75,9 @@ it("shows a cancelled ticket under Done and hides it under In Progress", () => {
     const tree = within(
       screen.getByRole("tree", { name: "Epic artifacts tree" }),
     );
-    expect(
-      tree.getByRole("button", { name: "Cancelled ticket" }),
-    ).toBeDefined();
+    const cancelled = tree.getByRole("button", { name: "Cancelled ticket" });
+    const statusDot = cancelled.querySelector("span[aria-hidden].rounded-full");
+    expect(statusDot?.className).toContain("bg-muted-foreground/40");
     expect(tree.getByRole("button", { name: "Done ticket" })).toBeDefined();
     expect(tree.queryByRole("button", { name: "Started ticket" })).toBeNull();
 

@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { ReactElement, ReactNode } from "react";
 import { SwitcherArtifactsList } from "@/components/epic-canvas/mobile/switcher-artifacts-list";
+import { STATUS_DOT_CLASSES } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import type { ArtifactSearchResults } from "@/components/epic-canvas/sidebar/use-artifact-search-results";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
@@ -419,42 +420,37 @@ afterEach(() => {
 });
 
 describe("<SwitcherArtifactsList />", () => {
-  it.each([
-    { status: 1, dotClass: "bg-warning" },
-    { status: 3, dotClass: "bg-muted-foreground/40" },
-  ])(
-    "renders artifact rows with a status dot for a ticket at status $status",
-    ({ status, dotClass }) => {
-      holder.records = [
-        {
-          id: "chat-1",
-          parentId: null,
-          name: "Alpha",
-          type: "chat",
-          status: null,
-          hostId: "host-A",
-        },
-        {
-          id: "tk-1",
-          parentId: null,
-          name: "Ticket One",
-          type: "ticket",
-          status,
-          hostId: "host-A",
-        },
-      ];
-      render(<SwitcherArtifactsList {...PROPS} />);
-      // Chats are excluded from the artifacts list.
-      expect(screen.queryByTestId("switcher-artifact-row-chat-1")).toBeNull();
-      const row = screen.getByTestId("switcher-artifact-row-tk-1");
-      expect(row.textContent).toContain("Ticket One");
-      // The status dot is a decorative (`aria-hidden`) touch-surface affordance
-      // with no title/aria-label - status color is the only signal.
-      const statusDot = row.querySelector(".rounded-full");
-      expect(statusDot).not.toBeNull();
-      expect(statusDot?.className).toContain(dotClass);
-    },
-  );
+  it("renders artifact rows with a status dot for a ticket", () => {
+    holder.records = [
+      {
+        id: "chat-1",
+        parentId: null,
+        name: "Alpha",
+        type: "chat",
+        status: null,
+        hostId: "host-A",
+      },
+      {
+        id: "tk-1",
+        parentId: null,
+        name: "Ticket One",
+        type: "ticket",
+        status: 1,
+        hostId: "host-A",
+      },
+    ];
+    render(<SwitcherArtifactsList {...PROPS} />);
+    // Chats are excluded from the artifacts list.
+    expect(screen.queryByTestId("switcher-artifact-row-chat-1")).toBeNull();
+    const row = screen.getByTestId("switcher-artifact-row-tk-1");
+    expect(row.textContent).toContain("Ticket One");
+    // The status dot is a decorative (`aria-hidden`) touch-surface affordance
+    // with no title/aria-label - status color is the only signal, mirroring
+    // the desktop `STATUS_DOT_CLASSES` palette.
+    const statusDot = row.querySelector(".rounded-full");
+    expect(statusDot).not.toBeNull();
+    expect(statusDot?.className).toContain(STATUS_DOT_CLASSES[1]);
+  });
 
   it("nests a child artifact under its parent", () => {
     // Seeded youngest-first, so the epic's default recency sort would list
