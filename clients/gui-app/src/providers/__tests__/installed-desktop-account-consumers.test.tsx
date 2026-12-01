@@ -393,23 +393,23 @@ describe("installed desktop account consumers", () => {
     }
   });
 
-  it("seeds a fresh folder added under the renewed admission before the first clear notice", async () => {
+  it("empties a draft with the folder added to it between the clear's admission and its notice, and seeds a draft opened after", async () => {
     await openWithSavedPin(main);
-    const draft = useLandingDraftStore.getState();
-    const draftId = draft.createDraft(null);
-    const workspacePath = "/repo/fresh-after-clear";
-    const tree = (metadataReady: boolean) => (
+    const store = useLandingDraftStore;
+    const draftId = store.getState().createDraft(null);
+    const workspacePath = "/repo/added-in-the-gap";
+    const freshPath = "/repo/fresh-after-clear";
+    const tree = (seeded: string, path: string, metadataReady: boolean) => (
       <FolderSeedRuntime
-        draftId={draftId}
-        workspacePath={workspacePath}
+        draftId={seeded}
+        workspacePath={path}
         metadataReady={metadataReady}
       />
     );
 
     try {
-      const view = render(tree(false));
+      const view = render(tree(draftId, workspacePath, false));
       await act(nextInstalled);
-      expect(screen.getByText("empty workspace")).toBeTruthy();
 
       const before = await main.bridge.admission();
       const sibling = main.openWindow("window-2");
@@ -421,25 +421,39 @@ describe("installed desktop account consumers", () => {
         );
         await nextInstalled();
       });
-
       act(() => {
-        draft.addDraftResolvedFolders(draftId, [
+        store.getState().addDraftResolvedFolders(draftId, [
           {
             path: workspacePath,
-            name: "fresh",
+            name: "gap",
             repoIdentifier: null,
             hostId: "saved-host",
           },
         ]);
       });
       expect(screen.getByText(workspacePath)).toBeTruthy();
-      expect(await stagedOnDisk(main)).not.toContain(workspacePath);
+
       act(() => main.bridge.releaseCleared());
-      view.rerender(tree(true));
+      expect(store.getState().drafts.some(({ id }) => id === draftId)).toBe(
+        false,
+      );
+      const fresh = store.getState().createDraft(null);
+      act(() => {
+        store.getState().addDraftResolvedFolders(fresh, [
+          {
+            path: freshPath,
+            name: "fresh",
+            repoIdentifier: null,
+            hostId: "saved-host",
+          },
+        ]);
+      });
+      view.rerender(tree(fresh, freshPath, true));
 
       await vi.waitFor(async () => {
-        expect(await stagedOnDisk(main)).toContain(workspacePath);
+        expect(await stagedOnDisk(main)).toContain(freshPath);
       });
+      expect(await stagedOnDisk(main)).not.toContain(workspacePath);
     } finally {
       cleanup();
     }

@@ -43,6 +43,7 @@ function preferenceBridge(
   clear: DesktopPreferenceBridge["clear"],
 ): DesktopPreferenceBridge {
   return {
+    noticeFrom: 0,
     open: (request) =>
       Promise.resolve({
         requestId: request.requestId,

@@ -568,6 +568,7 @@ function buildFakeBridge(
       onChange: (_handler) => ({ dispose: () => undefined }),
     },
     desktopState: {
+      noticeFrom: 0,
       open: async () => {
         throw new Error("not used by the runner host");
       },

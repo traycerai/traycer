@@ -67,6 +67,7 @@ function stateRecord(name: string): PreferenceRecordValue {
 }
 
 class ScriptedBridge implements DesktopPreferenceBridge {
+  readonly noticeFrom = 0;
   readonly setItems: { readonly requestId: string; readonly key: string }[] =
     [];
   readonly removes: string[] = [];

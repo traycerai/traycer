@@ -373,6 +373,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
   /** The selection authority's snapshot as main reads it for that judgment. */
   selection: SelectionAuthoritySnapshot | null = null;
   openWindowIds: ReadonlySet<string> = new Set();
+
   private readonly changeHandlers = new Set<
     (change: PreferenceChange) => void
   >();
@@ -389,6 +390,15 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
     this.admissions = admissions;
     this.windowId = windowId;
     this.enforceAdmissions = enforceAdmissions;
+  }
+
+  /**
+   * Main's accepted clear as the window reads it once, when its preferences
+   * open: in these tests, where each window is a fresh module graph, that is
+   * when its document begins.
+   */
+  get noticeFrom(): number {
+    return this.service.acceptedClearRevision();
   }
 
   open(request: {

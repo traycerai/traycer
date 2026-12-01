@@ -24,11 +24,15 @@ import type {
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
+  RunnerHostSync,
 } from "../ipc-contracts/ipc-channels";
 import { subscribe, type Disposable, type Listener } from "./subscribe";
+import { readSyncNumber } from "./sync-bootstrap";
 
 /** `window.runnerHost.desktopState`: the contract in `desktop-state-types.ts`. */
 export interface DesktopStateBridge {
+  /** The clear main had accepted when this document began; `0` if it declined. */
+  readonly noticeFrom: number;
   open(request: DesktopStateOpenRequest): Promise<DesktopStateSnapshot>;
   setItem(
     request: DesktopStateSetItemRequest & DesktopStateWriteAdmission,
@@ -62,6 +66,7 @@ export interface DesktopStateBridge {
 
 export function buildDesktopStateBridge(): DesktopStateBridge {
   return {
+    noticeFrom: readSyncNumber(RunnerHostSync.desktopStateNoticeFrom, 0),
     open: (request) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.desktopStateOpen,

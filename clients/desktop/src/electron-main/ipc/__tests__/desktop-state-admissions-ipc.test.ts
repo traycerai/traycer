@@ -17,6 +17,7 @@ import type {
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
+  RunnerHostSync,
 } from "../../../ipc-contracts/ipc-channels";
 import type { DesktopAuthSessionSnapshot } from "../../../ipc-contracts/window-types";
 import { DesktopAuthSession } from "../../auth/desktop-auth-session";
@@ -110,6 +111,7 @@ const WINDOW: IpcManagedWindow = {
 
 class RecordingBridge {
   readonly invokes = new Map<string, InvokeHandler>();
+  readonly syncs = new Map<string, () => unknown>();
   readonly fanOuts: FanOutCall[] = [];
   readonly sent: SentCall[] = [];
   readonly disposeFns: Array<() => void> = [];
@@ -201,6 +203,10 @@ class RecordingBridge {
 
   handleInvoke(channel: string, handler: InvokeHandler): void {
     this.invokes.set(channel, handler);
+  }
+
+  handleSync(channel: string, compute: () => unknown): void {
+    this.syncs.set(channel, compute);
   }
 
   fanOut(channel: string, payload: unknown): void {
@@ -1238,6 +1244,25 @@ describe("desktop state account ipc", () => {
       expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
         "pick-during-wal-hold",
       );
+    });
+  });
+
+  it("tells a document that begins after a clear the clear it began under", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      const { bridge, session } = harness;
+      const noticeFrom = (): unknown =>
+        bridge.syncs.get(RunnerHostSync.desktopStateNoticeFrom)?.();
+      session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "before-clear");
+      expect(noticeFrom()).toBe(0);
+      const cleared = await invoke(
+        bridge,
+        RunnerHostInvoke.desktopStateClear,
+        CONTENTS_1,
+        { requestId: "clear-before-document" },
+      );
+      expect(noticeFrom()).not.toBe(0);
+      expect(cleared).toMatchObject({ revision: noticeFrom() });
     });
   });
 

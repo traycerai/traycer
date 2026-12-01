@@ -336,6 +336,11 @@ export interface PreferencePinChange {
  * (`window.runnerHost.desktopState`). Only the operations this module sends.
  */
 export interface DesktopPreferenceBridge {
+  /**
+   * The clear main had accepted when this document began. A clear above it
+   * happened during the document's life, whether or not its notice comes.
+   */
+  readonly noticeFrom: number;
   open(request: {
     readonly requestId: string;
     readonly importReport: PreferenceImportReport;
@@ -1322,11 +1327,8 @@ interface ConfirmLifetime {
 
 /** A device write made before the open attached, sent once it has. */
 interface HeldDeviceWrite {
-  /**
-   * The clear revision this window read from main before the write, or
-   * `null` before any read answered: stamped by the first one that does.
-   */
-  clearRevision: number | null;
+  /** The newest clear this document had applied when the write was made. */
+  readonly clearRevision: number;
   readonly run: () => void;
   readonly drop: () => void;
 }
@@ -1336,8 +1338,8 @@ interface HeldAccountEdit {
   readonly accountId: string | null;
   /** The binding's write admission when made; `null` before its first. */
   writeAdmissionId: number | null;
-  /** As a held device write's: `null` until a read tells this window. */
-  clearRevision: number | null;
+  /** The clear the edit was made under (`writeClearRevision()`). */
+  readonly clearRevision: number;
   readonly run: () => void;
   readonly drop: () => void;
 }
@@ -1381,7 +1383,7 @@ class DesktopPreferences implements PreferenceBackend {
   private attached = false;
   private openAttempts = 0;
   private snapshotRevision = 0;
-  private latestClearRevision = 0;
+  private latestClearRevision: number;
   private readonly copies = new Map<string, PreferenceCopy>();
   /**
    * Keys the snapshot left in Local Storage (a scan failed this launch): read
@@ -1396,8 +1398,11 @@ class DesktopPreferences implements PreferenceBackend {
   private startupScan: PreferenceImportReport = { kind: "failed" };
   private heldDeviceWrites: HeldDeviceWrite[] = [];
   private readonly earlyRetired: string[] = [];
-  /** The clear revision this window read from main; `null` before any read. */
-  private knownClear: number | null = null;
+  /**
+   * The newest clear this document has applied, or the one in force when it
+   * began: what a write held until the open attaches was made under.
+   */
+  private knownClear: number;
   private clearNotices = 0;
   private readonly confirmedChains = new Map<string, Promise<unknown>>();
   /** Writes whose outcome a later record notice names. */
@@ -1421,11 +1426,14 @@ class DesktopPreferences implements PreferenceBackend {
   private accountLoadRetries = 0;
   private accountLoadDelayed = false;
   private pendingAccountEdits: HeldAccountEdit[] = [];
-  private clearRevision = 0;
+  private clearRevision: number;
   private heldLedger = false;
 
   constructor(bridge: DesktopPreferenceBridge) {
     this.bridge = bridge;
+    this.knownClear = bridge.noticeFrom;
+    this.clearRevision = bridge.noticeFrom;
+    this.latestClearRevision = bridge.noticeFrom;
   }
 
   /**
@@ -1470,27 +1478,31 @@ class DesktopPreferences implements PreferenceBackend {
     }
     this.installSnapshot(snapshot, importReport);
     this.attached = true;
-    this.learnClearRevision(this.clearRevision);
+    // A clear main accepted during this document's life whose notice has not
+    // come: it is applied here, once, and that notice changes nothing.
+    const missedClear =
+      this.clearRevision > this.knownClear ? this.clearRevision : null;
+    const advanced =
+      missedClear === null ? [] : this.retireBeforeClear(missedClear);
     // Each replays through its public entry, so a key the snapshot left in
     // Local Storage takes it there.
     for (const write of this.heldDeviceWrites.splice(0)) {
-      if (
-        write.clearRevision !== null &&
-        write.clearRevision >= this.clearRevision
-      ) {
-        write.run();
-      } else {
-        write.drop();
-      }
+      if (write.clearRevision >= this.clearRevision) write.run();
+      else write.drop();
     }
     this.receive({
       kind: "retired",
       keys: [...this.earlyRetired.splice(0), ...snapshot.retiredKeys],
     });
     const emptied = DEVICE_PREFERENCE_KEYS.filter(
-      (key) => shown.get(key) !== null && this.getItem(key) === null,
+      (key) =>
+        advanced.includes(key) ||
+        (shown.get(key) !== null && this.getItem(key) === null),
     );
     this.heardReset(emptied);
+    // Before the routed stores read the snapshot, which holds only what was
+    // written after the clear.
+    if (missedClear !== null) this.announceClear(missedClear);
     rehydrateRoutedStores();
     // A reader that is not a routed store follows what the open served.
     for (const key of DEVICE_PREFERENCE_KEYS) {
@@ -1541,22 +1553,6 @@ class DesktopPreferences implements PreferenceBackend {
             : newCopy(serialize(record.value), record.revision),
         );
       }
-    }
-  }
-
-  /** A clear revision read from main: it stamps every write made before it. */
-  learnClearRevision(revision: number): void {
-    if (this.knownClear !== null) {
-      this.knownClear = Math.max(this.knownClear, revision);
-      return;
-    }
-    this.knownClear = revision;
-    for (const write of this.heldDeviceWrites) {
-      write.clearRevision ??= revision;
-    }
-    const accountRevision = Math.max(revision, this.writeClearRevision());
-    for (const edit of this.pendingAccountEdits) {
-      edit.clearRevision ??= accountRevision;
     }
   }
 
@@ -1950,19 +1946,25 @@ class DesktopPreferences implements PreferenceBackend {
    */
   private receiveCleared(revision: number): void {
     if (revision <= this.latestClearRevision) return;
-    this.latestClearRevision = revision;
+    this.heardReset(this.retireBeforeClear(revision));
+    this.announceClear(revision);
+    this.releaseLedger();
+  }
+
+  /**
+   * End what this window holds from before the clear `revision`: held
+   * writes and edits, Local Storage copies, and every record the clear
+   * advanced past, whose keys it returns for the caller to reset.
+   */
+  private retireBeforeClear(revision: number): string[] {
+    this.latestClearRevision = Math.max(this.latestClearRevision, revision);
     this.clearRevision = revision;
+    this.knownClear = revision;
     this.clearNotices += 1;
-    if (this.knownClear !== null) {
-      this.knownClear = Math.max(this.knownClear, revision);
-    } else {
-      this.knownClear = revision;
-    }
-    // Every held write from before this notice began under an earlier clear.
+    // Every held write from before this clear began under an earlier one.
     for (const write of this.heldDeviceWrites.splice(0)) write.drop();
     this.pendingAccountEdits = this.pendingAccountEdits.filter((edit) => {
-      if (edit.clearRevision !== null && edit.clearRevision >= revision)
-        return true;
+      if (edit.clearRevision >= revision) return true;
       edit.drop();
       return false;
     });
@@ -1984,11 +1986,14 @@ class DesktopPreferences implements PreferenceBackend {
         advanced.push(key);
       }
     }
-    this.heardReset(advanced);
+    return advanced;
+  }
+
+  /** The drafts empty for the clear, then what follows applied clears moves. */
+  private announceClear(revision: number): void {
     for (const listener of [...draftsClearListeners]) listener(revision);
     appliedClear = revision;
     for (const listener of [...appliedClearListeners]) listener();
-    this.releaseLedger();
   }
 
   private dropHeldEdits(copy: PreferenceCopy): void {
@@ -2049,11 +2054,6 @@ class DesktopPreferences implements PreferenceBackend {
     }
     this.admission = admission;
     this.reconcile();
-  }
-
-  /** An admission read's answer: main's clear revision as of the read. */
-  admissionAnswered(admission: PreferenceAdmission): void {
-    this.learnClearRevision(admission.clearRevision ?? 0);
   }
 
   admissionReadFailed(): void {
@@ -2273,7 +2273,7 @@ class DesktopPreferences implements PreferenceBackend {
     this.accountLoadRetries = 0;
     this.accountLoadDelayed = false;
     for (const edit of this.pendingAccountEdits.splice(0)) {
-      // Installs follow the attach, which stamped every held edit.
+      // An edit made under an earlier clear than the install's is dropped.
       if (edit.clearRevision === this.writeClearRevision()) edit.run();
       else edit.drop();
     }
@@ -2331,8 +2331,7 @@ class DesktopPreferences implements PreferenceBackend {
     this.pendingAccountEdits.push({
       accountId: this.owner.accountId,
       writeAdmissionId: this.lastWriteAdmission,
-      clearRevision:
-        this.knownClear === null ? null : this.writeClearRevision(),
+      clearRevision: this.writeClearRevision(),
       run,
       drop,
     });
@@ -2798,8 +2797,7 @@ export async function openDesktopPreferences(
  * Feed `listener` every admission the main process publishes, and the current
  * one. Asked after subscribing, so no admission falls between the two; the
  * listener ignores one no newer than an admission it has heard. The read is
- * asked until it answers, even after a published admission: its answer is
- * the clear revision a write made before it began under.
+ * asked until it answers.
  */
 function hearAdmissions(
   bridge: DesktopPreferenceBridge,
@@ -2819,7 +2817,6 @@ function hearAdmissions(
     void bridge.admission().then(
       (admission) => {
         if (desktopBridge !== bridge) return;
-        listener.admissionAnswered(admission);
         hear(admission);
       },
       () => {

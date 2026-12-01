@@ -758,6 +758,9 @@ export const RunnerHostSync = {
   // (`undelivered-sends-store.ts`): every read and write is one synchronous
   // call, answered once the change is on disk.
   undeliveredSends: "runnerHost:sync:undeliveredSends",
+  // The clear revision main had accepted when this document began, read once
+  // by its preload: a clear above it happened during the document's life.
+  desktopStateNoticeFrom: "runnerHost:sync:desktopStateNoticeFrom",
 } as const;
 
 type RunnerHostInvokeChannel =

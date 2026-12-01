@@ -19,6 +19,7 @@ import type {
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
+  RunnerHostSync,
 } from "../../ipc-contracts/ipc-channels";
 import { parseJsonValue } from "../../ipc-contracts/window-state-parsers";
 import type { DesktopStateAdmissions } from "../desktop-state/desktop-state-admissions";
@@ -59,6 +60,7 @@ export interface DesktopStateIpcBridge {
     channel: string,
     handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown,
   ): void;
+  handleSync(channel: string, compute: () => unknown): void;
   fanOut(channel: string, payload: unknown): void;
   safeSendToWindow(
     windowId: string,
@@ -317,6 +319,10 @@ export function registerDesktopStateIpc(
         ...loaded,
       };
     },
+  );
+
+  bridge.handleSync(RunnerHostSync.desktopStateNoticeFrom, () =>
+    service.acceptedClearRevision(),
   );
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateOpen, (_event, raw) => {

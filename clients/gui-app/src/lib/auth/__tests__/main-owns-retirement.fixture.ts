@@ -1382,6 +1382,7 @@ export function registerDesktopStateRemovalIpcFor(
     handleInvoke: (channel, handler) => {
       invokeHandlers.set(channel, handler);
     },
+    handleSync: () => undefined,
     fanOut: (channel, payload) => {
       if (channel === RunnerHostEvent.authAccountRetired) {
         const retirement = accountRetirementEvent(payload);

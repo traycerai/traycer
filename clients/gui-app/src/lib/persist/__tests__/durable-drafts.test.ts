@@ -21,6 +21,7 @@ import {
 import {
   DesktopStateTestAuthSession,
   DesktopStateTestMain,
+  type DesktopStateTestBridge,
 } from "./desktop-state-test-bridge";
 
 const COMPOSER_KEY = "traycer-gui-app:composer-drafts-by-task";
@@ -155,12 +156,18 @@ async function openDraftWindow(
 async function openDraftWindowLateAttach(
   main: DesktopStateTestMain,
   windowId: string,
-): Promise<{ window: DraftWindow; attach: () => Promise<void> }> {
+  prepare: (bridge: DesktopStateTestBridge) => void,
+): Promise<{
+  window: DraftWindow;
+  bridge: DesktopStateTestBridge;
+  attach: () => Promise<void>;
+}> {
   vi.resetModules();
   Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
   const entry = await import("../../../../preferences");
   const folded = entry.foldDraftsForDesktopImport(window.localStorage);
   const bridge = main.openWindow(windowId);
+  prepare(bridge);
   const open = bridge.open.bind(bridge);
   let refused = false;
   bridge.open = (request) => {
@@ -183,6 +190,7 @@ async function openDraftWindowLateAttach(
     await import("@/lib/persist/preference-storage");
   return {
     window: draftWindow,
+    bridge,
     attach: async () => {
       // The retry is on a timer; the record is known once it attaches.
       await vi.runOnlyPendingTimersAsync();
@@ -412,7 +420,7 @@ describe("durable chat composer drafts", () => {
 
   it("keeps a pasted image and the caret this window holds when the record becomes known late", async () => {
     const main = await launchMain();
-    const late = await openDraftWindowLateAttach(main, "w1");
+    const late = await openDraftWindowLateAttach(main, "w1", () => undefined);
     const composer = late.window.composer.useComposerDraftStore;
     const caret = { from: 3, to: 3 };
     composer.getState().setSnapshot(ADDRESS, pendingImageDoc("see"), caret);
@@ -959,6 +967,108 @@ describe("Clear local app state", () => {
       doc("typed after the clear"),
     );
     expect(composerText(next.window, OTHER_ADDRESS)).toBeUndefined();
+  });
+
+  /**
+   * A window whose first open is refused types, then a clear is accepted
+   * before its retry attaches. `deliver` brings the clear's notice either
+   * before the retry or after it.
+   */
+  async function typeThroughClearBeforeAttach(
+    deliver: "notice first" | "snapshot first",
+  ): Promise<void> {
+    const main = await launchMain();
+    const late = await openDraftWindowLateAttach(main, "w2", (bridge) => {
+      bridge.holdCleared = deliver === "snapshot first";
+    });
+    const preferences = await import("@/lib/persist/preference-storage");
+    const applied: number[] = [];
+    preferences.subscribeAppliedClear(() =>
+      applied.push(preferences.appliedClearRevision()),
+    );
+    const drafts = late.window.composer.useComposerDraftStore;
+    drafts.getState().setSnapshot(ADDRESS, doc("before the clear"), null);
+
+    const { revision } = await main.service.clear({ requestId: "clear" });
+    await late.attach();
+    expect(composerText(late.window, ADDRESS)).toBeUndefined();
+    drafts.getState().setSnapshot(OTHER_ADDRESS, doc("after the attach"), null);
+    late.bridge.releaseCleared();
+    expect(composerText(late.window, OTHER_ADDRESS)).toEqual(
+      doc("after the attach"),
+    );
+    expect(applied).toEqual([revision]);
+    await main.flush();
+
+    const next = await relaunchAfterChromiumLoss(main, "w1");
+    expect(composerText(next.window, ADDRESS)).toBeUndefined();
+    expect(composerText(next.window, OTHER_ADDRESS)).toEqual(
+      doc("after the attach"),
+    );
+  }
+
+  it("drops what a window held through a clear its retry snapshot tells it of first, and applies that clear once", async () => {
+    await typeThroughClearBeforeAttach("snapshot first");
+  });
+
+  it("drops what a window held through a clear whose notice comes before its retry, and applies that clear once", async () => {
+    await typeThroughClearBeforeAttach("notice first");
+  });
+
+  it("drops what a window held through a clear whose admission it read before its retry snapshot", async () => {
+    const main = await launchMain();
+    let answerAdmission = (): void => {
+      throw new Error("no admission read is waiting");
+    };
+    const late = await openDraftWindowLateAttach(main, "w2", (bridge) => {
+      bridge.holdCleared = true;
+      const read = bridge.admission.bind(bridge);
+      bridge.admission = () =>
+        new Promise((resolve) => {
+          answerAdmission = () => resolve(read());
+        });
+    });
+    const preferences = await import("@/lib/persist/preference-storage");
+    late.window.composer.useComposerDraftStore
+      .getState()
+      .setSnapshot(ADDRESS, doc("before the clear"), null);
+
+    const { revision } = await main.service.clear({ requestId: "clear" });
+    answerAdmission();
+    await vi.waitFor(() => {
+      expect(preferences.desktopWriteAdmission()?.clearRevision).toBe(revision);
+    });
+    await late.attach();
+    late.bridge.releaseCleared();
+    await main.flush();
+
+    const next = await relaunchAfterChromiumLoss(main, "w1");
+    expect(composerText(next.window, ADDRESS)).toBeUndefined();
+  });
+
+  it("keeps what a window reloaded after a clear types before its retry attaches", async () => {
+    const main = await launchMain();
+    await openDraftWindow(main, "w2");
+    await main.service.clear({ requestId: "clear" });
+
+    const reloaded = await openDraftWindowLateAttach(
+      main,
+      "w2",
+      () => undefined,
+    );
+    reloaded.window.composer.useComposerDraftStore
+      .getState()
+      .setSnapshot(ADDRESS, doc("typed after the reload"), null);
+    await reloaded.attach();
+    expect(composerText(reloaded.window, ADDRESS)).toEqual(
+      doc("typed after the reload"),
+    );
+    await main.flush();
+
+    const next = await relaunchAfterChromiumLoss(main, "w1");
+    expect(composerText(next.window, ADDRESS)).toEqual(
+      doc("typed after the reload"),
+    );
   });
 
   it("empties a window's open composer at once, so its next keystroke brings nothing back", async () => {

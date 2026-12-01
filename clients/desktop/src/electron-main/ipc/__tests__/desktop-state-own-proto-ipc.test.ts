@@ -86,6 +86,7 @@ describe("desktop state own proto field", () => {
         handleInvoke: (channel, handler) => {
           invokes.set(channel, handler);
         },
+        handleSync: () => undefined,
         fanOut: () => undefined,
         safeSendToWindow: () => true,
       },

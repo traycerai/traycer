@@ -46,6 +46,7 @@ function snapshotFor(
 }
 
 class ScriptedBridge implements DesktopPreferenceBridge {
+  readonly noticeFrom = 0;
   readonly written: {
     readonly key: string;
     readonly value: PreferenceRecordValue | null;

@@ -1925,6 +1925,11 @@ export class DesktopStateService {
     };
   }
 
+  /** The newest clear accepted this launch, readable while the ledger is held. */
+  acceptedClearRevision(): number {
+    return this.clearRevision;
+  }
+
   /**
    * The ledger's clear state for a store kept outside the routes: the live
    * clear revision, the generation a file is written under and the cutoff
