@@ -114,6 +114,20 @@ function waitsForGuestFrame(command: BrowserCdpInputCommand): boolean {
   );
 }
 
+function electronTabNotFound(
+  input: BrowserViewElectronTabCdpDispatch,
+): BrowserCdpResult {
+  return {
+    kind: input.command.kind,
+    ok: false,
+    error: {
+      kind: "tab_not_found",
+      message: `Electron browser tab ${input.tabId} incarnation is not available.`,
+      code: null,
+    },
+  };
+}
+
 interface BrowserViewManagerOptions {
   readonly attachRendererGuest: (
     windowId: string,
@@ -733,7 +747,7 @@ export class BrowserViewManager {
       throw new Error("Browser view tile is not available for capture");
     }
     const image = await this.drawHolds.withHold(entry, () =>
-      entry.webContents.capturePage(),
+      entry.webContents.capturePage(undefined),
     );
     if (image.isEmpty()) {
       throw new Error("Browser view tile is not available for capture");
@@ -773,17 +787,7 @@ export class BrowserViewManager {
     input: BrowserViewElectronTabCdpDispatch,
   ): Promise<BrowserCdpResult> {
     const entry = this.findExactNativeEntry(input);
-    if (entry === null) {
-      return {
-        kind: input.command.kind,
-        ok: false,
-        error: {
-          kind: "tab_not_found",
-          message: `Electron browser tab ${input.tabId} incarnation is not available.`,
-          code: null,
-        },
-      };
-    }
+    if (entry === null) return electronTabNotFound(input);
     // The fourth navigation door, and the quietest: `cdpNavigate` reaches
     // `Page.navigate` directly, so it bypasses both `navigate()` and
     // `will-navigate`. The same predicate answers it - a curated command is
@@ -817,6 +821,10 @@ export class BrowserViewManager {
     // frame routes that sequence resolved.
     entry.agentCdpLease ??= debugSession.acquire();
     await entry.agentCdpLease.ready().catch(() => undefined);
+    // The tab may have closed during that wait; nothing may be held on it now.
+    if (this.findExactNativeEntry(input) !== entry) {
+      return electronTabNotFound(input);
+    }
     if (isBrowserCdpInputCommand(input.command)) {
       const command = input.command;
       // Chromium reports this input to the guest's listeners as if the
@@ -833,7 +841,7 @@ export class BrowserViewManager {
           ),
         );
       return waitsForGuestFrame(command)
-        ? this.guestDrawing.drawWhile(entry, dispatch)
+        ? this.guestDrawing.drawWhile(entry, () => dispatch())
         : dispatch();
     }
     return debugSession.dispatch(input.target, input.command);
@@ -857,20 +865,21 @@ export class BrowserViewManager {
     });
     let image: BrowserViewCapturedImage | null;
     try {
-      image = await this.guestDrawing.readDrawn(entry, () =>
-        entry.webContents.capturePage(),
-      );
+      image = await this.guestDrawing.readFrame(entry);
     } catch (error) {
       return failed(
         `The tab could not be captured: ${error instanceof Error ? error.message : "unknown error"}`,
       );
     }
-    if (image === null) return failed("The tab produced no frame in time.");
+    if (image === null) return failed("The tab produced no frame.");
     if (image.isEmpty()) return failed("The tab produced an empty frame.");
     const bytes =
       command.format === "png"
         ? image.toPNG()
         : image.toJPEG(command.quality ?? CDP_DEFAULT_JPEG_QUALITY);
+    // Electron's encoders answer an empty buffer when they fail.
+    if (bytes.length === 0)
+      return failed("The tab's frame could not be encoded.");
     return {
       kind: command.kind,
       ok: true,

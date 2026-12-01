@@ -17,6 +17,7 @@ import { createRegistryHarness } from "../../browser-sessions/__tests__/browser-
 import { MAX_BROWSER_VIEW_POPUPS } from "../manager/browser-view-popups";
 import type {
   BrowserViewCapturedImage,
+  BrowserViewCropRect,
   BrowserViewDebugger,
   BrowserViewElectronTabCdpDispatch,
   BrowserViewEnsureTab,
@@ -428,12 +429,16 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
   emptyCapture = false;
   failCaptures = false;
   deferCaptures = false;
+  deferFrameFences = false;
+  /** A non-empty image whose encoders answer an empty buffer, as Electron's do on failure. */
+  failEncodes = false;
   readonly jpegCaptureQualities: number[] = [];
   pngCaptures = 0;
   operationTimeline: string[] = [];
   private readonly captureResolvers: Array<
     (image: BrowserViewCapturedImage) => void
   > = [];
+  private readonly frameFenceResolvers: Array<() => void> = [];
   devToolsWebContentsId: number | null = null;
   openDevToolsCalls: unknown[] = [];
   windowOpenHandler:
@@ -472,13 +477,35 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
     return Promise.resolve([]);
   }
 
+  executeJavaScriptInIsolatedWorld(): Promise<unknown> {
+    this.lifecycle.push("frameFence");
+    if (!this.deferFrameFences) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      this.frameFenceResolvers.push(() => resolve(true));
+    });
+  }
+
+  resolveNextFrameFence(): void {
+    const resolve = this.frameFenceResolvers.shift();
+    if (resolve === undefined) throw new Error("No frame fence is pending");
+    resolve();
+  }
+
   resolveNextCapture(): void {
     const resolve = this.captureResolvers.shift();
     if (resolve === undefined) throw new Error("No capture is pending");
     resolve(this.buildCaptureImage());
   }
 
-  capturePage(): Promise<BrowserViewCapturedImage> {
+  capturePage(
+    rect: BrowserViewCropRect | undefined,
+  ): Promise<BrowserViewCapturedImage> {
+    // The 1x1 copy a hand-back takes to re-hide the guest, not a read.
+    if (rect !== undefined) {
+      this.lifecycle.push("settleCapture");
+      this.operationTimeline.push("settleCapture");
+      return Promise.resolve(this.buildCaptureImage());
+    }
     this.lifecycle.push("capturePage");
     this.operationTimeline.push("capturePage");
     if (this.failCaptures) return Promise.reject(new Error("capture failed"));
@@ -509,7 +536,9 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
   }
 
   private buildCaptureImage(): BrowserViewCapturedImage {
-    const bytes: Buffer = Buffer.from([1, 2, 3]);
+    const bytes: Buffer = this.failEncodes
+      ? Buffer.alloc(0)
+      : Buffer.from([1, 2, 3]);
     const image: BrowserViewCapturedImage = {
       getSize: () => ({ width: 320, height: 180 }),
       toJPEG: (quality) => {
@@ -6966,6 +6995,9 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       ok: true,
       dataBase64: Buffer.from([1, 2, 3]).toString("base64"),
     });
+    await vi.waitFor(() =>
+      expect(harness.windowDrawingReleases).toEqual(["window-1"]),
+    );
     expect(drawHoldSteps(view)).toEqual([
       "drawHoldRequested",
       "capturePage",
@@ -6976,13 +7008,86 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     );
     expect(view.pngCaptures).toBe(1);
     expect(harness.heldDrawingWindowIds).toEqual(["window-1"]);
-    expect(harness.windowDrawingReleases).toEqual(["window-1"]);
+    // Throttling goes back first, then the guest is copied once more while
+    // its window still draws, which re-hides a guest in a hidden window.
     expect(harness.drawingOperations).toEqual([
       "windowDrawingHeld:window-1",
       "capturePage",
+      "settleCapture",
       "windowDrawingReleased:window-1",
     ]);
     expect(view.backgroundThrottlingStates).toEqual([false, true]);
+  });
+
+  it("copies a CDP screenshot only once the guest has drawn past the command", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    view.deferFrameFences = true;
+
+    const dispatch = harness.manager.dispatchElectronTabCdp(
+      screenshotDispatch(capability, {
+        kind: "cdpCaptureScreenshot",
+        format: "png",
+        quality: null,
+      }),
+    );
+    await vi.waitFor(() => expect(view.lifecycle).toContain("frameFence"));
+    expect(view.lifecycle).not.toContain("capturePage");
+
+    view.resolveNextFrameFence();
+
+    await expect(dispatch).resolves.toMatchObject({ ok: true });
+    expect(view.lifecycle.indexOf("frameFence")).toBeLessThan(
+      view.lifecycle.indexOf("capturePage"),
+    );
+  });
+
+  it("takes no drawing hold for input whose tab closed while its debugger attached", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    const debug = view.debugger;
+    debug.deferCommands = true;
+
+    const dispatch = harness.manager.dispatchElectronTabCdp(
+      screenshotDispatch(
+        capability,
+        mouseInputCommand("cdpDispatchMouseEvent", "mouseMoved"),
+      ),
+    );
+    await flushCloseEntry();
+    await harness.manager.closeNativeSessionsForWindow("window-1");
+    for (const resolve of debug.commandResolvers.splice(0)) resolve(null);
+
+    await expect(dispatch).resolves.toMatchObject({
+      ok: false,
+      error: { kind: "tab_not_found" },
+    });
+    expect(view.lifecycle).not.toContain("drawHoldRequested");
+    expect(harness.heldDrawingWindowIds).toEqual([]);
+  });
+
+  it("refuses a CDP screenshot whose encoder answered no bytes", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    view.failEncodes = true;
+
+    const result = await harness.manager.dispatchElectronTabCdp(
+      screenshotDispatch(capability, {
+        kind: "cdpCaptureScreenshot",
+        format: "jpeg",
+        quality: null,
+      }),
+    );
+
+    expect(result).toEqual({
+      kind: "cdpCaptureScreenshot",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: "The tab's frame could not be encoded.",
+        code: null,
+      },
+    });
   });
 
   it("releases the hold when a CDP screenshot fails", async () => {
@@ -7003,12 +7108,14 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       ok: false,
       error: { kind: "cdp_error" },
     });
+    await vi.waitFor(() =>
+      expect(harness.windowDrawingReleases).toEqual(["window-1"]),
+    );
     expect(drawHoldSteps(view)).toEqual([
       "drawHoldRequested",
       "capturePage",
       "drawHoldReleased",
     ]);
-    expect(harness.windowDrawingReleases).toEqual(["window-1"]);
     expect(view.backgroundThrottlingStates).toEqual([false, true]);
   });
 
@@ -7078,11 +7185,13 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       ok: false,
       error: { kind: "cdp_error" },
     });
-    expect(harness.windowDrawingReleases).toEqual(["window-1"]);
+    await vi.waitFor(() =>
+      expect(harness.windowDrawingReleases).toEqual(["window-1"]),
+    );
     expect(view.backgroundThrottlingStates).toEqual([false, true]);
   });
 
-  it("releases a CDP screenshot's holds at the guest drawing deadline", async () => {
+  it("releases a CDP screenshot's holds at the guest drawing deadline and leaves the answer to the host's", async () => {
     const deadlineMs = await guestDrawingDeadlineMs();
     vi.useFakeTimers();
     try {
@@ -7097,15 +7206,29 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
           quality: null,
         }),
       );
+      let answered = false;
+      void dispatch.then(() => {
+        answered = true;
+      });
       await vi.advanceTimersByTimeAsync(deadlineMs);
 
-      await expect(dispatch).resolves.toMatchObject({
-        kind: "cdpCaptureScreenshot",
-        ok: false,
-        error: { kind: "cdp_error" },
-      });
       expect(harness.windowDrawingReleases).toEqual(["window-1"]);
       expect(view.backgroundThrottlingStates).toEqual([false, true]);
+      // The host's own deadline (as long, started earlier) answers the agent
+      // with a typed timeout; a desktop error now would arrive as a
+      // disconnected tab instead.
+      expect(answered).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(dispatch).resolves.toEqual({
+        kind: "cdpCaptureScreenshot",
+        ok: false,
+        error: {
+          kind: "cdp_error",
+          message: "The tab produced no frame.",
+          code: null,
+        },
+      });
 
       view.resolveNextCapture();
       await flushCloseEntry();

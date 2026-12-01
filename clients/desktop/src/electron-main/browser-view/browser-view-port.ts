@@ -151,6 +151,10 @@ export interface BrowserViewCropRect {
   readonly height: number;
 }
 
+export interface BrowserViewWebSource {
+  readonly code: string;
+}
+
 export interface BrowserViewCapturedImage {
   getSize(): { readonly width: number; readonly height: number };
   toJPEG(quality: number): Uint8Array;
@@ -216,7 +220,16 @@ export interface BrowserViewWebContents {
   readonly navigationHistory: BrowserViewNavigationHistory | undefined;
   loadURL(url: string): Promise<unknown>;
   executeJavaScript(script: string, userGesture: boolean): Promise<unknown>;
-  capturePage(): Promise<BrowserViewCapturedImage>;
+  /** Runs in a world of its own: page scripts cannot see or replace its globals. */
+  executeJavaScriptInIsolatedWorld(
+    worldId: number,
+    scripts: readonly BrowserViewWebSource[],
+    userGesture: boolean,
+  ): Promise<unknown>;
+  /** `undefined` copies the whole view. */
+  capturePage(
+    rect: BrowserViewCropRect | undefined,
+  ): Promise<BrowserViewCapturedImage>;
   getURL(): string;
   getTitle(): string;
   isDestroyed(): boolean;

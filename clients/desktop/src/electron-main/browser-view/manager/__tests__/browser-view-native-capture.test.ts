@@ -201,8 +201,9 @@ describe("BrowserViewNativeCapture input reporting", () => {
 });
 
 describe("BrowserViewNativeCapture window drawing", () => {
-  it("holds the guest's window drawing for as long as any capture of it runs", () => {
+  it("holds the guest's window drawing for as long as any capture of it runs", async () => {
     const h = setup();
+    h.contents.deferCaptures = true;
     const first = h.capture.createSource(h.entry);
     const second = h.capture.createSource(h.entry);
 
@@ -212,8 +213,29 @@ describe("BrowserViewNativeCapture window drawing", () => {
 
     first.stop();
     expect(h.windowHolds).toEqual([h.entry]);
+    expect(h.contents.captureCount).toBe(0);
 
+    // The last stop hands the guest's throttling back and copies the guest
+    // once, which re-hides it; that copy needs the window still drawing.
     second.stop();
+    expect(h.contents.captureCount).toBe(1);
+    expect(h.windowHolds).toEqual([h.entry]);
+
+    h.contents.resolveNextCapture(Uint8Array.from([1]));
+    await vi.waitFor(() => expect(h.windowHolds).toEqual([]));
+  });
+
+  it("hands the window back when the guest's settling copy never answers", async () => {
+    vi.useFakeTimers();
+    const h = setup();
+    h.contents.deferCaptures = true;
+    const source = h.capture.createSource(h.entry);
+
+    source.start(CAPTURE_PARAMS, SILENT_SINK);
+    source.stop();
+    expect(h.windowHolds).toEqual([h.entry]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(h.windowHolds).toEqual([]);
   });
 

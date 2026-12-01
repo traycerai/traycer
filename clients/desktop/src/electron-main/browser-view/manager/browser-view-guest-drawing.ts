@@ -1,6 +1,14 @@
+import { describeLogError, log } from "../../app/logger";
+import type { BrowserViewCapturedImage } from "../browser-view-port";
+import type {
+  BrowserViewDrawHold,
+  BrowserViewDrawHolds,
+} from "./browser-view-draw-holds";
 import type { BrowserViewEntry } from "./browser-view-entry";
-import type { BrowserViewDrawHolds } from "./browser-view-draw-holds";
-import type { BrowserViewGuestThrottling } from "./browser-view-guest-throttling";
+import type {
+  BrowserViewGuestThrottling,
+  BrowserViewGuestThrottlingHold,
+} from "./browser-view-guest-throttling";
 
 /**
  * How long one command may keep an unshown guest drawing. A frame that has
@@ -9,6 +17,32 @@ import type { BrowserViewGuestThrottling } from "./browser-view-guest-throttling
  * cost nobody reads.
  */
 export const GUEST_DRAWING_DEADLINE_MS = 15_000;
+
+/**
+ * When the desktop gives up on a read whose guest never drew. Later than the
+ * host's own screenshot deadline (15 s, started before the command reached
+ * the desktop), so the host's typed timeout always answers the agent first and
+ * this only ends a read nobody is waiting for.
+ */
+const GUEST_READ_ABANDON_MS = GUEST_DRAWING_DEADLINE_MS + 5_000;
+
+/** How long a hand-back waits on the guest's settling copy. */
+const GUEST_SETTLE_DEADLINE_MS = 1_000;
+
+const SETTLE_RECT = { x: 0, y: 0, width: 1, height: 1 };
+
+/**
+ * The desktop's own isolated world for the frame fence. Electron runs pages in
+ * world 0 and its preload bridge in 999.
+ */
+const FRAME_FENCE_WORLD_ID = 1_011;
+
+/**
+ * Settles on the second animation frame after it starts: by then the guest has
+ * committed a frame that includes every change made before the fence.
+ */
+const FRAME_FENCE_SCRIPT =
+  "new Promise(function(resolve){requestAnimationFrame(function(){requestAnimationFrame(function(){resolve(true);});});})";
 
 /** One reader's claim that the guest produces frames until it releases. */
 export interface BrowserViewGuestDrawing {
@@ -28,6 +62,10 @@ export interface BrowserViewGuestDrawingOptions {
   readonly holdWindowDrawing: (entry: BrowserViewEntry) => {
     release(): void;
   };
+}
+
+interface Releasable {
+  release(): unknown;
 }
 
 /**
@@ -50,38 +88,35 @@ export class BrowserViewGuestDrawingHolds {
   constructor(private readonly options: BrowserViewGuestDrawingOptions) {}
 
   /**
-   * Reads the guest once it is drawn, holding it drawing until the read
-   * settles. `null` when no read settled within the deadline: the holds end
-   * then, and a later answer is dropped.
+   * Copies a frame of the guest that shows every change made before the call.
+   * The copy is of the guest's own surface, so it needs no frame on screen.
+   * `null` when no frame came (the machine is asleep, or the guest is wedged).
    */
-  async readDrawn<T extends object>(
-    entry: BrowserViewEntry,
-    read: () => Promise<T>,
-  ): Promise<T | null> {
-    const drawing = this.hold(entry);
-    let timer: NodeJS.Timeout | undefined;
-    const expired = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), GUEST_DRAWING_DEADLINE_MS);
-    });
-    const value = drawing.ready.then(read);
-    // A read the deadline outran may still reject; nobody is waiting for it.
-    value.catch(() => undefined);
-    try {
-      return await Promise.race([value, expired]);
-    } finally {
-      clearTimeout(timer);
-      drawing.release();
-    }
+  readFrame(entry: BrowserViewEntry): Promise<BrowserViewCapturedImage | null> {
+    return this.drawWhile(entry, (ready) =>
+      settleWithin(
+        ready
+          .then(() =>
+            entry.webContents.executeJavaScriptInIsolatedWorld(
+              FRAME_FENCE_WORLD_ID,
+              [{ code: FRAME_FENCE_SCRIPT }],
+              false,
+            ),
+          )
+          .then(() => entry.webContents.capturePage(undefined)),
+        GUEST_READ_ABANDON_MS,
+      ),
+    );
   }
 
   /**
    * Holds the guest drawing while `command` is outstanding, and no longer
-   * than the deadline. The command itself is sent at once: what it waits on
-   * is the guest's next frame, which the hold brings.
+   * than the deadline. `ready` settles once the guest is drawn; a command that
+   * waits on the guest's next frame can be sent before it.
    */
   async drawWhile<T>(
     entry: BrowserViewEntry,
-    command: () => Promise<T>,
+    command: (ready: Promise<void>) => Promise<T>,
   ): Promise<T> {
     const drawing = this.hold(entry);
     const timer = setTimeout(
@@ -89,27 +124,115 @@ export class BrowserViewGuestDrawingHolds {
       GUEST_DRAWING_DEADLINE_MS,
     );
     try {
-      return await command();
+      return await command(drawing.ready);
     } finally {
       clearTimeout(timer);
       drawing.release();
     }
   }
 
+  /** Throws, holding nothing, when any of the three cannot be taken. */
   hold(entry: BrowserViewEntry): BrowserViewGuestDrawing {
-    const drawn = this.options.drawHolds.hold(entry);
-    const unthrottled = this.options.throttling.hold(entry);
-    const window = this.options.holdWindowDrawing(entry);
-    let released = false;
-    return {
-      ready: drawn.ready,
-      release: () => {
-        if (released) return;
-        released = true;
-        drawn.release();
-        unthrottled.release();
-        window.release();
-      },
-    };
+    if (entry.webContents.isDestroyed()) {
+      throw new Error("The tab is closed.");
+    }
+    const taken: Releasable[] = [];
+    try {
+      const drawn = takeInto(taken, () => this.options.drawHolds.hold(entry));
+      const unthrottled = takeInto(taken, () =>
+        this.options.throttling.hold(entry),
+      );
+      const window = takeInto(taken, () =>
+        this.options.holdWindowDrawing(entry),
+      );
+      let released = false;
+      return {
+        ready: drawn.ready,
+        release: () => {
+          if (released) return;
+          released = true;
+          handBack(entry, drawn, unthrottled, window);
+        },
+      };
+    } catch (error) {
+      releaseEach(taken.reverse());
+      throw error;
+    }
   }
+}
+
+function takeInto<T extends Releasable>(taken: Releasable[], take: () => T): T {
+  const hold = take();
+  taken.push(hold);
+  return hold;
+}
+
+/**
+ * Throttling goes back first, and the guest is then copied once while its
+ * window still draws. Chromium hides a guest only on a visibility change, and
+ * the one that came while throttling was off was swallowed, so a guest in a
+ * hidden window would keep producing frames after the hold. The copy ends
+ * with Chromium recomputing the guest's visibility, which hides it again; a
+ * copy is answered only by a drawn frame, so the posture and the window are
+ * handed back after it.
+ *
+ * The window itself has no such reset: a window hidden while held keeps
+ * drawing until its next show, restore or occlusion change
+ * (`windows/background-rendering.ts`).
+ */
+function handBack(
+  entry: BrowserViewEntry,
+  drawn: BrowserViewDrawHold,
+  unthrottled: BrowserViewGuestThrottlingHold,
+  window: Releasable,
+): void {
+  const rest = (): void => releaseEach([drawn, window]);
+  let handedBack = false;
+  try {
+    handedBack = unthrottled.release();
+  } catch (error) {
+    logHandBackFailure(error);
+  }
+  if (!handedBack || entry.webContents.isDestroyed()) {
+    rest();
+    return;
+  }
+  let settle: Promise<unknown>;
+  try {
+    settle = entry.webContents.capturePage(SETTLE_RECT);
+  } catch (error) {
+    logHandBackFailure(error);
+    rest();
+    return;
+  }
+  void settleWithin(settle, GUEST_SETTLE_DEADLINE_MS)
+    .catch(() => null)
+    .finally(rest);
+}
+
+/** Every hold is released even when one of them throws. */
+function releaseEach(holds: readonly Releasable[]): void {
+  for (const hold of holds) {
+    try {
+      hold.release();
+    } catch (error) {
+      logHandBackFailure(error);
+    }
+  }
+}
+
+function logHandBackFailure(error: unknown): void {
+  log.warn("[browser-view] guest drawing hand-back failed", {
+    error: describeLogError(error),
+  });
+}
+
+/** `null` once `ms` passes; a rejection after that has no reader. */
+function settleWithin<T>(work: Promise<T>, ms: number): Promise<T | null> {
+  work.catch(() => undefined);
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+  });
+  return Promise.race([work, expired]).finally(() => clearTimeout(timer));
 }

@@ -4,6 +4,7 @@ import type {
   BrowserViewCapturedImage,
   BrowserViewDebugger,
   BrowserViewWebContents,
+  BrowserViewWebSource,
   BrowserViewWindowOpenDetails,
   BrowserViewWindowOpenResult,
 } from "../../browser-view-port";
@@ -226,6 +227,14 @@ export class FakeWebContents
 
   executeJavaScript(_script: string, _userGesture: boolean): Promise<unknown> {
     return Promise.resolve();
+  }
+
+  executeJavaScriptInIsolatedWorld(
+    _worldId: number,
+    _scripts: readonly BrowserViewWebSource[],
+    _userGesture: boolean,
+  ): Promise<unknown> {
+    return Promise.resolve(true);
   }
 
   capturePage(): Promise<BrowserViewCapturedImage> {
