@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-query";
 import {
   SANDBOX_VERB_FETCH_TIMEOUT_MS,
+  createAnswerNeedsFreshKey,
   type SandboxControlFailure,
   type SandboxLifecycleVerbFetchResult,
   type SandboxWakeOutcome,
@@ -16,8 +17,6 @@ import {
 import {
   SANDBOX_REFUSAL_CODE_ENVIRONMENT_NOT_FOUND,
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
-  SANDBOX_REFUSAL_CODE_NOT_FOUND,
-  SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
   SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE,
   SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
   type SandboxCreateRequest,
@@ -783,27 +782,6 @@ function createFailureForLine(
     kind: "refused",
     message: sandboxCreateFailureMessage(failure, teamName),
   };
-}
-
-/** These create replies follow replay and report a refusal or a failed row. */
-function createAnswerNeedsFreshKey(failure: SandboxControlFailure): boolean {
-  if (failure.kind !== "refused") return false;
-  switch (failure.code) {
-    case SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT:
-      return failure.status === 402;
-    case SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED:
-      return failure.status === 400;
-    case SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE:
-      return failure.status === 503;
-    case SANDBOX_REFUSAL_CODE_NOT_FOUND:
-      // The GUI sends a person's create with no creating host. The route's
-      // earlier sandbox_not_found requires an inaccessible creating sandbox.
-      return failure.status === 404;
-    case SANDBOX_REFUSAL_CODE_PROVIDER_FAILED:
-      return failure.status === 502;
-    default:
-      return false;
-  }
 }
 
 /**

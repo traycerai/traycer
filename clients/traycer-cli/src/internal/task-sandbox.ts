@@ -10,11 +10,14 @@ import {
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { readConfigurationItems } from "@traycer-clients/shared/environment/configuration-settings";
 import {
+  createAnswerNeedsFreshKey,
   createSandboxViaHttp,
   ensureSandboxAwake,
+  SANDBOX_WAKE_TIMEOUT_DETAIL,
   fetchSandboxCatalogueViaHttp,
   fetchTraycerModelsViaHttp,
   isSandboxAsleep,
+  isSandboxTerminalState,
   listSandboxesViaHttp,
   runSandboxVerbViaHttp,
   type SandboxWakeBudget,
@@ -33,7 +36,7 @@ import {
 import { stagedSandboxName } from "@traycer-clients/shared/sandboxes/staged-sandbox-name";
 import { stagedSandboxCreateRequest } from "@traycer-clients/shared/sandboxes/staged-sandbox-request";
 import { config } from "../config";
-import { cliError, CLI_ERROR_CODES } from "../runner/errors";
+import { CliError, cliError, CLI_ERROR_CODES } from "../runner/errors";
 import type { CommandContext } from "../runner/runner";
 import { flushStdio, writeStderr } from "../runner/std-write";
 import type { TaskSandboxPlan } from "../store/task-create-keys";
@@ -170,8 +173,7 @@ export async function createTaskSandbox(
   const proxy = await cliIapProxyToken();
   const message = `${plan.name} · ${plan.quote}`;
   if (ctx.runtime.json && ctx.runtime.noProgress) {
-    writeStderr(`${message}
-`);
+    writeStderr(`${message}\n`);
   } else if (ctx.runtime.json) {
     ctx.progress({
       stage: "sandbox-price",
@@ -192,8 +194,15 @@ export async function createTaskSandbox(
     request,
   );
   switch (answer.kind) {
-    case "ok":
-      return answer.accepted.sandbox;
+    case "ok": {
+      const sandbox = answer.accepted.sandbox;
+      if (isSandboxTerminalState(sandbox.state)) {
+        throw new TaskSandboxNeedsFreshKeyError(
+          "the sandbox is no longer available.",
+        );
+      }
+      return sandbox;
+    }
     case "network-error":
       throw cliError({
         code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
@@ -208,8 +217,13 @@ export async function createTaskSandbox(
       throw sandboxError(
         "couldn't create the sandbox with this sign-in. Sign in and retry.",
       );
-    case "refused":
-      throw sandboxError(`couldn't create the sandbox (${answer.code}).`);
+    case "refused": {
+      const message = `couldn't create the sandbox (${answer.code}).`;
+      if (createAnswerNeedsFreshKey(answer)) {
+        throw new TaskSandboxNeedsFreshKeyError(message);
+      }
+      throw sandboxError(message);
+    }
   }
 }
 
@@ -292,10 +306,34 @@ export async function readyTaskSandbox(
       throw sandboxError(answer.message);
     case "credit-gate":
       throw sandboxError("there aren't enough credits to wake the sandbox.");
-    case "wake-not-available":
     case "not-wakeable":
+      if (isSandboxTerminalState(answer.state)) {
+        throw new TaskSandboxNeedsFreshKeyError(
+          "the sandbox is no longer available.",
+        );
+      }
+      throw unreachableTaskHost();
     case "failed":
+      if (answer.detail === SANDBOX_WAKE_TIMEOUT_DETAIL) {
+        throw sandboxError(
+          "the sandbox didn't become ready in time. Run the same command to check again.",
+        );
+      }
       throw sandboxError("couldn't wake the sandbox.");
+    case "wake-not-available":
+      throw sandboxError("couldn't wake the sandbox.");
+  }
+}
+
+/** The retained sandbox request can never produce a usable sandbox. */
+export class TaskSandboxNeedsFreshKeyError extends CliError {
+  constructor(message: string) {
+    super({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+      message: `traycer: ${message}`,
+      details: null,
+      exitCode: 1,
+    });
   }
 }
 

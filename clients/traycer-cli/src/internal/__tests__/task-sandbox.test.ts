@@ -8,11 +8,21 @@ import type {
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import {
+  SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
+  SANDBOX_REFUSAL_CODE_NOT_FOUND,
+  SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
+  SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE,
+  SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
+} from "@traycer/protocol/host/sandbox-control";
+import {
   createSandboxViaHttp,
+  ensureSandboxAwake,
   fetchSandboxCatalogueViaHttp,
   fetchTraycerModelsViaHttp,
   listSandboxesViaHttp,
   runSandboxVerbViaHttp,
+  SANDBOX_WAKE_TIMEOUT_DETAIL,
+  type SandboxCreateFetchResult,
 } from "../../../../shared/host-client/sandbox-control";
 import { fetchTeamEnvironmentViaHttp } from "../../../../shared/host-client/sandbox-secrets";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
@@ -24,6 +34,7 @@ import {
   createTaskSandbox,
   planTaskSandbox,
   readyTaskSandbox,
+  TaskSandboxNeedsFreshKeyError,
 } from "../task-sandbox";
 import {
   hostRow,
@@ -60,6 +71,7 @@ vi.mock(
       createSandboxViaHttp: vi.fn(),
       listSandboxesViaHttp: vi.fn(),
       runSandboxVerbViaHttp: vi.fn(),
+      ensureSandboxAwake: vi.fn((deps) => actual.ensureSandboxAwake(deps)),
     };
   },
 );
@@ -80,6 +92,7 @@ const modelsMock = vi.mocked(fetchTraycerModelsViaHttp);
 const createMock = vi.mocked(createSandboxViaHttp);
 const listMock = vi.mocked(listSandboxesViaHttp);
 const verbMock = vi.mocked(runSandboxVerbViaHttp);
+const awakeMock = vi.mocked(ensureSandboxAwake);
 const teamEnvMock = vi.mocked(fetchTeamEnvironmentViaHttp);
 const waitMock = vi.mocked(waitForTaskHost);
 
@@ -215,6 +228,33 @@ const CONNECTABLE = hostRow("host-sbx-1", "sandbox-plan", {
   sandboxState: "awake",
 });
 
+function createOk(sandbox: SandboxSummary): SandboxCreateFetchResult {
+  return {
+    kind: "ok",
+    accepted: {
+      sandboxId: sandbox.id,
+      hostId: sandbox.hostId,
+      sandbox,
+    },
+  };
+}
+
+function refusedAnswer(fields: {
+  readonly code: string;
+  readonly status: number;
+}): SandboxCreateFetchResult {
+  return {
+    kind: "refused",
+    status: fields.status,
+    code: fields.code,
+    reason: null,
+    shortfallMc: null,
+    newRateMcPerHour: null,
+    currentAwakeBurnMcPerHour: null,
+    message: null,
+  };
+}
+
 beforeEach(() => {
   catalogueMock.mockResolvedValue({ kind: "ok", catalogue: catalogue() });
   teamEnvMock.mockResolvedValue({
@@ -322,6 +362,81 @@ describe("createTaskSandbox", () => {
     );
     expect(error.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
     expect(error.message).toContain("Run the same command");
+    expect(error).not.toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+  });
+
+  it("needs a fresh key on a typed 402 insufficient-credit refusal", async () => {
+    createMock.mockResolvedValue(
+      refusedAnswer({
+        code: SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
+        status: 402,
+      }),
+    );
+    const error = await rejection(() =>
+      createTaskSandbox(taskCloud(TASK_CLOUD_EMAIL), PLAN, "task-1", ctx()),
+    );
+    expect(error).toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
+    expect(error.message).toContain("insufficient_credit");
+  });
+
+  it.each([
+    {
+      code: SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
+      status: 400,
+    },
+    {
+      code: SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE,
+      status: 503,
+    },
+    {
+      code: SANDBOX_REFUSAL_CODE_NOT_FOUND,
+      status: 404,
+    },
+    {
+      code: SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
+      status: 502,
+    },
+  ] as const)(
+    "needs a fresh key on a typed $status $code refusal",
+    async (refusal) => {
+      createMock.mockResolvedValue(
+        refusedAnswer({ code: refusal.code, status: refusal.status }),
+      );
+      const error = await rejection(() =>
+        createTaskSandbox(taskCloud(TASK_CLOUD_EMAIL), PLAN, "task-1", ctx()),
+      );
+      expect(error).toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+      expect(error.message).toContain(refusal.code);
+    },
+  );
+
+  it("needs a fresh key when a 200 create summary is already failed", async () => {
+    createMock.mockResolvedValue(createOk(summary({ state: "failed" })));
+    const error = await rejection(() =>
+      createTaskSandbox(taskCloud(TASK_CLOUD_EMAIL), PLAN, "task-1", ctx()),
+    );
+    expect(error).toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+    expect(error.message).toContain("no longer available");
+  });
+
+  it("needs a fresh key when a 200 destroyed replay follows an unclear first response", async () => {
+    createMock.mockResolvedValueOnce({
+      kind: "network-error",
+      detail: "timeout",
+    });
+    const unclear = await rejection(() =>
+      createTaskSandbox(taskCloud(TASK_CLOUD_EMAIL), PLAN, "task-1", ctx()),
+    );
+    expect(unclear.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
+    expect(unclear).not.toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+
+    createMock.mockResolvedValueOnce(createOk(summary({ state: "destroyed" })));
+    const replay = await rejection(() =>
+      createTaskSandbox(taskCloud(TASK_CLOUD_EMAIL), PLAN, "task-1", ctx()),
+    );
+    expect(replay).toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+    expect(replay.message).toContain("no longer available");
   });
 });
 
@@ -377,5 +492,109 @@ describe("readyTaskSandbox", () => {
     expect(verbMock.mock.calls[0][3]).toBe("sbx_1");
     expect(verbMock.mock.calls[0][4]).toBe("resume");
     expect(waitMock).toHaveBeenCalledWith(expect.anything(), "host-sbx-1");
+  });
+
+  it("does not reset on an unavailable list read", async () => {
+    listMock.mockResolvedValue({
+      kind: "unavailable",
+      reason: "sandboxes aren't available in this build.",
+    });
+    const error = await rejection(() =>
+      readyTaskSandbox(
+        taskCloud(TASK_CLOUD_EMAIL),
+        "host-sbx-1",
+        null,
+        SANDBOX_SELECTION,
+      ),
+    );
+    expect(error).not.toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+    expect(awakeMock).not.toHaveBeenCalled();
+  });
+
+  it("does not reset when the list is missing the sandbox", async () => {
+    listMock.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [] },
+    });
+    const error = await rejection(() =>
+      readyTaskSandbox(
+        taskCloud(TASK_CLOUD_EMAIL),
+        "host-sbx-1",
+        null,
+        SANDBOX_SELECTION,
+      ),
+    );
+    expect(error).not.toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+    expect(awakeMock).not.toHaveBeenCalled();
+  });
+
+  it("does not reset when a later list read no longer includes the row", async () => {
+    listMock.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [] },
+    });
+    const error = await rejection(() =>
+      readyTaskSandbox(
+        taskCloud(TASK_CLOUD_EMAIL),
+        "host-sbx-1",
+        summary({ state: "creating", hostId: "host-sbx-1" }),
+        SANDBOX_SELECTION,
+      ),
+    );
+    expect(error).not.toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+  });
+
+  it("keeps the request on a recoverable readiness timeout", async () => {
+    awakeMock.mockResolvedValueOnce({
+      kind: "failed",
+      detail: SANDBOX_WAKE_TIMEOUT_DETAIL,
+    });
+    const error = await rejection(() =>
+      readyTaskSandbox(
+        taskCloud(TASK_CLOUD_EMAIL),
+        "host-sbx-1",
+        summary({ state: "resuming", hostId: "host-sbx-1" }),
+        SANDBOX_SELECTION,
+      ),
+    );
+    expect(error).not.toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
+    expect(error.message).toContain("Run the same command");
+    expect(awakeMock.mock.calls[0][0].timeoutMs).toBe(120_000);
+  });
+
+  it("keeps the request when provisioning hits its deadline", async () => {
+    awakeMock.mockResolvedValueOnce({
+      kind: "failed",
+      detail: SANDBOX_WAKE_TIMEOUT_DETAIL,
+    });
+    const error = await rejection(() =>
+      readyTaskSandbox(
+        taskCloud(TASK_CLOUD_EMAIL),
+        "host-sbx-1",
+        summary({ state: "creating", hostId: "host-sbx-1" }),
+        SANDBOX_SELECTION,
+      ),
+    );
+    expect(error).not.toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
+    expect(error.message).toContain("Run the same command");
+    expect(awakeMock.mock.calls[0][0].timeoutMs).toBe(360_000);
+  });
+
+  it("needs a fresh key when a ready sandbox is already destroyed", async () => {
+    const error = await rejection(() =>
+      readyTaskSandbox(
+        taskCloud(TASK_CLOUD_EMAIL),
+        "host-sbx-1",
+        summary({ state: "destroyed", hostId: "host-sbx-1" }),
+        SANDBOX_SELECTION,
+      ),
+    );
+    expect(error).toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+    expect(error.message).toContain("no longer available");
   });
 });

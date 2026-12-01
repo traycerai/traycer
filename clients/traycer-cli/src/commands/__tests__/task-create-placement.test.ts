@@ -1,6 +1,7 @@
 /**
  * `traycer task create --host` / `--sandbox`: exact id, ambiguous name, no
- * silent fallback, team billing, named-sandbox result, and create-key retry.
+ * silent fallback, team billing, named-sandbox result, unkeyed distinct
+ * creates, keyed replay, create-key retry, and terminal-key rotation.
  * Placement and sandbox cloud calls are faked; no live IAP or control plane.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,6 +28,7 @@ import {
   createTaskSandbox,
   planTaskSandbox,
   readyTaskSandbox,
+  TaskSandboxNeedsFreshKeyError,
 } from "../../internal/task-sandbox";
 import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
 import type { CommandContext } from "../../runner/runner";
@@ -450,5 +452,156 @@ describe("task create --sandbox", () => {
       alreadyCreated: false,
       sandboxName: PLAN.name,
     });
+  });
+
+  it("starts a distinct sandbox for two identical unkeyed --sandbox successes", async () => {
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    const first = await run({ sandbox: true });
+    const second = await run({ sandbox: true });
+    expect(createSandboxMock).toHaveBeenCalledTimes(2);
+    const firstKey = createSandboxMock.mock.calls[0][2];
+    const secondKey = createSandboxMock.mock.calls[1][2];
+    expect(firstKey).not.toBe(secondKey);
+    expect(first.data).toMatchObject({
+      taskId: firstKey,
+      alreadyCreated: false,
+    });
+    expect(second.data).toMatchObject({
+      taskId: secondKey,
+      alreadyCreated: false,
+    });
+    expect(sentCreate(0).epic.id).toBe(firstKey);
+    expect(sentCreate(1).epic.id).toBe(secondKey);
+  });
+
+  it("replays an explicit keyed sandbox success without a second create", async () => {
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    await run({
+      sandbox: true,
+      idempotencyKey: "replay-1",
+    });
+    expect(createSandboxMock).toHaveBeenCalledTimes(1);
+    const firstKey = createSandboxMock.mock.calls[0][2];
+    const created = sentCreate(0);
+    const chat = created.chat;
+    if (chat === undefined || chat === null) {
+      throw new Error("expected chat seed");
+    }
+    const second = await run({
+      sandbox: true,
+      idempotencyKey: "replay-1",
+    });
+    expect(createSandboxMock).toHaveBeenCalledTimes(1);
+    expect(readyMock).toHaveBeenCalledTimes(1);
+    expect(created.epic.id).toBe(firstKey);
+    expect(second.data).toMatchObject({
+      taskId: firstKey,
+      agentId: chat.chatId,
+      alreadyCreated: true,
+      sandboxName: PLAN.name,
+    });
+  });
+
+  it("mints a fresh cloud key after TaskSandboxNeedsFreshKeyError", async () => {
+    createSandboxMock.mockRejectedValueOnce(
+      new TaskSandboxNeedsFreshKeyError(
+        "couldn't create the sandbox (insufficient_credit).",
+      ),
+    );
+    const error = await rejection(
+      run({ sandbox: true, idempotencyKey: "fresh-1" }),
+    );
+    expect(error).toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+    const spentKey = createSandboxMock.mock.calls[0][2];
+    const recordPath = taskCreateKeyRecordPath(
+      keysDir.current,
+      AUTH.userId,
+      "fresh-1",
+    );
+    expect(await readTaskCreateKey(recordPath, Date.now())).toEqual({
+      kind: "absent",
+    });
+
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    const result = await run({ sandbox: true, idempotencyKey: "fresh-1" });
+    expect(createSandboxMock).toHaveBeenCalledTimes(2);
+    const nextKey = createSandboxMock.mock.calls[1][2];
+    expect(nextKey).not.toBe(spentKey);
+    expect(result.data).toMatchObject({
+      taskId: nextKey,
+      alreadyCreated: false,
+    });
+  });
+
+  it("keeps the sandbox record when provisioning hits its deadline", async () => {
+    readyMock.mockRejectedValueOnce(
+      cliError({
+        code: CLI_ERROR_CODES.HOST_BUSY,
+        message:
+          "traycer: the sandbox didn't become ready in time. Run the same command to check again.",
+        details: null,
+        exitCode: 1,
+      }),
+    );
+    const error = await rejection(
+      run({ sandbox: true, idempotencyKey: "ready-1" }),
+    );
+    expect(error).not.toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
+    expect(error.message).toContain("Run the same command");
+    expect(createSandboxMock).toHaveBeenCalledTimes(1);
+    const recordPath = taskCreateKeyRecordPath(
+      keysDir.current,
+      AUTH.userId,
+      "ready-1",
+    );
+    const kept = await readTaskCreateKey(recordPath, Date.now());
+    expect(kept.kind).toBe("sandbox");
+    if (kept.kind !== "sandbox") throw new Error("expected sandbox record");
+    expect(kept.record.hostId).toBe("host-sbx-1");
+    expect(kept.record.taskId).toBe(createSandboxMock.mock.calls[0][2]);
+  });
+
+  it("keeps the sandbox record when a list read cannot place the sandbox", async () => {
+    readyMock.mockRejectedValueOnce(
+      cliError({
+        code: CLI_ERROR_CODES.HOST_UNREACHABLE,
+        message: "traycer: couldn't reach the requested computer.",
+        details: null,
+        exitCode: 1,
+      }),
+    );
+    const error = await rejection(
+      run({ sandbox: true, idempotencyKey: "list-1" }),
+    );
+    expect(error).not.toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+    const recordPath = taskCreateKeyRecordPath(
+      keysDir.current,
+      AUTH.userId,
+      "list-1",
+    );
+    const kept = await readTaskCreateKey(recordPath, Date.now());
+    expect(kept.kind).toBe("sandbox");
+    if (kept.kind !== "sandbox") throw new Error("expected sandbox record");
+    expect(kept.record.hostId).toBe("host-sbx-1");
   });
 });
