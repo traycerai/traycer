@@ -18,17 +18,16 @@ export interface ChatSearchResultTarget {
  *
  * This is the route a chat notification with a message anchor already takes,
  * reused rather than restated: it focuses an open tile of that chat on that
- * host, reopens a closed one, or opens the task, and parks the jump in
+ * host, or opens one bound to that host, and parks the jump in
  * `useChatTranscriptJumpStore` keyed by `(hostId, chatId)`. The chat tile
  * consumes it, and when the row is cold - an assistant record, whose rows are
  * turn-keyed - asks the host where it is through `useChatLocateRow` with the
  * same `message` locator, then centers the row.
  *
- * The dialog searches the effective host, so the two ids normally agree -
- * which is the condition under which the route parks a jump for a tile it has
- * to open fresh (a hostless epic intent resolves through the effective host).
- * They are passed separately so a selection move between the search and the
- * click opens the task without parking a jump another host's tile could take.
+ * The dialog searches the effective host, so the two ids normally agree. When
+ * a selection move lands between the search and the click, the chat still
+ * opens on the host that answered, and the jump's key names that host, so
+ * another host's tile of the same chat id never takes it.
  */
 export function openChatSearchResult(
   navigate: NotificationNavigate,
