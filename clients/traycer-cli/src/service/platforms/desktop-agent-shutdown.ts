@@ -145,6 +145,7 @@ export async function requestCooperativeShutdown(
     false,
     undefined,
     undefined,
+    undefined,
   );
   const gate = guardedHostStop();
   if (outcome.kind === "commit-denied" && gate !== undefined) {
@@ -178,6 +179,7 @@ export async function requestCooperativeShutdownReporting(
     false,
     undefined,
     undefined,
+    undefined,
   );
   if (outcome.kind === "commit-denied") {
     throw cliError({
@@ -201,6 +203,8 @@ export async function requestStrictCooperativeShutdown(
   beforeCommit: BeforeCooperativeCommit | undefined,
   expectedHost: RestartTargetHost | undefined,
 ): Promise<CooperativeShutdownOutcome> {
+  // The strict restart lane belongs to the update lifecycle. Ordinary
+  // restarts use requestCooperativeShutdown and carry no update cause.
   const outcome = await claimAndCommitShutdown(
     environment,
     intent === "restart" ? "restart" : "stop",
@@ -209,6 +213,7 @@ export async function requestStrictCooperativeShutdown(
     true,
     beforeCommit,
     expectedHost,
+    intent === "restart" ? "update" : undefined,
   );
   return outcome.kind === "commit-denied" ? { kind: "busy" } : outcome;
 }
@@ -221,6 +226,7 @@ async function claimAndCommitShutdown(
   requireExact: boolean,
   beforeCommit: BeforeCooperativeCommit | undefined,
   expectedHost: RestartTargetHost | undefined,
+  restartCause: "update" | undefined,
 ): Promise<ShutdownCommitOutcome> {
   const claim = await beginShutdownClaim(
     environment,
@@ -231,6 +237,7 @@ async function claimAndCommitShutdown(
     requireExact,
     beforeCommit,
     expectedHost,
+    restartCause,
   );
   if (claim.kind !== "granted") return claim;
   return claim.commit();
@@ -284,6 +291,7 @@ export function requestShutdownClaimReporting(
     false,
     undefined,
     undefined,
+    undefined,
   );
 }
 
@@ -296,6 +304,7 @@ async function beginShutdownClaim(
   requireExact: boolean,
   beforeCommit: BeforeCooperativeCommit | undefined,
   expectedHost: RestartTargetHost | undefined,
+  restartCause: "update" | undefined,
 ): Promise<PendingShutdownClaim> {
   const logger = createCliLogger(environment);
   const gate = guardedHostStop();
@@ -380,7 +389,12 @@ async function beginShutdownClaim(
     const ttl = Math.min(ttlMs, SHUTDOWN_CLAIM_MAX_TTL_MS);
     // The remote expiry is set only after this instant, when the host grants it.
     const expiresNoEarlierThan = performance.now() + ttl;
-    const params = { transitionId, ttl, intent };
+    const params = {
+      transitionId,
+      ttl,
+      intent,
+      ...(restartCause === undefined ? {} : { restartCause }),
+    };
     const claimed =
       gate === undefined
         ? await callHostRpcAtEndpoint(

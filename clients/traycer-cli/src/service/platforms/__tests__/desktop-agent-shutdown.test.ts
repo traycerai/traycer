@@ -32,6 +32,8 @@ import { tryCooperativeServiceStop } from "../posix-cooperative-stop";
 import { createLinuxController } from "../linux";
 import { serviceLabelFor } from "../../label";
 import { withStopIntent } from "../../index";
+import { hostRpcRegistry } from "@traycer/protocol/host/registry";
+import { prepareRequestPayload } from "@traycer-clients/shared/host-transport/ws-rpc-client";
 
 // HOME is redirected to a private temp dir BEFORE anything reads it:
 // `store/paths` binds `homedir()` at module load, so without this the suite
@@ -446,6 +448,7 @@ describe("requestCooperativeShutdown", () => {
 
     const [, restartClaimParams] = MOCKS.callHostRpcAtEndpoint.mock.calls[0];
     expect(restartClaimParams.intent).toBe("restart");
+    expect(restartClaimParams).not.toHaveProperty("restartCause");
 
     MOCKS.callHostRpcAtEndpoint.mockReset();
     MOCKS.verifyProcessIdentityAsync.mockReset();
@@ -464,6 +467,7 @@ describe("requestCooperativeShutdown", () => {
     const [, stopClaimParams] = MOCKS.callHostRpcAtEndpoint.mock.calls[0];
     expect(stopClaimParams.intent).toBe("shutdown");
     expect(stopClaimParams.intent).not.toBe(restartClaimParams.intent);
+    expect(stopClaimParams).not.toHaveProperty("restartCause");
   });
 
   // Unreadable metadata and a proven-dead pid are DIFFERENT machines and must
@@ -591,6 +595,56 @@ describe("requestCooperativeShutdown", () => {
         websocketUrl: LIVE_METADATA.websocketUrl,
       },
     );
+  });
+
+  it("sends the typed update cause and strips it when downgraded to a 1.1 host", async () => {
+    const exactHost = {
+      ...LIVE_METADATA,
+      processStartIdentity: "linux:fixture-boot 44",
+      processStartIdentityRead: "present" as const,
+    };
+    MOCKS.readHostPidMetadata.mockResolvedValue(exactHost);
+    MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+      kind: "read",
+      metadata: exactHost,
+    });
+    MOCKS.getPublishedProcessIdentityVerdict
+      .mockResolvedValueOnce("current")
+      .mockResolvedValue("dead");
+    MOCKS.verifyProcessIdentityAsync
+      .mockResolvedValueOnce("alive-same")
+      .mockResolvedValue("dead");
+    MOCKS.callHostRpcAtEndpoint
+      .mockResolvedValueOnce({ granted: { token: "update-token" } })
+      .mockResolvedValueOnce({ committed: true });
+
+    await expect(
+      requestStrictCooperativeShutdown(
+        "production",
+        "restart",
+        null,
+        undefined,
+        undefined,
+      ),
+    ).resolves.toEqual({ kind: "stopped" });
+
+    const claim = MOCKS.callHostRpcAtEndpoint.mock.calls[0];
+    expect(claim).toEqual([
+      "lifecycle.claimShutdown",
+      expect.objectContaining({ intent: "restart", restartCause: "update" }),
+      expect.objectContaining({ hostId: exactHost.hostId }),
+    ]);
+    const legacyRequest = prepareRequestPayload(
+      hostRpcRegistry["lifecycle.claimShutdown"],
+      { major: 1, minor: 2 },
+      { major: 1, minor: 1 },
+      claim[1],
+      "update-claim-request",
+      "lifecycle.claimShutdown",
+    );
+    expect(legacyRequest.onWireVersion).toEqual({ major: 1, minor: 1 });
+    expect(legacyRequest.onWirePayload).toMatchObject({ intent: "restart" });
+    expect(legacyRequest.onWirePayload).not.toHaveProperty("restartCause");
   });
 
   it("reports a commit denial as busy when an exact update stop requires cooperative shutdown", async () => {
