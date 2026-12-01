@@ -3143,7 +3143,7 @@ describe("a setup draft's own stage once its draft is gone", () => {
       {},
       { timeout: 5_000 },
     );
-    // The restore effect stages the draft's returned sandbox during commit.
+    // The reopened draft's restore effect has run.
     await act(async () => {});
     expect(
       useLandingDraftStore
@@ -3152,8 +3152,14 @@ describe("a setup draft's own stage once its draft is gone", () => {
     ).toBeNull();
     expect(screen.queryByTestId("sandbox-setup-line")).toBeNull();
     // A fresh New sandbox pick has no line until its run begins.
-    useStagedSandboxStore.getState().stage(OWN_KEY, PERSONAL_NEW);
+    act(() => {
+      useStagedSandboxStore.getState().stage(OWN_KEY, PERSONAL_NEW);
+    });
     expect(screen.queryByTestId("sandbox-setup-line")).toBeNull();
+    act(() => {
+      useStagedSandboxStore.getState().begin(OWN_KEY, true, 1, false);
+    });
+    expect(await screen.findByTestId("sandbox-setup-line")).toBeTruthy();
     useStagedSandboxStore.getState().clear(OWN_KEY);
     expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
     expect(releaseStopMutations.map((mutation) => mutation.state.data)).toEqual(
