@@ -301,17 +301,16 @@ export function WindowsBridgeAuthSessionBridge(
       if (snapshot.token !== null && snapshot.credentialVersion > 0) {
         auth.acknowledgeDesktopCredential(snapshot.token);
       }
+      auth.observeMainSession(fromDesktopSnapshot(snapshot));
       // A window normally restores the local identity from its own startup
-      // read. A joiner can use the held main projection if that read failed,
-      // and a window holding another account follows main's read of the file.
-      const heldAccountId = auth.getCurrentSessionSnapshot().profile?.userId;
+      // read. A joiner can use the held main projection if that read failed.
+      // Main restores an unverified session only while it holds no verified
+      // one, and each window follows the file there through its own read.
       if (
         snapshot.status === "unverified" &&
         !initial &&
         snapshot.profile?.provisionalAvatar === undefined &&
-        snapshot.credentialEnd === undefined &&
-        (heldAccountId === undefined ||
-          heldAccountId === snapshot.profile?.userId)
+        snapshot.credentialEnd === undefined
       )
         return;
       // A signed-in session from main is one it verified: no local hold left.

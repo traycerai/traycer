@@ -4,6 +4,10 @@ import type {
   DesktopLocalAuthSessionExpected,
   DesktopLocalAuthSessionRestoreResult,
 } from "@/lib/windows/types";
+import { DesktopAuthSession } from "../../../../../desktop/src/electron-main/auth/desktop-auth-session";
+import { registerLocalAuthSessionRestore } from "../../../../../desktop/src/electron-main/ipc/local-auth-session";
+import { RunnerHostInvoke } from "../../../../../desktop/src/ipc-contracts/ipc-channels";
+import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import * as shared from "./main-owns-retirement.fixture";
 
 describe("main owns retirement: desktop local restore", () => {
@@ -144,47 +148,250 @@ describe("main owns retirement: desktop local restore", () => {
     }
   });
 
-  it("an open window follows main's local restore of an outside switch to B, and A's data stays", async () => {
-    const pair = await shared.bootOnA();
-    const mainIpc = shared.registerMainAuthIpc(pair, false);
-    pair.file.gate.open = false;
-    const validate = pair.host.validateAuthTokenIdentity.bind(pair.host);
-    pair.host.validateAuthTokenIdentity = (token) =>
-      token === "account-b-token"
-        ? Promise.resolve({ kind: "network-error" })
-        : validate(token);
-    try {
-      await pair.file.store.signIn(
-        { token: "account-b-token", refreshToken: "account-b-refresh" },
-        shared.ACCOUNT_B,
-      );
-      await act(async () => {
-        expect(
-          await mainIpc.restoreLocal({
-            userId: "user-2",
-            token: "account-b-token",
-          }),
-        ).toBe("restored");
+  it("switch during blocked verification: main publishes nothing until B verifies, then every window moves", async () => {
+    const pair = await shared.bootPair(
+      "account-a-token",
+      shared.ACCOUNT_A,
+      shared.PROFILE_A,
+      { realWatcher: true },
+    );
+    const published = mainPublications(pair);
+    const authn = blockValidationOf(pair, "account-b-token");
+    await pair.file.store.signIn(
+      { token: "account-b-token", refreshToken: "account-b-refresh" },
+      shared.ACCOUNT_B,
+    );
+    await vi.waitFor(() => {
+      expect(authn.refused()).toBeGreaterThanOrEqual(2);
+    });
+    expect(published).toEqual([]);
+    for (const window of [pair.first, pair.second]) {
+      expect(shared.windowFace(window)).toEqual({
+        status: "signed-in",
+        userId: "user-1",
       });
+    }
 
-      await vi.waitFor(() => {
+    authn.lift();
+    await vi.waitFor(
+      () => {
         for (const window of [pair.first, pair.second]) {
           expect(shared.windowFace(window)).toEqual({
-            status: "unverified",
+            status: "signed-in",
             userId: "user-2",
           });
-          expect(
-            window.surface.useSurfaceHostSelectionStore.getState().selections
-              .surface,
-          ).toBe("saved-b");
         }
+      },
+      { timeout: 20_000 },
+    );
+    expect(published).toEqual(["signed-in:user-2"]);
+    expect(await shared.accountPresent(pair.main, "user-1")).toBe(true);
+  });
+
+  it("a window opened during the blocked verification shows A like the others, and moves with them", async () => {
+    const pair = await shared.bootPair(
+      "account-a-token",
+      shared.ACCOUNT_A,
+      shared.PROFILE_A,
+      { realWatcher: true },
+    );
+    const restoreLocal = mainLocalRestore(pair);
+    const published = mainPublications(pair);
+    const authn = blockValidationOf(pair, null);
+    const restores: DesktopLocalAuthSessionRestoreResult[] = [];
+    await pair.file.store.signIn(
+      { token: "account-b-token", refreshToken: "account-b-refresh" },
+      shared.ACCOUNT_B,
+    );
+    await vi.waitFor(() => {
+      expect(authn.refused()).toBeGreaterThanOrEqual(2);
+    });
+    const joiner = await shared.openWindow(
+      pair.host,
+      pair.main.openWindow("window-3"),
+      {
+        ...pair.bus.api(),
+        restoreLocal: async (input: DesktopLocalAuthSessionExpected) => {
+          const result = await restoreLocal(input);
+          restores.push(result);
+          return result;
+        },
+      },
+    );
+    await vi.waitFor(() => {
+      expect(shared.windowFace(joiner)).toEqual({
+        status: "unverified",
+        userId: "user-1",
       });
-      expect(await shared.accountPresent(pair.main, "user-1")).toBe(true);
-      expect(await shared.credentialsUser(pair.file.environment)).toBe(
-        "user-2",
-      );
-    } finally {
-      mainIpc.dispose();
+    });
+    expect(restores).not.toContain("restored");
+    expect(published).toEqual([]);
+    for (const window of [pair.first, pair.second]) {
+      expect(shared.windowFace(window)).toEqual({
+        status: "signed-in",
+        userId: "user-1",
+      });
     }
+
+    authn.lift();
+    await vi.waitFor(
+      () => {
+        for (const window of [pair.first, pair.second, joiner]) {
+          expect(shared.windowFace(window)).toEqual({
+            status: "signed-in",
+            userId: "user-2",
+          });
+        }
+      },
+      { timeout: 20_000 },
+    );
+    expect(published).toEqual(["signed-in:user-2"]);
+  });
+
+  it("with no verified session in main, an outside switch moves every window to the file's account, then to it verified", async () => {
+    const pair = await offlineLaunchOnA();
+    await pair.file.store.signIn(
+      { token: "account-b-token", refreshToken: "account-b-refresh" },
+      shared.ACCOUNT_B,
+    );
+    await vi.waitFor(() => {
+      expect(pair.session.get()).toMatchObject({
+        status: "unverified",
+        profile: { userId: "user-2" },
+      });
+      for (const window of [pair.first, pair.second]) {
+        expect(shared.windowFace(window)).toEqual({
+          status: "unverified",
+          userId: "user-2",
+        });
+      }
+    });
+
+    pair.authn.lift();
+    await vi.waitFor(
+      () => {
+        for (const window of [pair.first, pair.second]) {
+          expect(shared.windowFace(window)).toEqual({
+            status: "signed-in",
+            userId: "user-2",
+          });
+        }
+      },
+      { timeout: 20_000 },
+    );
+    expect(await shared.accountPresent(pair.main, "user-1")).toBe(true);
   });
 });
+
+/** Main's local-restore handler, as a window's `restoreLocal` reaches it. */
+function mainLocalRestore(
+  pair: Pick<shared.Pair, "session" | "file">,
+): (
+  expected: DesktopLocalAuthSessionExpected,
+) => Promise<DesktopLocalAuthSessionRestoreResult> {
+  const handlers = new Map<
+    string,
+    (event: unknown, ...args: unknown[]) => unknown
+  >();
+  registerLocalAuthSessionRestore({
+    authSession: pair.session,
+    authTokenStore: pair.file.store,
+    disposeFns: [],
+    handleInvoke: (channel, handler) => {
+      handlers.set(channel, handler);
+    },
+  });
+  return async (expected) => {
+    const handler = handlers.get(RunnerHostInvoke.authSessionRestoreLocal);
+    if (handler === undefined) throw new Error("no local restore handler");
+    const result = await handler({}, expected);
+    if (
+      result !== "restored" &&
+      result !== "superseded" &&
+      result !== "unavailable"
+    )
+      throw new Error("invalid local restore result");
+    return result;
+  };
+}
+
+/** Each session main commits, as `status:account`. */
+function mainPublications(pair: shared.Pair): string[] {
+  const published: string[] = [];
+  pair.session.on("change", (snapshot) => {
+    published.push(`${snapshot.status}:${snapshot.profile?.userId ?? "-"}`);
+  });
+  return published;
+}
+
+interface BlockedAuthn {
+  /** Validations answered network-error so far. */
+  refused(): number;
+  lift(): void;
+}
+
+/** Authn cannot be reached for `token`, or for every token when `null`. */
+function blockValidationOf(
+  pair: Pick<shared.Pair, "host">,
+  token: string | null,
+): BlockedAuthn {
+  const validate = pair.host.validateAuthTokenIdentity.bind(pair.host);
+  let blocked = true;
+  let refused = 0;
+  pair.host.validateAuthTokenIdentity = (candidate) => {
+    if (!blocked || (token !== null && candidate !== token))
+      return validate(candidate);
+    refused += 1;
+    return Promise.resolve({ kind: "network-error" });
+  };
+  return {
+    refused: () => refused,
+    lift: () => {
+      blocked = false;
+    },
+  };
+}
+
+/** Both windows and main on unverified A: authn was down at launch. */
+async function offlineLaunchOnA(): Promise<
+  shared.Pair & { readonly authn: BlockedAuthn }
+> {
+  const host = shared.makeHost();
+  const authn = blockValidationOf({ host }, null);
+  const file = await shared.bindFile(host, true);
+  await host.tokenStore.signIn(
+    { token: "account-a-token", refreshToken: "account-a-refresh" },
+    shared.ACCOUNT_A,
+  );
+  const session = new DesktopAuthSession();
+  const generation = session.beginSet();
+  session.setLocal(
+    {
+      status: "unverified",
+      token: "account-a-token",
+      profile: shared.PROFILE_A,
+      credentialVersion: 0,
+    },
+    generation,
+  );
+  const main = await DesktopStateTestMain.createWithSession(session);
+  await shared.seedDistinct(main, "user-1", "saved-a");
+  await shared.seedDistinct(main, "user-2", "saved-b");
+  const bus = shared.createBus(session);
+  const restoreLocal = mainLocalRestore({ session, file });
+  const windowSession = { ...bus.api(), restoreLocal };
+  const secondBridge = main.openWindow("window-2");
+  const first = await shared.openWindow(host, main.bridge, windowSession);
+  const second = await shared.openWindow(host, secondBridge, windowSession);
+  const pair: shared.Pair = { host, main, session, bus, first, second, file };
+  shared.pairs.push(pair);
+  await vi.waitFor(() => {
+    for (const window of [first, second]) {
+      expect(shared.windowFace(window)).toEqual({
+        status: "unverified",
+        userId: "user-1",
+      });
+    }
+  });
+  return { ...pair, authn };
+}

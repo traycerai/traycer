@@ -832,6 +832,17 @@ export class AuthService
   } | null = null;
   private currentProfile: AuthProfile | null = null;
   /**
+   * The signed-in session main last projected: main verified it, so while
+   * the credentials file names another account authn cannot confirm yet,
+   * this window shows main's account, never the file's. Every window then
+   * shows one account, and all of them move when the file's account
+   * verifies.
+   */
+  private mainVerifiedSession: {
+    readonly token: string;
+    readonly user: StoredCredentials["user"];
+  } | null = null;
+  /**
    * The signed-in account's subscription tier, as of the last session commit
    * or revalidation — the SAME value projected into the auth store beside every
    * write below, kept here so a caller can read it without React.
@@ -1159,6 +1170,26 @@ export class AuthService
   }
 
   /**
+   * Records the session main holds, from every projection it sends, before
+   * the bridge decides whether to ingest it.
+   */
+  observeMainSession(snapshot: AuthSessionSnapshot): void {
+    this.mainVerifiedSession =
+      snapshot.status === "signed-in" &&
+      snapshot.token !== null &&
+      snapshot.profile !== null
+        ? {
+            token: snapshot.token,
+            user: {
+              id: snapshot.profile.userId,
+              name: snapshot.profile.userName,
+              email: snapshot.profile.email,
+            },
+          }
+        : null;
+  }
+
+  /**
    * Cross-window projection inbound entry point used by the desktop windows
    * bridge. Each sibling window writes its persisted-session snapshot into
    * the desktop bridge; the receiving `AuthService` ingests the snapshot
@@ -1245,17 +1276,7 @@ export class AuthService
       return;
     }
     if (snapshot.status === "unverified") {
-      // Main restores an unverified session only after reading that exact
-      // pair from the credentials file, so one naming another account means
-      // the stored account changed outside this window. The window follows it
-      // and keeps the departed account's data, as for any outside switch.
-      const followsStoredSwitch =
-        this.activeAttempt === null &&
-        this.pendingSignIn === null &&
-        this.currentBearer !== null &&
-        this.currentProfile !== null &&
-        this.currentProfile.userId !== snapshot.profile.userId;
-      if (holdsDiscardedToken || followsStoredSwitch) this.clearUiSession();
+      if (holdsDiscardedToken) this.clearUiSession();
       if (
         this.activeAttempt === null &&
         (this.currentBearer === null ||
@@ -1304,6 +1325,24 @@ export class AuthService
 
     if (outcome.kind !== "valid") {
       if (holdsDiscardedToken) this.clearUiSession();
+      // Main verified this account and authn cannot be reached from here: a
+      // window holding no verified session shows it unverified rather than
+      // another account (a window opened while the file's account waits).
+      if (
+        outcome.kind === "network-error" &&
+        this.activeAttempt === null &&
+        this.pendingSignIn === null &&
+        !this.hasVerifiedSession() &&
+        this.currentProfile?.userId !== snapshot.profile.userId
+      ) {
+        if (this.currentBearer !== null) this.clearUiSession();
+        const { userId, userName, email } = snapshot.profile;
+        this.applyUnverifiedSession({
+          token: inboundToken,
+          user: { id: userId, name: userName, email },
+        });
+        this.scheduleSessionRecovery("desktop-main-session");
+      }
       return;
     }
 
@@ -2868,6 +2907,8 @@ export class AuthService
   ): void {
     if (this.disposed) return;
     if (rejectedToken.length === 0) return;
+    if (this.mainVerifiedSession?.token === rejectedToken)
+      this.mainVerifiedSession = null;
     if (this.currentBearer !== rejectedToken) return;
     if (!this.hasVerifiedSession()) return;
     this.suppressCloudAuthorizationRevokedFanOut = true;
@@ -6522,6 +6563,11 @@ export class AuthService
     if (this.hasVerifiedSession() && !withdrawsProvisionalAvatar) {
       return false;
     }
+    // Main holds another account verified: the file's account waits for
+    // authn, and this window shows main's account meanwhile.
+    const main = this.mainVerifiedSession;
+    if (main !== null && main.user.id !== session.user.id)
+      return this.applyUnverifiedSession(main);
     // `unverified` is a claim that there is a LOCAL PLANE worth holding the
     // app open for. On a shell with no local host there is none, and the
     // remote alternative is closed by the same state: `cloudAuthorized` gates
