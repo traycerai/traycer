@@ -21,10 +21,6 @@ import { isProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import { readFeatureSettingsSync } from "@traycer/protocol/config/store";
 import { config } from "./config";
-import {
-  assertCommandAllowedOnSurface,
-  resolveAgentCliSurface,
-} from "./agent-surface";
 import { resolveCliVersion } from "./cli-version";
 import {
   admitCliInvocation,
@@ -433,34 +429,14 @@ function withRunner(
     const positionals = extractActionPositionals(actionArgs);
     const optsBag = command.optsWithGlobals() as Record<string, unknown>;
     const commandPath = commanderCommandPath(command);
-    // THE capability check for every runner-backed command (CLI-019).
-    //
-    // It runs here, once, rather than in each mutating handler: hiding a
-    // command on the readonly surface is presentation only - Commander still
-    // runs the action when the subcommand is typed explicitly - and a
-    // per-handler guard is a check every new command has to remember. Keyed by
-    // command path off `READONLY_REFUSED_COMMANDS`, so no Commander route to a
-    // gated action skips it.
-    //
-    // A rail, not an authorization boundary: the surface is a variable in the
-    // caller's own environment, so this constrains a cooperative caller, not
-    // one that clears it. See `AgentCliSurface` in `agent-surface.ts`.
-    //
-    // The surface is read at invocation (not at registration) so it reflects
-    // the environment this process was actually launched with, and the check
-    // is wrapped INSIDE the CommandFn so a refusal renders through the runner's
+    // Wrapped INSIDE the CommandFn so a refusal renders through the runner's
     // normal error path: NDJSON envelope under `--json`, stderr otherwise, and
     // a non-zero exit either way. Building `fn` lazily keeps the refusal ahead
-    // of any argument parsing the builder does, so a readonly session is told
-    // it may not do this rather than which flag it also got wrong.
+    // of any argument parsing the builder does.
     const guarded: CommandFn = async (ctx) => {
-      assertCommandAllowedOnSurface(
-        commandPath,
-        resolveAgentCliSurface(readonlyEnv()),
-      );
       // The user's Agent worktrees setting, for `worktree create` typed inside
-      // an agent session. Here for the reason the check above is: hiding the
-      // command does not stop an agent that types it.
+      // an agent session. Here, not in the handler: hiding the command does
+      // not stop an agent that types it.
       assertAgentWorktreeCreateAllowed(
         commandPath,
         readonlyEnv(),
@@ -529,16 +505,6 @@ export function isTraycerCliEntrypoint(argv1: string | undefined): boolean {
 // and would close a cycle). Re-exported here because this is where every
 // existing caller and test looks for them.
 export { LOCAL_CLI_VERSION, resolveCliVersion } from "./cli-version";
-
-// The surface type, its resolver, and the readonly capability table live in
-// the leaf `agent-surface.ts` so a command can import the policy without
-// importing this module (which builds the whole program and would close a
-// cycle). Re-exported here because this is where existing callers look.
-export {
-  READONLY_REFUSED_COMMANDS,
-  resolveAgentCliSurface,
-  type AgentCliSurface,
-} from "./agent-surface";
 
 // Construct the full commander program. Exported as a builder so tests
 // can assert command registration (subject of the
@@ -2912,9 +2878,7 @@ function registerTerminalCommands(program: Command): void {
 }
 
 // The terminal counterpart of the GUI's provider settings: both drive the same
-// `providers.*` host methods, so a change made in one shows in the other. The
-// mutating commands are refused on the readonly agent surface
-// (`READONLY_REFUSED_COMMANDS`); `list` is a read and is not.
+// `providers.*` host methods, so a change made in one shows in the other.
 function registerProfileCommands(program: Command): void {
   const profile = program
     .command("profile")
@@ -3088,18 +3052,8 @@ function registerCommentsCommands(program: Command): void {
 }
 
 function registerWorktreeCommands(program: Command): void {
-  // `worktree delete` mutates on-disk state, so it is a capability boundary in
-  // the readonly agent surface: hidden from help (like `agent create`) AND
-  // refused at runtime, because Commander's `hidden` flag still runs the action
-  // when the subcommand is typed explicitly. The refusal is the shared one -
-  // `worktree delete` is a `READONLY_REFUSED_COMMANDS` entry that `withRunner`
-  // enforces - so only the hiding is decided here. `worktree list` is a read
-  // and stays available in both surfaces.
-  const deleteHidden = {
-    hidden: resolveAgentCliSurface(readonlyEnv()) === "readonly",
-  };
   // Hidden for an agent session whose user turned agent-created worktrees off
-  // (Settings > Worktrees). Presentation only, like `deleteHidden`: the refusal
+  // (Settings > Worktrees). Presentation only: the refusal
   // is `assertAgentWorktreeCreateAllowed` in `withRunner`.
   const worktreeCreateOffered = agentWorktreeCreateOffered(
     readonlyEnv(),
@@ -3139,7 +3093,7 @@ function registerWorktreeCommands(program: Command): void {
 
   withRunner(
     worktree
-      .command("delete", deleteHidden)
+      .command("delete")
       .description(
         "Remove a Traycer-managed worktree by path (runs its teardown script, streams output)",
       )
@@ -3186,8 +3140,7 @@ function registerWorktreeCommands(program: Command): void {
 
 // For a person at a shell or a scheduled job: an agent starts a Task with
 // its `traycer_create_task` tool, and the command refuses inside an agent
-// session. Hidden on the readonly surface, where `READONLY_REFUSED_COMMANDS`
-// refuses it too.
+// session.
 function registerTaskCommands(program: Command): void {
   const task = program
     .command("task")
@@ -3195,9 +3148,7 @@ function registerTaskCommands(program: Command): void {
 
   withRunner(
     task
-      .command("create", {
-        hidden: resolveAgentCliSurface(readonlyEnv()) === "readonly",
-      })
+      .command("create")
       .description(
         "Start a Task and send its first message. The first agent starts working at once and uses your provider plan.",
       )
@@ -3270,15 +3221,6 @@ function registerAgentCommands(
   program: Command,
   agentRolesEnabled: boolean,
 ): void {
-  // Presentation only, and a WIDER set than the capability boundary: the
-  // readonly surface hides the whole agent-to-agent surface, reads included, so
-  // a session that cannot act is not offered the vocabulary to try. What a
-  // readonly session may not RUN is decided by `READONLY_REFUSED_COMMANDS` and
-  // enforced in `withRunner`, so the hidden reads below stay runnable and the
-  // hidden mutations are refused whether or not they were ever listed.
-  const readonlyHidden = {
-    hidden: resolveAgentCliSurface(readonlyEnv()) === "readonly",
-  };
   // `--cwd` help points at `traycer worktree create` only for a caller that
   // command will run for; see `registerWorktreeCommands`, which hides it on
   // the same predicate.
@@ -3330,7 +3272,7 @@ function registerAgentCommands(
 
   withRunner(
     agent
-      .command("create", readonlyHidden)
+      .command("create")
       .description(
         "Create a child agent. When some params are omitted, they are inherited from the sender or default values used.",
       )
@@ -3403,7 +3345,7 @@ function registerAgentCommands(
 
   withRunner(
     agent
-      .command("fork", readonlyHidden)
+      .command("fork")
       .description(
         "Clone an existing local agent into a new agent seeded from its latest available checkpoint.",
       )
@@ -3473,7 +3415,7 @@ function registerAgentCommands(
 
   withRunner(
     agent
-      .command("selection-guide", readonlyHidden)
+      .command("selection-guide")
       .description(
         "Get instructions for choosing Traycer agents’ harnesses, models, and reasoning effort. Does not configure provider-native subagents.",
       ),
@@ -3485,15 +3427,13 @@ function registerAgentCommands(
   );
 
   withRunner(
-    agent
-      .command("list-harnesses", readonlyHidden)
-      .description("List enabled harnesses."),
+    agent.command("list-harnesses").description("List enabled harnesses."),
     () => buildAgentListHarnessesCommand(),
   );
 
   withRunner(
     agent
-      .command("list-harness-models", readonlyHidden)
+      .command("list-harness-models")
       .description("List available models (and params) for one harness.")
       .argument("<harness>", harnessHelp)
       .option(
@@ -3511,7 +3451,7 @@ function registerAgentCommands(
 
   withRunner(
     agent
-      .command("list-profiles", readonlyHidden)
+      .command("list-profiles")
       .description(
         "List the provider profiles available for one harness, with their cached rate-limit status.",
       )
@@ -3526,7 +3466,7 @@ function registerAgentCommands(
 
   withRunner(
     agent
-      .command("profile-rate-limits", readonlyHidden)
+      .command("profile-rate-limits")
       .description(
         "Read fresh, detailed rate limits for one provider profile of a harness.",
       )
@@ -3543,7 +3483,7 @@ function registerAgentCommands(
 
   withRunner(
     agent
-      .command("configure", readonlyHidden)
+      .command("configure")
       .description(
         "Switch the harness, model, and provider profile an existing agent uses for future turns.",
       )
@@ -3589,7 +3529,7 @@ function registerAgentCommands(
 
   withRunner(
     agent
-      .command("stop", readonlyHidden)
+      .command("stop")
       .description(
         "Stop another agent's in-progress turn. Not terminal - a later message wakes the agent again; this halts work, it does not delete anything.",
       )
@@ -3611,7 +3551,7 @@ function registerAgentCommands(
 
   withRunner(
     agent
-      .command("archive", readonlyHidden)
+      .command("archive")
       .description(
         "Archive or unarchive an agent. Archived agents stay addressable - any later message to them auto-unarchives the record. Archiving a still-working agent is refused; stop it first with 'traycer agent stop', or wait for it to settle. That busy check never blocks unarchiving.",
       )
@@ -3633,7 +3573,7 @@ function registerAgentCommands(
 
   withRunner(
     agent
-      .command("rename", readonlyHidden)
+      .command("rename")
       .description(
         "Set the display name of an agent on this host. The name is marked as user-set, so automatic titles never replace it.",
       )
@@ -3656,7 +3596,7 @@ function registerAgentCommands(
 
   withRunner(
     agent
-      .command("send", readonlyHidden)
+      .command("send")
       .description("Send a prompt to another agent")
       .requiredOption("--to <agentId>", "Receiver agent id")
       .requiredOption("--message <text>", "Prompt to deliver")
@@ -3706,7 +3646,7 @@ function registerAgentCommands(
 
     withRunner(
       role
-        .command("claim", readonlyHidden)
+        .command("claim")
         .description(
           "Claim a named role for yourself in this Task, so other agents can see who owns what",
         )
@@ -3745,7 +3685,7 @@ function registerAgentCommands(
 
     withRunner(
       role
-        .command("relinquish", readonlyHidden)
+        .command("relinquish")
         .description("Give up a role you are currently holding in this Task")
         .requiredOption(
           "--claim-id <id>",
@@ -3782,14 +3722,11 @@ function registerBotCommands(program: Command): void {
     () => buildBotListCommand(),
   );
 
-  // Posting and replying are hidden and refused on the readonly surface (see
-  // `READONLY_REFUSED_COMMANDS`); the reads stay offered.
-  const hideSends = resolveAgentCliSurface(readonlyEnv()) === "readonly";
   const waitOption =
     "Wait up to this long for the bot to answer, e.g. 30s, 5m or 2h. Works only on the host the bot runs on.";
   withRunner(
     bot
-      .command("post", { hidden: hideSends })
+      .command("post")
       .description(
         "Post to a bot and print the request it opens. The bot answers in a new thread, in turns that count toward your usage like any other agent's.",
       )
@@ -3839,7 +3776,7 @@ function registerBotCommands(program: Command): void {
 
   withRunner(
     bot
-      .command("reply", { hidden: hideSends })
+      .command("reply")
       .description(
         "Write in one of a bot's threads and print the request it opens. The bot answers there, in turns that count toward your usage like any other agent's.",
       )

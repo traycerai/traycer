@@ -47,9 +47,7 @@ export { DEFAULT_AGENT_MODE, agentModeSchema, type AgentMode };
 // compatibility value only - a stable reserved id so existing persisted Cursor
 // Terminal-interface records keep parsing - NOT because a Cursor Terminal
 // launch path exists. There is none today: the host
-// adapter does not implement the TUI surface, the runtime TUI catalog omits
-// Cursor, and `epic.createTuiAgent` / `agent.create` reject `harnessId: "cursor"`
-// on the Terminal interface.
+// adapter does not implement the TUI surface.
 export const harnessIdSchema = getRecordSchema(
   commonRecordRegistry,
   "harness-id",
@@ -426,9 +424,9 @@ export type A2ACapabilityTarget = {
  *      tool bridge (OpenCode).
  *   2. INBOUND DELIVERY ({@link canReceiveA2AMessages}) — something can WAKE
  *      the agent and hand it a message it never asked for. GUI agents get a
- *      turn injected; a Claude Code terminal agent gets it through the
- *      bundled `traycer monitor` background command (and can be spawned
- *      headless for it). No other terminal harness has an inbox transport.
+ *      turn injected. Terminal agents were retired in 2.0: a message to a
+ *      Claude Code terminal agent waits in its durable inbox until the agent
+ *      becomes a chat. No other terminal harness ever had an inbox.
  *
  * Conflating the two is what the split exists to prevent: gating tool access
  * on inbox capability starves Codex/OpenCode terminal agents of the shared
@@ -725,8 +723,7 @@ export type CreateAgentRequestV20 = z.infer<typeof createAgentRequestSchemaV20>;
  * current client and a v1.1.8 host both negotiate 3.0 and NO bridge runs
  * between them - dropping the key would simply be rejected by that host, which
  * still requires it. Callers state the one remaining mode; the field goes when
- * the released client/host floor passes this version, together with the
- * equally-blocked `prepareTuiLaunch` / `createTuiAgent` request shapes.
+ * the released client/host floor passes this version.
  */
 export const createAgentRequestSchemaV30 = lazySchema(() =>
   createAgentRequestSchemaV20.extend({
@@ -1700,8 +1697,7 @@ export type ForkAgentProfileSelection = z.infer<
  * `traycer_fork_agent` A2A tool calls, so a wire caller (the CLI, or any
  * future client) gets the transactional latest-checkpoint fork without
  * recomposing the GUI's client-side orchestration
- * (`validateForkProfile` → `prepareLaunch` → `createTuiAgent`, or
- * `createChat` + `forkSource`).
+ * (`createChat` + `forkSource`).
  *
  *   - `senderAgentId` - the calling agent; the fork is parented to it (same
  *     convention as `agent.create`). The service additionally asserts the

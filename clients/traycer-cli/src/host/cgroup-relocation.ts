@@ -73,8 +73,7 @@ const ALWAYS_STOPS: HostStopReachable = () => true;
 /**
  * The commands whose bodies reach a host stop, keyed by Commander command path.
  *
- * Checked once in `withRunner`, the same shape as `READONLY_REFUSED_COMMANDS`,
- * rather than at each stop site: the relocation has to happen BEFORE the
+ * Checked once in `withRunner` rather than at each stop site: the relocation has to happen BEFORE the
  * command body so the relocated child - not the parent that is about to die -
  * owns the CLI lock, the update contender claim, the dispatch ACK and the
  * progress marker.

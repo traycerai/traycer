@@ -1,30 +1,14 @@
 /**
- * The `agent.roles.*` wire contracts, and the negotiated stream minor that
- * carries role awareness.
+ * The `agent.roles.*` wire contracts.
  *
- * Two things here are load-bearing:
- *
- * 1. These methods are advertised ONLY because Sprint 02 also ships their
- *    resolvers. A method advertised without a resolver negotiates fine and then
- *    dies at dispatch with "Unknown method" - exactly how `agent.tui.
- *    listHarnesses` shipped. The host-side resolver-coverage tripwire is what
- *    actually proves the resolvers exist; this file proves the advertisement.
- *
- * 2. The `role-awareness` frame lives ONLY in `agent.inbox.subscribe@1.1`. The
- *    @1.0 union is frozen and must REJECT it: a monitor that negotiated @1.0
- *    never agreed to receive that frame, and sending it anyway is the host
- *    breaking the negotiated contract - not a "graceful" degrade the peer
- *    happens to drop.
+ * These methods are advertised ONLY because Sprint 02 also ships their
+ * resolvers. A method advertised without a resolver negotiates fine and then
+ * dies at dispatch with "Unknown method". The host-side resolver-coverage
+ * tripwire is what actually proves the resolvers exist; this file proves the
+ * advertisement.
  */
 import { describe, expect, it } from "vitest";
-import {
-  hostRpcRegistry,
-  hostStreamRpcRegistry,
-} from "@traycer/protocol/host/index";
-import {
-  agentInboxSubscribeServerFrameSchemaV10,
-  agentInboxSubscribeServerFrameSchemaV11,
-} from "@traycer/protocol/host/agent/inbox";
+import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   agentRolesClaimV10,
@@ -209,54 +193,5 @@ describe("request validation", () => {
         fieldFromAFutureMinor: "ignored",
       }),
     ).not.toThrow();
-  });
-});
-
-describe("role awareness rides the NEGOTIATED stream minor", () => {
-  const ROLE_AWARENESS_FRAME = {
-    kind: "role-awareness",
-    hasBinaryPayload: false,
-    event: {
-      kind: "role-claimed",
-      epicId: "epic-1",
-      claim: {
-        claimId: "11111111-1111-4111-8111-111111111111",
-        agentId: "agent-1",
-        role: "Planner",
-        scope: "auth migration",
-        claimedAt: 10,
-      },
-      at: 20,
-    },
-  };
-
-  it("@1.0 REJECTS the frame - a v1.0 monitor never agreed to receive it", () => {
-    expect(
-      agentInboxSubscribeServerFrameSchemaV10.safeParse(ROLE_AWARENESS_FRAME)
-        .success,
-    ).toBe(false);
-  });
-
-  it("@1.1 accepts it", () => {
-    expect(
-      agentInboxSubscribeServerFrameSchemaV11.safeParse(ROLE_AWARENESS_FRAME)
-        .success,
-    ).toBe(true);
-  });
-
-  it("@1.1 is purely additive - every @1.0 frame still parses", () => {
-    const pong = { kind: "pong", hasBinaryPayload: false };
-    expect(
-      agentInboxSubscribeServerFrameSchemaV10.safeParse(pong).success,
-    ).toBe(true);
-    expect(
-      agentInboxSubscribeServerFrameSchemaV11.safeParse(pong).success,
-    ).toBe(true);
-  });
-
-  it("installs all four minors, with @1.3 latest", () => {
-    const line = hostStreamRpcRegistry["agent.inbox.subscribe"][1];
-    expect(line.latestMinor).toBe(3);
-    expect(Object.keys(line.versions).sort()).toEqual(["0", "1", "2", "3"]);
   });
 });

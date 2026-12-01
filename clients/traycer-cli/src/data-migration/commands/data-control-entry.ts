@@ -7,7 +7,6 @@ import {
   type Sha256Digest,
 } from "@traycer/protocol/config/data-migration-contracts";
 import { dataRootPlatformOf } from "@traycer/protocol/config/data-root";
-import { resolveAgentCliSurface } from "../../agent-surface";
 import { CLI_ERROR_CODES, type CliErrorCode } from "../../runner/errors";
 import { finishAndExit } from "../../runner/exit";
 import type {
@@ -147,9 +146,6 @@ function digestOption(value: unknown): Sha256Digest | null | "invalid" {
   return parsed.success ? parsed.data : "invalid";
 }
 
-const READONLY_REFUSAL =
-  "this session can read Traycer's data location but cannot change it - run this from your own terminal.";
-
 /**
  * The `data` program. Each action stores its outcome in `settle`; the caller
  * renders it. Under `--json`, what Commander would print on stdout (help)
@@ -178,18 +174,6 @@ export function buildDataProgram(
         if (!deps.io.json) writeStderr(text);
       },
     });
-  const readonly = resolveAgentCliSurface(process.env) === "readonly";
-  // A read-only agent session may look, never change (the CLI-019 rail the
-  // ordinary program applies through READONLY_REFUSED_COMMANDS).
-  const mutating = async (
-    run: () => Promise<DataCommandOutcome>,
-  ): Promise<void> => {
-    settle(
-      readonly
-        ? failed(CLI_ERROR_CODES.FORBIDDEN, READONLY_REFUSAL, null, [])
-        : await run(),
-    );
-  };
   const data = program
     .command("data")
     .description(
@@ -223,8 +207,8 @@ export function buildDataProgram(
       )
       .option("--yes", "Do not ask for confirmation"),
   ).action(async (opts: Record<string, unknown>) => {
-    await mutating(() =>
-      dataInit(deps, {
+    settle(
+      await dataInit(deps, {
         to: typeof opts.to === "string" ? opts.to : null,
         yes: opts.yes === true,
       }),
@@ -269,8 +253,7 @@ export function buildDataProgram(
       yes: opts.yes === true,
       acceptSessionImpact: accept,
     };
-    if (input.dryRun) settle(await dataMigrate(deps, input));
-    else await mutating(() => dataMigrate(deps, input));
+    settle(await dataMigrate(deps, input));
   });
 
   leaf(
@@ -305,8 +288,8 @@ export function buildDataProgram(
       );
       return;
     }
-    await mutating(() =>
-      dataRecover(deps, {
+    settle(
+      await dataRecover(deps, {
         rollback: opts.rollback === true,
         restoreRecord: opts.restoreRecord === true,
         yes: opts.yes === true,
@@ -327,9 +310,7 @@ export function buildDataProgram(
       )
       .option("--yes", "Do not ask for confirmation"),
   ).action(async (migrationId: string, opts: Record<string, unknown>) => {
-    await mutating(() =>
-      dataCleanup(deps, { migrationId, yes: opts.yes === true }),
-    );
+    settle(await dataCleanup(deps, { migrationId, yes: opts.yes === true }));
   });
   return program;
 }

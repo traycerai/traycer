@@ -50,16 +50,40 @@ import { streamSupportMatrix } from "./__fixtures__/stream-support-matrix";
  * `protocol/scripts/snapshot-stream-support-matrix.ts` (see that script's
  * header and `RELEASE-INVARIANT.md` for the append procedure).
  */
+/**
+ * Baselined methods a coordinated release deliberately removed. The support
+ * matrix keeps them, because it records what each released peer advertised;
+ * a released peer subscribing to one is refused per method and degrades that
+ * one feature. `agent.inbox.subscribe` fed terminal agents' inbox monitor,
+ * and terminal agents were retired in 2.0 (its name left
+ * `released-stream-method-names.ts` in the same change).
+ */
+const RETIRED_STREAM_METHODS: ReadonlySet<string> = new Set([
+  "agent.inbox.subscribe",
+]);
+
+function servedBaselineMethods(manifest: object): readonly string[] {
+  return Object.keys(manifest).filter(
+    (method) => !RETIRED_STREAM_METHODS.has(method),
+  );
+}
+
 describe("two-sided release invariant: current stream registry vs stream support matrix", () => {
   const currentManifest = buildStreamManifest(
     hostStreamRpcRegistry,
     SERVES_EVERY_INSTALLED_MAJOR,
   );
 
+  it("names only retired methods the registry no longer serves", () => {
+    for (const method of RETIRED_STREAM_METHODS) {
+      expect(Object.keys(hostStreamRpcRegistry)).not.toContain(method);
+    }
+  });
+
   it.each(streamSupportMatrix)(
     "forward-compat: every $version method still bridges from today's registry",
     ({ version, manifest }) => {
-      for (const method of Object.keys(manifest)) {
+      for (const method of servedBaselineMethods(manifest)) {
         const result = checkStreamMethodCompatibility(
           hostStreamRpcRegistry,
           currentManifest,
@@ -81,7 +105,7 @@ describe("two-sided release invariant: current stream registry vs stream support
   it.each(streamSupportMatrix)(
     "no-regression: no $version method's canonical version has regressed",
     ({ version, manifest }) => {
-      for (const method of Object.keys(manifest)) {
+      for (const method of servedBaselineMethods(manifest)) {
         const result = checkStreamMethodCompatibility(
           hostStreamRpcRegistry,
           manifest,
@@ -119,7 +143,7 @@ describe("two-sided release invariant: current stream registry vs stream support
       // baseline lacked; otherwise this test proves nothing about additivity.
       expect(currentOnlyMethods.length).toBeGreaterThan(0);
 
-      for (const method of Object.keys(manifest)) {
+      for (const method of servedBaselineMethods(manifest)) {
         expect(
           checkStreamMethodCompatibility(
             hostStreamRpcRegistry,

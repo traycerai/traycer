@@ -314,15 +314,10 @@ import {
   agentListProviderProfilesUpgradeV50ToV60,
 } from "@traycer/protocol/host/agent/profiles";
 import {
-  agentInboxAckV10,
   agentInboxReadDowngradeV20ToV10,
   agentInboxReadV10,
   agentInboxReadUpgradeV10ToV20,
   agentInboxReadV20,
-  agentInboxSubscribeV10,
-  agentInboxSubscribeV11,
-  agentInboxSubscribeV12,
-  agentInboxSubscribeV13,
 } from "@traycer/protocol/host/agent/inbox";
 import {
   agentActivitySubscribeV10,
@@ -467,25 +462,6 @@ import {
   chatSubscribeV139,
   chatSubscribeV140,
 } from "@traycer/protocol/host/agent/gui/contracts";
-import {
-  agentTuiGenerateTitleV10,
-  agentTuiTurnEndedV10,
-  agentTuiListHarnessesV10,
-  agentTuiPrepareLaunchV10,
-  agentTuiPrepareLaunchV11,
-  agentTuiPrepareLaunchUpgradeV10ToV11,
-  agentTuiPromptSubmittedV10,
-  agentTuiPromptSubmittedV11,
-  agentTuiPromptSubmittedUpgradeV10ToV11,
-  agentTuiPromptSubmittedV12,
-  agentTuiPromptSubmittedUpgradeV11ToV12,
-  agentTuiRecordActivityV10,
-  agentTuiRecordActivityV11,
-  agentTuiRecordActivityUpgradeV10ToV11,
-  agentTuiRecordActivityV12,
-  agentTuiRecordActivityUpgradeV11ToV12,
-  agentTuiValidateForkProfileV10,
-} from "@traycer/protocol/host/agent/tui/contracts";
 import {
   commentsListThreadsV10,
   commentsListThreadsV11,
@@ -924,8 +900,6 @@ import {
   epicCreateCommentThreadUpgradeV11ToV12,
   epicCreateCommentThreadUpgradeV12ToV13,
   epicCreateCommentThreadUpgradeV10ToV11,
-  epicCreateTuiAgentV10,
-  epicCreateTuiAgentV11,
   epicCreateV10,
   epicCreateV11,
   epicCreateV12,
@@ -945,9 +919,6 @@ import {
   epicDeleteCommentV10,
   epicDeleteCommentV11,
   epicDeleteCommentUpgradeV10ToV11,
-  epicDeleteTuiAgentV10,
-  epicDeleteTuiAgentV11,
-  epicDeleteTuiAgentUpgradeV10ToV11,
   epicEditCommentV10,
   epicEditCommentV11,
   epicEditCommentUpgradeV10ToV11,
@@ -1046,7 +1017,6 @@ import {
   epicUpdateChatRunSettingsUpgradeV10ToV11,
   epicUpdateChatRunSettingsV10,
   epicUpdateChatRunSettingsV11,
-  epicRenameTuiAgentV10,
   epicReparentArtifactV10,
   epicReparentChatV10,
   epicReplyToCommentThreadV10,
@@ -1099,15 +1069,6 @@ import {
   epicArtifactVersionSettingsSetRetentionPolicyV10,
   epicArtifactVersionSettingsClearHistoryV10,
 } from "@traycer/protocol/host/epic/contracts";
-import {
-  epicListTuiAgentsUpgradeV10ToV11,
-  epicListTuiAgentsUpgradeV11ToV12,
-  epicListTuiAgentsUpgradeV12ToV13,
-  epicListTuiAgentsV10,
-  epicListTuiAgentsV11,
-  epicListTuiAgentsV12,
-  epicListTuiAgentsV13,
-} from "@traycer/protocol/host/epic/tui-agent-records";
 import {
   epicStateSubscribeV10,
   epicStateSubscribeV11,
@@ -1790,11 +1751,6 @@ import {
   providersSetSelectionResponseSchemaV10,
   providersSetSelectionResponseSchemaV21,
   providersSetSelectionResponseSchemaV20,
-  providersSetTerminalAgentArgsRequestSchema,
-  providersSetTerminalAgentArgsRequestSchemaV10,
-  providersSetTerminalAgentArgsResponseSchema,
-  providersSetTerminalAgentArgsResponseSchemaV10,
-  providersSetTerminalAgentArgsResponseSchemaV20,
   type DowngradableToV10ProviderState,
   type ProviderCliState,
   type ProviderCliStateV10,
@@ -6279,98 +6235,6 @@ export const providersClearApiKeyDowngradeV21ToV10 = defineDowngradePath<
   },
 });
 
-export const providersSetTerminalAgentArgsV10 = defineRpcContract({
-  method: "providers.setTerminalAgentArgs",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: providersSetTerminalAgentArgsRequestSchemaV10,
-  responseSchema: providersSetTerminalAgentArgsResponseSchemaV10,
-});
-
-export const providersSetTerminalAgentArgsV20 = defineRpcContract({
-  method: "providers.setTerminalAgentArgs",
-  schemaVersion: { major: 2, minor: 0 } as const,
-  requestSchema: providersSetTerminalAgentArgsRequestSchema,
-  responseSchema: providersSetTerminalAgentArgsResponseSchemaV20,
-});
-
-export const providersSetTerminalAgentArgsUpgradeV1ToV2 = defineUpgradePath<
-  typeof providersSetTerminalAgentArgsV10,
-  typeof providersSetTerminalAgentArgsV20
->({
-  from: { major: 1, minor: 0 },
-  to: { major: 2, minor: 0 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({
-    state: upgradeProviderStateFromV10(response.state),
-  }),
-});
-
-export const providersSetTerminalAgentArgsV21 = defineRpcContract({
-  method: "providers.setTerminalAgentArgs",
-  schemaVersion: { major: 2, minor: 1 } as const,
-  requestSchema: providersSetTerminalAgentArgsRequestSchema,
-  responseSchema: providersSetTerminalAgentArgsResponseSchema,
-});
-
-export const providersSetTerminalAgentArgsUpgradeV20ToV21 = defineUpgradePath<
-  typeof providersSetTerminalAgentArgsV20,
-  typeof providersSetTerminalAgentArgsV21
->({
-  from: { major: 2, minor: 0 },
-  to: { major: 2, minor: 1 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({
-    state: {
-      ...response.state,
-      profiles: [],
-      loginCapability: upgradeLoginCapabilityFromV10(
-        response.state.loginCapability,
-      ),
-    },
-  }),
-});
-
-export const providersSetTerminalAgentArgsDowngradeV21ToV20 =
-  defineDowngradePath<
-    typeof providersSetTerminalAgentArgsV21,
-    typeof providersSetTerminalAgentArgsV20
-  >({
-    from: { major: 2, minor: 1 },
-    to: { major: 2, minor: 0 },
-    downgradeRequest: (request) => ({ ok: true, value: request }),
-    downgradeResponse: (response) => {
-      const state = downgradeProviderCliStateToMutationV20(response.state);
-      return {
-        ok: true,
-        value: providersSetTerminalAgentArgsResponseSchemaV20.parse({ state }),
-      };
-    },
-  });
-
-export const providersSetTerminalAgentArgsDowngradeV21ToV10 =
-  defineDowngradePath<
-    typeof providersSetTerminalAgentArgsV21,
-    typeof providersSetTerminalAgentArgsV10
-  >({
-    from: { major: 2, minor: 1 },
-    to: { major: 1, minor: 0 },
-    downgradeRequest: (request) =>
-      downgradeProviderRequestForV10(
-        providersSetTerminalAgentArgsRequestSchemaV10,
-        request,
-      ),
-    downgradeResponse: (response) => {
-      const state = downgradeProviderStateForV10(response.state);
-      if (!state.ok) return state;
-      return {
-        ok: true,
-        value: providersSetTerminalAgentArgsResponseSchemaV10.parse({
-          state: state.value,
-        }),
-      };
-    },
-  });
-
 export const providersSetEnvOverrideV10 = defineRpcContract({
   method: "providers.setEnvOverride",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -6736,24 +6600,6 @@ export const workspaceBrowseFoldersUpgradeV10ToV11 = defineUpgradePath<
       hidden: entry.name.startsWith("."),
     })),
   }),
-});
-
-// Additive upgrade from v1.0: a peer on the frozen v1.0 line predates fork
-// provenance entirely, so its creates carry no fork source. The newer side
-// runs this when bridging a v1.0 peer up to canonical (host: inbound v1.0
-// request). The response is unchanged across the two minors, so its upgrade is
-// identity.
-export const epicCreateTuiAgentUpgradeV10ToV11 = defineUpgradePath<
-  typeof epicCreateTuiAgentV10,
-  typeof epicCreateTuiAgentV11
->({
-  from: epicCreateTuiAgentV10.schemaVersion,
-  to: epicCreateTuiAgentV11.schemaVersion,
-  upgradeRequest: (request) => ({
-    ...request,
-    forkSourceHarnessSessionId: null,
-  }),
-  upgradeResponse: (response) => response,
 });
 
 const HOST_RPC_REGISTRY_BASE_DEFINITION = {
@@ -8653,138 +8499,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // Off the floor from RELEASED_FLOOR_MINIMUM_EPOCH (4): an epoch-4 peer may lack it.
-  "agent.tui.listHarnesses": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: agentTuiListHarnessesV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  // Off the floor from RELEASED_FLOOR_MINIMUM_EPOCH (4): an epoch-4 peer may lack it.
-  "agent.tui.prepareLaunch": {
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: agentTuiPrepareLaunchV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: agentTuiPrepareLaunchV11,
-          upgradeFromPreviousVersion: agentTuiPrepareLaunchUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  // Optional (non-floor) capability: read-only cross-profile fork-admission
-  // preflight (tech plan governing mechanism 2). The `degrade: unsupported`
-  // strategy EXCLUDES it from the released floor and the released-method-
-  // names snapshot - adding it to the floor would be handshake-fatal for
-  // existing clients. Old peers lack it in their optional manifest; the GUI's
-  // `useHostSupportsMethod` gate hides the cross-profile fork affordance
-  // rather than calling a method the host would reject. Mirrors
-  // `epic.setChatArchived`'s degrade strategy.
-  "agent.tui.validateForkProfile": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: agentTuiValidateForkProfileV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  // Off the floor from RELEASED_FLOOR_MINIMUM_EPOCH (4): an epoch-4 peer may lack it.
-  "agent.tui.generateTitle": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: agentTuiGenerateTitleV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  // Off the floor from RELEASED_FLOOR_MINIMUM_EPOCH (4): an epoch-4 peer may lack it.
-  "agent.tui.turnEnded": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: agentTuiTurnEndedV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  // Off the floor from RELEASED_FLOOR_MINIMUM_EPOCH (4): an epoch-4 peer may lack it.
-  "agent.tui.recordActivity": {
-    1: {
-      latestMinor: 2,
-      versions: {
-        0: {
-          contract: agentTuiRecordActivityV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: agentTuiRecordActivityV11,
-          upgradeFromPreviousVersion: agentTuiRecordActivityUpgradeV10ToV11,
-        },
-        2: {
-          contract: agentTuiRecordActivityV12,
-          upgradeFromPreviousVersion: agentTuiRecordActivityUpgradeV11ToV12,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  // Optional (non-floor) capability: the `UserPromptSubmit` hook's combined
-  // activity-edge + roles-digest-pull call (roles-snapshot-delivery pull
-  // point 1). The `degrade: unsupported` strategy EXCLUDES it from the
-  // released floor and the released-method-names snapshot - adding it to the
-  // floor would be handshake-fatal for existing clients. An old host lacks
-  // it in its optional manifest; the CLI hook falls back to plain
-  // `recordActivity` rather than calling a method the host would reject.
-  // Mirrors `agent.tui.validateForkProfile`'s degrade strategy above.
-  "agent.tui.promptSubmitted": {
-    1: {
-      latestMinor: 2,
-      versions: {
-        0: {
-          contract: agentTuiPromptSubmittedV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: agentTuiPromptSubmittedV11,
-          upgradeFromPreviousVersion: agentTuiPromptSubmittedUpgradeV10ToV11,
-        },
-        2: {
-          contract: agentTuiPromptSubmittedV12,
-          upgradeFromPreviousVersion: agentTuiPromptSubmittedUpgradeV11ToV12,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
   "agent.create": {
     1: {
       latestMinor: 0,
@@ -8978,7 +8692,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   // an old host simply does not advertise them and the caller gets
   // E_HOST_UNSUPPORTED for these calls only. Registered here in the SAME change
   // that adds the resolvers - advertising a method the host cannot dispatch is
-  // exactly how `agent.tui.listHarnesses` shipped broken.
+  // exactly how a terminal-agent method once shipped broken.
   "agent.roles.claim": {
     1: {
       // @1.1 adds `deferredToPrompt` on the awareness report. @1.0 stays
@@ -9051,19 +8765,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       },
       downgradePathsFromLatest: { 1: agentInboxReadDowngradeV20ToV10 },
     },
-  },
-  "agent.inbox.ack": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: agentInboxAckV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
   },
   "agent.stop": {
     1: {
@@ -10649,56 +10350,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
-  // Off the floor from RELEASED_FLOOR_MINIMUM_EPOCH (4): an epoch-4 peer may lack it.
-  "epic.createTuiAgent": {
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: epicCreateTuiAgentV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: epicCreateTuiAgentV11,
-          upgradeFromPreviousVersion: epicCreateTuiAgentUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  // Off the floor from RELEASED_FLOOR_MINIMUM_EPOCH (4): an epoch-4 peer may lack it.
-  "epic.deleteTuiAgent": {
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: epicDeleteTuiAgentV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: epicDeleteTuiAgentV11,
-          upgradeFromPreviousVersion: epicDeleteTuiAgentUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  // Off the floor from RELEASED_FLOOR_MINIMUM_EPOCH (4): an epoch-4 peer may lack it.
-  "epic.renameTuiAgent": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: epicRenameTuiAgentV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
   "epic.updateTitle": {
     1: {
       latestMinor: 0,
@@ -11668,111 +11319,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       downgradePathsFromLatest: {
         1: epicGetChatRunSettingsBatchDowngradeV22ToV10,
       },
-    },
-    degrade: { kind: "unsupported" },
-  },
-  // The terminal-agent record read (the TUI eviction). Optional and
-  // host-local for the reason `epic.listChatRecords` is: it answers out of
-  // this host's own registry. A client talking to a host without it runs
-  // DOC-ONLY - that host still writes the `tuiAgents` map, which is exactly
-  // the projection the renderer already renders - so the degrade arm needs no
-  // surface of its own. Never on the unary released floor.
-  // @1.3 carries two changes on one bump: the same revision gating
-  // `epic.listChatRecords@1.3` takes, and the session facet
-  // (`sessionState` / `lastExit`) that makes a reaped agent read as asleep
-  // rather than as gone. They ship together because the facet is a registry
-  // fact - stamping it moves the list revision - so a host serving one
-  // without the other would pay for the second twice.
-  "epic.listTuiAgents": {
-    1: {
-      latestMinor: 3,
-      versions: {
-        0: {
-          contract: epicListTuiAgentsV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: epicListTuiAgentsV11,
-          upgradeFromPreviousVersion: epicListTuiAgentsUpgradeV10ToV11,
-          // 1.1 grows BOTH halves, and only the request half needs anything
-          // from this table.
-          //
-          // REQUEST: `hasDocReplica` is required at 1.1, and the upgrade path
-          // fills it for a 1.0 caller. That fill is load-bearing rather than
-          // cosmetic - it is what decides whether the caller is served the
-          // doc-resident rows at all - and it is safe because the dispatcher
-          // validates params against the NEGOTIATED contract and hands the
-          // resolver the upgraded value, so a 1.0 peer can neither send the
-          // field nor be read as having sent one. Same shape as
-          // `epic.subscribe@1.3`'s `seedOffer`.
-          //
-          // RESPONSE: NO `responseGrowthProjectionGated`, and the reason is
-          // worth stating because the instinct to add it is strong: 1.1 does
-          // return MORE ROWS than 1.0 (the doc-resident remainder).
-          //
-          // But that annotation is not about rows. It covers response VALUE
-          // growth an older peer's schema would actively REFUSE - a new enum
-          // member, a new union arm. `docResident` is a plain added object
-          // key, which zod strips unconditionally, so 1.0 is safe with no
-          // gate to declare. Row COUNT is not something the validator can see
-          // at all; the resolver's request-driven gate is the entire
-          // mechanism, and it needs no registry annotation.
-          //
-          // Declaring it anyway is not inert: `assertSchemaCompatibility`
-          // rejects an annotation it cannot justify, and it runs at MODULE
-          // IMPORT, so the registry throws for every consumer - the app, not
-          // just a test. `bun run compile` passes clean through that, because
-          // it is a runtime assertion over registry values, not a type.
-        },
-        2: {
-          contract: epicListTuiAgentsV12,
-          upgradeFromPreviousVersion: epicListTuiAgentsUpgradeV11ToV12,
-          // 1.2 DOES declare it, and the contrast with 1.1 above is the
-          // whole rule rather than an inconsistency.
-          //
-          // 1.1 added a plain object KEY (`docResident`), which zod strips
-          // unconditionally - nothing an older peer's schema refuses, so
-          // there was no growth to gate and declaring it would have thrown.
-          //
-          // 1.2 replaces the row OBJECT with a discriminated `origin` union
-          // whose third arm (`cloud`) is NARROW: it carries no
-          // `workspaceFolders` and no `agentMode`, both required on the 1.0
-          // row a 1.1 peer validates against. That is exactly the response
-          // VALUE GROWTH an older peer actively refuses, and the annotation
-          // is the reviewed claim that its emission is gated: the resolver
-          // serves cloud replicas only when `ctx.schemaVersion` is at least
-          // 1.2, so a 1.1 caller receives none and keeps parsing every row
-          // it is handed. The `registry` / `doc` arms are the 1.1 row plus
-          // one added key, which is why the older shape still projects.
-          //
-          // The gate is the NEGOTIATED VERSION here, unlike 1.1's, because
-          // the question is what the caller can PARSE rather than what it
-          // already holds - `hasDocReplica` answers the second and is
-          // untouched by this minor.
-          responseGrowthProjectionGated: true,
-        },
-        3: {
-          contract: epicListTuiAgentsV13,
-          upgradeFromPreviousVersion: epicListTuiAgentsUpgradeV12ToV13,
-          // Declared for the ROOT union, not for the row.
-          //
-          // `sessionState` / `lastExit` are plain added keys on all three
-          // `origin` arms, which zod strips for a 1.2 peer - 1.1's paragraph
-          // above is the argument, and on its own they would need no
-          // annotation and declaring one would throw.
-          //
-          // What grows is the RESPONSE ROOT: 1.3 replaces the object with a
-          // discriminated `kind` union whose `unchanged` arm carries
-          // `touched` where the 1.2 shape requires `tuiAgents`. A 1.2 peer
-          // refuses that outright, so the emission is gated on
-          // `ctx.schemaVersion` being at least 1.3 AND the caller's
-          // `knownRevision` matching, and this is the reviewed claim that it
-          // is. The `snapshot` arm is the 1.2 object plus added keys, which
-          // is what keeps the older shape projecting.
-          responseGrowthProjectionGated: true,
-        },
-      },
-      downgradePathsFromLatest: {},
     },
     degrade: { kind: "unsupported" },
   },
@@ -14126,38 +13672,6 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // Off the floor from RELEASED_FLOOR_MINIMUM_EPOCH (4): an epoch-4 peer may lack it.
-  "providers.setTerminalAgentArgs": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: providersSetTerminalAgentArgsV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    2: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: providersSetTerminalAgentArgsV20,
-          upgradeFromPreviousVersion:
-            providersSetTerminalAgentArgsUpgradeV1ToV2,
-        },
-        1: {
-          contract: providersSetTerminalAgentArgsV21,
-          upgradeFromPreviousVersion:
-            providersSetTerminalAgentArgsUpgradeV20ToV21,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: providersSetTerminalAgentArgsDowngradeV21ToV10,
-      },
-    },
-    degrade: { kind: "unsupported" },
-  },
   "providers.setEnvOverride": {
     1: {
       latestMinor: 0,
@@ -16125,8 +15639,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
  * `chat.subscribe@1.6`, `notifications.subscribe@1.1`,
  * `terminal.subscribe@1.7`, `git.subscribeStatus@1.3`,
  * `browser.sessions@1.0`, `browser.screencast@1.0`,
- * `resources.subscribe@1.4`, `agent.inbox.subscribe@1.2`,
- * `epic.communicationGraph.subscribe@1.0`, `speech.dictate@1.0`,
+ * `resources.subscribe@1.4`, `epic.communicationGraph.subscribe@1.0`, `speech.dictate@1.0`,
  * `pr.subscribeListForEpic@1.0`, `pr.subscribeDetail@1.0`, and
  * `migration.run@1.0` are negotiated from this registry. Later minors within
  * the same major line must be
@@ -16663,36 +16176,6 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
-  "agent.inbox.subscribe": {
-    1: {
-      // @1.1 adds the additive `role-awareness` frame. @1.0 stays installed and
-      // FROZEN: a monitor that negotiated it never receives the new kind, and
-      // the resolver gates on the negotiated version rather than assuming the
-      // peer will tolerate an unknown frame.
-      //
-      // @1.2 adds `eventId` to the EXISTING "message" item (not a new frame
-      // kind) - unlike a new frame kind, an unrecognized extra field inside an
-      // already-known object is silently dropped by a @1.0/@1.1 monitor's own
-      // non-strict zod parse, so the resolver builds the @1.2 shape
-      // unconditionally rather than branching on negotiated minor.
-      // @1.3 adds structured stop-initiator provenance to notice frames.
-      latestMinor: 3,
-      versions: {
-        0: {
-          contract: agentInboxSubscribeV10,
-        },
-        1: {
-          contract: agentInboxSubscribeV11,
-        },
-        2: {
-          contract: agentInboxSubscribeV12,
-        },
-        3: {
-          contract: agentInboxSubscribeV13,
-        },
-      },
-    },
-  },
   // One activity capability. Which plane serves it is the HOST's call, and
   // state frames report the plane that answered - renderers never choose a
   // different RPC from entitlement state.
@@ -16767,38 +16250,6 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
-  // Additive, post-v1.0.0 OPTIONAL stream method: the chat-RECORD delta push,
-  // freshness counterpart of the `epic.listChatRecords` read. HOST-SCOPED on
-  // purpose - one subscription covers every epic that host has open plus its
-  // own-row changes, which exist outside any epic subscription's lifetime, so
-  // frames name their epic and the client filters. A host that predates it
-  // never advertises it and the client's subscription degrades to
-  // `unsupported`, whose contract is simply that the 20s
-  // `epic.listChatRecords` poll remains the record table's only refresh -
-  // latency, never missing rows. Never add it to the unary released floor -
-  // that list is fail-closed on the name set.
-  // @1.1 adds the terminal-agent delta frames (`tuiUpsert` / `tuiRemove`) -
-  // the TUI eviction's freshness half, riding the same host-scoped stream.
-  // @1.0 stays installed and FROZEN: a client that negotiated it never
-  // receives the new kinds, and the host gates emission on the negotiated
-  // version.
-  // @1.2 keeps the same four frame kinds and widens the row `tuiUpsert`
-  // carries to the three-arm `origin` union, so a delta about a terminal agent
-  // owned by ANOTHER of the viewer's hosts can be pushed. @1.1 stays installed
-  // and FROZEN on its registry-shaped row; the host gates the narrow `cloud`
-  // arm on the negotiated version exactly as it gates the @1.1 kinds.
-  // @1.3 keeps all five frame kinds and grows the row the chat `upsert`
-  // carries by the chat's cloud publication head - the live-sync half of the
-  // published-copy tile. @1.0-@1.2 stay installed and FROZEN on the
-  // pre-`head` row; the host gates emission on the negotiated version.
-  // @1.4 stamps the LIST revision on every record delta and grows the
-  // `tuiUpsert` row by the session facet. It is stage 2 of the revision
-  // gating on `epic.listChatRecords` / `epic.listTuiAgents`: with the stamp
-  // on the delta a client advances its own revision as it applies one, so a
-  // change no longer forces the next poll back to a full snapshot. @1.0-@1.3
-  // stay installed and FROZEN on their unstamped frames; the host gates
-  // emission on the negotiated version exactly as it does for the @1.1 kinds,
-  // the @1.2 cloud arm and the @1.3 head.
   // Additive, post-v1.0.0 OPTIONAL stream method: the account's host registry,
   // pushed by the viewer's own host instead of fetched by every window. The
   // rows are the cloud's own `HostListItem`s, so a client keeps the projection
@@ -16828,6 +16279,16 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
+  // Additive, post-v1.0.0 OPTIONAL stream method: the chat-RECORD delta push,
+  // freshness counterpart of the `epic.listChatRecords` read. HOST-SCOPED on
+  // purpose - one subscription covers every epic that host has open plus its
+  // own-row changes, which exist outside any epic subscription's lifetime, so
+  // frames name their epic and the client filters. A host that predates it
+  // never advertises it and the client's subscription degrades to
+  // `unsupported`, whose contract is simply that the 20s
+  // `epic.listChatRecords` poll remains the record table's only refresh -
+  // latency, never missing rows. Never add it to the unary released floor -
+  // that list is fail-closed on the name set.
   // @1.6 is the only installed minor: it drops the terminal-agent arms and
   // adds `pendingMove` to the chat row, and dropping arms is not additive, so
   // @1.0-@1.5 are retired with it. Every client at compatibility epoch 4

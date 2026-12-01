@@ -31,10 +31,6 @@ import {
 import { accountContextSchema } from "@traycer/protocol/common/schemas";
 import type { GrantedPermissionRole } from "@traycer/protocol/common/permission-role";
 import { opencodeLineSchema } from "@traycer/protocol/common/opencode-line";
-import {
-  agentModeSchema,
-  tuiHarnessIdSchema,
-} from "@traycer/protocol/host/agent/shared";
 import { getRecordSchema } from "@traycer/protocol/framework/index";
 import {
   worktreeBindingWorkspaceModeSchema,
@@ -2486,8 +2482,7 @@ export const deleteChatResponseSchemaV11 = lazySchema(() =>
 
 /**
  * Which branch the RECEIVING host took for an archive or delete of an agent
- * record (`epic.deleteChat@1.2`, `epic.setChatArchived@1.1`,
- * `epic.deleteTuiAgent@1.1`).
+ * record (`epic.deleteChat@1.2`, `epic.setChatArchived@1.1`).
  *
  * - `applied`: the host that runs the record enacted the change on its own
  *   record.
@@ -2842,154 +2837,6 @@ export const reparentChatResponseSchema = lazySchema(() =>
   z.object({ updated: z.boolean() }),
 );
 export type ReparentChatResponse = z.infer<typeof reparentChatResponseSchema>;
-
-// ─── TUI-agent mutations (epic.createTuiAgent) ───────────────────────────────
-// TUI agents live in the epic's `tuiAgents` Y.Map, parallel to chats. The
-// renderer first calls `agent.tui.prepareLaunch` (resolves workspace context
-// and, for harnesses that allocate synchronously, mints the upstream harness
-// session id), then forwards the result here so the host writes a persisted
-// record.
-//
-// `harnessSessionId` is `null` only when the harness hasn't allocated its
-// session id yet - currently just Codex's first launch, which back-fills the
-// thread id async via `onProviderSessionStarted`.
-//
-// `terminalAgentArgs` is the raw per-agent override captured from the landing
-// launch args field. `null` means no override: prepare/launch should resolve
-// the current provider Settings default. `""` means an explicit "no extra
-// args" override. This is distinct from the computed `terminalShellArgs`.
-export const createTuiAgentRequestSchema = lazySchema(() =>
-  z.object({
-    epicId: z.string(),
-    parentId: z.string().nullable(),
-    title: z.string(),
-    harnessId: tuiHarnessIdSchema,
-    harnessSessionId: z.string().nullable().catch(null),
-    terminalAgentArgs: z.string().nullable().default(null).catch(null),
-    terminalShellCommand: z.string().nullable().catch(null),
-    terminalShellArgs: z.array(z.string()).nullable().catch(null),
-    hostId: z.string(),
-    workspaceFolders: z.array(z.string()),
-    workspaceMode: worktreeBindingWorkspaceModeSchema.optional(),
-    model: z.string().nullable(),
-    reasoningEffort: z.string().nullable().default(null),
-    agentMode: agentModeSchema,
-    // Optional client-minted tui-agent id. When present the host uses
-    // it as the persisted record's id; when absent the host mints one
-    // server-side. Lets the GUI dispatch worktree.* binding RPCs against the
-    // same id BEFORE creating the record so `agent.tui.prepareLaunch`
-    // reads the correct binding and gates harness launch on `awaitSetup`.
-    tuiAgentId: z.string().nullable().optional(),
-    // Which of the harness's logged-in profiles (subscriptions) to launch
-    // this agent on. `null` = the ambient/host login, so older clients that
-    // predate profiles keep today's exact behavior. See the multi-profile
-    // decision log.
-    profileId: z.string().nullable().default(null),
-    // The upstream harness session id this record was forked FROM, when the
-    // client's `agent.tui.prepareLaunch` call that minted `harnessSessionId`
-    // above was itself a fork. `null` for a normal (non-fork) create, and for
-    // older clients that predate this field. The resolver persists this
-    // verbatim as the record's `pendingForkSourceHarnessSessionId` so a
-    // provider failure between PTY spawn and destination-transcript
-    // establishment still has durable provenance to retry the fork from -
-    // the renderer's own prepared-launch stash is cleared on PTY creation,
-    // well before that establishment point.
-    // Rides @1.1 alone - see `createTuiAgentRequestSchemaV10` below.
-    forkSourceHarnessSessionId: z.string().nullable().default(null).catch(null),
-  }),
-);
-export type CreateTuiAgentRequest = z.infer<typeof createTuiAgentRequestSchema>;
-
-/**
- * Frozen `epic.createTuiAgent@1.0` request, exactly as shipped through
- * `host-v1.1.10`: everything above except `forkSourceHarnessSessionId`.
- *
- * That field was authored straight onto the live object while @1.0 was the
- * only registered version, so it silently grew an already-released contract;
- * `host-v1.1.10` then froze @1.0 without it, because the commit that added it
- * was not in the release cherry-pick. It rides @1.1 now.
- *
- * Hand-pinned field-for-field rather than derived from the live schema via
- * `.omit()` - a field added to the live shape must not silently leak back into
- * this contract, which is the exact failure this freeze exists to prevent.
- */
-export const createTuiAgentRequestSchemaV10 = lazySchema(() =>
-  z.object({
-    epicId: z.string(),
-    parentId: z.string().nullable(),
-    title: z.string(),
-    harnessId: tuiHarnessIdSchema,
-    harnessSessionId: z.string().nullable().catch(null),
-    terminalAgentArgs: z.string().nullable().default(null).catch(null),
-    terminalShellCommand: z.string().nullable().catch(null),
-    terminalShellArgs: z.array(z.string()).nullable().catch(null),
-    hostId: z.string(),
-    workspaceFolders: z.array(z.string()),
-    workspaceMode: worktreeBindingWorkspaceModeSchema.optional(),
-    model: z.string().nullable(),
-    reasoningEffort: z.string().nullable().default(null),
-    agentMode: agentModeSchema,
-    tuiAgentId: z.string().nullable().optional(),
-    profileId: z.string().nullable().default(null),
-  }),
-);
-export type CreateTuiAgentRequestV10 = z.infer<
-  typeof createTuiAgentRequestSchemaV10
->;
-
-export const createTuiAgentResponseSchema = lazySchema(() =>
-  z.object({
-    tuiAgentId: z.string(),
-  }),
-);
-export type CreateTuiAgentResponse = z.infer<
-  typeof createTuiAgentResponseSchema
->;
-
-export const deleteTuiAgentRequestSchema = lazySchema(() =>
-  z.object({
-    epicId: z.string(),
-    tuiAgentId: z.string(),
-  }),
-);
-export type DeleteTuiAgentRequest = z.infer<typeof deleteTuiAgentRequestSchema>;
-
-/** Frozen response for released epic.deleteTuiAgent@1.0 peers. */
-export const deleteTuiAgentResponseSchemaV10 = lazySchema(() =>
-  z.object({
-    deleted: z.boolean(),
-  }),
-);
-
-export const deleteTuiAgentResponseSchema = lazySchema(() =>
-  z.object({
-    deleted: z.boolean(),
-    // @1.1: see `agentRecordWriteOutcomeSchema`.
-    outcome: agentRecordWriteOutcomeSchema,
-    ownerHostId: agentRecordWriteOwnerHostIdSchema,
-  }),
-);
-export type DeleteTuiAgentResponse = z.infer<
-  typeof deleteTuiAgentResponseSchema
->;
-
-export const renameTuiAgentRequestSchema = lazySchema(() =>
-  z.object({
-    epicId: z.string(),
-    tuiAgentId: z.string(),
-    title: z.string(),
-  }),
-);
-export type RenameTuiAgentRequest = z.infer<typeof renameTuiAgentRequestSchema>;
-
-export const renameTuiAgentResponseSchema = lazySchema(() =>
-  z.object({
-    updated: z.boolean(),
-  }),
-);
-export type RenameTuiAgentResponse = z.infer<
-  typeof renameTuiAgentResponseSchema
->;
 
 // ─── Collaborator mutations (epic.grantAccess / batchUpdateRoles / revokeCollaborator) ──
 // All three requests use an `{ epicId, input }` wrapper. Grant and revoke use
