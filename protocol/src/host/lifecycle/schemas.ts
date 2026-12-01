@@ -53,12 +53,14 @@ export const claimShutdownRequestSchemaV11 = lazySchema(() =>
 );
 
 export const claimShutdownRequestSchemaV12 = lazySchema(() =>
-  claimShutdownRequestSchemaV11.extend({
-    restartCause: z.literal("update").optional(),
-  }).refine(
-    (request) =>
-      request.restartCause === undefined || request.intent === "restart",
-  ),
+  claimShutdownRequestSchemaV11
+    .extend({
+      restartCause: z.literal("update").optional(),
+    })
+    .refine(
+      (request) =>
+        request.restartCause === undefined || request.intent === "restart",
+    ),
 );
 
 export const claimShutdownResponseSchema = lazySchema(() =>
