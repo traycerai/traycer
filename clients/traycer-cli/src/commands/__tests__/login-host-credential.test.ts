@@ -34,6 +34,7 @@ import type { RuntimeContext } from "../../runner/runtime";
 import { isProcessAlive } from "../../store/cli-lock";
 import { cliChatPartCacheDir, hostPidMetadataPath } from "../../store/paths";
 import { createDiskChatPartCache } from "../../store/chat-part-cache";
+import { createCliCredentialsStore } from "../../store/credentials-store";
 import {
   createHostTokenFilePersistence,
   hostTokensPath,
@@ -55,7 +56,32 @@ const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   home: { path: null as string | null },
   rejectNextCredentialsRead: false,
+  refuseSidecarFinalize: "",
+  refuseCredentialApply: "",
+  refuseCacheRemoval: "",
 }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const rename: typeof actual.rename = async (from, to) => {
+    if (to === mocks.refuseCredentialApply) {
+      throw new Error("credential apply refused");
+    }
+    if (to === mocks.refuseSidecarFinalize) {
+      const contents: unknown = JSON.parse(await actual.readFile(from, "utf8"));
+      if (Reflect.get(Object(contents), "pending") === null) {
+        throw new Error("sidecar finalization refused");
+      }
+    }
+    await actual.rename(from, to);
+  };
+  const rm: typeof actual.rm = async (path, options) => {
+    if (path === mocks.refuseCacheRemoval)
+      throw new Error("cache removal refused");
+    await actual.rm(path, options);
+  };
+  return { ...actual, rename, rm };
+});
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
@@ -494,6 +520,128 @@ describe("traycer login credentials a host already running", () => {
     );
     expect.soft(stored).not.toHaveProperty(["users", signedInIdentity.id]);
     expect(await chatCache.get(digest)).toBeNull();
+  });
+
+  it.each([
+    {
+      action: "retires",
+      phase: "finalize",
+      landed: true,
+      legacyRecovery: false,
+    },
+    {
+      action: "retires",
+      phase: "finalize and legacy recovery",
+      landed: true,
+      legacyRecovery: true,
+    },
+    { action: "keeps", phase: "apply", landed: false, legacyRecovery: false },
+  ])(
+    "$action the previous account's cache after a credential $phase fault",
+    async ({ landed, legacyRecovery }) => {
+      await runDeviceLogin();
+      const digest = "a".repeat(64);
+      const chatCache = createDiskChatPartCache(cliChatPartCacheDir());
+      const oldPart = new Uint8Array([1, 2, 3, 4]);
+      await chatCache.put(digest, oldPart);
+      const next = userWith("new-user", "new@traycer.ai", "New");
+      const store = createCliCredentialsStore();
+      const path = cliCredentialsPath(config.environment);
+      if (landed) mocks.refuseSidecarFinalize = `${path}.meta.json`;
+      else mocks.refuseCredentialApply = path;
+      try {
+        const result = await store.signIn(
+          {
+            user: { id: next.user.id, email: "new@traycer.ai", name: "New" },
+            token: "new-sign-in-token",
+            refreshToken: "new-refresh-token",
+            savedAt: new Date().toISOString(),
+          },
+          false,
+          null,
+        );
+        expect(result.outcome).toBe("commit-failed");
+        expect((await store.read())?.user.id).toBe(
+          landed ? next.user.id : signedInIdentity.id,
+        );
+        expect(await chatCache.get(digest)).toEqual(oldPart);
+      } finally {
+        store.dispose();
+        mocks.refuseSidecarFinalize = "";
+        mocks.refuseCredentialApply = "";
+      }
+
+      if (legacyRecovery) {
+        // A released client recovers the landed write using the original WAL
+        // schema, which only writes these committed fields.
+        const pending = JSON.parse(
+          await readFile(`${path}.meta.json`, "utf8"),
+        ).pending;
+        await writeFile(
+          `${path}.meta.json`,
+          JSON.stringify({
+            epoch: pending.nextEpoch,
+            lastMutation: pending.op,
+            mtimeFloorMs: pending.floorCandidate,
+            pending: null,
+          }),
+        );
+      }
+      if (landed) identityMock.mockResolvedValue({ kind: "valid", user: next });
+      await runDeviceLogin();
+
+      expect(await chatCache.get(digest)).toEqual(landed ? null : oldPart);
+    },
+  );
+
+  it.each(["malformed", "unreadable"])(
+    "retries the cache after a sign-out with a %s retirement record",
+    async (fault) => {
+      await runDeviceLogin();
+      const cache = createDiskChatPartCache(cliChatPartCacheDir());
+      const digest = "a".repeat(64);
+      await cache.put(digest, new Uint8Array([1, 2, 3, 4]));
+      const path = `${cliCredentialsPath(config.environment)}.chat-cache-retirement.json`;
+      if (fault === "malformed") await writeFile(path, "{");
+      else await mkdir(path);
+      const store = createCliCredentialsStore();
+      try {
+        expect((await store.signOut(null)).outcome).toBe("deleted");
+        expect(await store.read()).toBeNull();
+      } finally {
+        store.dispose();
+        if (fault === "unreadable") await rm(path, { recursive: true });
+      }
+      await runDeviceLogin();
+      expect(await cache.get(digest)).toBeNull();
+    },
+  );
+
+  it("retries an owed cache retirement and acknowledges it only after removal succeeds", async () => {
+    await runDeviceLogin();
+    const digest = "a".repeat(64);
+    const oldPart = new Uint8Array([1, 2, 3, 4]);
+    const chatCache = createDiskChatPartCache(cliChatPartCacheDir());
+    await chatCache.put(digest, oldPart);
+    identityMock.mockResolvedValue({
+      kind: "valid",
+      user: userWith("new-user", "new@traycer.ai", "New"),
+    });
+    mocks.refuseCacheRemoval = cliChatPartCacheDir();
+    try {
+      await runDeviceLogin();
+      expect(await chatCache.get(digest)).toEqual(oldPart);
+    } finally {
+      mocks.refuseCacheRemoval = "";
+    }
+
+    await runDeviceLogin();
+    expect(await chatCache.get(digest)).toBeNull();
+
+    const newPart = new Uint8Array([5, 6]);
+    await chatCache.put(digest, newPart);
+    await runDeviceLogin();
+    expect(await chatCache.get(digest)).toEqual(newPart);
   });
 
   it("retries obsolete-token cleanup on same-account login without dropping that account's cache", async () => {

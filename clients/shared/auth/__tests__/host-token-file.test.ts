@@ -782,7 +782,6 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
       unsubscribe();
     });
 
-    signedIn.emit(null);
     currentUserId = "user-b";
     const userBToken = { token: "user-b-token", expiresAtMs: 20_000 };
     expect(
@@ -795,6 +794,7 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
       ),
     ).toBe(true);
     holdNextUpdate = true;
+    signedIn.emit(null);
     signedIn.rejectCurrent(new Error("identity read failed"));
     await signedIn.settled.catch(() => undefined);
     await updateWaiting.promise;
@@ -1043,6 +1043,44 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
     await retiredA;
     expect(await persistence.load()).toEqual(
       new Map([["user-b", new Map([["computer-b", userBToken]])]]),
+    );
+  }, 2_000);
+
+  it("retires tokens from a sign-in that the watcher coalesced into a signed-out notification", async () => {
+    const environment = "host-token-file-coalesced-sign-in";
+    const startupRead = deferred<void>();
+    const persistence = createHostTokenFilePersistence({
+      environment,
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+      readCurrentUserId: async () => {
+        startupRead.resolve(undefined);
+        return null;
+      },
+    });
+    const tokens = createHostTokenSource({
+      persistence,
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: null,
+      now: () => 0,
+    });
+    const signedIn = deferredSignedInWatch();
+    onTestFinished(forgetHostTokensOnSignOut(signedIn.watch, tokens));
+    signedIn.settleCurrent(null);
+    await startupRead.promise;
+    await persistence.update((table) => table);
+
+    const token = {
+      token: "user-a-token",
+      expiresAtMs: 10_000,
+    };
+    await persistence.update(
+      () => new Map([[USER_A, new Map([["computer-a", token]])]]),
+    );
+    signedIn.emit(null);
+    await vi.waitFor(
+      async () => expect(await persistence.load()).toEqual(new Map()),
+      { timeout: 800 },
     );
   }, 2_000);
 

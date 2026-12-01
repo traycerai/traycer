@@ -75,6 +75,8 @@ export function forgetHostTokensOnSignOut(
     held = userId;
     if (!initialReadSettled && firstChange === null) firstChange = { userId };
     if (previous !== null && previous !== userId) forget(previous);
+    // A coalesced file notification can skip the account that wrote tokens.
+    if (hostTokens.hasAuthoritativeUserRead === true) pendingSweep = true;
     sweep();
   });
   return () => {

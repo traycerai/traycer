@@ -11,10 +11,12 @@ import {
 } from "./credentials-fs";
 import {
   deleteCredentialsFile,
+  readCredentialsFile,
   serializeCredentials,
   writeCredentialsFile,
   type StoredCredentials,
 } from "./credentials";
+import { prepareChatCacheRetirement } from "./credentials-chat-cache";
 import { withCredentialsLock } from "./credentials-lock";
 
 /**
@@ -41,6 +43,8 @@ export interface PendingRecord {
   // `max(prior floor, F mtime)` captured before any F mutation, carried so a
   // delete->recreate keeps the host owner cache strictly advancing.
   readonly floorCandidate: number;
+  /** Sign-out must still proceed if the independent retirement record fails. */
+  readonly chatCacheRetirementFallback?: true;
 }
 
 export interface SidecarState {
@@ -49,6 +53,7 @@ export interface SidecarState {
   readonly lastMutation: MutationKind | null;
   readonly mtimeFloorMs: number;
   readonly pending: PendingRecord | null;
+  readonly chatCacheRetirementFallback?: true;
 }
 
 export type SidecarReadResult =
@@ -150,10 +155,12 @@ export async function commitMutation(args: {
   readonly op: MutationKind;
   readonly target: WalTarget;
   readonly currentState: SidecarState;
+  readonly previousUserId?: string | null;
 }): Promise<CommitOutcome> {
   const { paths, op, target, currentState } = args;
   let floorCandidate: number;
   let targetDigest: string | null;
+  let retirementFallback = false;
   try {
     // Floor captured before any F mutation; digest of the intended bytes.
     floorCandidate = Math.max(
@@ -162,6 +169,31 @@ export async function commitMutation(args: {
     );
     targetDigest =
       target.kind === "write" ? digestCredentials(target.credentials) : null;
+    if (op === "signOut" || op === "signIn") {
+      try {
+        const previousUserId =
+          args.previousUserId === undefined
+            ? ((await readCredentialsFile(paths.credentialsPath))?.user.id ??
+              null)
+            : args.previousUserId;
+        if (
+          target.kind === "delete" ||
+          previousUserId !== target.credentials.user.id
+        ) {
+          await prepareChatCacheRetirement(
+            paths.credentialsPath,
+            previousUserId,
+          );
+        }
+      } catch (error) {
+        if (
+          op !== "signOut" &&
+          currentState.chatCacheRetirementFallback !== true
+        )
+          throw error;
+        retirementFallback = op === "signOut";
+      }
+    }
   } catch (err) {
     recordCredentialsCommitFailure(err);
     return { kind: "commit-failed", error: err };
@@ -172,6 +204,7 @@ export async function commitMutation(args: {
     nextEpoch,
     targetDigest,
     floorCandidate,
+    ...(retirementFallback ? { chatCacheRetirementFallback: true } : {}),
   };
 
   let lastError: unknown = null;
@@ -198,11 +231,15 @@ export async function commitMutation(args: {
       }
       // 3. Finalize: the committed state.
       const finalState: SidecarState = {
+        ...currentState,
         epoch: nextEpoch,
         lastMutation: op,
         mtimeFloorMs:
           mtimeMs !== null ? Math.max(floorCandidate, mtimeMs) : floorCandidate,
         pending: null,
+        ...(pending.chatCacheRetirementFallback === true
+          ? { chatCacheRetirementFallback: true }
+          : {}),
       };
       await writeSidecarState(paths.metaPath, finalState);
       if (target.kind === "write") recordCredentialsSave();
@@ -243,10 +280,14 @@ export async function recoverPending(args: {
   if (pending.op === "signOut") {
     await deleteCredentialsFile(paths.credentialsPath);
     return finalize(paths.metaPath, {
+      ...state,
       epoch: pending.nextEpoch,
       lastMutation: "signOut",
       mtimeFloorMs: pending.floorCandidate,
       pending: null,
+      ...(pending.chatCacheRetirementFallback === true
+        ? { chatCacheRetirementFallback: true }
+        : {}),
     });
   }
 
@@ -261,6 +302,7 @@ export async function recoverPending(args: {
       pending.floorCandidate,
     );
     const recovered = await finalize(paths.metaPath, {
+      ...state,
       epoch: pending.nextEpoch,
       lastMutation: pending.op,
       mtimeFloorMs: Math.max(pending.floorCandidate, mtimeMs),
@@ -371,6 +413,9 @@ function parseSidecar(raw: string): SidecarState | null {
     lastMutation: obj.lastMutation,
     mtimeFloorMs: obj.mtimeFloorMs,
     pending,
+    ...(obj.chatCacheRetirementFallback === true
+      ? { chatCacheRetirementFallback: true }
+      : {}),
   };
 }
 
@@ -402,6 +447,9 @@ function parsePending(value: unknown): PendingRecord | null | "invalid" {
     nextEpoch: obj.nextEpoch,
     targetDigest,
     floorCandidate: obj.floorCandidate,
+    ...(obj.chatCacheRetirementFallback === true
+      ? { chatCacheRetirementFallback: true }
+      : {}),
   };
 }
 

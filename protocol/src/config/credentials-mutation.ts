@@ -141,8 +141,6 @@ export interface MutationResult extends MutationBodyResult {
 interface MutationBodyResult {
   readonly outcome: MutationOutcome;
   readonly credentials: StoredCredentials | null;
-  /** Whether the locked sign-in found a different stored user, even if finalization failed. */
-  readonly replacesDifferentUser?: boolean;
   /**
    * WHAT a `refresh-rejected-*` outcome was about, carried rather than
    * collapsed: the outcome says which side of the credential/account line
@@ -755,6 +753,7 @@ export function createCredentialsMutationStore(
       op: "signIn",
       target: { kind: "write", credentials: p.credentials },
       currentState: state,
+      previousUserId: file?.user.id ?? null,
     });
     if (commit.kind === "committed") {
       pending = null;
@@ -1138,13 +1137,12 @@ export function createCredentialsMutationStore(
           file.user.id !== credentials.user.id
             ? credentials
             : { ...credentials, refreshToken: file.refreshToken };
-        const replacesDifferentUser =
-          storedUserId !== null && storedUserId !== resolved.user.id;
         const commit = await commitMutation({
           paths: commitPaths,
           op: "signIn",
           target: { kind: "write", credentials: resolved },
           currentState: state,
+          previousUserId: storedUserId,
         });
         // Interactive intent: on a persistent local failure the caller surfaces
         // the error and the user retries - the device-flow pair is re-obtainable,
@@ -1157,14 +1155,12 @@ export function createCredentialsMutationStore(
             outcome: "applied",
             credentials: resolved,
             rejection: null,
-            replacesDifferentUser,
           };
         }
         return {
           outcome: "commit-failed",
           credentials: resolved,
           rejection: null,
-          replacesDifferentUser,
         };
       },
     );
@@ -1337,7 +1333,7 @@ export function createCredentialsMutationStore(
       false,
       false,
       false,
-      async ({ state, file }): Promise<MutationBodyResult> => {
+      async ({ state, file, storedUserId }): Promise<MutationBodyResult> => {
         // Never resurrect a signed-out session, and never overwrite a newer
         // state. The snapshot guard is a full-file digest, so a same-token
         // content change (e.g. a sibling profile merge) still supersedes.
@@ -1356,6 +1352,7 @@ export function createCredentialsMutationStore(
           op: "signIn",
           target: { kind: "write", credentials: args.credentials },
           currentState: state,
+          previousUserId: storedUserId,
         });
         if (commit.kind === "committed") {
           // Same rationale as `signIn`: a landed first-write replaces the
@@ -1403,6 +1400,7 @@ export function createCredentialsMutationStore(
       async ({
         state,
         file,
+        storedUserId,
         assertPreflight,
         markRefreshStarted,
       }): Promise<MutationBodyResult> => {
@@ -1504,6 +1502,7 @@ export function createCredentialsMutationStore(
           op: "signIn",
           target: { kind: "write", credentials: next },
           currentState: state,
+          previousUserId: storedUserId,
         });
         if (commit.kind === "committed") {
           await clearSpentBaseMarker(paths.credentialsPath);
