@@ -284,3 +284,8 @@ export const HARNESS_MEMORY_MIGRATION = {
   migrate: (persisted: unknown) =>
     migrateComposerHarnessMemoryPersistedStateV3(persisted),
 } satisfies PersistMigration;
+
+// LRU cap on the per-(harness, model) effort/tier map. Matches the epic cap in
+// `composer-run-settings-store`; an evicted record falls back to the model's
+// own default effort/tier on the next visit.
+export const COMPOSER_HARNESS_MEMORY_CAP = 200;

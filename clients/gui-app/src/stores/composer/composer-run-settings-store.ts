@@ -18,7 +18,7 @@ import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
 import {
   accountPreferenceStorage,
-  withRunSettingsClear,
+  withAccountPreferenceOperation,
 } from "@/lib/persist/preference-storage";
 import { migrateOnRead } from "@/lib/persist/migrate-on-read";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -104,23 +104,30 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
         if (hostId === null) return;
         if (!chatRunSettingsModelResolved(settings)) return;
         const remembered = { ...settings, ultracode: false };
-        set((state) => {
-          const existing = Object.hasOwn(
-            state.globalLastRunSettingsByHostId,
-            hostId,
-          )
-            ? state.globalLastRunSettingsByHostId[hostId]
-            : null;
-          if (existing !== null && sameChatRunSettings(existing, remembered)) {
-            return state;
-          }
-          return {
-            globalLastRunSettingsByHostId: {
-              ...state.globalLastRunSettingsByHostId,
-              [hostId]: remembered,
-            },
-          };
-        });
+        withAccountPreferenceOperation(
+          { kind: "run-global", hostId, settings },
+          () =>
+            set((state) => {
+              const existing = Object.hasOwn(
+                state.globalLastRunSettingsByHostId,
+                hostId,
+              )
+                ? state.globalLastRunSettingsByHostId[hostId]
+                : null;
+              if (
+                existing !== null &&
+                sameChatRunSettings(existing, remembered)
+              ) {
+                return state;
+              }
+              return {
+                globalLastRunSettingsByHostId: {
+                  ...state.globalLastRunSettingsByHostId,
+                  [hostId]: remembered,
+                },
+              };
+            }),
+        );
       },
       setEpicRunSettings: (epicId, hostId, settings, updatedAt) => {
         if (hostId === null) return;
@@ -128,18 +135,22 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
         // Always write - no value dedup. `updatedAt` is the recency key the cap
         // sorts on, so even re-selecting the same settings must refresh it; a
         // just-touched epic must not be evicted as "least recently used".
-        set((state) => ({
-          epicRunSettingsByEpicHost: cappedForHost(
-            {
-              ...state.epicRunSettingsByEpicHost,
-              [epicHostKey(epicId, hostId)]: {
-                settings: { ...settings, ultracode: false },
-                updatedAt,
-              },
-            },
-            hostId,
-          ),
-        }));
+        withAccountPreferenceOperation(
+          { kind: "run-epic", hostId, epicId, settings, updatedAt },
+          () =>
+            set((state) => ({
+              epicRunSettingsByEpicHost: cappedForHost(
+                {
+                  ...state.epicRunSettingsByEpicHost,
+                  [epicHostKey(epicId, hostId)]: {
+                    settings: { ...settings, ultracode: false },
+                    updatedAt,
+                  },
+                },
+                hostId,
+              ),
+            })),
+        );
       },
       getGlobalRunSettings: (hostId) => {
         return selectGlobalLastRunSettings(get(), hostId);
@@ -152,63 +163,67 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
       clearEpicRunSettings: (epicIds) => {
         if (epicIds.length === 0) return;
         const epicIdSet = new Set(epicIds);
-        withRunSettingsClear(epicIds, null, () =>
-          set((state) => {
-            let changed = false;
-            const nextByEpicHost = { ...state.epicRunSettingsByEpicHost };
-            for (const key of Object.keys(nextByEpicHost)) {
-              if (!epicIdSet.has(epicIdOfKey(key))) continue;
-              delete nextByEpicHost[key];
-              changed = true;
-            }
-            const nextLegacy = { ...state.legacyEpicRunSettingsByEpicId };
-            for (const epicId of epicIds) {
-              if (!Object.hasOwn(nextLegacy, epicId)) continue;
-              delete nextLegacy[epicId];
-              changed = true;
-            }
-            return changed
-              ? {
-                  epicRunSettingsByEpicHost: nextByEpicHost,
-                  legacyEpicRunSettingsByEpicId: nextLegacy,
-                }
-              : state;
-          }),
+        withAccountPreferenceOperation(
+          { kind: "run-clear", epicIds, hostId: null },
+          () =>
+            set((state) => {
+              let changed = false;
+              const nextByEpicHost = { ...state.epicRunSettingsByEpicHost };
+              for (const key of Object.keys(nextByEpicHost)) {
+                if (!epicIdSet.has(epicIdOfKey(key))) continue;
+                delete nextByEpicHost[key];
+                changed = true;
+              }
+              const nextLegacy = { ...state.legacyEpicRunSettingsByEpicId };
+              for (const epicId of epicIds) {
+                if (!Object.hasOwn(nextLegacy, epicId)) continue;
+                delete nextLegacy[epicId];
+                changed = true;
+              }
+              return changed
+                ? {
+                    epicRunSettingsByEpicHost: nextByEpicHost,
+                    legacyEpicRunSettingsByEpicId: nextLegacy,
+                  }
+                : state;
+            }),
         );
       },
       clearEpicRunSettingsForHost: (epicIds, hostId) => {
         if (epicIds.length === 0) return;
         const epicIdSet = new Set(epicIds);
-        withRunSettingsClear(epicIds, hostId, () =>
-          set((state) => {
-            // This sweep is the host acting, so it adopts the transitional
-            // legacy tier first (gui-app AGENTS.md): otherwise the cleared
-            // bucket falls back to the legacy entry it had superseded.
-            const adopted = adoptLegacyInto(state, hostId);
-            let changed = adopted.changed;
-            const nextByEpicHost = { ...adopted.epicRunSettingsByEpicHost };
-            for (const key of Object.keys(nextByEpicHost)) {
-              if (!epicIdSet.has(epicIdOfKey(key))) continue;
-              if (hostIdOfKey(key) !== hostId) continue;
-              delete nextByEpicHost[key];
-              changed = true;
-            }
-            // The cap runs once, on the final set: capping the adopted set
-            // before these deletions would evict a survivor for an entry that
-            // is about to go anyway.
-            return changed
-              ? {
-                  globalLastRunSettingsByHostId:
-                    adopted.globalLastRunSettingsByHostId,
-                  epicRunSettingsByEpicHost: cappedForHost(
-                    nextByEpicHost,
-                    hostId,
-                  ),
-                  legacyGlobalLastRunSettings: null,
-                  legacyEpicRunSettingsByEpicId: {},
-                }
-              : state;
-          }),
+        withAccountPreferenceOperation(
+          { kind: "run-clear", epicIds, hostId },
+          () =>
+            set((state) => {
+              // This sweep is the host acting, so it adopts the transitional
+              // legacy tier first (gui-app AGENTS.md): otherwise the cleared
+              // bucket falls back to the legacy entry it had superseded.
+              const adopted = adoptLegacyInto(state, hostId);
+              let changed = adopted.changed;
+              const nextByEpicHost = { ...adopted.epicRunSettingsByEpicHost };
+              for (const key of Object.keys(nextByEpicHost)) {
+                if (!epicIdSet.has(epicIdOfKey(key))) continue;
+                if (hostIdOfKey(key) !== hostId) continue;
+                delete nextByEpicHost[key];
+                changed = true;
+              }
+              // The cap runs once, on the final set: capping the adopted set
+              // before these deletions would evict a survivor for an entry that
+              // is about to go anyway.
+              return changed
+                ? {
+                    globalLastRunSettingsByHostId:
+                      adopted.globalLastRunSettingsByHostId,
+                    epicRunSettingsByEpicHost: cappedForHost(
+                      nextByEpicHost,
+                      hostId,
+                    ),
+                    legacyGlobalLastRunSettings: null,
+                    legacyEpicRunSettingsByEpicId: {},
+                  }
+                : state;
+            }),
         );
       },
       resetForTests: () => {

@@ -1,3 +1,8 @@
+import {
+  accountPreferenceOperationRoute,
+  type AccountPreferenceOperation,
+} from "@traycer-clients/shared/account-preference-operations";
+import { applyAccountPreferenceOperation } from "./apply-account-preference-operation";
 // Imports only leaves (the key list, key spelling and the legacy-bucket move):
 // the desktop entry loads this module, opens the snapshot and installs it
 // before any store module is evaluated.
@@ -21,19 +26,18 @@ let routeBaseline: {
   readonly name: string;
   readonly before: string | undefined;
 } | null = null;
-let clearRunSettings: PreferenceEdit["clearRunSettings"];
+let accountOperation: AccountPreferenceOperation | undefined;
 
-export function withRunSettingsClear(
-  epicIds: readonly string[],
-  hostId: string | null,
+export function withAccountPreferenceOperation(
+  operation: AccountPreferenceOperation,
   write: () => void,
 ): void {
-  const previous = clearRunSettings;
-  clearRunSettings = { epicIds, hostId };
+  const previous = accountOperation;
+  accountOperation = operation;
   try {
     write();
   } finally {
-    clearRunSettings = previous;
+    accountOperation = previous;
   }
 }
 
@@ -51,7 +55,7 @@ export function withPreferenceBaseline<T>(
   }
 }
 
-export function preferenceBaseline(name: string): PreferenceRecordValue | null {
+function preferenceBaseline(name: string): PreferenceRecordValue | null {
   const before =
     routeBaseline?.name === name ? routeBaseline.before : undefined;
   return before === undefined ? null : parseRecordValue(before);
@@ -79,26 +83,21 @@ function projectedEdit(
     typeof value.version !== "number"
   )
     return undefined;
-  const before = preferenceBaseline(name) ?? {};
   if (
-    name.startsWith("traycer-gui-app:composer-run-settings:") &&
-    clearRunSettings !== undefined
+    accountOperation !== undefined &&
+    name.startsWith(
+      `traycer-gui-app:${accountPreferenceOperationRoute(accountOperation)}:`,
+    )
   )
-    return { version: value.version, fields: [], clearRunSettings };
-  const fields = preferenceFieldEdits(before, value.state, (path) => {
-    const field = path.at(-1);
-    if (field === "legacyGlobalLastRunSettings") return false;
-    return !path.slice(0, -1).some((segment) => compoundValues.has(segment));
-  });
+    return { version: value.version, fields: [], operation: accountOperation };
+  const before = preferenceBaseline(name) ?? {};
   return {
     version: value.version,
-    fields: name.startsWith("traycer-gui-app:composer-run-settings:")
-      ? fields.filter(
-          (field) =>
-            field.kind !== "delete" ||
-            field.path[0] !== "epicRunSettingsByEpicHost",
-        )
-      : fields,
+    fields: preferenceFieldEdits(before, value.state, (path) => {
+      const field = path.at(-1);
+      if (field === "legacyGlobalLastRunSettings") return false;
+      return !path.slice(0, -1).some((segment) => compoundValues.has(segment));
+    }),
   };
 }
 
@@ -993,7 +992,8 @@ class DesktopPreferences implements PreferenceBackend {
     readonly clearRevision: number;
     readonly run: () => void;
   }> = [];
-  private replayAfterAdmissionRead = false;
+  /** A failed read keeps edits until this write lifetime can install a record. */
+  private replayPendingAccountEdits = false;
   private clearRevision = 0;
   private heldLedger: boolean;
 
@@ -1037,7 +1037,7 @@ class DesktopPreferences implements PreferenceBackend {
     }
     const copy = this.copyOf(key);
     let edit = projectedEdit(key, parsed);
-    if (edit?.fields.length === 0 && edit.clearRunSettings === undefined) {
+    if (edit?.fields.length === 0 && edit.operation === undefined) {
       if (
         this.heldLedger ||
         copy.value !== null ||
@@ -1385,7 +1385,7 @@ class DesktopPreferences implements PreferenceBackend {
           (edit) => edit.clearRevision === this.writeClearRevision(),
         )
       : [];
-    this.replayAfterAdmissionRead = attaches && this.admissionReadUnavailable;
+    this.replayPendingAccountEdits = attaches && this.admissionReadUnavailable;
   }
 
   private loadIfDue(): void {
@@ -1436,6 +1436,7 @@ class DesktopPreferences implements PreferenceBackend {
               Math.min(this.accountLoadRetries, last)
             ] ?? 1_000;
           this.accountLoadRetries += 1;
+          this.replayPendingAccountEdits = true;
           this.accountRetryTimer = window.setTimeout(() => {
             this.accountRetryTimer = null;
             this.loadIfDue();
@@ -1495,10 +1496,8 @@ class DesktopPreferences implements PreferenceBackend {
     }
     for (const change of load.early) this.receive(change);
     const replayPending =
-      this.accountLoadRetries > 0 ||
-      result.held === true ||
-      this.replayAfterAdmissionRead;
-    this.replayAfterAdmissionRead = false;
+      result.held === true || this.replayPendingAccountEdits;
+    this.replayPendingAccountEdits = false;
     this.accountLoadRetries = 0;
     this.accountLoadDelayed = false;
     const pending = this.pendingAccountEdits.splice(0);
@@ -1578,13 +1577,14 @@ class DesktopPreferences implements PreferenceBackend {
       throw new Error(`preference record is not a JSON object: ${name.key}`);
     }
     const edit = queuedEdit ?? projectedEdit(name.name, parsed);
-    if (edit?.fields.length === 0 && edit.clearRunSettings === undefined)
-      return;
+    if (edit?.fields.length === 0 && edit.operation === undefined) return;
     const copy = this.copyOf(name.name);
     copy.value =
       edit === undefined
         ? value
-        : serialize(applyPreferenceEdit(asObject(parseCopy(copy)), edit));
+        : serialize(
+            applyAccountPreferenceOperation(asObject(parseCopy(copy)), edit),
+          );
     const admissionId = this.writableUnder(name);
     if (admissionId === null) {
       this.holdAccountEdit(() => this.setAccountItem(name, value, edit));

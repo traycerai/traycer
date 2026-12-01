@@ -3,7 +3,6 @@ import type {
   WorktreeIntent,
   WorktreeFolderIntent,
 } from "@traycer/protocol/host/worktree-schemas";
-import { createWorktreeRetryIdentity } from "@/lib/worktree/worktree-retry-identity";
 
 /**
  * Updates the setup/teardown `scripts` override on the staged `worktree` entry
@@ -47,6 +46,7 @@ export function setWorktreeIntentEntryBranchName(
   intent: WorktreeIntent | null,
   workspacePath: string,
   name: string,
+  retryIdentity: string,
 ): WorktreeIntent | null {
   if (intent === null) return null;
   const hasTarget = intent.entries.some(
@@ -67,7 +67,7 @@ export function setWorktreeIntentEntryBranchName(
               ...entry.branch,
               name,
               collision: "random",
-              retryIdentity: createWorktreeRetryIdentity(),
+              retryIdentity,
             },
           }
         : entry,

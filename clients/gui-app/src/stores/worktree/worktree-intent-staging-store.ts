@@ -1,8 +1,6 @@
 import { create } from "zustand";
 import { accountBucketHash } from "@traycer-clients/shared/auth/account-bucket-hash";
-import { createJSONStorage } from "zustand/middleware";
-import { persistRouted } from "@/lib/persist/routed-persist";
-import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
+import { createJSONStorage, persist } from "zustand/middleware";
 import {
   type WorktreeBindingOwnerKind,
   type WorktreeEntryScripts,
@@ -17,10 +15,7 @@ import {
 } from "@/components/home/host-workspace-selector/worktree-intent-merge";
 import {
   applyAccountWrite,
-  accountWriteLifetimeCurrent,
-  captureAccountWriteLifetime,
   desktopWriteAdmission,
-  preferenceBaseline,
   readDesktopWriteAdmission,
   type AccountWriteLifetime,
   type PreferenceAdmission,
@@ -34,6 +29,7 @@ import { appLogger, describeLogError } from "@/lib/logger";
 import { retargetPersistedStore } from "@/lib/persist/zustand-persist-lifecycle";
 import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import { stagingCutoff } from "@/lib/worktree/worktree-staging-lifetime";
+import { createWorktreeRetryIdentity } from "@/lib/worktree/worktree-retry-identity";
 import {
   worktreeFolderIntentReferencesRemoved,
   type RemovedBranchRepo,
@@ -563,6 +559,11 @@ interface WorktreeIntentStagingStore {
   ) => void;
   /** Merge every entry of `intent` into the staged intent for `key`. */
   readonly stageIntent: (
+    key: WorktreeStagingKey,
+    intent: WorktreeIntent,
+  ) => void;
+  /** Fill newly resolved workspace entries while preserving existing picks. */
+  readonly seedIntent: (
     key: WorktreeStagingKey,
     intent: WorktreeIntent,
   ) => void;
@@ -1102,18 +1103,184 @@ interface StagingReceiptFence {
 let stagingReceipts: StagingReceiptFence | null | undefined;
 let reloadingStaging = false;
 type StagingIntents = WorktreeIntentStagingStore["intentByKey"];
-type StagingEdit = (intents: StagingIntents) => StagingIntents;
 
-interface PendingStagingWrite {
-  readonly admissionId: number;
-  readonly clearRevision: number;
-  readonly receipt: string | null;
-  readonly lifetime: AccountWriteLifetime;
-  readonly edits: StagingEdit[];
-  readonly write: (receipt: string | null) => void;
+type StagingOperation =
+  | {
+      readonly kind: "merge";
+      readonly slot: string;
+      readonly entries: readonly WorktreeFolderIntent[];
+      readonly onlyMissing: boolean;
+    }
+  | {
+      readonly kind: "set";
+      readonly slot: string;
+      readonly intent: WorktreeIntent | null;
+    }
+  | {
+      readonly kind: "guarded-set";
+      readonly slot: string;
+      readonly expected: WorktreeIntent | null;
+      readonly intent: WorktreeIntent | null;
+    }
+  | {
+      readonly kind: "remove-entry";
+      readonly slot: string;
+      readonly path: string;
+    }
+  | {
+      readonly kind: "branch";
+      readonly slot: string;
+      readonly path: string;
+      readonly name: string;
+      readonly retryIdentity: string;
+    }
+  | {
+      readonly kind: "scripts";
+      readonly slot: string;
+      readonly path: string;
+      readonly scripts: WorktreeEntryScripts | null;
+    }
+  | { readonly kind: "clear-hosts"; readonly identity: string }
+  | { readonly kind: "move-hosts"; readonly from: string; readonly to: string }
+  | {
+      readonly kind: "purge";
+      readonly hostId: string;
+      readonly removed: RemovedWorktreeRefs;
+    };
+
+function putStagingIntent(
+  intents: StagingIntents,
+  slot: string,
+  intent: WorktreeIntent | null,
+): StagingIntents {
+  if (intent !== null && intent.entries.length > 0)
+    return { ...intents, [slot]: intent };
+  if (!Object.hasOwn(intents, slot)) return intents;
+  const next = { ...intents };
+  delete next[slot];
+  return next;
 }
 
-const pendingStagingWrites = new Map<string, PendingStagingWrite>();
+function mergeStagingEntries(
+  existing: WorktreeIntent | null,
+  entries: readonly WorktreeFolderIntent[],
+  onlyMissing: boolean,
+): WorktreeIntent | null {
+  return entries.reduce<WorktreeIntent | null>((current, entry) => {
+    if (
+      onlyMissing &&
+      current?.entries.some(
+        (item) => item.workspacePath === entry.workspacePath,
+      ) === true
+    )
+      return current;
+    return mergeWorktreeIntentEntry(current, entry);
+  }, existing);
+}
+
+function applyStagingSelection(
+  intents: StagingIntents,
+  operation: Extract<
+    StagingOperation,
+    { kind: "clear-hosts" | "move-hosts" | "purge" }
+  >,
+): StagingIntents {
+  const next = { ...intents };
+  for (const [slot, intent] of Object.entries(intents)) {
+    if (intent === undefined) continue;
+    if (operation.kind === "purge") {
+      const host = serializedStagingKeyHostSegment(slot);
+      if (host !== "" && host !== stagingKeyHostSegment(operation.hostId))
+        continue;
+      const entries = intent.entries.filter(
+        (entry) =>
+          !worktreeFolderIntentReferencesRemoved(entry, operation.removed),
+      );
+      if (entries.length === 0) delete next[slot];
+      else if (entries.length !== intent.entries.length)
+        next[slot] = { entries };
+    } else if (operation.kind === "clear-hosts") {
+      if (hostAgnosticStagingId(slot) === operation.identity) delete next[slot];
+    } else if (hostAgnosticStagingId(slot) === operation.from) {
+      const to = withStagingHostOf(operation.to, slot);
+      if (intents[to] !== undefined || !isPersistableStagingKey(to)) continue;
+      delete next[slot];
+      next[to] = intent;
+    }
+  }
+  return next;
+}
+
+function applyStagingOperation(
+  intents: StagingIntents,
+  operation: StagingOperation,
+): StagingIntents {
+  if (!("slot" in operation)) return applyStagingSelection(intents, operation);
+  const existing = intents[operation.slot] ?? null;
+  let next: WorktreeIntent | null;
+  switch (operation.kind) {
+    case "merge":
+      next = mergeStagingEntries(
+        existing,
+        operation.entries,
+        operation.onlyMissing,
+      );
+      break;
+    case "guarded-set":
+      if (!jsonValuesEqual(existing, operation.expected)) return intents;
+      next = operation.intent;
+      break;
+    case "set":
+      next = operation.intent;
+      break;
+    case "remove-entry":
+      next =
+        existing === null
+          ? null
+          : removeWorktreeIntentEntry(existing, operation.path);
+      break;
+    case "branch":
+      next = setWorktreeIntentEntryBranchName(
+        existing,
+        operation.path,
+        operation.name,
+        operation.retryIdentity,
+      );
+      break;
+    case "scripts":
+      next = setWorktreeIntentEntryScripts(
+        existing,
+        operation.path,
+        operation.scripts,
+      );
+      break;
+  }
+  return next === existing
+    ? intents
+    : putStagingIntent(intents, operation.slot, next);
+}
+
+function queueStagingOperation(operation: StagingOperation): void {
+  const name = useWorktreeIntentStagingStore.persist.getOptions().name;
+  if (
+    name !== undefined &&
+    (!("slot" in operation) || isPersistableStagingKey(operation.slot))
+  ) {
+    persistStagingWrite(name, "edit", undefined, operation);
+  }
+}
+
+interface PendingStagingWrite {
+  readonly accountId: string | null;
+  readonly admissionId: number;
+  readonly clearRevision: number;
+  receipt: string | null | undefined;
+  cutoff: number | undefined;
+  readonly operations: StagingOperation[];
+  readonly write: ((receipt: string | null) => void) | undefined;
+}
+
+const pendingStagingWrites = new Map<string, PendingStagingWrite[]>();
 
 export function trackStagingRetirements(
   receipts: StagingReceiptFence,
@@ -1138,7 +1305,7 @@ export function discardStagingOnAuthEnd(
     (receipt) => {
       if (receipt === null) discard();
     },
-    [],
+    undefined,
   );
 }
 
@@ -1172,23 +1339,20 @@ export function reloadMountedStaging(reset: () => void): void {
     void useWorktreeIntentStagingStore.persist.rehydrate();
     const name = useWorktreeIntentStagingStore.persist.getOptions().name;
     const current = desktopWriteAdmission();
-    const pending =
-      name === undefined ? undefined : pendingStagingWrites.get(`edit:${name}`);
-    if (
-      pending !== undefined &&
-      current !== null &&
-      pending.admissionId ===
-        (current.writeAdmissionId ?? current.admissionId) &&
-      pending.receipt === current.retirementReceipt
-    ) {
-      const store = useWorktreeIntentStagingStore;
-      store.setState({
-        intentByKey: pending.edits.reduce(
-          (intents, edit) => edit(intents),
-          store.getState().intentByKey,
-        ),
-      });
-    }
+    if (name === undefined || current === null) return;
+    const pending = pendingStagingWrites.get(`edit:${name}`) ?? [];
+    const store = useWorktreeIntentStagingStore;
+    const matching = pending.filter((job) =>
+      stagingAdmissionMatches(current, job),
+    );
+    if (matching.length === 0) return;
+    const operations = matching.flatMap((job) => job.operations);
+    store.setState({
+      intentByKey: operations.reduce(
+        applyStagingOperation,
+        store.getState().intentByKey,
+      ),
+    });
   });
 }
 
@@ -1223,7 +1387,7 @@ export function retargetWorktreeStaging(
         );
       }
     },
-    [],
+    undefined,
   );
 }
 
@@ -1241,26 +1405,29 @@ function sameStagingStamp(
   next: PendingStagingWrite,
 ): boolean {
   return (
+    existing.accountId === next.accountId &&
     existing.admissionId === next.admissionId &&
     existing.clearRevision === next.clearRevision &&
-    existing.receipt === next.receipt &&
-    existing.lifetime.scope === next.lifetime.scope &&
-    existing.lifetime.clearRevision === next.lifetime.clearRevision &&
-    existing.lifetime.stagingGeneration === next.lifetime.stagingGeneration
+    compatibleEvidence(existing.receipt, next.receipt) &&
+    compatibleEvidence(existing.cutoff, next.cutoff)
   );
+}
+
+function compatibleEvidence<T>(
+  first: T | undefined,
+  second: T | undefined,
+): boolean {
+  return first === undefined || second === undefined || first === second;
 }
 
 function stagingAdmissionMatches(
   current: PreferenceAdmission,
   job: PendingStagingWrite,
 ): boolean {
-  const lifetime = job.lifetime;
   return (
-    current.accountId === lifetime.accountId &&
+    current.accountId === job.accountId &&
     (current.writeAdmissionId ?? current.admissionId) === job.admissionId &&
-    (current.clearRevision ?? 0) === job.clearRevision &&
-    captureAccountWriteLifetime().scope === lifetime.scope &&
-    (job.receipt !== null || accountWriteLifetimeCurrent(lifetime))
+    (current.clearRevision ?? 0) === job.clearRevision
   );
 }
 
@@ -1276,8 +1443,8 @@ function writeStagingBucket(
   job: PendingStagingWrite,
   cutoff: number,
 ): void {
-  if (job.edits.length === 0) {
-    job.write(job.receipt);
+  if (job.write !== undefined) {
+    job.write(job.receipt ?? null);
     return;
   }
   if (stagingStorage === undefined) return;
@@ -1288,8 +1455,9 @@ function writeStagingBucket(
     (stored.state.stagingGeneration ?? 0) < cutoff
       ? {}
       : stored.state.intentByKey;
-  const intentByKey = job.edits.reduce(
-    (intents, apply) => apply(intents),
+  const intentByKey = job.operations.reduce<StagingIntents>(
+    (intents, operation) =>
+      persistableStagingEntries(applyStagingOperation(intents, operation)),
     before,
   );
   if (Object.keys(intentByKey).length === 0) stagingStorage.removeItem(name);
@@ -1300,84 +1468,150 @@ function writeStagingBucket(
     });
 }
 
+function observedStagingCutoff(
+  admission: PreferenceAdmission,
+  hash: string,
+): number | undefined {
+  const cutoffs = admission.stagingCutoffs;
+  return cutoffs === null || cutoffs?.pendingAccounts?.includes(hash) === true
+    ? undefined
+    : stagingCutoff(cutoffs, hash);
+}
+
 function persistStagingWrite(
   name: string,
   kind: "edit" | "migration" | "retirement",
-  write: (receipt: string | null) => void,
-  edits: StagingEdit[],
+  write: ((receipt: string | null) => void) | undefined,
+  operation: StagingOperation | undefined,
 ): void {
   if (reloadingStaging) return;
   const receipts = stagingReceipts;
   if (receipts === undefined) {
-    write(null);
+    write?.(null);
     return;
   }
   if (receipts === null) return;
+  const admission = desktopWriteAdmission();
   const accountId =
     name === worktreeIntentStagingKey(null)
       ? null
       : name.slice(worktreeIntentStagingKeyPrefix().length);
-  const admission = desktopWriteAdmission();
-  const lifetime = captureAccountWriteLifetime();
-  if (admission?.accountId !== accountId || lifetime.accountId !== accountId)
-    return;
+  if (admission?.accountId !== accountId) return;
   const hash = accountBucketHash(accountId ?? "anon");
-  const receipt =
-    admission.retirementReceipt === undefined
-      ? (receipts.mounted.get(hash) ?? null)
-      : admission.retirementReceipt;
   const job: PendingStagingWrite = {
+    accountId,
     admissionId: admission.writeAdmissionId ?? admission.admissionId,
     clearRevision: admission.clearRevision ?? 0,
-    receipt,
-    lifetime,
-    edits,
+    receipt:
+      admission.retirementReceipt ??
+      receipts.mounted.get(hash) ??
+      (admission.stagingCutoffs === null ? undefined : null),
+    cutoff: observedStagingCutoff(admission, hash),
+    operations: operation === undefined ? [] : [operation],
     write,
   };
-  const key = `${kind}:${name}`;
-  const existing = pendingStagingWrites.get(key);
+  queuePendingStagingWrite(
+    {
+      name,
+      key: `${kind}:${name}`,
+      hash,
+      job,
+      evidenceView: admission.admissionId,
+    },
+    receipts,
+  );
+}
+
+function queuePendingStagingWrite(
+  pending: StagingJob,
+  receipts: StagingReceiptFence,
+): void {
+  const { key, job } = pending;
+  const queue = pendingStagingWrites.get(key) ?? [];
+  const last = queue.at(-1);
   if (
-    edits.length > 0 &&
-    existing !== undefined &&
-    sameStagingStamp(existing, job)
+    job.operations.length > 0 &&
+    last !== undefined &&
+    sameStagingStamp(last, job)
   ) {
-    existing.edits.push(...edits);
+    last.operations.push(...job.operations);
     return;
   }
-  pendingStagingWrites.set(key, job);
+  queue.push(job);
+  pendingStagingWrites.set(key, queue);
+  runStagingJob(pending, receipts);
+}
+
+interface StagingJob {
+  readonly name: string;
+  readonly key: string;
+  readonly hash: string;
+  readonly job: PendingStagingWrite;
+  evidenceView: number;
+}
+
+function checkStagingJob(
+  pending: StagingJob,
+  current: PreferenceAdmission,
+  latestReceipt: string | null | undefined,
+): "ready" | "wait" | "expired" {
+  const { job, hash } = pending;
+  if (!stagingAdmissionMatches(current, job)) return "expired";
+  if (current.admissionId !== pending.evidenceView) {
+    pending.evidenceView = current.admissionId;
+    return "wait";
+  }
+  const cutoff = observedStagingCutoff(current, hash);
+  if (latestReceipt === undefined || cutoff === undefined) return "wait";
+  if (
+    !compatibleEvidence(job.cutoff, cutoff) ||
+    !compatibleEvidence(job.receipt, latestReceipt) ||
+    (current.retirementReceipt ?? null) !== latestReceipt
+  )
+    return "expired";
+  if (stagingCleanupPending(hash, latestReceipt)) return "wait";
+  job.cutoff = cutoff;
+  job.receipt = latestReceipt;
+  return "ready";
+}
+
+function runStagingJob(
+  pending: StagingJob,
+  receipts: StagingReceiptFence,
+): void {
+  const { name, key, hash, job } = pending;
   const isPending = (): boolean =>
-    stagingReceipts === receipts && pendingStagingWrites.get(key) === job;
-  let evidenceView = admission.admissionId;
+    stagingReceipts === receipts &&
+    pendingStagingWrites.get(key)?.includes(job) === true;
+  const finish = (): void => {
+    if (!isPending()) return;
+    const remaining =
+      pendingStagingWrites.get(key)?.filter((item) => item !== job) ?? [];
+    if (remaining.length === 0) pendingStagingWrites.delete(key);
+    else pendingStagingWrites.set(key, remaining);
+  };
   let retryDelay = 250;
   const tryWrite = async (): Promise<void> => {
     if (!isPending()) return;
     try {
       // Clear and retirement may take the lock while this evidence is pending.
       const latestReceipt =
-        accountId === null
+        job.accountId === null
           ? null
           : await receipts.current(hash).catch(() => undefined);
       const retry = await withAccountStorageLock(async () => {
         const current = await readDesktopWriteAdmission().catch(() => null);
         if (!isPending()) return false;
-        if (current === null || current.stagingCutoffs === null) return true;
-        if (!stagingAdmissionMatches(current, job)) return false;
-        if (current.admissionId !== evidenceView) {
-          evidenceView = current.admissionId;
-          return true;
-        }
-        if (latestReceipt === undefined) return true;
-        if (latestReceipt !== job.receipt) return false;
-        if (stagingCleanupPending(hash, job.receipt)) return true;
-        const cutoffs = current.stagingCutoffs;
-        if (cutoffs?.pendingAccounts?.includes(hash) === true) return true;
-        writeStagingBucket(name, job, stagingCutoff(cutoffs, hash));
-        return false;
+        if (current === null) return true;
+        const result = checkStagingJob(pending, current, latestReceipt);
+        if (result === "ready") writeStagingBucket(name, job, job.cutoff ?? 0);
+        // Close the batch while still under the lock. A later action must
+        // enqueue against the live result rather than append to this batch.
+        if (result !== "wait") finish();
+        return result === "wait";
       });
       if (retry && isPending()) {
-        window.setTimeout(() => {
-          void tryWrite();
-        }, retryDelay);
+        window.setTimeout(() => void tryWrite(), retryDelay);
         retryDelay = Math.min(retryDelay * 2, 1_000);
         return;
       }
@@ -1386,24 +1620,68 @@ function persistStagingWrite(
         error: describeLogError(error),
       });
     }
-    if (isPending()) pendingStagingWrites.delete(key);
+    finish();
   };
   void tryWrite();
 }
 
+function stageIntent(
+  set: (
+    updater: (
+      state: WorktreeIntentStagingStore,
+    ) => Partial<WorktreeIntentStagingStore>,
+  ) => void,
+  key: WorktreeStagingKey,
+  intent: WorktreeIntent,
+  onlyMissing: boolean,
+): void {
+  if (refusesQueueEditWrite(key)) return;
+  const slot = worktreeStagingKeyString(key);
+  queueStagingOperation({
+    kind: "merge",
+    slot,
+    entries: intent.entries,
+    onlyMissing,
+  });
+  set((state) => {
+    if (refusesQueueEditWrite(key)) return state;
+    const id = worktreeStagingKeyString(key);
+    const existing = state.intentByKey[id] ?? null;
+    const merged = mergeStagingEntries(existing, intent.entries, onlyMissing);
+    if (merged === null || merged === existing) return state;
+    // Bulk restaging can include untouched folders and cannot clear sweep evidence.
+    return {
+      intentByKey: { ...state.intentByKey, [id]: merged },
+      revisionByKey: incrementStagingRevision(state.revisionByKey, id),
+      consumedForDispatchByKey: withoutDispatchMark(
+        state.consumedForDispatchByKey,
+        id,
+      ),
+      sweptRefsByKey: withoutDispatchMark(state.sweptRefsByKey, id),
+    };
+  });
+}
+
 export const useWorktreeIntentStagingStore =
   create<WorktreeIntentStagingStore>()(
-    persistRouted<WorktreeIntentStagingStore, [], [], StagingProjection>(
-      (set) => ({
+    persist<WorktreeIntentStagingStore, [], [], StagingProjection>(
+      (set, get) => ({
         intentByKey: {},
         suspendedWorkspacePathsByKey: {},
         revisionByKey: {},
         consumedForDispatchByKey: {},
         sweptRefsByKey: {},
         sessionSweptRefsByHost: {},
-        stageEntry: (key, entry) =>
+        stageEntry: (key, entry) => {
+          if (refusesQueueEditWrite(key)) return;
+          const slot = worktreeStagingKeyString(key);
+          queueStagingOperation({
+            kind: "merge",
+            slot,
+            entries: [entry],
+            onlyMissing: false,
+          });
           set((state) => {
-            if (refusesQueueEditWrite(key)) return state;
             const id = worktreeStagingKeyString(key);
             const existing = state.intentByKey[id] ?? null;
             return {
@@ -1423,53 +1701,41 @@ export const useWorktreeIntentStagingStore =
                 [entry],
               ),
             };
-          }),
-        stageIntent: (key, intent) =>
-          set((state) => {
-            if (refusesQueueEditWrite(key)) return state;
-            const id = worktreeStagingKeyString(key);
-            const existing = state.intentByKey[id] ?? null;
-            const merged = intent.entries.reduce<WorktreeIntent>(
-              (acc, entry) => mergeWorktreeIntentEntry(acc, entry),
-              existing ?? { entries: [] },
-            );
-            // `sessionSweptRefsByHost` is deliberately NOT cleared here, and
-            // that asymmetry with `stageEntry` is the point. Clearing a swept
-            // mark says "this path was recreated", and only a per-entry stage
-            // carries that assertion. This action's one caller re-stages the
-            // WHOLE captured intent to restamp `isPrimary` after a primary
-            // switch, so it re-stages entries the user never touched: doing it
-            // here would make picking a different primary folder erase the
-            // deletion evidence for every other staged path on the host - and a
-            // recovery that had not yet observed those facts would then qualify
-            // its stashed prompt as if the worktree still existed, sending the
-            // user back into a directory that is gone.
-            return {
-              intentByKey: { ...state.intentByKey, [id]: merged },
-              revisionByKey: incrementStagingRevision(state.revisionByKey, id),
-              consumedForDispatchByKey: withoutDispatchMark(
-                state.consumedForDispatchByKey,
-                id,
-              ),
-              sweptRefsByKey: withoutDispatchMark(state.sweptRefsByKey, id),
-            };
-          }),
-        releaseIntentForDispatch: (key, expectedRevision) =>
+          });
+        },
+        stageIntent: (key, intent) => stageIntent(set, key, intent, false),
+        seedIntent: (key, intent) => stageIntent(set, key, intent, true),
+        releaseIntentForDispatch: (key, expectedRevision) => {
+          const slot = worktreeStagingKeyString(key);
+          if ((get().revisionByKey[slot] ?? 0) !== expectedRevision) return;
+          const expected = get().intentByKey[slot] ?? null;
+          queueStagingOperation({
+            kind: "guarded-set",
+            slot,
+            expected,
+            intent: null,
+          });
           set((state) => {
             const id = worktreeStagingKeyString(key);
-            if ((state.revisionByKey[id] ?? 0) !== expectedRevision) {
-              return state;
-            }
             const intentByKey = { ...state.intentByKey };
             delete intentByKey[id];
             return {
               intentByKey,
               revisionByKey: incrementStagingRevision(state.revisionByKey, id),
             };
-          }),
-        restoreIntentForDispatch: (key, intent, clientActionId) =>
+          });
+        },
+        restoreIntentForDispatch: (key, intent, clientActionId) => {
+          if (refusesQueueEditWrite(key)) return;
+          const slot = worktreeStagingKeyString(key);
+          const expected = get().intentByKey[slot] ?? null;
+          queueStagingOperation({
+            kind: "guarded-set",
+            slot,
+            expected,
+            intent,
+          });
           set((state) => {
-            if (refusesQueueEditWrite(key)) return state;
             const id = worktreeStagingKeyString(key);
             // Only this dispatch's own records go with the write. Another
             // dispatch's mark - and, critically, its accumulated swept refs -
@@ -1487,10 +1753,13 @@ export const useWorktreeIntentStagingStore =
                 ? withoutDispatchMark(state.sweptRefsByKey, id)
                 : state.sweptRefsByKey,
             };
-          }),
-        setIntent: (key, intent) =>
+          });
+        },
+        setIntent: (key, intent) => {
+          if (refusesQueueEditWrite(key)) return;
+          const slot = worktreeStagingKeyString(key);
+          queueStagingOperation({ kind: "set", slot, intent });
           set((state) => {
-            if (refusesQueueEditWrite(key)) return state;
             const id = worktreeStagingKeyString(key);
             const next = { ...state.intentByKey };
             if (intent === null || intent.entries.length === 0) {
@@ -1519,8 +1788,15 @@ export const useWorktreeIntentStagingStore =
               ),
               sweptRefsByKey: withoutDispatchMark(state.sweptRefsByKey, id),
             };
-          }),
-        unstageEntry: (key, workspacePath) =>
+          });
+        },
+        unstageEntry: (key, workspacePath) => {
+          const slot = worktreeStagingKeyString(key);
+          queueStagingOperation({
+            kind: "remove-entry",
+            slot,
+            path: workspacePath,
+          });
           set((state) => {
             const id = worktreeStagingKeyString(key);
             const existing = state.intentByKey[id] ?? null;
@@ -1563,16 +1839,20 @@ export const useWorktreeIntentStagingStore =
               ),
               sweptRefsByKey: withoutDispatchMark(state.sweptRefsByKey, id),
             };
-          }),
-        migrateKeyForAllHosts: (fromKey, toKey) =>
+          });
+        },
+        migrateKeyForAllHosts: (fromKey, toKey) => {
+          const fromIdentity = hostAgnosticStagingId(
+            worktreeStagingKeyString(fromKey),
+          );
+          const toTemplate = worktreeStagingKeyString(toKey);
+          if (fromIdentity === hostAgnosticStagingId(toTemplate)) return;
+          queueStagingOperation({
+            kind: "move-hosts",
+            from: fromIdentity,
+            to: toTemplate,
+          });
           set((state) => {
-            const fromIdentity = hostAgnosticStagingId(
-              worktreeStagingKeyString(fromKey),
-            );
-            const toTemplate = worktreeStagingKeyString(toKey);
-            if (fromIdentity === hostAgnosticStagingId(toTemplate))
-              return state;
-
             const intentByKey = { ...state.intentByKey };
             const suspendedWorkspacePathsByKey = {
               ...state.suspendedWorkspacePathsByKey,
@@ -1601,12 +1881,24 @@ export const useWorktreeIntentStagingStore =
               changed = true;
             }
             return changed
-              ? { intentByKey, suspendedWorkspacePathsByKey, revisionByKey }
+              ? {
+                  intentByKey,
+                  suspendedWorkspacePathsByKey,
+                  revisionByKey,
+                }
               : state;
-          }),
-        stageScripts: (key, workspacePath, scripts) =>
+          });
+        },
+        stageScripts: (key, workspacePath, scripts) => {
+          if (refusesQueueEditWrite(key)) return;
+          const slot = worktreeStagingKeyString(key);
+          queueStagingOperation({
+            kind: "scripts",
+            slot,
+            path: workspacePath,
+            scripts,
+          });
           set((state) => {
-            if (refusesQueueEditWrite(key)) return state;
             const id = worktreeStagingKeyString(key);
             const existing = state.intentByKey[id] ?? null;
             const next = setWorktreeIntentEntryScripts(
@@ -1616,7 +1908,10 @@ export const useWorktreeIntentStagingStore =
             );
             if (next === existing) return state;
             return {
-              intentByKey: { ...state.intentByKey, [id]: next ?? undefined },
+              intentByKey: {
+                ...state.intentByKey,
+                [id]: next ?? undefined,
+              },
               revisionByKey: incrementStagingRevision(state.revisionByKey, id),
               consumedForDispatchByKey: withoutDispatchMark(
                 state.consumedForDispatchByKey,
@@ -1624,20 +1919,34 @@ export const useWorktreeIntentStagingStore =
               ),
               sweptRefsByKey: withoutDispatchMark(state.sweptRefsByKey, id),
             };
-          }),
-        stageBranchName: (key, workspacePath, name) =>
+          });
+        },
+        stageBranchName: (key, workspacePath, name) => {
+          if (refusesQueueEditWrite(key)) return;
+          const slot = worktreeStagingKeyString(key);
+          const retryIdentity = createWorktreeRetryIdentity();
+          queueStagingOperation({
+            kind: "branch",
+            slot,
+            path: workspacePath,
+            name,
+            retryIdentity,
+          });
           set((state) => {
-            if (refusesQueueEditWrite(key)) return state;
             const id = worktreeStagingKeyString(key);
             const existing = state.intentByKey[id] ?? null;
             const next = setWorktreeIntentEntryBranchName(
               existing,
               workspacePath,
               name,
+              retryIdentity,
             );
             if (next === existing) return state;
             return {
-              intentByKey: { ...state.intentByKey, [id]: next ?? undefined },
+              intentByKey: {
+                ...state.intentByKey,
+                [id]: next ?? undefined,
+              },
               revisionByKey: incrementStagingRevision(state.revisionByKey, id),
               consumedForDispatchByKey: withoutDispatchMark(
                 state.consumedForDispatchByKey,
@@ -1645,7 +1954,8 @@ export const useWorktreeIntentStagingStore =
               ),
               sweptRefsByKey: withoutDispatchMark(state.sweptRefsByKey, id),
             };
-          }),
+          });
+        },
         setSuspendedWorkspacePaths: (key, workspacePaths) =>
           set((state) => {
             const id = worktreeStagingKeyString(key);
@@ -1667,7 +1977,9 @@ export const useWorktreeIntentStagingStore =
             }
             return { suspendedWorkspacePathsByKey };
           }),
-        clear: (key) =>
+        clear: (key) => {
+          const slot = worktreeStagingKeyString(key);
+          queueStagingOperation({ kind: "set", slot, intent: null });
           set((state) => {
             const id = worktreeStagingKeyString(key);
             const next = { ...state.intentByKey };
@@ -1689,8 +2001,17 @@ export const useWorktreeIntentStagingStore =
               ),
               sweptRefsByKey: withoutDispatchMark(state.sweptRefsByKey, id),
             };
-          }),
-        consumeForDispatch: (key, clientActionId) =>
+          });
+        },
+        consumeForDispatch: (key, clientActionId) => {
+          const slot = worktreeStagingKeyString(key);
+          const expected = get().intentByKey[slot] ?? null;
+          queueStagingOperation({
+            kind: "guarded-set",
+            slot,
+            expected,
+            intent: null,
+          });
           set((state) => {
             const id = worktreeStagingKeyString(key);
             const next = { ...state.intentByKey };
@@ -1709,10 +2030,19 @@ export const useWorktreeIntentStagingStore =
                 [id]: { clientActionId },
               },
             };
-          }),
-        rollBackDispatch: (key, restore) =>
+          });
+        },
+        rollBackDispatch: (key, restore) => {
+          if (refusesQueueEditWrite(key)) return;
+          const slot = worktreeStagingKeyString(key);
+          const expected = get().intentByKey[slot] ?? null;
+          queueStagingOperation({
+            kind: "guarded-set",
+            slot,
+            expected,
+            intent: restore.intent,
+          });
           set((state) => {
-            if (refusesQueueEditWrite(key)) return state;
             const id = worktreeStagingKeyString(key);
             const intentByKey = { ...state.intentByKey };
             if (
@@ -1750,11 +2080,13 @@ export const useWorktreeIntentStagingStore =
               // pretending the attempt never touched the slot.
               revisionByKey: incrementStagingRevision(state.revisionByKey, id),
             };
-          }),
-        clearForAllHosts: (key) =>
+          });
+        },
+        clearForAllHosts: (key) => {
+          const currentId = worktreeStagingKeyString(key);
+          const identity = hostAgnosticStagingId(currentId);
+          queueStagingOperation({ kind: "clear-hosts", identity });
           set((state) => {
-            const currentId = worktreeStagingKeyString(key);
-            const identity = hostAgnosticStagingId(currentId);
             const ids = new Set(
               [
                 ...Object.keys(state.intentByKey),
@@ -1774,9 +2106,15 @@ export const useWorktreeIntentStagingStore =
               delete suspendedWorkspacePathsByKey[id];
               revisionByKey = incrementStagingRevision(revisionByKey, id);
             }
-            return { intentByKey, suspendedWorkspacePathsByKey, revisionByKey };
-          }),
-        purgeRemovedWorktreeIntents: (hostId, removed) =>
+            return {
+              intentByKey,
+              suspendedWorkspacePathsByKey,
+              revisionByKey,
+            };
+          });
+        },
+        purgeRemovedWorktreeIntents: (hostId, removed) => {
+          queueStagingOperation({ kind: "purge", hostId, removed });
           set((state) => {
             let changed = false;
             const sweptSegment = stagingKeyHostSegment(hostId);
@@ -1868,7 +2206,8 @@ export const useWorktreeIntentStagingStore =
                   sessionSweptRefsByHost,
                 }
               : state;
-          }),
+          });
+        },
         resetForTests: () => {
           liveQueueEditSlots.clear();
           set({
@@ -1887,48 +2226,13 @@ export const useWorktreeIntentStagingStore =
         storage: stagingStorage && {
           ...stagingStorage,
           setItem(name, value) {
-            const prior = preferenceBaseline(name)?.intentByKey;
-            const before = isFieldRecord(prior) ? prior : {};
-            const after = value.state.intentByKey;
-            const changed = new Set([
-              ...Object.keys(before),
-              ...Object.keys(after),
-            ]);
-            const edits = [...changed].filter(
-              (key) =>
-                JSON.stringify(before[key]) !== JSON.stringify(after[key]),
-            );
-            if (edits.length === 0) return;
-            persistStagingWrite(
-              name,
-              "edit",
-              () => {
-                // Transient metadata updates also reach persist. An empty staging
-                // slot has no record, including after a named retirement.
-                if (Object.keys(value.state.intentByKey).length === 0) {
-                  stagingStorage.removeItem(name);
-                } else {
-                  stagingStorage.setItem(name, value);
-                }
-              },
-              [
-                (intents) => {
-                  const next = { ...intents };
-                  for (const key of edits) {
-                    const intent = after[key];
-                    if (intent === undefined) delete next[key];
-                    else
-                      Object.defineProperty(next, key, {
-                        value: intent,
-                        enumerable: true,
-                        writable: true,
-                        configurable: true,
-                      });
-                  }
-                  return next;
-                },
-              ],
-            );
+            if (reloadingStaging) return;
+            if (stagingReceipts === undefined) {
+              if (Object.keys(value.state.intentByKey).length === 0)
+                stagingStorage.removeItem(name);
+              else stagingStorage.setItem(name, value);
+              return;
+            }
           },
         },
         partialize: (state) => ({

@@ -1,3 +1,4 @@
+import { accountPreferenceOperationSchema } from "@traycer-clients/shared/account-preference-operations";
 import { randomUUID } from "node:crypto";
 import type { IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
@@ -101,12 +102,7 @@ const writeSchema = z.strictObject({
     .strictObject({
       version: revisionSchema,
       initialize: z.unknown().optional(),
-      clearRunSettings: z
-        .strictObject({
-          epicIds: z.array(z.string()),
-          hostId: z.string().nullable(),
-        })
-        .optional(),
+      operation: accountPreferenceOperationSchema.optional(),
       fields: z.array(
         z.discriminatedUnion("kind", [
           z.strictObject({
@@ -288,9 +284,9 @@ export function registerDesktopStateIpc(
               ...(request.edit.initialize === undefined
                 ? {}
                 : { initialize: parseRecordValue(request.edit.initialize) }),
-              ...(request.edit.clearRunSettings === undefined
+              ...(request.edit.operation === undefined
                 ? {}
-                : { clearRunSettings: request.edit.clearRunSettings }),
+                : { operation: request.edit.operation }),
               fields: request.edit.fields.map((field) => {
                 if (field.kind === "delete") return field;
                 const value = parseJsonValue(field.value);

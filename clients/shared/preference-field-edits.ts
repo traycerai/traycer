@@ -1,3 +1,5 @@
+import type { AccountPreferenceOperation } from "./account-preference-operations";
+
 export type PreferenceFieldValue =
   | string
   | number
@@ -22,10 +24,7 @@ export interface PreferenceEdit {
   readonly version: number;
   readonly fields: readonly PreferenceFieldEdit[];
   readonly initialize?: PreferenceFieldRecord;
-  readonly clearRunSettings?: {
-    readonly epicIds: readonly string[];
-    readonly hostId: string | null;
-  };
+  readonly operation?: AccountPreferenceOperation;
 }
 
 export interface StagingCutoffs {
@@ -117,7 +116,7 @@ export function applyPreferenceEdit(
   record: PreferenceFieldRecord | null,
   edit: PreferenceEdit,
 ): PreferenceFieldRecord | null {
-  if (edit.fields.length === 0 && edit.clearRunSettings === undefined) {
+  if (edit.fields.length === 0 && edit.operation === undefined) {
     return record !== null || edit.initialize === undefined
       ? null
       : { version: edit.version, state: edit.initialize };

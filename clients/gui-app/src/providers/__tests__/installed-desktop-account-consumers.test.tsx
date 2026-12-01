@@ -677,4 +677,94 @@ describe("installed desktop account consumers", () => {
       },
     });
   });
+
+  it("installs the saved pick when a slow first load succeeds normally", async () => {
+    await openWithSavedPin(main);
+    const release = holdLoads(main.bridge);
+    vi.useFakeTimers();
+    render(
+      <AccountPreferencesGate>
+        <div>runtime</div>
+      </AccountPreferencesGate>,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(ACCOUNT_LAUNCH_WAIT_MS));
+    expect(installedAccountPreferences()).toBeNull();
+    act(() =>
+      useSurfaceHostSelectionStore
+        .getState()
+        .setSelection(LANDING, "speculative-pick"),
+    );
+    await act(async () => {
+      release();
+      await nextInstalled();
+    });
+    expect(useSurfaceHostSelectionStore.getState().selections[LANDING]).toBe(
+      "saved-host",
+    );
+    await main.flush();
+    const reopened = await main.reopen();
+    const result = await reopened.loadAccount({
+      requestId: "reopen-after-successful-first-load",
+      accountId: ACCOUNT,
+      importReport: { kind: "failed" },
+      emailImport: null,
+      admit: () => true,
+      stillAdmitted: () => true,
+    });
+    expect(result?.records[PIN_KEY]?.value).toMatchObject({
+      state: { selections: { [LANDING]: "saved-host" } },
+    });
+  });
+
+  it("replays a pick from a failed load across two WAL view renewals", async () => {
+    await openWithSavedPin(main);
+    const failed = Promise.withResolvers<never>();
+    const intermediate = Promise.withResolvers<never>();
+    const loads = vi
+      .spyOn(main.bridge, "loadAccount")
+      .mockReturnValueOnce(failed.promise)
+      .mockReturnValueOnce(intermediate.promise);
+    vi.useFakeTimers();
+    render(
+      <AccountPreferencesGate>
+        <div>runtime</div>
+      </AccountPreferencesGate>,
+    );
+    expect(loads).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      failed.reject(new Error("account read failed"));
+      await Promise.resolve();
+    });
+    const another = composerSurfaceKey("queued");
+    act(() =>
+      useSurfaceHostSelectionStore
+        .getState()
+        .setSelection(another, "kept-through-wal-refresh"),
+    );
+    await act(async () => {
+      main.admissions.renewAccountView();
+      await Promise.resolve();
+      expect(loads).toHaveBeenCalledTimes(2);
+      main.admissions.renewAccountView();
+      await nextInstalled();
+    });
+    await main.flush();
+    const reopened = await main.reopen();
+    const result = await reopened.loadAccount({
+      requestId: "reopen-after-view-renewals",
+      accountId: ACCOUNT,
+      importReport: { kind: "failed" },
+      emailImport: null,
+      admit: () => true,
+      stillAdmitted: () => true,
+    });
+    expect(result?.records[PIN_KEY]?.value).toMatchObject({
+      state: {
+        selections: {
+          [LANDING]: "saved-host",
+          [another]: "kept-through-wal-refresh",
+        },
+      },
+    });
+  });
 });

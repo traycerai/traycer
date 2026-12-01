@@ -1,3 +1,7 @@
+import {
+  worktreeFolderIntentReferencesRemoved,
+  type RemovedWorktreeRefs,
+} from "@/lib/worktree/removed-worktree-refs";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { type PersistMigration } from "@/lib/persist/migrate-on-read";
 import {
@@ -146,4 +150,84 @@ export function parseEpicIntentEntries(
 
 function parseUpdatedAt(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function purgeFolderIntents(
+  entries: Readonly<Record<string, WorktreeFolderIntentEntry>>,
+  removed: RemovedWorktreeRefs,
+): Readonly<Record<string, WorktreeFolderIntentEntry>> {
+  const kept = Object.entries(entries).filter(
+    ([, entry]) =>
+      !worktreeFolderIntentReferencesRemoved(entry.intent, removed),
+  );
+  return kept.length === Object.keys(entries).length
+    ? entries
+    : Object.fromEntries(kept);
+}
+
+function purgeEpicIntents(
+  entries: Readonly<Record<string, WorktreeEpicIntentEntry>>,
+  removed: RemovedWorktreeRefs,
+): Readonly<Record<string, WorktreeEpicIntentEntry>> {
+  let changed = false;
+  const next: Record<string, WorktreeEpicIntentEntry> = {};
+  for (const [epicId, entry] of Object.entries(entries)) {
+    const surviving = entry.intent.entries.filter(
+      (folder) => !worktreeFolderIntentReferencesRemoved(folder, removed),
+    );
+    if (surviving.length === entry.intent.entries.length) {
+      next[epicId] = entry;
+      continue;
+    }
+    changed = true;
+    if (surviving.length === 0) continue;
+    next[epicId] = {
+      intent: { entries: surviving },
+      updatedAt: entry.updatedAt,
+    };
+  }
+  return changed ? next : entries;
+}
+
+export function purgeBucket(
+  bucket: WorktreeIntentMemoryHostBucket,
+  removed: RemovedWorktreeRefs,
+): WorktreeIntentMemoryHostBucket {
+  const folderIntentByPath = purgeFolderIntents(
+    bucket.folderIntentByPath,
+    removed,
+  );
+  const epicIntentByEpicId = purgeEpicIntents(
+    bucket.epicIntentByEpicId,
+    removed,
+  );
+  if (
+    folderIntentByPath === bucket.folderIntentByPath &&
+    epicIntentByEpicId === bucket.epicIntentByEpicId
+  ) {
+    return bucket;
+  }
+  return { folderIntentByPath, epicIntentByEpicId };
+}
+
+// Scripts are an Environment concern (the setup/teardown dialog + per-repo
+// `environment.json`), not part of a remembered worktree default - strip them so
+// re-seeding a folder never silently re-applies a stale override.
+export function folderIntentForMemory(
+  intent: WorktreeFolderIntent,
+): WorktreeFolderIntent {
+  if (intent.kind === "worktree") {
+    return { ...intent, scripts: null };
+  }
+  return { ...intent };
+}
+
+// Per-epic memory strips the worktree `scripts` override per entry for the same
+// reason `setFolderIntent` does (see `folderIntentForMemory`): a remembered
+// default must never silently re-apply a stale setup/teardown override when the
+// epic is reopened and a new worktree is created.
+export function copyWorktreeIntent(intent: WorktreeIntent): WorktreeIntent {
+  return {
+    entries: intent.entries.map((entry) => folderIntentForMemory(entry)),
+  };
 }

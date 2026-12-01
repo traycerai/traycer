@@ -5,8 +5,10 @@ import {
   harnessModelKey,
   ownRecordValue,
   HARNESS_MEMORY_MIGRATION,
+  COMPOSER_HARNESS_MEMORY_CAP,
 } from "./composer-harness-memory-persisted";
 export {
+  COMPOSER_HARNESS_MEMORY_CAP,
   type EffortTier,
   type HarnessModelEffortRecord,
   type ComposerHarnessMemoryHostBucket,
@@ -15,18 +17,16 @@ export {
 } from "./composer-harness-memory-persisted";
 import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
-import { accountPreferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  accountPreferenceStorage,
+  withAccountPreferenceOperation,
+} from "@/lib/persist/preference-storage";
 import { migrateOnRead } from "@/lib/persist/migrate-on-read";
 import type { GuiHarnessId } from "@traycer/protocol/host";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { cappedByUpdatedAt } from "@/lib/bounded-record";
 import { basePersistOptions, composerHarnessMemoryKey } from "@/lib/persist";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
-
-// LRU cap on the per-(harness, model) effort/tier map. Matches the epic cap in
-// `composer-run-settings-store`; an evicted record falls back to the model's
-// own default effort/tier on the next visit.
-export const COMPOSER_HARNESS_MEMORY_CAP = 200;
 
 export interface ResolvedHarnessSwitch extends EffortTier {
   readonly modelSlug: string;
@@ -127,36 +127,41 @@ export const useComposerHarnessMemoryStore =
           // `globalLastRunSettings` fallback.
           if (settings.model.length === 0) return;
           const modelKey = harnessModelKey(settings.harnessId, settings.model);
-          set((state) => {
-            const bucket = hostBucket(state, hostId);
-            return {
-              byHost: {
-                ...state.byHost,
-                [hostId]: {
-                  ...bucket,
-                  lastModelByHarness: {
-                    ...bucket.lastModelByHarness,
-                    [settings.harnessId]: settings.model,
-                  },
-                  // Always write - no value dedup. `updatedAt` is the recency
-                  // key the cap sorts on, so even re-selecting the same pair
-                  // must refresh it; a just-touched record must not be evicted
-                  // as "least recently used".
-                  effortByHarnessModel: cappedByUpdatedAt(
-                    {
-                      ...bucket.effortByHarnessModel,
-                      [modelKey]: {
-                        reasoningEffort: settings.reasoningEffort,
-                        serviceTier: settings.serviceTier,
-                        updatedAt: Date.now(),
+          const updatedAt = Date.now();
+          withAccountPreferenceOperation(
+            { kind: "harness-model", hostId, settings, updatedAt },
+            () =>
+              set((state) => {
+                const bucket = hostBucket(state, hostId);
+                return {
+                  byHost: {
+                    ...state.byHost,
+                    [hostId]: {
+                      ...bucket,
+                      lastModelByHarness: {
+                        ...bucket.lastModelByHarness,
+                        [settings.harnessId]: settings.model,
                       },
+                      // Always write - no value dedup. `updatedAt` is the recency
+                      // key the cap sorts on, so even re-selecting the same pair
+                      // must refresh it; a just-touched record must not be evicted
+                      // as "least recently used".
+                      effortByHarnessModel: cappedByUpdatedAt(
+                        {
+                          ...bucket.effortByHarnessModel,
+                          [modelKey]: {
+                            reasoningEffort: settings.reasoningEffort,
+                            serviceTier: settings.serviceTier,
+                            updatedAt,
+                          },
+                        },
+                        COMPOSER_HARNESS_MEMORY_CAP,
+                      ),
                     },
-                    COMPOSER_HARNESS_MEMORY_CAP,
-                  ),
-                },
-              },
-            };
-          });
+                  },
+                };
+              }),
+          );
         },
         recordProfileSelection: (hostId, harnessId, profileId) => {
           if (hostId === null) return;
@@ -172,18 +177,22 @@ export const useComposerHarnessMemoryStore =
           ) {
             return;
           }
-          set({
-            byHost: {
-              ...state.byHost,
-              [hostId]: {
-                ...bucket,
-                lastProfileByHarness: {
-                  ...bucket.lastProfileByHarness,
-                  [harnessId]: profileId,
+          withAccountPreferenceOperation(
+            { kind: "harness-profile", hostId, harnessId, profileId },
+            () =>
+              set({
+                byHost: {
+                  ...state.byHost,
+                  [hostId]: {
+                    ...bucket,
+                    lastProfileByHarness: {
+                      ...bucket.lastProfileByHarness,
+                      [harnessId]: profileId,
+                    },
+                  },
                 },
-              },
-            },
-          });
+              }),
+          );
         },
         resolveLastProfile: (hostId, harnessId) => {
           const state = get();

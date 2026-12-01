@@ -8,14 +8,12 @@ import type {
 } from "@traycer-clients/shared/auth/account-retirement";
 import {
   applyPreferenceEdit,
-  isFieldRecord,
   type PreferenceEdit,
   type StagingCutoffs,
 } from "@traycer-clients/shared/preference-field-edits";
-import {
-  finishComposerRunSettingsEdit,
-  migratePreferenceState,
-} from "@/lib/persist/preference-migrations";
+import { migratePreferenceState } from "@/lib/persist/preference-migrations";
+import { accountPreferenceOperationRoute } from "@traycer-clients/shared/account-preference-operations";
+import { applyAccountPreferenceOperation } from "@/lib/persist/apply-account-preference-operation";
 import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type {
@@ -677,11 +675,11 @@ export class DesktopStateService {
     edit: PreferenceEdit,
   ): DesktopStateRecordValue | null {
     if (unit.route.record !== "persist") return null;
-    if (
-      edit.clearRunSettings !== undefined &&
-      unit.route.file !== "composer-run-settings"
-    )
-      return null;
+    if (edit.operation !== undefined) {
+      if (accountPreferenceOperationRoute(edit.operation) !== unit.route.file)
+        return null;
+      return applyAccountPreferenceOperation(record, edit);
+    }
     let live = record;
     if (
       record !== null &&
@@ -703,18 +701,7 @@ export class DesktopStateService {
       const state = asRecordValue(parseJsonValue(migrated) ?? null);
       if (state !== null) live = { ...record, state };
     }
-    const result = applyPreferenceEdit(live, edit);
-    if (
-      result !== null &&
-      unit.route.file === "composer-run-settings" &&
-      isFieldRecord(result.state)
-    ) {
-      return {
-        ...result,
-        state: finishComposerRunSettingsEdit(result.state, edit),
-      };
-    }
-    return result;
+    return applyPreferenceEdit(live, edit);
   }
 
   setPins(

@@ -7,6 +7,9 @@ import {
   type WorktreeFolderIntentEntry,
   type WorktreeIntentMemoryHostBucket,
   WORKTREE_INTENT_MIGRATION,
+  purgeBucket,
+  folderIntentForMemory,
+  copyWorktreeIntent,
   parseFolderIntentEntries,
   parseEpicIntentEntries,
 } from "./worktree-intent-memory-persisted";
@@ -20,7 +23,10 @@ export {
 } from "./worktree-intent-memory-persisted";
 import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
-import { accountPreferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  accountPreferenceStorage,
+  withAccountPreferenceOperation,
+} from "@/lib/persist/preference-storage";
 import { migrateOnRead } from "@/lib/persist/migrate-on-read";
 import {
   type WorktreeFolderIntent,
@@ -28,10 +34,7 @@ import {
 } from "@traycer/protocol/host/worktree-schemas";
 import { cappedByUpdatedAt } from "@/lib/bounded-record";
 import { basePersistOptions, worktreeIntentMemoryKey } from "@/lib/persist";
-import {
-  worktreeFolderIntentReferencesRemoved,
-  type RemovedWorktreeRefs,
-} from "@/lib/worktree/removed-worktree-refs";
+import { type RemovedWorktreeRefs } from "@/lib/worktree/removed-worktree-refs";
 
 export const EMPTY_WORKTREE_INTENT_MEMORY_BUCKET: WorktreeIntentMemoryHostBucket =
   { folderIntentByPath: {}, epicIntentByEpicId: {} };
@@ -150,28 +153,32 @@ export const useWorktreeIntentMemoryStore = create<WorktreeIntentMemoryStore>()(
         if (hostId === null) return;
         // Always write - no value dedup. `updatedAt` is the recency key the cap
         // sorts on, so re-selecting the same choice must still refresh it.
-        set((state) => {
-          const adopted = adoptLegacyInto(state, hostId);
-          return {
-            ...adopted.clearedLegacy,
-            byHost: {
-              ...state.byHost,
-              [hostId]: {
-                ...adopted.bucket,
-                folderIntentByPath: cappedByUpdatedAt(
-                  {
-                    ...adopted.bucket.folderIntentByPath,
-                    [intent.workspacePath]: {
-                      intent: folderIntentForMemory(intent),
-                      updatedAt,
-                    },
+        withAccountPreferenceOperation(
+          { kind: "worktree-folder", hostId, intent, updatedAt },
+          () =>
+            set((state) => {
+              const adopted = adoptLegacyInto(state, hostId);
+              return {
+                ...adopted.clearedLegacy,
+                byHost: {
+                  ...state.byHost,
+                  [hostId]: {
+                    ...adopted.bucket,
+                    folderIntentByPath: cappedByUpdatedAt(
+                      {
+                        ...adopted.bucket.folderIntentByPath,
+                        [intent.workspacePath]: {
+                          intent: folderIntentForMemory(intent),
+                          updatedAt,
+                        },
+                      },
+                      WORKTREE_INTENT_MEMORY_FOLDER_CAP,
+                    ),
                   },
-                  WORKTREE_INTENT_MEMORY_FOLDER_CAP,
-                ),
-              },
-            },
-          };
-        });
+                },
+              };
+            }),
+        );
       },
       getFolderIntent: (hostId, workspacePath) =>
         selectRememberedFolderIntent(get(), hostId, workspacePath),
@@ -180,82 +187,103 @@ export const useWorktreeIntentMemoryStore = create<WorktreeIntentMemoryStore>()(
         // Always write - no value dedup. `updatedAt` is the recency key the cap
         // sorts on, so even re-selecting the same intent must refresh it; a
         // just-touched epic must not be evicted as "least recently used".
-        set((state) => {
-          const adopted = adoptLegacyInto(state, hostId);
-          return {
-            ...adopted.clearedLegacy,
-            byHost: {
-              ...state.byHost,
-              [hostId]: {
-                ...adopted.bucket,
-                epicIntentByEpicId: cappedByUpdatedAt(
-                  {
-                    ...adopted.bucket.epicIntentByEpicId,
-                    [epicId]: { intent: copyWorktreeIntent(intent), updatedAt },
+        withAccountPreferenceOperation(
+          { kind: "worktree-epic", hostId, epicId, intent, updatedAt },
+          () =>
+            set((state) => {
+              const adopted = adoptLegacyInto(state, hostId);
+              return {
+                ...adopted.clearedLegacy,
+                byHost: {
+                  ...state.byHost,
+                  [hostId]: {
+                    ...adopted.bucket,
+                    epicIntentByEpicId: cappedByUpdatedAt(
+                      {
+                        ...adopted.bucket.epicIntentByEpicId,
+                        [epicId]: {
+                          intent: copyWorktreeIntent(intent),
+                          updatedAt,
+                        },
+                      },
+                      WORKTREE_INTENT_MEMORY_EPIC_CAP,
+                    ),
                   },
-                  WORKTREE_INTENT_MEMORY_EPIC_CAP,
-                ),
-              },
-            },
-          };
-        });
+                },
+              };
+            }),
+        );
       },
       getEpicIntent: (epicId, hostId) =>
         selectRememberedEpicIntent(get(), hostId, epicId),
       clearEpicIntent: (epicIds) => {
         if (epicIds.length === 0) return;
         const dropped = new Set(epicIds);
-        set((state) => {
-          let changed = false;
-          const byHost: Record<string, WorktreeIntentMemoryHostBucket> = {};
-          for (const [hostId, bucket] of Object.entries(state.byHost)) {
-            const epicIntentByEpicId = omitKeys(
-              bucket.epicIntentByEpicId,
-              dropped,
-            );
-            if (epicIntentByEpicId === bucket.epicIntentByEpicId) {
-              byHost[hostId] = bucket;
-              continue;
-            }
-            changed = true;
-            byHost[hostId] = { ...bucket, epicIntentByEpicId };
-          }
-          const legacyEpicIntentByEpicId = omitKeys(
-            state.legacyEpicIntentByEpicId,
-            dropped,
-          );
-          if (legacyEpicIntentByEpicId !== state.legacyEpicIntentByEpicId) {
-            changed = true;
-          }
-          return changed ? { byHost, legacyEpicIntentByEpicId } : state;
-        });
+        withAccountPreferenceOperation(
+          { kind: "worktree-clear-epics", epicIds },
+          () =>
+            set((state) => {
+              let changed = false;
+              const byHost: Record<string, WorktreeIntentMemoryHostBucket> = {};
+              for (const [hostId, bucket] of Object.entries(state.byHost)) {
+                const epicIntentByEpicId = omitKeys(
+                  bucket.epicIntentByEpicId,
+                  dropped,
+                );
+                if (epicIntentByEpicId === bucket.epicIntentByEpicId) {
+                  byHost[hostId] = bucket;
+                  continue;
+                }
+                changed = true;
+                byHost[hostId] = { ...bucket, epicIntentByEpicId };
+              }
+              const legacyEpicIntentByEpicId = omitKeys(
+                state.legacyEpicIntentByEpicId,
+                dropped,
+              );
+              if (legacyEpicIntentByEpicId !== state.legacyEpicIntentByEpicId) {
+                changed = true;
+              }
+              return changed ? { byHost, legacyEpicIntentByEpicId } : state;
+            }),
+        );
       },
       purgeRemovedWorktreeIntents: (hostId, removed) => {
-        set((state) => {
-          // A completed sweep is proof this host is live on this client, so it
-          // adopts the unattributed tier the same way a write does - and the
-          // purge then has a single, host-scoped tier to filter. This keeps
-          // MORE data than purging the legacy tier by the same predicate
-          // would: a legacy entry that survives the filter lands in this
-          // host's bucket instead of staying readable by every host.
-          const adopted = adoptLegacyInto(state, hostId);
-          const nextBucket = purgeBucket(adopted.bucket, removed);
-          if (
-            nextBucket === adopted.bucket &&
-            adopted.bucket === selectWorktreeIntentMemoryBucket(state, hostId)
-          ) {
-            return state;
-          }
-          return {
-            ...adopted.clearedLegacy,
-            // An unchanged, still-empty bucket is never written back: an
-            // unknown host must not gain an empty bucket just by being swept.
-            byHost:
-              nextBucket === EMPTY_WORKTREE_INTENT_MEMORY_BUCKET
-                ? state.byHost
-                : { ...state.byHost, [hostId]: nextBucket },
-          };
-        });
+        withAccountPreferenceOperation(
+          {
+            kind: "worktree-purge",
+            hostId,
+            paths: [...removed.worktreePaths],
+            branches: removed.branches,
+          },
+          () =>
+            set((state) => {
+              // A completed sweep is proof this host is live on this client, so it
+              // adopts the unattributed tier the same way a write does - and the
+              // purge then has a single, host-scoped tier to filter. This keeps
+              // MORE data than purging the legacy tier by the same predicate
+              // would: a legacy entry that survives the filter lands in this
+              // host's bucket instead of staying readable by every host.
+              const adopted = adoptLegacyInto(state, hostId);
+              const nextBucket = purgeBucket(adopted.bucket, removed);
+              if (
+                nextBucket === adopted.bucket &&
+                adopted.bucket ===
+                  selectWorktreeIntentMemoryBucket(state, hostId)
+              ) {
+                return state;
+              }
+              return {
+                ...adopted.clearedLegacy,
+                // An unchanged, still-empty bucket is never written back: an
+                // unknown host must not gain an empty bucket just by being swept.
+                byHost:
+                  nextBucket === EMPTY_WORKTREE_INTENT_MEMORY_BUCKET
+                    ? state.byHost
+                    : { ...state.byHost, [hostId]: nextBucket },
+              };
+            }),
+        );
       },
       resetForTests: () => {
         set({
@@ -402,85 +430,5 @@ function adoptLegacyInto(
       legacyFolderIntentByPath: {},
       legacyEpicIntentByEpicId: {},
     },
-  };
-}
-
-function purgeFolderIntents(
-  entries: Readonly<Record<string, WorktreeFolderIntentEntry>>,
-  removed: RemovedWorktreeRefs,
-): Readonly<Record<string, WorktreeFolderIntentEntry>> {
-  const kept = Object.entries(entries).filter(
-    ([, entry]) =>
-      !worktreeFolderIntentReferencesRemoved(entry.intent, removed),
-  );
-  return kept.length === Object.keys(entries).length
-    ? entries
-    : Object.fromEntries(kept);
-}
-
-function purgeEpicIntents(
-  entries: Readonly<Record<string, WorktreeEpicIntentEntry>>,
-  removed: RemovedWorktreeRefs,
-): Readonly<Record<string, WorktreeEpicIntentEntry>> {
-  let changed = false;
-  const next: Record<string, WorktreeEpicIntentEntry> = {};
-  for (const [epicId, entry] of Object.entries(entries)) {
-    const surviving = entry.intent.entries.filter(
-      (folder) => !worktreeFolderIntentReferencesRemoved(folder, removed),
-    );
-    if (surviving.length === entry.intent.entries.length) {
-      next[epicId] = entry;
-      continue;
-    }
-    changed = true;
-    if (surviving.length === 0) continue;
-    next[epicId] = {
-      intent: { entries: surviving },
-      updatedAt: entry.updatedAt,
-    };
-  }
-  return changed ? next : entries;
-}
-
-function purgeBucket(
-  bucket: WorktreeIntentMemoryHostBucket,
-  removed: RemovedWorktreeRefs,
-): WorktreeIntentMemoryHostBucket {
-  const folderIntentByPath = purgeFolderIntents(
-    bucket.folderIntentByPath,
-    removed,
-  );
-  const epicIntentByEpicId = purgeEpicIntents(
-    bucket.epicIntentByEpicId,
-    removed,
-  );
-  if (
-    folderIntentByPath === bucket.folderIntentByPath &&
-    epicIntentByEpicId === bucket.epicIntentByEpicId
-  ) {
-    return bucket;
-  }
-  return { folderIntentByPath, epicIntentByEpicId };
-}
-
-// Scripts are an Environment concern (the setup/teardown dialog + per-repo
-// `environment.json`), not part of a remembered worktree default - strip them so
-// re-seeding a folder never silently re-applies a stale override.
-function folderIntentForMemory(
-  intent: WorktreeFolderIntent,
-): WorktreeFolderIntent {
-  if (intent.kind === "worktree") {
-    return { ...intent, scripts: null };
-  }
-  return { ...intent };
-}
-
-// Per-epic memory strips the worktree `scripts` override per entry for the same
-// reason `setFolderIntent` does (see `folderIntentForMemory`): a remembered
-// default must never silently re-apply a stale setup/teardown override when the
-// epic is reopened and a new worktree is created.
-function copyWorktreeIntent(intent: WorktreeIntent): WorktreeIntent {
-  return {
-    entries: intent.entries.map((entry) => folderIntentForMemory(entry)),
   };
 }

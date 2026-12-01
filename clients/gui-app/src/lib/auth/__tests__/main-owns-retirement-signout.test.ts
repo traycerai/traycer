@@ -1,3 +1,4 @@
+import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import { describe, expect, it, vi } from "vitest";
 import * as shared from "./main-owns-retirement.fixture";
 import { createHash } from "node:crypto";
@@ -19,6 +20,7 @@ import {
   userBearerClaims,
 } from "../../../../../desktop/src/electron-main/auth/__tests__/jws-fixture";
 import { worktreeIntentStagingKey } from "@/lib/persist";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   RendererAccountRetirement,
   RendererAccountRetirementStatus,
@@ -46,8 +48,195 @@ function installReceiptLocks(): () => void {
   };
 }
 
+function persistedKeys(
+  value: unknown,
+  path: readonly string[],
+): readonly string[] {
+  let record = value;
+  for (const field of path) {
+    if (!isFieldRecord(record)) throw new Error("missing persisted map");
+    record = record[field];
+  }
+  if (!isFieldRecord(record)) throw new Error("missing persisted map");
+  return Object.keys(record).sort();
+}
+
 describe("main owns retirement: sign-out lifecycle", () => {
   shared.setupMainRetirementSuite();
+
+  it(
+    "caps the merged harness effort and worktree memory maps from two windows",
+    async () => {
+      const pair = await shared.bootOnA();
+      const accountId = shared.ACCOUNT_A.id;
+      const hostId = "capped-host";
+      const harnessKey = "traycer-gui-app:composer-harness-memory";
+      const worktreeKey = "traycer-gui-app:worktree-intent-memory";
+      const folder = (workspacePath: string) => ({
+        kind: "local" as const,
+        workspacePath,
+        repoIdentifier: null,
+        isPrimary: true,
+      });
+      const seeds = Array.from({ length: 200 }, (_, index) => index);
+      await pair.main.writeRecord(accountId, harnessKey, {
+        version: 3,
+        state: {
+          byHost: {
+            [hostId]: {
+              lastProfileByHarness: {},
+              lastModelByHarness: {},
+              effortByHarnessModel: Object.fromEntries(
+                seeds.map((index) => [
+                  `codex model-${index}`,
+                  {
+                    reasoningEffort: null,
+                    serviceTier: null,
+                    updatedAt: index,
+                  },
+                ]),
+              ),
+            },
+          },
+          legacy: {
+            lastProfileByHarness: {},
+            lastModelByHarness: {},
+            effortByHarnessModel: {},
+          },
+        },
+      });
+      await pair.main.writeRecord(accountId, worktreeKey, {
+        version: 2,
+        state: {
+          byHost: {
+            [hostId]: {
+              folderIntentByPath: Object.fromEntries(
+                seeds.map((index) => [
+                  `/folder-${index}`,
+                  { intent: folder(`/folder-${index}`), updatedAt: index },
+                ]),
+              ),
+              epicIntentByEpicId: Object.fromEntries(
+                seeds.map((index) => [
+                  `epic-${index}`,
+                  {
+                    intent: { entries: [folder(`/folder-${index}`)] },
+                    updatedAt: index,
+                  },
+                ]),
+              ),
+            },
+          },
+          legacyFolderIntentByPath: {},
+          legacyEpicIntentByEpicId: {},
+        },
+      });
+      const open = async (id: string) => {
+        const renderer = await shared.openWindow(
+          pair.host,
+          pair.main.openWindow(id),
+          pair.bus.api(),
+        );
+        const { useComposerHarnessMemoryStore } =
+          await import("@/stores/composer/composer-harness-memory-store");
+        const { useWorktreeIntentMemoryStore } =
+          await import("@/stores/worktree/worktree-intent-memory-store");
+        await vi.waitFor(() => {
+          expect(
+            useComposerHarnessMemoryStore.getState().byHost[hostId]
+              ?.effortByHarnessModel["codex model-199"],
+          ).toBeDefined();
+          expect(
+            useWorktreeIntentMemoryStore.getState().byHost[hostId]
+              ?.epicIntentByEpicId["epic-199"],
+          ).toBeDefined();
+        });
+        return {
+          renderer,
+          harness: useComposerHarnessMemoryStore,
+          worktree: useWorktreeIntentMemoryStore,
+        };
+      };
+      const first = await open("capped-memory-1");
+      const second = await open("capped-memory-2");
+      const settings: ChatRunSettings = {
+        harnessId: "codex",
+        model: "first",
+        reasoningEffort: null,
+        serviceTier: null,
+        profileId: null,
+        permissionMode: "supervised",
+        agentMode: "regular",
+        ultracode: false,
+      };
+      try {
+        first.harness.getState().record(hostId, settings);
+        second.harness
+          .getState()
+          .record(hostId, { ...settings, model: "second" });
+        first.worktree
+          .getState()
+          .setFolderIntent(hostId, folder("/first"), 200);
+        second.worktree
+          .getState()
+          .setFolderIntent(hostId, folder("/second"), 201);
+        first.worktree
+          .getState()
+          .setEpicIntent("first", hostId, { entries: [folder("/first")] }, 200);
+        second.worktree
+          .getState()
+          .setEpicIntent(
+            "second",
+            hostId,
+            { entries: [folder("/second")] },
+            201,
+          );
+        await pair.main.flush();
+        const service = await pair.main.reopen();
+        const result = await service.loadAccount({
+          requestId: "read-capped-maps",
+          accountId,
+          importReport: { kind: "failed" },
+          emailImport: null,
+          admit: () => true,
+          stillAdmitted: () => true,
+        });
+        const retained = seeds.slice(2);
+        const host = ["state", "byHost", hostId];
+        expect(
+          persistedKeys(result?.records[harnessKey]?.value, [
+            ...host,
+            "effortByHarnessModel",
+          ]),
+        ).toEqual(
+          [
+            ...retained.map((index) => `codex model-${index}`),
+            "codex first",
+            "codex second",
+          ].sort(),
+        );
+        const state = result?.records[worktreeKey]?.value;
+        expect(persistedKeys(state, [...host, "folderIntentByPath"])).toEqual(
+          [
+            ...retained.map((index) => `/folder-${index}`),
+            "/first",
+            "/second",
+          ].sort(),
+        );
+        expect(persistedKeys(state, [...host, "epicIntentByEpicId"])).toEqual(
+          [
+            ...retained.map((index) => `epic-${index}`),
+            "first",
+            "second",
+          ].sort(),
+        );
+      } finally {
+        first.renderer.unmount();
+        second.renderer.unmount();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
 
   it.each([true, false])(
     "replays a startup receipt before staging can rehydrate and preserves new staging on another mount (acknowledged: %s)",
@@ -197,6 +386,9 @@ describe("main owns retirement: sign-out lifecycle", () => {
     "unknown evidence",
     "different receipt",
     "two healthy writers",
+    "clear all hosts across windows",
+    "two healthy writers at the FIFO cap",
+    "guarded dispatch release across windows",
     "clear with an un-reloaded sibling",
     "reopen after a committed cutoff before the renderer sweep",
     "a replacement account admission while receipt cleanup is held",
@@ -248,6 +440,8 @@ describe("main owns retirement: sign-out lifecycle", () => {
       let holdNext = false;
       let unavailable = false;
       let holdCleanup = false;
+      let holdWriteEvidence = false;
+      const writeEvidence = Promise.withResolvers<void>();
       const cleanupStarted = Promise.withResolvers<void>();
       const delayed: Array<() => void> = [];
       const writer = {
@@ -265,6 +459,10 @@ describe("main owns retirement: sign-out lifecycle", () => {
             } else delayed.push(() => hear(value));
           }),
         readAccountRetirements: async () => {
+          if (holdWriteEvidence) {
+            holdWriteEvidence = false;
+            await writeEvidence.promise;
+          }
           if (holdCleanup) {
             cleanupStarted.resolve();
             await held.promise;
@@ -369,15 +567,28 @@ describe("main owns retirement: sign-out lifecycle", () => {
           const receipts = await other.readAccountRetirements();
           await pair.main.service.observeAccountRetirements(receipts);
           await cleanupStarted.promise;
+          holdWriteEvidence = true;
           shared.stageMounted(second, "/new-admission");
           expect(JSON.stringify(shared.mountedStaging(second))).toContain(
             "/new-admission",
           );
           expect(localStorage.getItem(key)).not.toContain("/new-admission");
+          const refreshed = Promise.withResolvers<void>();
+          const stopRefresh = second.hearRetirement(() => refreshed.resolve());
           held.resolve();
-          await vi.waitFor(() =>
-            expect(localStorage.getItem(key)).toContain("/new-admission"),
-          );
+          await refreshed.promise;
+          stopRefresh();
+          worktrees.getState().stageEntry(siblingSlot, {
+            kind: "local",
+            workspacePath: "/also-new",
+            repoIdentifier: null,
+            isPrimary: true,
+          });
+          writeEvidence.resolve();
+          await vi.waitFor(() => {
+            expect(localStorage.getItem(key) ?? "").toContain("/new-admission");
+            expect(localStorage.getItem(key) ?? "").toContain("/also-new");
+          });
           expect(JSON.stringify(shared.mountedStaging(second))).toContain(
             "/new-admission",
           );
@@ -385,6 +596,11 @@ describe("main owns retirement: sign-out lifecycle", () => {
           const storage = JSON.stringify(shared.mountedStaging(reopened));
           expect(storage).toContain("/new-admission");
           expect(storage).not.toContain("/old-admission");
+          expect(
+            JSON.stringify(
+              reopened.staging.readStagedWorktreeIntent(siblingSlot),
+            ),
+          ).toContain("/also-new");
           return;
         }
         if (
@@ -506,6 +722,184 @@ describe("main owns retirement: sign-out lifecycle", () => {
           ).toContain("/sibling-draft");
           return;
         }
+        const verifyLiveOperations = async (): Promise<boolean> => {
+          if (scenario === "clear all hosts across windows") {
+            shared.stageMounted(first, "/hidden-on-host-x");
+            await vi.waitFor(() =>
+              expect(localStorage.getItem(key)).toContain("/hidden-on-host-x"),
+            );
+            const hostY = { ...shared.MOUNTED_STAGING_SLOT, hostId: "host-y" };
+            worktrees.getState().stageEntry(hostY, {
+              kind: "local",
+              workspacePath: "/visible-on-host-y",
+              repoIdentifier: null,
+              isPrimary: true,
+            });
+            await vi.waitFor(() =>
+              expect(localStorage.getItem(key)).toContain("/visible-on-host-y"),
+            );
+            worktrees.getState().clearForAllHosts(hostY);
+            await vi.waitFor(() =>
+              expect(localStorage.getItem(key) ?? "").not.toContain(
+                "/visible-on-host-y",
+              ),
+            );
+            const reopened = await open("clear-all-hosts-reopen", live);
+            expect(shared.mountedStaging(reopened)).toBeNull();
+            expect(reopened.staging.readStagedWorktreeIntent(hostY)).toBeNull();
+            return true;
+          }
+          if (scenario === "two healthy writers at the FIFO cap") {
+            const defaults =
+              first.staging.useWorktreeIntentStagingStore.getState();
+            for (let index = 0; index < 100; index++) {
+              defaults.stageEntry(
+                {
+                  surface: "landing",
+                  hostId: shared.MOUNTED_STAGING_SLOT.hostId,
+                  draftId: `full-${index}`,
+                },
+                {
+                  kind: "local",
+                  workspacePath: `/full-${index}`,
+                  repoIdentifier: null,
+                  isPrimary: true,
+                },
+              );
+            }
+            await vi.waitFor(() =>
+              expect(localStorage.getItem(key)).toContain('"/full-99"'),
+            );
+            defaults.stageEntry(
+              {
+                surface: "landing",
+                hostId: shared.MOUNTED_STAGING_SLOT.hostId,
+                draftId: "full-0",
+              },
+              {
+                kind: "local",
+                workspacePath: "/updated-oldest",
+                repoIdentifier: null,
+                isPrimary: true,
+              },
+            );
+            await vi.waitFor(() =>
+              expect(localStorage.getItem(key)).toContain("/updated-oldest"),
+            );
+            const atCap = await open("window-at-cap", live);
+            atCap.staging.useWorktreeIntentStagingStore
+              .getState()
+              .stageEntry(siblingSlot, {
+                kind: "local",
+                workspacePath: "/new-at-cap",
+                repoIdentifier: null,
+                isPrimary: true,
+              });
+            shared.stageMounted(first, "/second-at-cap");
+            await vi.waitFor(() => {
+              expect(localStorage.getItem(key)).toContain("/new-at-cap");
+              expect(localStorage.getItem(key)).toContain("/second-at-cap");
+            });
+            const reopened = await open("staging-cap-reopen", live);
+            const intents =
+              reopened.staging.useWorktreeIntentStagingStore.getState()
+                .intentByKey;
+            expect(Object.keys(intents)).toHaveLength(100);
+            expect(JSON.stringify(intents)).not.toContain("/updated-oldest");
+            expect(JSON.stringify(intents)).not.toContain('"/full-1"');
+            return true;
+          }
+          if (scenario === "guarded dispatch release across windows") {
+            shared.stageMounted(first, "/dispatch-capture");
+            await vi.waitFor(() =>
+              expect(localStorage.getItem(key)).toContain("/dispatch-capture"),
+            );
+            const atCapture = await open("window-with-dispatch-capture", live);
+            const revision = atCapture.staging.stagedWorktreeIntentRevision(
+              shared.MOUNTED_STAGING_SLOT,
+            );
+            const dispatch =
+              atCapture.staging.useWorktreeIntentStagingStore.getState();
+            shared.stageMounted(first, "/fresh-sibling-choice");
+            await vi.waitFor(() =>
+              expect(localStorage.getItem(key)).toContain(
+                "/fresh-sibling-choice",
+              ),
+            );
+            dispatch.releaseIntentForDispatch(
+              shared.MOUNTED_STAGING_SLOT,
+              revision,
+            );
+            const afterRelease = await open("guarded-dispatch-release", live);
+            expect(
+              JSON.stringify(shared.mountedStaging(afterRelease)),
+            ).toContain("/fresh-sibling-choice");
+            dispatch.restoreIntentForDispatch(
+              shared.MOUNTED_STAGING_SLOT,
+              {
+                entries: [
+                  {
+                    kind: "local",
+                    workspacePath: "/late-hand-back",
+                    repoIdentifier: null,
+                    isPrimary: true,
+                  },
+                ],
+              },
+              "stale-dispatch",
+            );
+            const afterRestore = await open("guarded-dispatch-restore", live);
+            expect(
+              JSON.stringify(shared.mountedStaging(afterRestore)),
+            ).toContain("/fresh-sibling-choice");
+            expect(
+              JSON.stringify(shared.mountedStaging(afterRestore)),
+            ).not.toContain("/late-hand-back");
+
+            const worktree = {
+              kind: "worktree" as const,
+              workspacePath: "/fresh-sibling-choice",
+              repoIdentifier: null,
+              isPrimary: true,
+              branch: {
+                type: "new" as const,
+                name: "intentionally-picked",
+                source: "main",
+                carryUncommittedChanges: false,
+              },
+              scripts: null,
+            };
+            first.staging.useWorktreeIntentStagingStore
+              .getState()
+              .stageEntry(shared.MOUNTED_STAGING_SLOT, worktree);
+            await vi.waitFor(() =>
+              expect(localStorage.getItem(key)).toContain(
+                "intentionally-picked",
+              ),
+            );
+            dispatch.seedIntent(shared.MOUNTED_STAGING_SLOT, {
+              entries: [
+                {
+                  ...worktree,
+                  branch: {
+                    ...worktree.branch,
+                    name: "unresolved-old-summary",
+                  },
+                },
+              ],
+            });
+            const afterSeed = await open("guarded-staging-after-seed", live);
+            expect(JSON.stringify(shared.mountedStaging(afterSeed))).toContain(
+              "intentionally-picked",
+            );
+            expect(
+              JSON.stringify(shared.mountedStaging(afterSeed)),
+            ).not.toContain("unresolved-old-summary");
+            return true;
+          }
+          return false;
+        };
+        if (await verifyLiveOperations()) return;
         const verifyFault = async (): Promise<void> => {
           if (scenario === "unknown evidence") {
             worktrees.getState().stageEntry(shared.MOUNTED_STAGING_SLOT, {
@@ -598,6 +992,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
         await verifyFault();
       } finally {
         held.resolve();
+        writeEvidence.resolve();
         for (const window of windows) window.unmount();
         restore();
         stop();
