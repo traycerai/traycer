@@ -72,6 +72,8 @@ import {
   RetryableTransportError,
   type RequestOfMethod,
   type UnaryRequestVersionSelection,
+  type UnaryDispatchGuard,
+  type UpdateRestartConnection,
   type ResponseOfMethod,
 } from "./rpc-types";
 import {
@@ -387,6 +389,11 @@ export type RemoteSessionTransportKind = "remote-relay" | "pool-direct";
 export interface RemoteSessionEvidence<
   Kind extends RemoteSessionTransportKind = "remote-relay",
 > {
+  trackUpdateRestartConnection?(
+    hostId: string,
+    owner: object,
+    transport: "remote-relay",
+  ): UpdateRestartConnection;
   sessionEstablished(
     hostId: string,
     sessionId: string,
@@ -635,6 +642,10 @@ export interface PoolSessionOptions<
 
 /** A session's evidence sink with its transport kind already applied. */
 interface BoundSessionEvidence {
+  trackUpdateRestartConnection(
+    hostId: string,
+    owner: object,
+  ): UpdateRestartConnection | undefined;
   established(hostId: string, sessionId: string): void;
   lost(hostId: string, sessionId: string): void;
   dialSuccess(hostId: string, attemptId: string): void;
@@ -658,6 +669,10 @@ function bindSessionEvidence<Kind extends RemoteSessionTransportKind>(
     return null;
   }
   return {
+    trackUpdateRestartConnection: (hostId, owner) =>
+      kind === "remote-relay"
+        ? evidence.trackUpdateRestartConnection?.(hostId, owner, kind)
+        : undefined,
     established: (hostId, sessionId) =>
       evidence.sessionEstablished(hostId, sessionId, kind),
     lost: (hostId, sessionId) => evidence.sessionLost(hostId, sessionId, kind),
@@ -946,7 +961,7 @@ interface PendingUnary {
   readonly onWireRequest: unknown;
   /** This connection promised replay-by-key, so an unheard result may retry. */
   readonly replaySafe: boolean;
-  readonly beforeDispatch: ((requestId: string) => void) | undefined;
+  readonly dispatchGuard: UnaryDispatchGuard | undefined;
   readonly resolve: (result: unknown) => void;
   readonly reject: (error: HostRpcError) => void;
   timer: TimerHandle | null;
@@ -1001,6 +1016,8 @@ interface ImmediateRedial {
 }
 
 interface ActiveConnection {
+  readonly restartOwner: object;
+  restartEvidence: UpdateRestartConnection | undefined;
   readonly generation: number;
   /** The grant this relay attach presented; `null` on a direct pool leg. */
   attachGrant: AttachGrant | null;
@@ -1841,9 +1858,7 @@ export class RemoteSession<
   ): Promise<unknown> {
     const guarded =
       versionSelection !== null && "beforeDispatch" in versionSelection;
-    const beforeDispatch = guarded
-      ? versionSelection.beforeDispatch
-      : undefined;
+    const dispatchGuard = guarded ? versionSelection : undefined;
     const selected = guarded ? versionSelection.version : versionSelection;
     const selectedCaller = selected !== null && "callerVersion" in selected;
     const requiredHostMethodVersion = selectedCaller
@@ -1918,7 +1933,7 @@ export class RemoteSession<
       // expected back, and the call stays unsealed if it is not.
       return Promise.reject(this.hostDetachedRejection(requestId, method));
     }
-    beforeDispatch?.(requestId);
+    dispatchGuard?.beforeDispatch?.(requestId);
     const hostManifest = connection.hostManifest;
     if (hostManifest === null) {
       return Promise.reject(
@@ -1992,7 +2007,7 @@ export class RemoteSession<
         responseTimeoutMs,
         idempotencyKey,
         replayMustBeKeyed,
-        beforeDispatch,
+        dispatchGuard,
       );
     }
 
@@ -2008,7 +2023,7 @@ export class RemoteSession<
       responseTimeoutMs,
       idempotencyKey,
       replayMustBeKeyed,
-      beforeDispatch,
+      dispatchGuard,
     );
     noteHostUpdateIdleCapability(
       method,
@@ -2202,7 +2217,7 @@ export class RemoteSession<
     responseTimeoutMs: number | undefined,
     idempotencyKey: string | null,
     replayMustBeKeyed: boolean,
-    beforeDispatch: ((requestId: string) => void) | undefined,
+    dispatchGuard: UnaryDispatchGuard | undefined,
   ): Promise<unknown> {
     const refusal = connection.refusedMethods.get(method);
     if (refusal !== undefined) {
@@ -2297,7 +2312,7 @@ export class RemoteSession<
           methodRegistry,
           onWireRequest: prepared.onWirePayload,
           replaySafe,
-          beforeDispatch,
+          dispatchGuard,
           resolve,
           reject,
           timer,
@@ -3008,6 +3023,29 @@ export class RemoteSession<
         event(connection.generation);
       }
     };
+    const deliverAfterPickEvidence = (
+      event: (generation: number) => void,
+    ): void =>
+      deliver((generation) => {
+        const connection = this.connection;
+        if (
+          connection === null ||
+          !this.hasPendingUpdatePickEvidence(connection)
+        ) {
+          event(generation);
+          return;
+        }
+        // Frames preceding this leg event may already be queued in Noise.
+        // Drain that exact input before retiring the incarnation's evidence.
+        void connection.inboundTail.then(() => {
+          if (
+            this.connection === connection &&
+            connection.socket === socket()
+          ) {
+            event(generation);
+          }
+        });
+      });
     return {
       onAttachAck: (sid, resumeKey) =>
         deliver((generation) => this.onAttachAck(generation, sid, resumeKey)),
@@ -3023,12 +3061,18 @@ export class RemoteSession<
           ? undefined
           : (bytes) => this.traffic?.receiveText(bytes),
       onHostDetached: () =>
-        deliver((generation) => this.onHostDetached(generation)),
+        deliverAfterPickEvidence((generation) =>
+          this.onHostDetached(generation),
+        ),
       onHostAttached: () =>
-        deliver((generation) => this.onHostAttached(generation)),
+        deliverAfterPickEvidence((generation) =>
+          this.onHostAttached(generation),
+        ),
       onReauthAck: () => undefined,
       onPeerGone: (reason) =>
-        deliver((generation) => this.onPeerGone(generation, reason)),
+        deliverAfterPickEvidence((generation) =>
+          this.onPeerGone(generation, reason),
+        ),
       onError: () => undefined,
       onClose: (info) => {
         // Before `deliver` can queue it: a close that lands mid-adoption is
@@ -3039,7 +3083,7 @@ export class RemoteSession<
         if (adopting?.socket === socket()) {
           adopting.legEnd = { code: info.code, reason: info.reason };
         }
-        deliver((generation) => {
+        deliverAfterPickEvidence((generation) => {
           // The socket's own verdict on the current wake-probe arm, read at
           // the one moment it matters: this close IS the arm's negative
           // ending, whatever delivered it - the arm's own deadline, an
@@ -3074,6 +3118,14 @@ export class RemoteSession<
     };
   }
 
+  private hasPendingUpdatePickEvidence(connection: ActiveConnection): boolean {
+    if (connection.restartEvidence?.isAwaitingEvidence() === true) return true;
+    for (const unary of this.pendingUnary.values()) {
+      if (unary.dispatchGuard?.markWritten !== undefined) return true;
+    }
+    return false;
+  }
+
   /** Returns the connection it installed, for a caller with more to put on it. */
   private installConnection(
     generation: number,
@@ -3097,6 +3149,8 @@ export class RemoteSession<
     scheduler.onFrameWritten = (streamId) =>
       this.subscriptions.get(streamId)?.notifyOutboundProgress();
     const connection: ActiveConnection = {
+      restartOwner: {},
+      restartEvidence: undefined,
       generation,
       attachGrant,
       attachGrantExpiresAt,
@@ -3138,6 +3192,10 @@ export class RemoteSession<
       refusedMethods: new Map(),
     };
     this.connection = connection;
+    connection.restartEvidence = this.evidence?.trackUpdateRestartConnection(
+      this.options.hostId,
+      connection.restartOwner,
+    );
     this.parkedRefusals = 0;
     // The attach_ack budget starts at open: see `onLegOpen`.
     this.clearPhaseTimer();
@@ -3839,7 +3897,7 @@ export class RemoteSession<
     responseTimeoutMs: number | undefined,
     idempotencyKey: string | null,
     replayMustBeKeyed: boolean,
-    beforeDispatch: ((requestId: string) => void) | undefined,
+    dispatchGuard: UnaryDispatchGuard | undefined,
   ): Promise<unknown> {
     return resolveUnavailableMethodDegrade({
       registry: this.options.rpcRegistry,
@@ -3875,7 +3933,7 @@ export class RemoteSession<
           // replay: a degrade must not become the unkeyed dispatch the
           // direct path just refused.
           replayMustBeKeyed,
-          beforeDispatch,
+          dispatchGuard,
         ),
     });
   }
@@ -3932,6 +3990,7 @@ export class RemoteSession<
       this.goTerminalFatal(compat.details);
       return;
     }
+    connection.restartEvidence?.doorAnswered();
     connection.hostManifest = parsed.data.manifest;
     connection.hostRpcMerged = hostRpcMerged;
     connection.hostUpdateIdleActivationSupported =
@@ -5341,6 +5400,7 @@ export class RemoteSession<
     );
     if (parsed.success) {
       this.reportRestartIntentIfPresent(parsed.data.details);
+      connection.restartEvidence?.terminal();
     }
     this.handleConnectionLost(
       generation,
@@ -5923,6 +5983,10 @@ export class RemoteSession<
     // the expected-outage HOLD above the death streak the loss feeds. Two
     // honest reports beat one that tries to mean both.
     this.reportRestartIntentIfPresent(details);
+    const connection = this.connection;
+    if (connection?.hostManifest === null)
+      connection.restartEvidence?.doorAnswered();
+    connection?.restartEvidence?.terminal();
     // Every session fatal ends this connection: it is no longer admitted when
     // its own refusal is reported.
     if (this.isCurrent(generation)) this.releaseDoorAdmission();
@@ -6960,10 +7024,10 @@ export class RemoteSession<
     if (
       pending !== undefined &&
       !pending.sealed &&
-      pending.beforeDispatch !== undefined
+      pending.dispatchGuard?.beforeDispatch !== undefined
     ) {
       try {
-        pending.beforeDispatch(pending.requestId);
+        pending.dispatchGuard.beforeDispatch(pending.requestId);
       } catch (cause) {
         this.takeUnsentBearer(connection, frame);
         this.rejectUnary(
@@ -6997,7 +7061,8 @@ export class RemoteSession<
     // the scheduler runs one write at a time, so ring order is wire order, and
     // a write that fails below leaves the frame in the gap rather than nowhere.
     connection.ledger.append(plaintext);
-    if (pending !== undefined) {
+    if (pending !== undefined && !pending.sealed) {
+      pending.dispatchGuard?.markWritten?.();
       pending.sealed = true;
     }
     await this.sealAndSend(
@@ -7722,6 +7787,7 @@ export class RemoteSession<
     this.releaseDoorAdmission();
     const connection = this.connection;
     this.connection = null;
+    connection?.restartEvidence?.terminal();
     // A reconnect can attach to a different host incarnation. Once this ack's
     // manifest is gone, retaining its verdict would turn stale capability
     // evidence into a pre-check answer; observers must re-read `unknown`.

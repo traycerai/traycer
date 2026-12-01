@@ -6,6 +6,8 @@ import {
   type RequiredHostMethodVersion,
   type ResponseOfMethod,
   type UnaryCallerContract,
+  type UpdateRestartWatch,
+  type UpdatePickWriteFence,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { OpenFrameBearerSource } from "../auth/bearer-source";
 import { hostRefusalOf } from "./host-door-state";
@@ -138,7 +140,8 @@ export interface HostRequestOptions {
   readonly replayMustBeKeyed: boolean;
   /** Last check before this request may be written, including after a dial. */
   readonly beforeDispatch?: (requestId: string) => void;
-  readonly watchUpdateRestart?: () => boolean;
+  readonly watchUpdateRestart?: UpdateRestartWatch;
+  readonly updatePickWriteFence?: UpdatePickWriteFence;
   /**
    * A floor this dispatch's OWN handshake must clear, or the request must not
    * go out at all.

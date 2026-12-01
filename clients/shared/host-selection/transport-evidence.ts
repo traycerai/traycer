@@ -32,8 +32,11 @@ import type {
   SelectionIncompatibility,
   SelectionTransportKind,
 } from "./selection-authority-contract";
+import type {
+  UpdateRestartConnection,
+  UpdateRestartWatch,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { HostRestartCause } from "@traycer/protocol/framework/ws-protocol";
-import { RESTART_INTENT_EPISODE_MS } from "./selection-authority-engine";
 import {
   processReleasedHosts,
   type HostInstance,
@@ -43,17 +46,23 @@ interface RetainedRestartIntent {
   readonly tombstoneId: string;
   readonly expiresAt: number | null;
   readonly cause: HostRestartCause | undefined;
-  readonly observedAt: number;
   readonly lastUpdateId: string | undefined;
   readonly localOrigin: string | null;
+  readonly lastUpdateOwner: object | null;
   delivered: boolean;
   returned: boolean;
 }
 
+interface UpdateEvidenceIncarnation {
+  open: number;
+  issued: number;
+  latestDoorAnswer: number;
+  updateId: string | undefined;
+  readonly changes: Set<() => void>;
+}
+
 /**
- * What a transport reports. Structurally identical to the matching methods of
- * `SelectionEvidenceKernel`, which declares `implements` against it so a
- * signature drift is a compile error rather than a silently dead producer.
+ * Evidence from the transports, consumed by the selection kernel.
  */
 export interface TransportEvidenceReporter {
   /**
@@ -73,6 +82,11 @@ export interface TransportEvidenceReporter {
     sessionId: string,
     transportKind: SelectionTransportKind,
   ): void;
+  trackUpdateRestartConnection?(
+    hostId: string,
+    owner: object,
+    transport: "local-ws" | "remote-relay",
+  ): UpdateRestartConnection;
   restartHostAdmitted?(hostId: string, observedProcess: string | null): void;
   reportLocalRestartIntent?(
     hostId: string,
@@ -278,57 +292,140 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
    * successor or reopening an episode already delivered to the kernel.
    *
    * `expiresAt` is retained for the report but NEVER consulted here: the
-   * contract is explicit that it is the HOST's clock and display-only, and the
-   * client bounds the episode from its own first observation.
+   * host's clock is display-only. The request follows connection evidence.
    */
   private readonly retainedRestartIntents = new Map<
     string,
     RetainedRestartIntent
   >();
 
-  // Late evidence for a replaced socket belongs only to picks bound to
-  // that process. The socket and its outstanding picks own the key's life.
-  private readonly replacedLocalUpdateIntents = new WeakMap<
-    HostInstance,
-    string
-  >();
-
   reportReplacedLocalUpdateRestart(
     owner: HostInstance,
     tombstoneId: string,
   ): void {
-    this.replacedLocalUpdateIntents.set(owner, tombstoneId);
+    this.incarnationFor(owner).updateId = tombstoneId;
   }
 
-  /**
-   * An update pick gets one view of the restart episode. If one starts while
-   * the pick is in flight, reconnect cannot make the pick eligible to resend.
-   */
-  watchUpdateRestart(hostId: string): () => boolean {
+  private readonly updateIncarnations = new WeakMap<
+    object,
+    UpdateEvidenceIncarnation
+  >();
+  private readonly remoteUpdateOwners = new Map<string, object>();
+
+  private incarnationFor(owner: object): UpdateEvidenceIncarnation {
+    const existing = this.updateIncarnations.get(owner);
+    if (existing !== undefined) return existing;
+    const incarnation: UpdateEvidenceIncarnation = {
+      open: 0,
+      issued: 0,
+      latestDoorAnswer: 0,
+      updateId: undefined,
+      changes: new Set(),
+    };
+    this.updateIncarnations.set(owner, incarnation);
+    return incarnation;
+  }
+
+  trackUpdateRestartConnection(
+    hostId: string,
+    owner: object,
+    transport: "local-ws" | "remote-relay",
+  ): UpdateRestartConnection {
+    if (transport === "remote-relay")
+      this.remoteUpdateOwners.set(hostId, owner);
+    const incarnation = this.incarnationFor(owner);
+    incarnation.open += 1;
+    const door = ++incarnation.issued;
+    let ended = false;
+    return {
+      doorAnswered: () => {
+        if (ended) return;
+        incarnation.latestDoorAnswer = Math.max(
+          incarnation.latestDoorAnswer,
+          door,
+        );
+        for (const changed of incarnation.changes) changed();
+      },
+      isAwaitingEvidence: () => incarnation.changes.size > 0,
+      terminal: () => {
+        if (ended) return;
+        ended = true;
+        incarnation.open -= 1;
+        for (const changed of incarnation.changes) changed();
+      },
+    };
+  }
+
+  /** Capture the process this pick addresses before anything can redial it. */
+  watchUpdateRestart(hostId: string): UpdateRestartWatch {
     const initial = this.retainedRestartIntents.get(hostId);
-    const owner = processReleasedHosts.currentInstance(hostId);
-    const initialLocalIntent = this.replacedLocalUpdateIntents.get(owner);
-    let observed = this.isLiveUpdateRestart(initial);
-    return () => {
+    const localOwner = processReleasedHosts.currentInstance(hostId);
+    let remoteOwner = this.remoteUpdateOwners.get(hostId);
+    const owner = (): object => remoteOwner ?? localOwner;
+    const initialUpdateId = this.incarnationFor(owner()).updateId;
+    let observed =
+      this.isLiveUpdateRestart(initial) &&
+      (initial?.lastUpdateOwner === null ||
+        initial?.lastUpdateOwner === owner());
+    const read = (): boolean => {
       const current = this.retainedRestartIntents.get(hostId);
-      const lateLocalIntent = this.replacedLocalUpdateIntents.get(owner);
+      const scopedUpdateId = this.incarnationFor(owner()).updateId;
       observed ||=
-        (current?.lastUpdateId !== initial?.lastUpdateId &&
-          current?.lastUpdateId !== undefined) ||
-        (lateLocalIntent !== undefined &&
-          lateLocalIntent !== initialLocalIntent);
+        (current?.lastUpdateOwner === null &&
+          current.lastUpdateId !== undefined &&
+          current.lastUpdateId !== initial?.lastUpdateId) ||
+        (scopedUpdateId !== undefined && scopedUpdateId !== initialUpdateId);
       return observed;
     };
+    return Object.assign(read, {
+      allowsCurrentIncarnation: (): boolean => {
+        const currentRemote = this.remoteUpdateOwners.get(hostId);
+        if (
+          remoteOwner === undefined &&
+          localOwner.observed === null &&
+          currentRemote !== undefined
+        ) {
+          remoteOwner = currentRemote;
+        }
+        return remoteOwner === undefined
+          ? processReleasedHosts.isCurrent(localOwner)
+          : remoteOwner === currentRemote;
+      },
+      waitForEvidence: (signal: AbortSignal): Promise<boolean> => {
+        const incarnation = this.incarnationFor(owner());
+        // An ACK already in flight before the loss cannot refute a terminal
+        // frame still in flight on a sibling. Only a newly opened door answers
+        // the loss. A successor keeps its own separate connection inventory.
+        const issuedBeforeLoss = incarnation.issued;
+        const complete = (): boolean =>
+          incarnation.open === 0 ||
+          incarnation.latestDoorAnswer > issuedBeforeLoss;
+        if (complete() || signal.aborted) return Promise.resolve(read());
+        return new Promise((resolve) => {
+          const unsubscribe = (): void => {
+            incarnation.changes.delete(onChange);
+            signal.removeEventListener("abort", onAbort);
+          };
+          const onAbort = (): void => {
+            unsubscribe();
+            resolve(false);
+          };
+          const onChange = (): void => {
+            if (!complete()) return;
+            unsubscribe();
+            resolve(read());
+          };
+          incarnation.changes.add(onChange);
+          signal.addEventListener("abort", onAbort, { once: true });
+        });
+      },
+    });
   }
 
   private isLiveUpdateRestart(
     intent: RetainedRestartIntent | undefined,
   ): boolean {
-    return (
-      intent?.cause === "update" &&
-      !intent.returned &&
-      Date.now() - intent.observedAt < RESTART_INTENT_EPISODE_MS
-    );
+    return intent?.cause === "update" && !intent.returned;
   }
 
   /**
@@ -561,7 +658,14 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     expiresAt: number | null,
     cause: HostRestartCause | undefined,
   ): void {
-    this.retainRestartIntent(hostId, tombstoneId, expiresAt, cause, null);
+    this.retainRestartIntent({
+      hostId,
+      tombstoneId,
+      expiresAt,
+      cause,
+      localOrigin: null,
+      owner: this.remoteUpdateOwners.get(hostId) ?? null,
+    });
   }
 
   reportLocalRestartIntent(
@@ -570,22 +674,28 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     expiresAt: number | null,
     observedProcess: string | null,
   ): void {
-    this.retainRestartIntent(
+    this.retainRestartIntent({
       hostId,
       tombstoneId,
       expiresAt,
-      "update",
-      observedProcess,
-    );
+      cause: "update",
+      localOrigin: observedProcess,
+      owner: processReleasedHosts.currentInstance(hostId),
+    });
   }
 
-  private retainRestartIntent(
-    hostId: string,
-    tombstoneId: string,
-    expiresAt: number | null,
-    cause: HostRestartCause | undefined,
-    localOrigin: string | null,
-  ): void {
+  private retainRestartIntent(input: {
+    readonly hostId: string;
+    readonly tombstoneId: string;
+    readonly expiresAt: number | null;
+    readonly cause: HostRestartCause | undefined;
+    readonly localOrigin: string | null;
+    readonly owner: object | null;
+  }): void {
+    const { hostId, tombstoneId, expiresAt, cause, localOrigin, owner } = input;
+    if (cause === "update" && owner !== null) {
+      this.incarnationFor(owner).updateId = tombstoneId;
+    }
     const prior = this.retainedRestartIntents.get(hostId);
     // Duplicate ingress cannot reopen an episode or extend its deadline.
     // The kernel still receives reports as before and owns its own dedup.
@@ -602,8 +712,9 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
       tombstoneId,
       expiresAt,
       cause,
-      observedAt: Date.now(),
       lastUpdateId: cause === "update" ? tombstoneId : prior?.lastUpdateId,
+      lastUpdateOwner:
+        cause === "update" ? owner : (prior?.lastUpdateOwner ?? null),
       localOrigin,
       returned: false,
       delivered: this.target !== null,

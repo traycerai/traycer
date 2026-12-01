@@ -588,6 +588,7 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
           return;
         }
         try {
+          call.options.updatePickWriteFence?.markWritten();
           connection.send({
             kind: "request",
             requestId: call.requestId,

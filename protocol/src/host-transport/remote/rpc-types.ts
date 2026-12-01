@@ -67,12 +67,33 @@ export interface UnaryCallerContract<
   readonly fallbackWireVersions: readonly SchemaVersion[];
 }
 
+/** A renderer's observer for one update pick. Callable for a synchronous proof. */
+export interface UpdateRestartWatch {
+  (): boolean;
+  readonly allowsCurrentIncarnation?: () => boolean;
+  readonly waitForEvidence?: (signal: AbortSignal) => Promise<boolean>;
+}
+
+/** The evidence-producing lifetime of one authenticated transport connection. */
+export interface UpdateRestartConnection {
+  readonly doorAnswered: () => void;
+  readonly isAwaitingEvidence: () => boolean;
+  readonly terminal: () => void;
+}
+
+export interface UnaryDispatchGuard {
+  readonly beforeDispatch: ((requestId: string) => void) | undefined;
+  readonly markWritten: (() => void) | undefined;
+}
+
+export interface UpdatePickWriteFence {
+  readonly isWritten: () => boolean;
+  readonly markWritten: () => void;
+}
+
 export type UnaryRequestVersionSelection =
   | UnaryVersionSelection
-  | {
-      readonly version: UnaryVersionSelection;
-      readonly beforeDispatch: (requestId: string) => void;
-    };
+  | ({ readonly version: UnaryVersionSelection } & UnaryDispatchGuard);
 
 type UnaryVersionSelection =
   | RequiredHostMethodVersion

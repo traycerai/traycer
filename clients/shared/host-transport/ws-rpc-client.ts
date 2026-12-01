@@ -1437,6 +1437,7 @@ export class WsRpcClient<
       // The host process instance this attempt is dialed to: every mark,
       // plan and report this OPEN causes applies to it alone.
       const instance = this.releasedHosts.currentInstance(selected.hostId);
+      options.beforeDispatch?.(requestId);
       // Construction is inside this try: `create()` throws synchronously when
       // the runtime has no WebSocket global, and that throw has to release the
       // unpublished dial. A slot left in `dialing` would make the next call
@@ -1459,6 +1460,7 @@ export class WsRpcClient<
         evidence: this.evidence,
         liveness: this.liveness,
         owner: instance,
+        markWritten: options.updatePickWriteFence?.markWritten,
         isCurrent: (owner) => this.releasedHosts.isCurrent(owner),
       });
       authority.abortSignal.addEventListener("abort", onAbort, { once: true });
@@ -2531,6 +2533,7 @@ interface SessionOptions {
   readonly liveness: LocalHostLiveness;
   /** The host process instance this socket is dialed to. */
   readonly owner: HostInstance;
+  readonly markWritten: (() => void) | undefined;
   /** Whether `owner` is still the host's: every inbound frame is read against it. */
   readonly isCurrent: (owner: HostInstance) => boolean;
 }
@@ -2675,6 +2678,16 @@ function openSession(options: SessionOptions): Session {
   let opened = false;
   let closed = false;
   let openFrameSent = false;
+  const restartEvidence = evidence.trackUpdateRestartConnection?.(
+    hostId,
+    owner,
+    "local-ws",
+  );
+  let restartEvidenceEnded = false;
+  const endRestartEvidence = (): void => {
+    restartEvidenceEnded = true;
+    restartEvidence?.terminal();
+  };
   /**
    * Set by `onerror` when it fires before the socket ever opened. Under Blink
    * a pre-open `error` event is followed by the awaiting caller's `finally`
@@ -2843,6 +2856,7 @@ function openSession(options: SessionOptions): Session {
       socket.close(1000, "malformed");
     } catch (cause) {
       void cause;
+      endRestartEvidence();
     }
   };
   interface PendingDial {
@@ -3040,6 +3054,7 @@ function openSession(options: SessionOptions): Session {
     }
     const frame = frameParse.data;
     const updateRestartIntent =
+      !restartEvidenceEnded &&
       openFrameSent &&
       frame.kind === "fatalError" &&
       frame.details.code === HOST_RESTARTING_FATAL_CODE &&
@@ -3062,6 +3077,7 @@ function openSession(options: SessionOptions): Session {
           updateRestartIntent.tombstoneId,
         );
       }
+      if (frame.kind === "fatalError") endRestartEvidence();
       if (multiplex !== null) {
         multiplex.onReplacedProcessFrame(frame);
         return;
@@ -3088,8 +3104,13 @@ function openSession(options: SessionOptions): Session {
         );
       }
     }
-    if (frame.kind === "openAck") {
+    if (!restartEvidenceEnded && frame.kind === "openAck") {
       evidence.restartHostAdmitted?.(hostId, owner.observed);
+      restartEvidence?.doorAnswered();
+    }
+    if (frame.kind === "fatalError") {
+      if (openFrameSent && !requestSent) restartEvidence?.doorAnswered();
+      endRestartEvidence();
     }
     if (multiplex !== null) {
       multiplex.onFrame(frame);
@@ -3147,6 +3168,7 @@ function openSession(options: SessionOptions): Session {
   };
 
   socket.onclose = (event: WebSocketCloseEvent) => {
+    endRestartEvidence();
     // `closed` is the ONLY thing that distinguishes a close we initiated -
     // `abort()` and `close()` both set it before calling `socket.close()` -
     // from one the host delivered. It has to be read BEFORE the assignment
@@ -3277,6 +3299,7 @@ function openSession(options: SessionOptions): Session {
       // this exact connection negotiated a non-null idempotency key. A key an
       // older host stripped or never advertised never reaches this branch.
       if (frame.kind === "request") {
+        if (multiplex === null) options.markWritten?.();
         requestSent = true;
         requestReplaySafe = typeof frame.idempotencyKey === "string";
       }
@@ -3305,6 +3328,7 @@ function openSession(options: SessionOptions): Session {
         socket.close(1000, "authority-aborted");
       } catch (cause) {
         void cause;
+        endRestartEvidence();
       }
     },
 
@@ -3318,6 +3342,7 @@ function openSession(options: SessionOptions): Session {
         socket.close(code, reason);
       } catch (cause) {
         void cause;
+        endRestartEvidence();
       }
     },
 

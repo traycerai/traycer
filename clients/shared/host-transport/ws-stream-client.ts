@@ -1,3 +1,4 @@
+import type { UpdateRestartConnection } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   HOST_RESTARTING_FATAL_CODE,
   schemaVersionSchema,
@@ -2070,6 +2071,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
    * from an owner no longer current makes none.
    */
   private socketOwner: HostInstance | null = null;
+  private restartEvidence: UpdateRestartConnection | undefined;
   /** Leaves the door's count of admitted connections, while this socket is in it. */
   private admissionRelease: DoorAdmissionRelease | null = null;
   /** The host instance this socket's invited sign-in was written to, until that open is answered or its socket ends. */
@@ -2759,6 +2761,11 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // The instance this dial is for, observed as the socket is committed to
     // it: an instance observed later never answered this connection.
     this.socketOwner = this.config.hosts.currentInstance(selected.hostId);
+    this.restartEvidence = this.config.evidence.trackUpdateRestartConnection?.(
+      selected.hostId,
+      this.socketOwner,
+      "local-ws",
+    );
     if (this.usesSessionGrant) this.openFrameToken = token;
     this.openAcknowledged = false;
     this.openFrameHostId = selected.hostId;
@@ -2914,7 +2921,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     if (owner !== null && !this.config.hosts.isCurrent(owner)) {
       const evidence = this.config.evidence;
       if (
-        this.openAcknowledged &&
+        (this.openAcknowledged || this.phase === "awaitingOpenAck") &&
         event.type === "text" &&
         evidence.reportReplacedLocalUpdateRestart !== undefined
       ) {
@@ -3109,6 +3116,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       return;
     }
     this.openAcknowledged = true;
+    this.restartEvidence?.doorAnswered();
     this.answerInvitedSignIn();
     // `handleMessage` passed this ack only from the instance now observed.
     const owner = this.socketOwner;
@@ -3579,6 +3587,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       return;
     }
     const cause =
+      (this.openAcknowledged || this.phase === "awaitingOpenAck") &&
       details.code === HOST_RESTARTING_FATAL_CODE &&
       !isCredentialRefusal(details)
         ? restartIntent.cause
@@ -3625,6 +3634,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // provider may already point somewhere else, and a tombstone filed
     // against the wrong host would hold the wrong lease.
     this.reportRestartIntentIfPresent(details);
+    if (this.phase === "awaitingOpenAck") this.restartEvidence?.doorAnswered();
+    this.endRestartEvidence();
     // `retryable` marks a transient host-side rejection. The stable subscribe-
     // timeout code is checked too because hosts through 1.1.9 emitted it without
     // the additive flag; a new client must still recover when paired with one of
@@ -4650,7 +4661,13 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     this.connect();
   }
 
+  private endRestartEvidence(): void {
+    this.restartEvidence?.terminal();
+    this.restartEvidence = undefined;
+  }
+
   private resetConnection(): void {
+    this.endRestartEvidence();
     this.negotiatedSchemaVersion = null;
     this.config.onTransportReconnect(this.config.method);
     this.clearHeartbeat();
@@ -4733,6 +4750,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
 
   private teardownSocket(code: number, reason: string): void {
     const socket = this.activeSocket;
+    this.endRestartEvidence();
     // Same ordering rule as the drop path: retract while the announced host is
     // still known. `teardownSocket` is the caller-`close()` and fatal-error
     // leg, so between the two of them no announced session outlives its socket.

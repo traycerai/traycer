@@ -130,10 +130,11 @@ export function createAuthAwareMessenger<Registry extends VersionedRpcRegistry>(
   scope: AuthRecoveryScope,
 ): IHostMessenger<Registry> {
   const runWithAuthRecovery = async <Response>(
-    authority: HostRequestAuthority,
+    options: HostRequestOptions,
     method: string,
     call: () => Promise<Response>,
   ): Promise<Response> => {
+    const { authority } = options;
     // An answered call was admitted, so a later refusal of its token is news again:
     // a result, or the host's own error that refuses no token.
     const answered = async (): Promise<Response> => {
@@ -231,10 +232,21 @@ export function createAuthAwareMessenger<Registry extends VersionedRpcRegistry>(
       if (after === null || (after === before && !readsHostRefusal(auth))) {
         throw cause;
       }
+      if (
+        options.updatePickWriteFence?.isWritten() === true ||
+        options.watchUpdateRestart?.allowsCurrentIncarnation?.() === false
+      ) {
+        throw cause;
+      }
       try {
         return await answered();
       } catch (retryCause) {
-        if (retryCause instanceof HostUpdateRestartError) throw cause;
+        if (
+          retryCause instanceof HostUpdateRestartError ||
+          options.watchUpdateRestart?.allowsCurrentIncarnation?.() === false
+        ) {
+          throw cause;
+        }
         await reportRefusedAgain(auth, authority, retryCause);
         throw withEarlierAttemptDispatch(retryCause, method, sentEarlier);
       }
@@ -247,7 +259,7 @@ export function createAuthAwareMessenger<Registry extends VersionedRpcRegistry>(
       params: RequestOfMethod<Registry, Method>,
       options: HostRequestOptions,
     ): Promise<ResponseOfMethod<Registry, Method>> {
-      return runWithAuthRecovery(options.authority, method, () =>
+      return runWithAuthRecovery(options, method, () =>
         inner.request(method, params, options),
       );
     },
@@ -257,7 +269,7 @@ export function createAuthAwareMessenger<Registry extends VersionedRpcRegistry>(
       responseTimeoutMs: number,
       options: HostRequestOptions,
     ): Promise<ResponseOfMethod<Registry, Method>> {
-      return runWithAuthRecovery(options.authority, method, () =>
+      return runWithAuthRecovery(options, method, () =>
         inner.requestWithResponseTimeout(
           method,
           params,

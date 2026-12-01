@@ -20,6 +20,7 @@ import {
   RetryableTransportError,
   type IHostMessenger,
 } from "../host-messenger";
+import { processReleasedHosts } from "../released-sign-on";
 import {
   createDoorAwareRetryingMessenger,
   createRetryingMessenger,
@@ -31,6 +32,10 @@ import {
 import { jitteredBackoffFor } from "../backoff";
 import { asHostAnswer } from "../host-door-state";
 import { TransportEvidenceRelay } from "../../host-selection/transport-evidence";
+import type {
+  UpdateRestartConnection,
+  UpdateRestartWatch,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 
 const echoV10 = defineRpcContract({
   method: "host.echo",
@@ -850,7 +855,7 @@ function fakeUpdateInner(
 function updateOptions(
   hostId: string,
   signal: AbortSignal,
-  watchUpdateRestart: (() => boolean) | undefined,
+  watchUpdateRestart: UpdateRestartWatch | undefined,
 ): HostRequestOptions {
   return {
     idempotencyKey: null,
@@ -866,6 +871,34 @@ function updateOptions(
     requiredHostMethodVersion: null,
     ...(watchUpdateRestart === undefined ? {} : { watchUpdateRestart }),
   };
+}
+
+function trackedWait(
+  relay: TransportEvidenceRelay,
+  hostId: string,
+): {
+  readonly watch: UpdateRestartWatch;
+  readonly entered: HeldEvent;
+  readonly connection: UpdateRestartConnection;
+} {
+  const owner = processReleasedHosts.currentInstance(hostId);
+  const connection = relay.trackUpdateRestartConnection(
+    hostId,
+    owner,
+    "local-ws",
+  );
+  const original = relay.watchUpdateRestart(hostId);
+  const wait = original.waitForEvidence;
+  if (wait === undefined) throw new Error("the relay has no evidence waiter");
+  const entered = heldEvent();
+  const watch: UpdateRestartWatch = Object.assign(original, {
+    waitForEvidence: (signal: AbortSignal): Promise<boolean> => {
+      const pending = wait(signal);
+      entered.markEntered();
+      return pending;
+    },
+  });
+  return { watch, entered, connection };
 }
 
 function updateError(
@@ -977,83 +1010,51 @@ describe("update restart episodes around a Settings pick", () => {
     expect(relay.watchUpdateRestart(hostId)()).toBe(false);
   });
 
-  it("ends a sent-and-dropped pick during the held backoff instead of resending to the successor", async () => {
-    const relay = new TransportEvidenceRelay();
-    const hostId = "pick-after-send";
-    const ready = releasedEvent();
-    const response = releasedEvent();
-    const inner = fakeUpdateInner(
-      [updateDrop("host.update.install")],
-      ready,
-      response,
-    );
-    const sleep = heldEvent();
-    const result = dispatchUpdatePick(
-      inner.messenger,
-      "host.update.install",
-      updatePolicy(relay, sleep, 2),
-      updateOptions(hostId, new AbortController().signal, undefined),
-    ).then(
-      () => null,
-      (error: unknown) => error,
-    );
-
-    await sleep.entered;
-    relay.reportRestartIntent(hostId, "after-send-update", null, "update");
-    relay.sessionEstablished(hostId, "successor-session", "local-ws");
-    sleep.release();
-
-    const failure = await result;
-    expect(failure).toBeInstanceOf(HostUpdateRestartError);
-    expect(inner.sentMethods()).toEqual(["host.update.install"]);
-    expect(relay.watchUpdateRestart(hostId)()).toBe(false);
-  });
-
-  it("turns a terminal timeout into the same update result when evidence arrives during the held observation grace", async () => {
+  it("turns a terminal timeout into the update result when a tracked sibling reports during the evidence wait", async () => {
     const relay = new TransportEvidenceRelay();
     const hostId = "pick-timeout-with-update-evidence";
+    const wait = trackedWait(relay, hostId);
     const inner = fakeUpdateInner(
       [updateTimeout("host.update.continue")],
       releasedEvent(),
       releasedEvent(),
     );
-    const sleep = heldEvent();
     const result = dispatchUpdatePick(
       inner.messenger,
       "host.update.continue",
-      updatePolicy(relay, sleep, 2),
-      updateOptions(hostId, new AbortController().signal, undefined),
+      updatePolicy(relay, releasedEvent(), 2),
+      updateOptions(hostId, new AbortController().signal, wait.watch),
     ).then(
       () => null,
       (error: unknown) => error,
     );
 
-    await sleep.entered;
+    await wait.entered.entered;
     relay.reportRestartIntent(hostId, "timeout-update", null, "update");
-    sleep.release();
+    wait.connection.terminal();
 
     expect(await result).toBeInstanceOf(HostUpdateRestartError);
     expect(inner.sentMethods()).toEqual(["host.update.continue"]);
   });
 
-  it("preserves a terminal timeout when the held observation grace finds no update evidence", async () => {
+  it("preserves a terminal timeout when the tracked sibling closes without update evidence", async () => {
     const relay = new TransportEvidenceRelay();
     const hostId = "pick-timeout-without-evidence";
+    const wait = trackedWait(relay, hostId);
     const timeout = updateTimeout("host.update.activate");
     const inner = fakeUpdateInner([timeout], releasedEvent(), releasedEvent());
-    const sleep = heldEvent();
     const result = dispatchUpdatePick(
       inner.messenger,
       "host.update.activate",
-      updatePolicy(relay, sleep, 2),
-      updateOptions(hostId, new AbortController().signal, undefined),
+      updatePolicy(relay, releasedEvent(), 2),
+      updateOptions(hostId, new AbortController().signal, wait.watch),
     ).then(
       () => null,
       (error: unknown) => error,
     );
 
-    await sleep.entered;
-    sleep.release();
+    await wait.entered.entered;
+    wait.connection.terminal();
 
     expect(await result).toBe(timeout);
     expect(inner.sentMethods()).toEqual(["host.update.activate"]);
@@ -1193,27 +1194,25 @@ describe("update restart episodes around a Settings pick", () => {
 
     const relay = new TransportEvidenceRelay();
     const hostId = "pick-cancel-during-update-restart";
+    const wait = trackedWait(relay, hostId);
     const controller = new AbortController();
     const inner = fakeUpdateInner(
       [updateDrop(method)],
       releasedEvent(),
       releasedEvent(),
     );
-    const sleep = heldEvent();
     const result = dispatchUpdatePick(
       inner.messenger,
       method,
-      updatePolicy(relay, sleep, 2),
-      updateOptions(hostId, controller.signal, undefined),
+      updatePolicy(relay, releasedEvent(), 2),
+      updateOptions(hostId, controller.signal, wait.watch),
     ).then(
       () => null,
       (error: unknown) => error,
     );
 
-    await sleep.entered;
-    relay.reportRestartIntent(hostId, "cancelled-update", null, "update");
+    await wait.entered.entered;
     controller.abort();
-    sleep.release();
 
     const failure = await result;
     expect(failure).toBeInstanceOf(HostRequestAbortedError);
@@ -1221,5 +1220,6 @@ describe("update restart episodes around a Settings pick", () => {
       failure instanceof HostRequestAbortedError && failure.mayHaveDispatched,
     ).toBe(true);
     expect(inner.sentMethods()).toEqual([method]);
+    wait.connection.terminal();
   });
 });

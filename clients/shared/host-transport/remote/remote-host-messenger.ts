@@ -99,9 +99,14 @@ export class RemoteHostMessenger<
       null,
       responseTimeoutMs,
       options.replayMustBeKeyed,
-      options.beforeDispatch === undefined
+      options.beforeDispatch === undefined &&
+        options.updatePickWriteFence === undefined
         ? version
-        : { version, beforeDispatch: options.beforeDispatch },
+        : {
+            version,
+            beforeDispatch: options.beforeDispatch,
+            markWritten: options.updatePickWriteFence?.markWritten,
+          },
     );
   }
 }
