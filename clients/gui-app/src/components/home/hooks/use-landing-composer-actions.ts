@@ -79,7 +79,10 @@ import {
   type DraftSubmissionAttempt,
   type DraftSubmissionSettlement,
 } from "@/stores/home/draft-runtime-registry";
-import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import {
+  registerInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
@@ -837,19 +840,35 @@ export function useLandingComposerActions(
         );
       });
       rememberLandingWorktreeIntent(workspaceContext, epicId, now);
-      useInitialChatHandoffStore.getState().register({
-        hostId: activeHostId,
-        userId,
-        epicId,
-        chatId,
-        content: handoffContent,
-        settings,
-        worktreeIntent: workspaceContext.worktreeIntent,
-        placement: null,
-        messageId,
-        clientActionId,
-        createdAt: now,
-      });
+      // A message this device did not save is not sent; the draft stays.
+      if (
+        !registerInitialChatHandoff({
+          hostId: activeHostId,
+          userId,
+          epicId,
+          chatId,
+          content: handoffContent,
+          settings,
+          worktreeIntent: workspaceContext.worktreeIntent,
+          placement: null,
+          messageId,
+          clientActionId,
+          createdAt: now,
+        })
+      ) {
+        reportableErrorToast(
+          "Couldn't create epic.",
+          { description: "Your message couldn't be saved. Try again." },
+          {
+            title: "Could not create Epic",
+            message: "The initial message could not be saved.",
+            code: null,
+            source: "Epic creation",
+          },
+        );
+        draftRuntimeRegistry.complete(attempt);
+        return;
+      }
       // Stored untitled; the displayed label is derived at render via
       // `epicDisplayTitle`.
       const epicTitle = "";

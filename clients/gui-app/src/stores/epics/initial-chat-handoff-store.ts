@@ -9,6 +9,14 @@ import type { EdgeDropPosition } from "@/stores/epics/canvas/tile-tree";
 import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
 import { stripBase64ImageNodes } from "@/lib/composer/strip-base64-image-nodes";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
+import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-storage";
+import { installUndeliveredSendsRecovery } from "@/lib/persist/cross-window-rehydrate";
+import {
+  desktopUndeliveredSends,
+  readUndeliveredSend,
+  requireUndeliveredSendsLoaded,
+} from "@/lib/persist/undelivered-sends-port";
+import { recordMapStorageKey } from "@/lib/persist/keys";
 
 export type InitialChatHandoffStatus =
   | "pending"
@@ -354,7 +362,14 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
       // `migrateInitialChatHandoffState` handles all three, and is idempotent
       // for a blob already at any of them.
       version: 4,
-      storage: createJSONStorage(() => localStorage),
+      // The desktop keeps one record per handoff in main, each written as a
+      // compare-and-set, so a window's stale map never drops another's
+      // handoff. The web and the phone keep the whole map in Local Storage.
+      storage: createJSONStorage(() =>
+        desktopUndeliveredSends()
+          ? createDesktopRecordMapStorage("handoffs", () => [])
+          : localStorage,
+      ),
       migrate: (persisted) => migrateInitialChatHandoffState(persisted),
       // Serialization boundary: a persisted handoff NEVER carries base64. A
       // handoff registered by this build is hash-only already — the composers
@@ -401,6 +416,66 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
  */
 export function initialChatHandoffKey(scope: InitialChatHandoffScope): string {
   return [scope.userId ?? "user:none", scope.epicId].join(KEY_SEPARATOR);
+}
+
+/**
+ * Registers a handoff and answers whether it was saved; a caller sends no
+ * create for one that was not, and keeps its draft. On the desktop main may
+ * refuse the write (another window changed that record) without an error,
+ * so the record is read back. The web and the phone keep Local Storage's
+ * behaviour: a failed write throws, as it always has.
+ */
+export function registerInitialChatHandoff(
+  input: RegisterInitialChatHandoffInput,
+): boolean {
+  const store = useInitialChatHandoffStore.getState();
+  try {
+    store.register(input);
+  } catch (error) {
+    if (!desktopUndeliveredSends()) throw error;
+    forgetUnsavedHandoff(input);
+    return false;
+  }
+  if (!desktopUndeliveredSends() || handoffSaved(input)) return true;
+  forgetUnsavedHandoff(input);
+  return false;
+}
+
+function handoffSaved(input: RegisterInitialChatHandoffInput): boolean {
+  try {
+    const raw = readUndeliveredSend(
+      recordMapStorageKey(
+        persistKey(STORE_KEYS.initialChatHandoff),
+        initialChatHandoffKey(input),
+      ),
+    );
+    const stored: unknown = raw === null ? null : JSON.parse(raw);
+    return (
+      isRecord(stored) &&
+      stored.chatId === input.chatId &&
+      stored.clientActionId === input.clientActionId
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Memory only: main never saved it, and reloads the store from disk. */
+function forgetUnsavedHandoff(input: RegisterInitialChatHandoffInput): void {
+  const key = initialChatHandoffKey(input);
+  try {
+    useInitialChatHandoffStore.setState((state) => {
+      const current = Object.hasOwn(state.handoffs, key)
+        ? state.handoffs[key]
+        : null;
+      if (current?.clientActionId !== input.clientActionId) return state;
+      const next = { ...state.handoffs };
+      delete next[key];
+      return { handoffs: next };
+    });
+  } catch {
+    // The reload that follows a failed write puts disk's copy back.
+  }
 }
 
 export function selectInitialChatHandoff(
@@ -476,8 +551,15 @@ function updateHandoff(
  * next attachment. "Until the handoff is consumed or fails" is what the
  * paragraph above promises; this is the half that makes "or fails" true.
  */
+installUndeliveredSendsRecovery(
+  useInitialChatHandoffStore,
+  persistKey(STORE_KEYS.initialChatHandoff),
+);
+
 registerExtraImageRootSource({
   hashes: () => {
+    // Unknown until this window has read the handoffs from main.
+    requireUndeliveredSendsLoaded(persistKey(STORE_KEYS.initialChatHandoff));
     const hashes: string[] = [];
     for (const handoff of Object.values(
       useInitialChatHandoffStore.getState().handoffs,

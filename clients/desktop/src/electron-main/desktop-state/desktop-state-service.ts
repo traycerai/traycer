@@ -1592,6 +1592,24 @@ export class DesktopStateService {
     };
   }
 
+  /**
+   * The ledger's clear state for a store kept outside the routes: the live
+   * clear revision, the generation a file is written under and the cutoff
+   * below which a file is cleared. `null` until the ledger is read.
+   */
+  clearFence(): {
+    readonly revision: number;
+    readonly generation: number;
+    readonly cutoff: number;
+  } | null {
+    if (!this.loadDone || this.ledger.blocked) return null;
+    return {
+      revision: this.clearRevision,
+      generation: this.ledger.cutoffs.clearGeneration,
+      cutoff: this.ledger.cutoffs.clearCutoff,
+    };
+  }
+
   /** A routed key's route, or `null` for a key that is not routed. */
   routeOf(key: string): DesktopStateRoute | null {
     return this.routesByKey.get(key) ?? null;

@@ -4,6 +4,7 @@ import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/ho
 import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
 import type { HostTokensBridgeSurface } from "../ipc-contracts/host-token-types";
 import type { DesktopStateBridge } from "../electron-preload/desktop-state-bridge";
+import type { UndeliveredSendsBridge } from "../electron-preload/undelivered-sends-bridge";
 import { createDesktopHostTokenSource } from "./desktop-host-tokens";
 import type { TeamComputersResult } from "@traycer-clients/shared/host-client/team-computers";
 import type { TeamComputerInstallTokenResult } from "@traycer-clients/shared/host-client/team-computer-install";
@@ -526,6 +527,8 @@ export interface DesktopPreloadBridge {
   globalShortcuts: DesktopGlobalShortcutsBridge;
   /** Read by `main.tsx` before the app loads; nothing in the host uses it. */
   desktopState: DesktopStateBridge;
+  /** Read by `main.tsx` before the app loads; nothing in the host uses it. */
+  undeliveredSends: UndeliveredSendsBridge;
   support: DesktopSupportBridge;
   windows: DesktopWindowsBridge;
   service: DesktopServiceBridge;

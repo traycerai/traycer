@@ -1,4 +1,11 @@
 import { recordMapStoragePrefix } from "@/lib/persist/keys";
+import { undeliveredSendStoreOf } from "@traycer-clients/shared/undelivered-sends-operations";
+import {
+  desktopUndeliveredSends,
+  onUndeliveredSendsChange,
+  onUndeliveredSendsReload,
+  undeliveredSendsLoaded,
+} from "@/lib/persist/undelivered-sends-port";
 import {
   isRoutedPreferenceKey,
   preferenceStorage,
@@ -38,6 +45,19 @@ export function installCrossWindowRehydrate<S>(
   // is gone puts the store back on its defaults: a rehydrate would keep
   // whatever this window holds, and its next write would bring the record
   // back. The storage drops that reset's own write.
+  // The desktop keeps the undelivered sends in main, which names the keys
+  // another window, a clear or a recovery changed.
+  if (desktopUndeliveredSends() && undeliveredSendStoreOf(key) === key) {
+    onUndeliveredSendsChange((keys) => {
+      if (keys.some((changed) => undeliveredSendStoreOf(changed) === key)) {
+        void store.persist.rehydrate();
+      }
+    });
+    onUndeliveredSendsReload((stale) => {
+      if (stale === key) void store.persist.rehydrate();
+    });
+    return;
+  }
   if (isRoutedPreferenceKey(key)) {
     preferenceStorage.subscribe(key, (notice) => {
       if (notice === "reset") {
@@ -59,5 +79,23 @@ export function installCrossWindowRehydrate<S>(
     ) {
       void store.persist.rehydrate();
     }
+  });
+}
+
+/**
+ * For an undelivered-send store that does not follow other windows: on the
+ * desktop it still loads again from main when its own write was refused or
+ * not saved, and once main can serve it after a hold.
+ */
+export function installUndeliveredSendsRecovery<S>(
+  store: RehydratableStore<S>,
+  key: string,
+): void {
+  if (!desktopUndeliveredSends()) return;
+  onUndeliveredSendsReload((stale) => {
+    if (stale === key) void store.persist.rehydrate();
+  });
+  onUndeliveredSendsChange(() => {
+    if (!undeliveredSendsLoaded(key)) void store.persist.rehydrate();
   });
 }

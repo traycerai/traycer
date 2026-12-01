@@ -4067,6 +4067,10 @@ function useChatTileSessionViewModel(
           );
         },
       });
+      if (cancel === null) {
+        toast.error("Couldn't start the side chat. Try again.");
+        return false;
+      }
       sideChatCancelsRef.current.add(cancel);
       // The composer clears its accepted draft immediately. End that edit
       // now too, so a delayed create cannot clear a subsequent queue edit.
