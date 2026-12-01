@@ -5,6 +5,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { BOT_CONVERSATION_ATTACHMENTS_MAX } from "@traycer/protocol/host/bot/conversation-schemas";
 import {
   botBoxDraftCleared,
+  botBoxDraftsCleared,
   botBoxDraftsForgotten,
   botBoxDraftsRead,
   botBoxDraftsReading,
@@ -22,6 +23,9 @@ import {
 import type { BotReplyTarget } from "@/lib/bots/bot-reply-target";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { basePersistOptions, botBoxDraftsKey } from "@/lib/persist";
+import { draftsServedByMainProcess } from "@/lib/persist/desktop-drafts";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
+import { BOT_BOX_DRAFTS_ROUTE_KEY } from "@traycer-clients/shared/bot-box-draft-operations";
 
 /**
  * A member's answer to one question of a bot's question card (Tracy Bots,
@@ -1213,6 +1217,16 @@ export const useBotDraftsStore = create<BotDraftsState>()(
     },
   ),
 );
+
+// A clear in any window empties every box this window shows, and its next
+// keystroke writes nothing the clear removed.
+if (draftsServedByMainProcess()) {
+  preferenceStorage.subscribe(BOT_BOX_DRAFTS_ROUTE_KEY, (notice) => {
+    if (notice !== "reset") return;
+    useBotDraftsStore.setState({ threadBoxes: {} });
+    botBoxDraftsCleared();
+  });
+}
 
 /**
  * The reply chosen or cancelled for a box holding its draft, kept with that

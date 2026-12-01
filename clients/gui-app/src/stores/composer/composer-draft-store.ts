@@ -263,7 +263,7 @@ const EMPTY_COMPOSER_CONTENT: JsonContent = {
   type: "doc",
   content: [{ type: "paragraph" }],
 };
-const EMPTY_COMPOSER_SELECTION: DraftSelection = { from: 1, to: 1 };
+export const EMPTY_COMPOSER_SELECTION: DraftSelection = { from: 1, to: 1 };
 
 export const EMPTY_COMPOSER_DRAFT: DraftState = {
   content: EMPTY_COMPOSER_CONTENT,
@@ -326,7 +326,7 @@ function hasDraftMap(value: unknown): value is Record<string, unknown> & {
 }
 
 /** The composer record's key, in Local Storage and, on the desktop, routed. */
-const COMPOSER_DRAFTS_KEY = persistKey(STORE_KEYS.composerDraftByTask);
+export const COMPOSER_DRAFTS_KEY = persistKey(STORE_KEYS.composerDraftByTask);
 
 /**
  * Where this window keeps its drafts, decided once before any store loads.

@@ -9,10 +9,14 @@ import {
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
+  COMPOSER_DRAFTS_KEY,
+  EMPTY_COMPOSER_DRAFT,
+  EMPTY_COMPOSER_SELECTION,
   readComposerDraftSnapshot,
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import { useHeardClearRevision } from "@/lib/persist/use-heard-clear-revision";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   bindComposerDraftHost,
@@ -54,8 +58,14 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   const [initialDraft] = useState(() =>
     readComposerDraftSnapshot(args.address),
   );
-  const initialContent = initialDraft.content;
   const initialSelection = initialDraft.selection;
+  const heardClear = useHeardClearRevision(COMPOSER_DRAFTS_KEY);
+  const [mountedClear] = useState(heardClear);
+  // A clear heard since mount removed the draft this composer started from.
+  const initialContent =
+    heardClear === mountedClear
+      ? initialDraft.content
+      : EMPTY_COMPOSER_DRAFT.content;
 
   const draftContent = useComposerDraftStore(
     (state) =>
@@ -121,6 +131,17 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     editor.syncContent(draft.content, draft.selection);
     appliedResetEpochRef.current = draft.resetEpoch;
   }, [args.editorRef, args.address, args.editorReadyTick, draftResetEpoch]);
+
+  // A clear in any window empties this composer at once, so its next
+  // keystroke writes nothing the clear removed.
+  const appliedClearRef = useRef(mountedClear);
+  useEffect(() => {
+    if (heardClear === appliedClearRef.current) return;
+    const editor = args.editorRef.current;
+    if (editor === null || !editor.isReady()) return;
+    appliedClearRef.current = heardClear;
+    editor.syncContent(EMPTY_COMPOSER_DRAFT.content, EMPTY_COMPOSER_SELECTION);
+  }, [args.editorRef, args.editorReadyTick, heardClear]);
 
   useEffect(() => {
     bindComposerDraftHost(args.address, args.hostId);

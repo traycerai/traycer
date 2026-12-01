@@ -1,5 +1,6 @@
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
+import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -874,79 +875,147 @@ describe("image roots of every account and window", () => {
   });
 });
 
+// Owner rulings: "All windows show the clear", and for unsent drafts,
+// "Clear them in every window".
 describe("Clear local app state", () => {
-  it("deletes the drafts, and a sibling's next write puts back what it holds", async () => {
+  const ANSWER = {
+    questionIdentity: "q-1",
+    selected: ["Yes"],
+    selectedOptionIndices: [0],
+    otherText: "typed answer",
+    otherSelected: true,
+  };
+
+  it("empties every window's composer drafts, and a window's next keystroke brings none back", async () => {
     const main = await launchMain();
     const invoking = await openDraftWindow(main, "w1");
     const sibling = await openDraftWindow(main, "w2");
-    sibling.composer.useComposerDraftStore
-      .getState()
-      .setSnapshot(ADDRESS, doc("sibling"), null);
-    sibling.composer.useComposerDraftStore
-      .getState()
-      .setSnapshot(OTHER_ADDRESS, doc("sibling's other chat"), null);
-    // Typed after the sibling loaded: never in the sibling's memory.
+    const drafts = sibling.composer.useComposerDraftStore;
+    drafts.getState().setSnapshot(ADDRESS, doc("sibling"), null);
+    drafts.getState().setSnapshot(OTHER_ADDRESS, doc("sibling's other"), null);
     invoking.composer.useComposerDraftStore
       .getState()
       .setSnapshot(OTHER_ADDRESS, doc("invoking window"), null);
-    await readAccountBoxes(invoking, ACCOUNT_A);
-    await typeInBox(invoking, "cleared bot draft");
     await main.flush();
 
     await main.service.clear({ requestId: "clear" });
-    // The sibling keeps what it shows, as on the base, and its next
-    // keystroke writes every row it holds again.
-    sibling.composer.useComposerDraftStore
-      .getState()
-      .setSnapshot(ADDRESS, doc("sibling, typed after the clear"), null);
+    expect(composerText(sibling, ADDRESS)).toBeUndefined();
+    expect(composerText(sibling, OTHER_ADDRESS)).toBeUndefined();
+    drafts.getState().setSnapshot(ADDRESS, doc("typed after the clear"), null);
     await main.flush();
 
     const next = await relaunchAfterChromiumLoss(main, "w1");
     expect(composerText(next.window, ADDRESS)).toEqual(
-      doc("sibling, typed after the clear"),
+      doc("typed after the clear"),
     );
-    // Every row the sibling held is back, as base's whole-record write put
-    // it; the invoking window's own draft is not.
-    expect(composerText(next.window, OTHER_ADDRESS)).toEqual(
-      doc("sibling's other chat"),
-    );
-    expect(await readAccountBoxes(next.window, ACCOUNT_A)).toEqual({});
+    expect(composerText(next.window, OTHER_ADDRESS)).toBeUndefined();
   });
 
-  it("puts back only the box a sibling changes after the clear, as the base did, and every composer row it holds", async () => {
+  it("empties a window's open composer at once, so its next keystroke brings nothing back", async () => {
+    const main = await launchMain();
+    const sibling = await openDraftWindow(main, "w2");
+    const { useChatComposerDraft } =
+      await import("@/components/chat/composer/use-chat-composer-draft");
+    const { createFakeComposerPromptEditorHandle, EMPTY_COMPOSER_DOC } =
+      await import("@/components/chat/composer/__tests__/composer-prompt-editor-handle-fixtures");
+    sibling.composer.useComposerDraftStore
+      .getState()
+      .setSnapshot(ADDRESS, doc("before"), null);
+    const editor = createFakeComposerPromptEditorHandle({
+      ready: true,
+      content: doc("before"),
+      selection: null,
+      isEmpty: false,
+      onFocus: null,
+      onClear: null,
+    });
+    const view = renderHook(() =>
+      useChatComposerDraft({
+        address: ADDRESS,
+        hostId: "host-1",
+        editorRef: editor.editorRef,
+        editorReadyTick: 0,
+        chatTitle: null,
+        epicTitle: null,
+      }),
+    );
+
+    await act(async () => {
+      await main.service.clear({ requestId: "clear" });
+    });
+    expect(editor.syncContent).toHaveBeenLastCalledWith(EMPTY_COMPOSER_DOC, {
+      from: 1,
+      to: 1,
+    });
+    expect(view.result.current.draftHasText).toBe(false);
+    view.unmount();
+  });
+
+  it("empties every window's new-agent drafts, and a window's next edit brings none back", async () => {
+    const main = await launchMain();
+    const sibling = await openDraftWindow(main, "w2");
+    const store = sibling.newConversations.useNewConversationModalStore;
+    store.getState().setContent("epic-1", doc("before"));
+    store.getState().setContent("epic-2", doc("other before"));
+    await main.flush();
+
+    await main.service.clear({ requestId: "clear" });
+    expect(store.getState().draftPatchesByEpicId).toEqual({});
+    store.getState().setContent("epic-1", doc("after"));
+    await main.flush();
+
+    const next = await relaunchAfterChromiumLoss(main, "w1");
+    const patches =
+      next.window.newConversations.useNewConversationModalStore.getState()
+        .draftPatchesByEpicId;
+    expect(Object.keys(patches)).toEqual(["epic-1"]);
+    expect(patches["epic-1"]?.content).toEqual(doc("after"));
+  });
+
+  it("empties every window's interview drafts, and a window's next answer brings none back", async () => {
+    const main = await launchMain();
+    const sibling = await openDraftWindow(main, "w2");
+    const interviews = sibling.interviews;
+    interviews.useInterviewDraftStore
+      .getState()
+      .saveDraft(ADDRESS, "block-1", { pageIndex: 1, answers: [ANSWER] });
+    await main.flush();
+
+    await main.service.clear({ requestId: "clear" });
+    expect(interviews.readInterviewDraftSnapshot(ADDRESS, "block-1")).toBe(
+      null,
+    );
+    interviews.useInterviewDraftStore
+      .getState()
+      .saveDraft(ADDRESS, "block-2", { pageIndex: 0, answers: [ANSWER] });
+    await main.flush();
+
+    const next = await relaunchAfterChromiumLoss(main, "w1");
+    expect(
+      next.window.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1"),
+    ).toBe(null);
+    expect(
+      next.window.interviews.readInterviewDraftSnapshot(ADDRESS, "block-2")
+        ?.answers,
+    ).toEqual([ANSWER]);
+  });
+
+  it("empties every window's bot boxes, and a window's next keystroke brings none back", async () => {
     const main = await launchMain();
     const sibling = await openDraftWindow(main, "w2");
     await readAccountBoxes(sibling, ACCOUNT_A);
     await typeInBoxAt(sibling, ANCHOR, "sibling box");
     await typeInBoxAt(sibling, "anchor-2", "sibling's other box");
-    sibling.composer.useComposerDraftStore
-      .getState()
-      .setSnapshot(ADDRESS, doc("sibling"), null);
-    sibling.composer.useComposerDraftStore
-      .getState()
-      .setSnapshot(OTHER_ADDRESS, doc("sibling's other chat"), null);
     await main.flush();
 
     await main.service.clear({ requestId: "clear" });
-    sibling.composer.useComposerDraftStore
-      .getState()
-      .setSnapshot(ADDRESS, doc("sibling, typed after the clear"), null);
-    await typeInBoxAt(sibling, ANCHOR, "sibling box, typed after the clear");
+    expect(sibling.bots.useBotDraftsStore.getState().threadBoxes).toEqual({});
+    await typeInBoxAt(sibling, ANCHOR, "typed after the clear");
     await main.flush();
 
     const next = await relaunchAfterChromiumLoss(main, "w1");
-    // The composer wrote its whole state on the base: every row comes back.
-    expect(composerText(next.window, ADDRESS)).toEqual(
-      doc("sibling, typed after the clear"),
-    );
-    expect(composerText(next.window, OTHER_ADDRESS)).toEqual(
-      doc("sibling's other chat"),
-    );
-    // The bot writer put only the boxes that changed on the base.
     const boxes = await readAccountBoxes(next.window, ACCOUNT_A);
     expect(Object.keys(boxes[BOT] ?? {})).toEqual([ANCHOR]);
-    expect(boxes[BOT]?.[ANCHOR]?.text).toBe(
-      "sibling box, typed after the clear",
-    );
+    expect(boxes[BOT]?.[ANCHOR]?.text).toBe("typed after the clear");
   });
 });

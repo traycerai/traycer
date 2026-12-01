@@ -221,6 +221,17 @@ export function createBotBoxDraftStorage(
 }
 
 /**
+ * A clear in any window removed every stored box: nothing waiting or being
+ * written from before it lands, and the next write compares with nothing
+ * stored.
+ */
+export function botBoxDraftsCleared(): void {
+  dropWrites();
+  writer.lastThreadBoxes = null;
+  writer.baseline = {};
+}
+
+/**
  * The drafts store reads the stored drafts again: nothing is written until it
  * has. Returns the read's number, for {@link isCurrentBotBoxDraftsRead}.
  */
