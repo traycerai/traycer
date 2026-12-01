@@ -211,7 +211,7 @@ describe("runtime host messenger release during dial", () => {
     vi.stubGlobal("WebSocket", FakeWebSocket);
     let issued = 0;
     const binding = buildRuntimeHostMessenger<typeof registry>({
-      credentialRenewalProbe: null,
+      credentialRenewal: null,
       confirmRowBeforeSignIn: () => Promise.resolve(true),
       registry,
       resolveTarget: (hostId) =>
@@ -332,7 +332,7 @@ describe("runtime host messenger release during dial", () => {
       () => true,
     );
     const binding = buildRuntimeHostMessenger<typeof registry>({
-      credentialRenewalProbe: null,
+      credentialRenewal: null,
       confirmRowBeforeSignIn: () => Promise.resolve(true),
       registry,
       resolveTarget: (hostId) =>
@@ -453,7 +453,7 @@ describe("runtime host messenger release during dial", () => {
     vi.stubGlobal("WebSocket", FakeWebSocket);
     let issued = 0;
     const binding = buildRuntimeHostMessenger<typeof registry>({
-      credentialRenewalProbe: null,
+      credentialRenewal: null,
       confirmRowBeforeSignIn: () => Promise.resolve(true),
       registry,
       resolveTarget: (hostId) =>

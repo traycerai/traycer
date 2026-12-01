@@ -182,7 +182,7 @@ function harness() {
   ];
   const hostTokens = inertHostTokenSource();
   const binding = buildRuntimeHostMessenger<HostRpcRegistry>({
-    credentialRenewalProbe: null,
+    credentialRenewal: null,
     confirmRowBeforeSignIn: () => Promise.resolve(true),
     registry: hostRpcRegistry,
     resolveTarget: (hostId) =>

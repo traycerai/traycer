@@ -1139,8 +1139,11 @@ export class LocalUnarySessionDirectory<Registry extends VersionedRpcRegistry> {
     return this.wait(key, existing);
   }
 
-  /** Whether a session to `hostId` for `userId` is open and published. */
-  hasReadySession(hostId: string, userId: string): boolean {
+  /** A session to `hostId` for `userId` that is open and published, or `null`. */
+  readySession(
+    hostId: string,
+    userId: string,
+  ): LocalUnarySession<Registry> | null {
     const prefix = sessionKeyPrefix(hostId, userId);
     for (const [key, slot] of this.slots) {
       if (
@@ -1149,9 +1152,9 @@ export class LocalUnarySessionDirectory<Registry extends VersionedRpcRegistry> {
         slot.session !== null &&
         !slot.session.isRetired
       )
-        return true;
+        return slot.session;
     }
-    return false;
+    return null;
   }
 
   releaseIdle(): void {

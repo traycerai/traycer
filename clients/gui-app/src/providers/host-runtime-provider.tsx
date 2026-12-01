@@ -335,7 +335,15 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
               auth: createStreamAuthRevalidator(auth),
               authnBaseUrl: runnerHost.authnBaseUrl,
               hostTokens: runnerHost.hostTokens,
-              credentialRenewalProbe,
+              credentialRenewal:
+                credentialRenewalProbe === null
+                  ? null
+                  : {
+                      probe: credentialRenewalProbe,
+                      signIn: () =>
+                        auth.getRequestContextProvider().current()
+                          ?.credentials ?? null,
+                    },
               requestId,
               // Un-strands queries that errored while this binding's remote
               // session was still dialing (a Settings host-picker selection

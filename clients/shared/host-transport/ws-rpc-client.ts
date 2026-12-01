@@ -513,11 +513,6 @@ export class WsRpcClient<
   private readonly credentialRenewalProbe:
     | CredentialRenewalProbe<Registry>
     | undefined;
-  /** The authority of each host's latest call, as its caller gave it. */
-  private readonly latestCallerAuthority = new Map<
-    string,
-    HostRequestAuthority
-  >();
 
   constructor(options: WsRpcClientOptions<Registry>) {
     this.localOpenAuth = options.localOpenAuth;
@@ -565,31 +560,60 @@ export class WsRpcClient<
   }
 
   /**
-   * Moves the open session to `hostId` for `userId` onto the host-only token
-   * held now, ahead of the old one's end: one probe on it, under that host's
-   * latest caller authority while its context is live. A host with no open
-   * session is not dialed; its next call opens with the token held then.
+   * Moves the open session to `hostId` for the person signed in now onto the
+   * host-only token held now, ahead of the old one's end: one probe, written
+   * on exactly that session. `signIn` is read live, before the token lookup
+   * and again after it; a sign-in that moved, or a session released, retired
+   * or answered by another host process meanwhile, sends nothing. Nothing is
+   * claimed, dialed, retried or recovered: a host with no open session opens
+   * its next call with the token held then.
    */
-  renewSessionCredentials(hostId: string, userId: string): void {
+  async renewSessionCredentials(
+    hostId: string,
+    signIn: () => OpenFrameBearerSource | null,
+  ): Promise<void> {
     const probe = this.credentialRenewalProbe;
-    const authority = this.latestCallerAuthority.get(hostId);
+    const lease = signIn();
+    if (probe === undefined || lease === null) return;
+    const userId = lease.identity.userId;
+    const session = this.sessions.readySession(hostId, userId);
+    if (session === null) return;
+    const abort = new AbortController();
+    const bearer =
+      this.hostBearerFor === undefined
+        ? lease
+        : await this.hostBearerFor(hostId, lease, false, abort.signal);
+    const owner = this.sessionOwners.get(session);
     if (
-      probe === undefined ||
-      authority === undefined ||
-      authority.abortSignal.aborted ||
-      authority.bearer.identity.userId !== userId ||
-      !this.sessions.hasReadySession(hostId, userId)
+      bearer === null ||
+      signIn()?.identity.userId !== userId ||
+      this.sessions.readySession(hostId, userId) !== session ||
+      owner === undefined ||
+      !this.releasedHosts.isCurrent(owner)
     )
       return;
     const options: HostRequestOptions = {
       idempotencyKey: null,
-      authority,
+      authority: {
+        endpoint: { hostId, websocketUrl: null },
+        bearer,
+        abortSignal: abort.signal,
+        // It reads the host's own status and spends no cloud capability.
+        cloudAuthorized: () => false,
+      },
       replayMustBeKeyed: false,
       requiredHostMethodVersion: null,
     };
-    probe((method, params) => this.request(method, params, options)).catch(
-      () => undefined,
-    );
+    await probe((method, params) =>
+      session.call({
+        requestId: this.requestIdProvider(),
+        method,
+        params,
+        responseTimeoutMs: this.frameTimeoutMs,
+        options,
+        boundToDialRelease: false,
+      }),
+    ).catch(() => undefined);
   }
 
   async request<Method extends keyof Registry & string>(
@@ -611,10 +635,6 @@ export class WsRpcClient<
     responseTimeoutMs: number,
     options: HostRequestOptions,
   ): Promise<ResponseOfMethod<Registry, Method>> {
-    this.latestCallerAuthority.set(
-      options.authority.endpoint.hostId,
-      options.authority,
-    );
     let challengeRetried = false;
     let grantReprobed = false;
     let heldRetried = false;
