@@ -85,11 +85,10 @@
 import { RATE_LIMIT_MANUAL_RETRY_WITHHOLD_MS } from "@/lib/rate-limits/rate-limit-timing";
 
 /**
- * The storage prefix, and so what the `storage` filter below matches and what
- * a local state reset sweeps. Its value is what windows already carry, so it
- * stays as it is.
+ * The storage prefix, and so what the `storage` filter below matches. Its
+ * value is what windows already carry, so it stays as it is.
  */
-export const LEDGER_KEY_PREFIX = "traycer.rateLimits.manualRead.";
+const LEDGER_KEY_PREFIX = "traycer.rateLimits.manualRead.";
 
 /** This window's floor for the hand-driven bound, by key. */
 const stampsHere = new Map<string, number>();

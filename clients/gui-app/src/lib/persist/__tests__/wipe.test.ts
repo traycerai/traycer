@@ -87,7 +87,6 @@ import type {
   PreferenceStorage,
   PreferenceSnapshot,
 } from "@/lib/persist/preference-storage";
-import { LEDGER_KEY_PREFIX } from "@/lib/rate-limits/rate-limit-read-ledger";
 import { STASH_DB_NAME } from "@/lib/drafts/stash-migration";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
 import { SKELETON_RESUME_DB_NAME } from "@/stores/chats/skeleton-resume-durable-cache";
@@ -821,8 +820,6 @@ const NUDGE_KEY = "traycer-gui-app:share-on-x-nudge";
 /**
  * Shares the ledger prefix up to its trailing dot. Losing that dot sweeps it.
  */
-const RATE_LIMIT_NEIGHBOUR = "traycer.rateLimits.manualReadBackup.x";
-
 const ROUTE_STEMS: ReadonlySet<string> = new Set(
   DESKTOP_STATE_ROUTES.map((route) => route.file),
 );
@@ -1138,15 +1135,6 @@ function writeEveryRoutedChoice(
   return written;
 }
 
-function expectChoiceReads(
-  storage: PreferenceStorage,
-  written: ReadonlyMap<string, string>,
-): void {
-  for (const [key, stored] of written) {
-    expect(storage.getItem(key)).toBe(stored);
-  }
-}
-
 function expectDefaultReads(storage: PreferenceStorage): void {
   for (const key of DEVICE_PREFERENCE_KEYS) {
     expect(storage.getItem(key)).toBeNull();
@@ -1189,16 +1177,6 @@ function fileNameForKey(key: string): string {
     throw new Error(`not a desktop state route: ${key}`);
   }
   return `${route.file}.json`;
-}
-
-async function expectChoiceFiles(
-  directory: string,
-  written: ReadonlyMap<string, string>,
-): Promise<void> {
-  const names = new Set(await routedFileNames(directory));
-  for (const key of written.keys()) {
-    expect(names.has(fileNameForKey(key))).toBe(true);
-  }
 }
 
 /** A fresh module pair, so this window's storage is the one its wipe clears. */
@@ -1433,15 +1411,14 @@ describe("clearAllPersistedStores — preference files", () => {
     );
   });
 
-  it("leaves every routed choice in place when tab-recovery reset fails", async () => {
+  it("reports a tab-recovery failure after an accepted clear, and a second Clear finishes", async () => {
     const { service, gui } = await openWindow(
       directory,
       nodeDesktopStateFs,
       systemDesktopStateClock,
     );
-    const written = writeEveryRoutedChoice(gui.preferenceStorage);
+    writeEveryRoutedChoice(gui.preferenceStorage);
     await service.flush();
-    const clear = vi.spyOn(service, "clear");
     resetTabRecoveryHistory.mockRejectedValueOnce(
       new Error("tab recovery reset failed"),
     );
@@ -1450,10 +1427,20 @@ describe("clearAllPersistedStores — preference files", () => {
       gui.clearAllPersistedStores({ hostClear: null }),
     ).rejects.toThrow("tab recovery reset failed");
 
-    expect(clear).not.toHaveBeenCalled();
-    expectChoiceReads(gui.preferenceStorage, written);
-    await expectChoiceFiles(directory, written);
+    expectDefaultReads(gui.preferenceStorage);
+    expect(localStorageMock.getItem("traycer-gui-app:open-epic:u1:e1")).toBe(
+      "{}",
+    );
     expect(reloadSpy).not.toHaveBeenCalled();
+
+    await gui.clearAllPersistedStores({ hostClear: null });
+
+    expect(
+      localStorageMock.getItem("traycer-gui-app:open-epic:u1:e1"),
+    ).toBeNull();
+    expect(reloadSpy).toHaveBeenCalledOnce();
+    await service.flush();
+    expectDefaultReads((await launchNext(directory)).preferenceStorage);
   });
 
   it("leaves the other window on defaults when its confirmed save arrives after the clear", async () => {
@@ -1680,6 +1667,34 @@ describe("clearAllPersistedStores — preference files", () => {
     expect(reloadSpy).not.toHaveBeenCalled();
   });
 
+  it("keeps the invoking window's tabs and drafts when the preference clear is refused", async () => {
+    const { service, gui } = await openWindow(
+      directory,
+      new RefusingFs("folder"),
+      systemDesktopStateClock,
+    );
+    gui.preferenceStorage.setItem(SETTINGS_KEY, routedChoice(SETTINGS_KEY));
+    await service.flush();
+    // The window's projection as main holds it; the per-window clear empties it.
+    const projection = { landingDrafts: ["draft-1"], epicTabs: ["tab-1"] };
+    const hostClear = vi.fn(() => {
+      projection.landingDrafts = [];
+      projection.epicTabs = [];
+      return Promise.resolve();
+    });
+
+    await expectPreferenceClearHidesItsReason(
+      gui.clearAllPersistedStores({ hostClear }),
+      "desktop state cannot list its folder; not cleared",
+    );
+
+    expect(projection).toEqual({
+      landingDrafts: ["draft-1"],
+      epicTabs: ["tab-1"],
+    });
+    expect(reloadSpy).not.toHaveBeenCalled();
+  });
+
   it("rejects and leaves the choice when the folder cannot be listed at clear", async () => {
     const fs = new RefusingFs("after-load");
     const { service, gui, bridge } = await openWindow(
@@ -1710,20 +1725,17 @@ describe("clearAllPersistedStores — preference files", () => {
     expect(reloadSpy).not.toHaveBeenCalled();
   });
 
-  it("sweeps the rate-limit read ledger and leaves a near neighbour", async () => {
+  it("keeps the rate-limit read ledger, as Clear always has", async () => {
     const gui = await loadWipeWindow();
-    const ledgerKey = `${LEDGER_KEY_PREFIX}host-1:provider-1:profile-1`;
+    const ledgerKey =
+      "traycer.rateLimits.manualRead.host-1:provider-1:profile-1";
     localStorageMock.setItem(ledgerKey, "1");
     sessionStorageMock.setItem(ledgerKey, "1");
-    localStorageMock.setItem(RATE_LIMIT_NEIGHBOUR, "keep");
-    sessionStorageMock.setItem(RATE_LIMIT_NEIGHBOUR, "keep");
 
     await gui.clearAllPersistedStores({ hostClear: null });
 
-    expect(localStorageMock.getItem(ledgerKey)).toBeNull();
-    expect(sessionStorageMock.getItem(ledgerKey)).toBeNull();
-    expect(localStorageMock.getItem(RATE_LIMIT_NEIGHBOUR)).toBe("keep");
-    expect(sessionStorageMock.getItem(RATE_LIMIT_NEIGHBOUR)).toBe("keep");
+    expect(localStorageMock.getItem(ledgerKey)).toBe("1");
+    expect(sessionStorageMock.getItem(ledgerKey)).toBe("1");
     expect(localStorageMock.getItem("traycer.token")).toBe("secret-auth-token");
     expect(sessionStorageMock.getItem("traycer.session")).toBe(
       "secret-session",

@@ -12,23 +12,24 @@ import {
 // later ticket) resolves the desktop bridge, capability-probes the host `clear`
 // RPC, and passes it in. The util only orchestrates the destructive sequence:
 //
-//   1. Drain + clear           — first drain any pending projection push
-//      (so the unload-time flush can't resurrect the snapshot we're about
-//      to clear), then run the authoritative host `clear` RPC. On a shell
-//      without the RPC the drain IS the degraded fallback; in web mode the
-//      caller passes `null` and the flush no-ops.
+//   1. Drain                   — drain any pending projection push (so the
+//      unload-time flush can't resurrect the snapshot we're about to clear).
 //   2. Preference files        — the desktop main process deletes the files
 //      the routed preference stores keep. Absent on the web and the phone.
-//   3. Blanket-prefix sweep    — remove every `traycer-gui-app:`-prefixed key
-//      and the rate-limit read ledger from BOTH localStorage and
-//      sessionStorage. Auth and every other `traycer.` key survive.
-//   4. Drop renderer dbs       — delete every per-window IndexedDB partition
+//      It can refuse, so it runs before anything is deleted.
+//   3. Host clear              — the authoritative host `clear` RPC. On a
+//      shell without the RPC the drain IS the degraded fallback; in web mode
+//      the caller passes `null`.
+//   4. Blanket-prefix sweep    — remove every `traycer-gui-app:`-prefixed key
+//      from BOTH localStorage and sessionStorage. Auth (`traycer.`) and any
+//      non-`traycer-gui-app:` key survive.
+//   5. Drop renderer dbs       — delete every per-window IndexedDB partition
 //      for pasted image bytes, their measured sizes and file-edit recovery
 //      drafts, the desktop main process's draft images, plus the
 //      app-global legacy stash database the drafts migration reads, so wiped
 //      state doesn't leak draft bytes. Enumeration is Chromium-only;
 //      absent → no-op.
-//   5. Reload last             — re-hydrate from the now-cleared storage / host
+//   6. Reload last            — re-hydrate from the now-cleared storage / host
 //      state without racing a pending write.
 
 import {
@@ -37,7 +38,6 @@ import {
   RENDERER_ACCOUNT_RETIREMENT_PREFIX,
 } from "@/lib/persist/keys";
 import { clearDesktopPreferences } from "@/lib/persist/preference-storage";
-import { LEDGER_KEY_PREFIX } from "@/lib/rate-limits/rate-limit-read-ledger";
 import {
   APPEARANCE_DB_NAME,
   clearAppearanceCache,
@@ -68,7 +68,6 @@ import {
 // also sweep a hypothetical `traycer-gui-appX:foo` key. Anchoring on the colon
 // keeps the sweep to exactly the `traycer-gui-app:` namespace.
 const PERSIST_KEY_BOUNDARY = `${PERSIST_PREFIX}:`;
-const SWEPT_KEY_PREFIXES = [PERSIST_KEY_BOUNDARY, LEDGER_KEY_PREFIX] as const;
 
 // Renderer IndexedDB partitions are named
 // `traycer-gui-app:<partition>:<suffix>`. The suffixes below pin the wipe to
@@ -97,7 +96,7 @@ function sweepStorage(storage: Storage): number {
       key !== null &&
       // A still-mounted window must stay fenced after the staging data is swept.
       !key.startsWith(RENDERER_ACCOUNT_RETIREMENT_PREFIX) &&
-      SWEPT_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))
+      key.startsWith(PERSIST_KEY_BOUNDARY)
     ) {
       keysToRemove.push(key);
     }
@@ -244,33 +243,15 @@ export async function clearAllPersistedStores(args: {
       error: describeLogError(error),
     });
   });
-  // Then the authoritative host clear when the RPC exists. On a shell without
-  // it (older preload) the drain above is the degraded fallback; in web mode
-  // `hostClear` is null and there is nothing host-side to clear.
-  if (args.hostClear !== null) {
-    try {
-      await args.hostClear();
-    } catch (error) {
-      appLogger.warn("[persist] host-side state clear failed", {
-        error: describeLogError(error),
-      });
-      throw error;
-    }
-  } else {
-    appLogger.info("[persist] host-side state clear unavailable", {});
-  }
-
-  await resetTabRecoveryHistory();
-  await retireCanvasBrowserStorage();
-
-  // 2. Preference files. Every step above that can fail comes first, so a
-  //    reset that fails before this step keeps the person's choices. So does
-  //    a clear the main process refuses before accepting it (its ledger
-  //    unreadable, its folder unlistable). A clear it accepted has already
-  //    reset every window's choices. Main retries file cleanup independently
-  //    of the renderer sweep.
   const { localStorageCount, sessionStorageCount } =
     await withAccountStorageLock(async () => {
+      // 2. Preference files. The main process can refuse the clear before
+      //    accepting it (its ledger unreadable, its folder unlistable), so it
+      //    runs before every destructive step below: a refused clear deletes
+      //    nothing. A clear it accepted has already reset every window's
+      //    choices; if a later step then fails, Settings reports it and a
+      //    second Clear finishes the rest. Main retries file cleanup
+      //    independently of the renderer sweep.
       try {
         await clearDesktopPreferences();
       } catch (error) {
@@ -282,13 +263,32 @@ export async function clearAllPersistedStores(args: {
         throw new Error("", { cause: error });
       }
 
+      // 3. The authoritative host clear when the RPC exists. On a shell
+      //    without it (older preload) the drain above is the degraded
+      //    fallback; in web mode `hostClear` is null.
+      if (args.hostClear !== null) {
+        try {
+          await args.hostClear();
+        } catch (error) {
+          appLogger.warn("[persist] host-side state clear failed", {
+            error: describeLogError(error),
+          });
+          throw error;
+        }
+      } else {
+        appLogger.info("[persist] host-side state clear unavailable", {});
+      }
+
+      await resetTabRecoveryHistory();
+      await retireCanvasBrowserStorage();
+
       // Stop writes only after the authoritative clears succeed. A failed
       // clear leaves the mounted editors and draft writers usable. The sweep
       // below can now remove their journal without a pagehide write recreating it.
       await fileEditRuntimeRegistry.teardown();
       stopBotBoxDraftWrites();
 
-      // 3. Sweep before writers under the new clear revision take the lock.
+      // 4. Sweep before writers under the new clear revision take the lock.
       return {
         localStorageCount: sweepStorage(window.localStorage),
         sessionStorageCount: sweepStorage(window.sessionStorage),
@@ -299,7 +299,7 @@ export async function clearAllPersistedStores(args: {
     sessionStorageCount,
   });
 
-  // 4. Drop every renderer-owned IndexedDB partition.
+  // 5. Drop every renderer-owned IndexedDB partition.
   //    The localStorage sweep above already removed the draft keys that point
   //    at some of these bytes; this reclaims the bytes themselves so nothing
   //    leaks past the wipe.
@@ -322,7 +322,7 @@ export async function clearAllPersistedStores(args: {
       });
     });
 
-  // 5. Reload last.
+  // 6. Reload last.
   appLogger.info("[persist] local GUI state clear complete - reloading", {});
   reloadRendererWindow();
 }
