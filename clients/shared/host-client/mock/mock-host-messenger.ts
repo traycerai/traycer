@@ -3,9 +3,11 @@ import type {
   SchemaVersion,
   VersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
-import type {
-  RequestOfMethodVersion,
-  ResponseOfMethodVersion,
+import {
+  markMayHaveReachedHost,
+  mayHaveReachedHost,
+  type RequestOfMethodVersion,
+  type ResponseOfMethodVersion,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   HostRpcError,
@@ -340,20 +342,24 @@ function restampHostRpcError(
     holders: cause.holders,
     staleWrite: cause.staleWrite,
   };
+  let restamped: HostRpcError;
   if (cause instanceof RetryableTransportError) {
     // Carried from the cause, not re-decided: the whole point of this restamp
     // is to preserve the contract the caller's error already states, and
     // `replaySafetyFromKey` is the part of it that decides whether a retry of
     // this call may go out unkeyed.
-    return new RetryableTransportError({
+    restamped = new RetryableTransportError({
       ...details,
       replaySafetyFromKey: cause.replaySafetyFromKey,
     });
+  } else if (cause instanceof HostTransportFailureError) {
+    restamped = new HostTransportFailureError(details);
+  } else {
+    restamped = new HostRpcError(details);
   }
-  if (cause instanceof HostTransportFailureError) {
-    return new HostTransportFailureError(details);
-  }
-  return new HostRpcError(details);
+  // The mark is identity-keyed, so the new error does not inherit it.
+  if (mayHaveReachedHost(cause)) markMayHaveReachedHost(restamped);
+  return restamped;
 }
 
 function awaitAbortableHandler<Response>(
