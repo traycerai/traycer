@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useSyncExternalStore,
   type ReactNode,
@@ -21,7 +22,6 @@ import {
   PERSONAL_PICK,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
-import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 
@@ -119,24 +119,18 @@ function shownHost(): SavedHost | null {
     : { environment, hostId: host.hostId, name: host.name };
 }
 
-/** A restored computer waiting on the host lists, and the act that restored it. */
-interface PendingHost {
-  readonly host: SavedHost;
-  readonly act: number;
-}
-
 /**
  * Saves, per window and per account, the configuration Settings ▸
  * Environment shows and the computer chosen inside it, and restores both
- * after a reload. A restored pick is the window's newest act, so no write
- * that waited from before it lands over it, and any act after it (a pick,
- * a named entry) keeps the restored computer from applying. The computer
- * waits for the account's host lists: one they list (offline or not) is
- * shown again, one they answer without is dropped and the configuration
- * opens with no computer chosen, as it does with none saved. A switch of
- * account reads that account's record, or none, and sign-out forgets it, so
- * a pick is never applied under another account. A browser tab that takes
- * a new id carries its record to it.
+ * after a reload as they were chosen live: the pick as the window's newest
+ * act, so no write that waited from before it lands over it, and the
+ * computer chosen at once, so the page opens on it rather than on another.
+ * A computer the account no longer has is then dropped as a live choice is
+ * (`EnvironmentPickUpkeep`). A switch of account clears both in the same
+ * update that changes the account, before anything renders under the new
+ * one, then reads that account's record, or none; sign-out forgets it. So a
+ * pick is never shown, saved or applied under another account. A browser tab
+ * that takes a new id saves under it from that moment.
  */
 export function SettingsEnvironmentPickPersistLifecycleBridge(): ReactNode {
   const status = useAuthStore((state) => state.status);
@@ -148,67 +142,82 @@ export function SettingsEnvironmentPickPersistLifecycleBridge(): ReactNode {
   );
   const windowId = useSyncExternalStore(subscribeBrowserTabId, readWindowId);
   const account = useRef<{ readonly userId: string | null } | null>(null);
-  const recordName = useRef<string | null>(null);
-  const pendingHost = useRef<PendingHost | null>(null);
-  const options = useHostOptions();
 
   const save = useCallback(() => {
-    const name = recordName.current;
-    if (name === null) return;
-    const pending = pendingHost.current;
+    const signedIn = account.current;
+    if (signedIn === null) return;
+    // The account the record belongs to until the transition below has run.
+    const auth = useAuthStore.getState();
     if (
-      pending !== null &&
-      pending.act !== useSettingsEnvironmentPickStore.getState().acts
+      auth.status === "signed-out" ||
+      (auth.contextMetadata?.userId ?? null) !== signedIn.userId
     ) {
-      pendingHost.current = null;
+      return;
     }
-    writeRecord(name, {
+    writeRecord(settingsEnvironmentPickKey(signedIn.userId, readWindowId()), {
       pick: useSettingsEnvironmentPickStore.getState().pick,
-      host: pendingHost.current?.host ?? shownHost(),
+      host: shownHost(),
     });
-  }, []);
+  }, [readWindowId]);
+
+  // In the auth store's own update, so no render sees one account's pick
+  // under the next.
+  useLayoutEffect(
+    () =>
+      useAuthStore.subscribe((next, previous) => {
+        const switched =
+          next.contextMetadata?.userId !== previous.contextMetadata?.userId;
+        const signedOut =
+          next.status === "signed-out" && previous.status !== "signed-out";
+        if (!switched && !signedOut) return;
+        useSettingsEnvironmentPickStore.setState({ pick: null });
+        useSettingsHostScopeStore.getState().reset();
+      }),
+    [],
+  );
 
   const onTransition = useCallback(
     (transition: AuthIdentityTransition) => {
-      pendingHost.current = null;
       if (transition.kind === "signedOut") {
-        if (recordName.current !== null) removeRecord(recordName.current);
+        const signedIn = account.current;
+        if (signedIn !== null) {
+          removeRecord(
+            settingsEnvironmentPickKey(signedIn.userId, readWindowId()),
+          );
+        }
         account.current = null;
-        recordName.current = null;
         useSettingsEnvironmentPickStore.setState((state) => ({
           pick: null,
           acts: state.acts + 1,
         }));
         return;
       }
-      const name = settingsEnvironmentPickKey(transition.userId, windowId);
-      account.current = { userId: transition.userId };
-      recordName.current = name;
-      const record = readRecord(name);
-      const act = useSettingsEnvironmentPickStore.getState().acts + 1;
-      pendingHost.current =
-        record?.host === null || record?.host === undefined
-          ? null
-          : { host: record.host, act };
-      useSettingsEnvironmentPickStore.setState({
+      const record = readRecord(
+        settingsEnvironmentPickKey(transition.userId, readWindowId()),
+      );
+      useSettingsEnvironmentPickStore.setState((state) => ({
         pick: record?.pick ?? null,
-        acts: act,
-      });
+        acts: state.acts + 1,
+      }));
+      const host = record?.host ?? null;
+      if (host !== null) {
+        useSettingsHostScopeStore.setState((state) => ({
+          hostByEnvironment: {
+            ...state.hostByEnvironment,
+            [host.environment]: { hostId: host.hostId, name: host.name },
+          },
+        }));
+      }
+      // Saves from here on: the record is read before anything overwrites it.
+      account.current = { userId: transition.userId };
     },
-    [windowId],
+    [readWindowId],
   );
 
   useAuthIdentityTransition(status, userId, onTransition);
 
-  // A tab that took a new id keeps its record under that id.
-  useEffect(() => {
-    const signedIn = account.current;
-    if (signedIn === null) return;
-    const name = settingsEnvironmentPickKey(signedIn.userId, windowId);
-    if (name === recordName.current) return;
-    recordName.current = name;
-    save();
-  }, [windowId, save]);
+  // A tab that took a new id carries its record to it.
+  useEffect(save, [windowId, save]);
 
   useEffect(() => {
     const unsubscribePick = useSettingsEnvironmentPickStore.subscribe(save);
@@ -218,32 +227,6 @@ export function SettingsEnvironmentPickPersistLifecycleBridge(): ReactNode {
       unsubscribeHost();
     };
   }, [save]);
-
-  const { hosts, listsResolved, listsFailed } = options;
-  useEffect(() => {
-    const pending = pendingHost.current;
-    if (pending === null) return;
-    if (pending.act !== useSettingsEnvironmentPickStore.getState().acts) {
-      pendingHost.current = null;
-      return;
-    }
-    if (!listsResolved || listsFailed) return;
-    pendingHost.current = null;
-    const { host } = pending;
-    if (hosts.some((option) => option.hostId === host.hostId)) {
-      useSettingsHostScopeStore.setState((state) =>
-        state.hostByEnvironment[host.environment] !== undefined
-          ? state
-          : {
-              hostByEnvironment: {
-                ...state.hostByEnvironment,
-                [host.environment]: { hostId: host.hostId, name: host.name },
-              },
-            },
-      );
-    }
-    save();
-  }, [hosts, listsResolved, listsFailed, save]);
 
   return null;
 }

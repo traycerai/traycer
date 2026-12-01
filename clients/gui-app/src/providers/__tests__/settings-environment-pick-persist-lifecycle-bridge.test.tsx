@@ -1,15 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
-import type { HostOptions } from "@/components/settings/host-scope/use-host-options";
+import { useLayoutEffect } from "react";
+import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import { SettingsEnvironmentPickPersistLifecycleBridge } from "@/providers/settings-environment-pick-persist-lifecycle-bridge";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { settingsEnvironmentPickKey } from "@/lib/persist";
-import {
-  hostOptionsFixture,
-  hostScopeOptionFixture,
-} from "@/components/settings/host-scope/host-scope-fixture";
 import {
   PERSONAL_PICK,
   type EnvironmentPick,
@@ -37,39 +34,6 @@ vi.mock("@/lib/browser-tab-identity", () => ({
   browserTabId: () => tab.id,
   subscribeBrowserTabId: tab.subscribe,
 }));
-
-// The account's host lists: unanswered until a test answers them.
-const lists = vi.hoisted(() => {
-  const listeners = new Set<() => void>();
-  const state = {
-    options: null as HostOptions | null,
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    answer: (options: HostOptions) => {
-      state.options = options;
-      for (const listener of listeners) listener();
-    },
-  };
-  return state;
-});
-vi.mock("@/components/settings/host-scope/use-host-options", async () => {
-  const { useSyncExternalStore } = await import("react");
-  const fixtures =
-    await import("@/components/settings/host-scope/host-scope-fixture");
-  const unanswered = fixtures.hostOptionsFixture({
-    hosts: [],
-    listsResolved: false,
-    isLoading: true,
-  });
-  return {
-    useHostOptions: () =>
-      useSyncExternalStore(lists.subscribe, () => lists.options ?? unanswered),
-  };
-});
 
 const ALICE_ID = "user-alice";
 const BOB_ID = "user-bob";
@@ -119,18 +83,6 @@ function saveBeforeReload(userId: string, record: SavedRecordFixture): void {
   );
 }
 
-function answerLists(hostIds: readonly string[]): void {
-  act(() => {
-    lists.answer(
-      hostOptionsFixture({
-        hosts: hostIds.map((hostId) =>
-          hostScopeOptionFixture({ hostId, name: hostId }),
-        ),
-      }),
-    );
-  });
-}
-
 function shownInPersonal(): unknown {
   return useSettingsHostScopeStore.getState().hostByEnvironment.personal;
 }
@@ -142,7 +94,6 @@ function mountBridge(): void {
 function resetState(): void {
   window.localStorage.clear();
   tab.id = "tab-1";
-  lists.options = null;
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useSettingsHostScopeStore.getState().reset();
@@ -192,50 +143,19 @@ describe("<SettingsEnvironmentPickPersistLifecycleBridge />", () => {
     expect(savedFor(BOB_ID, "tab-1")).toBeNull();
   });
 
-  it("shows the saved computer again once the account's host lists list it", () => {
+  it("chooses the saved computer at once, before the account's host lists answer", () => {
     saveBeforeReload(ALICE_ID, {
       pick: PERSONAL_PICK,
       host: { environment: "personal", ...LAPTOP },
     });
     mountBridge();
-    signIn(ALICE_ID);
-    expect(shownInPersonal()).toBeUndefined();
 
-    answerLists(["host-other", LAPTOP.hostId]);
+    signIn(ALICE_ID);
 
     expect(shownInPersonal()).toEqual(LAPTOP);
-  });
-
-  it("drops a saved computer the account's host lists answer without", () => {
-    saveBeforeReload(ALICE_ID, {
-      pick: PERSONAL_PICK,
-      host: { environment: "personal", ...LAPTOP },
-    });
-    mountBridge();
-    signIn(ALICE_ID);
-
-    answerLists(["host-other"]);
-
-    expect(shownInPersonal()).toBeUndefined();
     expect(savedFor(ALICE_ID, "tab-1")).toMatchObject({
-      state: { host: null },
+      state: { host: { environment: "personal", ...LAPTOP } },
     });
-  });
-
-  it("does not show the saved computer once the person has picked since the restore", () => {
-    saveBeforeReload(ALICE_ID, {
-      pick: PERSONAL_PICK,
-      host: { environment: "personal", ...LAPTOP },
-    });
-    mountBridge();
-    signIn(ALICE_ID);
-    act(() => {
-      useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
-    });
-
-    answerLists([LAPTOP.hostId]);
-
-    expect(shownInPersonal()).toBeUndefined();
   });
 
   it("never applies one account's pick or computer under another", () => {
@@ -248,7 +168,6 @@ describe("<SettingsEnvironmentPickPersistLifecycleBridge />", () => {
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(ALICE_TEAM);
 
     signIn(BOB_ID);
-    answerLists([LAPTOP.hostId]);
 
     expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
     expect(
@@ -256,6 +175,66 @@ describe("<SettingsEnvironmentPickPersistLifecycleBridge />", () => {
         "team:env-alice-team"
       ],
     ).toBeUndefined();
+  });
+
+  it("shows and saves nothing of one account under the next, from the first render after a switch", () => {
+    interface Seen {
+      readonly userId: string | null;
+      readonly pick: EnvironmentPick | null;
+      readonly host: unknown;
+    }
+    const seen: Seen[] = [];
+    const now = (): Seen => ({
+      userId: useAuthStore.getState().contextMetadata?.userId ?? null,
+      pick: useSettingsEnvironmentPickStore.getState().pick,
+      host: shownInPersonal(),
+    });
+    function Observer(): null {
+      const userId = useAuthStore(
+        (state) => state.contextMetadata?.userId ?? null,
+      );
+      const pick = useSettingsEnvironmentPickStore((state) => state.pick);
+      const host = useSettingsHostScopeStore(
+        (state) => state.hostByEnvironment.personal,
+      );
+      seen.push({ userId, pick, host });
+      useLayoutEffect(() => {
+        seen.push(now());
+      });
+      return null;
+    }
+    render(
+      <EpicSessionLifecycleBridge>
+        <SettingsEnvironmentPickPersistLifecycleBridge />
+        <Observer />
+      </EpicSessionLifecycleBridge>,
+    );
+    signIn(ALICE_ID);
+    act(() => {
+      useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
+      useSettingsHostScopeStore.getState().selectHost(PERSONAL_PICK, LAPTOP);
+    });
+    const bobRecord = settingsEnvironmentPickKey(BOB_ID, "tab-1");
+    const bobWrites: string[] = [];
+    const setItem = Storage.prototype.setItem.bind(window.localStorage);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation((key, value) => {
+      if (key === bobRecord) bobWrites.push(value);
+      setItem(key, value);
+    });
+    seen.length = 0;
+
+    signIn(BOB_ID);
+
+    expect(
+      seen.filter(
+        (entry) =>
+          entry.userId === BOB_ID &&
+          (entry.pick !== null || entry.host !== undefined),
+      ),
+    ).toEqual([]);
+    expect(bobWrites.filter((value) => value.includes(LAPTOP.hostId))).toEqual(
+      [],
+    );
   });
 
   it("forgets the pick on sign-out", () => {
@@ -269,7 +248,7 @@ describe("<SettingsEnvironmentPickPersistLifecycleBridge />", () => {
     expect(savedFor(ALICE_ID, "tab-1")).toBeNull();
   });
 
-  it("keeps saving under the new id of a tab whose duplicate took its old one", () => {
+  it("saves under the new id of a tab whose duplicate took its old one, from the moment the id changes", () => {
     mountBridge();
     signIn(ALICE_ID);
     act(() => {
@@ -278,8 +257,6 @@ describe("<SettingsEnvironmentPickPersistLifecycleBridge />", () => {
 
     act(() => {
       tab.rotate("tab-2");
-    });
-    act(() => {
       useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
     });
 

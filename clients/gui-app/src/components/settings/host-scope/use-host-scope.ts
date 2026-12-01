@@ -32,7 +32,10 @@ import {
   useHostOptions,
   type HostOptions,
 } from "@/components/settings/host-scope/use-host-options";
-import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import {
+  useSettingsHostScopeStore,
+  type SettingsHostSelection,
+} from "@/stores/settings/settings-host-scope-store";
 import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
 import { useSettingsHostEntry } from "@/components/settings/host-scope/use-settings-host-entry";
 import {
@@ -193,7 +196,6 @@ export function useHostScope(): SettingsHostScope {
   const environmentPicked = useSettingsEnvironmentPickStore(
     (s) => s.pick !== null,
   );
-  const selectHost = useSettingsHostScopeStore((s) => s.selectHost);
   const entry = useSettingsHostEntry();
   const configurationPicked = pick.kind === "personal" || pick.kind === "team";
   const membership = useHostsRunningConfiguration(
@@ -280,13 +282,13 @@ export function useHostScope(): SettingsHostScope {
         return;
       }
       if (hostId === null) {
-        selectHost(pick, null);
+        chooseHost(pick, null);
         return;
       }
       const host = findHostOption(hosts, hostId);
-      if (host !== null) selectHost(pick, { hostId, name: host.name });
+      if (host !== null) chooseHost(pick, { hostId, name: host.name });
     },
-    [pick, selectHost, hosts, fromRow, pendingHostId, pendingAct],
+    [pick, hosts, fromRow, pendingHostId, pendingAct],
   );
   const scope = useHostScopeWithOptions(
     {
@@ -308,7 +310,7 @@ export function useHostScope(): SettingsHostScope {
     activeHost: findHostOption(options.hosts, options.activeHostId),
     vanishedSelection:
       scope.vanishedHostId !== null && selection !== null
-        ? { name: selection.name, forget: () => selectHost(pick, null) }
+        ? { name: selection.name, forget: () => chooseHost(pick, null) }
         : null,
     shownFromRow: fromRow !== null,
   };
@@ -386,7 +388,20 @@ function settingsRowWrite(input: {
   }
   if (hostId === input.fromRow.hostId) return;
   const host = findHostOption(input.hosts, hostId);
-  if (host !== null) store.selectHost(input.pick, { hostId, name: host.name });
+  if (host !== null) chooseHost(input.pick, { hostId, name: host.name });
+}
+
+/**
+ * The person's choice of computer inside the configuration: their newest act,
+ * so a write that waited from before it (an Accept, a named open) does not
+ * land over it.
+ */
+function chooseHost(
+  pick: EnvironmentPick,
+  host: SettingsHostSelection | null,
+): void {
+  useSettingsEnvironmentPickStore.getState().endFollows();
+  useSettingsHostScopeStore.getState().selectHost(pick, host);
 }
 
 /**

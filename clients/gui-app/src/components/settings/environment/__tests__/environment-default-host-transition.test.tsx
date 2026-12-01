@@ -43,6 +43,12 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
     usePersonalHostScope: () => hostScopeFixture({}),
   };
 });
+vi.mock("@/components/settings/host-scope/use-host-options", async () => {
+  const { hostOptionsFixture } =
+    await import("@/components/settings/host-scope/host-scope-fixture");
+  const options = hostOptionsFixture({});
+  return { useHostOptions: () => options };
+});
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
   useRegisteredHostEnvironmentStatuses: () => facts.statuses,
 }));

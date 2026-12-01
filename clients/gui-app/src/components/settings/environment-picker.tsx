@@ -56,6 +56,8 @@ import {
 } from "@/lib/settings-environment-pages";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import {
@@ -151,7 +153,10 @@ function awayPickerRows(input: {
  * Mounted with every Settings page (`SettingsPanelForSection`); with the
  * dropdown on screen too, both write the same answer. A Local pick whose
  * computer the account's host lists, both read, no longer name is Personal on
- * the same page; an offline computer, or a list that failed, keeps it.
+ * the same page, and a computer chosen inside a configuration that they no
+ * longer name is dropped, so the configuration opens with none chosen. This
+ * holds for a pick or a computer restored after a reload too. An offline
+ * computer, or a list that failed, keeps both.
  */
 export function EnvironmentPickUpkeep(): ReactNode {
   useEnvironmentPickerModel(useHostScopeFor(WINDOW_HOST_SELECTION));
@@ -164,6 +169,19 @@ export function EnvironmentPickUpkeep(): ReactNode {
       setPickUnprompted(PERSONAL_PICK);
     }
   }, [removedHostId]);
+  const { hosts, listsResolved, listsFailed } = useHostOptions();
+  const chosen = useSettingsHostScopeStore((state) => state.hostByEnvironment);
+  useEffect(() => {
+    if (!listsResolved || listsFailed) return;
+    const listed = new Set(hosts.map((host) => host.hostId));
+    const kept = Object.entries(chosen).filter(
+      ([, host]) => host === undefined || listed.has(host.hostId),
+    );
+    if (kept.length === Object.keys(chosen).length) return;
+    useSettingsHostScopeStore.setState({
+      hostByEnvironment: Object.fromEntries(kept),
+    });
+  }, [hosts, listsResolved, listsFailed, chosen]);
   return null;
 }
 

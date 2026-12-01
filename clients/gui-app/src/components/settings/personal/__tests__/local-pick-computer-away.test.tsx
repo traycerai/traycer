@@ -199,7 +199,15 @@ import { SettingsPanelForSection } from "@/components/settings/settings-modal-co
 import { AGENT_MEMORIES } from "@/components/settings/panels/agent-memories.definitions";
 import { SecretsSettingsPanel } from "@/components/settings/panels/secrets-settings-panel";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
-import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
+import {
+  environmentPickValue,
+  PERSONAL_PICK,
+} from "@/lib/settings-environment-pages";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { settingsEnvironmentPickKey } from "@/lib/persist";
+import { browserTabId } from "@/lib/browser-tab-identity";
+import { SettingsEnvironmentPickPersistLifecycleBridge } from "@/providers/settings-environment-pick-persist-lifecycle-bridge";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
@@ -246,6 +254,8 @@ afterEach(() => {
   world.activeHostId = null;
   world.localHostId = null;
   useSelectionAuthorityStore.getState().reset();
+  useSettingsHostScopeStore.getState().reset();
+  window.localStorage.clear();
   world.clients.clear();
   world.options = null;
   world.listsFailed = false;
@@ -1305,16 +1315,16 @@ describe("Local pick of a computer that is not the window's: Machine setup", () 
   });
 });
 
-describe("Local pick of a computer that left the account: Machine setup", () => {
-  /** G is in neither list; the window's own computer is the only one left. */
-  function removeAwayComputer(listsFailed: boolean): void {
-    world.registry = [listItem(WINDOW_HOST_ID, "connectable")];
-    world.directory = [mockLocalHostEntry];
-    world.activeHostId = WINDOW_HOST_ID;
-    world.options = null;
-    world.listsFailed = listsFailed;
-  }
+/** G is in neither list; the window's own computer is the only one left. */
+function removeAwayComputer(listsFailed: boolean): void {
+  world.registry = [listItem(WINDOW_HOST_ID, "connectable")];
+  world.directory = [mockLocalHostEntry];
+  world.activeHostId = WINDOW_HOST_ID;
+  world.options = null;
+  world.listsFailed = listsFailed;
+}
 
+describe("Local pick of a computer that left the account: Machine setup", () => {
   it("shows the same page on Personal, and asks the removed computer nothing", async () => {
     recordRegionManifests();
     localPick();
@@ -1345,6 +1355,91 @@ describe("Local pick of a computer that left the account: Machine setup", () => 
       kind: "local",
       hostId: AWAY_HOST_ID,
       hostName: AWAY_HOST_NAME,
+    });
+  });
+});
+
+describe("A computer chosen inside a configuration that left the account: Machine setup", () => {
+  const AWAY_CHOICE = { hostId: AWAY_HOST_ID, name: AWAY_HOST_NAME };
+  const TEAM = environmentPickValue({
+    kind: "team",
+    environmentId: "env-team",
+  });
+
+  function chooseAwayInPersonalAndTeam(): void {
+    useSettingsEnvironmentPickStore.setState({ pick: PERSONAL_PICK });
+    useSettingsHostScopeStore.setState({
+      hostByEnvironment: { personal: AWAY_CHOICE, [TEAM]: AWAY_CHOICE },
+    });
+  }
+
+  function chosenInside(): Readonly<Record<string, unknown>> {
+    return useSettingsHostScopeStore.getState().hostByEnvironment;
+  }
+
+  it("drops it from every configuration, which stays picked and opens with none chosen", async () => {
+    recordRegionManifests();
+    chooseAwayInPersonalAndTeam();
+    removeAwayComputer(false);
+    const away = awayClient();
+    world.clients.set(AWAY_HOST_ID, away.client);
+    const harness = mountWindowHost(setupHandlers());
+    render(settingsPage(harness, "machine-setup"));
+
+    await waitFor(() => {
+      expect(chosenInside()).toEqual({});
+    });
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
+    expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
+    expect(sentTo(away.messenger, "environment.setup")).toEqual([]);
+  });
+
+  it("drops it the same way when a reload restored it", async () => {
+    recordRegionManifests();
+    removeAwayComputer(false);
+    const away = awayClient();
+    world.clients.set(AWAY_HOST_ID, away.client);
+    const harness = mountWindowHost(setupHandlers());
+    const userId = useAuthStore.getState().contextMetadata?.userId ?? null;
+    window.localStorage.setItem(
+      settingsEnvironmentPickKey(userId, browserTabId()),
+      JSON.stringify({
+        state: {
+          pick: PERSONAL_PICK,
+          host: { environment: "personal", ...AWAY_CHOICE },
+        },
+        version: 1,
+      }),
+    );
+    render(
+      <>
+        <SettingsEnvironmentPickPersistLifecycleBridge />
+        {settingsPage(harness, "machine-setup")}
+      </>,
+    );
+
+    await waitFor(() => {
+      expect(chosenInside()).toEqual({});
+    });
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
+    expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
+    expect(sentTo(away.messenger, "environment.setup")).toEqual([]);
+  });
+
+  it("keeps it while the account's host list could not be read", () => {
+    recordRegionManifests();
+    chooseAwayInPersonalAndTeam();
+    removeAwayComputer(true);
+    const harness = mountWindowHost(setupHandlers());
+    render(settingsPage(harness, "machine-setup"));
+
+    expect(chosenInside()).toEqual({
+      personal: AWAY_CHOICE,
+      [TEAM]: AWAY_CHOICE,
     });
   });
 });

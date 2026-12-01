@@ -66,6 +66,12 @@ vi.mock(
   },
 );
 
+vi.mock("@/components/settings/host-scope/use-host-options", async () => {
+  const { hostOptionsFixture } =
+    await import("@/components/settings/host-scope/host-scope-fixture");
+  const options = hostOptionsFixture({});
+  return { useHostOptions: () => options };
+});
 function renderPage(
   section: "mcp-servers" | "skills" | "sandboxes" | "storage",
   status: EnvironmentStatusResponseV13,

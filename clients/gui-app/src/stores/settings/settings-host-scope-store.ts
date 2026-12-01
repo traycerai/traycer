@@ -10,7 +10,7 @@ export interface SettingsHostSelection {
   readonly name: string;
 }
 
-/** Settings view selections belong to this window and never survive a restart. */
+/** Settings view selections belong to this window and account; the pick bridge restores the shown one after a reload. */
 interface SettingsHostScopeState {
   readonly hostByEnvironment: Readonly<
     Record<string, SettingsHostSelection | undefined>
