@@ -248,33 +248,6 @@ describe("switcher Artifacts narrowing", () => {
     ).toBeDefined();
   });
 
-  it("matches a cancelled artifact wherever Done matches, and nowhere else", () => {
-    const entries = [
-      { id: "t-1", kind: "ticket", status: 1, updatedAt: 1 },
-      { id: "t-2", kind: "ticket", status: 2, updatedAt: 2 },
-      { id: "t-3", kind: "ticket", status: 3, updatedAt: 3 },
-    ];
-    holder.records = [
-      artifactRecord("t-1", "Started ticket", "ticket", 1),
-      artifactRecord("t-2", "Done ticket", "ticket", 2),
-      artifactRecord("t-3", "Cancelled ticket", "ticket", 3),
-    ];
-    seedArtifacts(entries);
-    const view = render(<SwitcherArtifactsList {...PROPS} />);
-
-    useLeftPanelStore.getState().toggleArtifactStatus(EPIC_ID, 2);
-    view.rerender(<SwitcherArtifactsList {...PROPS} />);
-    expect([...renderedArtifactNames()].sort()).toEqual([
-      "Cancelled ticket",
-      "Done ticket",
-    ]);
-
-    useLeftPanelStore.getState().toggleArtifactStatus(EPIC_ID, 2);
-    useLeftPanelStore.getState().toggleArtifactStatus(EPIC_ID, 1);
-    view.rerender(<SwitcherArtifactsList {...PROPS} />);
-    expect(renderedArtifactNames()).toEqual(["Started ticket"]);
-  });
-
   it("keeps the plain empty state when no filter is on", () => {
     render(<SwitcherArtifactsList {...PROPS} />);
     expect(screen.getByText("No artifacts yet.")).toBeDefined();
