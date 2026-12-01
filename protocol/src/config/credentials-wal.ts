@@ -243,7 +243,8 @@ export async function recoverPending(args: {
   if (pending === null) return state;
 
   if (pending.op === "signOut") {
-    return completePendingSignOut(paths, pending);
+    await deleteCredentialsFile(paths.credentialsPath);
+    return finalizeSignOut(paths, pending.nextEpoch, pending.floorCandidate);
   }
 
   const raw = await readFileRaw(paths.credentialsPath);
@@ -271,36 +272,46 @@ export async function recoverPending(args: {
   // writer may have left a *different* valid file that the sidecar-blind host
   // would otherwise adopt, resurrecting the logged-out session. Restore absence,
   // carrying the floor above any stray file's mtime so a later sign-in outranks.
-  if (state.lastMutation === "signOut" && raw !== null) {
-    const strayFloor = await fileMtimeMsOrZero(paths.credentialsPath);
-    // Persist the deletion intent and floor before unlink. A retry must
-    // publish the sign-out generation even when the stray file is now gone.
-    const rollback: PendingRecord = {
-      op: "signOut",
-      nextEpoch: state.epoch,
-      targetDigest: null,
-      floorCandidate: Math.max(
-        state.mtimeFloorMs,
-        pending.floorCandidate,
-        strayFloor,
-      ),
-    };
-    await writeSidecarState(paths.metaPath, { ...state, pending: rollback });
-    return completePendingSignOut(paths, rollback);
+  if (state.lastMutation === "signOut") {
+    let floorCandidate = Math.max(state.mtimeFloorMs, pending.floorCandidate);
+    if (raw !== null) {
+      try {
+        floorCandidate = Math.max(
+          floorCandidate,
+          await fileMtimeMsOrZero(paths.credentialsPath),
+        );
+        await writeSidecarState(paths.metaPath, {
+          ...state,
+          pending: {
+            op: "signOut",
+            nextEpoch: state.epoch,
+            targetDigest: null,
+            floorCandidate,
+          },
+        });
+      } finally {
+        // The on-disk tombstone already requires absence, even if a full
+        // disk prevents saving the stray file's floor.
+        await deleteCredentialsFile(paths.credentialsPath);
+      }
+    }
+    // A missing file can mean a prior unlink succeeded while the intent write
+    // failed. The committed tombstone still owes publication before rollback.
+    return finalizeSignOut(paths, state.epoch, floorCandidate);
   }
   return finalize(paths.metaPath, { ...state, pending: null });
 }
 
-async function completePendingSignOut(
+async function finalizeSignOut(
   paths: CommitPaths,
-  pending: PendingRecord,
+  epoch: number,
+  mtimeFloorMs: number,
 ): Promise<SidecarState> {
-  await deleteCredentialsFile(paths.credentialsPath);
   await recordCredentialsSignOut(paths.credentialsPath);
   return finalize(paths.metaPath, {
-    epoch: pending.nextEpoch,
+    epoch,
     lastMutation: "signOut",
-    mtimeFloorMs: pending.floorCandidate,
+    mtimeFloorMs,
     pending: null,
   });
 }

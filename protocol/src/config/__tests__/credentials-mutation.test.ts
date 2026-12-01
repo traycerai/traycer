@@ -24,7 +24,7 @@ import {
   type RefreshResult,
 } from "../credentials-mutation";
 import { queryPidStartFingerprint } from "../credentials-lock";
-import { readCredentialsSignOutGeneration } from "../credentials-sign-out";
+import { credentialsSignOutGenerationPath } from "../credentials-sign-out";
 import { writeSidecarState } from "../credentials-wal";
 import { createCaseWorkDir, endCaseWorkDir } from "./credentials-run-root";
 
@@ -419,24 +419,35 @@ describe("credentials mutation store", () => {
   });
 
   describe("signIn / signOut", () => {
-    it("signOut advances its durable generation and a later signIn preserves it", async () => {
-      const store = makeStore(refreshStub(rotateOk).fn);
-      await seedSignedIn(store);
-      expect(await readCredentialsFile(credentialsPath)).toEqual(CREDS);
-      expect(readCredentialsSignOutGeneration(credentialsPath)).toBe(0);
-      const out = await store.signOut(null);
-      expect(out.outcome).toBe("deleted");
-      expect(await readCredentialsFile(credentialsPath)).toBeNull();
-      expect(readCredentialsSignOutGeneration(credentialsPath)).toBe(1);
-      const back = await store.signIn(
-        { ...CREDS, token: "tok-2" },
-        false,
-        null,
-      );
-      expect(back.outcome).toBe("applied");
-      expect((await readCredentialsFile(credentialsPath))?.token).toBe("tok-2");
-      expect(readCredentialsSignOutGeneration(credentialsPath)).toBe(1);
-    });
+    it.each([null, "{", "null"])(
+      "records sign-out and preserves the marker on sign-in (prior contents %j)",
+      async (priorContents) => {
+        const store = makeStore(refreshStub(rotateOk).fn);
+        await seedSignedIn(store);
+        const markerPath = credentialsSignOutGenerationPath(credentialsPath);
+        if (priorContents === null) {
+          expect(existsSync(markerPath)).toBe(false);
+        } else {
+          writeFileSync(markerPath, priorContents);
+        }
+
+        const out = await store.signOut(null);
+        const markerAfterSignOut = readFileSync(markerPath, "utf8");
+        const back = await store.signIn(
+          { ...CREDS, token: "tok-2" },
+          false,
+          null,
+        );
+
+        expect(back.outcome).toBe("applied");
+        expect(out.outcome).toBe("deleted");
+        expect((await readCredentialsFile(credentialsPath))?.token).toBe(
+          "tok-2",
+        );
+        expect(markerAfterSignOut).not.toBe(priorContents);
+        expect(readFileSync(markerPath, "utf8")).toBe(markerAfterSignOut);
+      },
+    );
 
     it("preserveRefreshTokenIfBlank carries over the on-disk refresh token read fresh under the lock", async () => {
       const store = makeStore(refreshStub(rotateOk).fn);
