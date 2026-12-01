@@ -828,15 +828,22 @@ export class DesktopStateService {
       admit(request.id, "write");
       const unit = this.writableRecord(request.id);
       requireRouteRecord(unit.route, request.value);
-      if (
-        this.recordHeld(unit) ||
-        unit.blocked ||
-        unit.current.revision !== request.baseRevision
-      ) {
+      if (this.recordHeld(unit) || unit.blocked) {
         return {
           requestId: request.requestId,
           saved: false,
           record: unit.current,
+        };
+      }
+      if (unit.current.revision !== request.baseRevision) {
+        return {
+          requestId: request.requestId,
+          saved: false,
+          record: unit.current,
+          ...(request.baseRevision >= this.clearRevision &&
+          request.baseRevision < unit.current.revision
+            ? { revisionConflict: true }
+            : {}),
         };
       }
       const path = this.pathOf(unit.stem);

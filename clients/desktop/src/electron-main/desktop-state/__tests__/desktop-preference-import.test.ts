@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   ACCOUNT_PREFERENCE_KEYS,
   DEVICE_PREFERENCE_KEYS,
@@ -19,6 +22,7 @@ import { isRecord } from "../../browser-view/guards";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
 import {
   DesktopStateService,
+  nodeDesktopStateFs,
   type DesktopStateClock,
   type DesktopStateFs,
   type DesktopStateLogger,
@@ -306,8 +310,16 @@ const SILENT_LOGGER: DesktopStateLogger = {
 };
 
 function createService(fs: MemoryFs, clock: FakeClock): DesktopStateService {
+  return createServiceAt(DIRECTORY, fs, clock);
+}
+
+function createServiceAt(
+  directory: string,
+  fs: DesktopStateFs,
+  clock: FakeClock,
+): DesktopStateService {
   return new DesktopStateService({
-    directory: DIRECTORY,
+    directory,
     routes: DESKTOP_STATE_ROUTES,
     fs,
     clock,
@@ -403,6 +415,7 @@ class SaveGate {
     const removed = this.waiting.splice(index, 1);
     const item = removed[0];
     if (item === undefined) throw new Error("no held save matches");
+    if (this.waiting.length === 0) this.armed = false;
     item.resume();
   }
 }
@@ -583,8 +596,7 @@ class ServiceBridge implements DesktopPreferenceBridge {
       baseRevision: request.baseRevision,
     });
     return {
-      requestId: result.requestId,
-      saved: result.saved,
+      ...result,
       record: toPreferenceRecord(result.record),
     };
   };
@@ -763,10 +775,17 @@ function seededLocalValues(): (string | null)[] {
 }
 
 async function fileBody(fs: MemoryFs, stem: string): Promise<unknown> {
-  const raw = await fs.readFile(`${DIRECTORY}/${stem}.json`);
+  return envelopeBody(fs, join(DIRECTORY, `${stem}.json`));
+}
+
+async function envelopeBody(
+  fs: DesktopStateFs,
+  path: string,
+): Promise<unknown> {
+  const raw = await fs.readFile(path);
   const parsed: unknown = JSON.parse(raw);
   if (!isRecord(parsed) || !("body" in parsed)) {
-    throw new Error(`${stem} envelope has no body`);
+    throw new Error(`${path} envelope has no body`);
   }
   return parsed.body;
 }
@@ -1635,6 +1654,109 @@ describe("desktop preference import", () => {
       expect(reopened.useThemeLibraryStore.getState()).toMatchObject({
         contrast: scenario === "cleared" ? 100 : 114,
         selected: { dark: scenario === "saved" ? THEME_ID : null },
+      });
+    },
+  );
+
+  it.each(["a sibling's theme save", "an accepted clear"] as const)(
+    "resolves held contrast in both mounted windows after %s",
+    async (scenario) => {
+      const directory = await mkdtemp(join(tmpdir(), "traycer-held-contrast-"));
+      onTestFinished(() => rm(directory, { recursive: true, force: true }));
+      const ledgerPath = join(directory, "import.json");
+      const themePath = join(directory, "theme-library.json");
+      let ledgerUnreadable = false;
+      const fs: DesktopStateFs = {
+        ...nodeDesktopStateFs,
+        readFile: (path) => {
+          if (ledgerUnreadable && path === ledgerPath)
+            return Promise.reject(eio(path));
+          return nodeDesktopStateFs.readFile(path);
+        },
+      };
+      const initial = createServiceAt(directory, fs, new FakeClock());
+      await openWindow(initial, new SaveGate());
+      const seed = await import("@/stores/settings/theme-library-store");
+      const originalSettings = await import("@/stores/settings/settings-store");
+      expect(
+        await seed.useThemeLibraryStore
+          .getState()
+          .setAppearancePreference({ contrast: 124, fontLigatures: false }),
+      ).toBe(true);
+      originalSettings.useSettingsStore.getState().setTheme("dark");
+      await initial.flush();
+
+      ledgerUnreadable = true;
+      const clock = new FakeClock();
+      const service = createServiceAt(directory, fs, clock);
+      const gate = new SaveGate();
+      vi.resetModules();
+      await openWindow(service, gate);
+      const first = await import("@/stores/settings/theme-library-store");
+      const settingsA = await import("@/stores/settings/settings-store");
+      vi.resetModules();
+      await openWindow(service, gate);
+      const second = await import("@/stores/settings/theme-library-store");
+      const settingsB = await import("@/stores/settings/settings-store");
+
+      expect(second.useThemeLibraryStore.getState().contrast).toBe(100);
+      const themeSave = first.useThemeLibraryStore
+        .getState()
+        .saveTheme(theme(THEME_ID));
+      const contrast = second.useThemeLibraryStore
+        .getState()
+        .setAppearancePreference({ contrast: 105 });
+      settingsB.useSettingsStore.getState().setQuoteReplyEnabled(false);
+      expect(contrastOf(await envelopeBody(fs, themePath))).toBe(124);
+
+      const bothSaving = gate.arm();
+      ledgerUnreadable = false;
+      clock.advance(1_000);
+      await bothSaving;
+      gate.release(true, THEME_ID);
+      expect(await themeSave).toBe(true);
+      if (scenario === "an accepted clear") {
+        await service.clear({ requestId: "clear-during-contrast-recovery" });
+      }
+      gate.release(false, THEME_ID);
+      expect(await contrast).toBe(scenario !== "an accepted clear");
+      if (scenario === "an accepted clear") {
+        for (const { useThemeLibraryStore } of [first, second]) {
+          expect(useThemeLibraryStore.getState()).toMatchObject({
+            contrast: 100,
+            themes: [],
+            error: null,
+          });
+        }
+        await expect(fs.readFile(themePath)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+        return;
+      }
+
+      for (const { useThemeLibraryStore } of [first, second]) {
+        expect(useThemeLibraryStore.getState()).toMatchObject({
+          contrast: 105,
+          fontLigatures: false,
+          selected: { dark: THEME_ID },
+          error: null,
+        });
+      }
+      for (const { useSettingsStore } of [settingsA, settingsB]) {
+        expect(useSettingsStore.getState()).toMatchObject({
+          theme: "dark",
+          quoteReplyEnabled: false,
+        });
+      }
+      expect(await envelopeBody(fs, themePath)).toMatchObject({
+        contrast: 105,
+        fontLigatures: false,
+        selected: { dark: THEME_ID },
+      });
+      expect(
+        await envelopeBody(fs, join(directory, "settings.json")),
+      ).toMatchObject({
+        state: { theme: "dark", quoteReplyEnabled: false },
       });
     },
   );

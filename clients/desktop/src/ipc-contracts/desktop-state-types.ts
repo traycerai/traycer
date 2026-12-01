@@ -282,6 +282,8 @@ export interface DesktopStateSaveConfirmedResult {
   readonly requestId: string;
   readonly saved: boolean;
   readonly record: DesktopStateRecord;
+  /** A newer record in the same clear lifetime can be used to retry an edit. */
+  readonly revisionConflict?: true;
 }
 
 export interface DesktopStateClearResult {

@@ -240,7 +240,12 @@ export interface DesktopPreferenceBridge {
     readonly admissionId: number | null;
     readonly value: PreferenceRecordValue;
     readonly baseRevision: number;
-  }): Promise<PreferenceWriteResult & { readonly saved: boolean }>;
+  }): Promise<
+    PreferenceWriteResult & {
+      readonly saved: boolean;
+      readonly revisionConflict?: true;
+    }
+  >;
   setClearTime(request: {
     readonly requestId: string;
     readonly id: PreferenceRecordId;
@@ -331,6 +336,11 @@ export interface PreferenceStorage {
    * answer, which updates it either way.
    */
   saveConfirmed(key: string, value: string): Promise<boolean>;
+  /** Distinguish a newer record from a refusal when replaying an edit. */
+  saveConfirmedWithConflict(
+    key: string,
+    value: string,
+  ): Promise<ConfirmedSaveStatus>;
   /**
    * Hear a change to `key` this window's copy did not already hold: another
    * window's write, or the main process's answer to a confirmed save.
@@ -354,6 +364,7 @@ export interface PreferenceStorage {
  * can never write a record back.
  */
 export type PreferenceNotice = "changed" | "reset";
+type ConfirmedSaveStatus = "saved" | "conflict" | "refused";
 
 interface PreferenceBackend {
   readonly getItem: (key: string) => string | null;
@@ -361,7 +372,10 @@ interface PreferenceBackend {
   readonly removeItem: (key: string) => void;
   readonly markSeen: (mark: PreferenceSeenMark) => void;
   readonly setClearTime: (time: PreferenceClearTime) => void;
-  readonly saveConfirmed: (key: string, value: string) => Promise<boolean>;
+  readonly saveConfirmed: (
+    key: string,
+    value: string,
+  ) => Promise<ConfirmedSaveStatus>;
   /** Also whether Local Storage's `storage` event reports another window's change to `key`. */
   readonly servesFromLocalStorage: (key: string) => boolean;
 }
@@ -395,9 +409,9 @@ const localStorageBackend: PreferenceBackend = {
   saveConfirmed: (key, value) => {
     try {
       window.localStorage.setItem(key, value);
-      return Promise.resolve(true);
+      return Promise.resolve("saved");
     } catch {
-      return Promise.resolve(false);
+      return Promise.resolve("refused");
     }
   },
   servesFromLocalStorage: () => true,
@@ -521,6 +535,12 @@ export const preferenceStorage: PreferenceStorage = {
     backend.setClearTime(time);
   },
   saveConfirmed: (key, value) => {
+    requireRouted(key);
+    return backend
+      .saveConfirmed(key, value)
+      .then((status) => status === "saved");
+  },
+  saveConfirmedWithConflict: (key, value) => {
     requireRouted(key);
     return backend.saveConfirmed(key, value);
   },
@@ -1130,13 +1150,17 @@ class DesktopPreferences implements PreferenceBackend {
     );
   };
 
-  saveConfirmed = (key: string, value: string): Promise<boolean> => {
-    if (this.resetting) return Promise.resolve(false);
+  saveConfirmed = (
+    key: string,
+    value: string,
+  ): Promise<ConfirmedSaveStatus> => {
+    if (this.resetting) return Promise.resolve("refused");
     if (this.localKeys.has(key))
       return localStorageBackend.saveConfirmed(key, value);
     const parsed = parseRecordValue(value);
-    if (parsed === null) return Promise.resolve(false);
+    if (parsed === null) return Promise.resolve("refused");
     const copy = this.copyOf(key);
+    const clearRevision = this.clearRevision;
     const requestId = newRequestId();
     copy.inFlight.add(requestId);
     return this.bridge
@@ -1153,7 +1177,10 @@ class DesktopPreferences implements PreferenceBackend {
           // A save a later record superseded (another window's write, or a
           // reset) is not what the record holds: answer as not saved.
           const latest = Math.max(copy.revision, copy.held?.revision ?? 0);
-          return result.saved && result.record.revision >= latest;
+          if (result.saved && result.record.revision >= latest) return "saved";
+          if (result.revisionConflict && clearRevision === this.clearRevision)
+            return "conflict";
+          return "refused";
         },
         (error: unknown) => {
           console.warn("[preferences] a confirmed save failed", {
@@ -1161,7 +1188,7 @@ class DesktopPreferences implements PreferenceBackend {
             error,
           });
           this.settle(key, copy, requestId, null);
-          return false;
+          return "refused";
         },
       );
   };
