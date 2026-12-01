@@ -370,6 +370,18 @@ describe("NativeDialogRelay", () => {
     expect(h.opened).toHaveLength(1);
   });
 
+  it("delivers an open Electron box's answer after the relay is disposed", () => {
+    const h = setup(1);
+    h.relay.install();
+    const answers = emitDialog(h, "confirm", "Still here?", undefined);
+    expect(h.builtinCalls).toHaveLength(1);
+
+    h.relay.dispose();
+    h.builtinCalls[0]?.answer(true, "");
+
+    expect(answers).toEqual([[true, ""]]);
+  });
+
   it("dismisses a dialog Electron's box shows when the page navigates, and ignores the box's late answer", () => {
     const h = setup(1);
     h.relay.install();

@@ -173,6 +173,8 @@ export class NativeDialogRelay {
   };
   private readonly onCancelDialogs = (): void => {
     if (this.closingElectronBox) return;
+    // Electron's boxes close unanswered too: the page waits for none of them.
+    this.passedThrough.clear();
     this.cancelAll();
   };
   private readonly onNavigationStarted = (...args: unknown[]): void => {
@@ -275,7 +277,10 @@ export class NativeDialogRelay {
     return true;
   }
 
-  /** The guest is gone: open dialogs end unanswered, and Electron's own listener is back. */
+  /**
+   * The guest is gone: open dialogs end unanswered, and Electron's own
+   * listener is back. A box Electron still shows answers its page.
+   */
   dispose(): void {
     this.cancelAll();
     this.engaged = false;
@@ -527,8 +532,6 @@ export class NativeDialogRelay {
 
   /** Chromium cancelled the page's dialogs: nobody answered them. */
   private cancelAll(): void {
-    // Electron's boxes close unanswered too: the page waits for none of them.
-    this.passedThrough.clear();
     for (const held of Array.from(this.held.values())) {
       this.held.delete(held.dialog.dialogId);
       this.clearTimer(held);
