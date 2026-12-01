@@ -199,8 +199,17 @@ export class PerWindowState {
     patch: PerWindowStatePatch,
   ): Promise<PerWindowStateUpdateAcknowledgement> {
     const current = this.get(windowId);
-    const landingDrafts =
-      patch.landingDraftEdits !== undefined
+    // A whole list names no clear, so once one is applied a list with drafts
+    // in it may be from before it and changes nothing; an empty one still
+    // empties the window.
+    const staleList =
+      patch.landingDraftEdits === undefined &&
+      "landingDrafts" in patch &&
+      this.landingClearRevision > 0 &&
+      (patch.landingDrafts ?? []).length > 0;
+    const landingDrafts = staleList
+      ? uniqueLandingDrafts(current.landingDrafts)
+      : patch.landingDraftEdits !== undefined
         ? this.applyLandingDraftEdits(
             windowId,
             current.landingDrafts,
@@ -214,7 +223,7 @@ export class PerWindowState {
             )
           : uniqueLandingDrafts(current.landingDrafts);
     const activeLandingDraftId =
-      "activeLandingDraftId" in patch
+      "activeLandingDraftId" in patch && !staleList
         ? (patch.activeLandingDraftId ?? null)
         : current.activeLandingDraftId;
     const lineageEdits = (patch.landingLineageEdits ?? []).filter((edit) =>
@@ -444,12 +453,6 @@ export class PerWindowState {
     drafts: readonly PerWindowLandingDraft[],
     current: PerWindowSnapshot,
   ): readonly PerWindowLandingDraft[] {
-    // A whole list names no clear, so once one is applied it only removes
-    // rows: any content it carries could be from before the clear.
-    if (this.landingClearRevision > 0) {
-      const listed = new Set(drafts.map((draft) => draft.id));
-      return current.landingDrafts.filter((draft) => listed.has(draft.id));
-    }
     const accepted = uniqueLandingDrafts(drafts).filter((draft) => {
       return this.ownsLandingIncarnation(
         windowId,

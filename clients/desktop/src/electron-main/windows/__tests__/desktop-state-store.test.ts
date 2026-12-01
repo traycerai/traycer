@@ -376,22 +376,41 @@ describe("landing drafts while the import ledger cannot be read", () => {
       expect(windows.get("window-a").landingDrafts).toEqual([]);
       await afterBatch(windows.update("window-a", { activeRoute: "/home" }));
       expect(await readFile(filePath, "utf8")).toContain('"held"');
+      // No generation can be given to a draft written now, so it is not
+      // answered until the ledger can say.
+      let answered = false;
+      const answer = windows
+        .update("window-a", {
+          landingDraftEdits: [
+            { kind: "create", draft: draft("fresh"), clearRevision: 0 },
+          ],
+        })
+        .then(() => {
+          answered = true;
+        });
+      await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS);
+      await store.flush();
+      await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS);
+      expect(await readFile(filePath, "utf8")).toContain('"fresh"');
+      expect(answered).toBe(false);
 
       const changed: string[] = [];
       windows.on("change", ({ windowId }) => changed.push(windowId));
-
       ledger.read({ generation: 3, cutoff });
-      expect(windows.get("window-a").landingDrafts).toEqual(
-        kept ? [draft("held")] : [],
+      expect(windows.get("window-a").landingDrafts.map(({ id }) => id)).toEqual(
+        kept ? ["fresh", "held"] : ["fresh"],
       );
       expect(changed).toEqual(kept ? ["window-a"] : []);
-      await store.flush();
+      await afterBatch(answer);
+
       const reopened = new DesktopStateStore({ filePath, logger });
       await reopened.load();
       reopened.bindClearFence(ledger);
-      expect(reopened.getWindowSnapshots()["window-a"]?.landingDrafts).toEqual(
-        kept ? [draft("held")] : [],
-      );
+      expect(
+        reopened
+          .getWindowSnapshots()
+          ["window-a"]?.landingDrafts.map(({ id }) => id),
+      ).toEqual(kept ? ["fresh", "held"] : ["fresh"]);
     },
   );
 });

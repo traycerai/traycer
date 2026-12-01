@@ -149,6 +149,11 @@ export class DesktopStateStore {
   private readonly landingLineageListeners = new Set<() => void>();
   private clearFence: LandingClearFence | null = null;
   private heldLanding: HeldLandingRows | null = null;
+  /**
+   * Answers the landing writes made while drafts are held, once a write the
+   * ledger stamped holds them.
+   */
+  private landingJudged: PromiseWithResolvers<void> | null = null;
   private readonly landingRestoreListeners = new Set<
     (windowIds: readonly string[]) => void
   >();
@@ -334,7 +339,7 @@ export class DesktopStateStore {
       windows: { ...this.payload.windows, [windowId]: snapshot },
     };
     this.unread?.windows.set(windowId, snapshot);
-    return this.scheduleWrite();
+    return this.answerWrite([snapshot]);
   }
 
   setWindowSnapshots(
@@ -361,7 +366,19 @@ export class DesktopStateStore {
     }
     if (publication !== null)
       this.owedPublications.set(publication.draftId, publication);
-    return this.scheduleWrite();
+    return this.answerWrite(Object.values(entries));
+  }
+
+  /**
+   * A landing draft written while the ledger cannot be read has no
+   * generation a later clear could be judged against, so it is answered
+   * only once a write the ledger stamped holds it.
+   */
+  private answerWrite(written: readonly PerWindowSnapshot[]): Promise<void> {
+    const pending = this.scheduleWrite();
+    const judged = this.landingJudged;
+    if (judged === null || !written.some(hasLandingRows)) return pending;
+    return pending.then(() => judged.promise);
   }
 
   deleteWindowSnapshot(windowId: string): void {
@@ -603,6 +620,7 @@ export class DesktopStateStore {
             activeLandingDraftId: snapshot.activeLandingDraftId,
           });
       }
+      this.landingJudged ??= Promise.withResolvers<void>();
       this.heldLanding = {
         generation: Math.min(
           generation,
@@ -621,7 +639,7 @@ export class DesktopStateStore {
     if (held === null || fence === null) return;
     this.heldLanding = null;
     if (held.generation < fence.cutoff) {
-      void this.scheduleWrite().catch(() => undefined);
+      this.settleHeldWrites();
       return;
     }
     const windows = { ...this.payload.windows };
@@ -643,12 +661,13 @@ export class DesktopStateStore {
       restored.push(windowId);
     }
     this.payload = { ...this.payload, windows };
-    void this.scheduleWrite().catch(() => undefined);
+    this.settleHeldWrites();
     for (const listener of this.landingRestoreListeners) listener(restored);
   }
 
   /** A clear the ledger holds removed every landing draft written before it. */
   private dropLandingRows(): void {
+    const wasHeld = this.heldLanding !== null;
     this.heldLanding = null;
     const windows = withoutLandingRows(this.payload.windows);
     if (this.unread !== null) {
@@ -657,9 +676,25 @@ export class DesktopStateStore {
           this.unread.windows.set(windowId, withoutLandingDrafts(snapshot));
       }
     }
-    if (windows === this.payload.windows) return;
-    this.payload = { ...this.payload, windows };
-    void this.scheduleWrite().catch(() => undefined);
+    const changed = windows !== this.payload.windows;
+    if (changed) this.payload = { ...this.payload, windows };
+    if (wasHeld) this.settleHeldWrites();
+    else if (changed) void this.scheduleWrite().catch(() => undefined);
+  }
+
+  /** The hold is over: what it kept waiting is answered by the next write that lands. */
+  private settleHeldWrites(): void {
+    const judged = this.landingJudged;
+    this.landingJudged = null;
+    const landed = this.scheduleWrite().catch(() => this.nextLandedWrite());
+    if (judged !== null) void landed.then(() => judged.resolve());
+  }
+
+  /** Answers once a later write, a retry included, is on disk. */
+  private nextLandedWrite(): Promise<void> {
+    const waiter = Promise.withResolvers<void>();
+    this.queued.push(waiter);
+    return waiter.promise.catch(() => this.nextLandedWrite());
   }
 
   /**

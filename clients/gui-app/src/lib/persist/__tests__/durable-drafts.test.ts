@@ -1268,13 +1268,33 @@ describe("Clear local app state", () => {
         },
       ],
     });
-    // So does a whole list from a window that predates the edits.
-    await windows.update("w2", { landingDrafts: [BEFORE_CLEAR] });
     expect(windows.get("w2").landingDrafts).toEqual([]);
+    // So does a whole list from a window that predates the edits, after the
+    // window started a draft: neither the old text nor the new draft moves.
+    const after = { ...BEFORE_CLEAR, id: "after-clear", settings: null };
+    await windows.update("w2", {
+      landingDraftEdits: [
+        {
+          kind: "create",
+          draft: after,
+          clearRevision:
+            windows.landingProjection("w2").landingClearRevision ?? 0,
+        },
+      ],
+      activeLandingDraftId: after.id,
+    });
+    await windows.update("w2", {
+      landingDrafts: [BEFORE_CLEAR],
+      activeLandingDraftId: BEFORE_CLEAR.id,
+    });
+    expect(windows.get("w2")).toMatchObject({
+      landingDrafts: [after],
+      activeLandingDraftId: after.id,
+    });
     await disk.flush();
 
     const reopened = await openWindowFile(main);
-    expect(reopened.windows.get("w2").landingDrafts).toEqual([]);
+    expect(reopened.windows.get("w2").landingDrafts).toEqual([after]);
   });
 
   it("brings no landing draft back after a crash before the clear's own write reached the window file", async () => {
