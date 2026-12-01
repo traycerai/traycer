@@ -221,6 +221,28 @@ describe("draft images IPC collection", () => {
     expect(await store.get(orphan)).not.toBeNull();
   });
 
+  it("keeps every candidate when a window registers between the last answer and the decision", async () => {
+    const a = addWindow("a");
+    registerDraftImagesIpc(bridge(), store);
+    const first = await put("first");
+    const second = await put("second");
+
+    const { done } = await collecting();
+    const { id } = a.prepares[0];
+    invoke(RunnerHostInvoke.draftImagesAnswer, fromMainFrame(a), {
+      id,
+      rooted: [],
+    });
+    // Registered before its renderer loads, and before the decision runs.
+    addWindow("b");
+    for (const listener of registryListeners) listener();
+    await done;
+
+    expect(await store.get(first)).not.toBeNull();
+    expect(await store.get(second)).not.toBeNull();
+    expect(settled).toEqual([{ id, collected: [] }]);
+  });
+
   it("abandons the pass when a window opens mid-pass", async () => {
     const a = addWindow("a");
     registerDraftImagesIpc(bridge(), store);

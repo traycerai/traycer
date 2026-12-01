@@ -360,7 +360,7 @@ describe("account records", () => {
     expect(valueOf(loaded, PINS_KEY)).toBeNull();
   });
 
-  it("unlinks a transient read-error account file but keeps writes blocked for the launch", async () => {
+  it("unlinks a transient read-error account file on retirement, and a later write starts a new record", async () => {
     const dir = requireDirectory();
     await seedAccountPicks(dir);
     const blockedPath = accountPath(dir, RUN_FILE, ACCOUNT_A);
@@ -368,19 +368,13 @@ describe("account records", () => {
 
     const fs = createTrackedFs(new FsControl());
     const readFile = fs.readFile;
-    const rename = fs.rename;
     let failRead = true;
-    let writesToBlockedFile = 0;
     fs.readFile = async (path) => {
       if (failRead && path === blockedPath) {
         failRead = false;
         throw transientIoError();
       }
       return readFile(path);
-    };
-    fs.rename = async (from, to) => {
-      if (to === blockedPath) writesToBlockedFile += 1;
-      return rename(from, to);
     };
     const { service } = startWithFs(dir, fs, DESKTOP_STATE_ROUTES);
     await service.load();
@@ -395,21 +389,25 @@ describe("account records", () => {
       },
     });
     expect(accepted).toBe(true);
-    const attemptedWrite = record("same-launch-write");
-    await service.setItem({
-      requestId: "write-after-retirement",
-      id: { key: RUN_KEY, accountId: ACCOUNT_A },
-      value: attemptedWrite,
-    });
     await service.flush();
-    expect(writesToBlockedFile).toBe(0);
-
-    failRead = false;
-    const fresh = await loadFreshAccount(dir);
-    expectAccountPicksAbsent(fresh);
     for (const route of accountRoutes) {
       expect(await fileExists(accountPath(dir, route.file, ACCOUNT_A))).toBe(
         false,
+      );
+    }
+
+    // The cutoff made the unread file moot: a write after it is a new record.
+    const written = record("same-launch-write");
+    await service.setItem({
+      requestId: "write-after-retirement",
+      id: { key: RUN_KEY, accountId: ACCOUNT_A },
+      value: written,
+    });
+    await service.flush();
+    const fresh = await loadFreshAccount(dir);
+    for (const route of accountRoutes) {
+      expect(valueOf(fresh, route.key)).toEqual(
+        route.key === RUN_KEY ? written : null,
       );
     }
   });
@@ -1810,6 +1808,7 @@ describe("account records", () => {
 
     const removedPromise = service.removeItem({
       requestId: "remove-pending",
+      clearRevision: 0,
       id: { key: RUN_KEY, accountId: ACCOUNT_A },
     });
     held.finish(null);

@@ -22,6 +22,7 @@ import type {
   DesktopStateSetPinsRequest,
   DesktopStateSetClearTimeRequest,
   DesktopStateMarkSeenRequest,
+  DesktopStateRemoveItemRequest,
   JsonValue,
 } from "../../../../../desktop/src/ipc-contracts/desktop-state-types";
 import type { DesktopAuthSessionSnapshot } from "../../../../../desktop/src/ipc-contracts/window-types";
@@ -365,13 +366,23 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
   removeItem(request: {
     readonly requestId: string;
     readonly id: { readonly key: string; readonly accountId: string | null };
+    readonly admissionId: number | null;
+    readonly clearRevision: number;
   }): Promise<{
     readonly requestId: string;
     readonly record: PreferenceRecord;
     readonly removeLocalStorage: true;
   }> {
+    if (!this.canWrite(request.id.accountId, request.admissionId)) {
+      return Promise.reject(new Error("window cannot write this admission"));
+    }
+    const serviceRequest: DesktopStateRemoveItemRequest = {
+      requestId: request.requestId,
+      id: request.id,
+      clearRevision: request.clearRevision,
+    };
     return this.deliver(
-      this.service.removeItem(request).then((result) => ({
+      this.service.removeItem(serviceRequest).then((result) => ({
         requestId: result.requestId,
         record: toPreferenceRecord(result.record),
         removeLocalStorage: true,
@@ -418,6 +429,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
     readonly version: number;
     readonly scopeKey: string;
     readonly clearedAt: number;
+    readonly clearRevision: number;
   }): Promise<{
     readonly requestId: string;
     readonly record: PreferenceRecord;
@@ -431,6 +443,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
       version: request.version,
       scopeKey: request.scopeKey,
       clearedAt: request.clearedAt,
+      clearRevision: request.clearRevision,
     };
     return this.deliver(
       this.service.setClearTime(serviceRequest).then((result) => ({
@@ -447,6 +460,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
     readonly version: number;
     readonly markKey: string;
     readonly seenAt: number;
+    readonly clearRevision: number;
   }): Promise<{
     readonly requestId: string;
     readonly record: PreferenceRecord;
@@ -460,6 +474,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
       version: request.version,
       markKey: request.markKey,
       seenAt: request.seenAt,
+      clearRevision: request.clearRevision,
     };
     return this.deliver(
       this.service.markSeen(serviceRequest).then((result) => ({
@@ -478,6 +493,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
       readonly surfaceKey: string;
       readonly hostId: string | null;
     }[];
+    readonly clearRevision: number;
   }): Promise<{
     readonly requestId: string;
     readonly record: PreferenceRecord;
@@ -490,6 +506,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
       id: request.id,
       version: request.version,
       changes: request.changes,
+      clearRevision: request.clearRevision,
     };
     return this.deliver(
       this.service.setPins(serviceRequest).then((result) => ({

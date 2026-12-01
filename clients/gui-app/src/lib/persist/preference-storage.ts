@@ -231,7 +231,10 @@ export interface DesktopPreferenceBridge {
   removeItem(request: {
     readonly requestId: string;
     readonly id: PreferenceRecordId;
-    readonly admissionId?: number;
+    /** The admission an account copy was installed under; `null` for a device record. */
+    readonly admissionId: number | null;
+    /** The clear this delete follows; one from before a later clear deletes nothing. */
+    readonly clearRevision: number;
   }): Promise<PreferenceWriteResult & { readonly removeLocalStorage: true }>;
   saveConfirmed(request: {
     readonly requestId: string;
@@ -254,6 +257,7 @@ export interface DesktopPreferenceBridge {
     readonly version: number;
     readonly scopeKey: string;
     readonly clearedAt: number;
+    readonly clearRevision: number;
   }): Promise<PreferenceWriteResult>;
   markSeen(request: {
     readonly requestId: string;
@@ -263,6 +267,7 @@ export interface DesktopPreferenceBridge {
     readonly version: number;
     readonly markKey: string;
     readonly seenAt: number;
+    readonly clearRevision: number;
   }): Promise<PreferenceWriteResult>;
   setPins(request: {
     readonly requestId: string;
@@ -271,6 +276,7 @@ export interface DesktopPreferenceBridge {
     readonly admissionId: number | null;
     readonly version: number;
     readonly changes: readonly PreferencePinChange[];
+    readonly clearRevision: number;
   }): Promise<PreferenceWriteResult>;
   admission(): Promise<PreferenceAdmission>;
   loadAccount(request: {
@@ -309,6 +315,11 @@ export interface PreferenceClearTime {
   readonly version: number;
   readonly scopeKey: string;
   readonly clearedAt: number;
+  /**
+   * `writeClearRevision()` when the action that minted the time began. A time
+   * from before a later clear is dropped.
+   */
+  readonly clearRevision: number;
 }
 
 /**
@@ -330,6 +341,11 @@ export interface PreferenceStorage {
   markSeen(mark: PreferenceSeenMark): void;
   /** Set one time in `state.clearedAtByScope`, without rewriting the others. */
   setClearTime(time: PreferenceClearTime): void;
+  /**
+   * The clear this window's writes follow. An action that writes when it
+   * finishes captures it when it starts, so a clear in between drops the write.
+   */
+  writeClearRevision(): number;
   /**
    * Save a whole record only if nothing changed it since this window's copy
    * was read, and answer whether it is saved. The copy is unchanged until the
@@ -372,6 +388,7 @@ interface PreferenceBackend {
   readonly removeItem: (key: string) => void;
   readonly markSeen: (mark: PreferenceSeenMark) => void;
   readonly setClearTime: (time: PreferenceClearTime) => void;
+  readonly writeClearRevision: () => number;
   readonly saveConfirmed: (
     key: string,
     value: string,
@@ -406,6 +423,8 @@ const localStorageBackend: PreferenceBackend = {
   setClearTime: (time) => {
     editLocalStorageRecord(time.key, (record) => withClearTime(record, time));
   },
+  // Local Storage is cleared in place, with no revision to follow.
+  writeClearRevision: () => 0,
   saveConfirmed: (key, value) => {
     try {
       window.localStorage.setItem(key, value);
@@ -534,6 +553,7 @@ export const preferenceStorage: PreferenceStorage = {
     requireRouted(time.key);
     backend.setClearTime(time);
   },
+  writeClearRevision: () => backend.writeClearRevision(),
   saveConfirmed: (key, value) => {
     requireRouted(key);
     return backend
@@ -1098,7 +1118,12 @@ class DesktopPreferences implements PreferenceBackend {
     copy.value = null;
     this.send(key, copy, (requestId) =>
       this.bridge
-        .removeItem({ requestId, id: deviceId(key) })
+        .removeItem({
+          requestId,
+          id: deviceId(key),
+          admissionId: null,
+          clearRevision: this.writeClearRevision(),
+        })
         .then((result) => result.record),
     );
   };
@@ -1121,6 +1146,7 @@ class DesktopPreferences implements PreferenceBackend {
           version: mark.version,
           markKey: mark.markKey,
           seenAt: mark.seenAt,
+          clearRevision: this.writeClearRevision(),
         })
         .then((result) => result.record),
     );
@@ -1132,6 +1158,9 @@ class DesktopPreferences implements PreferenceBackend {
       localStorageBackend.setClearTime(time);
       return;
     }
+    // The clear this time's action began before already removed what it
+    // cleared, and the record it would join was written after.
+    if (time.clearRevision < this.writeClearRevision()) return;
     const copy = this.copyOf(time.key);
     const next = withClearTime(parseCopy(copy), time);
     if (next === null) return;
@@ -1145,6 +1174,7 @@ class DesktopPreferences implements PreferenceBackend {
           version: time.version,
           scopeKey: time.scopeKey,
           clearedAt: time.clearedAt,
+          clearRevision: time.clearRevision,
         })
         .then((result) => result.record),
     );
@@ -1578,7 +1608,8 @@ class DesktopPreferences implements PreferenceBackend {
       : null;
   }
 
-  private writeClearRevision(): number {
+  /** The latest clear this window knows of, from its notice or its admission. */
+  writeClearRevision(): number {
     return Math.max(this.clearRevision, this.admission?.clearRevision ?? 0);
   }
 
@@ -1634,25 +1665,27 @@ class DesktopPreferences implements PreferenceBackend {
   removeAccountItem(name: AccountName): void {
     // Gone from Local Storage before anything is sent, whatever main answers.
     removeFromLocalStorage(name.name);
-    if (name.bucket === ANONYMOUS_BUCKET) return;
+    // Another account's file is only ever deleted by its retirement, which
+    // the main process owns: an outside switch keeps the old account's picks.
+    if (
+      name.bucket === ANONYMOUS_BUCKET ||
+      this.owner.accountId !== name.bucket
+    )
+      return;
     const admissionId = this.writableUnder(name);
-    if (this.owner.accountId === name.bucket && admissionId === null) {
+    if (admissionId === null) {
       this.holdAccountEdit(() => this.removeAccountItem(name));
       return;
     }
-    let copy: PreferenceCopy;
-    if (this.owner.accountId === name.bucket) {
-      copy = this.copyOf(name.name);
-      copy.value = null;
-    } else {
-      copy = newCopy(null, 0);
-    }
+    const copy = this.copyOf(name.name);
+    copy.value = null;
     this.send(name.name, copy, (requestId) =>
       this.bridge
         .removeItem({
           requestId,
           id: accountIdOf(name),
-          ...(admissionId === null ? {} : { admissionId }),
+          admissionId,
+          clearRevision: this.writeClearRevision(),
         })
         .then((result) => result.record),
     );
@@ -1680,6 +1713,7 @@ class DesktopPreferences implements PreferenceBackend {
           admissionId,
           version: pins.version,
           changes: pins.changes,
+          clearRevision: this.writeClearRevision(),
         })
         .then((result) => result.record),
     );
@@ -1880,7 +1914,7 @@ export async function openDesktopPreferences(
     // Account records live only in the main process on the desktop: without
     // it they run in memory for this window, never from Local Storage, and
     // follow its admissions like any window.
-    const opened = memoryAccountPreferences(bridge);
+    const opened = memoryAccountPreferences();
     receiveChange = (change) => {
       if (change.kind === "cleared") opened.hearClear(change.revision);
     };
@@ -1991,12 +2025,9 @@ interface MemoryAccountPreferences {
  * The window's account's stores run in memory and never install. Like an
  * opened window's, what they hold goes, and the stores reset, whenever the
  * window's account or the admission both sides agree on changes; nothing is
- * persisted either way. A delete still removes the Local Storage copy and is
- * sent to the main process.
+ * persisted either way. A delete still removes the Local Storage copy.
  */
-function memoryAccountPreferences(
-  bridge: DesktopPreferenceBridge,
-): MemoryAccountPreferences {
+function memoryAccountPreferences(): MemoryAccountPreferences {
   let target: AccountPreferenceTarget | null = null;
   let admission: PreferenceAdmission | null = null;
   let owner = nextAccountCopiesOwner(null, null, null, null);
@@ -2039,15 +2070,12 @@ function memoryAccountPreferences(
         values.set(name.name, value);
       }
     },
+    // An account's file is only ever deleted by its retirement, which the
+    // main process owns, or under the admission this fallback never holds.
     removeItem: (name) => {
       removeFromLocalStorage(name.name);
       if (name.bucket === ANONYMOUS_BUCKET) return;
       values.delete(name.name);
-      bridge
-        .removeItem({ requestId: newRequestId(), id: accountIdOf(name) })
-        .catch(() => {
-          console.warn("[preferences] a write failed", { key: name.key });
-        });
     },
     setPins: (name, pins) => {
       if (name.bucket === ANONYMOUS_BUCKET) {

@@ -1,3 +1,4 @@
+import type { DraftImagePollAnswer } from "./draft-image-store";
 import type {
   DraftImagePrepare,
   DraftImagePrepareReply,
@@ -40,6 +41,8 @@ interface OpenPoll {
 export class DraftImageRootPolls {
   private readonly ports: DraftImageRootPollPorts;
   private nextId = 1;
+  /** Bumped by every change to the windows or their documents. */
+  private generation = 0;
   private current: OpenPoll | null = null;
 
   constructor(ports: DraftImageRootPollPorts) {
@@ -52,7 +55,7 @@ export class DraftImageRootPolls {
    */
   open(candidates: ReadonlySet<string>): {
     readonly id: number;
-    readonly result: Promise<ReadonlySet<string> | null>;
+    readonly result: Promise<DraftImagePollAnswer | null>;
   } {
     // One pass at a time: the store refuses a second collection first.
     this.abandon();
@@ -60,7 +63,9 @@ export class DraftImageRootPolls {
     this.nextId += 1;
     const windows = this.ports.windows();
     if (windows.length === 0) return { id, result: Promise.resolve(null) };
-    const result = new Promise<ReadonlySet<string> | null>((resolve) => {
+    const generation = this.generation;
+    const stillCurrent = (): boolean => this.generation === generation;
+    const result = new Promise<DraftImagePollAnswer | null>((resolve) => {
       const timer = this.ports.schedule(this.ports.timeoutMs, () => {
         this.abandon();
       });
@@ -71,7 +76,7 @@ export class DraftImageRootPolls {
         finish: (rooted) => {
           timer.cancel();
           if (this.current === poll) this.current = null;
-          resolve(rooted);
+          resolve(rooted === null ? null : { rooted, current: stillCurrent });
         },
       };
       this.current = poll;
@@ -106,6 +111,7 @@ export class DraftImageRootPolls {
    * crashed or was destroyed.
    */
   windowsChanged(): void {
+    this.generation += 1;
     this.abandon();
   }
 

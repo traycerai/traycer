@@ -1,5 +1,5 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { mkdir, readFile, rename, unlink } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { config } from "../../config";
 import type {
@@ -11,9 +11,14 @@ import {
   parseJsonValue,
   parseLandingDrafts,
 } from "../../ipc-contracts/window-state-parsers";
+import { syncDirectory, writeFileDurably } from "../app/durable-file-write";
 import { environmentSubdir } from "../host/host-paths";
 
 const DESKTOP_STATE_VERSION = 2;
+/** A failed write is tried again after these delays; the last one repeats. */
+const RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 30_000];
+/** Changes within one batch share one write: at most ten writes a second. */
+const WRITE_BATCH_MS = 100;
 
 interface DesktopStateStoreLogger {
   warn(message: string, meta: unknown): void;
@@ -48,6 +53,21 @@ interface DesktopStatePayload {
   readonly ownership: readonly OwnershipEntry[];
 }
 
+/**
+ * What this launch changed while the file could not be read: written over
+ * the file's own windows once a read succeeds, never in place of them.
+ */
+interface UnreadChanges {
+  readonly windows: Map<string, PerWindowSnapshot | null>;
+  ownership: boolean;
+}
+
+type FileRead =
+  | { readonly kind: "payload"; readonly payload: DesktopStatePayload }
+  | { readonly kind: "missing" }
+  | { readonly kind: "unparsable" }
+  | { readonly kind: "error"; readonly error: unknown };
+
 export function resolveDesktopStateFilePath(): string {
   // Environment-scoped: each environment keeps its own set of open windows/tabs
   // so a staging/dev window never auto-restores a tab opened in another
@@ -61,6 +81,14 @@ export function resolveDesktopStateFilePath(): string {
   return join(base, "desktop-windows.json");
 }
 
+/**
+ * The windows and tabs to restore, in one file. Each change is acknowledged
+ * once a write that holds it is on disk (temp file fsynced, renamed, folder
+ * fsynced). Changes that arrive while a write is running share the next one;
+ * a failed write rejects the changes it carried and is retried until one
+ * lands. A file that cannot be read is never written over with an empty
+ * payload: its windows wait on disk until a later read merges them.
+ */
 export class DesktopStateStore {
   private readonly filePath: string;
   private readonly logger: DesktopStateStoreLogger;
@@ -69,9 +97,17 @@ export class DesktopStateStore {
     windows: {},
     ownership: [],
   };
-  private writeChain: Promise<void> = Promise.resolve();
-  private loadOutcome: "pending" | "loaded" | "failed" = "pending";
-  private latestWrite: Promise<void> = Promise.resolve();
+  /** Set while the file on disk holds windows this process could not read. */
+  private unread: UnreadChanges | null = null;
+  /** Whether the windows served are the file's; see `loadedAuthoritatively`. */
+  private authoritative = false;
+  private dirty = false;
+  private queued: Array<PromiseWithResolvers<void>> = [];
+  private inFlight: Promise<void> | null = null;
+  private batchTimer: NodeJS.Timeout | null = null;
+  private retryTimer: NodeJS.Timeout | null = null;
+  private retryAttempt = 0;
+  private tmpCounter = 0;
 
   constructor(options: DesktopStateStoreOptions) {
     this.filePath = options.filePath;
@@ -79,41 +115,36 @@ export class DesktopStateStore {
   }
 
   async load(): Promise<void> {
-    let raw: string;
-    try {
-      raw = await readFile(this.filePath, "utf8");
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-        this.loadOutcome = "loaded";
-        return;
-      }
-      this.loadOutcome = "failed";
-      this.logger.error("[desktop-state] failed to read state file", { err });
-      return;
+    const read = await this.readFileState();
+    switch (read.kind) {
+      case "payload":
+        this.payload = read.payload;
+        this.authoritative = true;
+        break;
+      case "missing":
+        this.authoritative = true;
+        break;
+      case "unparsable":
+        if (!(await this.setAside())) this.unread = emptyUnreadChanges();
+        break;
+      case "error":
+        this.logger.error(
+          "[desktop-state] could not read the state file; keeping it until it can be read",
+          { err: read.error },
+        );
+        this.unread = emptyUnreadChanges();
+        break;
     }
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch (err) {
-      this.loadOutcome = "failed";
-      this.logger.warn("[desktop-state] JSON parse failed; using empty state", {
-        err,
-      });
-      return;
-    }
-
-    this.payload = parseDesktopStatePayload(parsed);
-    this.loadOutcome = "loaded";
   }
 
   /**
    * Whether the window snapshots this store serves are the file's: `false`
-   * before `load` finishes and after a read or parse that failed, when the
-   * store serves an empty payload in their place.
+   * before `load` finishes, while a file that could not be read waits for a
+   * reread, and for the rest of a launch that set an unparsable file aside
+   * and serves no windows in its place.
    */
   loadedAuthoritatively(): boolean {
-    return this.loadOutcome === "loaded";
+    return this.authoritative;
   }
 
   getWindowSnapshots(): Readonly<Record<string, PerWindowSnapshot>> {
@@ -179,6 +210,7 @@ export class DesktopStateStore {
       ...this.payload,
       windows: { ...this.payload.windows, [windowId]: snapshot },
     };
+    this.unread?.windows.set(windowId, snapshot);
     return this.scheduleWrite();
   }
 
@@ -188,61 +220,226 @@ export class DesktopStateStore {
     };
     delete windows[windowId];
     this.payload = { ...this.payload, windows };
+    this.unread?.windows.set(windowId, null);
     void this.scheduleWrite().catch(() => undefined);
   }
 
   setOwnershipEntries(entries: readonly OwnershipEntry[]): void {
     this.payload = { ...this.payload, ownership: entries };
+    if (this.unread !== null) this.unread.ownership = true;
     void this.scheduleWrite().catch(() => undefined);
   }
 
+  /** Write every change now. Rejects when the last of them is not on disk. */
   async flush(): Promise<void> {
-    await this.latestWrite;
+    while (this.inFlight !== null) {
+      await this.inFlight;
+    }
+    if (!this.dirty) return;
+    const waiter = Promise.withResolvers<void>();
+    this.queued.push(waiter);
+    this.startWrite();
+    await waiter.promise;
   }
 
+  /** Answer once a write that holds every change so far is on disk. */
   private scheduleWrite(): Promise<void> {
-    const write = this.writeChain.then(() => this.persistWithRetry());
-    // A failed acknowledgement must reject its caller, but it must not poison
-    // later writes. The recovery chain is private; `write` remains the exact
-    // durable result returned to the renderer that authored this revision.
-    this.writeChain = write.catch(() => undefined);
-    this.latestWrite = write;
-    return write;
+    this.dirty = true;
+    const waiter = Promise.withResolvers<void>();
+    this.queued.push(waiter);
+    this.startBatch();
+    return waiter.promise;
   }
 
-  // Persist policy: one immediate retry, then propagate the terminal failure.
-  // The renderer's layout acknowledgement is a move barrier, so it can only
-  // resolve after a durable write. The private write chain above still recovers
-  // for a later healthy write.
-  private async persistWithRetry(): Promise<void> {
-    try {
-      await this.persist();
-      return;
-    } catch (err) {
-      this.logger.warn("[desktop-state] persist failed - retrying once", {
-        err,
-      });
+  private startBatch(): void {
+    if (this.inFlight !== null || this.batchTimer !== null) return;
+    this.batchTimer = setTimeout(() => {
+      this.batchTimer = null;
+      this.startWrite();
+    }, WRITE_BATCH_MS);
+  }
+
+  private startWrite(): void {
+    if (this.inFlight !== null || !this.dirty) return;
+    if (this.batchTimer !== null) {
+      clearTimeout(this.batchTimer);
+      this.batchTimer = null;
     }
-    try {
-      await this.persist();
-    } catch (err) {
-      this.logger.error("[desktop-state] persist retry failed", {
-        err,
-        filePath: this.filePath,
-      });
-      throw err;
-    }
+    this.cancelRetry();
+    const waiters = this.queued.splice(0);
+    this.dirty = false;
+    this.inFlight = this.persist().then(
+      () => {
+        this.retryAttempt = 0;
+        for (const waiter of waiters) waiter.resolve();
+      },
+      (err: unknown) => {
+        this.dirty = true;
+        if (this.retryAttempt === 0) {
+          this.logger.error(
+            "[desktop-state] could not save the state file; will retry",
+            {
+              err,
+              filePath: this.filePath,
+            },
+          );
+        }
+        this.scheduleRetry();
+        for (const waiter of waiters) waiter.reject(err);
+      },
+    );
+    void this.inFlight.finally(() => {
+      this.inFlight = null;
+      if (this.queued.length > 0) this.startBatch();
+    });
+  }
+
+  private scheduleRetry(): void {
+    if (this.retryTimer !== null) return;
+    const delay =
+      RETRY_DELAYS_MS[
+        Math.min(this.retryAttempt, RETRY_DELAYS_MS.length - 1)
+      ] ?? 1_000;
+    this.retryAttempt += 1;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      this.startWrite();
+    }, delay);
+  }
+
+  private cancelRetry(): void {
+    if (this.retryTimer === null) return;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = null;
   }
 
   private async persist(): Promise<void> {
-    await mkdir(dirname(this.filePath), { recursive: true });
-    const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(tmp, JSON.stringify(this.payload, null, 2), {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-    await rename(tmp, this.filePath);
+    if (this.unread !== null) await this.mergeUnreadFile(this.unread);
+    const directory = dirname(this.filePath);
+    await mkdir(directory, { recursive: true });
+    this.tmpCounter += 1;
+    const tmp = `${this.filePath}.${process.pid}.${this.tmpCounter}.tmp`;
+    try {
+      await writeFileDurably(tmp, JSON.stringify(this.payload, null, 2), 0o600);
+      await rename(tmp, this.filePath);
+    } catch (err) {
+      await unlink(tmp).catch(() => undefined);
+      throw err;
+    }
+    await syncDirectory(directory);
   }
+
+  /**
+   * Read the file a launch could not, and put this launch's changes over its
+   * windows. A read that fails again fails the write: the file keeps them.
+   */
+  private async mergeUnreadFile(changes: UnreadChanges): Promise<void> {
+    const read = await this.readFileState();
+    let disk: DesktopStatePayload;
+    let authoritative = true;
+    switch (read.kind) {
+      case "payload":
+        disk = read.payload;
+        break;
+      case "missing":
+        disk = { version: DESKTOP_STATE_VERSION, windows: {}, ownership: [] };
+        break;
+      case "unparsable":
+        if (!(await this.setAside())) {
+          throw new Error(
+            "the state file is unreadable and could not be set aside",
+          );
+        }
+        disk = { version: DESKTOP_STATE_VERSION, windows: {}, ownership: [] };
+        authoritative = false;
+        break;
+      case "error":
+        throw read.error;
+    }
+    const windows: Record<string, PerWindowSnapshot> = { ...disk.windows };
+    for (const [windowId, snapshot] of changes.windows) {
+      if (snapshot === null) {
+        delete windows[windowId];
+      } else {
+        windows[windowId] = snapshot;
+      }
+    }
+    const ownership = changes.ownership
+      ? [
+          ...this.payload.ownership,
+          ...disk.ownership.filter(
+            (entry) =>
+              !changes.windows.has(entry.windowId) &&
+              !this.payload.ownership.some((own) => own.tabId === entry.tabId),
+          ),
+        ]
+      : disk.ownership;
+    this.payload = { version: DESKTOP_STATE_VERSION, windows, ownership };
+    this.unread = null;
+    this.authoritative = authoritative;
+    this.logger.warn(
+      "[desktop-state] read the state file again and kept its windows",
+      {
+        filePath: this.filePath,
+      },
+    );
+  }
+
+  private async readFileState(): Promise<FileRead> {
+    let raw: string;
+    try {
+      raw = await readFile(this.filePath, "utf8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        return { kind: "missing" };
+      }
+      return { kind: "error", error: err };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return { kind: "unparsable" };
+    }
+    if (
+      parsed === null ||
+      typeof parsed !== "object" ||
+      Array.isArray(parsed)
+    ) {
+      return { kind: "unparsable" };
+    }
+    return { kind: "payload", payload: parseDesktopStatePayload(parsed) };
+  }
+
+  /** Rename an unparsable file aside, so the empty payload owns the name. */
+  private async setAside(): Promise<boolean> {
+    const aside = join(
+      dirname(this.filePath),
+      `${basename(this.filePath, ".json")}.unreadable-${Date.now()}.json`,
+    );
+    try {
+      await rename(this.filePath, aside);
+    } catch (err) {
+      this.logger.error(
+        "[desktop-state] could not set the unreadable state file aside",
+        {
+          err,
+        },
+      );
+      return false;
+    }
+    this.logger.warn(
+      "[desktop-state] state file was unreadable and was set aside",
+      {
+        aside,
+      },
+    );
+    return true;
+  }
+}
+
+function emptyUnreadChanges(): UnreadChanges {
+  return { windows: new Map(), ownership: false };
 }
 
 function parseDesktopStatePayload(value: unknown): DesktopStatePayload {
