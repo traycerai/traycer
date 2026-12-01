@@ -646,8 +646,9 @@ describe("a chat while it is moving into the chat record plane", () => {
       advanceTimers: vi.advanceTimersByTimeAsync,
     });
     mountTree(rootChats(1));
-    if (session === null) throw new Error("expected an open chat session");
-    act(() => applyPendingChatRecord(session, "c0"));
+    const opened = session;
+    if (opened === null) throw new Error("expected an open chat session");
+    act(() => applyPendingChatRecord(opened, "c0"));
 
     const row = screen.getByTestId("epic-sidebar-pending-move-c0");
     expect(within(row).getByText("Title c0")).toBeTruthy();
@@ -673,8 +674,9 @@ describe("a chat while it is moving into the chat record plane", () => {
 
   it("ignores click, double-click, Enter, context menu and offers no menu", async () => {
     mountTree(rootChats(1));
-    if (session === null) throw new Error("expected an open chat session");
-    act(() => applyPendingChatRecord(session, "c0"));
+    const opened = session;
+    if (opened === null) throw new Error("expected an open chat session");
+    act(() => applyPendingChatRecord(opened, "c0"));
     const row = screen.getByTestId("epic-sidebar-pending-move-c0");
     const user = userEvent.setup();
 
@@ -692,16 +694,17 @@ describe("a chat while it is moving into the chat record plane", () => {
   });
 
   it("keeps the pending chat row when a terminal-agent row has the same id", () => {
-    session = openChatSession(rootChats(1));
+    const opened = openChatSession(rootChats(1));
+    session = opened;
     act(() => {
-      applyPendingChatRecord(session, "c0");
-      session.store
+      applyPendingChatRecord(opened, "c0");
+      opened.store
         .getState()
         .applyTuiAgentRecords([terminalAgentRecord("c0")], null);
     });
-    renderChatTree(session);
+    renderChatTree(opened);
 
-    expect(session.store.getState().tree.nodeById.c0.type).toBe("chat");
+    expect(opened.store.getState().tree.nodeById.c0.type).toBe("chat");
     expect(screen.getByTestId("epic-sidebar-pending-move-c0")).toBeTruthy();
     expect(screen.queryByTestId("epic-sidebar-item-c0")).toBeNull();
   });

@@ -565,6 +565,7 @@ function createDirtyEpicHandle(
     chatRecords: EMPTY_CHATS_SLICE,
     chatRecordHeads: {},
     chatRecordStarters: {},
+    chatRecordInitialPermissionModes: {},
     evictedChatIds: new Set(),
     chatRecordListAuthoritative: true,
     chatRecordListFailed: false,

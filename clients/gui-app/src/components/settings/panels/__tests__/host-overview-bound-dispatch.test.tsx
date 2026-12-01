@@ -2322,7 +2322,9 @@ describe("update dispatch onError — outcome class decides the latch and the to
 
   type UpdateCall = {
     readonly method:
-      "host.update.install" | "host.update.activate" | "host.update.continue";
+      | "host.update.install"
+      | "host.update.activate"
+      | "host.update.continue";
     readonly negotiated: readonly string[];
     readonly hostVersion: string;
     readonly installation: HostGetInstallationInfoResponseV11 | undefined;
