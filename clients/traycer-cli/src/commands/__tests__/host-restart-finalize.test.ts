@@ -2200,7 +2200,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
         .digest("hex"),
     );
     expect(script).toContain(
-      "('traycer-cli-' + $PID + '-' + [Guid]::NewGuid())",
+      "Join-Path (Split-Path -Parent $MarkerPath) (\".x-$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 24))\")",
     );
     expect(script).toContain(
       "$invokeBinary = Join-Path $invokeDir 'traycer.exe'",

@@ -1034,6 +1034,47 @@ describe("scheduleFinalizationHelper", () => {
     expect(guardEndIdx).toBeGreaterThan(armWriteIdx);
   });
 
+  it("keeps the rendered Windows receipt scratch beside a longest-usable receipt path", async () => {
+    const { newCliPostFinalizeReceiptPath } = await import("../../store/paths");
+    const initialReceiptPath = newCliPostFinalizeReceiptPath("production");
+    const homeSuffixLength = initialReceiptPath.length - workHome.length;
+    // MAX_PATH includes the terminal NUL, leaving 259 characters for the path.
+    const targetHomeLength = 259 - homeSuffixLength;
+    let home = workHome;
+    while (home.length + 1 + 100 < targetHomeLength) {
+      home = join(home, "a".repeat(100));
+    }
+    const remainder = targetHomeLength - home.length - 1;
+    if (remainder > 0) home = join(home, "b".repeat(remainder));
+    osHome.current = home;
+
+    const harness = makeHarness({
+      sentinel: "4321",
+      exited: Promise.resolve(LAUNCHER_OK),
+    });
+    const { scheduleFinalizationHelper } = await import("../finalize-helper");
+    const result = await scheduleFinalizationHelper({
+      ...BASE_OPTIONS,
+      platform: "win32",
+      spawnImpl: harness.spawnImpl,
+      writeImpl: harness.writeImpl,
+      armWait: fakeArmWait(10_000).deps,
+    });
+
+    expect(result.status).toBe("armed");
+    expect(result.markerPath).toHaveLength(259);
+    const text = harness.writeCalls[0]?.body ?? "";
+    expect(text).toContain(
+      "$name = \".r-$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 24))\"",
+    );
+    expect(text).toContain(
+      "$scratch = [IO.Path]::Combine([IO.Path]::GetDirectoryName($Destination), $name)",
+    );
+    expect(dirname(result.markerPath).length + 1 + 38).toBeLessThanOrEqual(
+      result.markerPath.length,
+    );
+  });
+
   it("carries a script path with an apostrophe and non-ASCII characters through the encoded launcher unchanged", async () => {
     const oddDir = join(workHome, "O'Brien-Zoë-日本");
     mkdirSync(oddDir, { recursive: true });
@@ -1483,8 +1524,17 @@ describe("reconcilePostFinalizeMarker", () => {
     const receipt = newCliPostFinalizeReceiptPath(environment);
     const parent = dirname(receipt);
     const deadPid = 2147483647;
-    const deadScratch = `${receipt}.writing-${deadPid}-abc123`;
-    const activeScratch = `${receipt}.writing-${process.pid}-abc123`;
+    const deadPidHex = deadPid.toString(16).padStart(8, "0");
+    const activePidHex = process.pid.toString(16).padStart(8, "0");
+    const deadWindowsScratch = join(parent, `.r-${deadPid}-${"a".repeat(24)}`);
+    const activeWindowsScratch = join(
+      parent,
+      `.r-${process.pid}-${"b".repeat(24)}`,
+    );
+    const deadNodeScratch = join(parent, `.r${deadPidHex}AbC_-123`);
+    const activeNodeScratch = join(parent, `.r${activePidHex}DeF_-456`);
+    const deadPosixScratch = join(parent, `.r${deadPidHex}abc123`);
+    const activePosixScratch = join(parent, `.r${activePidHex}def456`);
     const abandonedClaim = join(parent, ".post-finalize-legacy-abc123");
     const deadCommit = join(
       tmpdir(),
@@ -1494,15 +1544,19 @@ describe("reconcilePostFinalizeMarker", () => {
       tmpdir(),
       "traycer-cli-finalize-production-42-12-ab1235.committed",
     );
-    const copiedRunner = join(
-      parent,
-      `traycer-cli-${deadPid}-00000000-0000-0000-0000-000000000001`,
-    );
-    mkdirSync(copiedRunner, { recursive: true });
+    const deadRunner = join(parent, `.x-${deadPid}-${"c".repeat(24)}`);
+    const activeRunner = join(parent, `.x-${process.pid}-${"d".repeat(24)}`);
+    mkdirSync(deadRunner, { recursive: true });
+    mkdirSync(activeRunner, { recursive: true });
     mkdirSync(abandonedClaim);
-    writeFileSync(join(copiedRunner, "traycer.exe"), "private runner");
-    writeFileSync(deadScratch, "interrupted writer");
-    writeFileSync(activeScratch, "in-flight writer");
+    writeFileSync(join(deadRunner, "traycer.exe"), "retired private runner");
+    writeFileSync(join(activeRunner, "traycer.exe"), "live private runner");
+    writeFileSync(deadWindowsScratch, "interrupted Windows writer");
+    writeFileSync(activeWindowsScratch, "in-flight Windows writer");
+    writeFileSync(deadNodeScratch, "interrupted Node writer");
+    writeFileSync(activeNodeScratch, "in-flight Node writer");
+    writeFileSync(deadPosixScratch, "interrupted POSIX writer");
+    writeFileSync(activePosixScratch, "in-flight POSIX writer");
     if (process.platform === "win32") {
       writeFileSync(deadCommit, String(deadPid));
       writeFileSync(activeCommit, String(process.pid));
@@ -1511,14 +1565,30 @@ describe("reconcilePostFinalizeMarker", () => {
     await expect(readPostFinalizeMarker({ environment })).resolves.toEqual({
       status: "absent",
     });
-    expect(existsSync(deadScratch)).toBe(true);
+    expect(existsSync(deadWindowsScratch)).toBe(true);
+    expect(existsSync(deadNodeScratch)).toBe(true);
+    expect(existsSync(deadPosixScratch)).toBe(true);
     await expect(reconcilePostFinalizeMarker({ environment })).resolves.toEqual(
       { status: "no-marker" },
     );
-    expect(existsSync(deadScratch)).toBe(false);
-    expect(existsSync(copiedRunner)).toBe(false);
+    expect(existsSync(deadWindowsScratch)).toBe(false);
+    expect(existsSync(deadNodeScratch)).toBe(false);
+    expect(existsSync(deadPosixScratch)).toBe(false);
+    expect(existsSync(deadRunner)).toBe(false);
     expect(existsSync(abandonedClaim)).toBe(false);
-    expect(readFileSync(activeScratch, "utf8")).toBe("in-flight writer");
+    expect(readFileSync(activeWindowsScratch, "utf8")).toBe(
+      "in-flight Windows writer",
+    );
+    expect(readFileSync(activeNodeScratch, "utf8")).toBe(
+      "in-flight Node writer",
+    );
+    expect(readFileSync(activePosixScratch, "utf8")).toBe(
+      "in-flight POSIX writer",
+    );
+    expect(readFileSync(join(activeRunner, "traycer.exe"), "utf8")).toBe(
+      "live private runner",
+    );
+    expect(existsSync(activeRunner)).toBe(true);
     if (process.platform === "win32") {
       expect(existsSync(deadCommit)).toBe(false);
       expect(readFileSync(activeCommit, "utf8")).toBe(String(process.pid));

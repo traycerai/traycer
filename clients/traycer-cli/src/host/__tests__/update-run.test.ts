@@ -390,6 +390,12 @@ vi.mock("../pid-metadata", () => ({
   readHostPidMetadata: mocks.readHostPidMetadata,
   readHostPidMetadataEvidence: mocks.readHostPidMetadataEvidence,
 }));
+vi.mock("../cgroup-relocation", () => ({
+  acknowledgeRelocationEntry: () => undefined,
+  relocateOutOfHostCgroupIfNeeded: async () => ({
+    kind: "not-needed" as const,
+  }),
+}));
 vi.mock("../foreground-host-run", () => ({
   findForegroundHostRun: mocks.findForegroundHostRun,
 }));
@@ -1676,6 +1682,7 @@ describe("runHostUpdate - bound intents", () => {
     readonly versionRequest: string;
     readonly failFirstResolution: boolean;
     readonly failRebuildResolution: boolean;
+    readonly fakeLockPoll: boolean;
   }) {
     const winner = await parkThenCompleteWinner(input.parkKind);
     mocks.beforeAttemptMutation.mockClear();
@@ -1689,6 +1696,7 @@ describe("runHostUpdate - bound intents", () => {
     const lockWaitStarted = Promise.withResolvers<void>();
     const planLockObservations: boolean[] = [];
     let assetResolutions = 0;
+    let fakeClockActive = false;
     const registryClient: RegistryClient = {
       ...registry,
       resolveAsset: async (versionRequest, platformKey) => {
@@ -1714,7 +1722,13 @@ describe("runHostUpdate - bound intents", () => {
       versionRequest: input.versionRequest,
       registryClient,
       lockWaitMs: 5_000,
-      onUpdateLockWait: () => lockWaitStarted.resolve(),
+      onUpdateLockWait: () => {
+        if (input.fakeLockPoll) {
+          vi.useFakeTimers();
+          fakeClockActive = true;
+        }
+        lockWaitStarted.resolve();
+      },
     });
 
     await planStarted.promise;
@@ -1754,9 +1768,14 @@ describe("runHostUpdate - bound intents", () => {
     let outcome: HostUpdateRunOutcome | null = null;
     let failure: unknown | null = null;
     try {
-      outcome = await run;
-    } catch (error: unknown) {
-      failure = error;
+      if (fakeClockActive) await vi.advanceTimersByTimeAsync(1_000);
+      try {
+        outcome = await run;
+      } catch (error: unknown) {
+        failure = error;
+      }
+    } finally {
+      if (fakeClockActive) vi.useRealTimers();
     }
     return {
       outcome,
@@ -1802,6 +1821,7 @@ describe("runHostUpdate - bound intents", () => {
         versionRequest,
         failFirstResolution: false,
         failRebuildResolution: false,
+        fakeLockPoll: false,
       });
 
       expect(result.assetResolutions).toBe(2);
@@ -1824,6 +1844,7 @@ describe("runHostUpdate - bound intents", () => {
       versionRequest: "2.0.0",
       failFirstResolution: false,
       failRebuildResolution: false,
+      fakeLockPoll: true,
     });
 
     expect(result.assetResolutions).toBe(1);
@@ -1928,6 +1949,7 @@ describe("runHostUpdate - bound intents", () => {
       versionRequest: "3.0.0",
       failFirstResolution: true,
       failRebuildResolution: false,
+      fakeLockPoll: false,
     });
 
     expect(result.assetResolutions).toBe(2);
@@ -1949,6 +1971,7 @@ describe("runHostUpdate - bound intents", () => {
       versionRequest: "3.0.0",
       failFirstResolution: true,
       failRebuildResolution: true,
+      fakeLockPoll: false,
     });
 
     expect(result.assetResolutions).toBe(2);

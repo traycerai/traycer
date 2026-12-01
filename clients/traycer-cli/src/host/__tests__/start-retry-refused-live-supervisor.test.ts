@@ -64,12 +64,9 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current };
 });
 
-// Same reasoning and the same seam as the sibling file: shrinking the real
-// ack-wait constant, rather than faking timers wholesale, keeps every wait in
-// this file on the REAL clock (the real lock acquisition and
-// `findLiveServiceSupervisor` this scenario also runs through use real
-// `setTimeout`-based polling of their own), just against a much smaller
-// budget.
+// Keep lock and supervisor setup on real timers. The Windows composition rows
+// switch to a fake clock only after the adoption lease begins waiting, then
+// advance its unchanged acknowledgement budget or poll explicitly.
 // Targets the shared leaf directly, not this project's own
 // `../../service/spawn-edge-bounds` (a thin `export *` wrapper post-#2267
 // extraction): `publishHostStartAdoption`'s `waitForSpawn` reads
@@ -135,6 +132,7 @@ import {
   admitSupervisorLifecycle,
   type SupervisorLifecycleGateDeps,
 } from "../lifecycle-admission";
+import { SpawnAcknowledgementTimeoutError } from "@traycer-clients/shared/host-start-adoption/spawn-acknowledgement-error";
 import {
   consumeHostStartAdoption,
   readHostStartAdoptionNonce,
@@ -175,6 +173,9 @@ import type { WithCliUpdateContenderOptions } from "../update-contender";
 
 const adoptionWaitObserver = vi.hoisted(() => ({
   onWaitStarted: null as (() => void) | null,
+  waitForSpawn: null as
+    | ((waitForSpawn: () => Promise<number | void>) => Promise<number | void>)
+    | null,
 }));
 
 vi.mock("../host-start-adoption", async (importOriginal) => {
@@ -197,7 +198,11 @@ vi.mock("../host-start-adoption", async (importOriginal) => {
       return {
         cancel: lease.cancel,
         waitForSpawn: async () => {
-          const waiting = lease.waitForSpawn();
+          const waitForSpawn = adoptionWaitObserver.waitForSpawn;
+          const waiting =
+            waitForSpawn === null
+              ? lease.waitForSpawn()
+              : waitForSpawn(lease.waitForSpawn);
           const onWaitStarted = adoptionWaitObserver.onWaitStarted;
           if (onWaitStarted !== null) onWaitStarted();
           return waiting;
@@ -830,208 +835,240 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
   });
 
   it("keeps a failed Windows /Run when its live successor never acknowledges, then releases the attempt lock", async () => {
-    incumbent.hostServing = false;
-    let taskState = "3";
-    const { controller, calls } = recordingWindowsRelaunchController(
-      () => taskState,
-      async () => {
-        taskState = "4";
-        await writeLiveServiceSupervisorRecord();
-      },
-    );
-    setWindowsStartEvidenceDepsForTests(noSpawnEvidenceDeps());
-    const options = {
-      ...CONTENDER_OPTIONS,
-      reason: "windows-live-successor-without-ack-test",
-    };
-    const stopped: RestartStop = {
-      forcedRecycle: false,
-      shutdownMode: "require-cooperative",
-      cooperativeExit: true,
-    };
-    const { promise: waitStarted, resolve: signalWaitStarted } =
-      Promise.withResolvers<void>();
-    adoptionWaitObserver.onWaitStarted = signalWaitStarted;
-    const attempt = withUpdateContender(
-      {
-        hostHomeDir: hostHomeDir(ENVIRONMENT),
-        reason: options.reason,
-        waitMs: 0,
-        pollIntervalMs: options.pollIntervalMs,
-        admission: options.admission,
-      },
-      (capability) =>
-        relaunchHostAfterRestartWithAttempt(
-          capability,
-          options,
-          "maintenance",
-          controller,
-          LABEL,
-          stopped,
+    try {
+      incumbent.hostServing = false;
+      let taskState = "3";
+      const { controller, calls } = recordingWindowsRelaunchController(
+        () => taskState,
+        async () => {
+          taskState = "4";
+          await writeLiveServiceSupervisorRecord();
+        },
+      );
+      setWindowsStartEvidenceDepsForTests(noSpawnEvidenceDeps());
+      const options = {
+        ...CONTENDER_OPTIONS,
+        reason: "windows-live-successor-without-ack-test",
+      };
+      const stopped: RestartStop = {
+        forcedRecycle: false,
+        shutdownMode: "require-cooperative",
+        cooperativeExit: true,
+      };
+      const { promise: waitStarted, resolve: signalWaitStarted } =
+        Promise.withResolvers<void>();
+      const { promise: ackWait, reject: rejectAckWait } = Promise.withResolvers<
+        number | void
+      >();
+      adoptionWaitObserver.onWaitStarted = signalWaitStarted;
+      adoptionWaitObserver.waitForSpawn = async () => ackWait;
+      const attempt = withUpdateContender(
+        {
+          hostHomeDir: hostHomeDir(ENVIRONMENT),
+          reason: options.reason,
+          waitMs: 0,
+          pollIntervalMs: options.pollIntervalMs,
+          admission: options.admission,
+        },
+        (capability) =>
+          relaunchHostAfterRestartWithAttempt(
+            capability,
+            options,
+            "maintenance",
+            controller,
+            LABEL,
+            stopped,
+          ),
+      ).catch((cause: unknown) => cause);
+
+      await waitStarted;
+      const contending = await withUpdateContender(
+        {
+          hostHomeDir: hostHomeDir(ENVIRONMENT),
+          reason: "windows-live-successor-lock-check",
+          waitMs: 0,
+          pollIntervalMs: 10,
+          admission: "recovery-maintenance",
+        },
+        async () => "unexpectedly acquired",
+      );
+
+      rejectAckWait(new SpawnAcknowledgementTimeoutError());
+      const failure: unknown = await attempt;
+      expect(contending.kind).toBe("held-in-process");
+      expect(failure).toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        message: expect.stringContaining(
+          "accepted the request but no host spawn evidence appeared",
         ),
-    ).catch((cause: unknown) => cause);
+      });
+      const failureMessage = failure instanceof Error ? failure.message : "";
+      expect(failureMessage).not.toContain(ACK_TIMEOUT_MESSAGE);
+      expect(
+        calls
+          .filter((call) => call.command === "schtasks")
+          .map((call) => call.args[0]),
+      ).toEqual(["/Run", "/Query"]);
+      expect(
+        await readHostStartAdoptionNonce(ENVIRONMENT, LABEL.id),
+      ).toBeNull();
 
-    await waitStarted;
-    const contending = await withUpdateContender(
-      {
-        hostHomeDir: hostHomeDir(ENVIRONMENT),
-        reason: "windows-live-successor-lock-check",
-        waitMs: 0,
-        pollIntervalMs: 10,
-        admission: "recovery-maintenance",
-      },
-      async () => "unexpectedly acquired",
-    );
-
-    const failure: unknown = await attempt;
-    expect(contending.kind).toBe("held-in-process");
-    expect(failure).toMatchObject({
-      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-      message: expect.stringContaining(
-        "accepted the request but no host spawn evidence appeared",
-      ),
-    });
-    const failureMessage = failure instanceof Error ? failure.message : "";
-    expect(failureMessage).not.toContain(ACK_TIMEOUT_MESSAGE);
-    expect(
-      calls
-        .filter((call) => call.command === "schtasks")
-        .map((call) => call.args[0]),
-    ).toEqual(["/Run", "/Query"]);
-    expect(await readHostStartAdoptionNonce(ENVIRONMENT, LABEL.id)).toBeNull();
-
-    const reacquired = await withUpdateContender(
-      {
-        hostHomeDir: hostHomeDir(ENVIRONMENT),
-        reason: "windows-live-successor-lock-release-check",
-        waitMs: 0,
-        pollIntervalMs: 10,
-        admission: "recovery-maintenance",
-      },
-      async () => "attempt lock reacquired",
-    );
-    expect(reacquired).toEqual({
-      kind: "ran",
-      result: "attempt lock reacquired",
-    });
-    expect(
-      calls.some(
-        (call) => call.command === "schtasks" && call.args[0] === "/End",
-      ),
-    ).toBe(false);
+      const reacquired = await withUpdateContender(
+        {
+          hostHomeDir: hostHomeDir(ENVIRONMENT),
+          reason: "windows-live-successor-lock-release-check",
+          waitMs: 0,
+          pollIntervalMs: 10,
+          admission: "recovery-maintenance",
+        },
+        async () => "attempt lock reacquired",
+      );
+      expect(reacquired).toEqual({
+        kind: "ran",
+        result: "attempt lock reacquired",
+      });
+      expect(
+        calls.some(
+          (call) => call.command === "schtasks" && call.args[0] === "/End",
+        ),
+      ).toBe(false);
+    } finally {
+      adoptionWaitObserver.waitForSpawn = null;
+      vi.useRealTimers();
+    }
   });
 
   it("keeps the Windows /Run failure when the exact successor grant acknowledges during the lease wait", async () => {
-    incumbent.hostServing = false;
-    let taskState = "3";
-    const { controller, calls } = recordingWindowsRelaunchController(
-      () => taskState,
-      async () => {
-        taskState = "4";
-      },
-    );
-    setWindowsStartEvidenceDepsForTests(noSpawnEvidenceDeps());
-    const options = {
-      ...CONTENDER_OPTIONS,
-      reason: "windows-late-successor-ack-test",
-    };
-    const stopped: RestartStop = {
-      forcedRecycle: false,
-      shutdownMode: "require-cooperative",
-      cooperativeExit: true,
-    };
-    const { promise: waitStarted, resolve: signalWaitStarted } =
-      Promise.withResolvers<void>();
-    adoptionWaitObserver.onWaitStarted = signalWaitStarted;
-    const attempt = withUpdateContender(
-      {
-        hostHomeDir: hostHomeDir(ENVIRONMENT),
-        reason: options.reason,
-        waitMs: 0,
-        pollIntervalMs: options.pollIntervalMs,
-        admission: options.admission,
-      },
-      (capability) =>
-        relaunchHostAfterRestartWithAttempt(
-          capability,
-          options,
-          "maintenance",
-          controller,
-          LABEL,
-          stopped,
-        ),
-    ).catch((cause: unknown) => cause);
-
-    await waitStarted;
-    const contending = await withUpdateContender(
-      {
-        hostHomeDir: hostHomeDir(ENVIRONMENT),
-        reason: "windows-late-successor-ack-lock-check",
-        waitMs: 0,
-        pollIntervalMs: 10,
-        admission: "recovery-maintenance",
-      },
-      async () => "unexpectedly acquired",
-    );
-
     try {
-      const nonce = await readHostStartAdoptionNonce(ENVIRONMENT, LABEL.id);
-      if (nonce === null)
-        throw new Error("the Windows spawn edge published no grant");
-      const lifecycle = await admitSupervisorLifecycle(
-        {
-          environment: ENVIRONMENT,
-          serviceLaunch: { serviceLabel: LABEL.id, adoptionNonce: nonce },
+      incumbent.hostServing = false;
+      let taskState = "3";
+      const { controller, calls } = recordingWindowsRelaunchController(
+        () => taskState,
+        async () => {
+          taskState = "4";
         },
-        gateDeps(),
       );
-      if (
-        lifecycle.kind !== "run" ||
-        lifecycle.consumed === null ||
-        lifecycle.consumed.kind !== "grant"
-      ) {
-        throw new Error("the successor did not claim the exact Windows grant");
-      }
-      await expect(lifecycle.consumed.grant.acknowledgeSpawn()).resolves.toBe(
-        true,
-      );
-    } finally {
-      await attempt;
-    }
-    const failure: unknown = await attempt;
-    expect(contending.kind).toBe("held-in-process");
-    expect(failure).toMatchObject({
-      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-      message: expect.stringContaining(
-        "accepted the request but no host spawn evidence appeared",
-      ),
-    });
-    expect(
-      calls
-        .filter((call) => call.command === "schtasks")
-        .map((call) => call.args[0]),
-    ).toEqual(["/Run", "/Query"]);
-    expect(await readHostStartAdoptionNonce(ENVIRONMENT, LABEL.id)).toBeNull();
+      setWindowsStartEvidenceDepsForTests(noSpawnEvidenceDeps());
+      const options = {
+        ...CONTENDER_OPTIONS,
+        reason: "windows-late-successor-ack-test",
+      };
+      const stopped: RestartStop = {
+        forcedRecycle: false,
+        shutdownMode: "require-cooperative",
+        cooperativeExit: true,
+      };
+      const { promise: waitStarted, resolve: signalWaitStarted } =
+        Promise.withResolvers<void>();
+      const { promise: leaseDecision, resolve: decideLease } =
+        Promise.withResolvers<"acknowledged" | "timed-out">();
+      let acknowledged = false;
+      adoptionWaitObserver.onWaitStarted = signalWaitStarted;
+      adoptionWaitObserver.waitForSpawn = async (waitForSpawn) => {
+        const decision = await leaseDecision;
+        if (decision === "timed-out")
+          throw new SpawnAcknowledgementTimeoutError();
+        return waitForSpawn();
+      };
+      const attempt = withUpdateContender(
+        {
+          hostHomeDir: hostHomeDir(ENVIRONMENT),
+          reason: options.reason,
+          waitMs: 0,
+          pollIntervalMs: options.pollIntervalMs,
+          admission: options.admission,
+        },
+        (capability) =>
+          relaunchHostAfterRestartWithAttempt(
+            capability,
+            options,
+            "maintenance",
+            controller,
+            LABEL,
+            stopped,
+          ),
+      ).catch((cause: unknown) => cause);
 
-    const reacquired = await withUpdateContender(
-      {
-        hostHomeDir: hostHomeDir(ENVIRONMENT),
-        reason: "windows-late-successor-ack-lock-release-check",
-        waitMs: 0,
-        pollIntervalMs: 10,
-        admission: "recovery-maintenance",
-      },
-      async () => "attempt lock reacquired",
-    );
-    expect(reacquired).toEqual({
-      kind: "ran",
-      result: "attempt lock reacquired",
-    });
-    expect(
-      calls.some(
-        (call) => call.command === "schtasks" && call.args[0] === "/End",
-      ),
-    ).toBe(false);
+      await waitStarted;
+      const contending = await withUpdateContender(
+        {
+          hostHomeDir: hostHomeDir(ENVIRONMENT),
+          reason: "windows-late-successor-ack-lock-check",
+          waitMs: 0,
+          pollIntervalMs: 10,
+          admission: "recovery-maintenance",
+        },
+        async () => "unexpectedly acquired",
+      );
+
+      try {
+        const nonce = await readHostStartAdoptionNonce(ENVIRONMENT, LABEL.id);
+        if (nonce === null)
+          throw new Error("the Windows spawn edge published no grant");
+        const lifecycle = await admitSupervisorLifecycle(
+          {
+            environment: ENVIRONMENT,
+            serviceLaunch: { serviceLabel: LABEL.id, adoptionNonce: nonce },
+          },
+          gateDeps(),
+        );
+        if (
+          lifecycle.kind !== "run" ||
+          lifecycle.consumed === null ||
+          lifecycle.consumed.kind !== "grant"
+        ) {
+          throw new Error(
+            "the successor did not claim the exact Windows grant",
+          );
+        }
+        await expect(lifecycle.consumed.grant.acknowledgeSpawn()).resolves.toBe(
+          true,
+        );
+        acknowledged = true;
+      } finally {
+        decideLease(acknowledged ? "acknowledged" : "timed-out");
+        await attempt;
+      }
+      const failure: unknown = await attempt;
+      expect(contending.kind).toBe("held-in-process");
+      expect(failure).toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        message: expect.stringContaining(
+          "accepted the request but no host spawn evidence appeared",
+        ),
+      });
+      expect(
+        calls
+          .filter((call) => call.command === "schtasks")
+          .map((call) => call.args[0]),
+      ).toEqual(["/Run", "/Query"]);
+      expect(
+        await readHostStartAdoptionNonce(ENVIRONMENT, LABEL.id),
+      ).toBeNull();
+
+      const reacquired = await withUpdateContender(
+        {
+          hostHomeDir: hostHomeDir(ENVIRONMENT),
+          reason: "windows-late-successor-ack-lock-release-check",
+          waitMs: 0,
+          pollIntervalMs: 10,
+          admission: "recovery-maintenance",
+        },
+        async () => "attempt lock reacquired",
+      );
+      expect(reacquired).toEqual({
+        kind: "ran",
+        result: "attempt lock reacquired",
+      });
+      expect(
+        calls.some(
+          (call) => call.command === "schtasks" && call.args[0] === "/End",
+        ),
+      ).toBe(false);
+    } finally {
+      adoptionWaitObserver.waitForSpawn = null;
+      vi.useRealTimers();
+    }
   });
 
   // (e5) cap: downloading, and the live supervisor NEVER leaves. The wait

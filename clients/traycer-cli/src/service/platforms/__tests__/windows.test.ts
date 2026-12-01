@@ -9141,7 +9141,7 @@ describe("Windows cooperative stop", () => {
             shutdownMode: "require-cooperative",
           })
         : undefined;
-      expect(stopped?.windowsPredecessorTaskInstance).toBeUndefined();
+      expect(stopped?.windowsPredecessorTaskInstances).toBeUndefined();
       const clock = { value: 10_000 };
       const nowSpy = vi
         .spyOn(Date, "now")
