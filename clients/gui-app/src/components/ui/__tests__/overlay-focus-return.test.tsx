@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PaneFocusProbeContext } from "@/components/epic-tabs/pane-visibility-context";
@@ -206,6 +207,63 @@ describe("overlay focus return", () => {
 
     expect(document.activeElement).toBe(document.body);
     expect(hasPrimaryFocusIntent(() => true)).toBe(true);
+  });
+
+  it("returns focus to the first opener after a dialog that another dialog's command opened", async () => {
+    function ChainedDialogs() {
+      const [first, setFirst] = useState(false);
+      const [second, setSecond] = useState(false);
+      return (
+        <>
+          <input aria-label="Page search" />
+          <button type="button" onClick={() => setFirst(true)}>
+            Open programmatically
+          </button>
+          <Dialog open={first} onOpenChange={setFirst}>
+            <DialogContent>
+              <DialogTitle>Palette</DialogTitle>
+              <button
+                type="button"
+                onClick={() => {
+                  setFirst(false);
+                  setSecond(true);
+                }}
+              >
+                Report issue
+              </button>
+            </DialogContent>
+          </Dialog>
+          <Dialog open={second} onOpenChange={setSecond}>
+            <DialogContent>
+              <DialogTitle>Report</DialogTitle>
+              <button type="button">Send</button>
+            </DialogContent>
+          </Dialog>
+        </>
+      );
+    }
+
+    render(<ChainedDialogs />);
+    const opener = screen.getByRole("textbox", { name: "Page search" });
+    opener.focus();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open programmatically" }),
+    );
+    const palette = await screen.findByRole("dialog", { name: "Palette" });
+    within(palette).getByRole("button", { name: "Report issue" }).focus();
+    fireEvent.click(
+      within(palette).getByRole("button", { name: "Report issue" }),
+    );
+    const report = await screen.findByRole("dialog", { name: "Report" });
+    await waitFor(() => {
+      expect(report.contains(document.activeElement)).toBe(true);
+    });
+
+    fireEvent.keyDown(report, { key: "Escape" });
+
+    await waitFor(() => {
+      expect(document.activeElement).toBe(opener);
+    });
   });
 
   it("does not restore focus when the closing dialog belongs to an unfocused pane", async () => {
