@@ -482,7 +482,7 @@ export function useScreencastSession(
     videoStats,
     videoFrameSize,
   });
-  const { video: videoView, frameSize } = planeView;
+  const { video: videoView, image: renderedImage, frameSize } = planeView;
   const armedEpoch = visible ? scopedToClient(armedState, client) : null;
   const dialog = scopedToClient(dialogState, client);
   const agentCursor = subscribed
@@ -509,6 +509,7 @@ export function useScreencastSession(
     (image: ScreencastImage) => {
       if (
         controller.captureMode() !== "jpeg" ||
+        imageRef.current?.hidden === true ||
         !controller.notePresentedFrame(image)
       ) {
         return;
@@ -699,15 +700,6 @@ export function useScreencastSession(
         run,
       };
       patchStreamState({ image });
-      // A frame identical to the visible JPEG won't fire another load.
-      const element = imageRef.current;
-      if (
-        element?.complete === true &&
-        element.naturalWidth > 0 &&
-        element.currentSrc === image.src
-      ) {
-        notePresented(image);
-      }
     };
 
     const onCaptureMode = (mode: BrowserScreencastCaptureMode): void => {
@@ -1091,6 +1083,30 @@ export function useScreencastSession(
     };
   }, [armedEpoch, controller]);
 
+  // Identical bytes do not trigger a new load. Confirm the fresh sequence
+  // after React has revealed the JPEG and the controller has its geometry.
+  useEffect(() => {
+    const element = imageRef.current;
+    if (
+      renderedImage === null ||
+      element === null ||
+      element.hidden ||
+      !element.complete ||
+      element.naturalWidth === 0 ||
+      element.currentSrc !== renderedImage.src
+    ) {
+      return;
+    }
+    queueMicrotask(() => {
+      if (
+        presentedImageRef.current === renderedImage &&
+        imageRef.current === element
+      ) {
+        notePresented(renderedImage);
+      }
+    });
+  }, [renderedImage, videoView.active, notePresented]);
+
   // Republish the JPEG presentation after a hidden window returns. Its image
   // may have decoded while occluded without an observable load event, leaving
   // the controller without a sequence to map input against on a still page.
@@ -1291,11 +1307,19 @@ function handleScreencastFrame(
     return;
   }
   if (frame.kind === "failed") {
-    patch({ lifecycle: "failed", details: frame.reason });
+    patch({
+      lifecycle: "failed",
+      details: frame.reason,
+      heldPresentation: null,
+    });
     return;
   }
   if (frame.kind === "complete") {
-    patch({ lifecycle: "complete", details: "Screencast ended." });
+    patch({
+      lifecycle: "complete",
+      details: "Screencast ended.",
+      heldPresentation: null,
+    });
   }
 }
 

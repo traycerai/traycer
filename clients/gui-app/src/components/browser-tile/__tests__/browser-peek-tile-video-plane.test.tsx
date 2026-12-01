@@ -1165,7 +1165,77 @@ describe("BrowserPeekTile video plane", () => {
     }).toEqual({ live: true, stale: false, reconnecting: false });
   });
 
-  it("clears a held reconnect marker when the next JPEG matches the decoded still", () => {
+  it.each(["failed", "complete"] as const)(
+    "keeps a %s stream terminal after held transport continues",
+    (kind) => {
+      renderTile();
+      const stream = liveStream();
+      paintJpeg(1, [1, 2, 3]);
+      const image = screencastImage();
+      if (image === null) throw new Error("expected the initial JPEG");
+      fireEvent.load(image);
+      expect(screen.getByText("Live")).toBeTruthy();
+
+      act(() => {
+        stream.emitContinuityStatus("reconnecting", "held");
+        stream.emit(
+          kind === "failed"
+            ? { kind, hasBinaryPayload: false, reason: "Capture failed" }
+            : { kind, hasBinaryPayload: false },
+          null,
+        );
+        stream.emitContinuityStatus("open", "continued");
+      });
+
+      expect(screen.queryByText("Live")).toBeNull();
+      expect(
+        screen.getByText(
+          kind === "failed" ? "Capture failed" : "Screencast ended.",
+        ),
+      ).toBeTruthy();
+    },
+  );
+
+  it("withholds identical fallback JPEG input until the image is showing", async () => {
+    renderTile();
+    paintJpeg(1, [1, 2, 3]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected the JPEG cover");
+    markImageComplete(image);
+    Object.defineProperties(image, {
+      currentSrc: { configurable: true, value: image.src },
+      naturalWidth: { configurable: true, value: 800 },
+    });
+    fireEvent.load(image);
+
+    await offer(1, "video");
+    const video = attachTrack(0);
+    giveSurfaceABox(video);
+    markDecodedSize(video, 800, 600);
+    act(() => {
+      fireEvent.loadedMetadata(video);
+    });
+    decodeFrame(video);
+    expect(image.hidden).toBe(true);
+
+    const button = armTile();
+    giveSurfaceABox(image);
+    giveSurfaceABox(button);
+    await act(async () => {
+      emitCaptureMode("jpeg");
+      jpegFrame(2, [1, 2, 3]);
+      expect(image.hidden).toBe(true);
+      clickTile(button);
+      expect(pointerFrames()).toEqual([]);
+      await Promise.resolve();
+    });
+
+    expect(image.hidden).toBe(false);
+    clickTile(button);
+    expect(pointerFrames().map((frame) => frame.castSequence)).toEqual([2, 2]);
+  });
+
+  it("clears a held reconnect marker when the next JPEG matches the decoded still", async () => {
     renderTile();
     const stream = liveStream();
     paintJpeg(1, [1, 2, 3]);
@@ -1184,8 +1254,9 @@ describe("BrowserPeekTile video plane", () => {
     fireEvent.load(image);
     expect(screen.getByText("Stale")).toBeTruthy();
 
-    act(() => {
+    await act(async () => {
       jpegFrame(2, [1, 2, 3]);
+      await Promise.resolve();
     });
     expect(screen.getByText("Live")).toBeTruthy();
     expect(
