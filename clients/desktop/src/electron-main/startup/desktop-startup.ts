@@ -736,6 +736,9 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     readAccountRetirements: () => authTokenStore.readAccountRetirements(),
   });
   await desktopStateService.load();
+  // Before any window reads a landing draft: one from before an accepted
+  // clear whose own deletion never reached the window file is not served.
+  desktopStateStore.bindClearFence(desktopStateService);
   const draftImageStore = new DraftImageStore({
     directory: join(
       app.getPath("userData"),

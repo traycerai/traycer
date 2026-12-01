@@ -499,7 +499,21 @@ export function applyLandingDraftDesktopProjection(
   const clearRevision = snapshot.landingClearRevision ?? 0;
   // Made before a clear this window has already emptied its drafts for.
   if (clearRevision < landingClearFence) return;
-  landingClearFence = clearRevision;
+  if (clearRevision > landingClearFence) {
+    // Main names a clear only once every landing draft from before it is
+    // gone from its copy, so this window empties its own drafts here, as the
+    // clear's notice would, and that notice finds the clear applied.
+    landingClearFence = clearRevision;
+    applyingDesktopProjection = true;
+    try {
+      useLandingDraftStore.setState(
+        useLandingDraftStore.getInitialState(),
+        true,
+      );
+    } finally {
+      applyingDesktopProjection = false;
+    }
+  }
   if (snapshot.landingDraftLineage !== undefined) {
     projectedLandingLineage = {
       ...projectedLandingLineage,
@@ -1811,9 +1825,11 @@ useLandingDraftStore.subscribe((state, previous) => {
 // A clear in any window empties this window's landing drafts, and the
 // subscription above removes them from the main process's copy of the window.
 // From then on this window's edits name the clear, and a projection main made
-// before it is not taken.
+// before it is not taken. A clear a projection already applied empties
+// nothing typed since.
 subscribeDraftsClear((revision) => {
-  landingClearFence = Math.max(landingClearFence, revision);
+  if (revision <= landingClearFence) return;
+  landingClearFence = revision;
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
 });
 

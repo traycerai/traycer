@@ -223,7 +223,9 @@ export function createBotBoxDraftStorage(
 /**
  * A clear in any window removed every stored box: nothing waiting or being
  * written from before it lands, a read still in flight hands over nothing,
- * and the next write compares with nothing stored. A read the clear overtook
+ * and the next write compares with nothing stored. The clear also deleted
+ * the images those boxes named, so no image is taken as stored by its bytes:
+ * the same bytes pasted again are stored again. A read the clear overtook
  * (`readInFlight`) ends as a read of no drafts, so what is typed next is
  * written.
  */
@@ -233,6 +235,7 @@ export function botBoxDraftsCleared(readInFlight: boolean): void {
   if (readInFlight && !writer.stopped) writer.read = true;
   writer.lastThreadBoxes = null;
   writer.baseline = {};
+  writer.hashByInline = new Map();
 }
 
 /**

@@ -89,16 +89,31 @@ export class PerWindowState {
     if (store !== null) {
       for (const [windowId, snapshot] of Object.entries(
         store.getWindowSnapshots(),
-      )) {
-        this.snapshots.set(windowId, snapshot);
-        for (const draft of snapshot.landingDrafts) {
-          if (draft.ownershipEpoch !== undefined)
-            this.transferredDrafts.set(draft.id, {
-              windowId,
-              epoch: draft.ownershipEpoch,
-            });
+      ))
+        this.takeSnapshot(windowId, snapshot);
+      store.onLandingRowsRestored((windowIds) => {
+        for (const windowId of windowIds) {
+          const restored = store.getWindowSnapshots()[windowId];
+          if (restored === undefined) continue;
+          this.takeSnapshot(windowId, restored);
+          this.events.emit("change", {
+            windowId,
+            snapshot: this.landingProjection(windowId),
+            origin: "update",
+          });
         }
-      }
+      });
+    }
+  }
+
+  private takeSnapshot(windowId: string, snapshot: PerWindowSnapshot): void {
+    this.snapshots.set(windowId, snapshot);
+    for (const draft of snapshot.landingDrafts) {
+      if (draft.ownershipEpoch !== undefined)
+        this.transferredDrafts.set(draft.id, {
+          windowId,
+          epoch: draft.ownershipEpoch,
+        });
     }
   }
 
@@ -429,6 +444,12 @@ export class PerWindowState {
     drafts: readonly PerWindowLandingDraft[],
     current: PerWindowSnapshot,
   ): readonly PerWindowLandingDraft[] {
+    // A whole list names no clear, so once one is applied it only removes
+    // rows: any content it carries could be from before the clear.
+    if (this.landingClearRevision > 0) {
+      const listed = new Set(drafts.map((draft) => draft.id));
+      return current.landingDrafts.filter((draft) => listed.has(draft.id));
+    }
     const accepted = uniqueLandingDrafts(drafts).filter((draft) => {
       return this.ownsLandingIncarnation(
         windowId,

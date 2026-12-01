@@ -2,7 +2,8 @@ import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
@@ -266,6 +267,48 @@ function pendingImageDoc(text: string): JsonContent {
   };
 }
 
+const BEFORE_CLEAR: DesktopPerWindowLandingDraft = {
+  id: "before-clear",
+  content: {
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: "before" }] },
+    ],
+  },
+  selection: null,
+  lastTouchedAt: 1,
+  settings: null,
+  composerMode: null,
+  workspace: null,
+  closed: false,
+};
+
+/** The window file, in its own folder as in production. */
+let windowsDirectory = "";
+
+/**
+ * Main's window state over the window file, as a launch opens it: loaded,
+ * judged by the ledger's clears, and cleared by the next one.
+ */
+async function openWindowFile(main: DesktopStateTestMain) {
+  const { PerWindowState } =
+    await import("../../../../../desktop/src/electron-main/windows/per-window-state");
+  const { DesktopStateStore } =
+    await import("../../../../../desktop/src/electron-main/windows/desktop-state-store");
+  if (windowsDirectory === "")
+    windowsDirectory = await mkdtemp(join(tmpdir(), "traycer-windows-"));
+  const filePath = join(windowsDirectory, "desktop-windows.json");
+  const disk = new DesktopStateStore({
+    filePath,
+    logger: { warn: vi.fn(), error: vi.fn() },
+  });
+  await disk.load();
+  disk.bindClearFence(main.service);
+  const windows = new PerWindowState(disk);
+  main.attachSavedLandingWindows(windows);
+  return { disk, windows, filePath };
+}
+
 /** Quit, lose every Local Storage key, and launch again. */
 async function relaunchAfterChromiumLoss(
   main: DesktopStateTestMain,
@@ -346,6 +389,9 @@ afterEach(async () => {
   vi.useRealTimers();
   for (const main of mains.splice(0)) await main.quit();
   if (directory !== "") await rm(directory, { recursive: true, force: true });
+  if (windowsDirectory !== "")
+    await rm(windowsDirectory, { recursive: true, force: true });
+  windowsDirectory = "";
 });
 
 describe("durable chat composer drafts", () => {
@@ -1198,36 +1244,12 @@ describe("Clear local app state", () => {
     const main = await launchMain();
     await openDraftWindow(main, "w2");
     const landing = await import("@/stores/home/landing-draft-store");
-    const { PerWindowState } =
-      await import("../../../../../desktop/src/electron-main/windows/per-window-state");
-    const { DesktopStateStore } =
-      await import("../../../../../desktop/src/electron-main/windows/desktop-state-store");
-    const context = {
-      filePath: join(main.directory, "desktop-windows.json"),
-      logger: { warn: vi.fn(), error: vi.fn() },
-    };
-    const disk = new DesktopStateStore(context);
-    await disk.load();
-    const windows = new PerWindowState(disk);
-    main.attachSavedLandingWindows(windows);
-    const saved: DesktopPerWindowLandingDraft = {
-      id: "before-clear",
-      content: {
-        type: "doc",
-        content: [
-          { type: "paragraph", content: [{ type: "text", text: "before" }] },
-        ],
-      },
-      selection: null,
-      lastTouchedAt: 1,
-      settings: null,
-      composerMode: null,
-      workspace: null,
-      closed: false,
-    };
+    const { disk, windows } = await openWindowFile(main);
     await windows.update("w2", {
-      landingDraftEdits: [{ kind: "create", draft: saved, clearRevision: 0 }],
-      activeLandingDraftId: "before-clear",
+      landingDraftEdits: [
+        { kind: "create", draft: BEFORE_CLEAR, clearRevision: 0 },
+      ],
+      activeLandingDraftId: BEFORE_CLEAR.id,
     });
     // Read before the clear, delivered after it, to a window that has not
     // taken its first projection yet.
@@ -1241,17 +1263,122 @@ describe("Clear local app state", () => {
       landingDraftEdits: [
         {
           kind: "create",
-          draft: { ...saved, id: "in-flight" },
+          draft: { ...BEFORE_CLEAR, id: "in-flight" },
           clearRevision: 0,
         },
       ],
     });
+    // So does a whole list from a window that predates the edits.
+    await windows.update("w2", { landingDrafts: [BEFORE_CLEAR] });
     expect(windows.get("w2").landingDrafts).toEqual([]);
     await disk.flush();
 
-    const reopened = new DesktopStateStore(context);
-    await reopened.load();
-    expect(new PerWindowState(reopened).get("w2").landingDrafts).toEqual([]);
+    const reopened = await openWindowFile(main);
+    expect(reopened.windows.get("w2").landingDrafts).toEqual([]);
+  });
+
+  it("brings no landing draft back after a crash before the clear's own write reached the window file", async () => {
+    vi.useRealTimers();
+    const main = await launchMain();
+    const { disk, windows, filePath } = await openWindowFile(main);
+    await windows.update("w2", {
+      landingDraftEdits: [
+        { kind: "create", draft: BEFORE_CLEAR, clearRevision: 0 },
+      ],
+    });
+    const beforeClear = await readFile(filePath, "utf8");
+
+    await main.service.clear({ requestId: "clear" });
+    const after = { ...BEFORE_CLEAR, id: "after-clear" };
+    await windows.update("w2", {
+      landingDraftEdits: [
+        {
+          kind: "create",
+          draft: after,
+          clearRevision:
+            windows.landingProjection("w2").landingClearRevision ?? 0,
+        },
+      ],
+    });
+    await disk.flush();
+    expect(
+      (await openWindowFile(main)).windows.get("w2").landingDrafts,
+    ).toEqual([{ ...after, settings: null }]);
+
+    // The window file as a crash right after the ledger took the clear left it.
+    await writeFile(filePath, beforeClear);
+    const relaunched = await openWindowFile(main);
+    expect(relaunched.windows.get("w2").landingDrafts).toEqual([]);
+  });
+
+  it("brings no landing draft back from a window file that could not be read at the clear", async () => {
+    vi.useRealTimers();
+    const main = await launchMain();
+    const first = await openWindowFile(main);
+    await first.windows.update("w2", {
+      landingDraftEdits: [
+        { kind: "create", draft: BEFORE_CLEAR, clearRevision: 0 },
+      ],
+    });
+    const beforeClear = await readFile(first.filePath, "utf8");
+    // The next launch cannot read the file: a directory holds its name.
+    await rm(first.filePath);
+    await mkdir(first.filePath);
+    const { disk, windows } = await openWindowFile(main);
+    expect(disk.loadedAuthoritatively()).toBe(false);
+
+    await main.service.clear({ requestId: "clear" });
+    await rm(first.filePath, { recursive: true });
+    await writeFile(first.filePath, beforeClear);
+    await windows.update("w3", { activeRoute: "/" });
+    await disk.flush();
+    expect(windows.get("w2").landingDrafts).toEqual([]);
+    expect(
+      (await openWindowFile(main)).windows.get("w2").landingDrafts,
+    ).toEqual([]);
+  });
+
+  it("puts back no landing draft from a window that takes a projection of the clear before its notice", async () => {
+    const main = await launchMain();
+    vi.resetModules();
+    Reflect.set(globalThis, "runnerHost", { windows: { windowId: "w2" } });
+    const entry = await import("../../../../preferences");
+    const bridge = main.openWindow("w2");
+    await entry.openDesktopPreferences(bridge);
+    const landing = await import("@/stores/home/landing-draft-store");
+    const { PerWindowState } =
+      await import("../../../../../desktop/src/electron-main/windows/per-window-state");
+    const windows = new PerWindowState(null);
+    main.attachSavedLandingWindows(windows);
+    landing.setLandingDraftDesktopProjectionBridge({
+      update: async (patch) => {
+        await windows.update("w2", patch);
+      },
+      flush: () => Promise.resolve(),
+      dispose: () => undefined,
+    });
+    await windows.update("w2", {
+      landingDraftEdits: [
+        { kind: "create", draft: BEFORE_CLEAR, clearRevision: 0 },
+      ],
+    });
+    landing.applyLandingDraftDesktopProjection(windows.landingProjection("w2"));
+    expect(
+      landing.useLandingDraftStore.getState().drafts.map(({ id }) => id),
+    ).toEqual([BEFORE_CLEAR.id]);
+
+    bridge.holdCleared = true;
+    await main.service.clear({ requestId: "clear" });
+    landing.applyLandingDraftDesktopProjection(windows.landingProjection("w2"));
+    expect(landing.useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(windows.get("w2").landingDrafts).toEqual([]);
+
+    // What the window types next survives the clear's notice.
+    landing.useLandingDraftStore.getState().createDraft(null);
+    bridge.releaseCleared();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(landing.useLandingDraftStore.getState().drafts).toHaveLength(1);
+    landing.setLandingDraftDesktopProjectionBridge(null);
   });
 
   it("empties every window's bot boxes, and a window's next keystroke brings none back", async () => {
