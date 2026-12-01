@@ -74,6 +74,15 @@ function holdLoads(bridge: DesktopPreferenceBridge): () => void {
   return () => gate.resolve();
 }
 
+async function openWithSavedPin(main: DesktopStateTestMain): Promise<void> {
+  await openDesktopPreferences(main.bridge);
+  await main.service.setItem({
+    requestId: "seed-pin",
+    id: { key: PIN_KEY, accountId: ACCOUNT },
+    value: { version: 1, state: { selections: { [LANDING]: "saved-host" } } },
+  });
+}
+
 describe("installed desktop account consumers", () => {
   let main: DesktopStateTestMain;
 
@@ -86,12 +95,6 @@ describe("installed desktop account consumers", () => {
     };
     main.setSignedIn(profile.userId, profile.email);
     useAuthStore.setState({ status: "signed-in", profile });
-    await openDesktopPreferences(main.bridge);
-    await main.service.setItem({
-      requestId: "seed-pin",
-      id: { key: PIN_KEY, accountId: ACCOUNT },
-      value: { version: 1, state: { selections: { [LANDING]: "saved-host" } } },
-    });
     mirror.mockClear();
   });
 
@@ -104,6 +107,7 @@ describe("installed desktop account consumers", () => {
   });
 
   it("keeps the same runtime mounted when admission renews after the first successful load", async () => {
+    await openWithSavedPin(main);
     render(
       <AccountPreferencesGate>
         <input aria-label="runtime" />
@@ -127,6 +131,7 @@ describe("installed desktop account consumers", () => {
   });
 
   it("rehydrates the mounted pin when main receives a change in another window", async () => {
+    await openWithSavedPin(main);
     render(
       <AccountPreferencesGate>
         <div />
@@ -160,6 +165,7 @@ describe("installed desktop account consumers", () => {
   });
 
   it("keeps draft adoption idle past the launch timeout until the restored pin installs", async () => {
+    await openWithSavedPin(main);
     const release = holdLoads(main.bridge);
     vi.useFakeTimers();
     try {
@@ -184,5 +190,34 @@ describe("installed desktop account consumers", () => {
       });
     }
     expect(mirror).toHaveBeenLastCalledWith("saved-host");
+  });
+
+  it("mirrors drafts to reachable hosts after desktop preferences fail to open", async () => {
+    vi.spyOn(main.bridge, "open").mockRejectedValueOnce(
+      new Error("desktop preferences unavailable"),
+    );
+    await openDesktopPreferences(main.bridge);
+
+    vi.useFakeTimers();
+    render(
+      <>
+        <LandingDraftMirrorMount />
+        <AccountPreferencesGate>
+          <div>runtime</div>
+        </AccountPreferencesGate>
+      </>,
+    );
+
+    await act(async () => vi.advanceTimersByTimeAsync(ACCOUNT_LAUNCH_WAIT_MS));
+    expect(screen.getByText("runtime")).toBeTruthy();
+    expect(installedAccountPreferences()).toBeNull();
+    expect(mirror).toHaveBeenLastCalledWith("effective-host");
+
+    act(() => {
+      useSurfaceHostSelectionStore
+        .getState()
+        .setSelection(LANDING, "picked-host");
+    });
+    expect(mirror).toHaveBeenLastCalledWith("picked-host");
   });
 });

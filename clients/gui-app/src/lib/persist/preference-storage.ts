@@ -446,8 +446,7 @@ interface AccountPreferenceBackend {
   readonly boundTarget: () => AccountPreferenceTarget | null;
   /** The account whose records are installed: the stores may show it. */
   readonly installedAccount: () => string | null;
-  /** The account's records live in the main process, not Local Storage. */
-  readonly servedByMainProcess: boolean;
+  readonly kind: "local-storage" | "desktop" | "memory";
 }
 
 const ACCOUNT_KEYS: ReadonlySet<string> = new Set(ACCOUNT_PREFERENCE_KEYS);
@@ -497,7 +496,7 @@ const localStorageAccountBackend: AccountPreferenceBackend = {
   },
   boundTarget: () => localBoundTarget,
   installedAccount: () => localBoundTarget?.accountId ?? null,
-  servedByMainProcess: false,
+  kind: "local-storage",
 };
 
 let accountBackend: AccountPreferenceBackend = localStorageAccountBackend;
@@ -625,9 +624,14 @@ export function desktopPreferencesBridged(): boolean {
   return desktopBridge !== null;
 }
 
-/** Whether the per-account stores' records live in the main process (the desktop); a load there moves the email-named buckets. */
+/** Whether main owns the saved account records, including during memory fallback. */
 export function accountPreferencesServedByMainProcess(): boolean {
-  return accountBackend.servedByMainProcess;
+  return accountBackend.kind !== "local-storage";
+}
+
+/** Whether this window can load saved account records from main. */
+export function canLoadDesktopAccountPreferences(): boolean {
+  return accountBackend.kind === "desktop";
 }
 
 const ACCOUNT_LOAD_RETRY_DELAYS_MS = [250, 500, 1_000];
@@ -1465,7 +1469,7 @@ function desktopAccountBackend(
     },
     boundTarget: () => preferences.boundTarget(),
     installedAccount: () => preferences.installedAccount(),
-    servedByMainProcess: true,
+    kind: "desktop",
   };
 }
 
@@ -1548,7 +1552,7 @@ function memoryAccountPreferences(
     },
     boundTarget: () => target,
     installedAccount: () => null,
-    servedByMainProcess: true,
+    kind: "memory",
   };
   return {
     backend,
