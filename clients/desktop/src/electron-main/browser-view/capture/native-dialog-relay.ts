@@ -147,8 +147,9 @@ interface PassedThroughDialog {
    */
   endObserved: boolean;
   /**
-   * Once the relay is gone, the page cancelled its dialogs or navigated
-   * away: a box that ends unanswered shows it nowhere again.
+   * Once the relay is gone, Chromium cancelled the page's dialogs or a
+   * main-frame navigation became ready to commit: a box that ends unanswered
+   * shows it nowhere again.
    */
   abandoned: boolean;
 }
@@ -384,13 +385,14 @@ export class NativeDialogRelay {
     const abandon = (): void => {
       passedThrough.abandoned = true;
     };
-    const onNavigation = (...args: unknown[]): void => {
+    // A navigation that has only started may never commit: the page keeps
+    // its dialog until the old page is really leaving.
+    const onReadyToCommit = (...args: unknown[]): void => {
       if (leavesPage(args)) abandon();
     };
     this.abandonFence = [
       [CANCEL_DIALOGS_EVENT, abandon],
-      [NAVIGATION_STARTED_EVENT, onNavigation],
-      [READY_TO_COMMIT_EVENT, onNavigation],
+      [READY_TO_COMMIT_EVENT, onReadyToCommit],
     ];
     this.listen(this.abandonFence);
   }
@@ -523,7 +525,7 @@ export class NativeDialogRelay {
    * (a page's cancel forgets its dialogs first): the page still waits, so
    * the relay holds the dialog in the box's place - or, once the relay is
    * gone, whatever listens for the guest's dialogs now shows it again,
-   * unless the page cancelled its dialogs or left meanwhile.
+   * unless it was `abandoned` meanwhile.
    */
   private passedThroughEnded(passedThrough: PassedThroughDialog): void {
     if (this.passedThrough !== passedThrough) return;

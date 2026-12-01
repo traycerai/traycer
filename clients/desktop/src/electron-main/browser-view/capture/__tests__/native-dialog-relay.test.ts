@@ -642,21 +642,52 @@ describe("NativeDialogRelay", () => {
     },
   );
 
-  it("hands an alert whose box closes after the relay is gone back to Electron's own listener", async () => {
-    const h = setup(1);
-    h.relay.install();
-    const answers = emitDialog(h, "alert", "Opened in the gap", undefined);
-    h.relay.engage();
-    h.relay.dispose();
+  it.each<{
+    readonly meanwhile: string;
+    readonly run: (h: DialogHarness) => void;
+  }>([
+    { meanwhile: "nothing else happens", run: () => undefined },
+    {
+      meanwhile: "a subframe's navigation is ready to commit",
+      run: (h) =>
+        h.source.emit(
+          "-ready-to-commit-navigation",
+          {},
+          "https://a.test/frame",
+          false,
+          false,
+        ),
+    },
+    {
+      meanwhile: "the page only started a navigation",
+      run: (h) =>
+        h.source.emit(
+          "did-start-navigation",
+          {},
+          "https://a.test/",
+          false,
+          true,
+        ),
+    },
+  ])(
+    "hands an alert whose box closes after the relay is gone back to Electron's own listener when $meanwhile",
+    async ({ run }) => {
+      const h = setup(1);
+      h.relay.install();
+      const answers = emitDialog(h, "alert", "Opened in the gap", undefined);
+      h.relay.engage();
+      h.relay.dispose();
 
-    h.builtinCalls[0]?.resolve();
-    await h.builtinCalls[0]?.promise;
+      run(h);
+      h.builtinCalls[0]?.resolve();
+      await h.builtinCalls[0]?.promise;
 
-    expect(h.builtinCalls[1]?.info).toBe(h.builtinCalls[0]?.info);
-    h.builtinCalls[1]?.answer(true, "");
-    expect(answers).toEqual([[true, ""]]);
-    expect(h.opened).toEqual([]);
-  });
+      expect(h.builtinCalls[1]?.info).toBe(h.builtinCalls[0]?.info);
+      h.builtinCalls[1]?.answer(true, "");
+      expect(answers).toEqual([[true, ""]]);
+      expect(h.opened).toEqual([]);
+    },
+  );
 
   it.each<{
     readonly abandon: string;
@@ -667,10 +698,10 @@ describe("NativeDialogRelay", () => {
       run: (h) => h.source.emit("-cancel-dialogs"),
     },
     {
-      abandon: "the page navigates",
+      abandon: "the page's navigation is ready to commit",
       run: (h) =>
         h.source.emit(
-          "did-start-navigation",
+          "-ready-to-commit-navigation",
           {},
           "https://a.test/",
           false,
@@ -693,7 +724,7 @@ describe("NativeDialogRelay", () => {
       expect(h.builtinCalls).toHaveLength(1);
       expect(answers).toEqual([]);
       expect(h.source.listeners("-cancel-dialogs")).toEqual([h.electronCancel]);
-      expect(h.source.listeners("did-start-navigation")).toEqual([]);
+      expect(h.source.listeners("-ready-to-commit-navigation")).toEqual([]);
     },
   );
 
