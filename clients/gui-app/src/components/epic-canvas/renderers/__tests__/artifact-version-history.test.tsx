@@ -484,6 +484,9 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     openHistory();
 
     expect(screen.getByText("No versions yet.")).toBeTruthy();
+    const list = screen.getByTestId("artifact-version-history-list");
+    expect(list.parentElement?.classList).toContain("grid-cols-1");
+    expect(list.classList).not.toContain("border-r");
     expect(screen.queryByText("Select a version to inspect it.")).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Restore this version" }),
@@ -1536,11 +1539,12 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
       });
       openHistory();
 
-      expect(
-        screen
-          .getByTestId("artifact-version-history-list")
-          .className.split(/\s+/),
-      ).not.toContain("hidden");
+      const list = screen.getByTestId("artifact-version-history-list");
+      expect(list.classList).not.toContain("hidden");
+      expect(list.parentElement?.classList).toContain(
+        "grid-cols-[minmax(13rem,0.7fr)_minmax(0,1.3fr)]",
+      );
+      expect(list.classList).toContain("border-r");
       expect(
         screen.getByRole("button", { name: "Restore this version" }),
       ).toBeTruthy();

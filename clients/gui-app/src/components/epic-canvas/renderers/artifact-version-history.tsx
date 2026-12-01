@@ -472,6 +472,8 @@ function ArtifactVersionHistoryPanel(props: {
   const detailShown = phone && detailOpen && selected !== null;
   const showList = !detailShown;
   const showDetail = !phone || detailShown;
+  // With nothing to select there is no second pane to leave room for.
+  const sideBySide = !phone && selected !== null;
   const selectedBlob = useHostQuery({
     client: props.client,
     method: "epic.artifactVersions.getBlob",
@@ -680,16 +682,16 @@ function ArtifactVersionHistoryPanel(props: {
         <div
           className={cn(
             "grid min-h-0 flex-1 overflow-hidden",
-            phone
-              ? "grid-cols-1"
-              : "grid-cols-[minmax(13rem,0.7fr)_minmax(0,1.3fr)]",
+            sideBySide
+              ? "grid-cols-[minmax(13rem,0.7fr)_minmax(0,1.3fr)]"
+              : "grid-cols-1",
           )}
         >
           <div
             data-testid="artifact-version-history-list"
             className={cn(
               "min-h-0 overflow-y-auto",
-              !phone && "border-r",
+              sideBySide && "border-r",
               !showList && "hidden",
             )}
           >
