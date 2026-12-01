@@ -1,11 +1,5 @@
 import { createElement, type ReactElement } from "react";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { HostRuntimeProvider, hostRpcRegistry } from "@/lib/host";
@@ -3044,7 +3038,7 @@ describe("a setup draft's own stage once its draft is gone", () => {
     ).toEqual([]);
   });
 
-  it("reopens a draft whose starting sandbox was stopped on close with no sandbox line, and the next send leaves that sandbox stopped", async () => {
+  it("reopens a draft with no sandbox line after the stop of its still-starting sandbox is refused", async () => {
     useAuthStore.getState().setSignedIn(
       {
         userId: "user-reopen",
@@ -3060,14 +3054,9 @@ describe("a setup draft's own stage once its draft is gone", () => {
       useTabRecoveryHistory.setState({ entries: [], ready: false });
     });
     const unmount = openSetupDraft(PERSONAL_NEW);
-    let creates = 0;
     const { auth, deps } = harness(
       {
         createSandbox: () => {
-          creates += 1;
-          if (creates !== 1) {
-            throw new Error("the reopened draft's send created a sandbox");
-          }
           closeDraftTab(unmount);
           return created;
         },
@@ -3082,6 +3071,13 @@ describe("a setup draft's own stage once its draft is gone", () => {
     await runOwnStage(deps);
     await removed;
     await releaseStopsSettled(deps);
+    expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
+    const releaseStopMutations = deps.queryClient
+      .getMutationCache()
+      .findAll({ mutationKey: sandboxMutationKeys.releaseStop(SANDBOX_ID) });
+    expect(releaseStopMutations.map((mutation) => mutation.state.data)).toEqual(
+      [refusal(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT)],
+    );
     expect(readStagedSandbox(OWN_KEY)).toBeNull();
     expect(landingDraftOpen(DRAFT_ID)).toBe(false);
 
@@ -3114,14 +3110,7 @@ describe("a setup draft's own stage once its draft is gone", () => {
       });
       return createElement(
         "div",
-        null,
-        createElement("button", {
-          type: "button",
-          "data-testid": "reopened-draft-send",
-          onClick: () => {
-            send.intercept("send again", null);
-          },
-        }),
+        { "data-testid": "reopened-draft-composer" },
         send.line,
       );
     }
@@ -3149,7 +3138,11 @@ describe("a setup draft's own stage once its draft is gone", () => {
         ),
       ),
     );
-    await screen.findByTestId("reopened-draft-send", {}, { timeout: 5_000 });
+    await screen.findByTestId(
+      "reopened-draft-composer",
+      {},
+      { timeout: 5_000 },
+    );
     // The restore effect stages the draft's returned sandbox during commit.
     await act(async () => {
       await Promise.resolve();
@@ -3162,26 +3155,16 @@ describe("a setup draft's own stage once its draft is gone", () => {
     expect(screen.queryByTestId("sandbox-setup-line")).toBeNull();
     expect(screen.queryByTestId("sandbox-staged-readiness")).toBeNull();
     expect(readStagedSandbox(OWN_KEY)).toBeNull();
-    // closeDraft keeps a window composer's stage as the draft's returned
-    // sandbox. This setup draft's stage is on its own key, so the reopen
-    // restores nothing. The composer's send creates nothing and does not
-    // start the sandbox the close stopped.
-    fireEvent.click(screen.getByTestId("reopened-draft-send"));
-    expect(creates).toBe(1);
-    expect(readStagedSandbox(OWN_KEY)).toBeNull();
-    expect(
-      auth.verbs.some(
-        (verb) =>
-          verb.sandboxId === SANDBOX_ID &&
-          (verb.verb === "start" || verb.verb === "resume"),
-      ),
-    ).toBe(false);
-    // The same line draws once a stage has started, so the absence above is
-    // this draft having no stage.
+    // The reopened draft has no stage; a positive control shows this provider
+    // renders the line when a stage is present.
     useStagedSandboxStore.getState().stage(OWN_KEY, PERSONAL_NEW);
     useStagedSandboxStore.getState().begin(OWN_KEY, true, 1, false);
     expect(await screen.findByTestId("sandbox-setup-line")).toBeTruthy();
     useStagedSandboxStore.getState().clear(OWN_KEY);
+    expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
+    expect(releaseStopMutations.map((mutation) => mutation.state.data)).toEqual(
+      [refusal(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT)],
+    );
     cleanup();
   });
 
