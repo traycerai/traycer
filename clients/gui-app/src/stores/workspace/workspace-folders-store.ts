@@ -16,6 +16,7 @@ export {
   migrateWorkspaceFoldersPersistedState,
 } from "./workspace-folders-persisted";
 import { createJSONStorage } from "zustand/middleware";
+import { installCrossWindowRehydrate } from "@/lib/persist/cross-window-rehydrate";
 import { persistRouted } from "@/lib/persist/routed-persist";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { migrateOnRead } from "@/lib/persist/migrate-on-read";
@@ -59,6 +60,8 @@ export function selectWorkspaceFoldersBucket(
   }
   return state.byHost[hostId];
 }
+
+const WORKSPACE_FOLDERS_KEY = persistKey(STORE_KEYS.workspaceFolders);
 
 export const useWorkspaceFoldersStore = create<WorkspaceFoldersStore>()(
   persistRouted(
@@ -129,7 +132,7 @@ export const useWorkspaceFoldersStore = create<WorkspaceFoldersStore>()(
       },
     }),
     {
-      ...basePersistOptions(persistKey(STORE_KEYS.workspaceFolders)),
+      ...basePersistOptions(WORKSPACE_FOLDERS_KEY),
       ...WORKSPACE_FOLDERS_MIGRATION,
       storage: createJSONStorage(() =>
         migrateOnRead(preferenceStorage, WORKSPACE_FOLDERS_MIGRATION),
@@ -152,6 +155,8 @@ export const useWorkspaceFoldersStore = create<WorkspaceFoldersStore>()(
     },
   ),
 );
+
+installCrossWindowRehydrate(useWorkspaceFoldersStore, WORKSPACE_FOLDERS_KEY);
 
 function parsePersistedByHost(
   value: unknown,

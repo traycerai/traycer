@@ -1,3 +1,4 @@
+import { boundAccountPreferences } from "@/lib/persist/preference-storage";
 import {
   useCallback,
   useEffect,
@@ -114,6 +115,8 @@ export interface ComposerToolbarCatalogScope {
    * own pick, as it does for a staged sandbox.
    */
   readonly sendsToRestingSandbox: boolean;
+  /** A mounted landing toolbar must reseed when a different account takes it. */
+  readonly seedAccountId?: string | null | undefined;
 }
 
 /**
@@ -173,6 +176,7 @@ export function useComposerToolbarStore(
     ultracodeCarried,
     stagedSurfaceKey,
     sendsToRestingSandbox,
+    seedAccountId,
   } = catalog;
   const activityEnabled = useSurfaceActivity();
   const paneVisible = usePaneVisible();
@@ -199,7 +203,11 @@ export function useComposerToolbarStore(
       ? settingsSeed
       : { ...settingsSeed, profileId: effectiveSeedProfileId };
   }, [settingsSeed, effectiveSeedProfileId]);
-  const seedKey = chatRunSettingsSeedKey(resolvedSettingsSeed);
+  const settingsKey = chatRunSettingsSeedKey(resolvedSettingsSeed);
+  const seedKey =
+    seedAccountId === undefined
+      ? settingsKey
+      : JSON.stringify([seedAccountId, settingsKey]);
   const seededValues = useMemo(
     () =>
       valuesFromSettingsSeed(resolvedSettingsSeed, {
@@ -243,6 +251,11 @@ export function useComposerToolbarStore(
   // written. `record()` also self-guards an empty model.
   const recordingOnSettingsChange = useCallback(
     (settings: ChatRunSettings) => {
+      if (
+        seedAccountId !== undefined &&
+        (boundAccountPreferences()?.accountId ?? null) !== seedAccountId
+      )
+        return;
       // Precondition: every store emit site `set()`s the derived state BEFORE
       // invoking `onSettingsChange`, so `getState().selectionCatalogConfirmed`
       // here reflects the very settings being emitted - the write gate does not
@@ -257,7 +270,7 @@ export function useComposerToolbarStore(
       }
       onSettingsChange?.(settings, state.accountChosen);
     },
-    [store, onSettingsChange],
+    [store, onSettingsChange, seedAccountId],
   );
   useEffect(() => {
     store.getState().setOnSettingsChange(recordingOnSettingsChange);

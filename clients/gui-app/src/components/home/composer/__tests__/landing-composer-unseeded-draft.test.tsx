@@ -469,6 +469,58 @@ describe("a landing composer over a draft minted before its host resolved", () =
     },
   );
 
+  it.each([false, true])(
+    "uses a late saved folder only while the draft follows folder memory (edited: %s)",
+    async (edited) => {
+      const resolveHost = mountComposer();
+      resolveHost(BLANK_HOST);
+      act(() =>
+        useLandingDraftStore.getState().setDraftSettings(DRAFT_ID, MANAGED_RUN),
+      );
+      const draft = useLandingDraftStore.getState();
+      if (edited) {
+        act(() => {
+          draft.addDraftResolvedFolders(DRAFT_ID, [
+            { ...FOLDER, path: "/chosen", hostId: BLANK_HOST },
+          ]);
+          draft.removeDraftFolder(DRAFT_ID, "/chosen");
+        });
+      }
+      const folders = useWorkspaceFoldersStore;
+      const key = folders.persist.getOptions().name;
+      if (key === undefined) throw new Error("missing folders storage key");
+      const loadHeld = Promise.withResolvers<void>();
+      const loaded = loadHeld.promise.then(() => folders.persist.rehydrate());
+      localStorage.setItem(
+        key,
+        JSON.stringify({
+          version: 2,
+          state: {
+            byHost: {
+              [BLANK_HOST]: {
+                folders: [FOLDER.path],
+                folderInfoByPath: {
+                  [FOLDER.path]: { ...FOLDER, hostId: BLANK_HOST },
+                },
+                primaryPath: FOLDER.path,
+              },
+            },
+          },
+        }),
+      );
+      expect(draftRow(DRAFT_ID).workspace.folders).toEqual([]);
+      await act(async () => {
+        loadHeld.resolve();
+        await loaded;
+      });
+
+      expect(draftRow(DRAFT_ID).workspace.folders).toEqual(
+        edited ? [] : [FOLDER.path],
+      );
+      expect(draftRow(DRAFT_ID).settings).toEqual(MANAGED_RUN);
+    },
+  );
+
   it("forks a replica rather than writing another host's row", () => {
     useLandingDraftStore.setState((state) => ({
       drafts: state.drafts.map((draft) =>

@@ -31,7 +31,14 @@ import {
   useWorkspaceFoldersStore,
 } from "@/stores/workspace/workspace-folders-store";
 import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
-import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import {
+  selectLandingDraftRunSelection,
+  useComposerRunSettingsStore,
+} from "@/stores/composer/composer-run-settings-store";
+import {
+  accountPreferencesServedByMainProcess,
+  boundAccountPreferences,
+} from "@/lib/persist/preference-storage";
 import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
@@ -126,6 +133,8 @@ export interface LandingDraftTab {
   readonly settings: ChatRunSettings | null;
   readonly composerMode: ComposerMode;
   readonly workspace: LandingDraftWorkspaceSnapshot;
+  /** A new draft can take the device's folder memory until the workspace is edited. */
+  readonly workspaceSeedPending?: boolean;
   readonly adoption: LandingDraftAdoption;
   readonly hostRevision: number;
   readonly generation: number;
@@ -502,13 +511,20 @@ function readProjectedDrafts(
         content,
         selection: parseLandingDraftSelection(draft.selection),
         lastTouchedAt: parseLandingDraftLastTouchedAt(draft.lastTouchedAt),
-        settings: parseChatRunSettings(draft.settings),
+        settings: accountPreferencesServedByMainProcess()
+          ? null
+          : parseChatRunSettings(draft.settings),
         composerMode: parseComposerMode(draft.composerMode),
         workspace: parseLandingDraftWorkspaceSnapshot(draft.workspace),
+        ...(draft.workspaceSeedPending === undefined
+          ? {}
+          : { workspaceSeedPending: draft.workspaceSeedPending }),
         ...mirrorFieldsFromExisting(draft.id),
         closed: draft.closed === true,
         returnedSandbox: parseReturnedSandbox(draft.returnedSandbox),
-        accountFollowsDefault: draft.accountFollowsDefault === true,
+        accountFollowsDefault:
+          !accountPreferencesServedByMainProcess() &&
+          draft.accountFollowsDefault === true,
         namedHostId: parseNamedHostId(draft.namedHostId),
         ...parseSetupFixFileField(draft.sandboxSetupFixFile),
       },
@@ -596,9 +612,14 @@ function parsePersistedLandingDrafts(
           content,
           selection: parseLandingDraftSelection(raw.selection),
           lastTouchedAt: parseLandingDraftLastTouchedAt(raw.lastTouchedAt),
-          settings: parseChatRunSettings(raw.settings),
+          settings: accountPreferencesServedByMainProcess()
+            ? null
+            : parseChatRunSettings(raw.settings),
           composerMode: parsePersistedComposerMode(raw.composerMode),
           workspace: parseLandingDraftWorkspaceSnapshot(raw.workspace),
+          ...(typeof raw.workspaceSeedPending === "boolean"
+            ? { workspaceSeedPending: raw.workspaceSeedPending }
+            : {}),
           ...parseLandingMirrorFields(raw),
           closed: raw.closed === true,
           returnedSandbox: parseReturnedSandbox(raw.returnedSandbox),
@@ -721,6 +742,18 @@ export function isLandingDraftEmpty(draft: LandingDraftTab): boolean {
   return isEmptyLandingDraftContent(draft.content);
 }
 
+function writeDesktopDraftRunSelection(
+  id: string,
+  settings: ChatRunSettings | null,
+  followsDefault: boolean,
+): void {
+  if (settings === null || boundAccountPreferences() === null) return;
+  useComposerRunSettingsStore.getState().setLandingDraftRunSelection(id, {
+    settings,
+    followsDefault,
+  });
+}
+
 /**
  * A draft that holds nothing anyone chose: no content, no settings, no folders.
  * It was minted before its placement host resolved, so seeding it from that
@@ -797,20 +830,22 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         // Workspace and default settings belong to the same placement host,
         // including drafts created through the tab strip or a split pane.
         const hostId = readComposerHostIdSnapshot();
+        const initialSettings = copyChatRunSettings(
+          settings ??
+            useComposerRunSettingsStore.getState().getGlobalRunSettings(hostId),
+        );
+        const desktop = accountPreferencesServedByMainProcess();
+        const workspace = readLandingDraftWorkspaceSnapshotForHost(hostId);
         const next: LandingDraftTab = {
           id,
           content: EMPTY_LANDING_DRAFT_CONTENT,
           selection: null,
           lastTouchedAt: Date.now(),
-          settings: copyChatRunSettings(
-            settings ??
-              useComposerRunSettingsStore
-                .getState()
-                .getGlobalRunSettings(hostId),
-          ),
+          settings: desktop ? null : initialSettings,
           // Seed from the global last-used mode; the draft owns it from here.
           composerMode: useSettingsStore.getState().composerMode,
-          workspace: readLandingDraftWorkspaceSnapshotForHost(hostId),
+          workspace,
+          workspaceSeedPending: workspace.folders.length === 0,
           ...freshLandingMirrorState(),
           accountFollowsDefault: settings === null,
         };
@@ -818,33 +853,48 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           drafts: [...uniqueLandingDrafts(state.drafts), next],
           activeDraftId: next.id,
         }));
+        if (desktop) {
+          writeDesktopDraftRunSelection(id, initialSettings, settings === null);
+        }
         return next.id;
       },
 
       seedUnseededDraft: (id, hostId) => {
         if (hostId === null) return false;
         const draft = get().drafts.find((d) => d.id === id);
-        if (draft === undefined || !isUnseededLandingDraft(draft)) return false;
-        const settings = copyChatRunSettings(
-          useComposerRunSettingsStore.getState().getGlobalRunSettings(hostId),
-        );
-        const workspace = readLandingDraftWorkspaceSnapshotForHost(hostId);
-        if (settings === null && workspace.folders.length === 0) return false;
-        // `generation` from the row as read above: the workspace update bumps
-        // it only when the folders moved, and this is one edit either way.
+        if (draft === undefined) return false;
+        const desktop = accountPreferencesServedByMainProcess();
+        const run = useComposerRunSettingsStore.getState();
+        const unseeded = isUnseededLandingDraft(draft);
+        const workspace = seedWorkspaceFromMemory(draft, hostId, unseeded);
+        const settings =
+          unseeded &&
+          (!desktop || selectLandingDraftRunSelection(run, id) === null)
+            ? copyChatRunSettings(run.getGlobalRunSettings(hostId))
+            : null;
+        if (settings === null && workspace === draft.workspace) return false;
+
         set((state) => ({
-          drafts: updateDraftWorkspace(state, id, () => workspace).drafts.map(
-            (d) =>
-              d.id === id
-                ? {
-                    ...d,
-                    settings,
-                    accountFollowsDefault: true,
-                    generation: draft.generation + 1,
-                  }
-                : d,
+          drafts: state.drafts.map((d) =>
+            d.id === id
+              ? {
+                  ...d,
+                  workspace,
+                  ...(workspace === draft.workspace
+                    ? {}
+                    : { workspaceSeedPending: false }),
+                  ...(settings === null
+                    ? {}
+                    : {
+                        settings: desktop ? null : settings,
+                        accountFollowsDefault: true,
+                      }),
+                  generation: draft.generation + 1,
+                }
+              : d,
           ),
         }));
+        if (desktop) writeDesktopDraftRunSelection(id, settings, true);
         notifyDraftLocalEdit(id);
         return true;
       },
@@ -865,6 +915,9 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           settings: copyChatRunSettings(source.settings),
           composerMode: source.composerMode,
           workspace: source.workspace,
+          ...(source.workspaceSeedPending === undefined
+            ? {}
+            : { workspaceSeedPending: source.workspaceSeedPending }),
           ...freshLandingMirrorState(),
           // A fresh row with content is dirty by definition: the mirror
           // adopts and publishes it on the next sweep.
@@ -886,6 +939,18 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           resumeDraftId:
             state.resumeDraftId === sourceId ? nextId : state.resumeDraftId,
         }));
+        if (accountPreferencesServedByMainProcess()) {
+          const selection = selectLandingDraftRunSelection(
+            useComposerRunSettingsStore.getState(),
+            sourceId,
+          );
+          if (selection !== null)
+            writeDesktopDraftRunSelection(
+              nextId,
+              selection.settings,
+              selection.followsDefault,
+            );
+        }
         notifyDraftLocalEdit(nextId);
         return true;
       },
@@ -893,14 +958,17 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       installLandingDraft: (input) => {
         if (landingDraftIsRetired(input.id)) return false;
         if (get().drafts.some((draft) => draft.id === input.id)) return false;
+        const desktop = accountPreferencesServedByMainProcess();
+        const initialSettings = copyChatRunSettings(input.settings);
         const next: LandingDraftTab = {
           id: input.id,
           content: input.content,
           selection: input.selection,
           lastTouchedAt: input.lastTouchedAt,
-          settings: copyChatRunSettings(input.settings),
+          settings: desktop ? null : initialSettings,
           composerMode: input.composerMode,
           workspace: input.workspace,
+          workspaceSeedPending: false,
           ...freshLandingMirrorState(),
           // A fresh row with content is dirty by definition: the mirror
           // adopts and publishes it on the next sweep.
@@ -940,6 +1008,8 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           }
           throw error;
         }
+        if (desktop)
+          writeDesktopDraftRunSelection(input.id, initialSettings, false);
         notifyDraftLocalEdit(input.id);
         scheduleLandingImageReconcile();
         return true;
@@ -1128,6 +1198,19 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       },
 
       setDraftSettings: (id, settings) => {
+        if (accountPreferencesServedByMainProcess()) {
+          if (!get().drafts.some((draft) => draft.id === id)) return;
+          const current = selectLandingDraftRunSelection(
+            useComposerRunSettingsStore.getState(),
+            id,
+          );
+          writeDesktopDraftRunSelection(
+            id,
+            settings,
+            current?.followsDefault ?? true,
+          );
+          return;
+        }
         set((state) => {
           const draft = state.drafts.find((d) => d.id === id);
           if (draft === undefined) return state;
@@ -1166,6 +1249,15 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       },
 
       setDraftAccountFollowsDefault: (id, follows) => {
+        if (accountPreferencesServedByMainProcess()) {
+          const current = selectLandingDraftRunSelection(
+            useComposerRunSettingsStore.getState(),
+            id,
+          );
+          if (current !== null)
+            writeDesktopDraftRunSelection(id, current.settings, follows);
+          return;
+        }
         const draft = get().drafts.find((d) => d.id === id);
         if (draft === undefined || draft.accountFollowsDefault === follows) {
           return;
@@ -1364,15 +1456,31 @@ export function useLandingDraftShell(draftId: string | null): {
   readonly workspaceFolders: ReadonlyArray<string> | null;
   readonly settings: ChatRunSettings | null;
 } {
+  const desktop = accountPreferencesServedByMainProcess();
+  const scoped = useComposerRunSettingsStore((state) =>
+    desktop ? selectLandingDraftRunSelection(state, draftId) : null,
+  );
   return useLandingDraftStore(
     useShallow((state) => {
       const draft = state.drafts.find((d) => d.id === draftId) ?? null;
       return {
         draftId: draft?.id ?? null,
         workspaceFolders: draft?.workspace.folders ?? null,
-        settings: draft?.settings ?? null,
+        settings: desktop
+          ? (scoped?.settings ?? null)
+          : (draft?.settings ?? null),
       };
     }),
+  );
+}
+
+function sameLandingLocalPlacement(
+  left: LandingDraftTab,
+  right: LandingDraftTab,
+): boolean {
+  return (
+    left.namedHostId === right.namedHostId &&
+    left.workspaceSeedPending === right.workspaceSeedPending
   );
 }
 
@@ -1419,7 +1527,7 @@ function areLandingDraftsEqual(
       )
     )
       return false;
-    if (left[index].namedHostId !== right[index].namedHostId) return false;
+    if (!sameLandingLocalPlacement(left[index], right[index])) return false;
     if (
       left[index].sandboxSetupFixFile?.nodeId !==
       right[index].sandboxSetupFixFile?.nodeId
@@ -1487,14 +1595,21 @@ function projectLandingDraftForDesktop(
         ? null
         : { from: stripped.selection.from, to: stripped.selection.to },
     lastTouchedAt: draft.lastTouchedAt,
-    settings: chatRunSettingsToDesktopValue(draft.settings),
+    settings: accountPreferencesServedByMainProcess()
+      ? null
+      : chatRunSettingsToDesktopValue(draft.settings),
     composerMode: draft.composerMode,
     workspace: landingDraftWorkspaceToDesktopValue(draft.workspace),
+    ...(draft.workspaceSeedPending === undefined
+      ? {}
+      : { workspaceSeedPending: draft.workspaceSeedPending }),
     closed: draft.closed,
     ...(draft.returnedSandbox === null
       ? {}
       : { returnedSandbox: returnedSandboxToJson(draft.returnedSandbox) }),
-    ...(draft.accountFollowsDefault ? { accountFollowsDefault: true } : {}),
+    ...(!accountPreferencesServedByMainProcess() && draft.accountFollowsDefault
+      ? { accountFollowsDefault: true }
+      : {}),
     ...(draft.namedHostId === null ? {} : { namedHostId: draft.namedHostId }),
     ...(draft.sandboxSetupFixFile === undefined
       ? {}
@@ -1597,6 +1712,16 @@ function normalizeChatRunSettings(
   };
 }
 
+function seedWorkspaceFromMemory(
+  draft: LandingDraftTab,
+  hostId: string,
+  unseeded: boolean,
+): LandingDraftWorkspaceSnapshot {
+  if (!(draft.workspaceSeedPending ?? unseeded)) return draft.workspace;
+  const remembered = readLandingDraftWorkspaceSnapshotForHost(hostId);
+  return remembered.folders.length === 0 ? draft.workspace : remembered;
+}
+
 function readLandingDraftWorkspaceSnapshotForHost(
   hostId: string | null,
 ): LandingDraftWorkspaceSnapshot {
@@ -1633,7 +1758,12 @@ function updateDraftWorkspace(
   return {
     drafts: state.drafts.map((d) =>
       d.id === id
-        ? { ...d, workspace: nextWorkspace, generation: d.generation + 1 }
+        ? {
+            ...d,
+            workspace: nextWorkspace,
+            workspaceSeedPending: false,
+            generation: d.generation + 1,
+          }
         : d,
     ),
   };
@@ -2297,6 +2427,30 @@ function echoedRunSettings(
   return runSettingsFromDraftEcho(runSettings, existing?.settings ?? null);
 }
 
+function localDraftPreferencesForHostDocument(
+  document: Extract<DraftDocument, { kind: "landing" }>,
+  existing: LandingDraftTab | undefined,
+): Pick<
+  LandingDraftTab,
+  "settings" | "accountFollowsDefault" | "workspaceSeedPending"
+> {
+  const desktop = accountPreferencesServedByMainProcess();
+  return {
+    settings: desktop
+      ? null
+      : echoedRunSettings(document.portable.runSettings, existing),
+    accountFollowsDefault:
+      !desktop && keptAccountFollowsDefault(existing, document),
+    ...(existing?.workspaceSeedPending === undefined
+      ? {}
+      : {
+          workspaceSeedPending:
+            existing.workspaceSeedPending &&
+            (document.workspace?.folders.length ?? 0) === 0,
+        }),
+  };
+}
+
 /**
  * Applies a landing document to the store. Returns whether the row was
  * mutated by it: a retired id, or an older document from the row's current
@@ -2343,7 +2497,7 @@ export function applyLandingHostDocument(
     content,
     selection: document.portable.selection,
     lastTouchedAt: document.lastTouchedAt,
-    settings: echoedRunSettings(document.portable.runSettings, existing),
+    ...localDraftPreferencesForHostDocument(document, existing),
     composerMode: document.portable.composerMode,
     workspace:
       document.workspace === null
@@ -2367,7 +2521,6 @@ export function applyLandingHostDocument(
       existing,
     ),
     returnedSandbox: keptReturnedSandbox(existing),
-    accountFollowsDefault: keptAccountFollowsDefault(existing, document),
     namedHostId: keptNamedHostId(existing),
   };
   useLandingDraftStore.setState((state) => {

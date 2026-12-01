@@ -152,6 +152,9 @@ export function parseLandingDraft(
     workspace: parseJsonValue(obj.workspace) ?? null,
     closed: typeof obj.closed === "boolean" ? obj.closed : null,
     ...(returnedSandbox === null ? {} : { returnedSandbox }),
+    ...(typeof obj.workspaceSeedPending === "boolean"
+      ? { workspaceSeedPending: obj.workspaceSeedPending }
+      : {}),
     ...(obj.accountFollowsDefault === true
       ? { accountFollowsDefault: true }
       : {}),

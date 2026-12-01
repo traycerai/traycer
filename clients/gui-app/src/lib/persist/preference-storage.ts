@@ -65,6 +65,7 @@ const compoundValues = new Set([
   "legacyGlobalLastRunSettings",
   "globalLastRunSettingsByHostId",
   "epicRunSettingsByEpicHost",
+  "landingRunSettingsByDraftId",
   "legacyEpicRunSettingsByEpicId",
   "filtersByKey",
   "legacyFolderIntentByPath",
