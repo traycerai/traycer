@@ -927,11 +927,10 @@ export class DesktopStateService {
   /**
    * The explicit reset: retire every routed key, serve and broadcast the
    * defaults for every record ("cleared"), and owe the deletion of every file
-   * the folder lists now, set-aside and blocked ones included. Answers once
-   * all of it is on disk and rejects if it is not yet; the clear stays owed.
+   * the folder lists now, set-aside and blocked ones included.
    *
    * The ledger rename accepts the clear. Directory sync and checked unlinks
-   * can be retried after the caller has received an error.
+   * stay owed and retry independently of the accepted reply.
    */
   clear(request: DesktopStateClearRequest): Promise<DesktopStateClearDone> {
     return this.turn(async () => {
@@ -981,9 +980,6 @@ export class DesktopStateService {
         );
       }
       await this.finishClear();
-      if (this.clearWork.files.length > 0 || this.ledger.syncOwed !== null) {
-        throw new Error("desktop state could not finish the clear yet");
-      }
       return { requestId: request.requestId, revision };
     });
   }

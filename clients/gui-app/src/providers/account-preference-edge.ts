@@ -24,6 +24,7 @@ import {
 } from "@/lib/persist/preference-storage";
 import { emitNamedAccountRetirement } from "@/lib/persist/named-account-retirement";
 import { publishWorktreeStagingScope } from "@/lib/worktree/worktree-staging-lifetime";
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import {
   clearAndResetPersistedStore,
   deleteNamedPersistedBucket,
@@ -254,20 +255,22 @@ function discardRetiredLocalBuckets(
   accountId: string,
   legacyEmail: string | null,
 ): void {
-  forgetDepartingBuckets({ accountId, legacyEmail });
   publishWorktreeStagingScope(accountId);
   emitNamedAccountRetirement(accountId);
   const stagingKeys = [worktreeIntentStagingKey(accountId)];
   if (legacyEmail !== null && legacyEmail !== accountId) {
     stagingKeys.push(worktreeIntentStagingKey(legacyEmail));
   }
-  for (const key of stagingKeys) {
-    try {
-      deleteNamedPersistedBucket(key);
-    } catch (error) {
-      console.error("could not delete the retired staging bucket", error);
+  void withAccountStorageLock(() => {
+    forgetDepartingBuckets({ accountId, legacyEmail });
+    for (const key of stagingKeys) {
+      try {
+        deleteNamedPersistedBucket(key);
+      } catch (error) {
+        console.error("could not delete the retired staging bucket", error);
+      }
     }
-  }
+  });
 }
 
 /** A receipt names the same local buckets without making an auth transition. */

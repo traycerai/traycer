@@ -13,10 +13,8 @@ import {
   EMAIL_BUCKETED_ACCOUNT_KEYS,
 } from "@/lib/persist/routed-preference-keys";
 import { emitNamedAccountRetirement } from "@/lib/persist/named-account-retirement";
-import {
-  publishWorktreeStagingScope,
-  WORKTREE_STAGING_RETIREMENT_LOCK,
-} from "@/lib/worktree/worktree-staging-lifetime";
+import { publishWorktreeStagingScope } from "@/lib/worktree/worktree-staging-lifetime";
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   holdStagingAccount,
@@ -50,6 +48,8 @@ function removeRetiredBuckets(receipt: RendererAccountRetirementStatus): void {
     const bucket = key.slice(prefix.length);
     if (bucket === "anon") continue;
     const hash = accountBucketHash(bucket);
+    // The legacy schema has one bucket per email, with no account owner.
+    // Decline that shared source as main does. Canonical buckets use account ids.
     if (
       hash === receipt.accountHash ||
       ((prefix === stagingPrefix || emailPrefixes.has(prefix)) &&
@@ -133,10 +133,7 @@ export function startDesktopAccountRetirements(options: {
     retry = null;
     inFlight = true;
     const startedAt = revision;
-    const pending = navigator.locks.request(
-      WORKTREE_STAGING_RETIREMENT_LOCK,
-      sync,
-    );
+    const pending = Promise.resolve(withAccountStorageLock(sync));
     void pending
       .catch((error: unknown) => {
         if (!disposed) options.failed(error);

@@ -1499,7 +1499,40 @@ describe("clearAllPersistedStores — preference files", () => {
     expect(secondSnapshot.retiredKeys).toContain(SETTINGS_KEY);
   });
 
-  it("rejects and does not sweep when deleting a preference file fails", async () => {
+  it("persists a new seen mark that ties the oldest at the cap", async () => {
+    const key = "traycer-gui-app:team-host-disclosure-seen";
+    const clock = new FakeClock(1_700_000_000_000);
+    const { service, gui } = await openWindow(
+      directory,
+      nodeDesktopStateFs,
+      clock,
+    );
+    const seen = Object.fromEntries(
+      Array.from({ length: 500 }, (_, index) => [
+        `existing-${index}`,
+        index + 1,
+      ]),
+    );
+    gui.preferenceStorage.setItem(
+      key,
+      JSON.stringify({ version: 1, state: { seen } }),
+    );
+    await service.flush();
+    gui.preferenceStorage.markSeen({
+      key,
+      version: 1,
+      markKey: "new-mark",
+      seenAt: 1,
+      cap: 500,
+    });
+    await service.flush();
+    const reopened = await launchNext(directory);
+    const raw = reopened.preferenceStorage.getItem(key);
+    expect(raw).toContain('"new-mark":1');
+    expect(raw).not.toContain('"existing-0":1');
+  });
+
+  it("sweeps and reloads when an accepted clear still owes a file deletion", async () => {
     const clock = new FakeClock(1_700_000_000_000);
     const fs = new SettingsUnlinkFs();
     const { service, gui } = await openWindow(directory, fs, clock);
@@ -1507,19 +1540,15 @@ describe("clearAllPersistedStores — preference files", () => {
     gui.preferenceStorage.setItem(SETTINGS_KEY, stored);
     await service.flush();
 
-    await expectPreferenceClearHidesItsReason(
-      gui.clearAllPersistedStores({ hostClear: null }),
-      "desktop state could not finish the clear yet",
-    );
+    await gui.clearAllPersistedStores({ hostClear: null });
 
-    // Accepted in memory at the broadcast, while the file delete is still owed.
     expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
     expect(await routedFileNames(directory)).toContain("settings.json");
-    expect(localStorageMock.getItem("traycer-gui-app:open-epic:u1:e1")).toBe(
-      "{}",
-    );
-    expect(sessionStorageMock.getItem("traycer-gui-app:tabs")).toBe("{}");
-    expect(reloadSpy).not.toHaveBeenCalled();
+    expect(
+      localStorageMock.getItem("traycer-gui-app:open-epic:u1:e1"),
+    ).toBeNull();
+    expect(sessionStorageMock.getItem("traycer-gui-app:tabs")).toBeNull();
+    expect(reloadSpy).toHaveBeenCalledOnce();
 
     // The first owed-work delay: main retries the delete on its own.
     expect(clock.hasTimerIn(1_000)).toBe(true);

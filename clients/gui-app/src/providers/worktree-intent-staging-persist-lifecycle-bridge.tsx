@@ -7,10 +7,12 @@ import {
 } from "react";
 import {
   discardStagingOnAuthEnd,
+  resetMountedStaging,
   retargetWorktreeStaging,
   useWorktreeIntentStagingStore,
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { worktreeIntentStagingKey } from "@/lib/persist";
+import { onDesktopAccountClear } from "@/lib/persist/preference-storage";
 import { publishWorktreeStagingScope } from "@/lib/worktree/worktree-staging-lifetime";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -101,6 +103,11 @@ export function WorktreeIntentStagingPersistLifecycleBridge(
   );
 
   useEffect(() => {
+    const stopClear = onDesktopAccountClear(() => {
+      const account = useAuthStore.getState().profile?.userId ?? null;
+      publishWorktreeStagingScope(account);
+      resetMountedStaging();
+    });
     const stopAuth = useAuthStore.subscribe((state, previous) => {
       const accountId = state.namedRetirementAccountId;
       if (
@@ -129,6 +136,7 @@ export function WorktreeIntentStagingPersistLifecycleBridge(
     return () => {
       stopAuth();
       stopRetirement();
+      stopClear();
     };
   }, []);
 

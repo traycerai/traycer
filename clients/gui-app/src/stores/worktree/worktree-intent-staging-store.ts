@@ -15,13 +15,17 @@ import {
 } from "@/components/home/host-workspace-selector/worktree-intent-merge";
 import {
   applyAccountWrite,
+  accountWriteLifetimeCurrent,
+  captureAccountWriteLifetime,
+  desktopWriteAdmission,
+  readDesktopWriteAdmission,
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import { basePersistOptions, worktreeIntentStagingKey } from "@/lib/persist";
 import { worktreeIntentStagingKeyPrefix } from "@/lib/persist/keys";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { retargetPersistedStore } from "@/lib/persist/zustand-persist-lifecycle";
-import { WORKTREE_STAGING_RETIREMENT_LOCK } from "@/lib/worktree/worktree-staging-lifetime";
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import {
   worktreeFolderIntentReferencesRemoved,
   type RemovedBranchRepo,
@@ -1089,13 +1093,17 @@ interface StagingReceiptFence {
 }
 let stagingReceipts: StagingReceiptFence | null | undefined;
 let reloadingStaging = false;
+const pendingStagingWrites = new Map<string, object>();
 
 export function trackStagingRetirements(
   receipts: StagingReceiptFence,
 ): () => void {
   stagingReceipts = receipts;
   return () => {
-    if (stagingReceipts === receipts) stagingReceipts = null;
+    if (stagingReceipts === receipts) {
+      stagingReceipts = null;
+      pendingStagingWrites.clear();
+    }
   };
 }
 
@@ -1104,7 +1112,7 @@ export function discardStagingOnAuthEnd(
   name: string,
   discard: () => void,
 ): void {
-  persistStagingWrite(name, (receipt) => {
+  persistStagingWrite(name, "retirement", (receipt) => {
     if (receipt === null) discard();
   });
 }
@@ -1125,6 +1133,11 @@ function withoutStagingPersistence(update: () => void): void {
   } finally {
     reloadingStaging = wasReloading;
   }
+}
+
+export function resetMountedStaging(): void {
+  const store = useWorktreeIntentStagingStore;
+  withoutStagingPersistence(() => store.setState(store.getInitialState()));
 }
 
 /** Refresh a mounted copy after another renderer may already have written fresh staging. */
@@ -1152,7 +1165,7 @@ export function retargetWorktreeStaging(
   if (legacyName === null || window.localStorage.getItem(legacyName) === null)
     return;
   const intents = store.getState().intentByKey;
-  persistStagingWrite(name, (receipt) => {
+  persistStagingWrite(name, "migration", (receipt) => {
     if (
       receipt === null &&
       store.persist.getOptions().name === name &&
@@ -1171,6 +1184,7 @@ const stagingStorage = createJSONStorage<
 
 function persistStagingWrite(
   name: string,
+  kind: "edit" | "migration" | "retirement",
   write: (receipt: string | null) => void,
 ): void {
   if (reloadingStaging) return;
@@ -1180,29 +1194,69 @@ function persistStagingWrite(
     return;
   }
   if (receipts === null) return;
-  const hash = accountBucketHash(
-    name.slice(worktreeIntentStagingKeyPrefix().length),
-  );
+  const accountId = name.slice(worktreeIntentStagingKeyPrefix().length);
+  const hash = accountBucketHash(accountId);
   if (heldStagingAccounts.has(hash)) return;
+  const admission = desktopWriteAdmission();
+  const lifetime = captureAccountWriteLifetime();
+  if (admission?.accountId !== accountId || lifetime.accountId !== accountId)
+    return;
+  const admissionId = admission.writeAdmissionId ?? admission.admissionId;
+  const clearRevision = admission.clearRevision ?? 0;
   const receipt = receipts.mounted.get(hash) ?? null;
-  // Check the writer's mounted lifetime while holding the cleanup lock. A
-  // sibling can retire it before the IPC events or Local Storage changes
-  // reach this window, so read the current receipt from main.
-  void navigator.locks
-    .request(WORKTREE_STAGING_RETIREMENT_LOCK, async () => {
-      const current = await receipts.current(hash);
-      if (
-        stagingReceipts === receipts &&
-        !heldStagingAccounts.has(hash) &&
-        current === receipt
-      )
-        write(receipt);
-    })
-    .catch((error: unknown) => {
+  let evidenceView = admission.admissionId;
+  let retryDelay = 250;
+  const key = `${kind}:${name}`;
+  const marker = {};
+  pendingStagingWrites.set(key, marker);
+  const isPending = (): boolean =>
+    stagingReceipts === receipts && pendingStagingWrites.get(key) === marker;
+  const finish = (): void => {
+    if (isPending()) pendingStagingWrites.delete(key);
+  };
+  const tryWrite = async (): Promise<void> => {
+    if (!isPending()) return;
+    try {
+      // Evidence can take arbitrarily long. Let a sweep acquire the lock
+      // while this read waits, then recheck the authority inside the lock.
+      const latestReceipt = await receipts.current(hash).catch(() => undefined);
+      const retry = await withAccountStorageLock(async () => {
+        if (!isPending()) return false;
+        const current = await readDesktopWriteAdmission().catch(() => null);
+        if (!isPending()) return false;
+        if (current === null) return true;
+        if (
+          current.accountId !== accountId ||
+          (current.writeAdmissionId ?? current.admissionId) !== admissionId ||
+          (current.clearRevision ?? 0) !== clearRevision ||
+          !accountWriteLifetimeCurrent(lifetime) ||
+          heldStagingAccounts.has(hash)
+        )
+          return false;
+        if (current.admissionId !== evidenceView) {
+          evidenceView = current.admissionId;
+          return true;
+        }
+        if (latestReceipt === undefined) return true;
+        if (latestReceipt === receipt) write(receipt);
+        return false;
+      });
+      if (retry && isPending()) {
+        window.setTimeout(() => {
+          void tryWrite();
+        }, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, 1_000);
+      } else {
+        finish();
+      }
+    } catch (error: unknown) {
+      finish();
       appLogger.warn("[preferences] could not save worktree staging", {
         error: describeLogError(error),
       });
-    });
+    }
+  };
+  void tryWrite();
 }
 
 export const useWorktreeIntentStagingStore =
@@ -1701,7 +1755,7 @@ export const useWorktreeIntentStagingStore =
         storage: stagingStorage && {
           ...stagingStorage,
           setItem(name, value) {
-            persistStagingWrite(name, () => {
+            persistStagingWrite(name, "edit", () => {
               // Transient metadata updates also reach persist. An empty staging
               // slot has no record, including after a named retirement.
               if (Object.keys(value.state.intentByKey).length === 0) {

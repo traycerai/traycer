@@ -1764,7 +1764,7 @@ describe("DesktopStateService", () => {
       basename(path) === "layout.json" ? errno("EIO") : null;
     await expect(
       service.clear({ requestId: "clear-before-edit" }),
-    ).rejects.toThrow(/could not finish the clear/);
+    ).resolves.toMatchObject({ requestId: "clear-before-edit" });
     const edit = themeRecord("after");
     await service.setItem({
       requestId: "after-clear",
@@ -1803,12 +1803,8 @@ describe("DesktopStateService", () => {
         control.writeFileError = () => errno("EIO");
       }
     });
-    const clearError = await second.service
-      .clear({ requestId: "second-clear" })
-      .then(
-        () => null,
-        (error: unknown) => error,
-      );
+    const accepted = await second.service.clear({ requestId: "second-clear" });
+    expect(accepted.requestId).toBe("second-clear");
     expect(await fileExists(join(dir, "layout.json"))).toBe(true);
 
     const fresh = start(dir, new FsControl());
@@ -1818,10 +1814,6 @@ describe("DesktopStateService", () => {
     });
     expect(opened.records[LAYOUT_KEY].value).toBeNull();
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
-    expect(clearError).toHaveProperty(
-      "message",
-      "desktop state could not finish the clear yet",
-    );
   });
 
   it.each(["rename", "sync"] as const)(
@@ -1847,13 +1839,16 @@ describe("DesktopStateService", () => {
       control.syncDirectoryError = () => (failLedgerSync ? errno("EIO") : null);
       control.unlinkError = (path) =>
         path.endsWith(".json") ? errno("EIO") : null;
-      await expect(
-        service.clear({ requestId: "faulted-clear" }),
-      ).rejects.toThrow(
-        phase === "rename"
-          ? /could not save the retired keys/
-          : /could not finish the clear/,
-      );
+      const clearing = service.clear({ requestId: "faulted-clear" });
+      if (phase === "rename") {
+        await expect(clearing).rejects.toThrow(
+          /could not save the retired keys/,
+        );
+      } else {
+        await expect(clearing).resolves.toMatchObject({
+          requestId: "faulted-clear",
+        });
+      }
       expect(changes.some((change) => change.kind === "cleared")).toBe(
         phase === "sync",
       );
@@ -2006,7 +2001,7 @@ describe("DesktopStateService", () => {
       if (scope === "clear") {
         await expect(
           service.clear({ requestId: "clear-unlisted" }),
-        ).rejects.toThrow(/could not finish the clear/);
+        ).resolves.toMatchObject({ requestId: "clear-unlisted" });
       } else if (scope === "remove") {
         await expect(
           service.removeItem({
@@ -2147,9 +2142,9 @@ describe("DesktopStateService", () => {
         await older.service.clear(clear);
       } else {
         control.unlinkError = (file) => (file === path ? errno("EIO") : null);
-        await expect(older.service.clear(clear)).rejects.toThrow(
-          /could not finish the clear/,
-        );
+        await expect(older.service.clear(clear)).resolves.toMatchObject({
+          requestId: clear.requestId,
+        });
         const olderWrite = older.fs.writeFile;
         older.fs.writeFile = async (file, data) => {
           const content = isLayoutTemp(file)
@@ -2322,6 +2317,14 @@ describe("DesktopStateService", () => {
       version: 1,
       state: { seen: { before: START_MS } },
     });
+    for (const delay of [1_000, 5_000, 30_000]) {
+      await advanceSettled(blocked.clock, blocked.fs, delay);
+    }
+    const stillHeld = await blocked.service.open({
+      requestId: "read-after-third-ledger-retry",
+      importReport: { kind: "failed" },
+    });
+    expect(stillHeld.records[SEEN_KEY].value).toBeNull();
 
     const readingLastRecord = Promise.withResolvers<void>();
     const finishRead = Promise.withResolvers<void>();
@@ -2334,7 +2337,7 @@ describe("DesktopStateService", () => {
       return read(path);
     };
     unreadable = false;
-    blocked.clock.advance(1_000);
+    blocked.clock.advance(30_000);
     await readingLastRecord.promise;
     const duringRecovery = await blocked.service.open({
       requestId: "open-during-recovery",
@@ -2617,7 +2620,7 @@ describe("DesktopStateService", () => {
     expect(afterRetry.records[LAYOUT_KEY].value).toBeNull();
   });
 
-  it("clear rejects when an unlink fails, stays owed, and a retry deletes the remaining file", async () => {
+  it("clear succeeds when an unlink fails and retries the remaining file", async () => {
     const dir = requireDirectory();
     const layoutValue = themeRecord("layout-before-clear");
     const seenValue = themeRecord("seen-before-clear");
@@ -2640,7 +2643,7 @@ describe("DesktopStateService", () => {
 
     await expect(
       service.clear({ requestId: "clear-seen-unlink-fails" }),
-    ).rejects.toThrow(/could not finish the clear/);
+    ).resolves.toMatchObject({ requestId: "clear-seen-unlink-fails" });
 
     expect(changes.some((change) => change.kind === "cleared")).toBe(true);
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
@@ -2898,7 +2901,7 @@ describe("DesktopStateService", () => {
     expect(await directoryHasText(dir, "bring-back")).toBe(false);
   });
 
-  it("a rejected clear is carried to completion by retry and stays gone across a restart", async () => {
+  it("an accepted clear is carried to completion by retry and stays gone across a restart", async () => {
     const dir = requireDirectory();
     const layoutValue = themeRecord("clear-layout");
     const seenValue = themeRecord("clear-seen");
@@ -2911,10 +2914,10 @@ describe("DesktopStateService", () => {
     const first = start(dir, control);
     await first.service.load();
     await expect(
-      first.service.clear({ requestId: "clear-rejects" }),
-    ).rejects.toThrow(/could not finish the clear/);
+      first.service.clear({ requestId: "clear-owes-unlink" }),
+    ).resolves.toMatchObject({ requestId: "clear-owes-unlink" });
     const during = await first.service.open({
-      requestId: "during-rejected-clear",
+      requestId: "during-clear-retry",
       importReport: { kind: "failed" },
     });
     expect(during.records[LAYOUT_KEY].value).toBeNull();
@@ -3287,7 +3290,7 @@ describe("DesktopStateService", () => {
     const changes = listen(service);
     await expect(
       service.clear({ requestId: "clear-undiscovered-bucket" }),
-    ).rejects.toThrow(/could not finish the clear/);
+    ).resolves.toMatchObject({ requestId: "clear-undiscovered-bucket" });
     expect(changes.some((change) => change.kind === "cleared")).toBe(true);
     expect(listings).toBeGreaterThanOrEqual(2);
     expect((await readEnvelope(join(dir, bucketName))).body).toEqual(oldPins);

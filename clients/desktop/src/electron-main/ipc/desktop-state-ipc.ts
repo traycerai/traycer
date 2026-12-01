@@ -100,6 +100,7 @@ const writeSchema = z.strictObject({
 const removeSchema = z.strictObject({
   requestId: requestIdSchema,
   id: recordIdSchema,
+  admissionId: z.number().int().positive().optional(),
 });
 const saveConfirmedSchema = z.strictObject({
   requestId: requestIdSchema,
@@ -162,7 +163,7 @@ export function registerDesktopStateIpc(
   ): DesktopStateWrites => {
     const windowId = windowOf(event);
     return service.admitting((id, operation) => {
-      if (operation === "remove") return;
+      if (operation === "remove" && admission.admissionId === null) return;
       if (service.routeOf(id.key)?.scope !== "account") return;
       if (
         id.accountId === null ||
@@ -251,7 +252,9 @@ export function registerDesktopStateIpc(
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateRemoveItem, (event, raw) => {
     const request = removeSchema.parse(raw);
-    return writes(event, { admissionId: null }).removeItem({
+    return writes(event, {
+      admissionId: request.admissionId ?? null,
+    }).removeItem({
       requestId: request.requestId,
       id: request.id,
     });
@@ -341,6 +344,7 @@ export function registerDesktopStateIpc(
           retirementId: receipt?.id,
           legacyEmail: removed.legacyEmail,
           accepted: (firstNotice) => {
+            const before = accounts.current();
             if (firstNotice)
               bridge.fanOut(RunnerHostEvent.authAccountRetired, {
                 accountId: removed.accountId,
@@ -348,6 +352,8 @@ export function registerDesktopStateIpc(
                 ...(receipt === undefined ? {} : { retirementId: receipt.id }),
               });
             endRemovedCredential(removed, cancelledToken, true);
+            if (firstNotice && accounts.current() === before)
+              accounts.retire(removed.accountId);
           },
         })
         .catch(logRetirementFailure);
@@ -378,11 +384,9 @@ export function registerDesktopStateIpc(
         });
       }
       const accountId = accounts.current().accountId;
-      if (
-        accountId !== null &&
-        (fence.kind !== "retirement" ||
-          credentialAccountHash(accountId) === fence.accountHash)
-      )
+      if (accountId === null) return;
+      if (fence.kind === "evidence-changed") accounts.renewAccountView();
+      else if (credentialAccountHash(accountId) === fence.accountHash)
         accounts.renewCurrentAccount();
     }),
   );

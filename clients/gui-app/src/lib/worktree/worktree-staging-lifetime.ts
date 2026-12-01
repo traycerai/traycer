@@ -1,7 +1,5 @@
 import { createStore } from "zustand/vanilla";
 
-export const WORKTREE_STAGING_RETIREMENT_LOCK = "traycer-account-retirement";
-
 const retirementByAccount = new Map<string, number>();
 
 /** Changes when the mounted bucket moves or a retirement ends a staging lifetime. */

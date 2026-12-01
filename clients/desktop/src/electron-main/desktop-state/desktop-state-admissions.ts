@@ -16,6 +16,7 @@ export interface DesktopStateAdmissionSession {
 
 interface WindowBinding {
   readonly admissionId: number;
+  readonly writeAdmissionId: number;
   readonly accountId: string;
 }
 
@@ -31,6 +32,8 @@ interface WindowBinding {
  * they are not committed onto this session, so they change none either. A
  * window is bound to an account by loading its records under the current
  * admission, and stays bound until it loads another's or closes.
+ * A WAL hold refreshes the view so records disappear and must be loaded
+ * again, while the write admission survives to authorize held edits.
  *
  * - A write is accepted only when it was made under the current admission,
  *   from a window bound under it to the session's account, so a copy from a
@@ -71,6 +74,14 @@ export class DesktopStateAdmissions {
     this.advance({ accountId: this.admission.accountId });
   }
 
+  /** Refresh what windows may see without ending an admitted edit. */
+  renewAccountView(): void {
+    this.advance({
+      accountId: this.admission.accountId,
+      writeAdmissionId: this.writeAdmissionId(),
+    });
+  }
+
   /** A clear was accepted: the same account's records start again under a new admission. */
   renew(clearRevision: number): void {
     this.advance({ accountId: this.admission.accountId, clearRevision });
@@ -89,7 +100,9 @@ export class DesktopStateAdmissions {
 
   private advance(fields: Omit<DesktopStateAdmission, "admissionId">): void {
     this.admission = {
-      ...this.admission,
+      ...(this.admission.clearRevision === undefined
+        ? {}
+        : { clearRevision: this.admission.clearRevision }),
       ...fields,
       admissionId: this.admission.admissionId + 1,
     };
@@ -101,10 +114,18 @@ export class DesktopStateAdmissions {
     return this.admission;
   }
 
+  private writeAdmissionId(): number {
+    return this.admission.writeAdmissionId ?? this.admission.admissionId;
+  }
+
   /** Bind `windowId` to the current admission's account; `false` when `admissionId` is not current or names another account. */
   bind(windowId: string, admissionId: number, accountId: string): boolean {
     if (!this.isCurrent(admissionId, accountId)) return false;
-    this.bindings.set(windowId, { admissionId, accountId });
+    this.bindings.set(windowId, {
+      admissionId,
+      accountId,
+      writeAdmissionId: this.writeAdmissionId(),
+    });
     return true;
   }
 
@@ -121,8 +142,10 @@ export class DesktopStateAdmissions {
     return (
       binding !== undefined &&
       binding.accountId === accountId &&
-      binding.admissionId === admissionId &&
-      this.isCurrent(admissionId, accountId)
+      this.admission.accountId === accountId &&
+      binding.writeAdmissionId === this.writeAdmissionId() &&
+      admissionId >= binding.writeAdmissionId &&
+      admissionId <= binding.admissionId
     );
   }
 

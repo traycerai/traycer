@@ -846,6 +846,7 @@ describe("desktop state account ipc", () => {
           expect(admissionFans(bridge).at(-1)).toEqual({
             accountId: ACCOUNT_A,
             admissionId: oldAdmission + 1,
+            writeAdmissionId: oldAdmission,
           });
 
           const count = recoveryReads;
@@ -894,6 +895,28 @@ describe("desktop state account ipc", () => {
       },
       readRetirements,
     );
+  });
+
+  it("commits a bound account edit after WAL evidence recovers in the same write lifetime", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      const { accounts, bridge, service, session } = harness;
+      session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "before-wal-hold-edit");
+      const beforeHold = accounts.current().admissionId;
+      bridge.accountEvidenceFailed();
+      await invoke(bridge, RunnerHostInvoke.desktopStateSetItem, CONTENTS_1, {
+        requestId: "edit-during-wal-hold",
+        admissionId: beforeHold,
+        id: { key: RUN_KEY, accountId: ACCOUNT_A },
+        value: record("pick-during-wal-hold"),
+      });
+      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
+      await service.observeAccountRetirements([]);
+      await service.flush();
+      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
+        "pick-during-wal-hold",
+      );
+    });
   });
 
   it("preserves the last clear revision when a receipt renews the admission", async () => {

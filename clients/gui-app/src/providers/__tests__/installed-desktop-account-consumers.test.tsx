@@ -423,7 +423,7 @@ describe("installed desktop account consumers", () => {
     expect(mirror).toHaveBeenLastCalledWith("picked-host");
   });
 
-  it("mirrors to the effective host after the current admission exhausts its load retries", async () => {
+  it("mirrors while account load retries continue and saves a pick after recovery", async () => {
     await openWithSavedPin(main);
     const load = vi
       .spyOn(main.bridge, "loadAccount")
@@ -446,5 +446,26 @@ describe("installed desktop account consumers", () => {
     expect(load).toHaveBeenCalledTimes(4);
     expect(installedAccountPreferences()).toBeNull();
     expect(mirror).toHaveBeenLastCalledWith("effective-host");
+    act(() =>
+      useSurfaceHostSelectionStore
+        .getState()
+        .setSelection(LANDING, "picked-while-unavailable"),
+    );
+    load.mockRestore();
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(installedAccountPreferences()).toBe(ACCOUNT);
+    await main.flush();
+    const reopened = await main.reopen();
+    const saved = await reopened.loadAccount({
+      requestId: "verify-recovered-pick",
+      accountId: ACCOUNT,
+      importReport: { kind: "failed" },
+      emailImport: null,
+      admit: () => true,
+      stillAdmitted: () => true,
+    });
+    expect(saved?.records[PIN_KEY]?.value).toMatchObject({
+      state: { selections: { [LANDING]: "picked-while-unavailable" } },
+    });
   });
 });

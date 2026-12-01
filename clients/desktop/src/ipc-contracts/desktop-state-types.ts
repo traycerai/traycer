@@ -116,6 +116,8 @@ export interface DesktopStateSnapshot {
 export interface DesktopStateAdmission {
   readonly admissionId: number;
   readonly accountId: string | null;
+  /** The unchanged write admission across visibility-only WAL hold and recovery. */
+  readonly writeAdmissionId?: number;
   /** The latest clear this admission follows, even before its notice arrives. */
   readonly clearRevision?: number;
 }
@@ -193,6 +195,7 @@ export interface DesktopStateSetItemRequest {
 export interface DesktopStateRemoveItemRequest {
   readonly requestId: string;
   readonly id: DesktopStateRecordId;
+  readonly admissionId?: number;
 }
 
 export interface DesktopStateSaveConfirmedRequest {

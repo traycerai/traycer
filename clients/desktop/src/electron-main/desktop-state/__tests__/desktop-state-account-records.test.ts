@@ -1367,7 +1367,7 @@ describe("account records", () => {
     await service.load();
     await expect(
       service.clear({ requestId: "unlisted-clear-sweep" }),
-    ).rejects.toThrow(/could not finish the clear/);
+    ).resolves.toMatchObject({ requestId: "unlisted-clear-sweep" });
     expect(await fileExists(runPath)).toBe(true);
 
     const whileOwed = await load(
