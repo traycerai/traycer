@@ -308,11 +308,13 @@ interface TabFocus {
   /** Agent presses on this tab until CDP answers them. */
   pressesInFlight: number;
   /**
-   * The guard's focus emulation for an agent on the tab, by the attachment it
-   * was sent on: from when it is sent until it fails, or a navigation lifts it.
-   * Each send has its own record, so only that send's failure clears it.
+   * The guard's focus emulation on the tab's page, for an agent or for the
+   * owner alike, by the session and attachment it was sent on: from when it
+   * is sent until it fails, the guard takes it off, or a navigation lifts it.
+   * Each send has its own record, so only that send's failure clears it. One
+   * on an earlier attachment went with that attachment.
    */
-  agentEmulation: { readonly attachment: number } | null;
+  emulation: TabEmulation | null;
   /** The isolated world the guard reads and sets the tab's focused frame in. */
   focusWorld: {
     readonly attachment: number;
@@ -320,15 +322,22 @@ interface TabFocus {
   } | null;
   /** Held while this tile, driven by no agent, is the owner a hand-back targets. */
   ownerLease: BrowserDebugLease | null;
-  ownerEmulated: boolean;
   /**
    * A new document is on its way into the tab's main frame: from the start of
    * that navigation until it commits or the tab stops loading. The guard's
    * focus emulation stays off the page meanwhile (`liftFocusEmulation`).
    */
   navigating: boolean;
-  /** An agent's emulation was lifted or wanted during that navigation, and is sent after it. */
-  agentEmulationDue: boolean;
+  /**
+   * Emulation lifted for that navigation, or asked for during it, by the
+   * session to send it on once the navigation ends.
+   */
+  emulationDue: BrowserDebugSession | null;
+}
+
+interface TabEmulation {
+  readonly session: BrowserDebugSession;
+  readonly attachment: number;
 }
 
 /** Outside every viewport: only a page's own root widget can be hit there. */
@@ -810,12 +819,11 @@ export class BrowserViewAgentFocus {
   navigationStarted(entry: BrowserViewEntry): void {
     const tab = this.tabFor(entry);
     tab.navigating = true;
-    const agentEmulated = tab.agentEmulation !== null;
-    if (agentEmulated) tab.agentEmulationDue = true;
-    const emulated = agentEmulated || tab.ownerEmulated;
-    tab.agentEmulation = null;
-    tab.ownerEmulated = false;
-    if (emulated) liftFocusEmulation(entry.webContents);
+    const sent = tab.emulation;
+    if (sent === null || !this.isEmulated(entry, tab, sent.session)) return;
+    tab.emulationDue = sent.session;
+    tab.emulation = null;
+    liftFocusEmulation(entry.webContents);
   }
 
   /** A frame of a guest committed a new document, an error page included (`noteCommit`). */
@@ -839,14 +847,12 @@ export class BrowserViewAgentFocus {
     const tab = this.tabs.get(entry);
     if (tab === undefined || !tab.navigating) return;
     tab.navigating = false;
-    if (tab.agentEmulationDue) {
-      // A debugger re-attached meanwhile is a new attachment, which the next
-      // agent input sets up as it does any other.
-      tab.agentEmulationDue = false;
-      const session = entry.debugSession;
-      if (isAgentTab(entry) && session !== null && session.isReady()) {
-        this.emulateAgentTab(tab, session).catch(() => undefined);
-      }
+    const due = tab.emulationDue;
+    tab.emulationDue = null;
+    // Every agent tab keeps the guard's emulation; an owner tile's is the
+    // window's to decide (`syncEmulation`).
+    if (due !== null && isAgentTab(entry)) {
+      this.emulateTab(entry, tab, due).catch(() => undefined);
     }
     const window = this.windows.get(entry.identity.lifecycleWindowId);
     if (window !== undefined) void this.syncEmulation(window);
@@ -894,7 +900,7 @@ export class BrowserViewAgentFocus {
     if (session.isReady()) {
       try {
         await Promise.all([
-          this.emulateAgentTab(tab, session),
+          this.emulateTab(entry, tab, session),
           ensureFocusedFrame(tab, session),
         ]);
       } catch (error) {
@@ -908,21 +914,47 @@ export class BrowserViewAgentFocus {
     await this.syncEmulation(window);
   }
 
-  /** Focus emulation on an agent tab's attachment, once per attachment, never while it navigates. */
-  private emulateAgentTab(
+  /** The guard's emulation is on the tab's page, sent on `session`'s current attachment. */
+  private isEmulated(
+    entry: BrowserViewEntry,
+    tab: TabFocus,
+    session: BrowserDebugSession,
+  ): boolean {
+    const sent = tab.emulation;
+    return (
+      sent !== null &&
+      sent.session === session &&
+      sent.attachment === session.attachment() &&
+      !entry.webContents.isDestroyed() &&
+      entry.webContents.debugger.isAttached()
+    );
+  }
+
+  /**
+   * Focus emulation on the tab's page, once per attachment of `session`. Sent
+   * on the bare attachment: no domain gates it. While the tab's main frame
+   * navigates it is only noted, and sent once the navigation ends.
+   */
+  private emulateTab(
+    entry: BrowserViewEntry,
     tab: TabFocus,
     session: BrowserDebugSession,
   ): Promise<void> {
-    const attachment = session.attachment();
-    if (tab.agentEmulation?.attachment === attachment) return Promise.resolve();
     if (tab.navigating) {
-      tab.agentEmulationDue = true;
+      tab.emulationDue = session;
+      return Promise.resolve();
+    }
+    if (
+      this.isEmulated(entry, tab, session) ||
+      entry.webContents.isDestroyed() ||
+      !entry.webContents.debugger.isAttached()
+    ) {
       return Promise.resolve();
     }
     // Recorded when sent, so a navigation starting before the answer lifts it.
-    const sent = { attachment };
-    tab.agentEmulation = sent;
-    return session
+    const sent: TabEmulation = { session, attachment: session.attachment() };
+    tab.emulation = sent;
+    return entry.webContents.debugger
       .sendCommand(
         "Emulation.setFocusEmulationEnabled",
         { enabled: true },
@@ -931,9 +963,28 @@ export class BrowserViewAgentFocus {
       .then(
         () => undefined,
         (error: unknown) => {
-          if (tab.agentEmulation === sent) tab.agentEmulation = null;
+          if (tab.emulation === sent) tab.emulation = null;
           throw error;
         },
+      );
+  }
+
+  /** Takes the guard's emulation off the tab's page, and drops one due after a navigation. */
+  private unemulateTab(entry: BrowserViewEntry, tab: TabFocus): Promise<void> {
+    const sent = tab.emulation;
+    const on = sent !== null && this.isEmulated(entry, tab, sent.session);
+    tab.emulation = null;
+    tab.emulationDue = null;
+    if (!on) return Promise.resolve();
+    return entry.webContents.debugger
+      .sendCommand(
+        "Emulation.setFocusEmulationEnabled",
+        { enabled: false },
+        undefined,
+      )
+      .then(
+        () => undefined,
+        () => undefined,
       );
   }
 
@@ -2115,24 +2166,18 @@ export class BrowserViewAgentFocus {
     }
     for (const entry of this.windowEntries(window)) {
       const tab = this.tabs.get(entry);
-      if (tab === undefined || tab.ownerLease === null) continue;
+      // The session the owner lease came from.
+      const session = entry.debugSession;
+      if (tab === undefined || tab.ownerLease === null || session === null) {
+        continue;
+      }
       // An owner tile an agent has since started driving keeps the
       // emulation every agent tab has.
-      const wanted =
-        !tab.navigating &&
-        (isAgentTab(entry) || (focused && window.owner === entry));
-      if (tab.ownerEmulated === wanted) continue;
-      // Sent on the bare attachment the lease holds: no domain gates it.
-      const browserDebugger = this.debuggerFor(window, entry);
-      if (browserDebugger === null) continue;
-      tab.ownerEmulated = wanted;
-      work.push(
-        browserDebugger.sendCommand(
-          "Emulation.setFocusEmulationEnabled",
-          { enabled: wanted },
-          undefined,
-        ),
-      );
+      if (isAgentTab(entry) || (focused && window.owner === entry)) {
+        work.push(this.emulateTab(entry, tab, session));
+      } else {
+        work.push(this.unemulateTab(entry, tab));
+      }
     }
     await Promise.all(work).catch(() => undefined);
   }
@@ -2342,20 +2387,8 @@ export class BrowserViewAgentFocus {
     for (const entry of this.windowEntries(window)) {
       const tab = this.tabs.get(entry);
       if (tab === undefined || tab.ownerLease === null) continue;
-      if (tab.ownerEmulated && !isAgentTab(entry)) {
-        void this.debuggerFor(window, entry)
-          ?.sendCommand(
-            "Emulation.setFocusEmulationEnabled",
-            { enabled: false },
-            undefined,
-          )
-          .catch(() => undefined);
-      } else if (tab.ownerEmulated && entry.debugSession !== null) {
-        // Kept for the agent now driving the tile, on the attachment its
-        // lease shares: the agent's from now on, so a navigation lifts it.
-        tab.agentEmulation ??= { attachment: entry.debugSession.attachment() };
-      }
-      tab.ownerEmulated = false;
+      // An agent now driving the tile keeps the emulation, and its record.
+      if (!isAgentTab(entry)) void this.unemulateTab(entry, tab);
       tab.ownerLease.release();
       tab.ownerLease = null;
     }
@@ -2420,12 +2453,11 @@ export class BrowserViewAgentFocus {
     const tab: TabFocus = {
       inFlight: 0,
       pressesInFlight: 0,
-      agentEmulation: null,
+      emulation: null,
       focusWorld: null,
       ownerLease: null,
-      ownerEmulated: false,
       navigating: false,
-      agentEmulationDue: false,
+      emulationDue: null,
     };
     this.tabs.set(entry, tab);
     return tab;

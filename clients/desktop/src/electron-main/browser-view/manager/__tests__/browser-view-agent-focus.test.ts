@@ -1950,6 +1950,52 @@ describe("BrowserViewAgentFocus", () => {
     ).toEqual([{ enabled: false }]);
   });
 
+  it("restores owner emulation after navigation commits once its bare hold releases", async () => {
+    const h = new FocusHarness();
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(PRESS);
+    await untilQueued(h, "app");
+    h.focusTile("owner");
+    expect(h.focus.handleGuestMouse(h.owner, mouseDown("left"))).toBe(false);
+    await vi.waitFor(() => {
+      expect(
+        h.matching("owner", "Emulation.setFocusEmulationEnabled"),
+      ).toContainEqual({ enabled: true });
+    });
+
+    const ownerSession = h.owner.debugSession;
+    if (ownerSession === null) {
+      throw new Error("the owner hold did not create its debug session");
+    }
+    const agentLease = ownerSession.acquire();
+    h.owner.agentCdpLease = agentLease;
+    await agentLease.ready();
+
+    const start = h.matching(
+      "owner",
+      "Emulation.setFocusEmulationEnabled",
+    ).length;
+    h.focus.navigationStarted(h.owner);
+    expect(
+      h.matching("owner", "Emulation.setFocusEmulationEnabled").slice(start),
+    ).toEqual([{ enabled: false }]);
+
+    h.flush();
+    h.releaseMouseAnswers();
+    await pending;
+    expect(
+      h.matching("owner", "Emulation.setFocusEmulationEnabled").slice(start),
+    ).toEqual([{ enabled: false }]);
+
+    h.focus.frameCommitted(h.owner, TILE_FRAME, true);
+    await vi.waitFor(() => {
+      expect(
+        h.matching("owner", "Emulation.setFocusEmulationEnabled").slice(start),
+      ).toEqual([{ enabled: false }, { enabled: true }]);
+    });
+  });
+
   it("keeps a newer agent emulation record when an earlier enable rejects", async () => {
     const h = new FocusHarness();
     h.entry.debugSession = h.session;
@@ -2002,6 +2048,121 @@ describe("BrowserViewAgentFocus", () => {
         [{ enabled: true }],
       );
     });
+  });
+
+  it("restores agent emulation at commit while its session is not ready", async () => {
+    const h = new FocusHarness();
+    h.entry.debugSession = h.session;
+    await expect(h.dispatch(PRESS)).resolves.toEqual(MOUSE_OK);
+    h.focus.navigationStarted(h.entry);
+    expect(h.matching("agent", "Emulation.setFocusEmulationEnabled")).toEqual([
+      { enabled: true },
+      { enabled: false },
+    ]);
+
+    vi.spyOn(h.session, "isReady").mockReturnValue(false);
+    expect(h.entryContents.debugger.isAttached()).toBe(true);
+    h.focus.frameCommitted(h.entry, TILE_FRAME, true);
+    await vi.waitFor(() => {
+      expect(h.matching("agent", "Emulation.setFocusEmulationEnabled")).toEqual(
+        [{ enabled: true }, { enabled: false }, { enabled: true }],
+      );
+    });
+  });
+
+  it("restores an agent tab's emulation on its new debugger attachment", async () => {
+    const h = new FocusHarness();
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(PRESS);
+    await untilQueued(h, "app");
+    h.focusTile("owner");
+    expect(h.focus.handleGuestMouse(h.owner, mouseDown("left"))).toBe(false);
+    await vi.waitFor(() => {
+      expect(
+        h.matching("owner", "Emulation.setFocusEmulationEnabled"),
+      ).toContainEqual({ enabled: true });
+    });
+
+    const ownerSession = h.owner.debugSession;
+    if (ownerSession === null) {
+      throw new Error("the owner hold did not create its debug session");
+    }
+    const previousAttachment = ownerSession.attachment();
+    const start = h.matching(
+      "owner",
+      "Emulation.setFocusEmulationEnabled",
+    ).length;
+    const agentLease = ownerSession.acquire();
+    h.ownerContents.debugger.detach();
+    expect(h.ownerContents.debugger.isAttached()).toBe(false);
+    h.ownerContents.debugger.attach("1.3");
+    await agentLease.ready();
+    expect(ownerSession.attachment()).not.toBe(previousAttachment);
+    h.owner.agentCdpLease = agentLease;
+
+    h.flush();
+    h.releaseMouseAnswers();
+    await pending;
+    expect(
+      h.matching("owner", "Emulation.setFocusEmulationEnabled").slice(start),
+    ).toEqual([]);
+
+    await expect(
+      h.focus.dispatchInput(
+        h.owner,
+        ownerSession,
+        TARGET,
+        KEY,
+        ownerSession.inputResetCount(),
+        () => null,
+      ),
+    ).resolves.toEqual(KEY_OK);
+    await vi.waitFor(() => {
+      expect(
+        h.matching("owner", "Emulation.setFocusEmulationEnabled").slice(start),
+      ).toContainEqual({ enabled: true });
+    });
+  });
+
+  it("does not lift a stale focus emulation record on navigation", async () => {
+    const h = new FocusHarness();
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(PRESS);
+    await untilQueued(h, "app");
+    h.focusTile("owner");
+    expect(h.focus.handleGuestMouse(h.owner, mouseDown("left"))).toBe(false);
+    await vi.waitFor(() => {
+      expect(
+        h.matching("owner", "Emulation.setFocusEmulationEnabled"),
+      ).toContainEqual({ enabled: true });
+    });
+
+    const ownerSession = h.owner.debugSession;
+    if (ownerSession === null) {
+      throw new Error("the owner hold did not create its debug session");
+    }
+    const previousAttachment = ownerSession.attachment();
+    const start = h.matching(
+      "owner",
+      "Emulation.setFocusEmulationEnabled",
+    ).length;
+    h.ownerContents.debugger.detach();
+    h.ownerContents.debugger.attach("1.3");
+    expect(ownerSession.attachment()).not.toBe(previousAttachment);
+    expect(h.matching("owner", "Emulation.setFocusEmulationEnabled")).toEqual([
+      { enabled: true },
+    ]);
+
+    h.focus.navigationStarted(h.owner);
+    expect(
+      h.matching("owner", "Emulation.setFocusEmulationEnabled").slice(start),
+    ).toEqual([]);
+
+    h.flush();
+    h.releaseMouseAnswers();
+    await pending;
   });
 
   it("lifts owner tile focus emulation for navigation and restores it afterward", async () => {
