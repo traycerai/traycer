@@ -263,6 +263,9 @@ export function sendSettings(
   return sendEnvironmentRequest(cloud, "settings", method, path, body);
 }
 
+/** Equals `EXPECTED_HOST_ID_HEADER` in the internal repository. */
+const EXPECTED_HOST_ID_HEADER = "x-traycer-expected-host-id";
+
 /** A person's item write, conditional on the computer still being in the addressed environment. */
 export async function writeSettingsForHost(
   cloud: EnvironmentCloud,
@@ -272,7 +275,7 @@ export async function writeSettingsForHost(
   hostId: string,
 ): Promise<EnvironmentAnswer> {
   const sent = await sendWithHeaders(cloud, "settings", method, path, body, {
-    "x-traycer-expected-host-id": hostId,
+    [EXPECTED_HOST_ID_HEADER]: hostId,
   });
   return sent.answer;
 }
