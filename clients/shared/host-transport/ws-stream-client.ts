@@ -3596,11 +3596,15 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     if (
       cause === "update" &&
       this.socketOwner !== null &&
+      this.activeSocket !== null &&
       evidence.reportUpdateRestartIntent !== undefined
     ) {
       evidence.reportUpdateRestartIntent({
         hostId,
-        owner: this.socketOwner,
+        owner:
+          this.socketOwner.observed === null
+            ? this.activeSocket
+            : this.socketOwner,
         tombstoneId: restartIntent.tombstoneId,
         expiresAt: restartIntent.expiresAt,
         localOrigin: this.socketOwner.observed,

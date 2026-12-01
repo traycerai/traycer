@@ -522,7 +522,7 @@ export class WsRpcClient<
   /** The host instance each published session was admitted by: it is reused only while that one is current. */
   private readonly sessionOwners = new WeakMap<
     LocalUnarySession<Registry>,
-    HostInstance
+    { readonly owner: HostInstance; readonly socket: Session }
   >();
   private readonly idleActivationSessions = new WeakSet<
     LocalUnarySession<Registry>
@@ -620,8 +620,9 @@ export class WsRpcClient<
       const owner = this.releasedHosts.currentInstance(
         options.authority.endpoint.hostId,
       );
-      watch.bindIncarnation(owner, () => this.releasedHosts.isCurrent(owner));
-      options.beforeDispatch?.("update-restart");
+      if (owner.observed !== null) {
+        watch.bindIncarnation(owner, () => this.releasedHosts.isCurrent(owner));
+      }
     }
     let challengeRetried = false;
     let grantReprobed = false;
@@ -665,6 +666,7 @@ export class WsRpcClient<
           releasedBeforeClaim,
         );
       } catch (cause) {
+        if (options.updatePickWriteFence?.isWritten() === true) throw cause;
         if (
           cause instanceof HostRpcError &&
           lostToReplacedProcess.has(cause) &&
@@ -1106,7 +1108,7 @@ export class WsRpcClient<
     sessionKey: string,
     session: LocalUnarySession<Registry>,
   ): HostInstance | null {
-    const owner = this.sessionOwners.get(session);
+    const owner = this.sessionOwners.get(session)?.owner;
     if (owner !== undefined && this.releasedHosts.isCurrent(owner))
       return owner;
     this.sessions.fail(sessionKey, session);
@@ -1132,6 +1134,10 @@ export class WsRpcClient<
     },
   ): Promise<ResponseOfMethod<Registry, Method>> {
     try {
+      const admission = this.sessionOwners
+        .get(session)
+        ?.socket.admitUpdatePick(input.options);
+      if (admission !== undefined) await admission;
       const response = await session.call(input);
       noteHostUpdateIdleCapability(
         input.method,
@@ -1445,7 +1451,6 @@ export class WsRpcClient<
       // The host process instance this attempt is dialed to: every mark,
       // plan and report this OPEN causes applies to it alone.
       const instance = this.releasedHosts.currentInstance(selected.hostId);
-      options.beforeDispatch?.(requestId);
       // Construction is inside this try: `create()` throws synchronously when
       // the runtime has no WebSocket global, and that throw has to release the
       // unpublished dial. A slot left in `dialing` would make the next call
@@ -1759,7 +1764,7 @@ export class WsRpcClient<
             ? closedBeforeAdopt(requestId, method)
             : hostFatalError(fatal, requestId, method, "beforeRequest");
         }
-        this.sessionOwners.set(local, instance);
+        this.sessionOwners.set(local, { owner: instance, socket: session });
         if (
           ackFrame.capabilities?.includes(
             HOST_UPDATE_RESUME_ACTIVATION_WHEN_IDLE,
@@ -1794,6 +1799,8 @@ export class WsRpcClient<
         publish.legacy();
         published = true;
       }
+      const admission = session.admitUpdatePick(options);
+      if (admission !== undefined) await admission;
       options.beforeDispatch?.(requestId);
       // The caller's version floor, answered by THIS connection rather than by
       // whatever the registry above remembers. First check after the manifest
@@ -2644,6 +2651,7 @@ interface Session {
    */
   next(timeoutMs: number): Promise<HostFrame>;
   send(frame: ClientFrame): void;
+  admitUpdatePick(options: HostRequestOptions): Promise<void> | undefined;
   abort(): void;
   close(code: number, reason: string): void;
   /**
@@ -2691,10 +2699,17 @@ function openSession(options: SessionOptions): Session {
     owner,
     "local-ws",
   );
+  // An unobserved process cannot lend its identity to another socket.
+  // Retain this socket's own evidence if it was admitted before observation.
+  const unobservedEvidence =
+    owner.observed === null
+      ? evidence.trackUpdateRestartConnection?.(hostId, socket, "local-ws")
+      : undefined;
   let restartEvidenceEnded = false;
   const endRestartEvidence = (): void => {
     restartEvidenceEnded = true;
     restartEvidence?.terminal();
+    unobservedEvidence?.terminal();
   };
   /**
    * Set by `onerror` when it fires before the socket ever opened. Under Blink
@@ -3084,6 +3099,12 @@ function openSession(options: SessionOptions): Session {
           owner,
           updateRestartIntent.tombstoneId,
         );
+        if (unobservedEvidence !== undefined) {
+          evidence.reportReplacedLocalUpdateRestart?.(
+            socket,
+            updateRestartIntent.tombstoneId,
+          );
+        }
       }
       if (frame.kind === "fatalError") endRestartEvidence();
       if (multiplex !== null) {
@@ -3104,11 +3125,14 @@ function openSession(options: SessionOptions): Session {
       if (evidence.reportUpdateRestartIntent !== undefined) {
         evidence.reportUpdateRestartIntent({
           hostId,
-          owner,
+          owner: owner.observed === null ? socket : owner,
           tombstoneId,
           expiresAt,
           localOrigin: owner.observed,
         });
+        if (owner.observed !== null && unobservedEvidence !== undefined) {
+          evidence.reportReplacedLocalUpdateRestart?.(socket, tombstoneId);
+        }
       } else if (evidence.reportLocalRestartIntent === undefined) {
         evidence.reportRestartIntent(hostId, tombstoneId, expiresAt, cause);
       } else {
@@ -3123,9 +3147,13 @@ function openSession(options: SessionOptions): Session {
     if (!restartEvidenceEnded && frame.kind === "openAck") {
       evidence.restartHostAdmitted?.(hostId, owner.observed);
       restartEvidence?.doorAnswered();
+      unobservedEvidence?.doorAnswered();
     }
     if (frame.kind === "fatalError") {
-      if (openFrameSent && !requestSent) restartEvidence?.doorAnswered();
+      if (openFrameSent && !requestSent) {
+        restartEvidence?.doorAnswered();
+        unobservedEvidence?.doorAnswered();
+      }
       endRestartEvidence();
     }
     if (multiplex !== null) {
@@ -3314,13 +3342,27 @@ function openSession(options: SessionOptions): Session {
       // Past this point a transient failure is safe to auto-retry only when
       // this exact connection negotiated a non-null idempotency key. A key an
       // older host stripped or never advertised never reaches this branch.
+      if (frame.kind === "open") openFrameSent = true;
+      try {
+        socket.send(JSON.stringify(frame));
+      } catch (cause) {
+        if (frame.kind !== "request" || options.markWritten === undefined)
+          throw cause;
+        throw transientFailure("WebSocket could not send the request");
+      }
       if (frame.kind === "request") {
         if (multiplex === null) options.markWritten?.();
         requestSent = true;
         requestReplaySafe = typeof frame.idempotencyKey === "string";
       }
-      if (frame.kind === "open") openFrameSent = true;
-      socket.send(JSON.stringify(frame));
+    },
+
+    admitUpdatePick(requestOptions): Promise<void> | undefined {
+      return requestOptions.watchUpdateRestart?.admitIncarnation?.(
+        owner.observed === null ? socket : owner,
+        () => isCurrent(owner) && !closed,
+        requestOptions.authority.abortSignal,
+      );
     },
 
     abort(): void {

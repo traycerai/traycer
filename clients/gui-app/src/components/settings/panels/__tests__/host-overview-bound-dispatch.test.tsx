@@ -2946,9 +2946,14 @@ function holdBoundPickAtDispatch(
   inner: IHostMessenger<HostRpcRegistry>,
   method: "host.update.continue" | "host.update.activate",
   gate: HeldBoundPick,
+  owner: object,
 ): IHostMessenger<HostRpcRegistry> {
-  const waitForDispatch = async (requestMethod: string): Promise<void> => {
+  const waitForDispatch = async (
+    requestMethod: string,
+    options: HostRequestOptions,
+  ): Promise<void> => {
     if (requestMethod !== method) return;
+    options.watchUpdateRestart?.bindIncarnation?.(owner, () => true);
     gate.markEntered();
     await gate.promise;
   };
@@ -2957,7 +2962,7 @@ function holdBoundPickAtDispatch(
     params: RequestOfMethod<HostRpcRegistry, Method>,
     options: HostRequestOptions,
   ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> => {
-    await waitForDispatch(requestMethod);
+    await waitForDispatch(requestMethod, options);
     options.beforeDispatch?.(`bound-${requestMethod}`);
     return inner.request(requestMethod, params, options);
   };
@@ -2969,7 +2974,7 @@ function holdBoundPickAtDispatch(
     responseTimeoutMs: number,
     options: HostRequestOptions,
   ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> => {
-    await waitForDispatch(requestMethod);
+    await waitForDispatch(requestMethod, options);
     options.beforeDispatch?.(`bound-${requestMethod}`);
     return inner.requestWithResponseTimeout(
       requestMethod,
@@ -2984,6 +2989,7 @@ function holdBoundPickAtDispatch(
 describe("HostOverviewPanel — an update restart that races a bound pick", () => {
   it("shows the existing busy sentence and skips the Continue RPC", async () => {
     const hostId = "update-pick-continue-toast";
+    const owner = {};
     const continueCalls: unknown[] = [];
     const dispatchGate = heldBoundPick();
     const fixture = buildOverviewHostFixture({
@@ -3028,6 +3034,7 @@ describe("HostOverviewPanel — an update restart that races a bound pick", () =
             messenger,
             "host.update.continue",
             dispatchGate,
+            owner,
           ),
           NO_RETRY_TRANSPORT_POLICY,
           () => false,
@@ -3046,12 +3053,13 @@ describe("HostOverviewPanel — an update restart that races a bound pick", () =
     await screen.findByTestId("host-busy-force-defer-dialog");
     fireEvent.click(screen.getByTestId("host-busy-force"));
     await dispatchGate.entered;
-    transportEvidenceRelay.reportRestartIntent(
+    transportEvidenceRelay.reportUpdateRestartIntent({
       hostId,
-      "continue-click-update-restart",
-      null,
-      "update",
-    );
+      owner,
+      tombstoneId: "continue-click-update-restart",
+      expiresAt: null,
+      localOrigin: null,
+    });
     dispatchGate.release();
 
     await waitFor(() => {
@@ -3065,6 +3073,7 @@ describe("HostOverviewPanel — an update restart that races a bound pick", () =
 
   it("shows the existing busy sentence and skips the Activate RPC", async () => {
     const hostId = "update-pick-activate-toast";
+    const owner = {};
     const activateCalls: unknown[] = [];
     const dispatchGate = heldBoundPick();
     const fixture = buildOverviewHostFixture({
@@ -3114,6 +3123,7 @@ describe("HostOverviewPanel — an update restart that races a bound pick", () =
             messenger,
             "host.update.activate",
             dispatchGate,
+            owner,
           ),
           NO_RETRY_TRANSPORT_POLICY,
           () => false,
@@ -3132,12 +3142,13 @@ describe("HostOverviewPanel — an update restart that races a bound pick", () =
     await screen.findByTestId("host-busy-force-defer-dialog");
     fireEvent.click(screen.getByTestId("host-busy-force"));
     await dispatchGate.entered;
-    transportEvidenceRelay.reportRestartIntent(
+    transportEvidenceRelay.reportUpdateRestartIntent({
       hostId,
-      "activate-click-update-restart",
-      null,
-      "update",
-    );
+      owner,
+      tombstoneId: "activate-click-update-restart",
+      expiresAt: null,
+      localOrigin: null,
+    });
     dispatchGate.release();
 
     await waitFor(() => {

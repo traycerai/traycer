@@ -335,11 +335,6 @@ export function useHostOverviewUpdates(input: {
       input.hostId === null
         ? undefined
         : transportEvidenceRelay.watchUpdateRestart(input.hostId);
-    if (watchRestart?.() === true) {
-      showAlreadyUpdating(hostName);
-      onSettled?.();
-      return;
-    }
     if (!storeFloor.prepareInstall(version, acceptStoreFormatLoss)) {
       onSettled?.();
       return;
@@ -1020,11 +1015,6 @@ function useBoundUpdateDispatches(input: {
       input.hostId === null
         ? undefined
         : transportEvidenceRelay.watchUpdateRestart(input.hostId);
-    if (watchRestart?.() === true) {
-      showAlreadyUpdating(input.hostName);
-      variables.onSettled();
-      return;
-    }
     mutation.mutate(
       {
         attemptId: variables.attemptId,

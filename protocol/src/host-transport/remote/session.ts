@@ -984,12 +984,14 @@ interface PendingUnary {
   readonly reject: (error: HostRpcError) => void;
   timer: TimerHandle | null;
   /**
-   * Whether any frame of this request has been sealed. While false the request
-   * is still in the queue, so whatever ends the wait can prove the host never
-   * saw it. Set in the tick the scheduler pulls the frame: a frame on its way
-   * to the wire already reads true.
+   * The scheduler pulled a frame of this unary into the repair ledger.
+   * For guarded picks, the write fence separately records socket handoff.
    */
   sealed: boolean;
+}
+
+function unaryWasSent(entry: PendingUnary): boolean {
+  return entry.dispatchGuard?.writeFence?.isWritten() ?? entry.sealed;
 }
 
 /** See {@link RemoteSession.adoptFreshLeg}. */
@@ -1249,7 +1251,6 @@ export class RemoteSession<
 
   private phase: SessionPhase = "idle";
   private connectGeneration = 0;
-  private restartOwner: object = {};
   private reconnectAttempt = 0;
   /**
    * Armed at the ready boundary, fires after RECONNECT_STABLE_RESET_MS of
@@ -1413,6 +1414,7 @@ export class RemoteSession<
    * this set.
    */
   private readonly readyWaiters = new Set<{
+    readonly updatePick: boolean;
     readonly requestId: string;
     readonly method: string;
     readonly resolve: () => void;
@@ -1883,15 +1885,18 @@ export class RemoteSession<
     const requiredHostMethodVersion = selectedCaller
       ? selected.requiredHostMethodVersion
       : selected;
+    const addressed = this.connection;
+    const watch = dispatchGuard?.watchUpdateRestart;
+    if (addressed?.admitted === true) {
+      watch?.bindIncarnation?.(
+        addressed.restartOwner,
+        () => this.connection === addressed,
+      );
+    }
     this.start();
     const requestId = this.options.requestId();
     if (abortSignal !== null && abortSignal.aborted) {
       throw abortedRequestError(requestId, method);
-    }
-    if (dispatchGuard?.bindIncarnation !== undefined) {
-      const owner = this.restartOwner;
-      dispatchGuard.bindIncarnation(owner, () => this.restartOwner === owner);
-      dispatchGuard.beforeDispatch?.(requestId);
     }
     if (this.phase !== "ready" || this.connection === null) {
       // Throws on a terminal session, a failed attach, or the caller's
@@ -1906,7 +1911,12 @@ export class RemoteSession<
           // once instead of at `host_attached`.
           throw this.hostDetachedRejection(requestId, method);
         }
-        await this.awaitReadyBoundary(requestId, method, abortSignal);
+        await this.awaitReadyBoundary(
+          requestId,
+          method,
+          abortSignal,
+          watch !== undefined,
+        );
       } catch (cause) {
         // A read released by the loss of a connection the door had admitted
         // (a stream's reopen failing inside the open that admitted it) is
@@ -1957,7 +1967,19 @@ export class RemoteSession<
       // expected back, and the call stays unsealed if it is not.
       return Promise.reject(this.hostDetachedRejection(requestId, method));
     }
+    if (abortSignal !== null) {
+      const decision = watch?.admitIncarnation?.(
+        connection.restartOwner,
+        () => this.connection === connection,
+        abortSignal,
+      );
+      if (decision !== undefined) await decision;
+      if (abortSignal.aborted) throw abortedRequestError(requestId, method);
+    }
     dispatchGuard?.beforeDispatch?.(requestId);
+    if (this.connection !== connection || this.phase !== "ready") {
+      throw this.notReadyRejection(requestId, method);
+    }
     const hostManifest = connection.hostManifest;
     if (hostManifest === null) {
       return Promise.reject(
@@ -2073,6 +2095,7 @@ export class RemoteSession<
     requestId: string,
     method: string,
     abortSignal: AbortSignal | null,
+    updatePick: boolean,
   ): Promise<void> {
     if (this.isClosed()) {
       return Promise.reject(this.notReadyRejection(requestId, method));
@@ -2092,6 +2115,7 @@ export class RemoteSession<
     // that relaxes either condition has to re-check this.
     return new Promise<void>((resolve, reject) => {
       const waiter = {
+        updatePick,
         requestId,
         method,
         resolve,
@@ -2300,7 +2324,8 @@ export class RemoteSession<
         const timer = setTimeout(() => {
           // The timer is cleared with its entry, so the entry is still here.
           let failure: HostRpcError;
-          if (this.pendingUnary.get(streamId)?.sealed !== true) {
+          const pending = this.pendingUnary.get(streamId);
+          if (pending === undefined || !unaryWasSent(pending)) {
             failure = unsentUnaryFailure(
               requestId,
               method,
@@ -2807,7 +2832,6 @@ export class RemoteSession<
       return;
     }
     const generation = ++this.connectGeneration;
-    this.restartOwner = {};
     // Any intent recorded against an earlier generation is stale by
     // construction: that dial ended (its failure spent the intent, or a path
     // that never consults it retired the attempt), and this fresh dial must
@@ -3146,7 +3170,7 @@ export class RemoteSession<
   private hasPendingUpdatePickEvidence(connection: ActiveConnection): boolean {
     if (connection.restartEvidence?.isAwaitingEvidence() === true) return true;
     for (const unary of this.pendingUnary.values()) {
-      if (unary.dispatchGuard?.markWritten !== undefined) return true;
+      if (unary.dispatchGuard?.writeFence !== undefined) return true;
     }
     return false;
   }
@@ -3174,7 +3198,7 @@ export class RemoteSession<
     scheduler.onFrameWritten = (streamId) =>
       this.subscriptions.get(streamId)?.notifyOutboundProgress();
     const connection: ActiveConnection = {
-      restartOwner: this.restartOwner,
+      restartOwner: {},
       restartEvidence: undefined,
       generation,
       attachGrant,
@@ -5868,7 +5892,6 @@ export class RemoteSession<
     const adopted: AdoptingLeg = { socket, events: [], legEnd: null };
     this.adoptingLeg = adopted;
     const nextGeneration = ++this.connectGeneration;
-    this.restartOwner = {};
     this.pendingForceGeneration = null;
     this.phase = "connecting";
     const attempt = NoiseChannel.begin(dial.hostStaticPublicKey).then(
@@ -6013,6 +6036,27 @@ export class RemoteSession<
     if (connection?.hostManifest === null)
       connection.restartEvidence?.doorAnswered();
     connection?.restartEvidence?.terminal();
+    if (
+      details.retryable === true &&
+      details.code === HOST_RESTARTING_FATAL_CODE &&
+      details.restartIntent?.cause === "update" &&
+      !isCredentialRefusal(details)
+    ) {
+      for (const waiter of this.readyWaiters) {
+        if (!waiter.updatePick) continue;
+        this.readyWaiters.delete(waiter);
+        waiter.dispose();
+        waiter.reject(
+          new HostRpcError({
+            code: "RPC_ERROR",
+            message: details.reason,
+            requestId: waiter.requestId,
+            method: waiter.method,
+            fatalDetails: details,
+          }),
+        );
+      }
+    }
     // Every session fatal ends this connection: it is no longer admitted when
     // its own refusal is reported.
     if (this.isCurrent(generation)) this.releaseDoorAdmission();
@@ -7088,7 +7132,6 @@ export class RemoteSession<
     // a write that fails below leaves the frame in the gap rather than nowhere.
     connection.ledger.append(plaintext);
     if (pending !== undefined && !pending.sealed) {
-      pending.dispatchGuard?.markWritten?.();
       pending.sealed = true;
     }
     await this.sealAndSend(
@@ -7099,6 +7142,7 @@ export class RemoteSession<
       reportSent,
       null,
       null,
+      frame.type === MuxFrameType.REQUEST ? frame.streamId : null,
     );
   }
 
@@ -7130,6 +7174,9 @@ export class RemoteSession<
         reportSent,
         null,
         exchange,
+        muxFrame[1] === MuxFrameType.REQUEST
+          ? decodeMuxFrame(muxFrame).streamId
+          : null,
       );
       return;
     }
@@ -7154,6 +7201,7 @@ export class RemoteSession<
       reportSent,
       rewritten ? index : null,
       exchange,
+      null,
     );
   }
 
@@ -7241,6 +7289,7 @@ export class RemoteSession<
     reportSent: (bytes: number) => void,
     replacesIndex: number | null,
     exchange: ResumeExchange | null,
+    unaryStreamId: number | null,
   ): Promise<void> {
     const leg = connection.socket;
     // A frame whose leg went, or whose resume round was cancelled, while it
@@ -7291,11 +7340,31 @@ export class RemoteSession<
     if (subscribeStreamId !== null) {
       this.subscriptions.get(subscribeStreamId)?.noteOpenRequestSent();
     }
+    const pending =
+      unaryStreamId === null ? undefined : this.pendingUnary.get(unaryStreamId);
+    const writeFence = pending?.dispatchGuard?.writeFence;
+    if (
+      pending !== undefined &&
+      writeFence?.isWritten() === false &&
+      unaryStreamId !== null
+    ) {
+      try {
+        pending.dispatchGuard?.beforeDispatch?.(pending.requestId);
+      } catch (cause) {
+        this.rejectUnary(
+          unaryStreamId,
+          asHostRpcError(cause, pending.requestId, pending.method),
+        );
+        return;
+      }
+    }
     // Charged whatever `sendData` answers: the bytes may have left.
     reportSent(muxFrame.byteLength);
     if (!connection.socket.sendData(sealed)) {
       this.handleLegLost(generation, "write-failed", "host-transport-plane");
+      return;
     }
+    writeFence?.markWritten();
   }
 
   private nextSeq(streamId: number): number {
@@ -7337,16 +7406,9 @@ export class RemoteSession<
   }
 
   /**
-   * A sealed entry may have been run by the host whatever ended the wait - a
-   * timeout, a corrupt inbound frame, or the host's per-stream FATAL, which
-   * carries no attestation that the request was never dispatched - and `error`
-   * is marked for `mayHaveReachedHost`.
-   *
-   * An entry never sealed went nowhere: a hold can outlast its response budget
-   * with the request still queued. Its caller passes the pre-send failure,
-   * which goes unmarked, and no CLOSE follows, since the host never saw the
-   * id. Only the timer reaches one: the other callers answer an inbound frame
-   * on the stream, which the host cannot send for an id it never saw.
+   * Mark an error that leaves the host's execution uncertain. A provably
+   * unwritten request needs no CLOSE, but an unwritten pick already in the
+   * repair ledger must retire the connection before it can retry.
    */
   private rejectUnary(streamId: number, error: HostRpcError): void {
     const entry = this.pendingUnary.get(streamId);
@@ -7367,8 +7429,16 @@ export class RemoteSession<
       connection.reassembler.forget(streamId);
     }
     this.markStreamTerminal(streamId);
-    if (!entry.sealed) {
+    if (!unaryWasSent(entry)) {
       entry.reject(error);
+      if (entry.sealed && connection !== null) {
+        // The retained gap could still write this pick. Retire it before any retry.
+        this.handleConnectionLost(
+          connection.generation,
+          "unwritten-pick-retired",
+          "not-host-evidence",
+        );
+      }
       return;
     }
     markMayHaveReachedHost(error);
@@ -7411,11 +7481,8 @@ export class RemoteSession<
   }
 
   /**
-   * A sealed entry may have been run by the host: its rejection is marked so
-   * callers can tell it from a host refusal, which arrives as the same class.
-   * The mark lives on the error, so `failure` mints one per call. A closed
-   * session has no retry to offer, so a call never sealed keeps the terminal
-   * verdict and goes unmarked.
+   * A possibly dispatched entry is marked so callers can distinguish loss
+   * from a host refusal. `failure` mints a separate error for each call.
    */
   private rejectAllPendingUnary(failure: () => HostRpcError): void {
     for (const [streamId, entry] of Array.from(this.pendingUnary)) {
@@ -7426,7 +7493,7 @@ export class RemoteSession<
       this.pendingUnary.delete(streamId);
       this.outboundSeq.delete(streamId);
       const error = failure();
-      if (entry.sealed) {
+      if (unaryWasSent(entry)) {
         markMayHaveReachedHost(error);
       }
       entry.reject(error);
@@ -7434,8 +7501,7 @@ export class RemoteSession<
   }
 
   /**
-   * A call that was never sealed provably never reached the host, so it keeps
-   * its pre-send retry license.
+   * A call that provably never reached the host keeps its pre-send retry license.
    */
   private rejectPendingOnConnectionDrop(): void {
     for (const [streamId, entry] of Array.from(this.pendingUnary)) {
@@ -7445,7 +7511,7 @@ export class RemoteSession<
       }
       this.pendingUnary.delete(streamId);
       this.outboundSeq.delete(streamId);
-      if (!entry.sealed) {
+      if (!unaryWasSent(entry)) {
         entry.reject(
           unsentUnaryFailure(
             entry.requestId,

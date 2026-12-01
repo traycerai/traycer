@@ -166,15 +166,6 @@ export function createDoorAwareRetryingMessenger<
         throw new HostUpdateRestartError(method, requestId);
       }
     };
-    const checkIncarnation = (requestId: string): void => {
-      if (updateRestart?.allowsCurrentIncarnation?.() === false) {
-        throw transportFailureBeforeSend({
-          message: "Host connection closed before the request was sent",
-          requestId,
-          method,
-        });
-      }
-    };
     const settleUpdateFailure = async (
       cause: unknown,
       sentEarlier: boolean,
@@ -187,17 +178,15 @@ export function createDoorAwareRetryingMessenger<
         written ||
         mayHaveReachedHost(cause) ||
         (cause instanceof RetryableTransportError && cause.replaySafetyFromKey);
-      const stillAddressed =
-        updateRestart?.allowsCurrentIncarnation?.() !== false;
+      const unbound = updateRestart?.hasIncarnation?.() !== true;
       const proved =
-        (failure === "proved" &&
-          (stillAddressed || updateRestart?.() === true)) ||
+        (failure === "proved" && (unbound || updateRestart?.() === true)) ||
         (updateRestart?.waitForEvidence === undefined
           ? updateRestart?.() === true
           : await updateRestart.waitForEvidence(authority.abortSignal));
       throwIfAuthorityAborted(authority, method, mayHaveDispatched);
       if (proved) throw new HostUpdateRestartError(method, cause.requestId);
-      if (failure === "proved" && !stillAddressed && !written) {
+      if (failure === "proved" && !unbound && !written) {
         throw transportFailureBeforeSend({
           message: "Host connection closed before the request was sent",
           requestId: cause.requestId,
@@ -212,7 +201,6 @@ export function createDoorAwareRetryingMessenger<
     // fail pre-dispatch. Recomputing it per attempt would forget that.
     let replayMustBeKeyed = false;
     const dispatchAttempt = (): Promise<Response> => {
-      checkIncarnation("update-restart");
       throwIfUpdateRestart("update-restart");
       return attemptCall({
         ...options,
@@ -234,8 +222,18 @@ export function createDoorAwareRetryingMessenger<
               beforeDispatch: (requestId) => {
                 throwIfAuthorityAborted(authority, method, replayMustBeKeyed);
                 options.beforeDispatch?.(requestId);
-                checkIncarnation(requestId);
                 throwIfUpdateRestart(requestId);
+                if (updateRestart.allowsCurrentIncarnation?.() === false) {
+                  throw new RetryableTransportError({
+                    code: "RPC_ERROR",
+                    message:
+                      "Host connection closed before the request was sent",
+                    requestId,
+                    method,
+                    fatalDetails: null,
+                    replaySafetyFromKey: false,
+                  });
+                }
               },
             }),
       });

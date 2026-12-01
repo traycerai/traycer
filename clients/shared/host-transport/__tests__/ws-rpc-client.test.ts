@@ -2557,10 +2557,8 @@ describe("WsRpcClient", () => {
         endpoint: { ...picked.endpoint, hostId },
         abortSignal: abort.signal,
       };
-      if (kind === "replaced") {
-        processReleasedHosts.observeInstance(hostId, "old");
-        onTestFinished(() => processReleasedHosts.forgetAll());
-      }
+      processReleasedHosts.observeInstance(hostId, "old");
+      onTestFinished(() => processReleasedHosts.forgetAll());
       const client = new WsRpcClient<typeof testRegistry>({
         clientIdentity: TEST_CLIENT_IDENTITY,
         registry: testRegistry,
@@ -2697,12 +2695,13 @@ describe("WsRpcClient", () => {
       await predecessorCreated;
       const predecessor = await openRecordedSocket(sockets[0]);
       const reportRestart = () =>
-        evidence.reportLocalRestartIntent(
+        evidence.reportUpdateRestartIntent({
           hostId,
-          "committed-update",
-          null,
-          "predecessor",
-        );
+          owner: processReleasedHosts.currentInstance(hostId),
+          tombstoneId: "committed-update",
+          expiresAt: null,
+          localOrigin: "predecessor",
+        });
       if (interruption === "after-send") {
         const sent = predecessor.socket.nextSend();
         acknowledge(predecessor.socket, predecessor.open);

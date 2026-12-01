@@ -158,18 +158,18 @@ function leaseFor(engine: SelectionAuthorityEngineImpl): HostLeaseSnapshot {
 }
 
 describe("TransportEvidenceRelay - inventory replay across a kernel replacement", () => {
-  it("keeps a typed update restart for its observing pick, while a returning host admits fresh picks", () => {
+  it("does not use ownerless selection replay as update evidence for a pick", () => {
     const fixture = buildFixture();
     const inFlightPick = fixture.relay.watchUpdateRestart(HOST_ID);
 
     fixture.relay.reportRestartIntent(HOST_ID, "update-tomb-1", null, "update");
-    expect(inFlightPick()).toBe(true);
+    expect(inFlightPick()).toBe(false);
 
     fixture.relay.sessionEstablished(HOST_ID, "update-session", "remote-relay");
 
     const successorPick = fixture.relay.watchUpdateRestart(HOST_ID);
     expect(successorPick()).toBe(false);
-    expect(inFlightPick()).toBe(true);
+    expect(inFlightPick()).toBe(false);
 
     fixture.dispose();
   });
@@ -190,12 +190,13 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
     const owner = processReleasedHosts.currentInstance(HOST_ID);
     alreadyWatching.bindIncarnation?.(owner, () => true);
 
-    fixture.relay.reportLocalRestartIntent(
-      HOST_ID,
-      "local-update-tomb-1",
-      null,
-      "pid-41:start-identity-a",
-    );
+    fixture.relay.reportUpdateRestartIntent({
+      hostId: HOST_ID,
+      owner,
+      tombstoneId: "local-update-tomb-1",
+      expiresAt: null,
+      localOrigin: "pid-41:start-identity-a",
+    });
     expect(alreadyWatching()).toBe(true);
 
     fixture.relay.restartHostAdmitted(HOST_ID, "pid-41:start-identity-a");

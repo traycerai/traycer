@@ -105,8 +105,8 @@ export class RemoteHostMessenger<
         : {
             version,
             beforeDispatch: options.beforeDispatch,
-            bindIncarnation: options.watchUpdateRestart?.bindIncarnation,
-            markWritten: options.updatePickWriteFence?.markWritten,
+            watchUpdateRestart: options.watchUpdateRestart,
+            writeFence: options.updatePickWriteFence,
           },
     );
   }

@@ -232,10 +232,7 @@ export function createAuthAwareMessenger<Registry extends VersionedRpcRegistry>(
       if (after === null || (after === before && !readsHostRefusal(auth))) {
         throw cause;
       }
-      if (
-        options.updatePickWriteFence?.isWritten() === true ||
-        options.watchUpdateRestart?.allowsCurrentIncarnation?.() === false
-      ) {
+      if (options.updatePickWriteFence?.isWritten() === true) {
         throw cause;
       }
       try {

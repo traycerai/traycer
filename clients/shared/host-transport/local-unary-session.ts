@@ -588,7 +588,6 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
           return;
         }
         try {
-          call.options.updatePickWriteFence?.markWritten();
           connection.send({
             kind: "request",
             requestId: call.requestId,
@@ -599,6 +598,7 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
             ...(token === undefined ? {} : { token }),
             cloudAuthorized: call.options.authority.cloudAuthorized?.(),
           });
+          call.options.updatePickWriteFence?.markWritten();
         } catch (cause) {
           const message =
             cause instanceof Error ? cause.message : String(cause);

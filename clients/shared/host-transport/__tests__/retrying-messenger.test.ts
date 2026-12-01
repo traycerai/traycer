@@ -986,6 +986,10 @@ describe("update restart episodes around a Settings pick", () => {
     const relay = new TransportEvidenceRelay();
     const hostId = "pick-before-send";
     const watcher = relay.watchUpdateRestart(hostId);
+    watcher.bindIncarnation?.(
+      processReleasedHosts.currentInstance(hostId),
+      () => true,
+    );
     const ready = heldEvent();
     const response = releasedEvent();
     const inner = fakeUpdateInner([], ready, response);
@@ -1001,7 +1005,13 @@ describe("update restart episodes around a Settings pick", () => {
     );
 
     await ready.entered;
-    relay.reportRestartIntent(hostId, "before-send-update", null, "update");
+    relay.reportUpdateRestartIntent({
+      hostId,
+      owner: processReleasedHosts.currentInstance(hostId),
+      tombstoneId: "before-send-update",
+      expiresAt: null,
+      localOrigin: null,
+    });
     relay.sessionEstablished(hostId, "successor-session", "local-ws");
     ready.release();
 
@@ -1031,7 +1041,13 @@ describe("update restart episodes around a Settings pick", () => {
     );
 
     await wait.entered.entered;
-    relay.reportRestartIntent(hostId, "timeout-update", null, "update");
+    relay.reportUpdateRestartIntent({
+      hostId,
+      owner: processReleasedHosts.currentInstance(hostId),
+      tombstoneId: "timeout-update",
+      expiresAt: null,
+      localOrigin: null,
+    });
     wait.connection.terminal();
 
     expect(await result).toBeInstanceOf(HostUpdateRestartError);
@@ -1125,19 +1141,30 @@ describe("update restart episodes around a Settings pick", () => {
       "UPDATE_ALREADY_PARKED",
     );
     const response = heldEvent();
+    const watcher = relay.watchUpdateRestart(hostId);
+    watcher.bindIncarnation?.(
+      processReleasedHosts.currentInstance(hostId),
+      () => true,
+    );
     const inner = fakeUpdateInner([answer], releasedEvent(), response);
     const result = dispatchUpdatePick(
       inner.messenger,
       "host.update.install",
       updatePolicy(relay, releasedEvent(), 2),
-      updateOptions(hostId, new AbortController().signal, undefined),
+      updateOptions(hostId, new AbortController().signal, watcher),
     ).then(
       () => null,
       (error: unknown) => error,
     );
 
     await response.entered;
-    relay.reportRestartIntent(hostId, "answer-raced-update", null, "update");
+    relay.reportUpdateRestartIntent({
+      hostId,
+      owner: processReleasedHosts.currentInstance(hostId),
+      tombstoneId: "answer-raced-update",
+      expiresAt: null,
+      localOrigin: null,
+    });
     response.release();
 
     expect(await result).toBe(answer);

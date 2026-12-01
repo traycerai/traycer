@@ -71,7 +71,13 @@ export interface UnaryCallerContract<
 export interface UpdateRestartWatch {
   (): boolean;
   readonly allowsCurrentIncarnation?: () => boolean;
+  readonly hasIncarnation?: () => boolean;
   readonly bindIncarnation?: (owner: object, isCurrent: () => boolean) => void;
+  readonly admitIncarnation?: (
+    owner: object,
+    isCurrent: () => boolean,
+    signal: AbortSignal,
+  ) => Promise<void> | undefined;
   readonly waitForEvidence?: (signal: AbortSignal) => Promise<boolean>;
 }
 
@@ -91,9 +97,9 @@ export interface UpdateRestartOriginReport {
 }
 
 export interface UnaryDispatchGuard {
-  readonly bindIncarnation: UpdateRestartWatch["bindIncarnation"];
+  readonly watchUpdateRestart: UpdateRestartWatch | undefined;
   readonly beforeDispatch: ((requestId: string) => void) | undefined;
-  readonly markWritten: (() => void) | undefined;
+  readonly writeFence: UpdatePickWriteFence | undefined;
 }
 
 export interface UpdatePickWriteFence {

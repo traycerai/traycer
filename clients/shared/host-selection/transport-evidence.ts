@@ -38,20 +38,12 @@ import type {
   UpdateRestartWatch,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { HostRestartCause } from "@traycer/protocol/framework/ws-protocol";
-import {
-  processReleasedHosts,
-  type HostInstance,
-} from "../host-transport/released-sign-on";
 
 interface RetainedRestartIntent {
   readonly tombstoneId: string;
   readonly expiresAt: number | null;
   readonly cause: HostRestartCause | undefined;
-  readonly lastUpdateId: string | undefined;
   readonly localOrigin: string | null;
-  readonly lastUpdateOwner: object | null;
-  delivered: boolean;
-  returned: boolean;
 }
 
 interface UpdateEvidenceIncarnation {
@@ -96,10 +88,7 @@ export interface TransportEvidenceReporter {
     expiresAt: number | null,
     observedProcess: string | null,
   ): void;
-  reportReplacedLocalUpdateRestart?(
-    owner: HostInstance,
-    tombstoneId: string,
-  ): void;
+  reportReplacedLocalUpdateRestart?(owner: object, tombstoneId: string): void;
   sessionLost(
     hostId: string,
     sessionId: string,
@@ -301,10 +290,7 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     RetainedRestartIntent
   >();
 
-  reportReplacedLocalUpdateRestart(
-    owner: HostInstance,
-    tombstoneId: string,
-  ): void {
+  reportReplacedLocalUpdateRestart(owner: object, tombstoneId: string): void {
     this.recordIncarnationUpdate(owner, tombstoneId);
   }
 
@@ -359,72 +345,71 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     };
   }
 
-  /** Capture the process this pick addresses before anything can redial it. */
-  watchUpdateRestart(hostId: string): UpdateRestartWatch {
-    const initial = this.retainedRestartIntents.get(hostId);
+  watchUpdateRestart(_hostId: string): UpdateRestartWatch {
     let owner: object | undefined;
     let isCurrent: () => boolean = () => true;
-    let observed =
-      initial?.lastUpdateOwner === null && this.isLiveUpdateRestart(initial);
-    const read = (): boolean => {
-      const current = this.retainedRestartIntents.get(hostId);
-      observed ||=
-        (current?.lastUpdateOwner === null &&
-          current.lastUpdateId !== undefined &&
-          current.lastUpdateId !== initial?.lastUpdateId) ||
-        (owner !== undefined &&
-          this.incarnationFor(owner).updateId !== undefined);
-      return observed;
+    const read = (): boolean =>
+      owner !== undefined &&
+      this.updateIncarnations.get(owner)?.updateId !== undefined;
+    const bind = (
+      addressedOwner: object,
+      remainsCurrent: () => boolean,
+    ): void => {
+      owner = addressedOwner;
+      isCurrent = remainsCurrent;
+    };
+    const waitForEvidence = (signal: AbortSignal): Promise<boolean> => {
+      if (owner === undefined) return Promise.resolve(false);
+      const incarnation = this.incarnationFor(owner);
+      const issuedBeforeLoss = incarnation.issued;
+      const complete = (): boolean =>
+        incarnation.open === 0 ||
+        incarnation.latestDoorAnswer > issuedBeforeLoss;
+      if (complete() || signal.aborted) return Promise.resolve(read());
+      return new Promise((resolve) => {
+        const unsubscribe = (): void => {
+          incarnation.changes.delete(onChange);
+          signal.removeEventListener("abort", onAbort);
+        };
+        const onAbort = (): void => {
+          unsubscribe();
+          resolve(false);
+        };
+        const onChange = (): void => {
+          if (!complete()) return;
+          unsubscribe();
+          resolve(read());
+        };
+        incarnation.changes.add(onChange);
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
     };
     return Object.assign(read, {
+      hasIncarnation: (): boolean => owner !== undefined,
       bindIncarnation: (
         addressedOwner: object,
         remainsCurrent: () => boolean,
       ): void => {
-        if (owner === undefined) {
-          owner = addressedOwner;
-          isCurrent = remainsCurrent;
-        } else if (owner !== addressedOwner) {
-          isCurrent = () => false;
-        }
+        if (owner === undefined) bind(addressedOwner, remainsCurrent);
       },
-      allowsCurrentIncarnation: (): boolean => isCurrent(),
-      waitForEvidence: (signal: AbortSignal): Promise<boolean> => {
-        if (owner === undefined) return Promise.resolve(read());
-        const incarnation = this.incarnationFor(owner);
-        // An ACK already in flight before the loss cannot refute a terminal
-        // frame still in flight on a sibling. Only a newly opened door answers
-        // the loss. A successor keeps its own separate connection inventory.
-        const issuedBeforeLoss = incarnation.issued;
-        const complete = (): boolean =>
-          incarnation.open === 0 ||
-          incarnation.latestDoorAnswer > issuedBeforeLoss;
-        if (complete() || signal.aborted) return Promise.resolve(read());
-        return new Promise((resolve) => {
-          const unsubscribe = (): void => {
-            incarnation.changes.delete(onChange);
-            signal.removeEventListener("abort", onAbort);
-          };
-          const onAbort = (): void => {
-            unsubscribe();
-            resolve(false);
-          };
-          const onChange = (): void => {
-            if (!complete()) return;
-            unsubscribe();
-            resolve(read());
-          };
-          incarnation.changes.add(onChange);
-          signal.addEventListener("abort", onAbort, { once: true });
+      admitIncarnation: (
+        admittedOwner: object,
+        remainsCurrent: () => boolean,
+        signal: AbortSignal,
+      ): Promise<void> | undefined => {
+        if (owner === undefined || owner === admittedOwner) {
+          bind(admittedOwner, remainsCurrent);
+          return;
+        }
+        return waitForEvidence(signal).then((update) => {
+          if (!update && !signal.aborted && remainsCurrent()) {
+            bind(admittedOwner, remainsCurrent);
+          }
         });
       },
+      allowsCurrentIncarnation: (): boolean => isCurrent(),
+      waitForEvidence,
     });
-  }
-
-  private isLiveUpdateRestart(
-    intent: RetainedRestartIntent | undefined,
-  ): boolean {
-    return intent?.cause === "update" && !intent.returned;
   }
 
   /**
@@ -464,12 +449,7 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     // relying on the consumer's dedup to bound our own re-announcement would
     // be the relay asserting something it does not know.
     for (const [hostId, intent] of this.retainedRestartIntents) {
-      if (intent.delivered || intent.returned) continue;
-      if (intent.lastUpdateId === undefined) {
-        this.retainedRestartIntents.delete(hostId);
-      } else {
-        intent.delivered = true;
-      }
+      this.retainedRestartIntents.delete(hostId);
       target.reportRestartIntent(
         hostId,
         intent.tombstoneId,
@@ -500,13 +480,7 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     transportKind: SelectionTransportKind,
   ): void {
     const intent = this.retainedRestartIntents.get(hostId);
-    if (intent !== undefined && intent.cause === undefined) {
-      if (intent.lastUpdateId === undefined) {
-        this.retainedRestartIntents.delete(hostId);
-      } else {
-        intent.returned = true;
-      }
-    }
+    if (intent?.cause === undefined) this.retainedRestartIntents.delete(hostId);
     this.liveSessions.set(sessionId, { hostId, transportKind });
     // Newest established wins outright: a host that opens a second session
     // while the first is still up is a host whose CURRENT session is the new
@@ -522,7 +496,7 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
       (intent.localOrigin === null ||
         (observedProcess !== null && observedProcess !== intent.localOrigin))
     ) {
-      intent.returned = true;
+      this.retainedRestartIntents.delete(hostId);
     }
   }
 
@@ -679,7 +653,7 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
       expiresAt,
       cause: "update",
       localOrigin: observedProcess,
-      owner: processReleasedHosts.currentInstance(hostId),
+      owner: null,
     });
   }
 
@@ -699,29 +673,18 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     if (cause === "update" && owner !== null) {
       this.recordIncarnationUpdate(owner, tombstoneId);
     }
-    const prior = this.retainedRestartIntents.get(hostId);
-    // Duplicate ingress cannot reopen an episode or extend its deadline.
-    // The kernel still receives reports as before and owns its own dedup.
-    if (
-      prior?.lastUpdateId === tombstoneId ||
-      (cause === undefined &&
-        prior?.lastUpdateId === undefined &&
-        this.target !== null)
-    ) {
-      this.target?.reportRestartIntent(hostId, tombstoneId, expiresAt, cause);
+    const target = this.target;
+    if (target !== null) {
+      target.reportRestartIntent(hostId, tombstoneId, expiresAt, cause);
       return;
     }
+    if (this.retainedRestartIntents.get(hostId)?.tombstoneId === tombstoneId)
+      return;
     this.retainedRestartIntents.set(hostId, {
       tombstoneId,
       expiresAt,
       cause,
-      lastUpdateId: cause === "update" ? tombstoneId : prior?.lastUpdateId,
-      lastUpdateOwner:
-        cause === "update" ? owner : (prior?.lastUpdateOwner ?? null),
       localOrigin,
-      returned: false,
-      delivered: this.target !== null,
     });
-    this.target?.reportRestartIntent(hostId, tombstoneId, expiresAt, cause);
   }
 }

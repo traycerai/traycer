@@ -111,6 +111,7 @@ class RpcSocket implements WebSocketLike {
   onerror: ((event: WebSocketErrorEvent) => void) | null = null;
   onclose: ((event: WebSocketCloseEvent) => void) | null = null;
   readonly frames: ClientFrame[] = [];
+  refuseRequestWrite = false;
   private readonly waiters: Array<{
     readonly matches: (frame: ClientFrame) => boolean;
     readonly deferred: Deferred<ClientFrame>;
@@ -120,6 +121,9 @@ class RpcSocket implements WebSocketLike {
 
   send(data: string): void {
     const frame = JSON.parse(data) as ClientFrame;
+    if (frame.kind === "request" && this.refuseRequestWrite) {
+      throw new Error("socket rejected the write");
+    }
     this.frames.push(frame);
     for (const waiter of this.waiters) {
       if (waiter.matches(frame)) waiter.deferred.resolve(frame);
@@ -257,6 +261,7 @@ class StreamSocketFactory implements IStreamWebSocketFactory {
 interface CapturedWatchState {
   readonly watch: UpdateRestartWatch;
   readonly entered: Promise<void>;
+  readonly waitingForPredecessor: Promise<void>;
   readonly completed: () => boolean;
 }
 
@@ -268,8 +273,19 @@ function capturedWatch(
   const wait = original.waitForEvidence;
   if (wait === undefined) throw new Error("the relay has no evidence waiter");
   const entered = new Deferred<void>();
+  const waitingForPredecessor = new Deferred<void>();
+  const admit = original.admitIncarnation;
   let completed = false;
   const watch: UpdateRestartWatch = Object.assign(original, {
+    admitIncarnation: (
+      owner: object,
+      current: () => boolean,
+      signal: AbortSignal,
+    ): Promise<void> | undefined => {
+      const pending = admit?.(owner, current, signal);
+      if (pending !== undefined) waitingForPredecessor.resolve(undefined);
+      return pending;
+    },
     waitForEvidence: (signal: AbortSignal): Promise<boolean> => {
       const pending = wait(signal);
       entered.resolve(undefined);
@@ -279,7 +295,12 @@ function capturedWatch(
       });
     },
   });
-  return { watch, entered: entered.promise, completed: () => completed };
+  return {
+    watch,
+    entered: entered.promise,
+    waitingForPredecessor: waitingForPredecessor.promise,
+    completed: () => completed,
+  };
 }
 
 function hostEntry(hostId: string) {
@@ -765,6 +786,15 @@ describe("local unary picks with a sibling stream carrying restart evidence", ()
       successor.session.close();
       successorClient.close("test-finished");
     });
+    relay.reportRestartIntent(hostId, "ownerless-update", null, "update");
+    relay.reportUpdateRestartIntent({
+      hostId,
+      owner: processReleasedHosts.currentInstance(hostId),
+      tombstoneId: "successor-update",
+      expiresAt: null,
+      localOrigin: "successor",
+    });
+    expect(pick.captured.watch()).toBe(false);
     expect(pick.captured.completed()).toBe(false);
 
     oldSibling.socket.fireText(restartFrame("late-old-process-update"));
@@ -812,33 +842,130 @@ describe("local unary picks with a sibling stream carrying restart evidence", ()
     expect(updateRequests(rpcFactory)).toHaveLength(1);
   });
 
-  it("does not send an unsent pick after its observed incarnation changes", async () => {
-    const hostId = "pick-unsent-replaced-incarnation";
-    processReleasedHosts.observeInstance(hostId, "predecessor");
+  it("does not claim an unobserved process while its first local OPEN is held", async () => {
+    const hostId = "pick-first-process-observation";
     const relay = new TransportEvidenceRelay();
     const rpcFactory = new RpcSocketFactory();
-    const delayEntered = new Deferred<void>();
-    const delayReleased = new Deferred<void>();
-    const pick = startPick(hostId, relay, rpcFactory, () => {
-      delayEntered.resolve(undefined);
-      return delayReleased.promise;
-    });
-    onTestFinished(() => {
-      pick.raw.releaseIdleLocalSessions();
-      processReleasedHosts.forgetAll();
-    });
+    const pick = startPick(hostId, relay, rpcFactory, async () => undefined);
+    onTestFinished(() => pick.raw.releaseIdleLocalSessions());
 
     const first = await rpcFactory.nextSocket(0);
     first.fireOpen();
     await first.nextFrame((frame) => frame.kind === "open");
-    first.fireClose(1006, "closed before openAck", false);
-    await delayEntered.promise;
-    processReleasedHosts.observeInstance(hostId, "successor");
-    delayReleased.resolve(undefined);
+    expect(pick.captured.watch.hasIncarnation?.()).toBe(false);
 
-    const outcome = await pick.outcome;
-    expect(outcome.kind).toBe("rejected");
-    expect(rpcFactory.sockets).toHaveLength(1);
-    expect(updateRequests(rpcFactory)).toHaveLength(0);
+    processReleasedHosts.observeInstance(hostId, "first-observed-process");
+    await acknowledgeUnary(first);
+    const frame = await writtenInstall(first);
+    first.fireMessage({
+      kind: "response",
+      requestId: frame.requestId,
+      method: frame.method,
+      schemaVersion: frame.schemaVersion,
+      result: { accepted: true },
+      error: null,
+    });
+
+    expect((await pick.outcome).kind).toBe("resolved");
+    expect(updateRequests(rpcFactory)).toHaveLength(1);
   });
+
+  it("retries when the first socket throws before accepting any request bytes", async () => {
+    const hostId = "pick-local-write-refused";
+    processReleasedHosts.observeInstance(hostId, "same-process");
+    const relay = new TransportEvidenceRelay();
+    const rpcFactory = new RpcSocketFactory();
+    const pick = startPick(hostId, relay, rpcFactory, async () => undefined);
+    onTestFinished(() => pick.raw.releaseIdleLocalSessions());
+
+    const first = await rpcFactory.nextSocket(0);
+    first.refuseRequestWrite = true;
+    await acknowledgeUnary(first);
+    const retry = await Promise.race([
+      rpcFactory.nextSocket(1),
+      pick.outcome.then(() => null),
+    ]);
+    if (retry === null)
+      throw new Error("the pick settled before it could retry");
+    await writtenInstall(retry);
+
+    expect((await pick.outcome).kind).toBe("resolved");
+    expect(updateRequests(rpcFactory)).toHaveLength(1);
+  });
+
+  it.each([
+    "update before successor",
+    "update after successor",
+    "ordinary loss",
+  ] as const)(
+    "holds a pre-send retry for its predecessor's evidence (%s)",
+    async (ordering) => {
+      const hostId = `pick-unsent-replaced-${ordering.replaceAll(" ", "-")}`;
+      processReleasedHosts.observeInstance(hostId, "predecessor");
+      const relay = new TransportEvidenceRelay();
+      const rpcFactory = new RpcSocketFactory();
+      const streamFactory = new StreamSocketFactory();
+      const streams = streamClient(hostId, streamFactory, relay);
+      const sibling = await startStream(streams, streamFactory, 0);
+      const delayEntered = new Deferred<void>();
+      const delayReleased = new Deferred<void>();
+      const pick = startPick(hostId, relay, rpcFactory, () => {
+        delayEntered.resolve(undefined);
+        return delayReleased.promise;
+      });
+      onTestFinished(() => {
+        sibling.session.close();
+        streams.close("test-finished");
+        pick.raw.releaseIdleLocalSessions();
+      });
+
+      const first = await rpcFactory.nextSocket(0);
+      first.fireOpen();
+      await first.nextFrame((frame) => frame.kind === "open");
+      first.fireClose(1006, "closed before openAck", false);
+      await delayEntered.promise;
+      processReleasedHosts.observeInstance(hostId, "successor");
+      if (ordering === "update before successor") {
+        sibling.socket.fireText(restartFrame("restart-before-successor"));
+        const successorFactory = new StreamSocketFactory();
+        const successorClient = streamClient(hostId, successorFactory, relay);
+        const successor = await startStream(
+          successorClient,
+          successorFactory,
+          0,
+        );
+        onTestFinished(() => {
+          successor.session.close();
+          successorClient.close("test-finished");
+        });
+      }
+      delayReleased.resolve(undefined);
+
+      if (ordering !== "update before successor") {
+        const held = await Promise.race([
+          pick.captured.waitingForPredecessor.then(() => true),
+          pick.outcome.then(() => false),
+        ]);
+        expect(held).toBe(true);
+        expect(updateRequests(rpcFactory)).toHaveLength(0);
+        if (ordering === "ordinary loss") {
+          sibling.socket.fireClose(1006, "ordinary loss", false);
+        } else {
+          sibling.socket.fireText(restartFrame("restart-after-successor"));
+        }
+      }
+
+      const outcome = await pick.outcome;
+      if (ordering === "ordinary loss") {
+        expect(outcome.kind).toBe("resolved");
+        expect(updateRequests(rpcFactory)).toHaveLength(1);
+      } else {
+        expect(outcome).toEqual({
+          kind: "rejected",
+          error: expect.any(HostUpdateRestartError),
+        });
+        expect(updateRequests(rpcFactory)).toHaveLength(0);
+      }
+    },
+  );
 });

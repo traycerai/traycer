@@ -4476,6 +4476,7 @@ function heldInstallDispatch(): HeldInstallDispatch {
 function holdInstallAtReadyGate(
   inner: IHostMessenger<HostRpcRegistry>,
   gate: HeldInstallDispatch,
+  owner: object,
 ): IHostMessenger<HostRpcRegistry> {
   const request = async <Method extends keyof HostRpcRegistry & string>(
     method: Method,
@@ -4483,6 +4484,7 @@ function holdInstallAtReadyGate(
     options: HostRequestOptions,
   ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> => {
     if (method === "host.update.install") {
+      options.watchUpdateRestart?.bindIncarnation?.(owner, () => true);
       gate.markEntered();
       await gate.promise;
     }
@@ -4506,6 +4508,7 @@ function holdInstallAtReadyGate(
 describe("HostOverviewPanel — an update restart that races an Install click", () => {
   it("shows the existing busy sentence and skips the install RPC when the typed restart arrives first", async () => {
     const hostId = "update-pick-install-toast";
+    const owner = {};
     const installCalls: unknown[] = [];
     const readyGate = heldInstallDispatch();
     const fixture = buildOverviewHostFixture({
@@ -4519,7 +4522,7 @@ describe("HostOverviewPanel — an update restart that races an Install click", 
       },
       wrapMessenger: (messenger) =>
         createDoorAwareRetryingMessenger(
-          holdInstallAtReadyGate(messenger, readyGate),
+          holdInstallAtReadyGate(messenger, readyGate, owner),
           NO_RETRY_TRANSPORT_POLICY,
           () => false,
         ),
@@ -4553,12 +4556,13 @@ describe("HostOverviewPanel — an update restart that races an Install click", 
 
     fireEvent.click(install);
     await readyGate.entered;
-    transportEvidenceRelay.reportRestartIntent(
+    transportEvidenceRelay.reportUpdateRestartIntent({
       hostId,
-      "install-click-update-restart",
-      null,
-      "update",
-    );
+      owner,
+      tombstoneId: "install-click-update-restart",
+      expiresAt: null,
+      localOrigin: null,
+    });
     readyGate.release();
 
     await waitFor(() => {
