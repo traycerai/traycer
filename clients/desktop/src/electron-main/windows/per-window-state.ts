@@ -139,7 +139,9 @@ export class PerWindowState {
   landingProjection(windowId: string): PerWindowSnapshot {
     const snapshot = {
       ...this.get(windowId),
-      landingClearRevision: this.landingClearRevision,
+      ...(this.landingClearRevision === 0
+        ? {}
+        : { landingClearRevision: this.landingClearRevision }),
     };
     const lineage =
       this.store?.getLandingDraftLineage() ?? this.landingDraftLineage;
