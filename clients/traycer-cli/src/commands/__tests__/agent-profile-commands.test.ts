@@ -224,6 +224,53 @@ describe("agent create profile selection", () => {
       "agent.create",
       expect.objectContaining({ profileSelection: { kind: "ambient" } }),
     );
+    expect(rpcMock.mock.calls[0]?.[1]).not.toHaveProperty(
+      "targetDefaultProfile",
+    );
+  });
+
+  it("forwards a foreign OS absolute workspace for a placed create with explicit ambient profile", async () => {
+    dispatchMock.mockResolvedValue({ agentId: "agent_child", warnings: [] });
+    const windowsWorkspace = String.raw`D:\src\traycer`;
+
+    await buildAgentCreateCommand({
+      ...createOpts("ambient"),
+      host: "Build box",
+      workspacePaths: [windowsWorkspace],
+    })(makeCtx());
+
+    expect(dispatchMock).toHaveBeenCalledWith(
+      "agent.create",
+      expect.objectContaining({
+        targetHost: "Build box",
+        profileSelection: { kind: "ambient" },
+        workspace: {
+          entries: [{ path: windowsWorkspace, workspacePath: null }],
+        },
+      }),
+      expect.any(Object),
+    );
+    expect(dispatchMock.mock.calls[0]?.[1]).not.toHaveProperty(
+      "targetDefaultProfile",
+    );
+  });
+
+  it("rejects a relative workspace path for a placed create before RPC", async () => {
+    const error = await buildAgentCreateCommand({
+      ...createOpts("ambient"),
+      host: "Build box",
+      workspacePaths: ["relative/workspace"],
+    })(makeCtx()).then(
+      () => {
+        throw new Error("expected a relative workspace path to be rejected");
+      },
+      (reason: unknown) => reason,
+    );
+
+    expect(error).toBeInstanceOf(CliError);
+    expect(error).toMatchObject({ code: CLI_ERROR_CODES.INVALID_ARGUMENT });
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(rpcMock).not.toHaveBeenCalled();
   });
 
   it("sends a managed selection for any other --profile value", async () => {

@@ -45,8 +45,9 @@ const PLACED_AGENT_CREATE_RESPONSE_TIMEOUT_MS = 10 * 60_000;
  *   - neither: the child inherits the sender's surface + harness.
  *
  * Profile selection (`--profile`, see `internal/profile-selection.ts`):
- * omission and `ambient` select the destination environment's ambient account; anything
- * else sends that managed profile. Against a host too old to speak
+ * `ambient` selects the ambient account and a profile ID selects that account.
+ * Omission uses the selected host's default account with `--host`, or ambient
+ * on the ordinary local path. Against a host too old to speak
  * `agent.create@2.0`, an `ambient` selection has no
  * representable v1.0 wire value and the transport's downgrade fails the call
  * with upgrade guidance rather than silently falling back to the sender's

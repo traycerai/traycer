@@ -240,6 +240,11 @@ export const RPC_ERROR_CODES = [
   // degrade story as E_INVALID_ARGUMENT: a client that does not know this code
   // shows its generic failure, exactly as it did before the code existed.
   "E_HOST_STORAGE_FULL",
+  // The caller's host routed an operation to another host. Its transport can
+  // sometimes prove the request never went out. An uncertain outcome must
+  // stay distinct so the caller checks before repeating a create.
+  "E_HOST_UNREACHABLE",
+  "E_HOST_REQUEST_OUTCOME_UNKNOWN",
   // ─── Sandbox host refusals (on-demand sandboxes) ────────────────────────
   //
   // Domain codes live here, as the share-refusal taxonomy's do: the code is

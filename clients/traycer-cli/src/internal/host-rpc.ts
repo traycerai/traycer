@@ -1322,6 +1322,21 @@ function mapHostRpcError(err: HostRpcError): CliError {
       exitCode: 1,
     });
   }
+  if (
+    err.code === CLI_ERROR_CODES.HOST_UNREACHABLE ||
+    err.code === CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN ||
+    err.code === "principal_mismatch"
+  ) {
+    return cliError({
+      code:
+        err.code === "principal_mismatch"
+          ? CLI_ERROR_CODES.FORBIDDEN
+          : err.code,
+      message: err.message,
+      details: null,
+      exitCode: 1,
+    });
+  }
   if (err.code === "FORBIDDEN" || isAccessDenied(err)) {
     return cliError({
       code: CLI_ERROR_CODES.FORBIDDEN,
