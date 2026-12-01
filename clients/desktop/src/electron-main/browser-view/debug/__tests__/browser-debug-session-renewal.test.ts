@@ -20,7 +20,11 @@ describe("BrowserDebugSession attachment renewal", () => {
         undefined,
       ),
     );
-    await Promise.resolve();
+    await webContents.debugger.until(() =>
+      webContents.debugger.commands
+        .slice(commandCount)
+        .some((command) => command.method === "Page.enable"),
+    );
     expect(
       webContents.debugger.commands
         .slice(commandCount)
@@ -49,8 +53,40 @@ describe("BrowserDebugSession attachment renewal", () => {
     const { session, webContents } = createHarness();
     const lease = session.acquire();
     await lease.ready();
+    type Delivery =
+      | {
+          readonly kind: "input";
+          readonly inputType: string;
+          readonly attachmentGeneration: number;
+        }
+      | {
+          readonly kind: "attach" | "detach";
+          readonly attachmentGeneration: number;
+        };
+    const deliveries: Delivery[] = [];
     const abandonedAttachment = webContents.debugger.attachmentGeneration;
-    const applied: string[] = [];
+    webContents.debugger.on("detach", () => {
+      deliveries.push({
+        kind: "detach",
+        attachmentGeneration: webContents.debugger.attachmentGeneration,
+      });
+    });
+    webContents.debugger.onAttach = () => {
+      deliveries.push({
+        kind: "attach",
+        attachmentGeneration: webContents.debugger.attachmentGeneration,
+      });
+    };
+    webContents.debugger.onSendCommand = (command) => {
+      if (command.method !== "Input.dispatchMouseEvent") return;
+      const inputType = command.params.type;
+      if (typeof inputType !== "string") return;
+      deliveries.push({
+        kind: "input",
+        inputType,
+        attachmentGeneration: webContents.debugger.attachmentGeneration,
+      });
+    };
     webContents.debugger.deferResponse("Input.dispatchMouseEvent", undefined);
     const abandonedWheel = session.sendCommand(
       "Input.dispatchMouseEvent",
@@ -66,21 +102,37 @@ describe("BrowserDebugSession attachment renewal", () => {
       { type: "mousePressed", button: "left" },
       undefined,
     );
-    applied.push("next viewer input");
+    expect(deliveries).toEqual([
+      {
+        kind: "input",
+        inputType: "mouseWheel",
+        attachmentGeneration: abandonedAttachment,
+      },
+      {
+        kind: "detach",
+        attachmentGeneration: abandonedAttachment + 1,
+      },
+      {
+        kind: "attach",
+        attachmentGeneration: abandonedAttachment + 2,
+      },
+      {
+        kind: "input",
+        inputType: "mousePressed",
+        attachmentGeneration: abandonedAttachment + 2,
+      },
+    ]);
 
+    const deliveriesBeforeLateAnswer = [...deliveries];
     webContents.debugger.resolveResponse(
       "Input.dispatchMouseEvent",
       undefined,
       {},
     );
-    if (
-      webContents.debugger.isAttached() &&
-      webContents.debugger.attachmentGeneration === abandonedAttachment
-    ) {
-      applied.push("abandoned wheel");
-    }
-
-    expect(applied).toEqual(["next viewer input"]);
+    await expect(abandonedWheel).rejects.toThrow(
+      "Browser debugger detached during command",
+    );
+    expect(deliveries).toEqual(deliveriesBeforeLateAnswer);
     lease.release();
   });
 

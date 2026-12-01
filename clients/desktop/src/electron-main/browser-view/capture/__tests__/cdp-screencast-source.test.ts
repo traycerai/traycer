@@ -1987,10 +1987,88 @@ describe("CdpScreencastSource", () => {
     h.navigate("start");
     h.frame(9.99);
     h.navigate("stop");
+    // The stop restarts the screencast, whose start sends the next picture.
+    await h.debuggerPort.waitForStarts(2);
     h.frame(9.995);
     h.frame(9.996);
 
     expect(h.generations).toEqual([1, 2, 2]);
+    h.source.stop();
+  });
+
+  it("restarts an unsettled navigation when a 204 stop has no repaint", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    const cast = h.debuggerPort.cast();
+    h.frame(10);
+    expect(h.source.settledNavigationGeneration()).toBe(h.generations[0]);
+
+    const commandsBeforeNavigation = h.debuggerPort.commands.length;
+    h.navigate("start");
+    expect(h.source.settledNavigationGeneration()).toBeNull();
+    h.navigate("stop");
+
+    const commandsAfterStop = h.debuggerPort.commands.slice(
+      commandsBeforeNavigation,
+    );
+    expect(
+      commandsAfterStop
+        .filter(
+          ({ method }) =>
+            method === "Page.stopScreencast" ||
+            method === "Page.startScreencast",
+        )
+        .map(({ method }) => method),
+    ).toEqual(["Page.stopScreencast"]);
+    await h.debuggerPort.waitForStarts(2);
+    expect(
+      h.debuggerPort.commands
+        .slice(commandsBeforeNavigation)
+        .filter(
+          ({ method }) =>
+            method === "Page.stopScreencast" ||
+            method === "Page.startScreencast",
+        )
+        .map(({ method }) => method),
+    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    expect(h.debuggerPort.cast()).toBe(cast);
+
+    h.frame(10.001);
+    expect(h.source.settledNavigationGeneration()).toBe(
+      h.generations.at(-1),
+    );
+    h.source.stop();
+  });
+
+  it("lets a committed navigation fence replace the cast after stop", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    const cast = h.debuggerPort.cast();
+    h.navigate("start");
+    h.debuggerPort.frameTrees.push(frameTree("next"));
+    h.navigate("commit");
+    await vi.advanceTimersByTimeAsync(0);
+
+    const commandsBeforeStop = h.debuggerPort.commands.length;
+    h.navigate("stop");
+    expect(
+      h.debuggerPort.commands
+        .slice(commandsBeforeStop)
+        .filter(
+          ({ method }) =>
+            method === "Page.stopScreencast" ||
+            method === "Page.startScreencast",
+        ),
+    ).toEqual([]);
+    expect(h.debuggerPort.cast()).toBe(cast);
+
+    await vi.advanceTimersByTimeAsync(PAINT_HOLDING_LIMIT_MS);
+    await h.debuggerPort.waitForStarts(2);
+    expect(h.debuggerPort.cast()).not.toBe(cast);
     h.source.stop();
   });
 

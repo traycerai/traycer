@@ -224,7 +224,8 @@ interface DocumentFence {
  * - Frames go back to sharing one value once no navigation is outstanding
  *   and no fence stands, so a navigation that
  *   never replaced the document (cancelled, a download, a 204) ends at its
- *   `stop`. A `commit` with no `start` seen, and a capture starting in the
+ *   `stop`, which restarts the screencast: a page that does not repaint
+ *   sends no frame to settle on. A `commit` with no `start` seen, and a capture starting in the
  *   middle of a navigation or within the paint-holding limit after a commit,
  *   take part all the same.
  */
@@ -566,6 +567,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
       return;
     }
     this.outstanding = 0;
+    if (this.unstable && this.fence === null) this.restartScreencast();
   }
 
   private raiseFence(holdingMs: number): void {

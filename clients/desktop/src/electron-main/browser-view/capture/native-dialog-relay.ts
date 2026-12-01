@@ -134,7 +134,8 @@ interface HeldDialog {
  * desktop cannot show an alert or confirm, Electron's own listener presents it
  * instead, and a remote answer closes that box too. Disengaged, an open dialog
  * moves to the desktop presentation, and a later alert or confirm goes
- * straight to Electron's listener.
+ * straight to Electron's listener, counted until its box ends, so a capture
+ * that starts meanwhile can tell the page waits on a box it was not shown.
  *
  * Electron's listener refuses every `prompt`, so a prompt is always presented
  * here, engaged or not, and one that cannot be shown yet is tried again.
@@ -159,10 +160,18 @@ export class NativeDialogRelay {
   private closingElectronBox = false;
   /** Every open dialog is being dismissed: none waits to be shown. */
   private dismissingAll = false;
+  /**
+   * Electron's boxes for the alerts and confirms passed straight to its
+   * listener while disengaged, until each ends. The page waits on them, and
+   * none was reported to the host.
+   */
+  private readonly passedThrough = new Set<object>();
   private readonly onRunDialog = (...args: unknown[]): void => {
     this.handleRunDialog(args);
   };
   private readonly onCancelDialogs = (): void => {
+    // Electron aborts every box it shows for the guest, whoever emitted this.
+    this.passedThrough.clear();
     if (this.closingElectronBox) return;
     this.cancelAll();
   };
@@ -184,6 +193,14 @@ export class NativeDialogRelay {
 
   get isEngaged(): boolean {
     return this.engaged;
+  }
+
+  /**
+   * False while a box shown before the relay engaged is still up: the page
+   * waits on a dialog the host was never told of.
+   */
+  get ownsOpenDialogs(): boolean {
+    return this.passedThrough.size === 0;
   }
 
   /** Answers whether the relay stands in for Electron's listener. */
@@ -269,6 +286,7 @@ export class NativeDialogRelay {
   /** The guest is gone: open dialogs end unanswered, and Electron's own listener is back. */
   dispose(): void {
     this.cancelAll();
+    this.passedThrough.clear();
     this.engaged = false;
     relayedSources.delete(this.source);
     const { builtin } = this;
@@ -296,7 +314,9 @@ export class NativeDialogRelay {
       return;
     }
     if (!this.engaged && type !== "prompt") {
-      void this.builtin?.(...args);
+      this.passThrough(info, (...reply: unknown[]): void => {
+        callback(...reply);
+      });
       return;
     }
     const dialog: RelayedDialog = {
@@ -327,6 +347,28 @@ export class NativeDialogRelay {
       if (held.stage === "awaiting-owner") this.presentOnDesktop(held);
     }, DIALOG_OWNER_VERDICT_TIMEOUT_MS);
     this.port.opened(dialog);
+  }
+
+  /** Electron's own listener shows it; the relay only counts it open. */
+  private passThrough(
+    info: unknown,
+    callback: (...answer: unknown[]) => void,
+  ): void {
+    const { builtin } = this;
+    if (builtin === null) return;
+    const box = {};
+    this.passedThrough.add(box);
+    const shown = builtin(info, (...reply: unknown[]): void => {
+      this.passedThrough.delete(box);
+      callback(...reply);
+    });
+    if (!isPromiseLike(shown)) return;
+    shown.then(undefined, (error: unknown) => {
+      this.passedThrough.delete(box);
+      log.warn("[native-capture] dialog presentation by Electron failed", {
+        error: error instanceof Error ? error.name : "unknown",
+      });
+    });
   }
 
   private presentOnDesktop(held: HeldDialog): void {

@@ -118,14 +118,19 @@ export type BrowserViewGuestScrollPhase = "begin" | "update" | "end";
  */
 export class BrowserViewNativeCapture {
   private readonly options: BrowserViewNativeCaptureOptions;
-  private readonly inputs = new Map<BrowserViewEntry, InputState>();
+  // Per guest, held weakly: a call that waited out the guest's end (an input
+  // behind its debugger's first enable) may record state after `forget`.
+  private readonly inputs = new WeakMap<BrowserViewEntry, InputState>();
   /** Each guest's captures that have started and not stopped. */
-  private readonly captures = new Map<
+  private readonly captures = new WeakMap<
     BrowserViewEntry,
     Set<CdpScreencastSource>
   >();
-  private readonly navigations = new Map<BrowserViewEntry, NavigationState>();
-  private readonly relays = new Map<BrowserViewEntry, NativeDialogRelay>();
+  private readonly navigations = new WeakMap<
+    BrowserViewEntry,
+    NavigationState
+  >();
+  private readonly relays = new WeakMap<BrowserViewEntry, NativeDialogRelay>();
   private readonly dialogListeners = new Set<
     (event: BrowserViewNativeDialogEvent) => void
   >();
@@ -188,7 +193,10 @@ export class BrowserViewNativeCapture {
       devicePixelRatio: () => this.options.devicePixelRatio(entry),
       pageZoom: () =>
         entry.webContents.isDestroyed() ? 1 : entry.webContents.getZoomFactor(),
-      dialogsUnrelayed: () => this.relays.get(entry)?.isEngaged !== true,
+      dialogsUnrelayed: () => {
+        const relay = this.relays.get(entry);
+        return relay?.isEngaged !== true || !relay.ownsOpenDialogs;
+      },
       monotonicMs: () => performance.now(),
       renewals: {
         isRenewing: () =>

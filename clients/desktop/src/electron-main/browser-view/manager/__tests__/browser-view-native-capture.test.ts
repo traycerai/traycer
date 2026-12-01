@@ -78,6 +78,76 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("BrowserViewNativeCapture dialogs", () => {
+  it("blocks an adopted capture behind an open Electron alert", async () => {
+    const h = setup();
+    let builtinAnswer:
+      | ((accepted: boolean, userInput: string) => void)
+      | null = null;
+    const pageAnswers: unknown[][] = [];
+    h.contents.on("-run-dialog", (_info, callback) => {
+      if (typeof callback !== "function") return;
+      builtinAnswer = (accepted, userInput) => {
+        callback(accepted, userInput);
+      };
+    });
+    expect(h.contents.listenerCount("-run-dialog")).toBe(1);
+    h.capture.adopt(h.entry);
+
+    h.contents.emit(
+      "-run-dialog",
+      { dialogType: "alert", messageText: "Page is waiting" },
+      (accepted: unknown, userInput: unknown) => {
+        pageAnswers.push([accepted, userInput]);
+      },
+    );
+    expect(builtinAnswer).not.toBeNull();
+
+    h.contents.debugger.deferResponse("Page.enable", CAPTURE_SESSION);
+    const source = h.capture.createSource(h.entry);
+    const states: string[] = [];
+    const drawing = Promise.withResolvers<void>();
+    let pageEnableResolved = false;
+    try {
+      source.start(CAPTURE_PARAMS, {
+        ...SILENT_SINK,
+        drawState: (state) => {
+          states.push(state);
+          if (state === "drawing") drawing.resolve();
+        },
+      });
+      await h.contents.debugger.until(() =>
+        h.contents.debugger.commands.some(
+          (command) =>
+            command.method === "Page.enable" &&
+            command.sessionId === CAPTURE_SESSION,
+        ),
+      );
+
+      expect(states).toEqual(["blocked"]);
+      expect(h.contents.listenerCount("-run-dialog")).toBe(1);
+
+      const answer = builtinAnswer;
+      if (answer === null) throw new Error("expected Electron's alert callback");
+      answer(true, "");
+      expect(pageAnswers).toEqual([[true, ""]]);
+      h.contents.debugger.resolveResponse("Page.enable", CAPTURE_SESSION, {});
+      pageEnableResolved = true;
+      await drawing.promise;
+
+      expect(states).toEqual(["blocked", "drawing"]);
+    } finally {
+      if (!pageEnableResolved) {
+        h.contents.debugger.resolveResponse("Page.enable", CAPTURE_SESSION, {});
+      }
+      const answer = builtinAnswer;
+      if (answer !== null && pageAnswers.length === 0) answer(false, "");
+      source.stop();
+      h.capture.forget(h.entry);
+    }
+  });
+});
+
 describe("BrowserViewNativeCapture input reporting", () => {
   it("reports a desktop interaction even when capture is not running", () => {
     const h = setup();
@@ -167,9 +237,7 @@ describe("BrowserViewNativeCapture input reporting", () => {
     const h = setup();
     const source = h.capture.createSource(h.entry);
     source.start(CAPTURE_PARAMS, SILENT_SINK);
-    await h.capture.withInjectedInput(h.entry, async () => {
-      h.capture.observeGuestScroll(h.entry, "begin");
-    });
+    await h.capture.withInjectedInput(h.entry, async () => undefined);
     vi.advanceTimersByTime(149);
     h.capture.observeGuestScroll(h.entry, "begin");
     expect(h.interactions).toEqual([]);
@@ -302,6 +370,13 @@ describe("BrowserViewNativeCapture navigations", () => {
     capture.frame();
     expect(capture.source.settledNavigationGeneration()).toBeNull();
     h.capture.observeNavigation(h.entry, "stop");
+    // The stop restarts the screencast, whose start sends the next picture.
+    await h.contents.debugger.until(
+      () =>
+        h.contents.debugger.commands.filter(
+          (command) => command.method === "Page.startScreencast",
+        ).length === 2,
+    );
     capture.frame();
     capture.frame();
 
