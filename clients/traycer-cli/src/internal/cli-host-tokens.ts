@@ -1994,10 +1994,29 @@ export async function forgetCliHostTokens(userId: string): Promise<void> {
   // for this one forget, which mints nothing.
   const person = persons.get(userId);
   if (person !== undefined) return person.tokens.forgetUser();
-  await createHostTokenSource({
-    persistence: hostTokenFile(undefined),
+  await tokenCleanupSource(undefined).forgetUser(userId);
+}
+
+export async function forgetOtherCliHostTokens(
+  currentUserId: string,
+): Promise<void> {
+  const source = tokenCleanupSource(async () => {
+    const held = await readCredentialsFile(
+      cliCredentialsPath(config.environment),
+    );
+    if (held?.user.id !== currentUserId)
+      throw new Error("The stored sign-in changed before token cleanup");
+  });
+  await source.forgetOtherUsers(currentUserId);
+}
+
+function tokenCleanupSource(
+  beforeChange: (() => Promise<void>) | undefined,
+): IdentifyingHostTokenSource {
+  return createHostTokenSource({
+    persistence: hostTokenFile(beforeChange),
     mint: async () => ({ kind: "no-sign-in" }),
     signIn: null,
     now: Date.now,
-  }).forgetUser(userId);
+  });
 }

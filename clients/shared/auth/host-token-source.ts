@@ -345,6 +345,8 @@ export interface HostTokenSource {
   ): Promise<boolean>;
   /** Advances their era at once, so anything begun before keeps nothing. */
   forgetUser(userId: string): Promise<void>;
+  /** Local sources can retire saved partitions when the previous sign-in is unknown. */
+  readonly forgetOtherUsers?: (currentUserId: string | null) => Promise<void>;
   /** Work begun in an earlier era is dropped; a value `isIssuedHostTokenEra` refuses starts nothing. */
   era(userId: string): number;
   /**
@@ -404,6 +406,8 @@ export interface IdentifiedMintOutcome {
 
 /** The shared source, with the one read that carries a mint's sign-in. */
 export interface IdentifyingHostTokenSource extends HostTokenSource {
+  readonly forgetOtherUsers: (currentUserId: string | null) => Promise<void>;
+
   /** {@link HostTokenSource.obtain}, with the sign-in its outcome stands for. */
   obtainIdentified(
     userId: string,
@@ -508,7 +512,12 @@ export function createHostTokenSource(deps: {
   };
   const records = createHostMintRecords();
   const eras = new Map<string, number>();
-  const eraOf = (userId: string): number => eras.get(userId) ?? 0;
+  const eraOf = (userId: string): number => {
+    const era = eras.get(userId);
+    if (era !== undefined) return era;
+    eras.set(userId, 0);
+    return 0;
+  };
   const keyOf = (userId: string, hostId: string): string =>
     `${userId}\u0000${hostId}`;
   // A token is read back only in the era it was stored in, so advancing an era hides
@@ -888,6 +897,18 @@ export function createHostTokenSource(deps: {
     return identified;
   };
 
+  const retireUser = (userId: string): void => {
+    eras.set(userId, eraOf(userId) + 1);
+    for (const key of Array.from(mintedWith.keys()))
+      if (key.startsWith(`${userId}\u0000`)) mintedWith.delete(key);
+    for (const key of Array.from(sentLatest.keys()))
+      if (key.startsWith(`${userId}\u0000`)) sentLatest.delete(key);
+    for (const key of Array.from(mintedToken.keys()))
+      if (key.startsWith(`${userId}\u0000`)) mintedToken.delete(key);
+    for (const key of Array.from(storedIn.keys()))
+      if (key.startsWith(`${userId}\u0000`)) storedIn.delete(key);
+  };
+
   return {
     current: held,
     loaded: () => isLoaded,
@@ -962,15 +983,7 @@ export function createHostTokenSource(deps: {
     },
 
     forgetUser: async (userId) => {
-      eras.set(userId, eraOf(userId) + 1);
-      for (const key of Array.from(mintedWith.keys()))
-        if (key.startsWith(`${userId}\u0000`)) mintedWith.delete(key);
-      for (const key of Array.from(sentLatest.keys()))
-        if (key.startsWith(`${userId}\u0000`)) sentLatest.delete(key);
-      for (const key of Array.from(mintedToken.keys()))
-        if (key.startsWith(`${userId}\u0000`)) mintedToken.delete(key);
-      for (const key of Array.from(storedIn.keys()))
-        if (key.startsWith(`${userId}\u0000`)) storedIn.delete(key);
+      retireUser(userId);
       await loaded;
       const hostIds = Array.from(table.get(userId)?.keys() ?? []);
       table = await deps.persistence.update((latest) => {
@@ -981,6 +994,35 @@ export function createHostTokenSource(deps: {
       });
       for (const hostId of hostIds)
         announce({ userId, hostId, replaced: null });
+    },
+
+    forgetOtherUsers: async (currentUserId) => {
+      const retired = new Set<string>();
+      const retire = (userId: string): void => {
+        if (userId === currentUserId || retired.has(userId)) return;
+        retired.add(userId);
+        retireUser(userId);
+      };
+      for (const userId of eras.keys()) retire(userId);
+      for (const userId of table.keys()) retire(userId);
+      await loaded;
+      const previous = table;
+      for (const userId of previous.keys()) retire(userId);
+      // Use the latest table under the persistence lock. The initial load
+      // may have failed or another process may have populated the file.
+      table = await deps.persistence.update((latest) => {
+        const next = new Map(latest);
+        for (const userId of latest.keys()) {
+          if (userId !== currentUserId) {
+            retire(userId);
+            next.delete(userId);
+          }
+        }
+        return next.size === latest.size ? latest : next;
+      });
+      for (const userId of retired)
+        for (const hostId of previous.get(userId)?.keys() ?? [])
+          announce({ userId, hostId, replaced: null });
     },
 
     era: eraOf,

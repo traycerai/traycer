@@ -18,9 +18,12 @@ import { resolveHostAuth } from "../internal/host-auth";
 import { resolveEndpoint } from "../internal/host-rpc";
 import {
   forgetCliHostTokens,
+  forgetOtherCliHostTokens,
   openCliHostSession,
 } from "../internal/cli-host-tokens";
 import { readCredentials } from "../store/credentials";
+import { clearDiskChatPartCache } from "../store/chat-part-cache";
+import { cliChatPartCacheDir } from "../store/paths";
 import type { HostCredentialProvisionOutcome } from "../host/credential-provisioning";
 import type { StoredCredentials } from "../store/credentials";
 import { runWithCliStore, withCommitRetry } from "../store/credentials-store";
@@ -48,8 +51,9 @@ export const loginCommand: CommandFn = async (ctx): Promise<CommandResult> => {
     hasEmail: result.user.email.length > 0,
   });
 
+  await retirePreviousSignIn(previousUserId, result.user.id);
   const credentialProvision = await provisionRunningHostCredential(ctx);
-  await mintHostTokenForNewSignIn(ctx, previousUserId);
+  await mintHostTokenForNewSignIn(ctx);
   return {
     data: { user: result.user, bootstrap: null, credentialProvision },
     human: ctx.runtime.json
@@ -59,27 +63,31 @@ export const loginCommand: CommandFn = async (ctx): Promise<CommandResult> => {
   };
 };
 
-async function signedInUserId(): Promise<string | null> {
+async function signedInUserId(): Promise<string | null | undefined> {
   try {
     return (await readCredentials())?.user.id ?? null;
   } catch {
-    return null;
+    return undefined;
   }
 }
 
-/**
- * After the host was given its own credential; an account it replaced loses its
- * tokens. Best effort and silent: the next command mints for itself.
- */
-async function mintHostTokenForNewSignIn(
-  ctx: CommandContext,
-  previousUserId: string | null,
+async function retirePreviousSignIn(
+  previousUserId: string | null | undefined,
+  currentUserId: string,
 ): Promise<void> {
+  if (previousUserId === currentUserId || previousUserId === null) return;
+  const forgetting =
+    previousUserId === undefined
+      ? forgetOtherCliHostTokens(currentUserId)
+      : forgetCliHostTokens(previousUserId);
+  await forgetting.catch(() => undefined);
+  await clearDiskChatPartCache(cliChatPartCacheDir());
+}
+
+async function mintHostTokenForNewSignIn(ctx: CommandContext): Promise<void> {
   try {
     const auth = await resolveHostAuth();
     if (auth === null) return;
-    if (previousUserId !== null && previousUserId !== auth.userId)
-      await forgetCliHostTokens(previousUserId);
     const endpoint = await resolveEndpoint().catch(() => null);
     if (endpoint === null) return;
     const opened = await openCliHostSession(auth, endpoint.hostId, true, null);
@@ -247,8 +255,9 @@ function loginWithToken(rawToken: string): CommandFn {
       hasFinalRefreshToken:
         (persisted.credentials?.refreshToken.length ?? 0) > 0,
     });
+    await retirePreviousSignIn(previousUserId, user.id);
     const credentialProvision = await provisionRunningHostCredential(ctx);
-    await mintHostTokenForNewSignIn(ctx, previousUserId);
+    await mintHostTokenForNewSignIn(ctx);
     return {
       data: { user, bootstrap: null, credentialProvision },
       human: ctx.runtime.json

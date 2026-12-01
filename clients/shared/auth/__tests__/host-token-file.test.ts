@@ -55,13 +55,16 @@ function inspectablePersistence(load: Promise<HostTokenTable>): {
 function deferredSignedInWatch(): {
   readonly watch: SignedInWatch;
   readonly settleCurrent: (userId: string | null) => void;
+  readonly rejectCurrent: (error: Error) => void;
   readonly emit: (userId: string | null) => void;
   readonly settled: Promise<string | null>;
 } {
   let resolveCurrent = (_userId: string | null): void => undefined;
+  let rejectCurrent = (_error: Error): void => undefined;
   let listener: ((userId: string | null) => void) | null = null;
-  const settled = new Promise<string | null>((resolve) => {
+  const settled = new Promise<string | null>((resolve, reject) => {
     resolveCurrent = resolve;
+    rejectCurrent = reject;
   });
   return {
     watch: {
@@ -74,6 +77,7 @@ function deferredSignedInWatch(): {
       },
     },
     settleCurrent: (userId) => resolveCurrent(userId),
+    rejectCurrent: (error) => rejectCurrent(error),
     emit: (userId) => {
       if (listener === null) throw new Error("sign-in listener is not ready");
       listener(userId);
@@ -633,6 +637,51 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
     await signedIn.settled;
 
     expect(forget).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
+  it("removes persisted token partitions on sign-out when the first identity read rejects", async () => {
+    const environment = "host-token-file-rejected-signin-read";
+    const persistence = filePersistence(environment);
+    const tokens = createHostTokenSource({
+      persistence,
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: null,
+      now: () => 0,
+    });
+    await tokens.adopt(
+      USER_A,
+      "computer-a",
+      { token: "user-a-token", expiresAtMs: 10_000 },
+      tokens.era(USER_A),
+      () => true,
+    );
+    await tokens.adopt(
+      "user-b",
+      "computer-b",
+      { token: "user-b-token", expiresAtMs: 20_000 },
+      tokens.era("user-b"),
+      () => true,
+    );
+
+    const signedIn = deferredSignedInWatch();
+    const forgotten = new Promise<void>((resolve) => {
+      const unsubscribe = tokens.subscribe((change) => {
+        if (change.replaced === null) {
+          unsubscribe();
+          resolve();
+        }
+      });
+    });
+    const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
+    signedIn.emit(null);
+    signedIn.rejectCurrent(new Error("identity read failed"));
+    await signedIn.settled.catch(() => undefined);
+    expect(tokens.heldFor(USER_A)).toEqual(new Map());
+    expect(tokens.heldFor("user-b")).toEqual(new Map());
+    await forgotten;
+
+    expect(await persistence.load()).toEqual(new Map());
     unsubscribe();
   });
 });

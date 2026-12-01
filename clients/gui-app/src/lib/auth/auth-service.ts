@@ -2135,7 +2135,7 @@ export class AuthService
       // left to hold the local plane for and it must not outlive the file.
       // Without this the offline session would persist indefinitely: this tick
       // settles the loop, so no later tick would revisit it.
-      this.clearUiSessionIfSignedIn();
+      this.retireMissingStoredSession();
       this.settleSessionRecovery("no-stored-session");
       return;
     }
@@ -2500,10 +2500,8 @@ export class AuthService
     // account" reasonably means "leave the content", and the cost of honoring
     // that is one cold read next time.
     //
-    // HERE and not in `applySignedOut`, which also runs for the UI-only
-    // signed-out projection a dead credential produces (the file is kept, and
-    // the same user is one refresh from being back). This is the deliberate
-    // path, and it runs only after the delete actually landed.
+    // The delete has landed. A signed-out projection alone is not proof
+    // that the durable account left: a store read fault can project it too.
     //
     // Not awaited into the sign-out's critical path and unable to fail it: the
     // clear swallows its own errors by contract, and a sign-out that stalled on
@@ -4454,6 +4452,7 @@ export class AuthService
       case "deleted":
       case "tombstoned":
         // The shared file moved to another account or was signed out - UI-only.
+        void clearChatPartCache(browserChatPartCacheStorage());
         this.clearUiSession();
         return { status: "signed-out" };
       case "refresh-rejected-account":
@@ -4562,6 +4561,11 @@ export class AuthService
     }
   }
 
+  private retireMissingStoredSession(): void {
+    void clearChatPartCache(browserChatPartCacheStorage());
+    this.clearUiSessionIfSignedIn();
+  }
+
   /**
    * Credentials-file store fault (EACCES/EIO/malformed sidecar/…): surface
    * store-unavailable and project a UI-only signed-out. Never rethrows — a
@@ -4650,7 +4654,7 @@ export class AuthService
     }
 
     if (stored === null || stored.token.length === 0) {
-      this.clearUiSessionIfSignedIn();
+      this.retireMissingStoredSession();
       return;
     }
 
@@ -6019,6 +6023,10 @@ export class AuthService
   ): void {
     const outgoingUserId = this.currentProfile?.userId ?? null;
     if ((profile?.userId ?? null) !== outgoingUserId) {
+      if (!this.disposed && profile !== null && outgoingUserId !== null) {
+        useVerifiedProfileCacheStore.getState().forget(outgoingUserId);
+        void clearChatPartCache(browserChatPartCacheStorage());
+      }
       if (
         !this.disposed &&
         this.currentBearer !== null &&

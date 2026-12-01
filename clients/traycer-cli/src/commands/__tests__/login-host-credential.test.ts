@@ -23,7 +23,11 @@ import type { CommandContext, CommandResult } from "../../runner/runner";
 import type { RuntimeContext } from "../../runner/runtime";
 import { isProcessAlive } from "../../store/cli-lock";
 import { hostPidMetadataPath } from "../../store/paths";
-import { hostTokensPath } from "@traycer-clients/shared/auth/host-token-file";
+import {
+  createHostTokenFilePersistence,
+  hostTokensPath,
+} from "@traycer-clients/shared/auth/host-token-file";
+import type { HostTokenTable } from "@traycer-clients/shared/auth/host-token-store";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 
 // `traycer login` persists the sign-in, then hands a host that is already
@@ -39,6 +43,8 @@ const mocks = vi.hoisted(() => ({
   provisionInstalledHostCredential: vi.fn(),
   fetch: vi.fn(),
   home: { path: null as string | null },
+  rejectNextCredentialsRead: false,
+  credentialsReadWasRejected: false,
 }));
 
 vi.mock("node:os", async (importOriginal) => {
@@ -89,6 +95,22 @@ vi.mock("../../../../shared/auth/auth-validation", async (importOriginal) => {
       typeof import("../../../../shared/auth/auth-validation")
     >();
   return { ...actual, validateAuthTokenIdentityAccessOnly: vi.fn() };
+});
+
+vi.mock("../../store/credentials", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../store/credentials")>();
+  return {
+    ...actual,
+    readCredentials: async () => {
+      if (mocks.rejectNextCredentialsRead) {
+        mocks.rejectNextCredentialsRead = false;
+        mocks.credentialsReadWasRejected = true;
+        throw new Error("credentials read failed");
+      }
+      return actual.readCredentials();
+    },
+  };
 });
 
 // `openInBrowser` spawns the platform opener. Nothing else in login should
@@ -277,6 +299,8 @@ async function runTokenLogin(): Promise<CommandResult> {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  mocks.rejectNextCredentialsRead = false;
+  mocks.credentialsReadWasRejected = false;
   mocks.home.path = await mkdtemp(join(tmpdir(), "traycer-cli-login-"));
   mocks.fetch.mockReset();
   mocks.fetch.mockImplementation(
@@ -400,6 +424,48 @@ describe("traycer login credentials a host already running", () => {
       "users.new-user.host-1.token",
       "login-host-token",
     );
+  });
+
+  it("retires every old persisted token partition after a failed prior-identity read and keeps the new account", async () => {
+    await writeHostPid(process.pid);
+    const persistence = createHostTokenFilePersistence({
+      environment: config.environment,
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+    });
+    const oldPartitions: HostTokenTable = new Map([
+      [
+        "old-user",
+        new Map([
+          ["host-old", { token: "old-host-token", expiresAtMs: 9_000 }],
+        ]),
+      ],
+      [
+        "another-old-user",
+        new Map([
+          ["host-old", { token: "another-old-host-token", expiresAtMs: 9_000 }],
+        ]),
+      ],
+    ]);
+    await persistence.update(() => oldPartitions);
+    mocks.rejectNextCredentialsRead = true;
+    identityMock.mockResolvedValue({
+      kind: "valid",
+      user: userWith("new-user", "new@traycer.ai", "New"),
+    });
+
+    await runDeviceLogin();
+
+    const stored = JSON.parse(
+      await readFile(hostTokensPath(config.environment), "utf8"),
+    );
+    expect(mocks.credentialsReadWasRejected).toBe(true);
+    expect(stored).toHaveProperty(
+      "users.new-user.host-1.token",
+      "login-host-token",
+    );
+    expect(stored).not.toHaveProperty("users.old-user");
+    expect(stored).not.toHaveProperty("users.another-old-user");
   });
 
   it("stays quiet when the running host already holds a credential", async () => {

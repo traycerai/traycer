@@ -25,8 +25,12 @@ const NEW_PICTURE = "https://example.com/new.png";
 const MINT_URL = "http://localhost:5005/api/v3/hosts/host-1/session-grant";
 
 interface Authn {
-  /** What authn reports for user-1, or null while it is unreachable. */
-  answer: { readonly name: string; readonly avatarUrl: string | null } | null;
+  /** What authn reports, or null while it is unreachable. */
+  answer: {
+    readonly userId?: string;
+    readonly name: string;
+    readonly avatarUrl: string | null;
+  } | null;
 }
 
 let authn: Authn;
@@ -126,7 +130,11 @@ function answerFromAuthn(
   return Promise.resolve(
     new Response(
       JSON.stringify(
-        userPayload("user-1", authn.answer.name, authn.answer.avatarUrl),
+        userPayload(
+          authn.answer.userId ?? "user-1",
+          authn.answer.name,
+          authn.answer.avatarUrl,
+        ),
       ),
       {
         status: 200,
@@ -398,6 +406,52 @@ describe("AuthService restored session profile", () => {
 
       expect(readVerifiedProfile("user-1")).toBeNull();
       expect(readVerifiedProfile("user-2")?.avatarUrl).toBe(OLD_PICTURE);
+    });
+  });
+
+  describe("direct account switch", () => {
+    it("retires A's verified profile and published chat cache after switching to B, preserving C's profile", async () => {
+      const deleteBrowserCache = vi.fn<(name: string) => Promise<boolean>>(() =>
+        Promise.resolve(true),
+      );
+      vi.stubGlobal("caches", {
+        delete: deleteBrowserCache,
+        open: vi.fn(),
+      });
+      const { service, host } = makeService();
+      authn.answer = {
+        userId: "user-a",
+        name: "A Verified",
+        avatarUrl: OLD_PICTURE,
+      };
+      rememberPicture("user-c", NEW_PICTURE);
+      await storeCredentials(host, "user-a", "A File Name");
+      await start(service);
+      expect(readVerifiedProfile("user-a")).not.toBeNull();
+
+      authn.answer = {
+        userId: "user-b",
+        name: "B Verified",
+        avatarUrl: NEW_PICTURE,
+      };
+      await service.signIn();
+      host.deviceFlow.emitResult({
+        kind: "authorized",
+        token: "user-b-token",
+        refreshToken: "user-b-refresh",
+      });
+      await vi.waitFor(() => {
+        expect(service.getCurrentSessionSnapshot().token).toBe("user-b-token");
+      });
+
+      expect.soft(readVerifiedProfile("user-a")).toBeNull();
+      expect.soft(readVerifiedProfile("user-c")).toEqual({
+        avatarUrl: NEW_PICTURE,
+        displayName: "Cached Name",
+      });
+      expect
+        .soft(deleteBrowserCache)
+        .toHaveBeenCalledWith("traycer-chat-parts-v1");
     });
   });
 

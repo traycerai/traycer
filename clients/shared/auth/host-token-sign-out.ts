@@ -13,23 +13,41 @@ export function forgetHostTokensOnSignOut(
   hostTokens: HostTokenSource,
 ): () => void {
   let held: string | null = null;
-  let settled = false;
+  let initialRead: "pending" | "failed" | "settled" = "pending";
+  let disposed = false;
   let firstChange: { readonly userId: string | null } | null = null;
   const forget = (userId: string): void => {
     void hostTokens.forgetUser(userId).catch(() => undefined);
   };
+  const forgetUnknown = (currentUserId: string | null): void => {
+    void hostTokens.forgetOtherUsers?.(currentUserId).catch(() => undefined);
+  };
   void signedIn.current().then(
     (userId) => {
-      settled = true;
+      if (disposed) return;
+      initialRead = "settled";
       if (firstChange === null) held = userId;
       else if (userId !== null && firstChange.userId !== userId) forget(userId);
     },
-    () => undefined,
+    () => {
+      if (disposed) return;
+      initialRead = firstChange === null ? "failed" : "settled";
+      if (firstChange !== null) forgetUnknown(firstChange.userId);
+    },
   );
-  return signedIn.onChange((userId) => {
-    if (!settled && firstChange === null) firstChange = { userId };
+  const unsubscribe = signedIn.onChange((userId) => {
+    if (initialRead === "failed") {
+      initialRead = "settled";
+      forgetUnknown(userId);
+    }
+    if (initialRead === "pending" && firstChange === null)
+      firstChange = { userId };
     const previous = held;
     held = userId;
     if (previous !== null && previous !== userId) forget(previous);
   });
+  return () => {
+    disposed = true;
+    unsubscribe();
+  };
 }
