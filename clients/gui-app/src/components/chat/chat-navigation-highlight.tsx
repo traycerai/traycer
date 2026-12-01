@@ -297,7 +297,9 @@ export function ChatBlockNavigationAnchor(props: {
       data-block-id={props.blockId}
       data-navigation-highlighted={highlighted ? "true" : undefined}
       className={cn(
-        "rounded-md transition-[background-color,box-shadow] duration-300",
+        // A block that draws nothing (a setup card before setup reads as on)
+        // takes no gap in the turn's column.
+        "rounded-md transition-[background-color,box-shadow] duration-300 empty:hidden",
         highlighted && CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME,
       )}
     >
