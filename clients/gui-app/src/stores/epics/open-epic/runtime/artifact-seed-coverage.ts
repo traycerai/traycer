@@ -14,7 +14,7 @@ import {
 } from "./body-update-coverage";
 import type { AcknowledgedBodyCarry } from "./worker/named-body-obligations";
 import type { CapturedRendererBodyCut } from "./worker/renderer-body-cut";
-import { artifactReplaySchema } from "./worker/artifact-replay-schema";
+import { artifactProofSchema } from "./worker/artifact-replay-schema";
 import {
   readArtifactBodyReplayProof,
   readMarkdownBodyProof,
@@ -293,17 +293,19 @@ export function seedCoversOutgoingBody(
     const name = artifactBodyFragmentName(requirement.artifactId);
     if (matchesAuthoredPredecessor(requirement, covered, seed, name))
       return true;
-    // Compare with the replay schema. A host-written reference then reads as
-    // the host wrote it, and does not fail this comparison on every body
-    // that holds one. An element the replay schema does not declare is still
-    // repaired away and refuses the comparison, as readReplayBody refuses it.
+    // Compare with the proof schema: the replay schema's nodes and marks with
+    // the attributes the host keeps. A host-written reference then reads as
+    // the host wrote it, and an attribute only this app's editor declares,
+    // which the host drops from its copy, does not fail the comparison. An
+    // element the schema does not declare is still repaired away and refuses
+    // the comparison, as readReplayBody refuses it.
     const coveredBody = yXmlFragmentToProseMirrorRootNode(
       covered.getXmlFragment(name),
-      artifactReplaySchema,
+      artifactProofSchema,
     );
     const seedBody = yXmlFragmentToProseMirrorRootNode(
       seed.getXmlFragment(name),
-      artifactReplaySchema,
+      artifactProofSchema,
     );
     return !decoding.repaired && coveredBody.eq(seedBody);
   } catch {

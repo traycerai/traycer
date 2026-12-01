@@ -31,6 +31,17 @@ import {
   vi,
 } from "vitest";
 import * as Y from "yjs";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  asShown,
+  bodyWrittenInApp,
+  HOST_COPY_SHAPES,
+  hostWrittenBodyDoc,
+  PLAIN_TABLE,
+  RESIZED_TABLE,
+  shownBody,
+  type HostCopyShape,
+} from "@/stores/epics/open-epic/test-support/host-copy-after-stop";
 import { QueryClient } from "@tanstack/react-query";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { EpicStatusStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
@@ -1691,6 +1702,8 @@ interface DirtyComputerBodyRigOptions {
   readonly sourceTextRuns?: readonly string[];
   /** What the published body holds beside its text; plain words by default. */
   readonly sourceBody?: PublishedBody;
+  /** The published body itself; replaces `sourceBody`. */
+  readonly sourceSeed?: (artifactId: string, clientId: number) => Y.Doc;
   readonly additionalArtifacts?: readonly {
     readonly artifactId: string;
     readonly kind: "spec" | "ticket";
@@ -1883,18 +1896,22 @@ async function openDirtyComputerBodyRig(
   await waitFor(() => expect(sourceSession.bodyLanes).toHaveLength(1));
   const sourceLane = sourceSession.bodyLanes.at(0);
   assertTestFixture(sourceLane, "expected the outgoing computer body lane");
-  const sourceSeed =
-    options.sourceTextRuns === undefined
-      ? publishedBodyDoc(
-          artifactId,
-          sourceClientId,
-          options.sourceBody ?? "plain",
-        )
-      : paragraphBodyDocWithTextRuns(
-          artifactId,
-          options.sourceTextRuns,
-          sourceClientId,
-        );
+  let sourceSeed: Y.Doc;
+  if (options.sourceSeed !== undefined) {
+    sourceSeed = options.sourceSeed(artifactId, sourceClientId);
+  } else if (options.sourceTextRuns === undefined) {
+    sourceSeed = publishedBodyDoc(
+      artifactId,
+      sourceClientId,
+      options.sourceBody ?? "plain",
+    );
+  } else {
+    sourceSeed = paragraphBodyDocWithTextRuns(
+      artifactId,
+      options.sourceTextRuns,
+      sourceClientId,
+    );
+  }
   onTestFinished(() => sourceSeed.destroy());
   deliverArtifactDoc(sourceLane, sourceEpoch, sourceGuid, sourceSeed);
   const sourceWorker = spy.workers.at(0);
@@ -11397,6 +11414,111 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
   it("holds a clean held body as unreadable when a read-only successor's seed holds content no contract declares", async () => {
     await adoptCleanHeldBodyFromReadOnlySuccessor("undeclared");
+  });
+
+  /**
+   * The window holds a body the person changed earlier, which the computer
+   * took and holds as the app wrote it. The computer stops cleanly and the
+   * body is served again from the host's copy, which is what the host serves
+   * after a restart (`HOST_COPY_SHAPES`). Nothing is owed, so only the proof
+   * that the copy covers the held body can release it.
+   */
+  async function serveHostCopyAfterStop(
+    shape: HostCopyShape,
+    name: string,
+    successorCopy: JsonContent,
+  ) {
+    const rig = await openDirtyComputerBodyRig({
+      epicId: `epic-${name}`,
+      tabId: `tab-${name}`,
+      artifactId: `spec-${name}`,
+      sourceEpoch: `${name}-source-epoch`,
+      sourceGuid: `${name}-source-guid`,
+      sourceClientId: 931 + shape.index,
+      sourceEdit: null,
+      sourceSeed: (artifactId, clientId) =>
+        bodyWrittenInApp(artifactId, clientId, shape),
+    });
+    const targetEpoch = `${name}-target-epoch`;
+    const admissionGatePromise =
+      gateNextRuntimeWorkerBodyCarryAdmissionSequence(rig.spy, []);
+    const successor = await openPoolCarrySuccessor(rig, targetEpoch);
+    const admissionGate = await admissionGatePromise;
+    expect(
+      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+    ).toMatchObject({ source: rig.sourceHandle, artifactId: rig.artifactId });
+    const held = rig.sourceHandle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(held, "expected the held body");
+    expect(shownBody(held)).toEqual(asShown(shape.edited));
+
+    const seed = hostWrittenBodyDoc(
+      rig.artifactId,
+      941 + shape.index,
+      successorCopy,
+    );
+    onTestFinished(() => seed.destroy());
+    deliverReadOnlyArtifactDoc(
+      successor.firstLane,
+      targetEpoch,
+      `${name}-target-guid`,
+      seed,
+    );
+    await successor.worker.flush();
+    return { rig, successor, admissionGate, held };
+  }
+
+  it.each(HOST_COPY_SHAPES)(
+    "adopts the host's copy after a clean stop for a held body holding $name",
+    async (shape) => {
+      const { rig, successor, admissionGate } = await serveHostCopyAfterStop(
+        shape,
+        `clean-stop-host-copy-${shape.index}`,
+        shape.hostCopy,
+      );
+      await waitFor(() =>
+        expect(
+          rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+        ).toBeNull(),
+      );
+
+      const shown = successor.handle.store
+        .getState()
+        .getArtifactFragment(rig.artifactId);
+      assertTestFixture(shown, "expected the successor's body");
+      expect(shownBody(shown)).toEqual(asShown(shape.hostCopy));
+      expect(admissionGate.observedRequests()).toEqual([]);
+      expect(successor.firstLane.updates).toHaveLength(0);
+      expect(rig.sourceLane.updates).toHaveLength(0);
+      expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+    },
+  );
+
+  // A copy made before the computer had the resize renders to the same file
+  // as the held body. A proof that compared the file would release the held
+  // body and the window would lose the resize, which the computer keeps once
+  // it has it.
+  it("keeps holding a resized body when the copy served after a stop was made before the resize", async () => {
+    const resize = HOST_COPY_SHAPES[0];
+    assertTestFixture(resize, "expected the resize shape");
+    expect(resize.edited).toEqual(RESIZED_TABLE);
+    const { rig, successor, held } = await serveHostCopyAfterStop(
+      resize,
+      "clean-stop-older-copy",
+      PLAIN_TABLE,
+    );
+    for (let pass = 0; pass < 3; pass += 1) {
+      await act(async () => {
+        await successor.worker.flush();
+      });
+    }
+    expect(
+      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+    ).toMatchObject({ source: rig.sourceHandle, artifactId: rig.artifactId });
+    expect(shownBody(held)).toEqual(asShown(RESIZED_TABLE));
+    expect(successor.firstLane.updates).toHaveLength(0);
   });
 
   it("reads a held body again when a later seed no longer holds the undeclared content, and adopts it", async () => {

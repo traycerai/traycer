@@ -103,12 +103,86 @@ function replayMarks() {
 }
 
 /**
- * The schema replay and its proofs read, compare and write back persisted
- * bodies with. See `readReplayBody` for how it treats an element this schema
- * does not declare.
+ * The schema replay reads and writes back persisted bodies with. See
+ * `readReplayBody` for how it treats an element this schema does not declare.
  */
 export const artifactReplaySchema = new Schema({
   topNode: artifactDocumentBundle.schema.spec.topNode,
   nodes: replayNodes(),
   marks: replayMarks(),
 });
+
+/** `declared` without the attributes the host contract does not list. */
+function hostKept(
+  declared: Readonly<Record<string, AttributeSpec>> | undefined,
+  host: ArtifactDocumentAttributesContract | undefined,
+): Record<string, AttributeSpec> | undefined {
+  if (declared === undefined || host === undefined) return declared;
+  const kept = Object.entries(declared).filter(([name]) =>
+    Object.hasOwn(host, name),
+  );
+  return kept.length === Object.keys(declared).length
+    ? declared
+    : Object.fromEntries(kept);
+}
+
+/**
+ * The schema the proofs compare bodies with: replay's nodes and marks, each
+ * with only the attributes the host contract lists.
+ *
+ * A proof decides whether a seed already holds a body, so that the body can
+ * be released. It must count what a successor keeps and nothing else. Every
+ * successor seeds from the host's rich document: a computer from its local
+ * copy, the pool from a revision's `document`. The host reads that document
+ * with its own schema, which declares exactly what the contract lists. So
+ * the host drops an attribute only this app's editor declares (a table
+ * cell's `align`, an ordered list's `type`, a link's `rel`, `class` and
+ * `title`) the first time it folds an edit into its copy, and no seed after
+ * a stop carries it. Counted, such an attribute makes every later seed
+ * differ from a body holding it, and the body is held for a proof that never
+ * comes. Not counted, a release loses nothing a successor would keep.
+ *
+ * What the host's file cannot carry (a column width, a link target, a
+ * wireframe title, a comment anchor) is still counted. The host keeps those
+ * in its copy and serves them again after a stop, so a seed without one is
+ * missing something the person did.
+ *
+ * Placement and write-back keep `artifactReplaySchema`, so a window keeps
+ * every attribute it shows until the host's copy replaces the body. A node
+ * or mark the contract does not list keeps all its attributes here; there
+ * is none today, and the contract test in `artifact-replay-schema.test.ts`
+ * names any that appears.
+ */
+export const artifactProofSchema = new Schema({
+  topNode: artifactDocumentBundle.schema.spec.topNode,
+  nodes: proofNodes(),
+  marks: proofMarks(),
+});
+
+function proofNodes() {
+  let nodes = artifactReplaySchema.spec.nodes;
+  artifactReplaySchema.spec.nodes.forEach((name, spec) => {
+    const attrs = hostKept(
+      spec.attrs,
+      Object.hasOwn(HOST_ARTIFACT_DOCUMENT_NODES, name)
+        ? HOST_ARTIFACT_DOCUMENT_NODES[name].attributes
+        : undefined,
+    );
+    if (attrs !== spec.attrs) nodes = nodes.update(name, { ...spec, attrs });
+  });
+  return nodes;
+}
+
+function proofMarks() {
+  let marks = artifactReplaySchema.spec.marks;
+  artifactReplaySchema.spec.marks.forEach((name, spec) => {
+    const attrs = hostKept(
+      spec.attrs,
+      Object.hasOwn(HOST_ARTIFACT_DOCUMENT_MARKS, name)
+        ? HOST_ARTIFACT_DOCUMENT_MARKS[name]
+        : undefined,
+    );
+    if (attrs !== spec.attrs) marks = marks.update(name, { ...spec, attrs });
+  });
+  return marks;
+}

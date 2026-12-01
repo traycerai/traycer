@@ -1,10 +1,13 @@
 import { placeUncoveredBodyChanges } from "@/lib/editor/place-uncovered-body-changes";
-import { artifactReplaySchema } from "./artifact-replay-schema";
+import {
+  artifactProofSchema,
+  artifactReplaySchema,
+} from "./artifact-replay-schema";
 import {
   readArtifactDocument,
   undeclaredArtifactContent,
 } from "@/editor-core/read-artifact-document";
-import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import type { Node as ProseMirrorNode, Schema } from "@tiptap/pm/model";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import {
   applyCanvasJson,
@@ -416,7 +419,7 @@ export function assertOwedBodyCandidateCanInstall(
   assertCompleteReplayHistory(doc);
   const bodyName = artifactBodyFragmentName(artifactId);
   if (!doc.share.has(bodyName)) return;
-  if (readReplayBody(doc, bodyName) === null) {
+  if (readReplayBody(doc, bodyName, artifactReplaySchema) === null) {
     throw new Error("Cannot decode the body seed without changing it");
   }
 }
@@ -454,7 +457,9 @@ export function findUndeclaredBodyContent(
 }
 
 /**
- * Reads a persisted body with the replay schema, or returns null.
+ * Reads a persisted body with `schema`, or returns null. Placement and
+ * write-back read with `artifactReplaySchema`; a proof reads with
+ * `artifactProofSchema`, which has the same nodes and marks.
  *
  * A body holding a node or mark the replay schema does not declare is
  * refused. It is never read without that element. Reading it without the
@@ -467,12 +472,12 @@ export function findUndeclaredBodyContent(
 function readReplayBody(
   doc: Y.Doc,
   bodyName: string,
+  schema: Schema,
 ): {
   readonly doc: ProseMirrorNode;
   readonly fragment: Y.XmlFragment;
   readonly meta: ReplayBindingMetadata;
 } | null {
-  const schema = artifactReplaySchema;
   const meta: ReplayBindingMetadata = {
     mapping: new Map(),
     isOMark: new Map(),
@@ -495,6 +500,8 @@ function readReplayBody(
 
 // This proof is deliberately limited to pure Markdown. Any canvas or other
 // root may carry work outside the body fragment and uses ordinary staging.
+// A proof's body is read with `artifactProofSchema`: it holds what the host
+// keeps of the body, and only that is compared.
 export interface MarkdownBodyProof {
   readonly body: ProseMirrorNode;
   readonly snapshot: Y.Snapshot;
@@ -510,7 +517,7 @@ export function readMarkdownBodyProof(
     !doc.share.has(bodyName)
   )
     return null;
-  const body = readReplayBody(doc, bodyName);
+  const body = readReplayBody(doc, bodyName, artifactProofSchema);
   return body === null ? null : { body: body.doc, snapshot: Y.snapshot(doc) };
 }
 
@@ -530,7 +537,7 @@ export function readArtifactBodyReplayProof(
   const knownRoots = new Set([bodyName, ...layoutRoots]);
   if ([...doc.share.keys()].some((key) => !knownRoots.has(key))) return null;
   const body = doc.share.has(bodyName)
-    ? readReplayBody(doc, bodyName)
+    ? readReplayBody(doc, bodyName, artifactProofSchema)
     : undefined;
   if (body === null) return null;
   const canvas = layoutRoots.some((key) => doc.share.has(key))
@@ -545,9 +552,9 @@ function prepareMarkdownPlacement(
   fresh: Y.Doc,
   bodyName: string,
 ): (() => void) | null {
-  const original = readReplayBody(base, bodyName);
-  const edited = readReplayBody(local, bodyName);
-  const seed = readReplayBody(fresh, bodyName);
+  const original = readReplayBody(base, bodyName, artifactReplaySchema);
+  const edited = readReplayBody(local, bodyName, artifactReplaySchema);
+  const seed = readReplayBody(fresh, bodyName, artifactReplaySchema);
   if (original === null || edited === null || seed === null) return null;
   const placement = placeUncoveredBodyChanges(
     original.doc,

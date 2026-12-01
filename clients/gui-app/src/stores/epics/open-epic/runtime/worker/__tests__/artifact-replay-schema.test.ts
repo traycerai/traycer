@@ -4,9 +4,18 @@ import {
   HOST_ARTIFACT_DOCUMENT_NODES,
   type ArtifactDocumentNodeContract,
 } from "@traycer/protocol/persistence/epic/artifact-document-contract";
-import { describe, expect, it } from "vitest";
+import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
+import {
+  prosemirrorJSONToYDoc,
+  yXmlFragmentToProseMirrorRootNode,
+} from "@tiptap/y-tiptap";
+import { describe, expect, it, onTestFinished } from "vitest";
+import type * as Y from "yjs";
 import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
-import { artifactReplaySchema } from "../artifact-replay-schema";
+import {
+  artifactProofSchema,
+  artifactReplaySchema,
+} from "../artifact-replay-schema";
 
 const editorSchema = artifactDocumentBundle.schema;
 
@@ -198,5 +207,123 @@ describe("artifactReplaySchema", () => {
         ),
       ),
     );
+  });
+});
+
+describe("artifactProofSchema", () => {
+  it("declares on each node and mark exactly the attributes the host contract lists", () => {
+    for (const [name, contract] of Object.entries(
+      HOST_ARTIFACT_DOCUMENT_NODES,
+    )) {
+      expect(nodeAttributes(artifactProofSchema, name).sort()).toEqual(
+        Object.keys(contract.attributes).sort(),
+      );
+    }
+    for (const [name, attributes] of Object.entries(
+      HOST_ARTIFACT_DOCUMENT_MARKS,
+    )) {
+      expect(markAttributes(artifactProofSchema, name).sort()).toEqual(
+        Object.keys(attributes).sort(),
+      );
+    }
+  });
+
+  it("has replay's nodes and marks, with replay's content and defaults", () => {
+    expect(Object.keys(artifactProofSchema.nodes)).toEqual(
+      Object.keys(artifactReplaySchema.nodes),
+    );
+    expect(Object.keys(artifactProofSchema.marks)).toEqual(
+      Object.keys(artifactReplaySchema.marks),
+    );
+    for (const [name, type] of Object.entries(artifactProofSchema.nodes)) {
+      const replay = artifactReplaySchema.nodes[name];
+      expect(type.spec.content).toBe(replay.spec.content);
+      expect(type.spec.group).toBe(replay.spec.group);
+      expect(type.isInline).toBe(replay.isInline);
+      expect(type.isAtom).toBe(replay.isAtom);
+      for (const [attribute, spec] of Object.entries(type.spec.attrs ?? {}))
+        expect(spec.default).toEqual(replay.spec.attrs?.[attribute]?.default);
+    }
+  });
+
+  // Pins what the proofs leave out, so a change shows up in review. The list
+  // is derived from the contract, not kept by hand: an attribute leaves it
+  // when the host starts declaring it, and one only the editor declares
+  // joins it.
+  it("leaves out only the attributes the host does not keep", () => {
+    const left: string[] = [];
+    for (const name of Object.keys(artifactReplaySchema.nodes)) {
+      const kept = new Set(nodeAttributes(artifactProofSchema, name));
+      for (const attribute of nodeAttributes(artifactReplaySchema, name))
+        if (!kept.has(attribute)) left.push(`node ${name}.${attribute}`);
+    }
+    for (const name of Object.keys(artifactReplaySchema.marks)) {
+      const kept = new Set(markAttributes(artifactProofSchema, name));
+      for (const attribute of markAttributes(artifactReplaySchema, name))
+        if (!kept.has(attribute)) left.push(`mark ${name}.${attribute}`);
+    }
+
+    expect(left).toEqual([
+      "node orderedList.type",
+      "node tableHeader.align",
+      "node tableCell.align",
+      "mark link.rel",
+      "mark link.class",
+      "mark link.title",
+    ]);
+  });
+
+  it("reads an app-written body the same as the host's copy without an attribute the host does not keep, and tells apart one it does keep", () => {
+    const name = artifactBodyFragmentName("spec-proof-schema");
+    const table = (cell: Record<string, unknown>): Y.Doc =>
+      prosemirrorJSONToYDoc(
+        artifactReplaySchema,
+        {
+          type: "doc",
+          content: [
+            {
+              type: "table",
+              content: [
+                {
+                  type: "tableRow",
+                  content: [
+                    {
+                      type: "tableCell",
+                      attrs: cell,
+                      content: [
+                        {
+                          type: "paragraph",
+                          content: [{ type: "text", text: "c1" }],
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        name,
+      );
+    const read = (doc: Y.Doc, schema: Schema) =>
+      yXmlFragmentToProseMirrorRootNode(doc.getXmlFragment(name), schema);
+    const app = table({ colwidth: [240], align: "center" });
+    const host = table({ colwidth: [240] });
+    const hostWithoutWidth = table({});
+    onTestFinished(() => {
+      for (const doc of [app, host, hostWithoutWidth]) doc.destroy();
+    });
+
+    expect(
+      read(app, artifactReplaySchema).eq(read(host, artifactReplaySchema)),
+    ).toBe(false);
+    expect(
+      read(app, artifactProofSchema).eq(read(host, artifactProofSchema)),
+    ).toBe(true);
+    expect(
+      read(app, artifactProofSchema).eq(
+        read(hostWithoutWidth, artifactProofSchema),
+      ),
+    ).toBe(false);
   });
 });
