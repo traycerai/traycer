@@ -155,6 +155,9 @@ export function parseLandingDraft(
     ...(typeof obj.workspaceSeedPending === "boolean"
       ? { workspaceSeedPending: obj.workspaceSeedPending }
       : {}),
+    ...(typeof obj.runSettingsKey === "string" && obj.runSettingsKey.length > 0
+      ? { runSettingsKey: obj.runSettingsKey }
+      : {}),
     ...(obj.accountFollowsDefault === true
       ? { accountFollowsDefault: true }
       : {}),

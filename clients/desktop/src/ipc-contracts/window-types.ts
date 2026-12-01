@@ -102,6 +102,7 @@ export interface PerWindowLandingDraft {
    */
   readonly returnedSandbox?: JsonValue;
   readonly workspaceSeedPending?: boolean;
+  readonly runSettingsKey?: string;
   /** Present, as `true`, only while nobody chose the draft's account. */
   readonly accountFollowsDefault?: boolean;
   /**

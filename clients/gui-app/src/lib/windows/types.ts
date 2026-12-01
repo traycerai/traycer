@@ -96,6 +96,7 @@ export interface DesktopPerWindowLandingDraft {
   /** The sandbox a given-back message was going to; present only while set. */
   readonly returnedSandbox?: DesktopJsonValue;
   readonly workspaceSeedPending?: boolean;
+  readonly runSettingsKey?: string;
   /** Present, as `true`, only while nobody chose the draft's account. */
   readonly accountFollowsDefault?: boolean;
   /** The host the draft was opened for; present only while set. */

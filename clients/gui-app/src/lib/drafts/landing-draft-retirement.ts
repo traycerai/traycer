@@ -11,6 +11,7 @@ const retirementSchema = z.object({
   // own (a foreign row deleted here), not a `drafts.delete`. Receipts
   // written before the field existed are deletes.
   retract: z.boolean().default(false),
+  runSettingsKey: z.string().optional(),
 });
 
 interface LandingDraftRetirement {
@@ -18,6 +19,7 @@ interface LandingDraftRetirement {
   readonly pendingDelete: boolean;
   readonly ownerResolved: boolean;
   readonly retract: boolean;
+  readonly runSettingsKey?: string | undefined;
 }
 
 // Desktop disables the landing store's localStorage persistence. Keep its
@@ -107,6 +109,7 @@ export function retireLandingDraftForRetract(
   const receipt = readRetirement(draftId);
   if (receipt?.pendingDelete === true) return;
   writeRetirement(draftId, {
+    ...receipt,
     hostId,
     pendingDelete: true,
     ownerResolved: true,
@@ -121,6 +124,7 @@ export function resolveLandingDraftRetirementOwner(
   const receipt = readRetirement(draftId);
   if (receipt === undefined || receipt.ownerResolved) return;
   writeRetirement(draftId, {
+    ...receipt,
     hostId,
     pendingDelete: true,
     ownerResolved: true,
@@ -134,6 +138,21 @@ export function isLandingDraftRetirementKey(key: string | null): boolean {
 
 export function landingDraftIsRetired(draftId: string): boolean {
   return readRetirement(draftId) !== undefined;
+}
+
+export function rememberRetiredLandingDraftRunSettingsKey(
+  draftId: string,
+  key: string,
+): void {
+  const receipt = readRetirement(draftId);
+  if (receipt !== undefined && receipt.runSettingsKey !== key)
+    writeRetirement(draftId, { ...receipt, runSettingsKey: key });
+}
+
+export function retiredLandingDraftRunSettingsKey(
+  draftId: string,
+): string | undefined {
+  return readRetirement(draftId)?.runSettingsKey;
 }
 
 export function pendingLandingDraftDeleteHostId(
@@ -175,4 +194,72 @@ export function resetLandingDraftRetirementsForTests(): void {
     window.localStorage.removeItem(retirementKey(draftId));
   }
   volatileRetirements.clear();
+}
+
+// The logical key survives a physical fork or Undo, so only a permanent
+// deletion expires its settings. Leave a receipt for accounts that are
+// currently unbound; their records can be pruned when they next load.
+const runSettingsPrefix = `${persistKey(STORE_KEYS.landingDraftRunSettingsRetirement)}:`;
+const volatileRunSettingsRetirements = new Map<string, number>();
+// Fallback if the renderer exits while it still owns an Undo toast.
+const ABANDONED_UNDO_MS = 24 * 60 * 60 * 1000;
+
+function runSettingsRetirementKey(key: string): string {
+  return `${runSettingsPrefix}${encodeURIComponent(key)}`;
+}
+
+export function isLandingDraftRunSettingsRetirementKey(
+  key: string | null,
+): boolean {
+  return key?.startsWith(runSettingsPrefix) === true;
+}
+
+function runSettingsRetireAt(key: string): number | null {
+  const fallback = volatileRunSettingsRetirements.get(key);
+  if (fallback !== undefined) return fallback;
+  try {
+    const value = window.localStorage.getItem(runSettingsRetirementKey(key));
+    if (value === null) return null;
+    const timestamp = Number(value);
+    return Number.isFinite(timestamp) ? timestamp : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeRunSettingsRetirement(
+  key: string,
+  timestamp: number | null,
+): void {
+  try {
+    const storageKey = runSettingsRetirementKey(key);
+    if (timestamp === null) window.localStorage.removeItem(storageKey);
+    else window.localStorage.setItem(storageKey, String(timestamp));
+    volatileRunSettingsRetirements.delete(key);
+  } catch {
+    if (timestamp === null) volatileRunSettingsRetirements.delete(key);
+    else volatileRunSettingsRetirements.set(key, timestamp);
+  }
+}
+
+export function landingDraftRunSettingsAreRetired(key: string): boolean {
+  const retireAt = runSettingsRetireAt(key);
+  return retireAt !== null && retireAt <= Date.now();
+}
+
+export function retireLandingDraftRunSettings(key: string): void {
+  if (runSettingsRetireAt(key) === null) writeRunSettingsRetirement(key, 0);
+}
+
+export function deferLandingDraftRunSettingsRetirement(key: string): {
+  readonly restore: () => void;
+  readonly finish: () => void;
+} {
+  const retireAt = Date.now() + ABANDONED_UNDO_MS;
+  writeRunSettingsRetirement(key, retireAt);
+  const settle = (timestamp: number | null): void => {
+    if (runSettingsRetireAt(key) === retireAt)
+      writeRunSettingsRetirement(key, timestamp);
+  };
+  return { restore: () => settle(null), finish: () => settle(0) };
 }

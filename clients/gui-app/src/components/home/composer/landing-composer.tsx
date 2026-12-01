@@ -88,7 +88,6 @@ import { useRecordSandboxSetupTask } from "@/hooks/sandbox-setup/use-record-sand
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import {
   selectGlobalLastRunSettings,
-  selectLandingDraftRunSelection,
   useComposerRunSettingsStore,
 } from "@/stores/composer/composer-run-settings-store";
 import {
@@ -98,6 +97,7 @@ import {
 import {
   landingRowIsForeign,
   useLandingDraftNamedHostId,
+  useLandingDraftRunSelection,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { watchLandingDraftOpen } from "@/stores/home/landing-draft-owner-watch";
@@ -235,9 +235,7 @@ interface LandingDraftRunOwner {
 function useLandingDraftRunOwner(draftId: string | null): LandingDraftRunOwner {
   const desktop = accountPreferencesServedByMainProcess();
   const accountId = useAuthStore((state) => state.profile?.userId ?? null);
-  const scoped = useComposerRunSettingsStore((state) =>
-    desktop ? selectLandingDraftRunSelection(state, draftId) : null,
-  );
+  const scoped = useLandingDraftRunSelection(draftId);
   const legacyFollowsDefault = useLandingDraftStore(
     (state) =>
       draftId === null ||

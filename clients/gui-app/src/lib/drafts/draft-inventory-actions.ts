@@ -15,6 +15,9 @@ import {
   RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
   RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
 } from "@/lib/drafts/draft-capability";
+import { deferLandingDraftRunSettingsRetirement } from "@/lib/drafts/landing-draft-retirement";
+import { accountPreferencesServedByMainProcess } from "@/lib/persist/preference-storage";
+import { pruneRetiredLandingDraftRunSettings } from "@/stores/composer/composer-run-settings-store";
 import { mintDraftId } from "@/lib/drafts/draft-ids";
 import {
   composerBoundHostId,
@@ -82,7 +85,11 @@ type DraftClient = VersionedHostRequester<HostRpcRegistry> | null;
  */
 export type DraftRowDeleteOutcome =
   | { readonly deleted: false }
-  | { readonly deleted: true; readonly undo: (() => boolean) | null };
+  | {
+      readonly deleted: true;
+      readonly undo: (() => boolean) | null;
+      readonly expireUndo?: () => void;
+    };
 
 /**
  * Open a chat row: activate its epic's header tab and land the chat tile on
@@ -208,10 +215,8 @@ export function deleteLandingDraftRow(
   client: DraftClient,
 ): DraftRowDeleteOutcome {
   const draftId = draft.id;
-  const restore = (): boolean => {
-    restoreLandingDraft(draft);
-    return true;
-  };
+  const removeLocal = (): void =>
+    useLandingDraftStore.getState().deleteDraft(draftId);
   // With no resolved host there is nowhere to route a delete or a retract, and
   // a local-only delete of a row with a cloud copy would leave that copy to be
   // ingested straight back. Only a row nobody else owns is safe.
@@ -219,19 +224,54 @@ export function deleteLandingDraftRow(
     if (draft.ownerHostId !== null || draft.origin === "replica") {
       return { deleted: false };
     }
-    useLandingDraftStore.getState().deleteDraft(draftId);
-    return { deleted: true, undo: restore };
+    return deleteLandingDraftWithUndo(draft, removeLocal);
   }
   if (draft.origin !== "replica" && draft.ownerHostId === hostId) {
-    deleteLandingDraftThroughHost(draftId, hostId, client);
-    return { deleted: true, undo: restore };
+    return deleteLandingDraftWithUndo(draft, () =>
+      deleteLandingDraftThroughHost(draftId, hostId, client),
+    );
   }
   if (draft.origin !== "replica" && draft.ownerHostId === null) {
-    useLandingDraftStore.getState().deleteDraft(draftId);
-    return { deleted: true, undo: restore };
+    return deleteLandingDraftWithUndo(draft, removeLocal);
   }
-  useLandingDraftStore.getState().deleteDraft(draftId);
+  removeLocal();
   return { deleted: true, undo: null };
+}
+
+function deleteLandingDraftWithUndo(
+  draft: LandingDraftTab,
+  remove: () => void,
+): DraftRowDeleteOutcome {
+  const key = accountPreferencesServedByMainProcess()
+    ? (draft.runSettingsKey ?? draft.id)
+    : undefined;
+  const retirement =
+    key === undefined ? undefined : deferLandingDraftRunSettingsRetirement(key);
+  try {
+    remove();
+  } catch (error) {
+    retirement?.restore();
+    throw error;
+  }
+  let undoAvailable = true;
+  return {
+    deleted: true,
+    undo: () => {
+      if (!undoAvailable || !restoreLandingDraft(draft, key)) return false;
+      undoAvailable = false;
+      retirement?.restore();
+      return true;
+    },
+    ...(retirement === undefined
+      ? {}
+      : {
+          expireUndo: () => {
+            undoAvailable = false;
+            retirement.finish();
+            pruneRetiredLandingDraftRunSettings();
+          },
+        }),
+  };
 }
 
 /**
@@ -240,14 +280,18 @@ export function deleteLandingDraftRow(
  * `retireLandingDraft`), so re-creating under it would silently no-op - a
  * constraint of the retirement plane, not a preference.
  */
-function restoreLandingDraft(draft: LandingDraftTab): void {
+function restoreLandingDraft(
+  draft: LandingDraftTab,
+  runSettingsKey: string | undefined,
+): boolean {
   const id = mintDraftId();
-  useLandingDraftStore.getState().installLandingDraft({
+  return useLandingDraftStore.getState().installLandingDraft({
+    ...(runSettingsKey === undefined ? {} : { runSettingsKey }),
     id,
     content: draft.content,
     selection: draft.selection,
     lastTouchedAt: draft.lastTouchedAt,
-    settings: draft.settings,
+    settings: runSettingsKey === undefined ? draft.settings : null,
     composerMode: draft.composerMode,
     workspace: draft.workspace,
     closed: draft.closed,

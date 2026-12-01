@@ -33,6 +33,7 @@ import {
 import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
 import {
   selectLandingDraftRunSelection,
+  pruneRetiredLandingDraftRunSettings,
   useComposerRunSettingsStore,
 } from "@/stores/composer/composer-run-settings-store";
 import {
@@ -57,7 +58,11 @@ import {
   completeLandingDraftDelete,
   isLandingDraftRetirementKey,
   landingDraftIsRetired,
+  landingDraftRunSettingsAreRetired,
+  rememberRetiredLandingDraftRunSettingsKey,
+  retiredLandingDraftRunSettingsKey,
   retireLandingDraft,
+  retireLandingDraftRunSettings,
 } from "@/lib/drafts/landing-draft-retirement";
 import {
   resolvePrimaryPath,
@@ -135,6 +140,8 @@ export interface LandingDraftTab {
   readonly workspace: LandingDraftWorkspaceSnapshot;
   /** A new draft can take the device's folder memory until the workspace is edited. */
   readonly workspaceSeedPending?: boolean;
+  /** First local ID of a draft whose row was replaced. Account picks follow it. */
+  readonly runSettingsKey?: string;
   readonly adoption: LandingDraftAdoption;
   readonly hostRevision: number;
   readonly generation: number;
@@ -224,6 +231,7 @@ export type LandingDraftDurability = "saved" | "in-memory";
 /** The row {@link LandingDraftStoreState.installLandingDraft} writes. */
 export interface InstallLandingDraftInput {
   readonly id: string;
+  readonly runSettingsKey?: string;
   readonly content: JsonContent;
   readonly selection: DraftSelection | null;
   readonly lastTouchedAt: number;
@@ -520,6 +528,9 @@ function readProjectedDrafts(
           ? {}
           : { workspaceSeedPending: draft.workspaceSeedPending }),
         ...mirrorFieldsFromExisting(draft.id),
+        ...(draft.runSettingsKey === undefined
+          ? {}
+          : { runSettingsKey: draft.runSettingsKey }),
         closed: draft.closed === true,
         returnedSandbox: parseReturnedSandbox(draft.returnedSandbox),
         accountFollowsDefault:
@@ -621,6 +632,10 @@ function parsePersistedLandingDrafts(
             ? { workspaceSeedPending: raw.workspaceSeedPending }
             : {}),
           ...parseLandingMirrorFields(raw),
+          ...(typeof raw.runSettingsKey === "string" &&
+          raw.runSettingsKey.length > 0
+            ? { runSettingsKey: raw.runSettingsKey }
+            : {}),
           closed: raw.closed === true,
           returnedSandbox: parseReturnedSandbox(raw.returnedSandbox),
           accountFollowsDefault: raw.accountFollowsDefault === true,
@@ -693,6 +708,12 @@ function retireLandingDraftStage(id: string): StagedSandboxTarget | null {
   return null;
 }
 
+function retireDesktopDraftRunSelection(draft: LandingDraftTab): void {
+  if (!accountPreferencesServedByMainProcess()) return;
+  retireLandingDraftRunSettings(draft.runSettingsKey ?? draft.id);
+  pruneRetiredLandingDraftRunSettings();
+}
+
 function destroyLandingDraft(
   get: () => LandingDraftStoreState,
   set: (partial: Partial<LandingDraftStoreState>) => void,
@@ -718,9 +739,12 @@ function destroyLandingDraft(
         : null,
     );
   }
+  if (closing?.runSettingsKey !== undefined)
+    rememberRetiredLandingDraftRunSettingsKey(id, closing.runSettingsKey);
   if (!routeDelete) completeLandingDraftDelete(id);
   pruneRecoveryDraft(id);
   if (closing === undefined) return;
+  if (routeHostDelete) retireDesktopDraftRunSelection(closing);
   draftRuntimeRegistry.close(id);
   // Route the host delete while the row still exists: `routeLocalDelete`
   // resolves the session via `hostIdForDraft`, which reads this store.
@@ -866,10 +890,12 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         const desktop = accountPreferencesServedByMainProcess();
         const run = useComposerRunSettingsStore.getState();
         const unseeded = isUnseededLandingDraft(draft);
+        const runSettingsKey = draft.runSettingsKey ?? id;
         const workspace = seedWorkspaceFromMemory(draft, hostId, unseeded);
         const settings =
           unseeded &&
-          (!desktop || selectLandingDraftRunSelection(run, id) === null)
+          (!desktop ||
+            selectLandingDraftRunSelection(run, runSettingsKey) === null)
             ? copyChatRunSettings(run.getGlobalRunSettings(hostId))
             : null;
         if (settings === null && workspace === draft.workspace) return false;
@@ -894,7 +920,8 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               : d,
           ),
         }));
-        if (desktop) writeDesktopDraftRunSelection(id, settings, true);
+        if (desktop)
+          writeDesktopDraftRunSelection(runSettingsKey, settings, true);
         notifyDraftLocalEdit(id);
         return true;
       },
@@ -909,6 +936,9 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         if (source === undefined) return false;
         const next: LandingDraftTab = {
           id: nextId,
+          ...(accountPreferencesServedByMainProcess()
+            ? { runSettingsKey: source.runSettingsKey ?? sourceId }
+            : {}),
           content: source.content,
           selection: source.selection,
           lastTouchedAt: Date.now(),
@@ -939,18 +969,6 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           resumeDraftId:
             state.resumeDraftId === sourceId ? nextId : state.resumeDraftId,
         }));
-        if (accountPreferencesServedByMainProcess()) {
-          const selection = selectLandingDraftRunSelection(
-            useComposerRunSettingsStore.getState(),
-            sourceId,
-          );
-          if (selection !== null)
-            writeDesktopDraftRunSelection(
-              nextId,
-              selection.settings,
-              selection.followsDefault,
-            );
-        }
         notifyDraftLocalEdit(nextId);
         return true;
       },
@@ -962,6 +980,9 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         const initialSettings = copyChatRunSettings(input.settings);
         const next: LandingDraftTab = {
           id: input.id,
+          ...(input.runSettingsKey === undefined
+            ? {}
+            : { runSettingsKey: input.runSettingsKey }),
           content: input.content,
           selection: input.selection,
           lastTouchedAt: input.lastTouchedAt,
@@ -1009,7 +1030,11 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           throw error;
         }
         if (desktop)
-          writeDesktopDraftRunSelection(input.id, initialSettings, false);
+          writeDesktopDraftRunSelection(
+            input.runSettingsKey ?? input.id,
+            initialSettings,
+            false,
+          );
         notifyDraftLocalEdit(input.id);
         scheduleLandingImageReconcile();
         return true;
@@ -1199,13 +1224,15 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
 
       setDraftSettings: (id, settings) => {
         if (accountPreferencesServedByMainProcess()) {
-          if (!get().drafts.some((draft) => draft.id === id)) return;
+          const draft = get().drafts.find((entry) => entry.id === id);
+          if (draft === undefined) return;
+          const key = draft.runSettingsKey ?? id;
           const current = selectLandingDraftRunSelection(
             useComposerRunSettingsStore.getState(),
-            id,
+            key,
           );
           writeDesktopDraftRunSelection(
-            id,
+            key,
             settings,
             current?.followsDefault ?? true,
           );
@@ -1249,17 +1276,19 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       },
 
       setDraftAccountFollowsDefault: (id, follows) => {
+        const draft = get().drafts.find((entry) => entry.id === id);
+        if (draft === undefined) return;
         if (accountPreferencesServedByMainProcess()) {
+          const key = draft.runSettingsKey ?? id;
           const current = selectLandingDraftRunSelection(
             useComposerRunSettingsStore.getState(),
-            id,
+            key,
           );
           if (current !== null)
-            writeDesktopDraftRunSelection(id, current.settings, follows);
+            writeDesktopDraftRunSelection(key, current.settings, follows);
           return;
         }
-        const draft = get().drafts.find((d) => d.id === id);
-        if (draft === undefined || draft.accountFollowsDefault === follows) {
+        if (draft.accountFollowsDefault === follows) {
           return;
         }
         set((state) => ({
@@ -1450,6 +1479,18 @@ export function useLandingDraftNamedHostId(
   );
 }
 
+export function useLandingDraftRunSelection(draftId: string | null) {
+  const desktop = accountPreferencesServedByMainProcess();
+  const key = useLandingDraftStore((state) => {
+    if (!desktop || draftId === null) return null;
+    const draft = state.drafts.find((entry) => entry.id === draftId);
+    return draft === undefined ? null : (draft.runSettingsKey ?? draftId);
+  });
+  return useComposerRunSettingsStore((state) =>
+    selectLandingDraftRunSelection(state, key),
+  );
+}
+
 /** Stable draft-shell projection for one retained top-level draft surface. */
 export function useLandingDraftShell(draftId: string | null): {
   readonly draftId: string | null;
@@ -1457,9 +1498,7 @@ export function useLandingDraftShell(draftId: string | null): {
   readonly settings: ChatRunSettings | null;
 } {
   const desktop = accountPreferencesServedByMainProcess();
-  const scoped = useComposerRunSettingsStore((state) =>
-    desktop ? selectLandingDraftRunSelection(state, draftId) : null,
-  );
+  const scoped = useLandingDraftRunSelection(draftId);
   return useLandingDraftStore(
     useShallow((state) => {
       const draft = state.drafts.find((d) => d.id === draftId) ?? null;
@@ -1480,7 +1519,8 @@ function sameLandingLocalPlacement(
 ): boolean {
   return (
     left.namedHostId === right.namedHostId &&
-    left.workspaceSeedPending === right.workspaceSeedPending
+    left.workspaceSeedPending === right.workspaceSeedPending &&
+    left.runSettingsKey === right.runSettingsKey
   );
 }
 
@@ -1604,6 +1644,9 @@ function projectLandingDraftForDesktop(
       ? {}
       : { workspaceSeedPending: draft.workspaceSeedPending }),
     closed: draft.closed,
+    ...(draft.runSettingsKey === undefined
+      ? {}
+      : { runSettingsKey: draft.runSettingsKey }),
     ...(draft.returnedSandbox === null
       ? {}
       : { returnedSandbox: returnedSandboxToJson(draft.returnedSandbox) }),
@@ -2318,6 +2361,9 @@ export function deleteLandingDraftOnHost(
   const closing = drafts.find((d) => d.id === draftId);
   if (closing === undefined) return;
   retireLandingDraft(draftId, hostId);
+  if (closing.runSettingsKey !== undefined)
+    rememberRetiredLandingDraftRunSettingsKey(draftId, closing.runSettingsKey);
+  retireDesktopDraftRunSelection(closing);
   pruneRecoveryDraft(draftId);
   draftRuntimeRegistry.close(draftId);
   // Routed while the row still exists; the receipt names the host.
@@ -2432,10 +2478,15 @@ function localDraftPreferencesForHostDocument(
   existing: LandingDraftTab | undefined,
 ): Pick<
   LandingDraftTab,
-  "settings" | "accountFollowsDefault" | "workspaceSeedPending"
+  | "settings"
+  | "accountFollowsDefault"
+  | "workspaceSeedPending"
+  | "runSettingsKey"
 > {
   const desktop = accountPreferencesServedByMainProcess();
+  const runSettingsKey = runSettingsKeyForHostDocument(document, existing);
   return {
+    ...(runSettingsKey === undefined ? {} : { runSettingsKey }),
     settings: desktop
       ? null
       : echoedRunSettings(document.portable.runSettings, existing),
@@ -2449,6 +2500,24 @@ function localDraftPreferencesForHostDocument(
             (document.workspace?.folders.length ?? 0) === 0,
         }),
   };
+}
+
+function runSettingsKeyForHostDocument(
+  document: Extract<DraftDocument, { kind: "landing" }>,
+  existing: LandingDraftTab | undefined,
+): string | undefined {
+  if (!accountPreferencesServedByMainProcess()) return undefined;
+  if (existing?.runSettingsKey !== undefined) return existing.runSettingsKey;
+  const previous = document.supersedes;
+  if (previous === null) return undefined;
+  const ancestor = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === previous);
+  const key =
+    ancestor?.runSettingsKey ??
+    retiredLandingDraftRunSettingsKey(previous) ??
+    previous;
+  return landingDraftRunSettingsAreRetired(key) ? undefined : key;
 }
 
 /**
