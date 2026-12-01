@@ -257,6 +257,10 @@ export const RPC_ERROR_CODES = [
   // balance is topped up; a dial path answers this instead of waiting out a
   // HOST_UNREACHABLE timeout against a host that is deliberately down.
   "SANDBOX_FROZEN",
+  // A resting team sandbox lacks credits for the wake, or the wake failed
+  // before the request could be sent.
+  "SANDBOX_CREDIT_SHORT",
+  "SANDBOX_WAKE_FAILED",
   // A sandbox host refuses to receive or store a user credential (profile
   // sync, settings API keys, provider login, browser sign-ins): nothing
   // secret lives on a sandbox outside the secrets track's broker.

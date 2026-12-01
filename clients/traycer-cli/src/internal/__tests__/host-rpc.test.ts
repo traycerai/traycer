@@ -1724,6 +1724,21 @@ describe("callHostRpc", () => {
       CLI_ERROR_CODES.FORBIDDEN,
       "The target host belongs to a different principal.",
     ],
+    [
+      "SANDBOX_FROZEN",
+      CLI_ERROR_CODES.SANDBOX_FROZEN,
+      "This sandbox is paused because credits ran out.",
+    ],
+    [
+      "SANDBOX_CREDIT_SHORT",
+      CLI_ERROR_CODES.SANDBOX_CREDIT_SHORT,
+      "The team's allowance does not cover a wake.",
+    ],
+    [
+      "SANDBOX_WAKE_FAILED",
+      CLI_ERROR_CODES.SANDBOX_WAKE_FAILED,
+      "The sandbox could not be woken.",
+    ],
   ] as const)(
     "preserves routed create refusal %s as the matching CLI error",
     async (wireCode, cliCode, message) => {

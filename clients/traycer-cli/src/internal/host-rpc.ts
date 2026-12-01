@@ -1324,14 +1324,35 @@ function mapHostRpcError(err: HostRpcError): CliError {
   }
   if (
     err.code === CLI_ERROR_CODES.HOST_UNREACHABLE ||
-    err.code === CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN ||
-    err.code === "principal_mismatch"
+    err.code === CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN
   ) {
     return cliError({
-      code:
-        err.code === "principal_mismatch"
-          ? CLI_ERROR_CODES.FORBIDDEN
-          : err.code,
+      code: err.code,
+      message: err.message,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  if (
+    err.code === "SANDBOX_FROZEN" ||
+    err.code === "SANDBOX_CREDIT_SHORT" ||
+    err.code === "SANDBOX_WAKE_FAILED"
+  ) {
+    return cliError({
+      code: CLI_ERROR_CODES[err.code],
+      message: err.message,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  if (
+    err.code === "principal_mismatch" ||
+    (err.method === "agent.create" &&
+      (err.code === "VERB_NOT_ALLOWED" ||
+        err.code === "PROFILE_REFUSES_AGENTS"))
+  ) {
+    return cliError({
+      code: CLI_ERROR_CODES.FORBIDDEN,
       message: err.message,
       details: null,
       exitCode: 1,
