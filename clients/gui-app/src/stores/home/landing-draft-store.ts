@@ -1872,13 +1872,16 @@ export function resetLandingDraftsForTests(): void {
 }
 
 /**
- * Empty this window's drafts for the clear `revision`, and each one's staging
- * slot with it: a pick made for one after the clear's admission and before
- * this window applied the clear would otherwise outlive its draft.
+ * Empty this window's drafts for the clear `revision`, with their runtimes,
+ * and each one's staging slot with it: a pick made for one after the clear's
+ * admission and before this window applied the clear would otherwise outlive
+ * its draft.
  */
 function emptyForClear(revision: number): void {
   landingClearFence = revision;
   const emptied = useLandingDraftStore.getState().drafts.map(({ id }) => id);
+  // Their runtimes go first, so none writes back what it held.
+  draftRuntimeRegistry.clearAll();
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
   if (emptied.length === 0) return;
   applyWorktreeStagingWrite(captureAccountWriteLifetime(), (staging) => {

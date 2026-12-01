@@ -291,6 +291,22 @@ export class DraftRuntime {
     return !this.attached() && this.attempt === null;
   }
 
+  /**
+   * Ends this runtime for a clear that removed its draft: the write it was
+   * waiting to make is dropped, not made, and a send that had not begun
+   * creating is ended as `close()` ends one. Answers whether a send that
+   * began creating still holds it, until that send settles.
+   */
+  clearedAway(): boolean {
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.pending = null;
+    this.close();
+    return this.attempt !== null;
+  }
+
   roots(): ReadonlySet<string> {
     const roots = new Set(this.store.getState().attachmentRoots);
     // A pending selection-only write carries no content of its own - the
@@ -403,6 +419,22 @@ export class DraftRuntimeRegistry {
         candidate.ownsAttempt(attempt),
       ) ?? null
     );
+  }
+
+  /**
+   * A clear in any window removed every landing draft: each runtime goes with
+   * its draft, writing nothing it held, so the next mount reads the emptied
+   * store afresh and no image it held stays a live root. Only a send already
+   * creating is kept, retired, until it settles. Called where the landing
+   * store empties for a clear, once per clear, whether its projection or its
+   * notice reaches the window first.
+   */
+  clearAll(): void {
+    this.generation += 1;
+    for (const runtime of this.runtimes.values()) {
+      if (runtime.clearedAway()) this.retiredRuntimes.add(runtime);
+    }
+    this.runtimes.clear();
   }
 
   teardown(): void {

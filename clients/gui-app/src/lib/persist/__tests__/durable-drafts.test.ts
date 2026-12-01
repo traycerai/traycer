@@ -24,10 +24,13 @@ import {
   DesktopStateTestMain,
 } from "./desktop-state-test-bridge";
 import {
-  installRealDraftImages,
   realDraftImagesMain,
   type RealDraftImagesMain,
 } from "@/lib/composer/__tests__/real-draft-images-main";
+import {
+  launchDesktopDraftWindow,
+  launchDesktopDraftWindowAttachingLate,
+} from "./desktop-draft-window";
 
 const COMPOSER_KEY = "traycer-gui-app:composer-drafts-by-task";
 const ACCOUNT_A = "account-a";
@@ -146,16 +149,7 @@ async function openDraftWindowWithImages(
   windowId: string,
   images: RealDraftImagesMain | null,
 ): Promise<DraftWindow> {
-  vi.resetModules();
-  if (images === null) {
-    Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
-  } else {
-    installRealDraftImages(images, windowId);
-  }
-  const entry = await import("../../../../preferences");
-  const folded = entry.foldDraftsForDesktopImport(window.localStorage);
-  await entry.openDesktopPreferences(main.openWindow(windowId));
-  await entry.adoptFoldedDraftSources(window.localStorage, folded);
+  await launchDesktopDraftWindow(main, windowId, images);
   return {
     composer: await import("@/stores/composer/composer-draft-store"),
     bots: await import("@/stores/bots/bot-drafts-store"),
@@ -168,8 +162,9 @@ async function openDraftWindowWithImages(
 }
 
 /**
- * A window whose first open of the preferences fails: its stores load before
- * the draft records are known, and the retry attaches them later.
+ * A window whose opens of the preferences fail until `attach`: its stores
+ * load before the draft records are known, and the retry after it attaches
+ * them. `prepare` sets up its bridge before its first open.
  */
 async function openDraftWindowLateAttach(
   main: DesktopStateTestMain,
@@ -180,21 +175,11 @@ async function openDraftWindowLateAttach(
   bridge: DesktopStateTestBridge;
   attach: () => Promise<void>;
 }> {
-  vi.resetModules();
-  Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
-  const entry = await import("../../../../preferences");
-  const folded = entry.foldDraftsForDesktopImport(window.localStorage);
-  const bridge = main.openWindow(windowId);
-  prepare(bridge);
-  const open = bridge.open.bind(bridge);
-  let refused = false;
-  bridge.open = (request) => {
-    if (refused) return open(request);
-    refused = true;
-    return Promise.reject(new Error("main did not answer"));
-  };
-  await entry.openDesktopPreferences(bridge);
-  void entry.adoptFoldedDraftSources(window.localStorage, folded);
+  const late = await launchDesktopDraftWindowAttachingLate(
+    main,
+    windowId,
+    prepare,
+  );
   const draftWindow: DraftWindow = {
     composer: await import("@/stores/composer/composer-draft-store"),
     bots: await import("@/stores/bots/bot-drafts-store"),
@@ -204,16 +189,10 @@ async function openDraftWindowLateAttach(
     newConversations:
       await import("@/stores/epics/new-conversation-modal-store"),
   };
-  const { preferenceStorage } =
-    await import("@/lib/persist/preference-storage");
   return {
     window: draftWindow,
-    bridge,
-    attach: async () => {
-      // The retry is on a timer; the record is known once it attaches.
-      await vi.runOnlyPendingTimersAsync();
-      await preferenceStorage.whenServed(COMPOSER_KEY);
-    },
+    bridge: late.bridge,
+    attach: () => late.attach(COMPOSER_KEY),
   };
 }
 
