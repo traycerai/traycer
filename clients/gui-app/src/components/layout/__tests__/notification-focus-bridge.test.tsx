@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  type RenderResult,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { buildNotificationActivationEnvelope } from "@/lib/notifications/notification-activation-envelope";
 import type { NotificationActivationInput } from "@/hooks/notifications/use-notification-activation";
@@ -10,6 +15,11 @@ const activate = vi.hoisted(() =>
   vi.fn<(input: NotificationActivationInput) => void>(),
 );
 const markAsRead = vi.hoisted(() => vi.fn<(feedId: string) => void>());
+const markCloudEntryRead = vi.hoisted(() =>
+  vi.fn<
+    (entryId: string, accountId: string | null) => Promise<"applied" | "failed">
+  >(),
+);
 const activeHostIdRef = vi.hoisted(() => ({
   value: null as string | null,
 }));
@@ -18,6 +28,7 @@ const directoryRef = vi.hoisted(() => ({
     findById: (hostId: string) => typeof mockLocalHostEntry | null;
   } | null,
 }));
+const discoveryRef = vi.hoisted(() => ({ value: false }));
 const notificationFeedModeRef = vi.hoisted(() => ({
   value: "local",
 }));
@@ -28,7 +39,10 @@ vi.mock("@tanstack/react-router", () => ({
 
 vi.mock("@/hooks/notifications/use-notification-activation", () => ({
   notificationPayloadRequiresOriginHost: (payload: { readonly kind: string }) =>
-    payload.kind === "approval" || payload.kind === "interview",
+    payload.kind === "approval" ||
+    payload.kind === "interview" ||
+    payload.kind === "feedbackDraft" ||
+    payload.kind === "browserSession",
   useNotificationActivation: () => ({
     activate,
     pendingFeedId: null,
@@ -44,6 +58,7 @@ vi.mock("@/stores/notifications/merged-notifications", async (importActual) => {
     ...actual,
     useMergedNotificationsActions: () => ({
       markAsRead,
+      markCloudEntryRead,
       markAllAsRead: vi.fn(),
       loadMoreHost: vi.fn(),
       canLoadMoreHost: false,
@@ -87,6 +102,10 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   },
 }));
 
+vi.mock("@/hooks/host/use-host-discovery-concluded", () => ({
+  useHostDiscoveryConcluded: () => discoveryRef.value,
+}));
+
 vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => {
   // Spread the real module: production reads the PARTITIONED_* floor constants
   // from here, and a factory that returns only the two hooks makes every one of
@@ -110,10 +129,18 @@ import {
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
 import { useNotificationEventsStore } from "@/stores/notifications/notification-events-store";
-import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import {
+  cloudNotificationFeedId,
+  useCloudNotificationsStore,
+} from "@/stores/notifications/cloud-notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
-import type { HostNotificationEntry } from "@traycer/protocol/host/notifications/contracts";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import type {
+  HostNotificationEntry,
+  HostNotificationsCloudFeedRowV18,
+} from "@traycer/protocol/host/notifications/contracts";
+import type { NotificationPayload } from "@/lib/notifications/payload";
 
 function createTestQueryClient(): QueryClient {
   return new QueryClient({
@@ -124,12 +151,22 @@ function createTestQueryClient(): QueryClient {
   });
 }
 
-function renderBridge(): void {
-  render(
+function renderBridge(): RenderResult {
+  return render(
     <QueryClientProvider client={createTestQueryClient()}>
       <NotificationFocusBridge />
     </QueryClientProvider>,
   );
+}
+
+function rerenderBridge(view: RenderResult): void {
+  act(() => {
+    view.rerender(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <NotificationFocusBridge />
+      </QueryClientProvider>,
+    );
+  });
 }
 
 function hostDoneEntry(id: string): HostNotificationEntry {
@@ -154,6 +191,86 @@ function hostDoneEntry(id: string): HostNotificationEntry {
   };
 }
 
+function cloudDoneRow(
+  id: string,
+  readAt: number | null,
+): HostNotificationsCloudFeedRowV18 {
+  const entry = { ...hostDoneEntry(id), readAt };
+  return {
+    entryId: id,
+    originHostId: "host-a",
+    coalesceKey: id,
+    entry,
+    presentation: { epicTitle: null, chatTitle: null },
+  };
+}
+
+function clearOccurrenceReadQueue(): void {
+  const state = useCloudNotificationsStore.getState();
+  const reads: unknown = Reflect.get(state, "occurrenceReads");
+  const drop = Reflect.get(state, "dropOccurrenceReads");
+  if (typeof drop === "function") {
+    const ids = Object.keys(
+      typeof reads === "object" && reads !== null ? reads : {},
+    );
+    Reflect.apply(drop, state, [ids]);
+  }
+}
+
+function recordSuccessfulCloudClick(entryId: string): void {
+  act(() => {
+    useNotificationEventsStore.getState().recordClick(
+      buildNotificationActivationEnvelope({
+        route: { kind: "chat", epicId: "epic-1", chatId: "chat-1" },
+        feed: { source: "cloud", id: entryId },
+        chimeEventType: "done",
+        originHostId: "host-a",
+      }),
+    );
+  });
+  const input = activate.mock.calls.at(-1)?.at(0);
+  if (input === undefined) throw new Error("expected cloud activation input");
+  act(() => input.onResult?.("success"));
+}
+
+function serveCloudLane(
+  accountId: string,
+  rows: ReadonlyArray<HostNotificationsCloudFeedRowV18> | undefined,
+): void {
+  const currentRows = rows ?? [];
+  act(() => {
+    useCloudNotificationsStore.setState({ accountId });
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: currentRows,
+      summary: {
+        totalCount: currentRows.length,
+        unreadCount: 0,
+        attentionCount: 0,
+      },
+      version: 1,
+    });
+  });
+}
+
+/** What the real action does: the optimistic read lands locally before the
+ * server answers. */
+function answerMark(
+  outcome: "applied" | "failed",
+): (entryId: string) => Promise<"applied" | "failed"> {
+  return (entryId) => {
+    useCloudNotificationsStore
+      .getState()
+      .markReadLocally(entryId, 1_777_768_800_000);
+    return Promise.resolve(outcome);
+  };
+}
+
+async function settleMarks(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+  });
+}
+
 function seedHostRow(id: string): void {
   useHostNotificationsStore.getState().applySnapshot({
     attention: { entries: [], nextCursor: null },
@@ -162,15 +279,50 @@ function seedHostRow(id: string): void {
   });
 }
 
+function includeDirectoryEntry(entry: typeof mockLocalHostEntry): void {
+  const current = directoryRef.value;
+  if (current === null) throw new Error("expected a host directory fixture");
+  directoryRef.value = {
+    findById: (hostId) =>
+      hostId === entry.hostId ? entry : current.findById(hostId),
+  };
+}
+
+function setSignedInUser(userId: string): void {
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId, userName: userId, email: `${userId}@example.test` },
+      { userId, username: userId },
+      [],
+    );
+}
+
+function exactEnvelope(
+  route: NotificationPayload,
+  originHostId: string,
+): unknown {
+  return buildNotificationActivationEnvelope({
+    route,
+    feed: { source: "cloud", id: `exact-${route.kind}` },
+    chimeEventType: "needs_action",
+    originHostId,
+  });
+}
+
 describe("NotificationFocusBridge", () => {
   beforeEach(() => {
     __resetTabNavigationControllerForTesting();
+    useAuthStore.getState().setSignedOut();
     vi.useFakeTimers();
     vi.setSystemTime(1_777_768_800_000);
     navigateSpy.mockReset();
     activate.mockReset();
     markAsRead.mockReset();
+    markCloudEntryRead.mockReset();
+    markCloudEntryRead.mockImplementation(answerMark("applied"));
     notificationFeedModeRef.value = "local";
+    discoveryRef.value = false;
     activeHostIdRef.value = mockLocalHostEntry.hostId;
     directoryRef.value = {
       findById: (hostId) => {
@@ -195,6 +347,7 @@ describe("NotificationFocusBridge", () => {
     useNotificationEventsStore.getState().clear();
     useNotificationsPopoverStore.getState().setOpen(false);
     __resetHostNotificationsStoreForTests();
+    clearOccurrenceReadQueue();
     useCloudNotificationsStore.getState().reset();
   });
 
@@ -205,7 +358,11 @@ describe("NotificationFocusBridge", () => {
     useNotificationEventsStore.getState().clear();
     useNotificationsPopoverStore.getState().setOpen(false);
     __resetHostNotificationsStoreForTests();
+    clearOccurrenceReadQueue();
     useCloudNotificationsStore.getState().reset();
+    useAuthStore.getState().setSignedOut();
+    directoryRef.value = null;
+    discoveryRef.value = false;
   });
 
   it("opens the center for unknown payloads without routing or acknowledging", () => {
@@ -221,8 +378,9 @@ describe("NotificationFocusBridge", () => {
     expect(navigateSpy).not.toHaveBeenCalled();
   });
 
-  it("routes a cloud envelope whose exact row was already pruned", () => {
+  it("sends a pruned cloud occurrence once the lane serves its account and settles it when applied", async () => {
     notificationFeedModeRef.value = "cloud";
+    setSignedInUser("user-a");
     renderBridge();
 
     act(() => {
@@ -241,8 +399,620 @@ describe("NotificationFocusBridge", () => {
     if (input === undefined) {
       throw new Error("expected cloud activation input");
     }
-    input.onResult?.("success");
+    act(() => input.onResult?.("success"));
+    expect(markCloudEntryRead).not.toHaveBeenCalled();
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({
+      "removed-row": {
+        accountId: "user-a",
+        delivery: "pending",
+        attempt: null,
+        sentInGeneration: null,
+      },
+    });
     expect(markAsRead).not.toHaveBeenCalled();
+
+    serveCloudLane("user-a", []);
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+    expect(markCloudEntryRead).toHaveBeenCalledWith("removed-row", "user-a");
+    await settleMarks();
+
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({});
+    expect(markAsRead).not.toHaveBeenCalled();
+  });
+
+  it("keeps an unapplied mark whose row it marked read locally, and sends it when the lane serves again", async () => {
+    notificationFeedModeRef.value = "cloud";
+    setSignedInUser("user-a");
+    markCloudEntryRead.mockImplementationOnce(answerMark("failed"));
+    renderBridge();
+    recordSuccessfulCloudClick("unread-row");
+
+    serveCloudLane("user-a", [cloudDoneRow("unread-row", null)]);
+    await settleMarks();
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+    expect(
+      useCloudNotificationsStore.getState().rows[
+        cloudNotificationFeedId("unread-row")
+      ]?.entry.readAt,
+    ).not.toBeNull();
+    expect(
+      useCloudNotificationsStore.getState().occurrenceReads["unread-row"],
+    ).toMatchObject({ accountId: "user-a", delivery: "failed" });
+
+    act(() =>
+      useCloudNotificationsStore.getState().setConnectionState("reconnecting"),
+    );
+    act(() =>
+      useCloudNotificationsStore.getState().setConnectionState("connected"),
+    );
+    await settleMarks();
+
+    expect(markCloudEntryRead).toHaveBeenCalledTimes(2);
+    expect(markCloudEntryRead).toHaveBeenLastCalledWith("unread-row", "user-a");
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({});
+  });
+
+  it("drops a queued occurrence when another account's cloud lane serves", () => {
+    notificationFeedModeRef.value = "cloud";
+    setSignedInUser("user-a");
+    renderBridge();
+    recordSuccessfulCloudClick("wrong-account-row");
+    expect(markCloudEntryRead).not.toHaveBeenCalled();
+
+    act(() => setSignedInUser("user-b"));
+    serveCloudLane("user-b", []);
+
+    expect(markCloudEntryRead).not.toHaveBeenCalled();
+    expect(
+      useCloudNotificationsStore.getState().occurrenceReads,
+    ).not.toHaveProperty("wrong-account-row");
+  });
+
+  it("sends the mark even when its row already reads as read, since that may be a local write", async () => {
+    notificationFeedModeRef.value = "cloud";
+    setSignedInUser("user-a");
+    renderBridge();
+    recordSuccessfulCloudClick("read-row");
+
+    serveCloudLane("user-a", [cloudDoneRow("read-row", 1_777_768_700_000)]);
+    await settleMarks();
+
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+    expect(markCloudEntryRead).toHaveBeenCalledWith("read-row", "user-a");
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({});
+  });
+
+  it("sends a failure answered after the relay was replaced again at once", async () => {
+    notificationFeedModeRef.value = "cloud";
+    setSignedInUser("user-a");
+    let answerFirst: (outcome: "applied" | "failed") => void = () => {
+      throw new Error("expected the first mark to be in flight");
+    };
+    markCloudEntryRead.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerFirst = resolve;
+        }),
+    );
+    renderBridge();
+    recordSuccessfulCloudClick("in-flight-row");
+    serveCloudLane("user-a", []);
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+
+    act(() => {
+      useCloudNotificationsStore.getState().retainRowsForNewSession();
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [],
+        summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+        version: 2,
+      });
+    });
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+
+    answerFirst("failed");
+    await settleMarks();
+
+    expect(markCloudEntryRead).toHaveBeenCalledTimes(2);
+    expect(markCloudEntryRead).toHaveBeenLastCalledWith(
+      "in-flight-row",
+      "user-a",
+    );
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({});
+  });
+
+  it("sends a failure answered after a reconnect that kept the session again at once", async () => {
+    notificationFeedModeRef.value = "cloud";
+    setSignedInUser("user-a");
+    let answerFirst: (outcome: "applied" | "failed") => void = () => {
+      throw new Error("expected the first mark to be in flight");
+    };
+    markCloudEntryRead.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerFirst = resolve;
+        }),
+    );
+    renderBridge();
+    recordSuccessfulCloudClick("same-epoch-row");
+    serveCloudLane("user-a", []);
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+    const epoch = useCloudNotificationsStore.getState().sessionEpoch;
+
+    act(() =>
+      useCloudNotificationsStore.getState().setConnectionState("reconnecting"),
+    );
+    act(() =>
+      useCloudNotificationsStore.getState().setConnectionState("connected"),
+    );
+    expect(useCloudNotificationsStore.getState().sessionEpoch).toBe(epoch);
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+
+    answerFirst("failed");
+    await settleMarks();
+
+    expect(markCloudEntryRead).toHaveBeenCalledTimes(2);
+    expect(markCloudEntryRead).toHaveBeenLastCalledWith(
+      "same-epoch-row",
+      "user-a",
+    );
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({});
+  });
+
+  it("holds a mark while the feed is not cloud and sends it once it is, without a reconnect", async () => {
+    notificationFeedModeRef.value = "cloud";
+    setSignedInUser("user-a");
+    const view = renderBridge();
+    recordSuccessfulCloudClick("gated-row");
+    notificationFeedModeRef.value = "local";
+    rerenderBridge(view);
+    serveCloudLane("user-a", []);
+    expect(markCloudEntryRead).not.toHaveBeenCalled();
+
+    notificationFeedModeRef.value = "cloud";
+    rerenderBridge(view);
+    await settleMarks();
+
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+    expect(markCloudEntryRead).toHaveBeenCalledWith("gated-row", "user-a");
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({});
+  });
+
+  it("sends a failure answered after the feed left cloud and came back again at once", async () => {
+    notificationFeedModeRef.value = "cloud";
+    setSignedInUser("user-a");
+    let answerFirst: (outcome: "applied" | "failed") => void = () => {
+      throw new Error("expected the first mark to be in flight");
+    };
+    markCloudEntryRead.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerFirst = resolve;
+        }),
+    );
+    const view = renderBridge();
+    recordSuccessfulCloudClick("gate-flip-row");
+    serveCloudLane("user-a", []);
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+
+    notificationFeedModeRef.value = "local";
+    rerenderBridge(view);
+    notificationFeedModeRef.value = "cloud";
+    rerenderBridge(view);
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+
+    answerFirst("failed");
+    await settleMarks();
+
+    expect(markCloudEntryRead).toHaveBeenCalledTimes(2);
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({});
+  });
+
+  it("sends a failure answered after the bridge remounted on a recovered lane again at once", async () => {
+    notificationFeedModeRef.value = "cloud";
+    setSignedInUser("user-a");
+    let answerFirst: (outcome: "applied" | "failed") => void = () => {
+      throw new Error("expected the first mark to be in flight");
+    };
+    markCloudEntryRead.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerFirst = resolve;
+        }),
+    );
+    const first = renderBridge();
+    recordSuccessfulCloudClick("remount-row");
+    serveCloudLane("user-a", []);
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+
+    first.unmount();
+    act(() =>
+      useCloudNotificationsStore.getState().setConnectionState("reconnecting"),
+    );
+    act(() =>
+      useCloudNotificationsStore.getState().setConnectionState("connected"),
+    );
+    renderBridge();
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+
+    answerFirst("failed");
+    await settleMarks();
+
+    expect(markCloudEntryRead).toHaveBeenCalledTimes(2);
+    expect(markCloudEntryRead).toHaveBeenLastCalledWith(
+      "remount-row",
+      "user-a",
+    );
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({});
+  });
+
+  it("queues a painted replica row's mark instead of writing the row before the lane serves", async () => {
+    notificationFeedModeRef.value = "cloud";
+    setSignedInUser("user-a");
+    const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
+    const painted = cloudDoneRow("painted-row", null);
+    act(() =>
+      useCloudNotificationsStore.getState().seedFromReplica({
+        accountId: "user-a",
+        rows: [painted],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+        sourceGeneration: 3,
+      }),
+    );
+    renderBridge();
+    recordSuccessfulCloudClick("painted-row");
+
+    expect(
+      trackSpy.mock.calls.filter(
+        (call) => call[0] === AnalyticsEvent.NotificationActivationCompleted,
+      ),
+    ).toHaveLength(1);
+    trackSpy.mockRestore();
+    expect(markAsRead).not.toHaveBeenCalled();
+    expect(markCloudEntryRead).not.toHaveBeenCalled();
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({
+      "painted-row": {
+        accountId: "user-a",
+        delivery: "pending",
+        attempt: null,
+        sentInGeneration: null,
+      },
+    });
+
+    serveCloudLane("user-a", [painted]);
+    await settleMarks();
+
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+    expect(markCloudEntryRead).toHaveBeenCalledWith("painted-row", "user-a");
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({});
+  });
+
+  it("keeps a queued occurrence through the stream's initial reset", () => {
+    notificationFeedModeRef.value = "cloud";
+    setSignedInUser("user-a");
+    renderBridge();
+    recordSuccessfulCloudClick("cold-start-row");
+
+    act(() => useCloudNotificationsStore.getState().reset());
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({
+      "cold-start-row": {
+        accountId: "user-a",
+        delivery: "pending",
+        attempt: null,
+        sentInGeneration: null,
+      },
+    });
+    expect(markCloudEntryRead).not.toHaveBeenCalled();
+
+    serveCloudLane("user-a", []);
+
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+    expect(markCloudEntryRead).toHaveBeenCalledWith("cold-start-row", "user-a");
+  });
+
+  it("credits a click made before sign-in only to an account whose feed holds its row", () => {
+    notificationFeedModeRef.value = "cloud";
+    renderBridge();
+    recordSuccessfulCloudClick("pre-sign-in-row");
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({
+      "pre-sign-in-row": {
+        accountId: null,
+        delivery: "pending",
+        attempt: null,
+        sentInGeneration: null,
+      },
+    });
+
+    act(() => setSignedInUser("user-b"));
+    serveCloudLane("user-b", []);
+    expect(markCloudEntryRead).not.toHaveBeenCalled();
+
+    act(() => {
+      useCloudNotificationsStore.getState().retainRowsForNewSession();
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [cloudDoneRow("pre-sign-in-row", null)],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+        version: 1,
+      });
+    });
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+    expect(markCloudEntryRead).toHaveBeenCalledWith(
+      "pre-sign-in-row",
+      "user-b",
+    );
+  });
+
+  it("holds an exact browser route until discovery lists its origin", () => {
+    const route = {
+      kind: "browserSession" as const,
+      epicId: "epic-1",
+      sessionId: "session-9",
+      tabId: "browser-tab-3",
+    };
+    const view = renderBridge();
+
+    act(() => {
+      useNotificationEventsStore
+        .getState()
+        .recordClick(exactEnvelope(route, "host-h"));
+    });
+
+    expect(activate).not.toHaveBeenCalled();
+    expect(useNotificationsPopoverStore.getState().open).toBe(false);
+
+    includeDirectoryEntry({
+      ...mockLocalHostEntry,
+      hostId: "host-h",
+      label: "Browser Host",
+    });
+    act(() => {
+      view.rerender(
+        <QueryClientProvider client={createTestQueryClient()}>
+          <NotificationFocusBridge />
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(activate).toHaveBeenCalledTimes(1);
+    expect(activate.mock.calls[0][0]).toMatchObject({
+      payload: route,
+      originHostId: "host-h",
+    });
+    expect(useNotificationsPopoverStore.getState().open).toBe(false);
+  });
+
+  it("opens the origin-unavailable center when discovery concludes without the origin", () => {
+    const route = {
+      kind: "approval" as const,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      approvalId: "approval-9",
+      sessionId: undefined,
+      artifactId: undefined,
+    };
+    const view = renderBridge();
+
+    act(() => {
+      useNotificationEventsStore
+        .getState()
+        .recordClick(exactEnvelope(route, "host-h"));
+    });
+
+    expect(activate).not.toHaveBeenCalled();
+    expect(useNotificationsPopoverStore.getState().open).toBe(false);
+
+    discoveryRef.value = true;
+    act(() => {
+      view.rerender(
+        <QueryClientProvider client={createTestQueryClient()}>
+          <NotificationFocusBridge />
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(activate).not.toHaveBeenCalled();
+    expect(navigateSpy).not.toHaveBeenCalled();
+    expect(useNotificationsPopoverStore.getState()).toMatchObject({
+      open: true,
+      originUnavailable: true,
+    });
+  });
+
+  it("drops a held click after the signed-in account changes", () => {
+    setSignedInUser("user-a");
+    const view = renderBridge();
+    const route = {
+      kind: "browserSession" as const,
+      epicId: "epic-1",
+      sessionId: "session-9",
+      tabId: "browser-tab-3",
+    };
+
+    act(() => {
+      useNotificationEventsStore
+        .getState()
+        .recordClick(exactEnvelope(route, "host-h"));
+    });
+    expect(activate).not.toHaveBeenCalled();
+
+    act(() => {
+      setSignedInUser("user-b");
+    });
+    expect(useNotificationEventsStore.getState().notificationEvent).toBeNull();
+    expect(activate).not.toHaveBeenCalled();
+    expect(useNotificationsPopoverStore.getState().open).toBe(false);
+
+    discoveryRef.value = true;
+    act(() => {
+      view.rerender(
+        <QueryClientProvider client={createTestQueryClient()}>
+          <NotificationFocusBridge />
+        </QueryClientProvider>,
+      );
+    });
+    expect(activate).not.toHaveBeenCalled();
+    expect(useNotificationsPopoverStore.getState().open).toBe(false);
+  });
+
+  it("never owes a held click made before sign-in to the account that signs in", () => {
+    notificationFeedModeRef.value = "cloud";
+    const view = renderBridge();
+    const route = {
+      kind: "browserSession" as const,
+      epicId: "epic-1",
+      sessionId: "session-9",
+      tabId: "browser-tab-3",
+    };
+
+    act(() => {
+      useNotificationEventsStore
+        .getState()
+        .recordClick(exactEnvelope(route, "host-h"));
+    });
+    expect(activate).not.toHaveBeenCalled();
+
+    act(() => setSignedInUser("user-b"));
+    includeDirectoryEntry({
+      ...mockLocalHostEntry,
+      hostId: "host-h",
+      label: "Browser Host",
+    });
+    act(() => {
+      view.rerender(
+        <QueryClientProvider client={createTestQueryClient()}>
+          <NotificationFocusBridge />
+        </QueryClientProvider>,
+      );
+    });
+    const input = activate.mock.calls.at(0)?.at(0);
+    if (input === undefined) throw new Error("expected held activation input");
+    act(() => input.onResult?.("success"));
+
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toMatchObject(
+      {
+        "exact-browserSession": {
+          accountId: null,
+          delivery: "pending",
+          attempt: null,
+          sentInGeneration: null,
+        },
+      },
+    );
+    serveCloudLane("user-b", []);
+    expect(markCloudEntryRead).not.toHaveBeenCalled();
+  });
+
+  it("drops a held click when the origin appears in the same render as an account switch", () => {
+    setSignedInUser("user-a");
+    const view = renderBridge();
+    const route = {
+      kind: "browserSession" as const,
+      epicId: "epic-1",
+      sessionId: "session-9",
+      tabId: "browser-tab-3",
+    };
+
+    act(() => {
+      useNotificationEventsStore
+        .getState()
+        .recordClick(exactEnvelope(route, "host-h"));
+    });
+    expect(
+      useNotificationEventsStore.getState().notificationEvent,
+    ).not.toBeNull();
+
+    act(() => {
+      setSignedInUser("user-b");
+      includeDirectoryEntry({
+        ...mockLocalHostEntry,
+        hostId: "host-h",
+        label: "Browser Host",
+      });
+      view.rerender(
+        <QueryClientProvider client={createTestQueryClient()}>
+          <NotificationFocusBridge />
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(activate).not.toHaveBeenCalled();
+    expect(useNotificationsPopoverStore.getState().open).toBe(false);
+    expect(useNotificationEventsStore.getState().notificationEvent).toBeNull();
+  });
+
+  it("consumes an account-A held click when the bridge remounts as account B", () => {
+    setSignedInUser("user-a");
+    const view = renderBridge();
+    const route = {
+      kind: "browserSession" as const,
+      epicId: "epic-1",
+      sessionId: "session-9",
+      tabId: "browser-tab-3",
+    };
+
+    act(() => {
+      useNotificationEventsStore
+        .getState()
+        .recordClick(exactEnvelope(route, "host-h"));
+    });
+    expect(
+      useNotificationEventsStore.getState().notificationEvent,
+    ).not.toBeNull();
+    expect(activate).not.toHaveBeenCalled();
+
+    view.unmount();
+    includeDirectoryEntry({
+      ...mockLocalHostEntry,
+      hostId: "host-h",
+      label: "Browser Host",
+    });
+    setSignedInUser("user-b");
+    renderBridge();
+
+    expect(activate).not.toHaveBeenCalled();
+    expect(useNotificationEventsStore.getState().notificationEvent).toBeNull();
+    expect(useNotificationsPopoverStore.getState().open).toBe(false);
+  });
+
+  it("consumes a dispatched click so remounting the bridge cannot dispatch it again", () => {
+    const view = renderBridge();
+
+    act(() => {
+      useNotificationEventsStore.getState().recordClick(
+        buildNotificationActivationEnvelope({
+          route: { kind: "epic", epicId: "epic-1" },
+          feed: { source: "cloud", id: "remount-exact-click" },
+          chimeEventType: "done",
+          originHostId: null,
+        }),
+      );
+    });
+
+    expect(activate).toHaveBeenCalledTimes(1);
+    view.unmount();
+    renderBridge();
+    expect(activate).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a listed-but-offline browser origin immediately", () => {
+    const route = {
+      kind: "browserSession" as const,
+      epicId: "epic-1",
+      sessionId: "session-9",
+      tabId: "browser-tab-3",
+    };
+    renderBridge();
+
+    act(() => {
+      useNotificationEventsStore
+        .getState()
+        .recordClick(exactEnvelope(route, "other-host"));
+    });
+
+    expect(activate).not.toHaveBeenCalled();
+    expect(useNotificationsPopoverStore.getState()).toMatchObject({
+      open: true,
+      originUnavailable: true,
+    });
   });
 
   it("routes a legacy known payload without opening the center or acknowledging", () => {
