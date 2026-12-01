@@ -1494,7 +1494,8 @@ const browserSessionsServerFrameV23Arms = [
         // only to a route that sent `nativeGuestReleaseRouteCapability`, once
         // the tab's page no longer lives in this window's guest (headless, or
         // the tab closed). Always sent ahead of any create for the tab on
-        // this stream.
+        // this stream. A guest the host can name gets `releaseElectronTab`
+        // instead, which a 2.3 desktop honours with no birth on the stream.
         kind: z.literal("releaseStaleElectronGuest"),
         ...textFrameFields,
         sessionId: z.string(),
