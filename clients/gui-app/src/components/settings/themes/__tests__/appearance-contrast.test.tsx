@@ -6,6 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ScriptedPreferenceRecords } from "@/lib/persist/__tests__/scripted-preference-records";
 import { DEVICE_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
 import type {
   DesktopPreferenceBridge,
@@ -47,6 +48,7 @@ function answered(
 
 /** Holds each confirmed theme save until the test releases it. */
 class HeldBridge implements DesktopPreferenceBridge {
+  private readonly records = new ScriptedPreferenceRecords(themeSnapshot());
   private readonly waiting: Array<(saved: boolean) => void> = [];
   private readonly arrived: Array<() => void> = [];
 
@@ -54,7 +56,9 @@ class HeldBridge implements DesktopPreferenceBridge {
     Promise.resolve(themeSnapshot());
 
   setItem: DesktopPreferenceBridge["setItem"] = (request) =>
-    Promise.resolve(answered(request.requestId, request.value, 2));
+    Promise.resolve(
+      answered(request.requestId, this.records.write(request), 2),
+    );
 
   removeItem: DesktopPreferenceBridge["removeItem"] = (request) =>
     Promise.resolve({
@@ -70,10 +74,9 @@ class HeldBridge implements DesktopPreferenceBridge {
         resolve({
           requestId: request.requestId,
           saved,
-          record: {
-            value: request.value,
-            revision: saved ? request.baseRevision + 1 : request.baseRevision,
-          },
+          record: saved
+            ? { value: this.records.confirm(request), revision: 2 }
+            : { value: null, revision: 1 },
         });
       });
     });

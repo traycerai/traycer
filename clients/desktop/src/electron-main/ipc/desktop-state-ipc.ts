@@ -1,4 +1,5 @@
 import { accountPreferenceOperationSchema } from "@traycer-clients/shared/account-preference-operations";
+import { devicePreferenceOperationSchema } from "@traycer-clients/shared/device-preference-operations";
 import { randomUUID } from "node:crypto";
 import type { IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
@@ -96,13 +97,18 @@ const writeSchema = z.strictObject({
   requestId: requestIdSchema,
   id: recordIdSchema,
   admissionId: writeAdmissionSchema,
-  value: z.unknown(),
+  value: z.unknown().optional(),
   clearRevision: revisionSchema.optional(),
   edit: z
     .strictObject({
       version: revisionSchema,
       initialize: z.unknown().optional(),
-      operation: accountPreferenceOperationSchema.optional(),
+      operation: z
+        .union([
+          accountPreferenceOperationSchema,
+          devicePreferenceOperationSchema,
+        ])
+        .optional(),
       fields: z.array(
         z.discriminatedUnion("kind", [
           z.strictObject({
@@ -128,8 +134,9 @@ const saveConfirmedSchema = z.strictObject({
   requestId: requestIdSchema,
   id: recordIdSchema,
   admissionId: writeAdmissionSchema,
-  value: z.unknown(),
-  baseRevision: revisionSchema,
+  operation: devicePreferenceOperationSchema,
+  version: revisionSchema,
+  clearRevision: revisionSchema,
 });
 const setPinsSchema = z.strictObject({
   requestId: requestIdSchema,
@@ -272,7 +279,9 @@ export function registerDesktopStateIpc(
     return writes(event, request).setItem({
       requestId: request.requestId,
       id: request.id,
-      value: parseRecordValue(request.value),
+      ...(request.value === undefined
+        ? {}
+        : { value: parseRecordValue(request.value) }),
       ...(request.clearRevision === undefined
         ? {}
         : { clearRevision: request.clearRevision }),
@@ -316,8 +325,9 @@ export function registerDesktopStateIpc(
       return writes(event, request).saveConfirmed({
         requestId: request.requestId,
         id: request.id,
-        value: parseRecordValue(request.value),
-        baseRevision: request.baseRevision,
+        operation: request.operation,
+        version: request.version,
+        clearRevision: request.clearRevision,
       });
     },
   );

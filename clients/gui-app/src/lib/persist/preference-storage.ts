@@ -1,8 +1,13 @@
 import {
   accountPreferenceOperationRoute,
-  type AccountPreferenceOperation,
+  isAccountPreferenceOperation,
 } from "@traycer-clients/shared/account-preference-operations";
-import { applyAccountPreferenceOperation } from "./apply-account-preference-operation";
+import {
+  devicePreferenceOperationKey,
+  preferenceFieldPolicy,
+  type DevicePreferenceOperation,
+} from "@traycer-clients/shared/device-preference-operations";
+import { preferenceEditOutcome } from "./apply-preference-operation";
 // Imports only leaves (the key list, key spelling and the legacy-bucket move):
 // the desktop entry loads this module, opens the snapshot and installs it
 // before any store module is evaluated.
@@ -15,10 +20,12 @@ import {
 
 import { worktreeStagingGeneration } from "@/lib/worktree/worktree-staging-lifetime";
 import {
-  applyPreferenceEdit,
   isFieldRecord,
   preferenceFieldEdits,
   type PreferenceEdit,
+  type PreferenceFieldEdit,
+  type PreferenceOperation,
+  type PreferenceOperationOutcome,
   type StagingCutoffs,
 } from "@traycer-clients/shared/preference-field-edits";
 
@@ -26,18 +33,43 @@ let routeBaseline: {
   readonly name: string;
   readonly before: string | undefined;
 } | null = null;
-let accountOperation: AccountPreferenceOperation | undefined;
+let currentOperation: PreferenceOperation | undefined;
+let currentOutcome: ((result: PreferenceSendResult) => void) | null = null;
 
-export function withAccountPreferenceOperation(
-  operation: AccountPreferenceOperation,
+/**
+ * Run `write`, a store `set` whose persisted change is exactly `operation`:
+ * the store's write sends the named operation, which the main process
+ * applies to the live record, instead of a diff of this window's copy.
+ */
+export function withPreferenceOperation(
+  operation: PreferenceOperation,
   write: () => void,
 ): void {
-  const previous = accountOperation;
-  accountOperation = operation;
+  const previous = currentOperation;
+  currentOperation = operation;
   try {
     write();
   } finally {
-    accountOperation = previous;
+    currentOperation = previous;
+  }
+}
+
+/**
+ * As `withPreferenceOperation`, and hear what main did with the write once it
+ * decides, exactly once: applied, unchanged, or refused (also when a held
+ * write is dropped for a known different lifetime).
+ */
+export function withPreferenceOperationOutcome(
+  operation: PreferenceOperation,
+  write: () => void,
+  onOutcome: (result: PreferenceSendResult) => void,
+): void {
+  const previous = currentOutcome;
+  currentOutcome = onOutcome;
+  try {
+    withPreferenceOperation(operation, write);
+  } finally {
+    currentOutcome = previous;
   }
 }
 
@@ -53,6 +85,30 @@ export function withPreferenceBaseline<T>(
   } finally {
     routeBaseline = previous;
   }
+}
+
+interface RoutedBaseline {
+  /** The next write diffs against nothing, so it puts every field again. */
+  readonly forget: () => void;
+  readonly rehydrate: () => void;
+}
+
+const routedBaselines = new Map<string, RoutedBaseline>();
+
+/** A routed store's baseline, so a clear or a late open can reach it. */
+export function registerRoutedBaseline(
+  name: string,
+  baseline: RoutedBaseline,
+): void {
+  routedBaselines.set(name, baseline);
+}
+
+function forgetRoutedBaselines(): void {
+  for (const baseline of routedBaselines.values()) baseline.forget();
+}
+
+function rehydrateRoutedStores(): void {
+  for (const baseline of [...routedBaselines.values()]) baseline.rehydrate();
 }
 
 function preferenceBaseline(name: string): PreferenceRecordValue | null {
@@ -73,6 +129,51 @@ const compoundValues = new Set([
   "epicIntentByEpicId",
 ]);
 
+function operationKey(name: string, operation: PreferenceOperation): boolean {
+  return isAccountPreferenceOperation(operation)
+    ? name.startsWith(
+        `traycer-gui-app:${accountPreferenceOperationRoute(operation)}:`,
+      )
+    : name === devicePreferenceOperationKey(operation);
+}
+
+/** A routed key's policy name: a per-account name without its bucket. */
+function policyKey(name: string): string {
+  for (const key of ACCOUNT_PREFERENCE_KEYS) {
+    if (name.startsWith(`${key}:`)) return key;
+  }
+  return name;
+}
+
+const strictFieldPolicies =
+  import.meta.env.DEV || import.meta.env.MODE === "test";
+
+/**
+ * The diff's field edits under the route's field policies: a collection only
+ * operations write is never sent as a field edit, and a whole-value path's
+ * computed deletes are dropped when its removals are named.
+ */
+function policedFields(
+  name: string,
+  fields: readonly PreferenceFieldEdit[],
+  migrating: boolean,
+): readonly PreferenceFieldEdit[] {
+  const key = policyKey(name);
+  return fields.filter((field) => {
+    const policy = preferenceFieldPolicy(key, field.path);
+    if (policy === null) return true;
+    if (policy.kind === "whole") {
+      return field.kind === "set" || policy.deletes === "diff";
+    }
+    // A version migration rewrites the record; main migrates it itself.
+    if (migrating) return false;
+    const message = `a field edit of ${key} at ${field.path.join(".")} must be a named operation`;
+    if (strictFieldPolicies) throw new Error(message);
+    console.error(`[preferences] ${message}`);
+    return false;
+  });
+}
+
 function projectedEdit(
   name: string,
   value: PreferenceRecordValue,
@@ -83,21 +184,25 @@ function projectedEdit(
     typeof value.version !== "number"
   )
     return undefined;
-  if (
-    accountOperation !== undefined &&
-    name.startsWith(
-      `traycer-gui-app:${accountPreferenceOperationRoute(accountOperation)}:`,
-    )
-  )
-    return { version: value.version, fields: [], operation: accountOperation };
-  const before = preferenceBaseline(name) ?? {};
+  if (currentOperation !== undefined && operationKey(name, currentOperation))
+    return { version: value.version, fields: [], operation: currentOperation };
+  const before = preferenceBaseline(name);
+  const key = policyKey(name);
+  const fields = preferenceFieldEdits(before ?? {}, value.state, (path) => {
+    const field = path.at(-1);
+    if (field === "legacyGlobalLastRunSettings") return false;
+    if (path.slice(0, -1).some((segment) => compoundValues.has(segment)))
+      return false;
+    const policy = preferenceFieldPolicy(key, path);
+    return policy === null || policy.path.length > path.length;
+  });
+  const migrating =
+    before !== null &&
+    typeof before.version === "number" &&
+    before.version < value.version;
   return {
     version: value.version,
-    fields: preferenceFieldEdits(before, value.state, (path) => {
-      const field = path.at(-1);
-      if (field === "legacyGlobalLastRunSettings") return false;
-      return !path.slice(0, -1).some((segment) => compoundValues.has(segment));
-    }),
+    fields: policedFields(name, fields, migrating),
   };
 }
 
@@ -119,7 +224,7 @@ export interface PreferenceRecord {
   readonly revision: number;
 }
 
-interface PreferenceRecordId {
+export interface PreferenceRecordId {
   readonly key: string;
   readonly accountId: string | null;
 }
@@ -153,6 +258,8 @@ export type PreferenceChange =
       readonly requestId: string | null;
       readonly id: PreferenceRecordId;
       readonly record: PreferenceRecord;
+      /** To the requester: what main did with its write, once decided. */
+      readonly applied?: PreferenceSendResult;
     }
   | {
       readonly kind: "cleared";
@@ -171,6 +278,20 @@ export type PreferenceChange =
 interface PreferenceWriteResult {
   readonly requestId: string;
   readonly record: PreferenceRecord;
+  /** What an edit's operation did to the live record, when main reports it. */
+  readonly outcome?: "applied" | "unchanged" | "refused" | "held";
+  readonly refusal?: string;
+}
+
+/** The answer to a confirmed operation. */
+export type SavedOperation =
+  | { readonly saved: true }
+  | { readonly saved: false; readonly refusal: string };
+
+/** What an explicit edit did, once main applied it. */
+export interface PreferenceSendResult {
+  readonly outcome: "applied" | "unchanged" | "refused";
+  readonly refusal?: string;
 }
 
 /**
@@ -224,7 +345,8 @@ export interface DesktopPreferenceBridge {
     readonly id: PreferenceRecordId;
     /** The admission an account copy was installed under; `null` for a device record. */
     readonly admissionId: number | null;
-    readonly value: PreferenceRecordValue;
+    /** Only without `edit`: main ignores it when an edit is sent. */
+    readonly value?: PreferenceRecordValue;
     readonly edit?: PreferenceEdit;
     readonly clearRevision?: number;
   }): Promise<PreferenceWriteResult>;
@@ -238,12 +360,14 @@ export interface DesktopPreferenceBridge {
     readonly id: PreferenceRecordId;
     /** The admission an account copy was installed under; `null` for a device record. */
     readonly admissionId: number | null;
-    readonly value: PreferenceRecordValue;
-    readonly baseRevision: number;
+    readonly operation: DevicePreferenceOperation;
+    readonly version: number;
+    readonly clearRevision: number;
   }): Promise<
     PreferenceWriteResult & {
       readonly saved: boolean;
-      readonly revisionConflict?: true;
+      readonly held?: true;
+      readonly refusal?: string;
     }
   >;
   setClearTime(request: {
@@ -331,16 +455,36 @@ export interface PreferenceStorage {
   /** Set one time in `state.clearedAtByScope`, without rewriting the others. */
   setClearTime(time: PreferenceClearTime): void;
   /**
-   * Save a whole record only if nothing changed it since this window's copy
-   * was read, and answer whether it is saved. The copy is unchanged until the
-   * answer, which updates it either way.
+   * Apply `operation` to the live record and answer once the result is
+   * saved, or why it does not apply. The copy is unchanged until the answer.
+   * A record that cannot take the write yet is retried until it can or a
+   * clear or reset of the record ends the operation's lifetime; operations
+   * of one key apply in the order they were asked for. `version` is the
+   * store's persist version, used only when no record exists yet.
    */
-  saveConfirmed(key: string, value: string): Promise<boolean>;
-  /** Distinguish a newer record from a refusal when replaying an edit. */
-  saveConfirmedWithConflict(
+  saveOperation(
     key: string,
-    value: string,
-  ): Promise<ConfirmedSaveStatus>;
+    version: number,
+    operation: DevicePreferenceOperation,
+  ): Promise<SavedOperation>;
+  /**
+   * Send `edit` for `key` outside a store's diff: applied to this window's
+   * copy at once and by main to the live record. Answers what main did.
+   */
+  sendEdit(key: string, edit: PreferenceEdit): Promise<PreferenceSendResult>;
+  /**
+   * The record this window serves, with its own edits applied. Throws while
+   * the window cannot know the record yet: before the desktop open answered,
+   * or during an index hold.
+   */
+  servedItem(key: string): string | null;
+  /** Resolves once this window knows `key`'s record; never rejects. */
+  whenServed(key: string): Promise<void>;
+  /** Hear a named operation on `key` main refused; answers the unsubscribe. */
+  subscribeRefusals(
+    key: string,
+    listener: (operation: PreferenceOperation, reason: string) => void,
+  ): () => void;
   /**
    * Hear a change to `key` this window's copy did not already hold: another
    * window's write, or the main process's answer to a confirmed save.
@@ -364,7 +508,6 @@ export interface PreferenceStorage {
  * can never write a record back.
  */
 export type PreferenceNotice = "changed" | "reset";
-type ConfirmedSaveStatus = "saved" | "conflict" | "refused";
 
 interface PreferenceBackend {
   readonly getItem: (key: string) => string | null;
@@ -372,10 +515,17 @@ interface PreferenceBackend {
   readonly removeItem: (key: string) => void;
   readonly markSeen: (mark: PreferenceSeenMark) => void;
   readonly setClearTime: (time: PreferenceClearTime) => void;
-  readonly saveConfirmed: (
+  readonly saveOperation: (
     key: string,
-    value: string,
-  ) => Promise<ConfirmedSaveStatus>;
+    version: number,
+    operation: DevicePreferenceOperation,
+  ) => Promise<SavedOperation>;
+  readonly sendEdit: (
+    key: string,
+    edit: PreferenceEdit,
+  ) => Promise<PreferenceSendResult>;
+  /** Whether the served copy of `key` is the record, not a placeholder. */
+  readonly knows: (key: string) => boolean;
   /** Also whether Local Storage's `storage` event reports another window's change to `key`. */
   readonly servesFromLocalStorage: (key: string) => boolean;
 }
@@ -406,16 +556,60 @@ const localStorageBackend: PreferenceBackend = {
   setClearTime: (time) => {
     editLocalStorageRecord(time.key, (record) => withClearTime(record, time));
   },
-  saveConfirmed: (key, value) => {
-    try {
-      window.localStorage.setItem(key, value);
-      return Promise.resolve("saved");
-    } catch {
-      return Promise.resolve("refused");
-    }
-  },
+  saveOperation: (key, version, operation) =>
+    Promise.resolve(saveLocalOperation(key, version, operation)),
+  sendEdit: (key, edit) => Promise.resolve(sendLocalEdit(key, edit)),
+  knows: () => true,
   servesFromLocalStorage: () => true,
 };
+
+/** Local Storage's record of `key` with `edit` applied, the same rule main applies. */
+function localEditOutcome(
+  key: string,
+  edit: PreferenceEdit,
+): PreferenceOperationOutcome {
+  const raw = window.localStorage.getItem(key);
+  const current = raw === null ? null : parseRecordValue(raw);
+  return preferenceEditOutcome(current, edit);
+}
+
+function saveLocalOperation(
+  key: string,
+  version: number,
+  operation: DevicePreferenceOperation,
+): SavedOperation {
+  try {
+    const outcome = localEditOutcome(key, { version, fields: [], operation });
+    if (outcome.kind === "refused") {
+      return { saved: false, refusal: outcome.reason };
+    }
+    if (outcome.kind === "applied") {
+      window.localStorage.setItem(key, JSON.stringify(outcome.record));
+    }
+    return { saved: true };
+  } catch {
+    return { saved: false, refusal: STORAGE_UNAVAILABLE };
+  }
+}
+
+function sendLocalEdit(
+  key: string,
+  edit: PreferenceEdit,
+): PreferenceSendResult {
+  const outcome = localEditOutcome(key, edit);
+  if (outcome.kind === "refused") {
+    return { outcome: "refused", refusal: outcome.reason };
+  }
+  if (outcome.kind === "applied") {
+    window.localStorage.setItem(key, JSON.stringify(outcome.record));
+  }
+  return { outcome: outcome.kind };
+}
+
+/** Local Storage refused the write. */
+const STORAGE_UNAVAILABLE = "storage-unavailable";
+/** A save a clear or a reset of its record ended: not saved, and nothing failed. */
+export const LIFETIME_ENDED = "cleared";
 
 let backend: PreferenceBackend = localStorageBackend;
 /**
@@ -474,9 +668,21 @@ export function desktopWriteAdmission(): PreferenceAdmission | null {
 export function readDesktopWriteAdmission(): Promise<PreferenceAdmission | null> {
   return desktopBridge?.admission() ?? Promise.resolve(null);
 }
-/** The account backend of a window whose open failed; `null` otherwise. */
-let memoryAccount: MemoryAccountPreferences | null = null;
 const listeners = new Map<string, Set<(notice: PreferenceNotice) => void>>();
+const refusalListeners = new Map<
+  string,
+  Set<(operation: PreferenceOperation, reason: string) => void>
+>();
+
+function notifyRefusal(
+  key: string,
+  operation: PreferenceOperation,
+  reason: string,
+): void {
+  for (const listener of [...(refusalListeners.get(key) ?? [])]) {
+    listener(operation, reason);
+  }
+}
 const ledgerReadyListeners = new Set<() => void>();
 let storageEventsHeard = false;
 
@@ -534,15 +740,36 @@ export const preferenceStorage: PreferenceStorage = {
     requireRouted(time.key);
     backend.setClearTime(time);
   },
-  saveConfirmed: (key, value) => {
+  saveOperation: (key, version, operation) => {
     requireRouted(key);
-    return backend
-      .saveConfirmed(key, value)
-      .then((status) => status === "saved");
+    return backend.saveOperation(key, version, operation);
   },
-  saveConfirmedWithConflict: (key, value) => {
+  sendEdit: (key, edit) => {
     requireRouted(key);
-    return backend.saveConfirmed(key, value);
+    return backend.sendEdit(key, edit);
+  },
+  servedItem: (key) => {
+    requireRouted(key);
+    if (!backend.knows(key)) {
+      throw new Error(`the preference record is not known yet: ${key}`);
+    }
+    return backend.getItem(key);
+  },
+  whenServed: (key) => {
+    requireRouted(key);
+    return desktopPreferences?.whenServed(key) ?? Promise.resolve();
+  },
+  subscribeRefusals: (key, listener) => {
+    requireRouted(key);
+    let keyListeners = refusalListeners.get(key);
+    if (keyListeners === undefined) {
+      keyListeners = new Set();
+      refusalListeners.set(key, keyListeners);
+    }
+    keyListeners.add(listener);
+    return () => {
+      keyListeners.delete(listener);
+    };
   },
   subscribe: (key, listener) => {
     requireRouted(key);
@@ -969,21 +1196,90 @@ interface PreferenceCopy {
   readonly inFlight: Set<string>;
   /** The newest result heard while own writes were in flight. */
   held: PreferenceRecord | null;
+  /**
+   * Own edits main answered `held`, by request id: shown over every newer
+   * record until the notice naming their request says what main did.
+   */
+  readonly heldEdits: Map<string, PreferenceEdit>;
+}
+
+/** What a write's caller hears once main decides it. */
+type OutcomeListener = (result: PreferenceSendResult) => void;
+
+/** A sent write whose outcome main may name later. */
+interface OutcomeWaiter {
+  readonly key: string;
+  readonly copy: PreferenceCopy;
+  readonly edit: PreferenceEdit | undefined;
+  readonly listener: OutcomeListener | null;
+}
+
+/**
+ * The clear a held write began under: a revision this window read from main
+ * before the write, or, before any read answered, the number of clear
+ * notices heard so far.
+ */
+/** What a confirmed save was asked under: the clear notices and the key's resets heard. */
+interface ConfirmLifetime {
+  readonly notices: number;
+  readonly reset: number;
+}
+
+type ClearStamp =
+  | { readonly kind: "known"; readonly revision: number }
+  | { readonly kind: "unknown"; readonly notices: number };
+
+/** A device write made before the open attached, sent once it has. */
+interface HeldDeviceWrite {
+  stamp: ClearStamp;
+  readonly run: () => void;
+  readonly drop: () => void;
+}
+
+/** An account edit made before its records installed. */
+interface HeldAccountEdit {
+  readonly accountId: string | null;
+  /** The binding's write admission when made; `null` before its first. */
+  writeAdmissionId: number | null;
+  readonly clearRevision: number;
+  readonly run: () => void;
+  readonly drop: () => void;
+}
+
+const DROPPED: PreferenceSendResult = {
+  outcome: "refused",
+  refusal: "dropped",
+};
+
+const OPEN_RETRY_DELAYS_MS = ACCOUNT_LOAD_RETRY_DELAYS_MS;
+
+function retryDelay(attempt: number): number {
+  const last = OPEN_RETRY_DELAYS_MS.length - 1;
+  return OPEN_RETRY_DELAYS_MS[Math.min(attempt, last)] ?? 1_000;
 }
 
 /**
  * One window's copy of the main process's records.
  *
+ * Until the open answers, the window serves the defaults and its own edits
+ * and sends nothing: it never reads or writes Local Storage for a routed key
+ * meanwhile, and asks again on a backoff until main answers. Each held write
+ * carries the clear it began under and is sent once the open attaches,
+ * unless a clear heard since ended it.
+ *
  * Writes apply to the copy at once and are sent with a request id. While a
  * record has own writes in flight, results for it are held, newest wins, and
  * the held one applies when the last own write settles, so a window never
  * sees its own edit undone by an answer to an earlier one. A result no newer
- * than the copy (or than the snapshot) is ignored.
+ * than the copy (or than the snapshot) is ignored. An own edit main answered
+ * `held` stays shown over every newer record until main decides it.
  */
 class DesktopPreferences implements PreferenceBackend {
   private readonly bridge: DesktopPreferenceBridge;
-  private readonly snapshotRevision: number;
-  private latestClearRevision: number;
+  private attached = false;
+  private openAttempts = 0;
+  private snapshotRevision = 0;
+  private latestClearRevision = 0;
   private readonly copies = new Map<string, PreferenceCopy>();
   /**
    * Keys the snapshot left in Local Storage (a scan failed this launch): read
@@ -993,6 +1289,18 @@ class DesktopPreferences implements PreferenceBackend {
   private readonly localKeys = new Set<string>();
   /** A reset is being heard: writes made now are a store resetting itself. */
   private resetting = false;
+  /** Bumped per key at each reset: a confirmed operation from before it ends. */
+  private readonly resets = new Map<string, number>();
+  private startupScan: PreferenceImportReport = { kind: "failed" };
+  private heldDeviceWrites: HeldDeviceWrite[] = [];
+  private readonly earlyRetired: string[] = [];
+  /** The clear revision this window read from main; `null` before any read. */
+  private knownClear: number | null = null;
+  private clearNotices = 0;
+  private readonly confirmedChains = new Map<string, Promise<unknown>>();
+  /** Writes whose outcome a later record notice names. */
+  private readonly outcomeWaiters = new Map<string, OutcomeWaiter>();
+  private readonly servedWaiters: Array<() => void> = [];
   /** The newest admission the main process has told this window about. */
   private admission: PreferenceAdmission | null = null;
   private admissionReadUnavailable = false;
@@ -1000,6 +1308,8 @@ class DesktopPreferences implements PreferenceBackend {
   /** The account the auth store holds in this window. */
   private target: AccountPreferenceTarget | null = null;
   private owner = nextAccountCopiesOwner(null, null, null, null);
+  /** The last write admission this binding knew, kept while it is unknown. */
+  private lastWriteAdmission: number | null = null;
   /** Always the owner's admission and account, or `null`. */
   private installed: InstalledAccount | null = null;
   private writerAdmission: PreferenceAdmission | null = null;
@@ -1008,36 +1318,159 @@ class DesktopPreferences implements PreferenceBackend {
   private accountRetryTimer: number | null = null;
   private accountLoadRetries = 0;
   private accountLoadDelayed = false;
-  private pendingAccountEdits: Array<{
-    readonly clearRevision: number;
-    readonly run: () => void;
-  }> = [];
-  /** A failed read keeps edits until this write lifetime can install a record. */
-  private replayPendingAccountEdits = false;
+  private pendingAccountEdits: HeldAccountEdit[] = [];
   private clearRevision = 0;
-  private heldLedger: boolean;
+  private heldLedger = false;
 
-  constructor(
-    bridge: DesktopPreferenceBridge,
-    snapshot: PreferenceSnapshot,
-    private readonly startupScan: PreferenceImportReport,
-  ) {
+  constructor(bridge: DesktopPreferenceBridge) {
     this.bridge = bridge;
+  }
+
+  /**
+   * Ask main for the snapshot, scanning Local Storage afresh each time, and
+   * ask again on a backoff until it answers.
+   */
+  async open(): Promise<void> {
+    const importReport = scanLocalStorage();
+    let snapshot: PreferenceSnapshot;
+    try {
+      snapshot = await this.bridge.open({
+        requestId: newRequestId(),
+        importReport,
+      });
+    } catch (error) {
+      if (desktopBridge !== this.bridge) return;
+      if (this.openAttempts === 0) {
+        console.error(
+          "[preferences] could not open the desktop preferences; edits are held until it opens",
+          error,
+        );
+      }
+      const delay = retryDelay(this.openAttempts);
+      this.openAttempts += 1;
+      window.setTimeout(() => {
+        void this.open();
+      }, delay);
+      return;
+    }
+    if (desktopBridge !== this.bridge) return;
+    this.attach(snapshot, importReport);
+  }
+
+  private attach(
+    snapshot: PreferenceSnapshot,
+    importReport: PreferenceImportReport,
+  ): void {
+    const shown = new Map<string, string | null>();
+    for (const key of DEVICE_PREFERENCE_KEYS) {
+      shown.set(key, this.copies.get(key)?.value ?? null);
+      this.copies.delete(key);
+    }
+    this.installSnapshot(snapshot, importReport);
+    this.attached = true;
+    this.learnClearRevision(this.clearRevision);
+    for (const write of this.heldDeviceWrites.splice(0)) {
+      if (
+        write.stamp.kind === "known" &&
+        write.stamp.revision >= this.clearRevision
+      ) {
+        write.run();
+      } else {
+        write.drop();
+      }
+    }
+    this.receive({
+      kind: "retired",
+      keys: [...this.earlyRetired.splice(0), ...snapshot.retiredKeys],
+    });
+    this.heardReset(
+      DEVICE_PREFERENCE_KEYS.filter(
+        (key) => shown.get(key) !== null && this.getItem(key) === null,
+      ),
+    );
+    rehydrateRoutedStores();
+    this.releaseServedWaiters();
+    this.loadIfDue();
+    notifyAccountPlacement();
+  }
+
+  private installSnapshot(
+    snapshot: PreferenceSnapshot,
+    importReport: PreferenceImportReport,
+  ): void {
+    this.startupScan = importReport;
     this.snapshotRevision = snapshot.revision;
-    this.latestClearRevision = snapshot.revision;
-    this.clearRevision = snapshot.clearRevision ?? 0;
+    // A clear heard while the open was out is newer than every record the
+    // snapshot holds from before it.
+    const heardClear = this.latestClearRevision;
+    const clearedSinceSnapshot = heardClear > snapshot.revision;
+    this.latestClearRevision = Math.max(heardClear, snapshot.revision);
+    this.clearRevision = Math.max(
+      this.clearRevision,
+      snapshot.clearRevision ?? 0,
+    );
     this.heldLedger = snapshot.ledgerHeld ?? false;
     for (const key of snapshot.localStorageKeys) {
-      if (DEVICE_KEYS.has(key)) this.localKeys.add(key);
+      if (!DEVICE_KEYS.has(key)) continue;
+      // The clear retired every key, this window's Local Storage copies too.
+      if (clearedSinceSnapshot) removeFromLocalStorage(key);
+      else this.localKeys.add(key);
     }
     for (const key of DEVICE_PREFERENCE_KEYS) {
       const record = Object.hasOwn(snapshot.records, key)
         ? snapshot.records[key]
         : undefined;
       if (record !== undefined && !this.localKeys.has(key)) {
-        this.copies.set(key, newCopy(serialize(record.value), record.revision));
+        this.copies.set(
+          key,
+          clearedSinceSnapshot && record.revision <= heardClear
+            ? newCopy(null, heardClear)
+            : newCopy(serialize(record.value), record.revision),
+        );
       }
     }
+  }
+
+  /** A clear revision read from main: it stamps every write made before it. */
+  learnClearRevision(revision: number): void {
+    if (this.knownClear !== null) {
+      this.knownClear = Math.max(this.knownClear, revision);
+      return;
+    }
+    this.knownClear = revision;
+    for (const write of this.heldDeviceWrites) {
+      if (write.stamp.kind === "unknown") {
+        write.stamp = { kind: "known", revision };
+      }
+    }
+  }
+
+  private clearStamp(): ClearStamp {
+    return this.knownClear === null
+      ? { kind: "unknown", notices: this.clearNotices }
+      : { kind: "known", revision: this.knownClear };
+  }
+
+  private holdDeviceWrite(run: () => void, drop: () => void): void {
+    this.heldDeviceWrites.push({ stamp: this.clearStamp(), run, drop });
+  }
+
+  knows = (key: string): boolean =>
+    this.attached && (!this.heldLedger || this.localKeys.has(key));
+
+  whenServed(key: string): Promise<void> {
+    if (this.knows(key)) return Promise.resolve();
+    return new Promise((resolve) => {
+      const check = (): void => {
+        if (this.knows(key)) resolve();
+        else this.servedWaiters.push(check);
+      };
+      this.servedWaiters.push(check);
+    });
+  }
+
+  private releaseServedWaiters(): void {
+    for (const waiter of this.servedWaiters.splice(0)) waiter();
   }
 
   getItem = (key: string): string | null => {
@@ -1055,34 +1488,61 @@ class DesktopPreferences implements PreferenceBackend {
     if (parsed === null) {
       throw new Error(`preference record is not a JSON object: ${key}`);
     }
-    const copy = this.copyOf(key);
+    const listener = currentOutcome;
     let edit = projectedEdit(key, parsed);
     if (edit?.fields.length === 0 && edit.operation === undefined) {
       if (
         this.heldLedger ||
-        copy.value !== null ||
+        this.copyOf(key).value !== null ||
         !isFieldRecord(parsed.state)
       )
         return;
       edit = { ...edit, initialize: parsed.state };
     }
-    copy.value =
-      edit === undefined
-        ? value
-        : serialize(applyPreferenceEdit(asObject(parseCopy(copy)), edit));
-    this.send(key, copy, (requestId) =>
-      this.bridge
-        .setItem({
-          requestId,
-          id: deviceId(key),
-          admissionId: null,
-          value: parsed,
-          ...(edit === undefined ? {} : { edit }),
-          clearRevision: this.clearRevision,
-        })
-        .then((result) => result.record),
-    );
+    this.writeDevice(key, edit, parsed, listener);
   };
+
+  sendEdit = (
+    key: string,
+    edit: PreferenceEdit,
+  ): Promise<PreferenceSendResult> => {
+    if (this.localKeys.has(key))
+      return Promise.resolve(sendLocalEdit(key, edit));
+    return new Promise((resolve) => {
+      this.writeDevice(key, edit, null, resolve);
+    });
+  };
+
+  /** Apply to the copy now; send now, or once the open attaches. */
+  private writeDevice(
+    key: string,
+    edit: PreferenceEdit | undefined,
+    value: PreferenceRecordValue | null,
+    listener: OutcomeListener | null,
+  ): void {
+    const copy = this.copyOf(key);
+    copy.value = withEdit(copy.value, edit, value);
+    if (!this.attached) {
+      this.holdDeviceWrite(
+        () => {
+          this.writeDevice(key, edit, value, listener);
+        },
+        () => listener?.(DROPPED),
+      );
+      return;
+    }
+    const clearRevision = this.clearRevision;
+    this.sendWrite({ key, copy, edit, listener }, (requestId) =>
+      this.bridge.setItem({
+        requestId,
+        id: deviceId(key),
+        admissionId: null,
+        ...(edit === undefined && value !== null ? { value } : {}),
+        ...(edit === undefined ? {} : { edit }),
+        clearRevision,
+      }),
+    );
+  }
 
   removeItem = (key: string): void => {
     if (this.resetting) return;
@@ -1096,6 +1556,15 @@ class DesktopPreferences implements PreferenceBackend {
     removeFromLocalStorage(key);
     const copy = this.copyOf(key);
     copy.value = null;
+    if (!this.attached) {
+      this.holdDeviceWrite(
+        () => {
+          this.removeItem(key);
+        },
+        () => undefined,
+      );
+      return;
+    }
     this.send(key, copy, (requestId) =>
       this.bridge
         .removeItem({ requestId, id: deviceId(key) })
@@ -1112,6 +1581,15 @@ class DesktopPreferences implements PreferenceBackend {
     const copy = this.copyOf(mark.key);
     const next = withSeenMark(parseCopy(copy), mark);
     if (next !== null) copy.value = serialize(next);
+    if (!this.attached) {
+      this.holdDeviceWrite(
+        () => {
+          this.markSeen(mark);
+        },
+        () => undefined,
+      );
+      return;
+    }
     this.send(mark.key, copy, (requestId) =>
       this.bridge
         .markSeen({
@@ -1136,6 +1614,15 @@ class DesktopPreferences implements PreferenceBackend {
     const next = withClearTime(parseCopy(copy), time);
     if (next === null) return;
     copy.value = serialize(next);
+    if (!this.attached) {
+      this.holdDeviceWrite(
+        () => {
+          this.setClearTime(time);
+        },
+        () => undefined,
+      );
+      return;
+    }
     this.send(time.key, copy, (requestId) =>
       this.bridge
         .setClearTime({
@@ -1150,48 +1637,104 @@ class DesktopPreferences implements PreferenceBackend {
     );
   };
 
-  saveConfirmed = (
+  /** One key's confirmed operations apply in the order they were asked for. */
+  saveOperation = (
     key: string,
-    value: string,
-  ): Promise<ConfirmedSaveStatus> => {
-    if (this.resetting) return Promise.resolve("refused");
-    if (this.localKeys.has(key))
-      return localStorageBackend.saveConfirmed(key, value);
-    const parsed = parseRecordValue(value);
-    if (parsed === null) return Promise.resolve("refused");
-    const copy = this.copyOf(key);
-    const clearRevision = this.clearRevision;
-    const requestId = newRequestId();
-    copy.inFlight.add(requestId);
-    return this.bridge
-      .saveConfirmed({
-        requestId,
-        id: deviceId(key),
-        admissionId: null,
-        value: parsed,
-        baseRevision: copy.revision,
-      })
-      .then(
-        (result) => {
-          this.settle(key, copy, requestId, result.record);
-          // A save a later record superseded (another window's write, or a
-          // reset) is not what the record holds: answer as not saved.
-          const latest = Math.max(copy.revision, copy.held?.revision ?? 0);
-          if (result.saved && result.record.revision >= latest) return "saved";
-          if (result.revisionConflict && clearRevision === this.clearRevision)
-            return "conflict";
-          return "refused";
-        },
-        (error: unknown) => {
-          console.warn("[preferences] a confirmed save failed", {
-            key: storeLabel(key),
-            error,
-          });
-          this.settle(key, copy, requestId, null);
-          return "refused";
-        },
-      );
+    version: number,
+    operation: DevicePreferenceOperation,
+  ): Promise<SavedOperation> => {
+    // The save belongs to the lifetime it was asked under: a clear or reset
+    // heard while it waits behind an earlier save of the key ends it.
+    const asked: ConfirmLifetime = {
+      notices: this.clearNotices,
+      reset: this.resets.get(key) ?? 0,
+    };
+    const previous = this.confirmedChains.get(key) ?? Promise.resolve();
+    const saved = previous.then(() =>
+      this.confirm(key, version, operation, asked),
+    );
+    this.confirmedChains.set(key, saved);
+    return saved;
   };
+
+  private confirm(
+    key: string,
+    version: number,
+    operation: DevicePreferenceOperation,
+    asked: ConfirmLifetime,
+  ): Promise<SavedOperation> {
+    const lifetimeEnded = (): boolean =>
+      asked.notices !== this.clearNotices ||
+      asked.reset !== (this.resets.get(key) ?? 0);
+    if (this.resetting || lifetimeEnded()) {
+      return Promise.resolve({ saved: false, refusal: LIFETIME_ENDED });
+    }
+    if (this.localKeys.has(key)) {
+      return Promise.resolve(saveLocalOperation(key, version, operation));
+    }
+    return new Promise((resolve) => {
+      const ended = (): void => {
+        resolve({ saved: false, refusal: LIFETIME_ENDED });
+      };
+      const attempt = (tries: number): void => {
+        if (!this.attached) {
+          this.holdDeviceWrite(() => {
+            attempt(tries);
+          }, ended);
+          return;
+        }
+        const clearRevision = this.clearRevision;
+        // Held, failed or unanswered: nothing applied, so the same
+        // operation is asked again until a clear or reset ends it.
+        const retry = (): void => {
+          if (lifetimeEnded() || clearRevision !== this.clearRevision) {
+            ended();
+            return;
+          }
+          window.setTimeout(() => {
+            attempt(tries + 1);
+          }, retryDelay(tries));
+        };
+        const copy = this.copyOf(key);
+        const requestId = newRequestId();
+        copy.inFlight.add(requestId);
+        this.bridge
+          .saveConfirmed({
+            requestId,
+            id: deviceId(key),
+            admissionId: null,
+            operation,
+            version,
+            clearRevision,
+          })
+          .then(
+            (result) => {
+              this.settle(key, copy, requestId, result.record);
+              if (result.saved && clearRevision !== this.clearRevision) {
+                // Saved, then cleared: the record this window holds is not it.
+                ended();
+              } else if (result.saved) {
+                resolve({ saved: true });
+              } else if (result.refusal !== undefined) {
+                notifyRefusal(key, operation, result.refusal);
+                resolve({ saved: false, refusal: result.refusal });
+              } else {
+                retry();
+              }
+            },
+            (error: unknown) => {
+              console.warn("[preferences] a confirmed save failed", {
+                key: storeLabel(key),
+                error,
+              });
+              this.settle(key, copy, requestId, null);
+              retry();
+            },
+          );
+      };
+      attempt(0);
+    });
+  }
 
   servesFromLocalStorage = (key: string): boolean => this.localKeys.has(key);
 
@@ -1203,6 +1746,7 @@ class DesktopPreferences implements PreferenceBackend {
     if (!this.heldLedger) return;
     this.heldLedger = false;
     for (const listener of ledgerReadyListeners) listener();
+    this.releaseServedWaiters();
   }
 
   receive(change: PreferenceChange): void {
@@ -1211,6 +1755,11 @@ class DesktopPreferences implements PreferenceBackend {
         this.releaseLedger();
         return;
       case "retired":
+        // Heard before the snapshot: applied with the scan the open used.
+        if (!this.attached) {
+          this.earlyRetired.push(...change.keys);
+          return;
+        }
         // A key this window serves from Local Storage keeps its copy there.
         for (const key of change.keys) {
           if (
@@ -1226,6 +1775,7 @@ class DesktopPreferences implements PreferenceBackend {
         this.receiveCleared(change.revision);
         return;
       case "record":
+        this.decideHeldOutcome(change);
         if (change.id.accountId !== null) {
           this.receiveAccount(change, change.id.accountId);
         } else {
@@ -1241,6 +1791,19 @@ class DesktopPreferences implements PreferenceBackend {
     }
   }
 
+  /** The notice naming a held write's request says what main did with it. */
+  private decideHeldOutcome(
+    change: Extract<PreferenceChange, { kind: "record" }>,
+  ): void {
+    const { requestId, applied } = change;
+    if (requestId === null || applied === undefined) return;
+    const waiter = this.outcomeWaiters.get(requestId);
+    if (waiter === undefined) return;
+    this.outcomeWaiters.delete(requestId);
+    waiter.copy.heldEdits.delete(requestId);
+    this.reportOutcome(waiter.key, waiter.edit, applied, waiter.listener);
+  }
+
   /**
    * The clearing window hears its clear twice, from the answer and from the
    * broadcast, so a write applied or held between the two is newer than the
@@ -1253,9 +1816,20 @@ class DesktopPreferences implements PreferenceBackend {
     if (revision <= this.latestClearRevision) return;
     this.latestClearRevision = revision;
     this.clearRevision = revision;
-    this.pendingAccountEdits = this.pendingAccountEdits.filter(
-      (edit) => edit.clearRevision >= revision,
-    );
+    this.clearNotices += 1;
+    if (this.knownClear !== null) {
+      this.knownClear = Math.max(this.knownClear, revision);
+    } else {
+      this.knownClear = revision;
+    }
+    // Every held write from before this notice began under an earlier clear.
+    for (const write of this.heldDeviceWrites.splice(0)) write.drop();
+    this.pendingAccountEdits = this.pendingAccountEdits.filter((edit) => {
+      if (edit.clearRevision >= revision) return true;
+      edit.drop();
+      return false;
+    });
+    forgetRoutedBaselines();
     const advanced: string[] = [];
     for (const key of DEVICE_PREFERENCE_KEYS) {
       // The clear retired every key: one this window served from Local
@@ -1266,6 +1840,7 @@ class DesktopPreferences implements PreferenceBackend {
       if (copy.held !== null && copy.held.revision <= revision) {
         copy.held = null;
       }
+      this.dropHeldEdits(copy);
       if (revision > copy.revision) {
         copy.revision = revision;
         copy.value = null;
@@ -1276,10 +1851,20 @@ class DesktopPreferences implements PreferenceBackend {
     this.releaseLedger();
   }
 
+  private dropHeldEdits(copy: PreferenceCopy): void {
+    for (const requestId of copy.heldEdits.keys()) {
+      const waiter = this.outcomeWaiters.get(requestId);
+      this.outcomeWaiters.delete(requestId);
+      waiter?.listener?.(DROPPED);
+    }
+    copy.heldEdits.clear();
+  }
+
   private receiveRecord(
     id: PreferenceRecordId,
     record: PreferenceRecord,
   ): void {
+    if (!this.attached) return;
     if (record.revision <= this.snapshotRevision) return;
     const key = id.key;
     if (id.accountId !== null || !DEVICE_KEYS.has(key)) return;
@@ -1296,6 +1881,8 @@ class DesktopPreferences implements PreferenceBackend {
 
   /** Every store of `keys` resets; nothing it writes meanwhile is kept. */
   private heardReset(keys: readonly string[]): void {
+    for (const key of keys)
+      this.resets.set(key, (this.resets.get(key) ?? 0) + 1);
     const outer = this.resetting;
     this.resetting = true;
     try {
@@ -1319,6 +1906,11 @@ class DesktopPreferences implements PreferenceBackend {
     }
     this.admission = admission;
     this.reconcile();
+  }
+
+  /** An admission read's answer: main's clear revision as of the read. */
+  admissionAnswered(admission: PreferenceAdmission): void {
+    this.learnClearRevision(admission.clearRevision ?? 0);
   }
 
   admissionReadFailed(): void {
@@ -1373,7 +1965,10 @@ class DesktopPreferences implements PreferenceBackend {
     if (owner.accountId !== accountId || owner.admissionId !== admissionId) {
       if (owner.accountId !== null) {
         for (const key of ACCOUNT_PREFERENCE_KEYS) {
-          this.copies.delete(accountNameOf(key, owner.accountId).name);
+          const name = accountNameOf(key, owner.accountId).name;
+          const copy = this.copies.get(name);
+          if (copy !== undefined) this.dropHeldEdits(copy);
+          this.copies.delete(name);
         }
       }
       this.owner = nextAccountCopiesOwner(
@@ -1400,22 +1995,34 @@ class DesktopPreferences implements PreferenceBackend {
     notifyAccountPlacement();
   }
 
+  /**
+   * Held edits follow the binding. An edit goes only on a known different
+   * lifetime: another account, or a known write admission other than the one
+   * it was made under. An unknown admission keeps it, and an edit made before
+   * the binding knew any admission takes the first one it learns.
+   */
   private movePendingAccountEdits(previous: AccountCopiesOwner): void {
     const owner = this.owner;
-    if (previous.writeScope === owner.writeScope) return;
-    const attaches =
-      previous.accountId === owner.accountId &&
-      previous.awaitingFirstAdmission &&
-      owner.admissionId !== null;
-    this.pendingAccountEdits = attaches
-      ? this.pendingAccountEdits.filter(
-          (edit) => edit.clearRevision === this.writeClearRevision(),
-        )
-      : [];
-    this.replayPendingAccountEdits = attaches && this.admissionReadUnavailable;
+    if (previous.accountId !== owner.accountId) this.lastWriteAdmission = null;
+    const known = owner.writeAdmissionId;
+    if (known !== null) this.lastWriteAdmission = known;
+    this.pendingAccountEdits = this.pendingAccountEdits.filter((edit) => {
+      const keep =
+        edit.accountId === owner.accountId &&
+        (known === null ||
+          edit.writeAdmissionId === null ||
+          edit.writeAdmissionId === known);
+      if (!keep) {
+        edit.drop();
+        return false;
+      }
+      if (known !== null) edit.writeAdmissionId = known;
+      return true;
+    });
   }
 
   private loadIfDue(): void {
+    if (!this.attached) return;
     const target = this.target;
     const { accountId, admissionId } = this.owner;
     if (target === null || accountId === null || admissionId === null) return;
@@ -1458,12 +2065,8 @@ class DesktopPreferences implements PreferenceBackend {
           console.error("[preferences] could not load the account's records");
           const last = ACCOUNT_LOAD_RETRY_DELAYS_MS.length - 1;
           this.accountLoadDelayed = this.accountLoadRetries > last;
-          const delay =
-            ACCOUNT_LOAD_RETRY_DELAYS_MS[
-              Math.min(this.accountLoadRetries, last)
-            ] ?? 1_000;
+          const delay = retryDelay(this.accountLoadRetries);
           this.accountLoadRetries += 1;
-          this.replayPendingAccountEdits = true;
           this.accountRetryTimer = window.setTimeout(() => {
             this.accountRetryTimer = null;
             this.loadIfDue();
@@ -1475,7 +2078,9 @@ class DesktopPreferences implements PreferenceBackend {
 
   /**
    * Install the owner's records, however late: every key takes the saved
-   * record, replacing what the stores held in memory meanwhile.
+   * record, and every edit held for this binding is replayed over it, so an
+   * edit made while the load was out survives a healthy answer as it
+   * survives a failed one.
    */
   private install(
     load: AccountLoad,
@@ -1522,16 +2127,11 @@ class DesktopPreferences implements PreferenceBackend {
       }
     }
     for (const change of load.early) this.receive(change);
-    const replayPending =
-      result.held === true || this.replayPendingAccountEdits;
-    this.replayPendingAccountEdits = false;
     this.accountLoadRetries = 0;
     this.accountLoadDelayed = false;
-    const pending = this.pendingAccountEdits.splice(0);
-    if (replayPending) {
-      for (const edit of pending) {
-        if (edit.clearRevision === this.writeClearRevision()) edit.run();
-      }
+    for (const edit of this.pendingAccountEdits.splice(0)) {
+      if (edit.clearRevision === this.writeClearRevision()) edit.run();
+      else edit.drop();
     }
     notifyAccountListeners();
   }
@@ -1582,10 +2182,13 @@ class DesktopPreferences implements PreferenceBackend {
     return Math.max(this.clearRevision, this.admission?.clearRevision ?? 0);
   }
 
-  private holdAccountEdit(run: () => void): void {
+  private holdAccountEdit(run: () => void, drop: () => void): void {
     this.pendingAccountEdits.push({
+      accountId: this.owner.accountId,
+      writeAdmissionId: this.lastWriteAdmission,
       clearRevision: this.writeClearRevision(),
       run,
+      drop,
     });
   }
 
@@ -1593,6 +2196,7 @@ class DesktopPreferences implements PreferenceBackend {
     name: AccountName,
     value: string,
     queuedEdit: PreferenceEdit | undefined,
+    queuedListener: OutcomeListener | null,
   ): void {
     if (name.bucket === ANONYMOUS_BUCKET) {
       window.localStorage.setItem(name.name, value);
@@ -1603,31 +2207,38 @@ class DesktopPreferences implements PreferenceBackend {
     if (parsed === null) {
       throw new Error(`preference record is not a JSON object: ${name.key}`);
     }
+    const listener = queuedEdit === undefined ? currentOutcome : queuedListener;
     const edit = queuedEdit ?? projectedEdit(name.name, parsed);
     if (edit?.fields.length === 0 && edit.operation === undefined) return;
     const copy = this.copyOf(name.name);
-    copy.value =
-      edit === undefined
-        ? value
-        : serialize(
-            applyAccountPreferenceOperation(asObject(parseCopy(copy)), edit),
-          );
+    copy.value = withEdit(copy.value, edit, parsed);
     const admissionId = this.writableUnder(name);
     if (admissionId === null) {
-      this.holdAccountEdit(() => this.setAccountItem(name, value, edit));
+      if (edit === undefined) {
+        // A held edit is replayed over the installed record: a whole value
+        // would overwrite what other windows saved.
+        const message = `a held edit of ${name.key} carries no edit`;
+        if (strictFieldPolicies) throw new Error(message);
+        console.error(`[preferences] ${message}`);
+        return;
+      }
+      this.holdAccountEdit(
+        () => {
+          this.setAccountItem(name, value, edit, listener);
+        },
+        () => listener?.(DROPPED),
+      );
       return;
     }
-    this.send(name.name, copy, (requestId) =>
-      this.bridge
-        .setItem({
-          requestId,
-          id: accountIdOf(name),
-          admissionId,
-          value: parsed,
-          ...(edit === undefined ? {} : { edit }),
-          clearRevision: this.writeClearRevision(),
-        })
-        .then((result) => result.record),
+    const clearRevision = this.writeClearRevision();
+    this.sendWrite({ key: name.name, copy, edit, listener }, (requestId) =>
+      this.bridge.setItem({
+        requestId,
+        id: accountIdOf(name),
+        admissionId,
+        ...(edit === undefined ? { value: parsed } : { edit }),
+        clearRevision,
+      }),
     );
   }
 
@@ -1637,7 +2248,12 @@ class DesktopPreferences implements PreferenceBackend {
     if (name.bucket === ANONYMOUS_BUCKET) return;
     const admissionId = this.writableUnder(name);
     if (this.owner.accountId === name.bucket && admissionId === null) {
-      this.holdAccountEdit(() => this.removeAccountItem(name));
+      this.holdAccountEdit(
+        () => {
+          this.removeAccountItem(name);
+        },
+        () => undefined,
+      );
       return;
     }
     let copy: PreferenceCopy;
@@ -1669,7 +2285,12 @@ class DesktopPreferences implements PreferenceBackend {
     if (next !== null) copy.value = serialize(next);
     const admissionId = this.writableUnder(name);
     if (admissionId === null) {
-      this.holdAccountEdit(() => this.setAccountPins(name, pins));
+      this.holdAccountEdit(
+        () => {
+          this.setAccountPins(name, pins);
+        },
+        () => undefined,
+      );
       return;
     }
     this.send(name.name, copy, (requestId) =>
@@ -1705,6 +2326,62 @@ class DesktopPreferences implements PreferenceBackend {
       return;
     }
     this.applyIfNewer(name, copy, change.record);
+  }
+
+  /**
+   * Send a write whose answer may name its outcome. A `held` answer keeps the
+   * edit shown over newer records until the notice naming the request
+   * decides it.
+   */
+  private sendWrite(
+    write: OutcomeWaiter,
+    call: (requestId: string) => Promise<PreferenceWriteResult>,
+  ): void {
+    const { key, copy, edit, listener } = write;
+    this.send(key, copy, (requestId) =>
+      call(requestId).then(
+        (result) => {
+          if (result.outcome === "held") {
+            if (edit !== undefined) copy.heldEdits.set(requestId, edit);
+            this.outcomeWaiters.set(requestId, write);
+          } else {
+            this.reportOutcome(
+              key,
+              edit,
+              {
+                outcome: result.outcome ?? "applied",
+                ...(result.refusal === undefined
+                  ? {}
+                  : { refusal: result.refusal }),
+              },
+              listener,
+            );
+          }
+          return result.record;
+        },
+        (error: unknown) => {
+          // Main keeps a write it accepted and names its outcome later.
+          this.outcomeWaiters.set(requestId, write);
+          throw error;
+        },
+      ),
+    );
+  }
+
+  private reportOutcome(
+    key: string,
+    edit: PreferenceEdit | undefined,
+    result: PreferenceSendResult,
+    listener: OutcomeListener | null,
+  ): void {
+    if (result.outcome === "refused" && edit?.operation !== undefined) {
+      notifyRefusal(
+        DEVICE_KEYS.has(key) ? key : policyKey(key),
+        edit.operation,
+        result.refusal ?? "refused",
+      );
+    }
+    listener?.(result);
   }
 
   private send(
@@ -1762,7 +2439,10 @@ class DesktopPreferences implements PreferenceBackend {
     record: PreferenceRecord,
   ): void {
     copy.revision = record.revision;
-    const value = serialize(record.value);
+    let value = serialize(record.value);
+    for (const edit of copy.heldEdits.values()) {
+      value = withEdit(value, edit, null);
+    }
     if (value === copy.value) return;
     copy.value = value;
     // A copy dropped since (an account switch or sign-out) shows nothing.
@@ -1786,8 +2466,26 @@ class DesktopPreferences implements PreferenceBackend {
   }
 }
 
+/** `value` with `edit` applied by the shared rule, or the whole `whole` value. */
+function withEdit(
+  value: string | null,
+  edit: PreferenceEdit | undefined,
+  whole: PreferenceRecordValue | null,
+): string | null {
+  if (edit === undefined) return whole === null ? value : JSON.stringify(whole);
+  const current = value === null ? null : parseRecordValue(value);
+  const outcome = preferenceEditOutcome(current, edit);
+  return outcome.kind === "applied" ? JSON.stringify(outcome.record) : value;
+}
+
 function newCopy(value: string | null, revision: number): PreferenceCopy {
-  return { value, revision, inFlight: new Set(), held: null };
+  return {
+    value,
+    revision,
+    inFlight: new Set(),
+    held: null,
+    heldEdits: new Map(),
+  };
 }
 
 function hold(copy: PreferenceCopy, record: PreferenceRecord): void {
@@ -1856,76 +2554,40 @@ function removeFromLocalStorage(key: string): void {
  * Open this window's preferences before any store loads: scan the routed keys
  * in Local Storage, hand the scan to the main process, install the snapshot
  * it answers with, then delete from Local Storage the keys whose move is on
- * disk. If the main process cannot be reached, every routed key stays in
- * Local Storage for this launch.
+ * disk. If the main process cannot be reached, the window serves the defaults
+ * and its own edits, holds every write, and asks again (with a fresh scan)
+ * until it answers; it never falls back to Local Storage for a routed key.
  */
 export async function openDesktopPreferences(
   bridge: DesktopPreferenceBridge,
 ): Promise<void> {
   desktopBridge = bridge;
-  desktopPreferences = null;
   observedDesktopAdmission = null;
-  const importReport = scanLocalStorage();
-  // Changes heard before the snapshot is installed are replayed into it; the
-  // snapshot's revision drops the ones it already holds.
-  const early: PreferenceChange[] = [];
-  let receiveChange = (change: PreferenceChange): void => {
-    early.push(change);
-  };
-  bridge.onChange((change) => receiveChange(change));
-  let snapshot: PreferenceSnapshot;
-  try {
-    snapshot = await bridge.open({ requestId: newRequestId(), importReport });
-  } catch (error) {
-    // Account records live only in the main process on the desktop: without
-    // it they run in memory for this window, never from Local Storage, and
-    // follow its admissions like any window.
-    const opened = memoryAccountPreferences(bridge);
-    receiveChange = (change) => {
-      if (change.kind === "cleared") opened.hearClear(change.revision);
-    };
-    for (const change of early) receiveChange(change);
-    early.length = 0;
-    memoryAccount = opened;
-    accountBackend = opened.backend;
-    hearAdmissions(bridge, opened);
-    console.error(
-      "[preferences] could not open the desktop preferences; device preferences use Local Storage, account preferences stay in memory",
-      error,
-    );
-    return;
-  }
-  const opened = new DesktopPreferences(bridge, snapshot, importReport);
-  desktopPreferences = opened;
-  receiveChange = (change) => opened.receive(change);
-  for (const change of early) receiveChange(change);
-  early.length = 0;
-  backend = opened;
-  accountBackend = desktopAccountBackend(opened);
-  opened.receive({ kind: "retired", keys: snapshot.retiredKeys });
-  hearAdmissions(bridge, opened);
+  const preferences = new DesktopPreferences(bridge);
+  desktopPreferences = preferences;
+  bridge.onChange((change) => {
+    preferences.receive(change);
+  });
+  backend = preferences;
+  accountBackend = desktopAccountBackend(preferences);
+  hearAdmissions(bridge, preferences);
+  await preferences.open();
 }
 
 /**
  * Feed `listener` every admission the main process publishes, and the current
  * one. Asked after subscribing, so no admission falls between the two; the
- * listener ignores one no newer than an admission it has heard.
+ * listener ignores one no newer than an admission it has heard. The read is
+ * asked until it answers, even after a published admission: its answer is
+ * the clear revision a write made before it began under.
  */
 function hearAdmissions(
   bridge: DesktopPreferenceBridge,
-  listener: {
-    readonly hearAdmission: (admission: PreferenceAdmission) => void;
-    readonly admissionReadFailed?: () => void;
-  },
+  listener: DesktopPreferences,
 ): void {
-  let timer: number | null = null;
   let attempts = 0;
-  let heard = false;
   const hear = (admission: PreferenceAdmission): void => {
     if (desktopBridge !== bridge) return;
-    heard = true;
-    if (timer !== null) window.clearTimeout(timer);
-    timer = null;
     observeDesktopAdmission(admission);
     listener.hearAdmission(admission);
   };
@@ -1933,20 +2595,24 @@ function hearAdmissions(
     hear(admission);
   });
   const query = (): void => {
-    if (desktopBridge !== bridge || heard) return;
-    void bridge.admission().then(hear, () => {
-      if (desktopBridge !== bridge || heard) return;
-      if (attempts === 0) {
-        console.error("[preferences] could not read the account admission");
-        listener.admissionReadFailed?.();
-      }
-      const delay =
-        ACCOUNT_LOAD_RETRY_DELAYS_MS[
-          Math.min(attempts, ACCOUNT_LOAD_RETRY_DELAYS_MS.length - 1)
-        ];
-      attempts += 1;
-      timer = window.setTimeout(query, delay);
-    });
+    if (desktopBridge !== bridge) return;
+    void bridge.admission().then(
+      (admission) => {
+        if (desktopBridge !== bridge) return;
+        listener.admissionAnswered(admission);
+        hear(admission);
+      },
+      () => {
+        if (desktopBridge !== bridge) return;
+        if (attempts === 0) {
+          console.error("[preferences] could not read the account admission");
+          listener.admissionReadFailed();
+        }
+        const delay = retryDelay(attempts);
+        attempts += 1;
+        window.setTimeout(query, delay);
+      },
+    );
   };
   query();
 }
@@ -1957,7 +2623,7 @@ function desktopAccountBackend(
   return {
     getItem: (name) => preferences.getAccountItem(name),
     setItem: (name, value) => {
-      preferences.setAccountItem(name, value, undefined);
+      preferences.setAccountItem(name, value, undefined, null);
     },
     removeItem: (name) => {
       preferences.removeAccountItem(name);
@@ -1978,118 +2644,6 @@ function desktopAccountBackend(
     servedByMainProcess: true,
   };
 }
-
-/** The desktop account backend when the device open failed. */
-interface MemoryAccountPreferences {
-  readonly backend: AccountPreferenceBackend;
-  /** As `DesktopPreferences.hearAdmission`: each admission applies once. */
-  readonly hearAdmission: (admission: PreferenceAdmission) => void;
-  readonly hearClear: (revision: number) => void;
-}
-
-/**
- * The window's account's stores run in memory and never install. Like an
- * opened window's, what they hold goes, and the stores reset, whenever the
- * window's account or the admission both sides agree on changes; nothing is
- * persisted either way. A delete still removes the Local Storage copy and is
- * sent to the main process.
- */
-function memoryAccountPreferences(
-  bridge: DesktopPreferenceBridge,
-): MemoryAccountPreferences {
-  let target: AccountPreferenceTarget | null = null;
-  let admission: PreferenceAdmission | null = null;
-  let owner = nextAccountCopiesOwner(null, null, null, null);
-  let latestClearRevision = 0;
-  const values = new Map<string, string>();
-  const reconcile = (): void => {
-    const accountId = target?.accountId ?? null;
-    const admissionId =
-      accountId !== null &&
-      admission !== null &&
-      admission.accountId === accountId
-        ? admission.admissionId
-        : null;
-    if (owner.accountId === accountId && owner.admissionId === admissionId) {
-      return;
-    }
-    owner = nextAccountCopiesOwner(
-      owner,
-      accountId,
-      admissionId,
-      admissionId === null
-        ? null
-        : (admission?.writeAdmissionId ?? admissionId),
-    );
-    values.clear();
-    notifyAccountReset();
-    notifyAccountListeners();
-  };
-  const ownsName = (name: AccountName): boolean =>
-    owner.accountId !== null && name.bucket === owner.accountId;
-  const backend: AccountPreferenceBackend = {
-    getItem: (name) => {
-      if (name.bucket === ANONYMOUS_BUCKET) return readAnonymousBucket(name);
-      return ownsName(name) ? (values.get(name.name) ?? null) : null;
-    },
-    setItem: (name, value) => {
-      if (name.bucket === ANONYMOUS_BUCKET) {
-        window.localStorage.setItem(name.name, value);
-      } else if (ownsName(name)) {
-        values.set(name.name, value);
-      }
-    },
-    removeItem: (name) => {
-      removeFromLocalStorage(name.name);
-      if (name.bucket === ANONYMOUS_BUCKET) return;
-      values.delete(name.name);
-      bridge
-        .removeItem({ requestId: newRequestId(), id: accountIdOf(name) })
-        .catch(() => {
-          console.warn("[preferences] a write failed", { key: name.key });
-        });
-    },
-    setPins: (name, pins) => {
-      if (name.bucket === ANONYMOUS_BUCKET) {
-        localStorageAccountBackend.setPins(name, pins);
-        return;
-      }
-      if (!ownsName(name)) return;
-      const raw = values.get(name.name);
-      const current =
-        raw === undefined ? null : (parsePreferenceJson(raw) ?? null);
-      const next = withPins(current, pins);
-      if (next !== null) values.set(name.name, JSON.stringify(next));
-    },
-    bind: (next) => {
-      target = next;
-      reconcile();
-    },
-    boundTarget: () => target,
-    writeScope: (kind) =>
-      kind === "folder-seed" ? owner.folderSeedScope : owner.writeScope,
-    folderSeedClearRevision: () =>
-      Math.max(latestClearRevision, admission?.clearRevision ?? 0),
-    installedAccount: () => null,
-    placementReadyFor: () => true,
-    servedByMainProcess: true,
-  };
-  return {
-    backend,
-    hearClear: (revision) => {
-      latestClearRevision = Math.max(latestClearRevision, revision);
-    },
-    hearAdmission: (next) => {
-      if (admission !== null && next.admissionId <= admission.admissionId) {
-        return;
-      }
-      admission = next;
-      reconcile();
-    },
-  };
-}
-
-/** Move an account's old email-named bucket to its own in Local Storage, as before the move. */
 
 /** A record's name as logs may carry it: a per-account name without its account. */
 function storeLabel(name: string): string {
@@ -2170,12 +2724,13 @@ export async function clearDesktopPreferences(): Promise<void> {
   // The broadcasts say the same, but this window's copy must not wait on
   // them: the steps after this one run before they need arrive.
   // The clear's admission ends the account records either way.
-  if (backend instanceof DesktopPreferences) {
-    backend.receive({ kind: "cleared", requestId, revision: result.revision });
-    backend.hearAdmission(result.admission);
-  } else if (memoryAccount !== null) {
-    memoryAccount.hearClear(result.revision);
-    memoryAccount.hearAdmission(result.admission);
+  if (desktopPreferences !== null) {
+    desktopPreferences.receive({
+      kind: "cleared",
+      requestId,
+      revision: result.revision,
+    });
+    desktopPreferences.hearAdmission(result.admission);
   }
 }
 

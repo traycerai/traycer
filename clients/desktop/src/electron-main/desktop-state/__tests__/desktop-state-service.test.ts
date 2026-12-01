@@ -8,8 +8,11 @@ import type {
   DesktopStateRecordId,
   DesktopStateRecordValue,
   DesktopStateRoute,
+  DesktopStateSaveConfirmedRequest,
   JsonValue,
 } from "../../../ipc-contracts/desktop-state-types";
+import type { DevicePreferenceOperation } from "@traycer-clients/shared/device-preference-operations";
+import { preferenceEditOutcome } from "@/lib/persist/apply-preference-operation";
 import {
   DesktopStateService,
   nodeDesktopStateFs,
@@ -21,7 +24,7 @@ import {
 import { createFsActivity } from "./desktop-state-test-support";
 
 const START_MS = 1_735_689_600_000;
-const LAYOUT_KEY = "layout";
+const LAYOUT_KEY = "traycer-gui-app:command-palette";
 const SEEN_KEY = "team-host-disclosure-seen";
 const CLEARS_KEY = "local-snapshot-clears";
 const PINS_KEY = "surface-host-selection";
@@ -348,6 +351,46 @@ function accountHash(accountId: string): string {
     .update(accountId, "utf8")
     .digest("hex")
     .slice(0, 16);
+}
+
+/** A pin added to the command palette's record: an operation the confirmed lane carries. */
+function pinOf(item: string): DevicePreferenceOperation {
+  return { kind: "list-add", list: "palette-pins", item };
+}
+
+/** The record a pin of `item` leaves on `base`, as main applies it. */
+function pinnedOn(
+  base: DesktopStateRecordValue | null,
+  item: string,
+): DesktopStateRecordValue {
+  const outcome = preferenceEditOutcome(base, {
+    version: 1,
+    fields: [],
+    operation: pinOf(item),
+  });
+  if (outcome.kind !== "applied") throw new Error(`pin ${item} not applied`);
+  return outcome.record;
+}
+
+/** A confirmed save whose result is `expected`: the last pin it holds. */
+function confirmPin(
+  requestId: string,
+  expected: DesktopStateRecordValue,
+): DesktopStateSaveConfirmedRequest {
+  const state: unknown = expected.state;
+  const pins: unknown =
+    typeof state === "object" && state !== null && "pinnedIds" in state
+      ? state.pinnedIds
+      : undefined;
+  const item: unknown = Array.isArray(pins) ? pins.at(-1) : undefined;
+  if (typeof item !== "string") throw new Error("the record holds no pin");
+  return {
+    requestId,
+    id: layoutId,
+    operation: pinOf(item),
+    version: 1,
+    clearRevision: 0,
+  };
 }
 
 function themeRecord(theme: string): DesktopStateRecordValue {
@@ -953,10 +996,9 @@ describe("DesktopStateService", () => {
     expect(basename(`${stem}.json`).includes(accountId)).toBe(false);
   });
 
-  it("rejects saveConfirmed when the base revision is stale", async () => {
+  it("applies a confirmed save to the live record, whatever the window last read", async () => {
     const dir = requireDirectory();
     const current = themeRecord("current");
-    const rejected = themeRecord("rejected");
     const { clock, fs, service } = start(dir, new FsControl());
     await service.load();
     await scanEmpty(service);
@@ -972,25 +1014,24 @@ describe("DesktopStateService", () => {
     });
     await advanceSettled(clock, fs, 100);
 
-    const result = await service.saveConfirmed({
-      requestId: "stale",
-      id: layoutId,
-      value: rejected,
-      baseRevision: first.record.revision,
-    });
+    expect(first.record.revision).toBeLessThan(second.record.revision);
+    const confirmed = pinnedOn(current, "confirmed");
 
-    expect(result.saved).toBe(false);
-    expect(result.record).toEqual(second.record);
-    expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(
-      current,
+    const result = await service.saveConfirmed(
+      confirmPin("after-current", confirmed),
     );
-    expect(await directoryHasText(dir, "rejected")).toBe(false);
+
+    expect(result.saved).toBe(true);
+    expect(result.record.value).toEqual(confirmed);
+    expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(
+      confirmed,
+    );
   });
 
   it("rolls back a confirmed save before refusing and leaves nothing to retry", async () => {
     const dir = requireDirectory();
     const previous = themeRecord("served-before");
-    const confirmed = themeRecord("confirmed-never");
+    const confirmed = pinnedOn(previous, "confirmed-never");
     const control = new FsControl();
     const sync = failArmedSync(control, 1);
     const { clock, logger, fs, service } = start(dir, control);
@@ -1008,12 +1049,9 @@ describe("DesktopStateService", () => {
     const changes = listen(service);
     sync.arm();
 
-    const result = await service.saveConfirmed({
-      requestId: "uncertain-confirm",
-      id: layoutId,
-      value: confirmed,
-      baseRevision: written.record.revision,
-    });
+    const result = await service.saveConfirmed(
+      confirmPin("uncertain-confirm", confirmed),
+    );
 
     expect(result.saved).toBe(false);
     expect(result.record).toEqual(written.record);
@@ -1150,12 +1188,9 @@ describe("DesktopStateService", () => {
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
     expect(await directoryHasText(dir, HELD_IMPORT)).toBe(false);
     expect(fs.layoutRenames).toBe(1);
-    expect(await retiredKeys(dir)).toEqual([
-      LAYOUT_KEY,
-      CLEARS_KEY,
-      `${PINS_KEY}@*`,
-      SEEN_KEY,
-    ]);
+    expect(await retiredKeys(dir)).toEqual(
+      [LAYOUT_KEY, CLEARS_KEY, `${PINS_KEY}@*`, SEEN_KEY].sort(),
+    );
     await advanceSettled(clock, fs, 100);
     await advanceSettled(clock, fs, 1_000);
     await advanceSettled(clock, fs, 5_000);
@@ -1188,19 +1223,14 @@ describe("DesktopStateService", () => {
     const dir = requireDirectory();
     const control = new FsControl();
     const hold = holdFirstWrite(control, isLayoutTemp);
-    const confirmed = themeRecord("confirmed-a");
+    const confirmed = pinnedOn(null, "confirmed-a");
     const later = themeRecord("later-b");
     const { clock, fs, service } = start(dir, control);
     await service.load();
     await scanEmpty(service);
     const changes = listen(service);
 
-    const saving = service.saveConfirmed({
-      requestId: "confirm-a",
-      id: layoutId,
-      value: confirmed,
-      baseRevision: 0,
-    });
+    const saving = service.saveConfirmed(confirmPin("confirm-a", confirmed));
     const held = await hold.wait();
     const writtenPromise = service.setItem({
       requestId: "later-b",
@@ -1233,7 +1263,7 @@ describe("DesktopStateService", () => {
 
   it("does not retry or broadcast a saveConfirmed whose write fails before rename", async () => {
     const dir = requireDirectory();
-    const confirmed = themeRecord("confirmed-a");
+    const confirmed = pinnedOn(null, "confirmed-a");
     const control = new FsControl();
     control.writeFileError = (path) =>
       isLayoutTemp(path) ? errno("ENOSPC") : null;
@@ -1246,12 +1276,9 @@ describe("DesktopStateService", () => {
     });
     const changes = listen(service);
 
-    const result = await service.saveConfirmed({
-      requestId: "confirm-full",
-      id: layoutId,
-      value: confirmed,
-      baseRevision: before.records[LAYOUT_KEY].revision,
-    });
+    const result = await service.saveConfirmed(
+      confirmPin("confirm-full", confirmed),
+    );
 
     expect(result.saved).toBe(false);
     expect(result.record).toEqual(before.records[LAYOUT_KEY]);
@@ -1283,7 +1310,7 @@ describe("DesktopStateService", () => {
   it("lands an owed ordinary write on retry when a later saveConfirmed fails", async () => {
     const dir = requireDirectory();
     const ordinary = themeRecord("ordinary-owed");
-    const confirmed = themeRecord("confirmed-never");
+    const confirmed = pinnedOn(ordinary, "confirmed-never");
     const control = new FsControl();
     let layoutFailures = 0;
     control.writeFileError = (path) => {
@@ -1303,12 +1330,9 @@ describe("DesktopStateService", () => {
     await advanceForWarn(clock, fs, logger, 100);
     expect(fs.layoutWrites).toBe(1);
 
-    const result = await service.saveConfirmed({
-      requestId: "confirm-fail",
-      id: layoutId,
-      value: confirmed,
-      baseRevision: written.record.revision,
-    });
+    const result = await service.saveConfirmed(
+      confirmPin("confirm-fail", confirmed),
+    );
 
     expect(result.saved).toBe(false);
     expect(result.record.value).toEqual(ordinary);
@@ -1897,8 +1921,8 @@ describe("DesktopStateService", () => {
       await service.load();
       await scanEmpty(service);
       const previous = themeRecord("previous");
-      const proposed = themeRecord("proposed");
       const hasPrevious = phase !== "rollback-unlink";
+      const proposed = pinnedOn(hasPrevious ? previous : null, "proposed");
       let revision = 0;
       if (hasPrevious) {
         const before = await service.setItem({
@@ -1932,12 +1956,9 @@ describe("DesktopStateService", () => {
           ? errno("EIO")
           : null;
 
-      const result = await service.saveConfirmed({
-        requestId: "faulted-confirm",
-        id: layoutId,
-        value: proposed,
-        baseRevision: revision,
-      });
+      const result = await service.saveConfirmed(
+        confirmPin("faulted-confirm", proposed),
+      );
       const saved = phase === "rollback-rename" || phase === "rollback-unlink";
       const expected = saved ? proposed : previous;
       const fresh = start(dir, new FsControl());
@@ -1958,14 +1979,11 @@ describe("DesktopStateService", () => {
     const { service } = start(dir, control);
     await service.load();
     await scanEmpty(service);
-    const value = themeRecord("committed-without-cleanup");
+    const value = pinnedOn(null, "committed-without-cleanup");
     fault.arm();
-    const result = await service.saveConfirmed({
-      requestId: "committed-confirm",
-      id: layoutId,
-      value,
-      baseRevision: 0,
-    });
+    const result = await service.saveConfirmed(
+      confirmPin("committed-confirm", value),
+    );
 
     const fresh = start(dir, new FsControl());
     const opened = await fresh.service.open({
@@ -2213,13 +2231,10 @@ describe("DesktopStateService", () => {
       const device = current.records[LAYOUT_KEY];
       expect(device.value).toEqual(fault === "credentials" ? before : null);
       expect(await shownPins(blocked, "hold-account", accountId)).toBeNull();
-      const edited = themeRecord("picked-during-wal-fault");
-      const saved = await blocked.saveConfirmed({
-        requestId: "change-device-only",
-        id: layoutId,
-        baseRevision: device.revision,
-        value: edited,
-      });
+      const edited = pinnedOn(before, "picked-during-wal-fault");
+      const saved = await blocked.saveConfirmed(
+        confirmPin("change-device-only", edited),
+      );
       expect(saved.saved).toBe(fault === "credentials");
 
       const fresh = start(dir, new FsControl());
@@ -2403,19 +2418,14 @@ describe("DesktopStateService", () => {
     await service.load();
     await scanEmpty(service);
     const changes = listen(service);
-    const confirmed = themeRecord("confirmed-theme");
+    const confirmed = pinnedOn(null, "confirmed-theme");
     const ordinary = themeRecord("ordinary-seen");
     await service.setItem({
       requestId: "other-store",
       id: seenId,
       value: ordinary,
     });
-    const saving = service.saveConfirmed({
-      requestId: "confirm-held",
-      id: layoutId,
-      value: confirmed,
-      baseRevision: 0,
-    });
+    const saving = service.saveConfirmed(confirmPin("confirm-held", confirmed));
     const held = await hold.wait();
     const snapshot = await service.open({
       requestId: "open-during-confirm",
@@ -2668,7 +2678,7 @@ describe("DesktopStateService", () => {
   it("warns once per folder-sync failure streak, and a refused confirmed save does not say it will retry", async () => {
     const dir = requireDirectory();
     const ordinary = themeRecord("ordinary-sync");
-    const confirmed = themeRecord("confirmed-sync");
+    const confirmed = pinnedOn(ordinary, "confirmed-sync");
     const control = new FsControl();
     let phase: "streak" | "confirm" = "streak";
     let confirmSyncs = 0;
@@ -2702,12 +2712,9 @@ describe("DesktopStateService", () => {
 
     const changes = listen(service);
     phase = "confirm";
-    const result = await service.saveConfirmed({
-      requestId: "confirm-during-streak",
-      id: layoutId,
-      value: confirmed,
-      baseRevision: written.record.revision,
-    });
+    const result = await service.saveConfirmed(
+      confirmPin("confirm-during-streak", confirmed),
+    );
     expect(result.saved).toBe(false);
     expect(result.record.value).toEqual(ordinary);
     expect(changes.some((change) => carriesValue(change, confirmed))).toBe(
@@ -2763,11 +2770,10 @@ describe("DesktopStateService", () => {
       }),
     ).rejects.toThrow(/takes only a persist record/);
     await expect(
-      scanning.service.saveConfirmed({
+      scanning.service.setItem({
         requestId: "reject-missing-version",
         id: layoutId,
         value: { state: { theme: "no-version" } },
-        baseRevision: 0,
       }),
     ).rejects.toThrow(/takes only a persist record/);
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
@@ -2818,14 +2824,17 @@ describe("DesktopStateService", () => {
       scanned,
     );
 
-    const chosen = themeLibrary("dawn");
+    // A library the theme schema cannot read takes only the reset.
     const saved = await scanning.service.saveConfirmed({
       requestId: "save-theme-library",
       id: themeLibraryId,
-      value: chosen,
-      baseRevision: imported.records[THEME_LIBRARY_KEY].revision,
+      operation: { kind: "theme-reset" },
+      version: 0,
+      clearRevision: 0,
     });
     expect(saved.saved).toBe(true);
+    const chosen = saved.record.value;
+    expect(chosen).toMatchObject({ version: 2, themes: [] });
     expect((await readEnvelope(join(dir, "theme-library.json"))).body).toEqual(
       chosen,
     );
@@ -2955,7 +2964,7 @@ describe("DesktopStateService", () => {
   it("a refused confirmed save reports the live file and preserves an earlier batched edit", async () => {
     const dir = requireDirectory();
     const earlier = themeRecord("value-a");
-    const confirmed = themeRecord("value-b");
+    const confirmed = pinnedOn(earlier, "value-b");
     const control = new FsControl();
     const sync = failArmedSync(control, 1);
     const { service } = start(dir, control);
@@ -2969,12 +2978,9 @@ describe("DesktopStateService", () => {
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
     sync.arm();
 
-    const result = await service.saveConfirmed({
-      requestId: "uncertain-b",
-      id: layoutId,
-      value: confirmed,
-      baseRevision: written.record.revision,
-    });
+    const result = await service.saveConfirmed(
+      confirmPin("uncertain-b", confirmed),
+    );
     expect(result.saved).toBe(false);
     expect(result.record.value).toBeNull();
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
@@ -3039,8 +3045,8 @@ describe("DesktopStateService", () => {
 
   it("a listener that throws during a confirmed save leaves the next confirm working", async () => {
     const dir = requireDirectory();
-    const firstValue = themeRecord("first-confirm");
-    const secondValue = themeRecord("second-confirm");
+    const firstValue = pinnedOn(null, "first-confirm");
+    const secondValue = pinnedOn(firstValue, "second-confirm");
     const { logger, service } = start(dir, new FsControl());
     await service.load();
     await scanEmpty(service);
@@ -3048,12 +3054,9 @@ describe("DesktopStateService", () => {
       throw new Error("listener blew up");
     });
 
-    const firstPromise = service.saveConfirmed({
-      requestId: "confirm-throw",
-      id: layoutId,
-      value: firstValue,
-      baseRevision: 0,
-    });
+    const firstPromise = service.saveConfirmed(
+      confirmPin("confirm-throw", firstValue),
+    );
     await expect(firstPromise).resolves.toMatchObject({
       saved: true,
       record: { value: firstValue },
@@ -3067,12 +3070,9 @@ describe("DesktopStateService", () => {
       ),
     ).toBe(true);
 
-    const second = await service.saveConfirmed({
-      requestId: "confirm-next",
-      id: layoutId,
-      value: secondValue,
-      baseRevision: first.record.revision,
-    });
+    const second = await service.saveConfirmed(
+      confirmPin("confirm-next", secondValue),
+    );
     expect(second.saved).toBe(true);
     expect(second.record.revision).toBeGreaterThan(first.record.revision);
     expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(
@@ -3403,16 +3403,38 @@ describe("DesktopStateService", () => {
 
   it("a confirmed save can finish another record's queued cutoff", async () => {
     const dir = requireDirectory();
+    const bannerKey = "traycer-gui-app:host-update-banner";
+    const withBanner: readonly DesktopStateRoute[] = [
+      ...routes,
+      {
+        key: bannerKey,
+        file: "host-update-banner",
+        scope: "device",
+        record: "persist",
+        members: null,
+      },
+    ];
     const removed = themeRecord("removed-on-retry");
     const seeded = themeRecord("seeded-marked");
-    const confirmed = themeRecord("confirmed-other-route");
+    const dismissal: DevicePreferenceOperation = {
+      kind: "list-add",
+      list: "update-banner-dismissed",
+      item: "confirmed-other-route",
+    };
+    const applied = preferenceEditOutcome(seeded, {
+      version: 1,
+      fields: [],
+      operation: dismissal,
+    });
+    if (applied.kind !== "applied") throw new Error("dismissal not applied");
+    const confirmed = applied.record;
     await writeStore(dir, "layout", 1, removed);
-    await writeMarkedStore(dir, SEEN_KEY, 1, seeded);
+    await writeMarkedStore(dir, "host-update-banner", 1, seeded);
     const control = new FsControl();
     let failLedger = true;
     control.writeFileError = (path) =>
       failLedger && isStoreTemp(path, "import") ? errno("ENOSPC") : null;
-    const { clock, service } = start(dir, control);
+    const { clock, service } = startWithRoutes(dir, control, withBanner);
     await service.load();
 
     await expect(
@@ -3430,16 +3452,17 @@ describe("DesktopStateService", () => {
     expect(clock.now()).toBe(START_MS);
     const saved = await service.saveConfirmed({
       requestId: "confirm-other-route",
-      id: seenId,
-      value: confirmed,
-      baseRevision: 0,
+      id: { key: bannerKey, accountId: null },
+      operation: dismissal,
+      version: 1,
+      clearRevision: 0,
     });
     expect(saved.saved).toBe(true);
     expect(clock.now()).toBe(START_MS);
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
     expect(await retiredKeys(dir)).toContain(LAYOUT_KEY);
 
-    const restarted = start(dir, new FsControl());
+    const restarted = startWithRoutes(dir, new FsControl(), withBanner);
     await restarted.service.load();
     const snapshot = await restarted.service.open({
       requestId: "restart-after-remove-retry",
@@ -3450,7 +3473,7 @@ describe("DesktopStateService", () => {
       revision: 0,
     });
     expect(snapshot.retiredKeys).toContain(LAYOUT_KEY);
-    expect(snapshot.records[SEEN_KEY].value).toEqual(confirmed);
+    expect(snapshot.records[bannerKey].value).toEqual(confirmed);
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
     expect(await directoryHasText(dir, "removed-on-retry")).toBe(false);
   });
@@ -3559,7 +3582,7 @@ describe("DesktopStateService", () => {
 
   it("isDrained is true when idle, false while a write is held, and true again after it lands", async () => {
     const dir = requireDirectory();
-    const stored = themeRecord("drained-later");
+    const stored = pinnedOn(null, "drained-later");
     const control = new FsControl();
     const hold = holdFirstWrite(control, isLayoutTemp);
     const { service } = start(dir, control);
@@ -3567,12 +3590,7 @@ describe("DesktopStateService", () => {
     await scanEmpty(service);
     expect(service.isDrained()).toBe(true);
 
-    const saving = service.saveConfirmed({
-      requestId: "drain-held",
-      id: layoutId,
-      value: stored,
-      baseRevision: 0,
-    });
+    const saving = service.saveConfirmed(confirmPin("drain-held", stored));
     const held = await hold.wait();
     expect(service.isDrained()).toBe(false);
     held.finish(null);

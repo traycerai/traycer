@@ -110,7 +110,7 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
   device(
     "traycer-gui-app:composer-mirror-line-seen",
     "composer-mirror-line-seen",
-    null,
+    { kind: "seen", cap: SEEN_CAP },
   ),
   device(
     "traycer-gui-app:session-import-unseen",

@@ -9,6 +9,7 @@ import type {
   PreferenceRecordValue,
 } from "@/lib/persist/preference-storage";
 import type { DesktopStateChange } from "../../../ipc-contracts/desktop-state-types";
+import type { DevicePreferenceOperation } from "@traycer-clients/shared/device-preference-operations";
 import { parseJsonValue } from "../../../ipc-contracts/window-state-parsers";
 import type { JsonValue } from "../../../ipc-contracts/window-types";
 import { isRecord } from "../../browser-view/guards";
@@ -225,7 +226,7 @@ class LocalReads {
 }
 
 class HeldSave {
-  value: PreferenceRecordValue | null = null;
+  value: DevicePreferenceOperation | null = null;
   private armed = false;
   private resume: (() => void) | null = null;
 
@@ -235,7 +236,7 @@ class HeldSave {
     this.resume = null;
   }
 
-  hold(value: PreferenceRecordValue): Promise<void> {
+  hold(value: DevicePreferenceOperation): Promise<void> {
     if (!this.armed) return Promise.resolve();
     this.value = value;
     return new Promise((resolve) => {
@@ -256,19 +257,19 @@ function noHold(): Promise<void> {
   return Promise.resolve();
 }
 
-/** Holds every confirmed save until release, and keeps each body. */
+/** Holds every confirmed save until release, and keeps each operation. */
 class SaveQueue {
-  readonly bodies: PreferenceRecordValue[] = [];
+  readonly bodies: DevicePreferenceOperation[] = [];
   armed = false;
 
   arm(): void {
     this.armed = true;
   }
-  private held: PreferenceRecordValue | null = null;
+  private held: DevicePreferenceOperation | null = null;
   private readonly waiting: Array<() => void> = [];
   private readonly arrived: Array<() => void> = [];
 
-  hold(value: PreferenceRecordValue): Promise<void> {
+  hold(value: DevicePreferenceOperation): Promise<void> {
     if (!this.armed) return Promise.resolve();
     this.bodies.push(value);
     this.held = value;
@@ -293,7 +294,7 @@ class SaveQueue {
     for (const resume of pending) resume();
   }
 
-  async untilHeld(): Promise<PreferenceRecordValue> {
+  async untilHeld(): Promise<DevicePreferenceOperation> {
     if (this.held !== null) return this.held;
     await new Promise<void>((resolve) => {
       this.arrived.push(resolve);
@@ -385,7 +386,9 @@ function forwardChange(
 class ServiceBridge implements DesktopPreferenceBridge {
   constructor(
     private readonly service: DesktopStateService,
-    private readonly holdSave: (value: PreferenceRecordValue) => Promise<void>,
+    private readonly holdSave: (
+      operation: DevicePreferenceOperation,
+    ) => Promise<void>,
   ) {}
 
   open: DesktopPreferenceBridge["open"] = async (request) => {
@@ -415,7 +418,13 @@ class ServiceBridge implements DesktopPreferenceBridge {
         this.service.setItem({
           requestId: request.requestId,
           id: { key: request.id.key, accountId: request.id.accountId },
-          value: recordBody(request.value),
+          ...(request.value === undefined
+            ? {}
+            : { value: recordBody(request.value) }),
+          ...(request.edit === undefined ? {} : { edit: request.edit }),
+          ...(request.clearRevision === undefined
+            ? {}
+            : { clearRevision: request.clearRevision }),
         }),
       );
       return {
@@ -440,16 +449,19 @@ class ServiceBridge implements DesktopPreferenceBridge {
   };
 
   saveConfirmed: DesktopPreferenceBridge["saveConfirmed"] = async (request) => {
-    await this.holdSave(request.value);
+    await this.holdSave(request.operation);
     const result = await this.service.saveConfirmed({
       requestId: request.requestId,
       id: { key: request.id.key, accountId: request.id.accountId },
-      value: recordBody(request.value),
-      baseRevision: request.baseRevision,
+      operation: request.operation,
+      version: request.version,
+      clearRevision: request.clearRevision,
     });
     return {
       requestId: result.requestId,
       saved: result.saved,
+      ...(result.held === undefined ? {} : { held: result.held }),
+      ...(result.refusal === undefined ? {} : { refusal: result.refusal }),
       record: toPreferenceRecord(result.record),
     };
   };
@@ -548,7 +560,7 @@ function theme(id: string): ThemeDefinition {
   };
 }
 
-function libraryHasTheme(value: PreferenceRecordValue, id: string): boolean {
+function libraryHasTheme(value: unknown, id: string): boolean {
   return themeIds(value).includes(id);
 }
 
@@ -621,7 +633,7 @@ async function untilHydrated(hasHydrated: () => boolean): Promise<void> {
 
 async function openWindow(
   service: DesktopStateService,
-  holdSave: (value: PreferenceRecordValue) => Promise<void>,
+  holdSave: (operation: DevicePreferenceOperation) => Promise<void>,
 ): Promise<ServiceBridge> {
   const bridge = new ServiceBridge(service, holdSave);
   const preferences = await import("@/lib/persist/preference-storage");
@@ -751,8 +763,9 @@ describe("desktop preference reset", () => {
     await untilHeld(gate);
     const held = gate.value;
     if (held === null) throw new Error("no save is held");
+    // The save names only the theme it adds; main applies it to the live library.
+    expect(held.kind).toBe("theme-save");
     expect(libraryHasTheme(held, LATER_THEME)).toBe(true);
-    expect(libraryHasTheme(held, KEPT_THEME)).toBe(true);
 
     await service.clear({ requestId: "clear" });
     expect(themes.useThemeLibraryStore.getState().themes).toEqual([]);
@@ -859,11 +872,16 @@ describe("desktop preference reset", () => {
       queue.release();
       expect(await kept).toBe(true);
       const importBody = await queue.untilHeld();
-      expect(themeIds(importBody)).toEqual([KEPT_THEME, LATER_THEME]);
+      expect(importBody.kind).toBe("theme-install");
+      expect(themeIds(importBody)).toEqual([LATER_THEME]);
       queue.release();
       expect(await imported).toBe(true);
+      expect(themeIds(await fileBody(fs, "theme-library"))).toEqual([
+        KEPT_THEME,
+        LATER_THEME,
+      ]);
       const resetBody = await queue.untilHeld();
-      expect(requireThemes(resetBody)).toEqual([]);
+      expect(resetBody).toEqual({ kind: "theme-reset" });
       queue.release();
       expect(await reset).toBe(true);
       expect(requireThemes(await fileBody(fs, "theme-library"))).toEqual([]);

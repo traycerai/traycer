@@ -1,10 +1,27 @@
 import { persist, type PersistOptions } from "zustand/middleware";
 import type { StateCreator, StoreMutatorIdentifier } from "zustand/vanilla";
-import { withPreferenceBaseline } from "./preference-storage";
+import {
+  registerRoutedBaseline,
+  withPreferenceBaseline,
+} from "./preference-storage";
 
 type Mutators = [StoreMutatorIdentifier, unknown][];
 
-/** Carry the previous projected state along the synchronous persistence call. */
+/** Re-read a persisted store's record through zustand's own rehydrate. */
+function rehydrateStore(api: object): void {
+  const persistApi: unknown = Reflect.get(api, "persist");
+  if (typeof persistApi !== "object" || persistApi === null) return;
+  const rehydrate: unknown = Reflect.get(persistApi, "rehydrate");
+  if (typeof rehydrate !== "function") return;
+  const pending: unknown = Reflect.apply(rehydrate, persistApi, []);
+  if (pending instanceof Promise) pending.catch(() => undefined);
+}
+
+/**
+ * Carry the previous projected state along the synchronous persistence call.
+ * A heard clear forgets it, so a store that keeps its state through the
+ * clear puts every field again on its next write.
+ */
 export function persistRouted<
   T,
   Before extends Mutators = [],
@@ -25,6 +42,14 @@ export function persistRouted<
   const source: typeof initialize = (set, get, api) => {
     const state = initialize(set, get, api);
     project(state);
+    registerRoutedBaseline(options.name, {
+      forget: () => {
+        previous = undefined;
+      },
+      rehydrate: () => {
+        rehydrateStore(api);
+      },
+    });
     return state;
   };
   return persist(source, {

@@ -19,7 +19,7 @@ import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
 import {
   accountPreferenceStorage,
-  withAccountPreferenceOperation,
+  withPreferenceOperation,
 } from "@/lib/persist/preference-storage";
 import { migrateOnRead } from "@/lib/persist/migrate-on-read";
 import type { GuiHarnessId } from "@traycer/protocol/host";
@@ -128,7 +128,7 @@ export const useComposerHarnessMemoryStore =
           if (settings.model.length === 0) return;
           const modelKey = harnessModelKey(settings.harnessId, settings.model);
           const updatedAt = Date.now();
-          withAccountPreferenceOperation(
+          withPreferenceOperation(
             { kind: "harness-model", hostId, settings, updatedAt },
             () =>
               set((state) => {
@@ -177,7 +177,7 @@ export const useComposerHarnessMemoryStore =
           ) {
             return;
           }
-          withAccountPreferenceOperation(
+          withPreferenceOperation(
             { kind: "harness-profile", hostId, harnessId, profileId },
             () =>
               set({

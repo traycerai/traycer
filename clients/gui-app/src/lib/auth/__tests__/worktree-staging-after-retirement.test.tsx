@@ -230,12 +230,11 @@ describe("mounted landing worktree staging at account retirement", () => {
     const a2 = "account-a2-token";
     const admissionId = lane.admissions.current().admissionId;
     lane.hold.left = 1;
-    const blockingWrite = lane.bridge.saveConfirmed({
+    const blockingWrite = lane.bridge.setItem({
       requestId: "hold-a1-retirement",
       id: { key: shared.SURFACE, accountId: "user-1" },
       value: shared.surfacePick("last-a1-write"),
       admissionId,
-      baseRevision: lane.revision,
     });
     try {
       await vi.waitFor(() => expect(lane.hold.held).toBe(1));

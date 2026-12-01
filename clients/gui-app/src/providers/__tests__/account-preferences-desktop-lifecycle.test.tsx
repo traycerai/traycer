@@ -2989,6 +2989,75 @@ describe("account preferences on the desktop", () => {
     expect(modelOf(session)).toBe("model-after-admission");
     expect(callsFor(main.setItemCalls, ALICE_ID)).toEqual([]);
   });
+  it("an edit made while the first account load is out survives a healthy answer and a reopen", async () => {
+    vi.useFakeTimers();
+    const main = await DesktopStateTestMain.create();
+    durableMains.push(main);
+    await seedDurableAccount(main, ALICE_ID, "model-on-disk");
+    main.setSignedIn(ALICE_ID, ALICE_EMAIL);
+    main.bridge.holdNextLoad = true;
+    const session = await bootReal(
+      main,
+      { userId: ALICE_ID, email: ALICE_EMAIL },
+      false,
+    );
+    await main.bridge.waitForHeldLoadCount(1);
+    await advance(FALLBACK_WAIT_MS);
+    expect(markerShown()).toBe(true);
+
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-typed" }, 1);
+    const held = main.bridge.heldLoads.at(0);
+    if (held === undefined) throw new Error("no held load");
+    await act(async () => {
+      main.bridge.releaseLoad(held.requestId);
+      await microtasks();
+    });
+    await waitForInstalled(session, ALICE_ID);
+    await flush();
+
+    expect(modelOf(session)).toBe("model-typed");
+    await main.flush();
+    const reopened = await reopenedAccount(main, ALICE_ID);
+    expect(JSON.stringify(reopened?.records[RUN_KEY]?.value)).toContain(
+      "model-typed",
+    );
+  });
+
+  it("an edit held through a view refresh that keeps the write admission replays on the next install", async () => {
+    vi.useFakeTimers();
+    const main = await DesktopStateTestMain.create();
+    durableMains.push(main);
+    await seedDurableAccount(main, ALICE_ID, "model-on-disk");
+    main.setSignedIn(ALICE_ID, ALICE_EMAIL);
+    main.bridge.holdNextLoad = true;
+    const session = await bootReal(
+      main,
+      { userId: ALICE_ID, email: ALICE_EMAIL },
+      false,
+    );
+    await main.bridge.waitForHeldLoadCount(1);
+    await advance(FALLBACK_WAIT_MS);
+
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-typed" }, 1);
+    await act(async () => {
+      main.admissions.renewAccountView();
+      await microtasks();
+    });
+    await waitForInstalled(session, ALICE_ID);
+    await flush();
+
+    expect(modelOf(session)).toBe("model-typed");
+    await main.flush();
+    const reopened = await reopenedAccount(main, ALICE_ID);
+    expect(JSON.stringify(reopened?.records[RUN_KEY]?.value)).toContain(
+      "model-typed",
+    );
+  });
+
   it("retires a cold-start account after the gate timeout and a fresh sign-in sees defaults", async () => {
     vi.useFakeTimers();
     const main = await DesktopStateTestMain.create();

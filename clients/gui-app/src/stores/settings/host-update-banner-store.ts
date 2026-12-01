@@ -1,8 +1,17 @@
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
-import { preferenceStorage } from "@/lib/persist/preference-storage";
-import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import {
+  preferenceStorage,
+  withPreferenceOperation,
+} from "@/lib/persist/preference-storage";
+import {
+  basePersistOptions,
+  installCrossWindowRehydrate,
+  persistKey,
+  STORE_KEYS,
+} from "@/lib/persist";
+import { addToDeviceList } from "@/lib/persist/device-preference-lists";
 const HOST_UPDATE_BANNER_PERSIST_KEY = persistKey(STORE_KEYS.hostUpdateBanner);
 
 /**
@@ -22,17 +31,6 @@ export const HOST_UPDATE_BANNER_SNOOZE_MS = 24 * 60 * 60 * 1000;
  * record retained for days, is otherwise exactly what happens.
  */
 export const HOST_UPDATE_COMPLETE_ACKNOWLEDGE_MS = 8_000;
-
-/**
- * Most dismissed attempts remembered.
- *
- * Bounded because attempt ids are unbounded and this list is PERSISTED: an
- * unbounded set would grow once per update forever, in local storage, to answer
- * a question only the newest few attempts can ever ask. Dropping the oldest is
- * safe — an attempt old enough to fall off has long since been superseded on
- * the host, so it can no longer be the view the banner is rendering.
- */
-const MAX_REMEMBERED_DISMISSALS = 32;
 
 interface HostUpdateBannerState {
   /**
@@ -95,18 +93,29 @@ export const useHostUpdateBannerStore = create<HostUpdateBannerState>()(
         });
       },
       landingDismissedAttemptIds: [],
+      // Bounded (`update-banner-dismissed`), oldest out: attempt ids are
+      // unbounded, and an attempt old enough to fall off has long been
+      // superseded on the host.
       dismissLandingAttempt: (attemptId) => {
-        set((state) => {
-          if (state.landingDismissedAttemptIds.includes(attemptId)) {
-            return state;
-          }
-          return {
-            landingDismissedAttemptIds: [
-              ...state.landingDismissedAttemptIds,
-              attemptId,
-            ].slice(-MAX_REMEMBERED_DISMISSALS),
-          };
-        });
+        withPreferenceOperation(
+          {
+            kind: "list-add",
+            list: "update-banner-dismissed",
+            item: attemptId,
+          },
+          () => {
+            set((state) => {
+              const added = addToDeviceList(
+                state.landingDismissedAttemptIds,
+                attemptId,
+                "update-banner-dismissed",
+              );
+              return added.kind === "applied"
+                ? { landingDismissedAttemptIds: added.list }
+                : state;
+            });
+          },
+        );
       },
     }),
     {
@@ -118,6 +127,12 @@ export const useHostUpdateBannerStore = create<HostUpdateBannerState>()(
       }),
     },
   ),
+);
+
+// A dismissal in another window reaches this one's list.
+installCrossWindowRehydrate(
+  useHostUpdateBannerStore,
+  HOST_UPDATE_BANNER_PERSIST_KEY,
 );
 
 /**

@@ -16,6 +16,7 @@ import type {
   PreferenceRecordValue,
 } from "@/lib/persist/preference-storage";
 import type { DesktopStateChange } from "../../../ipc-contracts/desktop-state-types";
+import type { DevicePreferenceOperation } from "@traycer-clients/shared/device-preference-operations";
 import { parseJsonValue } from "../../../ipc-contracts/window-state-parsers";
 import type { JsonValue } from "../../../ipc-contracts/window-types";
 import { isRecord } from "../../browser-view/guards";
@@ -376,7 +377,7 @@ class LocalReads {
 }
 
 interface HeldSave {
-  readonly value: PreferenceRecordValue;
+  readonly operation: DevicePreferenceOperation;
   readonly resume: () => void;
 }
 
@@ -396,10 +397,10 @@ class SaveGate {
     });
   }
 
-  hold(value: PreferenceRecordValue): Promise<void> {
+  hold(operation: DevicePreferenceOperation): Promise<void> {
     if (!this.armed) return Promise.resolve();
     return new Promise((resolve) => {
-      this.waiting.push({ value, resume: resolve });
+      this.waiting.push({ operation, resume: resolve });
       if (this.waiting.length < 2 || this.opened === null) return;
       const open = this.opened;
       this.opened = null;
@@ -407,9 +408,10 @@ class SaveGate {
     });
   }
 
-  release(hasTheme: boolean, id: string): void {
+  /** Let the held save of `kind` through. */
+  release(kind: DevicePreferenceOperation["kind"]): void {
     const index = this.waiting.findIndex(
-      (item) => libraryHasTheme(item.value, id) === hasTheme,
+      (item) => item.operation.kind === kind,
     );
     if (index < 0) throw new Error("no held save matches");
     const removed = this.waiting.splice(index, 1);
@@ -418,18 +420,6 @@ class SaveGate {
     if (this.waiting.length === 0) this.armed = false;
     item.resume();
   }
-}
-
-function libraryHasTheme(value: PreferenceRecordValue, id: string): boolean {
-  const themes = value.themes;
-  if (!Array.isArray(themes)) return false;
-  for (const theme of themes) {
-    if (typeof theme !== "object" || theme === null || Array.isArray(theme)) {
-      continue;
-    }
-    if (theme.id === id) return true;
-  }
-  return false;
 }
 
 function isJsonObject(
@@ -558,7 +548,9 @@ class ServiceBridge implements DesktopPreferenceBridge {
         this.service.setItem({
           requestId: request.requestId,
           id: { key: request.id.key, accountId: request.id.accountId },
-          value: recordBody(request.value),
+          ...(request.value === undefined
+            ? {}
+            : { value: recordBody(request.value) }),
           ...(request.edit === undefined ? {} : { edit: request.edit }),
           ...(request.clearRevision === undefined
             ? {}
@@ -588,12 +580,13 @@ class ServiceBridge implements DesktopPreferenceBridge {
   };
 
   saveConfirmed: DesktopPreferenceBridge["saveConfirmed"] = async (request) => {
-    await this.gate.hold(request.value);
+    await this.gate.hold(request.operation);
     const result = await this.service.saveConfirmed({
       requestId: request.requestId,
       id: { key: request.id.key, accountId: request.id.accountId },
-      value: recordBody(request.value),
-      baseRevision: request.baseRevision,
+      operation: request.operation,
+      version: request.version,
+      clearRevision: request.clearRevision,
     });
     return {
       ...result,
@@ -1482,10 +1475,12 @@ describe("desktop preference import", () => {
       .getState()
       .setAppearancePreference({ contrast: 80 });
     await bothHeld;
-    gate.release(false, THEME_ID);
+    gate.release("theme-delete");
     expect(await deleted).toBe(true);
-    gate.release(true, THEME_ID);
-    expect(await appearance).toBe(false);
+    gate.release("theme-appearance");
+    // Main applies the appearance to the live library: the delete stays.
+    expect(await appearance).toBe(true);
+    expect(contrastOf(await fileBody(fs, "theme-library"))).toBe(80);
     expect(
       themesA.useThemeLibraryStore.getState().themes.map((item) => item.id),
     ).not.toContain(THEME_ID);
@@ -1713,12 +1708,12 @@ describe("desktop preference import", () => {
       ledgerUnreadable = false;
       clock.advance(1_000);
       await bothSaving;
-      gate.release(true, THEME_ID);
+      gate.release("theme-save");
       expect(await themeSave).toBe(true);
       if (scenario === "an accepted clear") {
         await service.clear({ requestId: "clear-during-contrast-recovery" });
       }
-      gate.release(false, THEME_ID);
+      gate.release("theme-appearance");
       expect(await contrast).toBe(scenario !== "an accepted clear");
       if (scenario === "an accepted clear") {
         for (const { useThemeLibraryStore } of [first, second]) {
@@ -1785,13 +1780,15 @@ describe("desktop preference import", () => {
     await openWindow(service, new SaveGate());
     const second =
       await import("@/stores/settings/feature-announcements-store");
-    expect(
-      first.useFeatureAnnouncementsStore.getState().claim("session-import"),
-    ).toBe(true);
+    // Main decides the claim, so it is answered once the record is readable.
+    const claimed = first.useFeatureAnnouncementsStore
+      .getState()
+      .claim("session-import");
     expect(second.useFeatureAnnouncementsStore.getState().consumed).toEqual({});
     fs.unreadableFile = null;
     clock.advance(1_000);
     await service.flush();
+    expect(await claimed).toBe(true);
     const expectConsumed = (
       consumed: Readonly<
         Partial<Record<"login-import" | "session-import", number>>
@@ -2206,9 +2203,10 @@ describe("desktop preference import", () => {
     const held = fs.holdNextWrite();
     const saving = service.saveConfirmed({
       requestId: "preceding-turn",
-      id: { key: LAYOUT_KEY, accountId: null },
-      value: { version: 1, state: { pins: [] } },
-      baseRevision: 0,
+      id: { key: deviceKey("command-palette"), accountId: null },
+      operation: { kind: "list-add", list: "palette-pins", item: "preceding" },
+      version: 1,
+      clearRevision: 0,
     });
     await held.started;
     const deadline = clock.whenScheduled(OPEN_IMPORT_WAIT_MS);

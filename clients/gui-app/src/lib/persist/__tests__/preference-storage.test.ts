@@ -12,6 +12,7 @@ import {
   type PreferenceRecordValue,
   type PreferenceSnapshot,
 } from "@/lib/persist/preference-storage";
+import { ScriptedPreferenceRecords } from "./scripted-preference-records";
 
 function deviceKey(leaf: string): string {
   const key = `traycer-gui-app:${leaf}`;
@@ -26,6 +27,7 @@ const HISTORY_KEY = deviceKey("history-search");
 const LAYOUT_KEY = deviceKey("layout");
 const LEFT_PANEL_KEY = deviceKey("left-panel");
 const SEEN_KEY = deviceKey("team-host-disclosure-seen");
+const PALETTE_KEY = deviceKey("command-palette");
 
 // The export declares no parameters. A member store calls it with the key and value.
 interface WholeRecordWrite {
@@ -82,7 +84,11 @@ class ScriptedBridge implements DesktopPreferenceBridge {
     Promise<{ readonly requestId: string; readonly record: PreferenceRecord }>
   >();
 
-  constructor(private readonly opened: PreferenceSnapshot) {}
+  private readonly records: ScriptedPreferenceRecords;
+
+  constructor(private readonly opened: PreferenceSnapshot) {
+    this.records = new ScriptedPreferenceRecords(opened);
+  }
 
   open: DesktopPreferenceBridge["open"] = () => Promise.resolve(this.opened);
 
@@ -100,7 +106,10 @@ class ScriptedBridge implements DesktopPreferenceBridge {
     if (this.delaySets) {
       this.pending.set(request.requestId, deliver);
     } else {
-      deliver({ value: request.value, revision: this.opened.revision + 1 });
+      deliver({
+        value: this.records.write(request),
+        revision: this.opened.revision + 1,
+      });
     }
     return returned;
   };
@@ -125,7 +134,10 @@ class ScriptedBridge implements DesktopPreferenceBridge {
     return Promise.resolve({
       requestId: request.requestId,
       saved: true,
-      record: { value: request.value, revision: this.opened.revision + 1 },
+      record: {
+        value: stateRecord("confirmed"),
+        revision: this.opened.revision + 1,
+      },
     });
   };
 
@@ -358,15 +370,16 @@ describe("preference storage ordering", () => {
       snapshotWithLocal(
         { [SETTINGS_KEY]: record(stateRecord("settings"), 5) },
         5,
-        [LAYOUT_KEY],
+        [LAYOUT_KEY, PALETTE_KEY],
       ),
     );
     await openDesktopPreferences(bridge);
     expect(preferenceStorage.servesFromLocalStorage(LAYOUT_KEY)).toBe(true);
-    const saved = await preferenceStorage.saveConfirmed(
-      LAYOUT_KEY,
-      JSON.stringify(stateRecord("saved")),
-    );
+    const saved = await preferenceStorage.saveOperation(PALETTE_KEY, 1, {
+      kind: "list-add",
+      list: "palette-pins",
+      item: "pinned-command",
+    });
     preferenceStorage.setItem(LAYOUT_KEY, JSON.stringify(stateRecord("item")));
     preferenceStorage.markSeen({
       key: LAYOUT_KEY,
@@ -382,7 +395,10 @@ describe("preference storage ordering", () => {
       clearedAt: 10,
     });
     preferenceStorage.removeItem(LAYOUT_KEY);
-    expect(saved).toBe(true);
+    expect(saved).toEqual({ saved: true });
+    expect(window.localStorage.getItem(PALETTE_KEY)).toContain(
+      "pinned-command",
+    );
     expect(bridge.setItems).toEqual([]);
     expect(bridge.saves).toEqual([]);
     expect(bridge.marks).toEqual([]);
@@ -525,14 +541,15 @@ describe("preference storage ordering", () => {
   it("serves a missing record from main when the snapshot did not leave it in local storage", async () => {
     const bridge = new ScriptedBridge(snapshotFor({}, 1));
     await openDesktopPreferences(bridge);
-    expect(preferenceStorage.servesFromLocalStorage(HISTORY_KEY)).toBe(false);
-    const saved = await preferenceStorage.saveConfirmed(
-      HISTORY_KEY,
-      JSON.stringify(stateRecord("sent")),
-    );
-    expect(saved).toBe(true);
-    expect(bridge.saves).toEqual([HISTORY_KEY]);
-    expect(preferenceStorage.getItem(HISTORY_KEY)).toContain("sent");
+    expect(preferenceStorage.servesFromLocalStorage(PALETTE_KEY)).toBe(false);
+    const saved = await preferenceStorage.saveOperation(PALETTE_KEY, 1, {
+      kind: "list-add",
+      list: "palette-pins",
+      item: "pinned-command",
+    });
+    expect(saved).toEqual({ saved: true });
+    expect(bridge.saves).toEqual([PALETTE_KEY]);
+    expect(preferenceStorage.getItem(PALETTE_KEY)).toContain("confirmed");
   });
 
   it("ignores a record for a key this window serves from local storage", async () => {

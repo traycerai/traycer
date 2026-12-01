@@ -80,6 +80,7 @@ vi.mock("@/lib/appearance/appearance-cache", () => ({
 
 import { clearAllPersistedStores } from "@/lib/persist/wipe";
 import { persistKey } from "@/lib/persist/keys";
+import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
 import { DEVICE_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
 import type {
   DesktopPreferenceBridge,
@@ -1114,6 +1115,13 @@ function ioError(code: string): NodeJS.ErrnoException {
   return error;
 }
 
+const DEV_ORIGIN = "http://localhost:5173";
+const DEV_ORIGIN_ADD = {
+  kind: "list-add",
+  list: "browser-dev-origins",
+  item: DEV_ORIGIN,
+} as const;
+
 function routedChoice(key: string): string {
   return JSON.stringify({ state: { key }, version: 0 });
 }
@@ -1462,11 +1470,11 @@ describe("clearAllPersistedStores — preference files", () => {
     // Open has to finish on the real reply. Only the confirmed save waits.
     bridgeB.holdReplies = true;
     expect(windowA.preferenceStorage).not.toBe(windowB.preferenceStorage);
-    const stored = routedChoice(SETTINGS_KEY);
     const parked = bridgeB.replyParked();
-    const pending = windowB.preferenceStorage.saveConfirmed(
+    const pending = windowB.preferenceStorage.saveOperation(
       SETTINGS_KEY,
-      stored,
+      CURRENT_PERSIST_VERSION,
+      DEV_ORIGIN_ADD,
     );
     await parked;
 
@@ -1475,14 +1483,13 @@ describe("clearAllPersistedStores — preference files", () => {
     bridgeB.releaseReplies();
     // Main saved the bytes. The window answers false: the clear is newer,
     // so those bytes are not the record it holds.
-    expect(await pending).toBe(false);
+    expect((await pending).saved).toBe(false);
     expect(bridgeB.confirmedSaves).toHaveLength(1);
     const answer = bridgeB.confirmedSaves[0];
     // The service committed B's record before the clear. The window still
     // shows defaults because that revision is older than the clear.
     expect(answer.saved).toBe(true);
-    expect(answer.record.value).not.toBeNull();
-    expect(JSON.stringify(answer.record.value)).toBe(stored);
+    expect(JSON.stringify(answer.record.value)).toContain(DEV_ORIGIN);
     expect(answer.record.revision).toBeLessThan(bridgeB.clearedEventRevision);
     expect(windowB.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
     expect(await routedFileNames(directory)).toEqual([]);
@@ -1759,23 +1766,20 @@ describe("clearAllPersistedStores — a write after the clear", () => {
     );
     bridge.holdCleared = true;
     await gui.clearAllPersistedStores({ hostClear: null });
-    const stored = JSON.stringify({
-      state: { marker: "after-clear" },
-      version: 3,
-    });
 
-    const saved = await gui.preferenceStorage.saveConfirmed(
+    const saved = await gui.preferenceStorage.saveOperation(
       SETTINGS_KEY,
-      stored,
+      CURRENT_PERSIST_VERSION,
+      DEV_ORIGIN_ADD,
     );
 
-    expect(saved).toBe(true);
+    expect(saved).toEqual({ saved: true });
     bridge.releaseCleared();
-    expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBe(stored);
+    expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toContain(DEV_ORIGIN);
     const onDisk = await readFile(
       join(directory, fileNameForKey(SETTINGS_KEY)),
       "utf8",
     );
-    expect(onDisk).toContain("after-clear");
+    expect(onDisk).toContain(DEV_ORIGIN);
   });
 });
