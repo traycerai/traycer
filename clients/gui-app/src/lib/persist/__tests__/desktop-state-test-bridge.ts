@@ -142,6 +142,8 @@ export class DesktopStateTestMain {
   private stopLandingLineage: (() => void) | null = null;
   private landingWindows: PerWindowState | null = null;
   private readonly windows = new Set<DesktopStateTestBridge>();
+  /** The windows main's registry holds; `closeWindow` takes one out. */
+  private readonly openWindowIds = new Set<string>();
   private readonly retirementFanOut = new Set<(accountId: string) => void>();
 
   private constructor(args: {
@@ -252,8 +254,15 @@ export class DesktopStateTestMain {
       true,
     );
     bridge.landingWindows = this.landingWindows;
+    bridge.openWindowIds = this.openWindowIds;
     this.windows.add(bridge);
+    this.openWindowIds.add(windowId);
     return bridge;
+  }
+
+  /** The window leaves main's registry; its saved landing snapshot stays. */
+  closeWindow(windowId: string): void {
+    this.openWindowIds.delete(windowId);
   }
 
   setSignedIn(accountId: string, email: string): void {
@@ -363,6 +372,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
   landingWindows: PerWindowState | null = null;
   /** The selection authority's snapshot as main reads it for that judgment. */
   selection: SelectionAuthoritySnapshot | null = null;
+  openWindowIds: ReadonlySet<string> = new Set();
   private readonly changeHandlers = new Set<
     (change: PreferenceChange) => void
   >();
@@ -404,6 +414,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
           landingStagingShownElsewhere(
             this.landingWindows,
             this.windowId,
+            (other) => this.openWindowIds.has(other),
             () => this.selection,
           ),
         )

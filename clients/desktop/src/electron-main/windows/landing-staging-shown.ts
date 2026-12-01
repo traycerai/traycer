@@ -44,24 +44,27 @@ function landingPlacement(
 }
 
 /**
- * Whether a window other than `windowId` still shows the landing draft
- * `slot` names on `slot`'s host.
+ * Whether an open window other than `windowId` still shows the landing draft
+ * `slot` names on `slot`'s host. A closed window's saved snapshot and a draft
+ * closed to History show nothing.
  */
 export function landingStagingShownElsewhere(
   windows: Pick<PerWindowState, "savedLandingSnapshots"> | null,
   windowId: string | null,
+  isOpen: (windowId: string) => boolean,
   selection: () => SelectionAuthoritySnapshot | null,
 ): (slot: string, pins: ReadonlyMap<string, string>) => boolean {
   return (slot, pins) => {
     const landing = landingSlot(slot);
     if (windows === null || landing === null) return false;
     for (const [other, snapshot] of windows.savedLandingSnapshots()) {
-      if (other === windowId) continue;
+      if (other === windowId || !isOpen(other)) continue;
       const draft = snapshot.landingDrafts.find(
         ({ id }) => id === landing.draftId,
       );
       if (
         draft !== undefined &&
+        draft.closed !== true &&
         landingPlacement(draft, pins.get(landingPinKey(other)), selection()) ===
           landing.hostId
       )

@@ -242,6 +242,7 @@ export function registerDesktopStateIpc(
       landingStagingShownElsewhere(
         windows ?? null,
         windowId,
+        (other) => bridge.windowRegistry.getRecordById(other) !== null,
         () => bridge.selectionSnapshot?.() ?? null,
       ),
     );

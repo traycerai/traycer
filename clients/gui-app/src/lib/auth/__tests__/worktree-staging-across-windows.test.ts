@@ -403,6 +403,7 @@ async function openStagingSend(
 
 interface SharedStagedDraft {
   readonly pair: shared.Pair;
+  readonly windows: PerWindowState;
   readonly pinned: StagingWindow;
   readonly following: StagingWindow;
   readonly slot: WorktreeStagingKey;
@@ -474,6 +475,7 @@ describe("worktree staging across windows on main's record", () => {
     const narrated: string[] = [];
     return {
       pair,
+      windows,
       pinned,
       following,
       slot,
@@ -534,6 +536,44 @@ describe("worktree staging across windows on main's record", () => {
     async () => {
       try {
         await expectReleased(await shareStagedDraft("host-named-elsewhere"));
+      } finally {
+        await closeWindows();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "lets go of the pick when the other window has closed that draft to History",
+    async () => {
+      try {
+        const draft = await shareStagedDraft(undefined);
+        await draft.windows.update("staging-pinned", {
+          landingDraftEdits: [
+            {
+              kind: "set",
+              draftId: "shared-draft",
+              ownershipEpoch: null,
+              clearRevision: 0,
+              fields: { closed: true },
+            },
+          ],
+        });
+        await expectReleased(draft);
+      } finally {
+        await closeWindows();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "lets go of the pick when the other window has closed, though its draft is saved",
+    async () => {
+      try {
+        const draft = await shareStagedDraft(undefined);
+        draft.pair.main.closeWindow("staging-pinned");
+        await expectReleased(draft);
       } finally {
         await closeWindows();
       }
