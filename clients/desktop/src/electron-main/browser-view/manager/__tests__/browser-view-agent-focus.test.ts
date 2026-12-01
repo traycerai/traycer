@@ -1343,6 +1343,10 @@ describe("BrowserViewAgentFocus", () => {
     await vi.waitFor(() => expect(h.injected).toEqual([true]));
 
     expect(h.personPressesAgentTile()).toBe(false);
+    expect(h.signals).toContainEqual({
+      kind: "personPress",
+      registrationId: "agent",
+    });
 
     h.releaseMouseAnswers();
     await pending;
@@ -2209,18 +2213,17 @@ describe("BrowserViewAgentFocus", () => {
         ),
       ).toBe(true);
     });
-    expect(h.signals.some((signal) => signal.kind === "personPress")).toBe(
-      false,
-    );
-
     const ownerKeys = h.keyCommands("owner").length;
     const appKeys = h.keyCommands("app").length;
     const agentKeys = h.keyCommands("agent").length;
     const hands = h.buttonlessCount();
-    h.focus.personHandsFocus(h.owner);
+    h.focus.report(WINDOW_ID, {
+      kind: "appFocusesTile",
+      registrationId: "owner",
+    });
 
-    expect(h.signals.filter((signal) => signal.kind === "personPress")).toEqual(
-      [{ kind: "personPress", registrationId: "owner" }],
+    expect(h.signals.some((signal) => signal.kind === "personPress")).toBe(
+      false,
     );
     // Chromium has not moved focus yet. The tile is already the owner, so
     // the next key stays there instead of being held for the previous one.
@@ -2261,6 +2264,9 @@ describe("BrowserViewAgentFocus", () => {
       kind: "appFocusesTile",
       registrationId: "agent",
     });
+    expect(h.signals.some((signal) => signal.kind === "personPress")).toBe(
+      false,
+    );
     h.focusTile("agent");
     h.focus.report(WINDOW_ID, {
       kind: "tileTookFocus",

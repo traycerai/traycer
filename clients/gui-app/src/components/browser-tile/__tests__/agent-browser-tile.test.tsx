@@ -496,14 +496,6 @@ function mountedGuestWebview(): HTMLElement {
   return webview;
 }
 
-function focusNamedField(label: string): HTMLInputElement {
-  const field = document.createElement("input");
-  field.setAttribute("aria-label", label);
-  document.body.appendChild(field);
-  field.focus();
-  return field;
-}
-
 describe("ElectronTabSurface", () => {
   beforeEach(() => {
     state.hostLabel = "Studio Mac";
@@ -995,137 +987,14 @@ describe("ElectronTabSurface", () => {
     },
   );
 
-  it("focuses the mounted guest only after personFocusesPage resolves", async () => {
+  it("hands the keyboard to the mounted guest at once", () => {
     mountGuestForTile();
     const webview = mountedGuestWebview();
-    let resolveControl: (() => void) | undefined;
-    const control: ElectronTabBinding["control"] = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          resolveControl = resolve;
-        }),
-    );
-    renderTile({
-      ...createBinding(() =>
-        Promise.resolve({ detach: () => Promise.resolve() }),
-      ),
-      control,
-    });
-    // Enter was pressed here. The guest is focused only while this element
-    // is still the one with the keys when main answers.
-    const address = focusNamedField("Browser address");
-    try {
-      expect(document.activeElement).toBe(address);
+    renderTile(createRecordingBinding());
 
-      callCapturedFocusPage();
+    callCapturedFocusPage();
 
-      expect(control).toHaveBeenCalledExactlyOnceWith({
-        kind: "personFocusesPage",
-      });
-      expect(document.activeElement).toBe(address);
-
-      const resolve = resolveControl;
-      if (resolve === undefined) {
-        throw new Error("expected the control promise to be pending");
-      }
-      await act(async () => {
-        resolve();
-        await Promise.resolve();
-      });
-      expect(document.activeElement).toBe(webview);
-    } finally {
-      address.remove();
-    }
-  });
-
-  it("keeps the field the person moved to while personFocusesPage was in flight", async () => {
-    mountGuestForTile();
-    mountedGuestWebview();
-    let resolveControl: (() => void) | undefined;
-    const control: ElectronTabBinding["control"] = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          resolveControl = resolve;
-        }),
-    );
-    renderTile({
-      ...createBinding(() =>
-        Promise.resolve({ detach: () => Promise.resolve() }),
-      ),
-      control,
-    });
-    const address = focusNamedField("Browser address");
-    const notes = document.createElement("input");
-    notes.setAttribute("aria-label", "Notes");
-    document.body.appendChild(notes);
-    try {
-      expect(document.activeElement).toBe(address);
-
-      callCapturedFocusPage();
-
-      expect(control).toHaveBeenCalledExactlyOnceWith({
-        kind: "personFocusesPage",
-      });
-      expect(document.activeElement).toBe(address);
-
-      notes.focus();
-      expect(document.activeElement).toBe(notes);
-
-      const resolve = resolveControl;
-      if (resolve === undefined) {
-        throw new Error("expected the control promise to be pending");
-      }
-      await act(async () => {
-        resolve();
-        await Promise.resolve();
-      });
-      expect(document.activeElement).toBe(notes);
-    } finally {
-      address.remove();
-      notes.remove();
-    }
-  });
-
-  it("does not focus the guest when personFocusesPage rejects", async () => {
-    mountGuestForTile();
-    const webview = mountedGuestWebview();
-    let rejectControl: ((error: Error) => void) | undefined;
-    const control: ElectronTabBinding["control"] = vi.fn(
-      () =>
-        new Promise<void>((_resolve, reject) => {
-          rejectControl = reject;
-        }),
-    );
-    renderTile({
-      ...createBinding(() =>
-        Promise.resolve({ detach: () => Promise.resolve() }),
-      ),
-      control,
-    });
-    const notes = focusNamedField("Notes");
-    try {
-      expect(document.activeElement).toBe(notes);
-
-      callCapturedFocusPage();
-
-      expect(control).toHaveBeenCalledExactlyOnceWith({
-        kind: "personFocusesPage",
-      });
-      expect(document.activeElement).toBe(notes);
-
-      const reject = rejectControl;
-      if (reject === undefined) {
-        throw new Error("expected the control promise to be pending");
-      }
-      await act(async () => {
-        reject(new Error("control failed"));
-        await Promise.resolve();
-      });
-      expect(document.activeElement).toBe(notes);
-      expect(document.activeElement).not.toBe(webview);
-    } finally {
-      notes.remove();
-    }
+    expect(document.activeElement).toBe(webview);
   });
 });
 

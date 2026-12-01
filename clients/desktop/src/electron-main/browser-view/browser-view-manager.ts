@@ -600,9 +600,6 @@ export class BrowserViewManager {
       case "openDevTools":
         this.openEntryDevTools(entry, windowId);
         return true;
-      case "personFocusesPage":
-        this.agentFocus.personHandsFocus(entry);
-        return true;
     }
   }
 
@@ -714,9 +711,6 @@ export class BrowserViewManager {
       switch (report.kind) {
         case "key":
           this.entryFactory.handleHeldKey(entry, report.input);
-          return;
-        case "handBack":
-          this.agentFocus.personHandsFocus(entry);
           return;
         case "focused":
         case "blurred":

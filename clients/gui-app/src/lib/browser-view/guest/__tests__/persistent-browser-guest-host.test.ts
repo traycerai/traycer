@@ -718,50 +718,15 @@ describe("a guest whose input is held", () => {
     }
   });
 
-  it("hands focus back to the guest, once main has recorded it as the person's", async () => {
+  it("focuses the guest synchronously when its held catcher still owns focus", () => {
     const { bridge, webview } = mountedGuest();
     webview.focus();
     hold(bridge, true);
-    const catcher = document.activeElement;
-    expect(catcher).not.toBe(webview);
+    expect(document.activeElement).not.toBe(webview);
 
     hold(bridge, false);
-    expect(inputReports(bridge)).toEqual([
-      { kind: "handBack", registrationId: REGISTRATION_A },
-    ]);
-    expect(document.activeElement).toBe(catcher);
-
-    await vi.waitFor(() => expect(document.activeElement).toBe(webview));
-  });
-
-  it("does not take focus from someone who went elsewhere before the hand-back", async () => {
-    const { bridge, webview } = mountedGuest();
-    const reported = Promise.withResolvers<void>();
-    vi.spyOn(bridge, "reportGuestHeldInput").mockReturnValue(reported.promise);
-    webview.focus();
-    hold(bridge, true);
-    hold(bridge, false);
-    const notes = focusNotesField();
-    try {
-      reported.resolve();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-
-      expect(document.activeElement).toBe(notes);
-    } finally {
-      notes.remove();
-    }
-  });
-
-  it("hands focus back when main does not answer", async () => {
-    const { bridge, webview } = mountedGuest();
-    webview.focus();
-    hold(bridge, true);
-    vi.spyOn(bridge, "reportGuestHeldInput").mockRejectedValue(
-      new Error("gone"),
-    );
-    hold(bridge, false);
-
-    await vi.waitFor(() => expect(document.activeElement).toBe(webview));
+    expect(inputReports(bridge)).toEqual([]);
+    expect(document.activeElement).toBe(webview);
   });
 
   it("gets the focus a menu puts back after the hold, as a held one keeps it", () => {

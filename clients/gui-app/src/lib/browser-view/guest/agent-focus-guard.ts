@@ -134,6 +134,11 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
    * take-back leaves that focus alone, and says so.
    */
   let appFocusedSinceLoss = false;
+  /**
+   * The tile element the person or app code last put focus in, until focus
+   * leaves it: a take-back leaves that focus alone too.
+   */
+  let chosenTile: Element | null = null;
   /** The take-back this page last took focus for, until it next loses the window's focus. */
   let tookBackFor: string | null = null;
   // Inside a bracket main may have a hand-back on its way that would land
@@ -162,6 +167,7 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
     tell({ kind: "appFocusesTile", registrationId });
     if (bracketOpenFor(registrationId)) personPressed.add(registrationId);
     setIntent(null);
+    chosenTile = element;
   };
   const restoreFocusMethods = wrapFocusMethods(
     () => restoring,
@@ -253,13 +259,15 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
   // Focus this page's frame: Chromium moves the window's focus back for that
   // report, sent ahead of the answer on the same channel, whatever the tile
   // holding it has. Blurring the agent's tile does it when no element should
-  // get it, or the element can't take it now. A tile the person pressed into
-  // is theirs, and is left alone, as is focus app code put here meanwhile.
-  // Held like a bracket until main ends it, once focus has gone on from here:
-  // app code hears only the net change.
+  // get it, or the element can't take it now. Focus the person or app code
+  // put here meanwhile, or in a tile, is theirs, and is left alone. Held like
+  // a bracket until main ends it, once focus has gone on from here: app code
+  // hears only the net change.
   const reclaim = (reclaimId: string): void => {
     brackets.set(reclaimId, null);
-    const appFocused = appFocusedSinceLoss;
+    const appFocused =
+      appFocusedSinceLoss ||
+      (chosenTile !== null && document.activeElement === chosenTile);
     if (appFocused) {
       tell({ kind: "reclaimed", reclaimId, appFocused });
       return;
@@ -341,6 +349,7 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
     }
     personPressed.delete(registrationId);
     setIntent(null);
+    chosenTile = document.activeElement;
   };
   const classify = (event: Event): void => {
     const target = event.target;
@@ -426,6 +435,7 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
       appFocusedSinceLoss = false;
       tookBackFor = null;
     }
+    if (event.type === "blur" && event.target === chosenTile) chosenTile = null;
     const announced = announcesPutBack(event);
     if (!restoring) classify(event);
     // Put back as page focus returns, and reported. Chromium announces the

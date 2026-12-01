@@ -510,20 +510,9 @@ function reportCatchersFocus(): void {
 }
 
 function handKeysBack(guest: GuestRecord): void {
-  const catcher = guest.keyCatcher;
-  if (catcher === null || document.activeElement !== catcher) return;
-  // Main records the move as the person's before it happens. It happens only
-  // if focus is still here then: someone who went elsewhere keeps their choice.
-  void running?.bridge
-    .reportGuestHeldInput({
-      kind: "handBack",
-      registrationId: guest.registrationId,
-    })
-    .catch(() => undefined)
-    .then(() => {
-      if (guest.inputHeld || document.activeElement !== catcher) return;
-      guest.webview.focus();
-    });
+  if (guest.keyCatcher === null || document.activeElement !== guest.keyCatcher)
+    return;
+  guest.webview.focus();
 }
 
 function reportHeldInput(report: BrowserViewGuestHeldInputReport): void {

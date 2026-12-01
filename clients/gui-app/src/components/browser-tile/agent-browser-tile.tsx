@@ -42,7 +42,6 @@ import { useBrowserAnnotationSession } from "@/hooks/browser/use-browser-annotat
 import { useElectronTabChrome } from "@/components/epic-canvas/renderers/use-electron-tile-chrome";
 import { isSameBrowserViewTile } from "@/lib/browser-view/tiles/browser-view-keys";
 import { focusBrowserGuest } from "@/lib/browser-view/guest/persistent-browser-guest-host";
-import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { resolveTileOverlay } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
 import type { TileOverlaySurface } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
 import type {
@@ -514,19 +513,8 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     canGoForward,
     zoomPercent,
     onAttemptedUrl: latchAttemptedUrl,
-    // Main records the hand-off as the person's before focus moves, so its
-    // agent-focus guard does not read the move as stray. Focus moves only if
-    // it is still where Enter was pressed: someone who went elsewhere while
-    // main answered keeps their choice.
     focusPage: () => {
-      const control = props.binding.control;
-      const handedFrom = document.activeElement;
-      void control({ kind: "personFocusesPage" })
-        .then(() => {
-          if (document.activeElement !== handedFrom) return;
-          focusBrowserGuest(registrationId);
-        })
-        .catch(ignoreError);
+      focusBrowserGuest(registrationId);
     },
   });
 

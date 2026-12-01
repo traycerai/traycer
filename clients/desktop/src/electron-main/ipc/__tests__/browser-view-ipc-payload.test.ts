@@ -4,25 +4,6 @@ import {
   parseReservedChords,
 } from "../browser-view-ipc-payload";
 
-/**
- * The guest-focused input policy arrives from the renderer, which may be newer
- * than this build. One unrecognized row must cost that row and nothing else -
- * dropping the array would leave every reserved chord unclaimed, so Cmd+W
- * would silently reach the page instead of the browser tab.
- */
-describe("browserViewIpcPayload.electronTabControl", () => {
-  it("accepts personFocusesPage", () => {
-    const parsed = browserViewIpcPayload.electronTabControl.safeParse({
-      hostId: "host-1",
-      sessionId: "session-1",
-      tabId: "tab-1",
-      registrationId: "registration-1",
-      action: { kind: "personFocusesPage" },
-    });
-    expect(parsed.success).toBe(true);
-  });
-});
-
 describe("parseReservedChords", () => {
   it("keeps the rows it understands when one is from a newer renderer", () => {
     const parsed = parseReservedChords({

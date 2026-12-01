@@ -644,6 +644,13 @@ export class BrowserViewAgentFocus {
       return this.deliverOwnPress(window, entry.webContents);
     }
     if (window.agentPressIn === entry) return false;
+    // Sent ahead of the move it explains, on the channel the move uses.
+    if ((this.tabs.get(entry)?.inFlight ?? 0) > 0) {
+      this.signal(window, {
+        kind: "personPress",
+        registrationId: entry.identity.registrationId,
+      });
+    }
     this.takeForPerson(window, entry);
     return false;
   }
@@ -662,18 +669,10 @@ export class BrowserViewAgentFocus {
   }
 
   /**
-   * The person handed this tile the keyboard without pressing it: Enter in
-   * its address bar. Recorded as their press is, ahead of the caller's move,
-   * so an agent input in flight does not read the move as stray and take
-   * focus back from the page they just chose.
+   * The person's focus move into `entry`, about to happen: their press, or
+   * app code's focus there, which an agent input in flight must not read as
+   * stray and take back.
    */
-  personHandsFocus(entry: BrowserViewEntry): void {
-    const window = this.windows.get(entry.identity.lifecycleWindowId);
-    if (window === undefined) return;
-    this.takeForPerson(window, entry);
-  }
-
-  /** The person's focus move into `entry`, about to happen. */
   private takeForPerson(window: WindowFocus, entry: BrowserViewEntry): void {
     window.owner = entry;
     window.personTook = entry;
@@ -688,14 +687,6 @@ export class BrowserViewAgentFocus {
       (window.inputs > 0 || window.reclaim !== null) && !isAgentTab(entry)
         ? this.holdOwner(entry)
         : Promise.resolve();
-    // Sent ahead of the move it explains, on the channel the move uses.
-    const tab = this.tabs.get(entry);
-    if (tab !== undefined && tab.inFlight > 0) {
-      this.signal(window, {
-        kind: "personPress",
-        registrationId: entry.identity.registrationId,
-      });
-    }
     this.syncThenReleaseIfIdle(window, held);
   }
 
@@ -1693,9 +1684,9 @@ export class BrowserViewAgentFocus {
   }
 
   /**
-   * App code put focus on the app page while a take-back was on its way, so
-   * the page took nothing back: the focus is the app's, unless the person
-   * has pressed elsewhere since, which moved it on.
+   * The person or app code put focus on the app page, or in a tile, while a
+   * take-back was on its way, so the page took nothing back: the focus is
+   * theirs, unless the person has pressed elsewhere since, which moved it on.
    */
   private afterAppFocused(window: WindowFocus): HandBack {
     if (!this.readsFocusAt(window, "app")) return SETTLED;
