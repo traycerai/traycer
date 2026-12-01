@@ -131,6 +131,8 @@ interface HeldDialog {
    * closed through Electron's own `-cancel-dialogs` path.
    */
   electronPresented: boolean;
+  /** The host of the current engagement was told of it. */
+  announced: boolean;
   /** Failed presentations so far, which paces the next retry. */
   failures: number;
   /** The verdict timeout while awaiting an owner, else a pending retry. */
@@ -242,11 +244,16 @@ export class NativeDialogRelay {
   }
 
   /**
-   * False while a box shown before the relay engaged is still up: the page
-   * waits on a dialog the host was never told of.
+   * False while the page waits on a dialog the host was never told of: a box
+   * Electron shows for it, or an alert or confirm held from before the relay
+   * engaged.
    */
   get ownsOpenDialogs(): boolean {
-    return this.passedThrough.size === 0;
+    if (this.passedThrough.size > 0) return false;
+    for (const held of this.held.values()) {
+      if (!held.announced) return false;
+    }
+    return true;
   }
 
   /** Answers whether the relay stands in for Electron's listener. */
@@ -281,7 +288,8 @@ export class NativeDialogRelay {
     this.engaged = this.install();
     if (!this.engaged) return false;
     for (const held of Array.from(this.held.values())) {
-      if (held.dialog.type === "prompt") this.port.opened(held.dialog);
+      held.announced = held.dialog.type === "prompt";
+      if (held.announced) this.port.opened(held.dialog);
     }
     return true;
   }
@@ -378,6 +386,7 @@ export class NativeDialogRelay {
       answer,
       stage: "awaiting-owner",
       electronPresented: false,
+      announced: this.engaged,
       failures: 0,
       timer: null,
       presentation: null,

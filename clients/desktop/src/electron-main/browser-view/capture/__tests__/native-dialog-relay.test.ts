@@ -856,9 +856,29 @@ describe("NativeDialogRelay", () => {
     expect(h.relay.answer(dialogId, true, null)).toBe(true);
     expect(fallbackAnswers).toEqual([[true, ""]]);
     expect(laterAnswers).toEqual([]);
+
+    h.relay.engage();
+    expect(h.opened).toHaveLength(1);
+    expect(h.relay.ownsOpenDialogs).toBe(false);
+
     h.presentations[1]?.resolve(true);
     await h.presentations[1]?.promise;
     expect(laterAnswers).toEqual([[true, ""]]);
+    expect(h.relay.ownsOpenDialogs).toBe(true);
+  });
+
+  it("does not own a system box the desktop still shows from an earlier capture", () => {
+    const h = setup(1);
+    h.relay.engage();
+    emitDialog(h, "alert", "Shown on the desktop", undefined);
+    const dialogId = h.opened[0]?.dialogId ?? "";
+    h.relay.setOwner(dialogId, "desktop");
+    h.relay.disengage();
+
+    h.relay.engage();
+
+    expect(h.opened).toHaveLength(1);
+    expect(h.relay.ownsOpenDialogs).toBe(false);
   });
 
   it("hands a failed desktop presentation to Electron with its original info and waits for the callback", async () => {
