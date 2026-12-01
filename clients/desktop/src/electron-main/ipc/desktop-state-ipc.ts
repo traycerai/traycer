@@ -32,7 +32,11 @@ import { describeLogError, log } from "../app/logger";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import type { DesktopAuthSession } from "../auth/desktop-auth-session";
-import type { FileTokenStore } from "../auth/file-token-store";
+import type {
+  CurrentCredentialRetirement,
+  FileTokenStore,
+} from "../auth/file-token-store";
+import type { RendererAccountRetirementStatus } from "@traycer-clients/shared/auth/account-retirement";
 
 /** The main-process services used by the desktop state invokes. */
 export interface DesktopStateIpcBridge {
@@ -46,7 +50,10 @@ export interface DesktopStateIpcBridge {
   readonly authTokenStore?: Partial<
     Pick<
       FileTokenStore,
-      "onCredentialRemoved" | "onCredentialAbsent" | "onAccountRetirements"
+      | "onCredentialRemoved"
+      | "onCredentialAbsent"
+      | "onAccountRetirements"
+      | "currentCredentialRetirement"
     >
   >;
   readonly disposeFns: Array<() => void>;
@@ -67,6 +74,34 @@ export interface DesktopStateIpcBridge {
     channel: string,
     payload: unknown,
   ): boolean;
+}
+
+/**
+ * Each receipt says whether its account signed in again after it, judged from
+ * one read of the credentials file and its WAL. `null` while either cannot be
+ * read, so the renderer retries rather than retire a returned account's data.
+ */
+async function readRendererRetirements(
+  service: DesktopStateService,
+  tokenStore: DesktopStateIpcBridge["authTokenStore"],
+): Promise<readonly RendererAccountRetirementStatus[] | null> {
+  const statuses = await service.rendererAccountRetirements();
+  if (statuses === null) return null;
+  let current: CurrentCredentialRetirement | null = null;
+  if (tokenStore?.currentCredentialRetirement !== undefined) {
+    try {
+      current = await tokenStore.currentCredentialRetirement();
+    } catch {
+      return null;
+    }
+  }
+  return statuses.map((status) => ({
+    ...status,
+    returned:
+      current !== null &&
+      current.accountHash === status.accountHash &&
+      current.receiptId === status.id,
+  }));
 }
 
 const MAX_ID_LENGTH = 512;
@@ -254,7 +289,7 @@ export function registerDesktopStateIpc(
     accounts.current(),
   );
   bridge.handleInvoke(RunnerHostInvoke.authSessionReadAccountRetirements, () =>
-    service.rendererAccountRetirements(),
+    readRendererRetirements(service, bridge.authTokenStore),
   );
   bridge.handleInvoke(
     RunnerHostInvoke.authSessionAcknowledgeAccountRetirements,

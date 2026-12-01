@@ -179,14 +179,20 @@ beforeEach(() => {
   mintAuthorizations = [];
   vi.stubGlobal("fetch", answerFromAuthn);
   useAuthStore.getState().setSignedOut();
-  useVerifiedProfileCacheStore.setState({ profilesByUserId: {} });
+  useVerifiedProfileCacheStore.setState({
+    profilesByUserId: {},
+    cacheOwnerId: undefined,
+  });
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
   while (trackedServices.length > 0) trackedServices.pop()?.dispose();
   useAuthStore.getState().setSignedOut();
-  useVerifiedProfileCacheStore.setState({ profilesByUserId: {} });
+  useVerifiedProfileCacheStore.setState({
+    profilesByUserId: {},
+    cacheOwnerId: undefined,
+  });
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });

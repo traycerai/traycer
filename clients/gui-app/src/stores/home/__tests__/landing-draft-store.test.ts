@@ -80,9 +80,11 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import type {
   DesktopJsonValue,
+  DesktopPerWindowLandingDraft,
   DesktopPerWindowSnapshot,
   DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
+import { parseLandingDraft } from "../../../../../desktop/src/ipc-contracts/window-state-parsers";
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import { tabSourceRefs } from "@/stores/tabs/source-refs";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -181,6 +183,42 @@ function emptyWindowSnapshot(
     activeLandingDraftId: null,
     ...patch,
   };
+}
+
+/**
+ * The window record main keeps from these patches' named edits, applied as
+ * main applies them: a created row's run settings stay with the account, and
+ * a field edit is parsed over the row it changes.
+ */
+function savedLandingDrafts(
+  patches: ReadonlyArray<DesktopPerWindowStatePatch>,
+): DesktopPerWindowLandingDraft[] {
+  const rows = new Map<string, DesktopPerWindowLandingDraft>();
+  for (const patch of patches) {
+    for (const edit of patch.landingDraftEdits ?? []) {
+      if (edit.kind === "create") {
+        rows.set(edit.draft.id, { ...edit.draft, settings: null });
+        continue;
+      }
+      if (edit.kind === "remove") {
+        rows.delete(edit.draftId);
+        continue;
+      }
+      const row = rows.get(edit.draftId);
+      const updated =
+        row === undefined
+          ? null
+          : parseLandingDraft({
+              ...row,
+              ...edit.fields,
+              id: row.id,
+              ownershipEpoch: row.ownershipEpoch,
+              settings: row.settings,
+            });
+      if (updated !== null) rows.set(updated.id, updated);
+    }
+  }
+  return [...rows.values()];
 }
 
 function carriesAccountFollowsDefault(value: unknown): boolean {
@@ -583,16 +621,6 @@ describe("useLandingDraftStore", () => {
     }> = [
       { label: "content", patch: { content: TYPED } },
       { label: "settings", patch: { settings: HAIKU_SETTINGS } },
-      {
-        label: "folders",
-        patch: {
-          workspace: {
-            folders: [WORKSPACE_A.path],
-            folderInfoByPath: { [WORKSPACE_A.path]: WORKSPACE_A },
-            primaryPath: WORKSPACE_A.path,
-          },
-        },
-      },
     ];
 
     function row(id: string): LandingDraftTab {
@@ -627,8 +655,11 @@ describe("useLandingDraftStore", () => {
       setDraftLocalEditListener(null);
     });
 
+    // Folder seeding is independent of content and run settings: a draft
+    // that holds either still takes its host's remembered folders, never its
+    // settings.
     it.each(HOLDS_SOMETHING)(
-      "is not seeded once it holds $label",
+      "takes only the remembered folders once it holds $label",
       ({ patch }) => {
         const id = useLandingDraftStore.getState().createDraft(null);
         useLandingDraftStore.setState((state) => ({
@@ -637,14 +668,33 @@ describe("useLandingDraftStore", () => {
           ),
         }));
         remember(MANAGED_SETTINGS, [WORKSPACE_B]);
-        const before = useLandingDraftStore.getState().drafts;
+        const before = row(id);
 
         expect(
           useLandingDraftStore.getState().seedUnseededDraft(id, HOST_B),
-        ).toBe(false);
-        expect(useLandingDraftStore.getState().drafts).toBe(before);
+        ).toBe(true);
+
+        const after = row(id);
+        expect(after.settings).toEqual(before.settings);
+        expect(after.content).toEqual(before.content);
+        expect(after.workspace.folders).toEqual([WORKSPACE_B.path]);
+        expect(after.workspaceSeedPending).toBe(false);
       },
     );
+
+    it("is not seeded once the person picked its folders", () => {
+      const id = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore
+        .getState()
+        .addDraftResolvedFolders(id, [WORKSPACE_A]);
+      remember(MANAGED_SETTINGS, [WORKSPACE_B]);
+      const before = useLandingDraftStore.getState().drafts;
+
+      expect(
+        useLandingDraftStore.getState().seedUnseededDraft(id, HOST_B),
+      ).toBe(false);
+      expect(useLandingDraftStore.getState().drafts).toBe(before);
+    });
 
     it("takes the host's settings and folders in one edit, and asks to publish", () => {
       const id = useLandingDraftStore.getState().createDraft(null);
@@ -1474,18 +1524,18 @@ describe("useLandingDraftStore", () => {
         .getState()
         .setDraftContent(id, imageContent, { from: 2, to: 5 });
 
-      const outbound = patches.at(-1)?.landingDrafts;
+      const outbound = savedLandingDrafts(patches);
       expect(outbound).toHaveLength(1);
       // content out === content in (hash-only image survives the walk).
-      expect(outbound?.[0].content).toEqual(imageContent);
-      expect(outbound?.[0].selection).toEqual({ from: 2, to: 5 });
+      expect(outbound[0].content).toEqual(imageContent);
+      expect(outbound[0].selection).toEqual({ from: 2, to: 5 });
 
       // Feed the projected snapshot back inbound and confirm it restores.
       applyLandingDraftDesktopProjection({
         epicTabs: [],
         activeTabId: null,
         canvasByTabId: {},
-        landingDrafts: outbound ?? [],
+        landingDrafts: outbound,
         activeLandingDraftId: patches.at(-1)?.activeLandingDraftId ?? null,
       });
     } finally {
@@ -1498,54 +1548,7 @@ describe("useLandingDraftStore", () => {
     expect(restored[0].selection).toEqual({ from: 2, to: 5 });
   });
 
-  it.each([
-    { label: "a managed profile", profileId: "profile-a" },
-    { label: "the ambient profile", profileId: null },
-  ])(
-    "carries $label through the desktop projection and a restart",
-    ({ profileId }) => {
-      const settings: ChatRunSettings = { ...HAIKU_SETTINGS, profileId };
-      const patches: DesktopPerWindowStatePatch[] = [];
-      setLandingDraftDesktopProjectionBridge({
-        update: (patch) => {
-          patches.push(patch);
-          return Promise.resolve();
-        },
-        flush: () => Promise.resolve(),
-        dispose: () => undefined,
-      });
-
-      try {
-        useLandingDraftStore.getState().createDraft(settings);
-      } finally {
-        setLandingDraftDesktopProjectionBridge(null);
-      }
-
-      const outbound = patches.at(-1)?.landingDrafts ?? [];
-      expect(outbound).toHaveLength(1);
-      expect(outbound[0].settings).toEqual({
-        harnessId: settings.harnessId,
-        model: settings.model,
-        permissionMode: settings.permissionMode,
-        reasoningEffort: settings.reasoningEffort,
-        serviceTier: settings.serviceTier,
-        agentMode: settings.agentMode,
-        profileId,
-      });
-
-      // A restart: the window comes back holding nothing but the projection.
-      resetStore();
-      applyLandingDraftDesktopProjection(
-        emptyWindowSnapshot({ landingDrafts: outbound }),
-      );
-
-      expect(useLandingDraftStore.getState().drafts[0].settings).toEqual(
-        settings,
-      );
-    },
-  );
-
-  it("projects raw Terminal and the provenance bit, and a bit-only inbound change lands", () => {
+  it("saves the provenance bit with the window, and a bit-only inbound change lands", () => {
     const patches: DesktopPerWindowStatePatch[] = [];
     setLandingDraftDesktopProjectionBridge({
       update: (patch) => {
@@ -1576,9 +1579,12 @@ describe("useLandingDraftStore", () => {
     if (followsTouchedAt === undefined || chosenTouchedAt === undefined) {
       throw new Error("the desktop projection omitted a draft");
     }
-    const outbound = patches.at(-1)?.landingDrafts ?? [];
+    // Main keeps the pick itself in the account's run-settings record.
+    const outbound = savedLandingDrafts(patches);
     expect(outbound).toEqual(
-      rawTerminalLandingProjection({ followsTouchedAt, chosenTouchedAt }),
+      rawTerminalLandingProjection({ followsTouchedAt, chosenTouchedAt }).map(
+        (draft) => ({ ...draft, settings: null, workspaceSeedPending: true }),
+      ),
     );
 
     const activeLandingDraftId = patches.at(-1)?.activeLandingDraftId ?? null;
@@ -1593,11 +1599,6 @@ describe("useLandingDraftStore", () => {
         .getState()
         .drafts.find((draft) => draft.id === followsId)?.accountFollowsDefault,
     ).toBe(true);
-    expect(
-      useLandingDraftStore
-        .getState()
-        .drafts.find((draft) => draft.id === followsId)?.settings?.profileId,
-    ).toBeNull();
 
     const echoed = useLandingDraftStore.getState().drafts;
     applyLandingDraftDesktopProjection(
@@ -1856,9 +1857,9 @@ describe("useLandingDraftStore", () => {
         useLandingDraftStore
           .getState()
           .setDraftContent(id, mixedPendingContent, null);
-        const outbound = patches.at(-1)?.landingDrafts;
+        const outbound = savedLandingDrafts(patches);
         expect(outbound).toHaveLength(1);
-        expect(outbound?.[0].content).toEqual(strippedContent);
+        expect(outbound[0].content).toEqual(strippedContent);
       } finally {
         setLandingDraftDesktopProjectionBridge(null);
       }
@@ -1930,7 +1931,7 @@ describe("useLandingDraftStore", () => {
         // reachability stopped being hypothetical. A draft that restores this
         // projection would have taken the composer down with it instead of
         // coming up empty.
-        expect(patches.at(-1)?.landingDrafts?.[0].content).toEqual({
+        expect(savedLandingDrafts(patches)[0].content).toEqual({
           type: "doc",
           content: [{ type: "paragraph" }],
         });
@@ -2065,8 +2066,9 @@ describe("useLandingDraftStore", () => {
         expect(useLandingDraftStore.getState().activeDraftId).toBe(id);
         // Guard re-projects outbound so disk reconverges to the live draft.
         expect(patches).toHaveLength(1);
-        expect(patches[0].landingDrafts).toHaveLength(1);
-        expect(patches[0].landingDrafts?.[0]?.id).toBe(id);
+        expect(savedLandingDrafts(patches).map((draft) => draft.id)).toEqual([
+          id,
+        ]);
         expect(patches[0].activeLandingDraftId).toBe(id);
         // Ready/authoritative gates must NOT flip on a bad empty inbound -
         // that is the exact path that would fire a reaping reconcile.

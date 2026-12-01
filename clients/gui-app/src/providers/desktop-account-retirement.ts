@@ -9,6 +9,7 @@ import {
 } from "@/lib/persist/routed-preference-keys";
 import { publishWorktreeStagingScope } from "@/lib/worktree/worktree-staging-lifetime";
 import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
+import { retireAccountCaches } from "@/lib/auth/account-cache-owner";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const accountPrefixes = ACCOUNT_PREFERENCE_KEYS.map((key) => `${key}:`);
@@ -80,6 +81,9 @@ export function startDesktopAccountRetirements(options: {
     for (const receipt of receipts) {
       if (receipt.pending) {
         removeRetiredBuckets(receipt);
+        // A sign-out main saw while no window held the bearer (the CLI's, or
+        // one while the app was closed) reaches the account caches only here.
+        if (!receipt.returned) retireAccountCaches(receipt.accountHash);
         completed.push({ accountHash: receipt.accountHash, id: receipt.id });
       }
       if (seen.get(receipt.accountHash) !== receipt.id) {

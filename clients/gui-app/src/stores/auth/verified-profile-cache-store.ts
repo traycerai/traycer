@@ -14,8 +14,16 @@ export interface VerifiedProfile {
 
 interface VerifiedProfileCacheState {
   readonly profilesByUserId: Readonly<Record<string, VerifiedProfile>>;
+  /**
+   * The account this device's account caches (these profiles and the
+   * published chat parts) were last kept for. `null` once its departure
+   * retired them; `undefined` before any account was confirmed here. Saved,
+   * so a departure seen after a restart still finds the owner.
+   */
+  readonly cacheOwnerId: string | null | undefined;
   readonly remember: (userId: string, profile: VerifiedProfile) => void;
   readonly forget: (userId: string) => void;
+  readonly setCacheOwner: (userId: string | null) => void;
 }
 
 /**
@@ -43,6 +51,7 @@ export const useVerifiedProfileCacheStore = create<VerifiedProfileCacheState>()(
   persist(
     (set) => ({
       profilesByUserId: {},
+      cacheOwnerId: undefined,
       remember: (userId, profile) => {
         bestEffort(() => {
           set((state) => ({
@@ -58,10 +67,18 @@ export const useVerifiedProfileCacheStore = create<VerifiedProfileCacheState>()(
           });
         });
       },
+      setCacheOwner: (userId) => {
+        bestEffort(() => {
+          set({ cacheOwnerId: userId });
+        });
+      },
     }),
     {
       ...basePersistOptions(VERIFIED_PROFILE_CACHE_KEY),
-      partialize: (state) => ({ profilesByUserId: state.profilesByUserId }),
+      partialize: (state) => ({
+        profilesByUserId: state.profilesByUserId,
+        cacheOwnerId: state.cacheOwnerId,
+      }),
     },
   ),
 );
