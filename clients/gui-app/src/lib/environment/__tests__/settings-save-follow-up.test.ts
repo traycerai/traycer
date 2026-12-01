@@ -599,19 +599,16 @@ describe("settings save follow-up reads", () => {
     expect(world.applies).toHaveLength(2);
   });
 
-  it("applies on the follow-up after the host was not connected", async () => {
+  it("applies its own hold while the host cannot be read", async () => {
     const world = createWorld(VARIABLE_PUT, "proposed");
     world.outside.connected = false;
     const ticket = await world.save();
     await world.coordinator.settle(ticket, true);
-    expect(world.applies).toHaveLength(0);
-
-    world.outside.connected = true;
-    await vi.advanceTimersByTimeAsync(2 * SECOND);
     await world.applyPosted(1);
     await recordsGone();
 
     expect(world.applies).toHaveLength(1);
+    expect(world.applied).toHaveBeenCalledTimes(1);
   });
 });
 

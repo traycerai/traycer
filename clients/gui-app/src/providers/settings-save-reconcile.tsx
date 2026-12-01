@@ -16,7 +16,10 @@ import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readine
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { servesOverLocalSocket } from "@/lib/host/host-messenger";
 import type { SettingsSaveCoordinator } from "@/lib/environment/settings-save-coordinator";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 import { useSettingsSaveMemoryStore } from "@/stores/settings/settings-save-memory-store";
 
 /** Reading it opens nothing. */
@@ -53,7 +56,10 @@ function useServedOverLocalSocket(
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-/** Nothing here opens or dials a connection: a host the window is not connected to waits. */
+/**
+ * Nothing here opens or dials a connection: a host the window is not connected
+ * to is not read, and its saves are matched against authn's holds alone.
+ */
 function HostReconcile(props: {
   readonly hostId: string;
   readonly coordinator: SettingsSaveCoordinator;
@@ -68,14 +74,19 @@ function HostReconcile(props: {
   const remoteHeld = useBorrowableRemoteSession(hostId);
   const connected = isLocal ? localReady : remoteHeld;
   // Read again under a new binding, and once a sign-in installs its account's
-  // memory: no follow-up is armed while the memory is another account's.
+  // memory: no follow-up is armed while the memory is another account's. Read
+  // again once authn verifies the sign-in, which is when it is back: that
+  // read starts the follow-ups over from their shortest wait.
   const binding = useHostBinding();
   const account = useAuthStore(
     (state) => state.contextMetadata?.userId ?? null,
   );
+  const verified = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
   useEffect(() => {
-    if (connected) void coordinator.reconcile(hostId);
-  }, [connected, coordinator, hostId, binding, account]);
+    void coordinator.reconcile(hostId);
+  }, [connected, coordinator, hostId, binding, account, verified]);
   return null;
 }
 

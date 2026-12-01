@@ -35,6 +35,7 @@ import { useSettingsSaveCoordinator } from "@/providers/settings-save-coordinato
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsSaveMemoryStore } from "@/stores/settings/settings-save-memory-store";
+import { createReviewServiceFixture } from "@/lib/environment/__tests__/review-service-fixture";
 import { QueryClient } from "@tanstack/react-query";
 
 const ACCOUNT_A = "account-a";
@@ -44,6 +45,9 @@ const HOST_ID = "host-a";
 const SHARING_GENERATION = 3;
 const START_MS = 1_000_000;
 const SECOND = 1_000;
+const MINUTE = 60 * SECOND;
+/** A computer the reopened window never opens: no local socket, no remote session. */
+const SAVED_ON_HOST_ID = "host-elsewhere";
 
 const VARIABLE_VALUE = { value: "https://api.example" };
 const VARIABLE_PUT: SettingsSaveMapping = {
@@ -96,11 +100,14 @@ interface BindingHarness {
 
 /**
  * A binding whose local host answers `environment.proposals` with nothing
- * listed. A binding that starts `connected: false` has a row without an
- * address, so the reconcile effect sees no connection until the row is put
- * back without a notification.
+ * listed, and whose sign-in reaches authn through `cloud`. A binding that
+ * starts `connected: false` has a row without an address, so the reconcile
+ * effect sees no connection until the row is put back without a notification.
  */
-function makeBindingHarness(connected: boolean): BindingHarness {
+function makeBindingHarness(
+  connected: boolean,
+  cloud: EnvironmentCloud,
+): BindingHarness {
   const proposalReads: string[] = [];
   const { client, hosts } = buildEnvironmentClient({
     hostId: HOST_ID,
@@ -127,7 +134,7 @@ function makeBindingHarness(connected: boolean): BindingHarness {
     traycerCli: undefined,
   });
   const authService = new AuthService({ runnerHost });
-  const auth = Object.assign(authService, { environmentCloud: () => CLOUD });
+  const auth = Object.assign(authService, { environmentCloud: () => cloud });
   const directoryService = createAuthBoundHostDirectory({
     auth: authService,
     runnerHost,
@@ -178,8 +185,11 @@ function makeBindingHarness(connected: boolean): BindingHarness {
 
 const harnesses: BindingHarness[] = [];
 
-function bindingHarness(connected: boolean): BindingHarness {
-  const harness = makeBindingHarness(connected);
+function bindingHarness(
+  connected: boolean,
+  cloud: EnvironmentCloud,
+): BindingHarness {
+  const harness = makeBindingHarness(connected, cloud);
   harnesses.push(harness);
   return harness;
 }
@@ -276,8 +286,8 @@ afterEach(() => {
 
 describe("SettingsSaveCoordinatorProvider", () => {
   it("follows up a save, left unanswered, that began before a new binding through the new binding", async () => {
-    const first = bindingHarness(false);
-    const second = bindingHarness(false);
+    const first = bindingHarness(false, CLOUD);
+    const second = bindingHarness(false, CLOUD);
     const probe = coordinatorProbe();
     const view = render(tree(first.binding, probe));
     await memoryOf(ACCOUNT_A);
@@ -285,8 +295,10 @@ describe("SettingsSaveCoordinatorProvider", () => {
     const ticket = await rememberSave(coordinator, ACCOUNT_A);
 
     view.rerender(tree(second.binding, probe));
-    // Put back without a notification: no reconcile effect runs for it, so
-    // only the follow-up the held coordinator arms can read it.
+    // The new binding's own read finds no connection; the row is then put back
+    // without a notification, so only the follow-up the held coordinator arms
+    // can read it.
+    await vi.advanceTimersByTimeAsync(0);
     second.hosts.set(HOST_ID, hostEntryFixture(HOST_ID));
     await coordinator.settle(ticket, false);
     await vi.advanceTimersByTimeAsync(2 * SECOND);
@@ -296,7 +308,7 @@ describe("SettingsSaveCoordinatorProvider", () => {
   });
 
   it("reads a host again once the signed-in account changes to one with its own save on that host", async () => {
-    const harness = bindingHarness(true);
+    const harness = bindingHarness(true, CLOUD);
     const probe = coordinatorProbe();
     render(tree(harness.binding, probe));
     await memoryOf(ACCOUNT_A);
@@ -317,5 +329,51 @@ describe("SettingsSaveCoordinatorProvider", () => {
 
     expect(harness.proposalReads.length).toBeGreaterThan(readsBefore);
     expect(harness.proposalReads.at(-1)).toBe(settingsSaveMemoryKey(ACCOUNT_B));
+  });
+
+  it("applies the person's own save once the service returns, in a window reopened after every window closed, that never opened the save's computer", async () => {
+    const service = createReviewServiceFixture(ENVIRONMENT_ID);
+    service.mayChange.add(ACCOUNT_A);
+    service.reachable = false;
+    const probe = coordinatorProbe();
+    const saving = render(
+      tree(bindingHarness(true, service.cloudFor(ACCOUNT_A)).binding, probe),
+    );
+    await memoryOf(ACCOUNT_A);
+    const saved = await probe.held().begin(
+      VARIABLE_PUT,
+      {
+        ...contextFor(ACCOUNT_A),
+        hostId: SAVED_ON_HOST_ID,
+        expectedLiveRevision: null,
+      },
+      () => undefined,
+    );
+    if (saved.kind !== "remembered") throw new Error("Expected a remembered save");
+    await probe.held().settle(saved.ticket, true);
+    saving.unmount();
+
+    const reopened = coordinatorProbe();
+    render(
+      tree(bindingHarness(true, service.cloudFor(ACCOUNT_A)).binding, reopened),
+    );
+    await memoryOf(ACCOUNT_A);
+    service.reachable = true;
+    service.propose({
+      heldId: "held-own",
+      revision: 4,
+      kind: "variable",
+      key: "API_URL",
+      os: "linux",
+      hostId: SAVED_ON_HOST_ID,
+      sharingGeneration: SHARING_GENERATION,
+      op: "put",
+      value: VARIABLE_VALUE,
+    });
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
+    await service.whenApplied(1);
+
+    expect(service.applies).toEqual([{ userId: ACCOUNT_A, heldId: "held-own" }]);
+    expect(service.holds()).toEqual([]);
   });
 });

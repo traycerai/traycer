@@ -160,6 +160,28 @@ interface RememberedSave {
   readonly record: SettingsSaveMemoryRecord;
 }
 
+/**
+ * One run's applies: its sign-in, whether it may still act, and what a
+ * remembered save with no matching hold becomes.
+ */
+interface HeldRun {
+  readonly cloud: EnvironmentCloud;
+  readonly mayAct: () => boolean;
+  readonly unheld: "stays" | "decided";
+}
+
+function byEnvironment(
+  mine: ReadonlyArray<readonly [string, SettingsSaveMemoryRecord]>,
+): ReadonlyMap<string, readonly RememberedSave[]> {
+  const saves = new Map<string, RememberedSave[]>();
+  for (const [id, record] of mine) {
+    const list = saves.get(record.environmentId) ?? [];
+    list.push({ id, record });
+    saves.set(record.environmentId, list);
+  }
+  return saves;
+}
+
 function sortByReceipt(
   mine: ReadonlyArray<readonly [string, SettingsSaveMemoryRecord]>,
   proposals: EnvironmentProposalsResponse,
@@ -225,10 +247,9 @@ export function createSettingsSaveCoordinator(
     id: string,
     record: SettingsSaveMemoryRecord,
     holds: readonly HeldChangeForMatch[],
-  ): Promise<"applied" | "stays" | "decided"> => {
+  ): Promise<"applied" | "stays" | "decided" | "unheld"> => {
     const hold = holds.find((candidate) => holdMatches(record, candidate));
-    // Proposed and not held: applied by another window, or decided.
-    if (hold === undefined) return "decided";
+    if (hold === undefined) return "unheld";
     if (
       record.unanswered?.revision === hold.revision &&
       record.unanswered.tries >= TRIES_PER_HOLD_REVISION
@@ -299,9 +320,17 @@ export function createSettingsSaveCoordinator(
     } catch {
       proposals = null;
     }
-    // Not connected, or nothing answered: every record waits for the next
-    // connection.
-    if (proposals === null || !mayAct()) return;
+    if (!mayAct()) return;
+    // The computer cannot be read from here: a save is matched against authn's
+    // holds alone, and one not held yet waits for a later read.
+    if (proposals === null) {
+      if (cloud === null) return;
+      const run: HeldRun = { cloud, mayAct, unheld: "stays" };
+      for (const [environmentId, saves] of byEnvironment(mine)) {
+        if (!(await applyHeld(run, environmentId, saves))) return;
+      }
+      return;
+    }
 
     // A later save of the same item may have replaced a record since the reads; then
     // neither its apply nor its forgetting is this run's.
@@ -311,18 +340,17 @@ export function createSettingsSaveCoordinator(
     }
     if (sorted.proposed.size === 0 || cloud === null) return;
 
+    // Proposed and not held: applied by another window, or decided.
+    const run: HeldRun = { cloud, mayAct, unheld: "decided" };
     for (const [environmentId, saves] of sorted.proposed) {
-      if (!(await applyProposed(cloud, environmentId, saves, mayAct))) {
-        return;
-      }
+      if (!(await applyHeld(run, environmentId, saves))) return;
     }
   };
 
-  const applyProposed = async (
-    cloud: EnvironmentCloud,
+  const applyHeld = async (
+    { cloud, mayAct, unheld }: HeldRun,
     environmentId: string,
     saves: readonly RememberedSave[],
-    mayAct: () => boolean,
   ): Promise<boolean> => {
     let holds: readonly HeldChangeForMatch[];
     try {
@@ -340,7 +368,8 @@ export function createSettingsSaveCoordinator(
         forget(id);
         continue;
       }
-      const result = await applyHold(cloud, id, record, holds);
+      const answered = await applyHold(cloud, id, record, holds);
+      const result = answered === "unheld" ? unheld : answered;
       if (!mayAct()) return false;
       if (result === "applied") appliedListeners.get(id)?.();
       if (result !== "stays") forget(id);
