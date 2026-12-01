@@ -51,7 +51,20 @@ describe("DraftImageRootPolls", () => {
     polls.answer("w1", { id, rooted: ["a"] });
     polls.answer("w2", { id, rooted: ["c"] });
 
-    expect(await result).toEqual(new Set(["a", "c"]));
+    const answer = await result;
+    expect(answer?.rooted).toEqual(new Set(["a", "c"]));
+    expect(answer?.current()).toBe(true);
+  });
+
+  it("marks a finished answer stale once the windows change", async () => {
+    const { polls } = harness(["w1"]);
+
+    const { id, result } = polls.open(candidates);
+    polls.answer("w1", { id, rooted: [] });
+    const answer = await result;
+    polls.windowsChanged();
+
+    expect(answer?.current()).toBe(false);
   });
 
   it("holds with no window to ask", async () => {

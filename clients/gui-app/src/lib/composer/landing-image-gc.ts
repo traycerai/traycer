@@ -30,6 +30,7 @@ import { desktopDraftImages } from "@/lib/composer/draft-images-bridge";
 import {
   ensureMeasuredImageSizes,
   flushReclaimCustody,
+  type LandingImageWithhold,
   imageHashKeys,
   reclaimImageBytes,
   releaseSession,
@@ -276,7 +277,7 @@ function rootedCandidates(
  * and every put it sent before the answer reaches main first.
  */
 function answerCollection(desktop: DraftImagesBridge): void {
-  const withheldByPass = new Map<number, ReadonlyArray<string>>();
+  const withheldByPass = new Map<number, LandingImageWithhold>();
   desktop.onPrepare(({ id, candidates }) => {
     const rooted = rootedCandidates(candidates);
     if (rooted !== null) {
@@ -285,7 +286,7 @@ function answerCollection(desktop: DraftImagesBridge): void {
     desktop.answer({ id, rooted: rooted === null ? null : [...rooted] });
   });
   desktop.onSettled(({ id, collected }) => {
-    settleLandingImagePresence(withheldByPass.get(id) ?? [], collected);
+    settleLandingImagePresence(withheldByPass.get(id) ?? null, collected);
     withheldByPass.delete(id);
   });
 }

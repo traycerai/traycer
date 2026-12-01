@@ -66,6 +66,12 @@ const session = new Map<string, SessionEntry>();
  */
 const durableHashes = new Set<string>();
 
+/**
+ * Hashes a collection is deciding on: none is present, whatever a read or
+ * list reports, until the collection settles.
+ */
+const withheldHashes = new Set<string>();
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -211,7 +217,9 @@ function observedDurable(
   since: number,
 ): boolean {
   if (since !== deletions) return false;
-  durableHashes.add(hash);
+  // A reply to a read or list sent before a collection asked about this hash
+  // must not make it present again while that collection decides.
+  if (!withheldHashes.has(hash)) durableHashes.add(hash);
   rememberMeasuredSize(hash, byteLength);
   return true;
 }
@@ -699,7 +707,9 @@ export function sessionObjectUrl(hash: string): string | null {
  * last copy was in memory stops being present when that copy goes.
  */
 export function hasLandingImageBytes(hash: string): boolean {
-  return heldInMemory(hash) || durableHashes.has(hash);
+  return (
+    heldInMemory(hash) || (durableHashes.has(hash) && !withheldHashes.has(hash))
+  );
 }
 
 /**
@@ -890,26 +900,30 @@ export function __resetMeasuredLandingImageSizesForTests(): void {
   measuredSizes.clear();
 }
 
+/** What one collection withheld, and the store generation it withheld it in. */
+export interface LandingImageWithhold {
+  readonly hashes: ReadonlyArray<string>;
+  readonly since: number;
+}
+
 /**
  * A collection is about to decide on `candidates`: stop reporting the ones
  * nothing here roots as present, so from now until it settles a paste naming
- * one is stripped rather than adopted. Returns what was withheld.
+ * one is stripped rather than adopted.
  */
 export function withholdLandingImagePresence(
   candidates: ReadonlyArray<string>,
   rooted: ReadonlySet<string>,
-): ReadonlyArray<string> {
-  const withheld: string[] = [];
+): LandingImageWithhold {
+  const hashes: string[] = [];
   for (const hash of candidates) {
     if (rooted.has(hash) || heldInMemory(hash)) continue;
     withheldHashes.add(hash);
-    if (durableHashes.delete(hash)) withheld.push(hash);
+    durableHashes.delete(hash);
+    hashes.push(hash);
   }
-  return withheld;
+  return { hashes, since: deletions };
 }
-
-/** Hashes a collection is deciding on, which a paste must not adopt. */
-const withheldHashes = new Set<string>();
 
 /**
  * Whether a collection in flight may delete `hash`. A paste surface that
@@ -920,18 +934,24 @@ export function landingImageWithheld(hash: string): boolean {
   return withheldHashes.has(hash);
 }
 
-/** A collection settled: `collected` is gone, the rest of `withheld` stayed. */
+/**
+ * A collection settled: `collected` is gone, and the rest of what it withheld
+ * is still in main, unless a clear has deleted everything since.
+ */
 export function settleLandingImagePresence(
-  withheld: ReadonlyArray<string>,
+  withhold: LandingImageWithhold | null,
   collected: ReadonlyArray<string>,
 ): void {
   const gone = new Set(collected);
-  for (const hash of withheld) withheldHashes.delete(hash);
   for (const hash of gone) {
     durableHashes.delete(hash);
     if (!heldInMemory(hash)) measuredSizes.delete(hash);
   }
-  for (const hash of withheld) {
-    if (!gone.has(hash)) durableHashes.add(hash);
+  if (withhold === null) return;
+  for (const hash of withhold.hashes) {
+    withheldHashes.delete(hash);
+    if (!gone.has(hash) && withhold.since === deletions) {
+      durableHashes.add(hash);
+    }
   }
 }

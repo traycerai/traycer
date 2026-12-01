@@ -45,12 +45,22 @@ export interface DraftImageStoreOptions {
 export type PersistedImageRootSource = () => Iterable<string>;
 
 /**
+ * What every live window answered: the candidates any of them roots, and
+ * whether the windows asked are still all the documents there are.
+ */
+export interface DraftImagePollAnswer {
+  readonly rooted: ReadonlySet<string>;
+  /** `false` once a window opened, closed, reloaded or crashed since the poll. */
+  current(): boolean;
+}
+
+/**
  * Asks every live window which of `candidates` it roots. `null` when any
  * window could not answer: nothing is collected then.
  */
 export type DraftImageRootPoll = (
   candidates: ReadonlySet<string>,
-) => Promise<ReadonlySet<string> | null>;
+) => Promise<DraftImagePollAnswer | null>;
 
 export type DraftImageCollectOutcome =
   | { readonly kind: "collected"; readonly hashes: readonly string[] }
@@ -316,11 +326,11 @@ export class DraftImageStore {
     const clears = this.clears;
     this.collecting = collecting;
     try {
-      const rooted = await poll(candidates);
-      if (rooted === null) return { kind: "held", reason: "poll incomplete" };
+      const answer = await poll(candidates);
+      if (answer === null) return { kind: "held", reason: "poll incomplete" };
       return await this.mutex.run<DraftImageCollectOutcome>(async () => {
         if (clears !== this.clears) return { kind: "held", reason: "cleared" };
-        return this.decide(collecting, rooted);
+        return this.decide(collecting, answer);
       });
     } finally {
       this.collecting = null;
@@ -329,14 +339,16 @@ export class DraftImageStore {
 
   private async decide(
     collecting: Collecting,
-    rooted: ReadonlySet<string>,
+    answer: DraftImagePollAnswer,
   ): Promise<DraftImageCollectOutcome> {
     const persisted = this.persistedRoots();
     if (persisted === null) return { kind: "held", reason: "roots unreadable" };
     const collected: string[] = [];
     for (const hash of collecting.candidates) {
+      // A document that was not asked may list what is still here: keep it all.
+      if (!answer.current()) break;
       if (
-        rooted.has(hash) ||
+        answer.rooted.has(hash) ||
         persisted.has(hash) ||
         collecting.touched.has(hash)
       ) {
