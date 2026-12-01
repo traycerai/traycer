@@ -605,11 +605,18 @@ export type RemoteHostFetcher = (
  *  - `failed`     — transport/timeout/non-ok/parse failure; the directory
  *                   must retain its last-known `remoteEntries` instead of
  *                   wiping them and unbinding an active remote selection.
+ *  - `not-asked`  — the fetcher sent nothing: the credential the refresh was
+ *                   issued for may not be spent yet (its verdict is still
+ *                   being projected) or is no longer the live one. Not an
+ *                   answer about the hosts and not a failure to read them,
+ *                   so the directory changes nothing; the edge that ends the
+ *                   wait (the verdict, the newer era) refreshes on its own.
  */
 export type RemoteHostFetchOutcome =
   | { readonly kind: "hosts"; readonly entries: readonly HostDirectoryEntry[] }
   | { readonly kind: "signed-out" }
-  | { readonly kind: "failed" };
+  | { readonly kind: "failed" }
+  | { readonly kind: "not-asked" };
 
 export const fetchRemoteHosts: RemoteHostFetcher = async () => {
   return { kind: "hosts", entries: [] };
