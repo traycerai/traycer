@@ -2037,18 +2037,33 @@ describe("account preferences on the desktop", () => {
       kept: "host-kept",
       foreign: "host-foreign",
     });
+    // A pin edit reaches main as a named operation applied to main's record,
+    // so main's result shows exactly what this window sent: the pin it
+    // changed, beside another writer's pin and without the pin main dropped.
+    const freshAt = session.main.writes.length;
     act(() => {
       session.surface.useSurfaceHostSelectionStore
         .getState()
         .setSelection("fresh", "host-fresh");
     });
 
-    expect(session.main.pins[0]?.changes).toEqual([
-      { surfaceKey: "fresh", hostId: "host-fresh" },
+    expect(
+      session.main.writes
+        .slice(freshAt)
+        .map((write) => ({ key: write.key, value: write.value })),
+    ).toEqual([
+      {
+        key: PINS_KEY,
+        value: pinRecord({
+          kept: "host-kept",
+          foreign: "host-foreign",
+          fresh: "host-fresh",
+        }),
+      },
     ]);
 
     await act(async () => {
-      session.main.releasePins(0);
+      session.main.releaseWrite(freshAt);
       await microtasks();
     });
     expect(
@@ -2063,17 +2078,25 @@ describe("account preferences on the desktop", () => {
       fresh: "host-fresh",
     });
 
+    const unpinAt = session.main.writes.length;
     act(() => {
       session.surface.useSurfaceHostSelectionStore
         .getState()
         .setSelection("kept", null);
     });
-    expect(session.main.pins[1]?.changes).toEqual([
-      { surfaceKey: "kept", hostId: null },
+    expect(
+      session.main.writes
+        .slice(unpinAt)
+        .map((write) => ({ key: write.key, value: write.value })),
+    ).toEqual([
+      {
+        key: PINS_KEY,
+        value: pinRecord({ foreign: "host-foreign", fresh: "host-fresh" }),
+      },
     ]);
 
     await act(async () => {
-      session.main.releasePins(1);
+      session.main.releaseWrite(unpinAt);
       await microtasks();
     });
     expect(
@@ -2132,28 +2155,24 @@ describe("account preferences on the desktop", () => {
 
     divergeStores(session);
     expectStoresDiverged(session);
-    const itemsBefore = callsFor(session.main.setItemCalls, ALICE_ID).length;
-    const pinsBefore = callsFor(session.main.setPinsCalls, ALICE_ID).length;
-    expect(itemsBefore).toBeGreaterThan(0);
-    expect(pinsBefore).toBeGreaterThan(0);
+    // Pins are written as named operations through `setItem`, like the rest.
+    const itemsBefore = callsFor(session.main.setItemCalls, ALICE_ID);
+    expect(itemsBefore).toContainEqual({ accountId: ALICE_ID, key: RUN_KEY });
+    expect(itemsBefore).toContainEqual({ accountId: ALICE_ID, key: PINS_KEY });
 
     emitCleared(session, CLEAR_EVENT_REVISION);
 
-    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toHaveLength(
-      itemsBefore,
-    );
-    expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toHaveLength(
-      pinsBefore,
-    );
+    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual(itemsBefore);
     expectStoresDiverged(session);
     expect(modelOf(session)).toBe("model-held");
 
     session.composer.useComposerRunSettingsStore
       .getState()
       .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-after" }, 2);
-    const items = callsFor(session.main.setItemCalls, ALICE_ID);
-    expect(items).toHaveLength(itemsBefore + 1);
-    expect(items.at(-1)).toEqual({ accountId: ALICE_ID, key: RUN_KEY });
+    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([
+      ...itemsBefore,
+      { accountId: ALICE_ID, key: RUN_KEY },
+    ]);
   });
 
   it("a load from before a new admission cannot install", async () => {
@@ -2247,10 +2266,11 @@ describe("account preferences on the desktop", () => {
     session.surface.useSurfaceHostSelectionStore
       .getState()
       .setSelection("surface-a", "host-kept");
-    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([]);
-    expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toEqual([
+    // The edit writes only the pin record, as a named operation.
+    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([
       { accountId: ALICE_ID, key: PINS_KEY },
     ]);
+    expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toEqual([]);
   });
 
   it("a device cleared event does not notify account store subscribers", async () => {
