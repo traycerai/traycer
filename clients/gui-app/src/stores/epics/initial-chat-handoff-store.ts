@@ -13,6 +13,7 @@ import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-
 import { installDesktopUndeliveredSendsFollow } from "@/lib/persist/cross-window-rehydrate";
 import {
   desktopUndeliveredSends,
+  markMintedUndeliveredSend,
   readUndeliveredSend,
   requireUndeliveredSendsLoaded,
 } from "@/lib/persist/undelivered-sends-port";
@@ -439,6 +440,21 @@ export function registerInitialChatHandoff(
   if (!desktopUndeliveredSends() || handoffSaved(input)) return true;
   forgetUnsavedHandoff(input);
   return false;
+}
+
+/**
+ * The handoff of an epic this gesture minted: its key is new, so a window
+ * that has not listed the handoffs lately may still create it.
+ */
+export function markMintedInitialChatHandoff(
+  scope: Pick<InitialChatHandoffScope, "userId" | "epicId">,
+): void {
+  markMintedUndeliveredSend(
+    recordMapStorageKey(
+      persistKey(STORE_KEYS.initialChatHandoff),
+      initialChatHandoffKey({ ...scope, hostId: null }),
+    ),
+  );
 }
 
 function handoffSaved(input: RegisterInitialChatHandoffInput): boolean {

@@ -61,6 +61,16 @@ export const undeliveredSendWriteSchema = z.discriminatedUnion("kind", [
     value: valueSchema,
     expected: valueSchema.nullable(),
   }),
+  /**
+   * A record under a key the writer minted in this gesture, from a fresh id:
+   * no older record can share it, so it needs no observation of the store.
+   * Refused when the key holds anything, a tombstone included.
+   */
+  z.strictObject({
+    kind: z.literal("create"),
+    key: keySchema,
+    value: valueSchema.refine((value) => value !== UNDELIVERED_SEND_TOMBSTONE),
+  }),
   /** A retry mailbox, written only while the request it names still holds. */
   z.strictObject({
     kind: z.literal("put-retry"),
@@ -146,6 +156,11 @@ export interface UndeliveredSendsApplied {
   readonly entries: ReadonlyMap<string, string>;
   readonly outcomes: readonly UndeliveredSendWriteOutcome[];
   readonly changedKeys: readonly string[];
+  /**
+   * Keys the delivered cap tombstoned and that stay so, any the batch put
+   * itself included: the writer's own view of them is out of date.
+   */
+  readonly evictedKeys: readonly string[];
 }
 
 /**
@@ -164,6 +179,7 @@ export function applyUndeliveredSendWrites(
 ): UndeliveredSendsApplied {
   const next = new Map(entries);
   const changed = new Set<string>();
+  const evicted = new Set<string>();
   const set = (key: string, value: string): UndeliveredSendWriteOutcome => {
     if (next.get(key) === value) return "unchanged";
     next.set(key, value);
@@ -177,6 +193,12 @@ export function applyUndeliveredSendWrites(
         if (current === write.value) return "unchanged";
         if (current !== write.expected) return "conflict";
         if (current === null && refuseAbsentPut(write.key)) return "conflict";
+        return set(write.key, write.value);
+      }
+      case "create": {
+        const current = next.get(write.key) ?? null;
+        if (current === write.value) return "unchanged";
+        if (current !== null) return "conflict";
         return set(write.key, write.value);
       }
       case "put-retry": {
@@ -206,10 +228,17 @@ export function applyUndeliveredSendWrites(
         return removed ? "written" : "unchanged";
       }
       case "cap-delivered":
-        return capDelivered(next, write.name, write.keep, changed);
+        return capDelivered(next, write.name, write.keep, changed, evicted);
     }
   });
-  return { entries: next, outcomes, changedKeys: [...changed] };
+  return {
+    entries: next,
+    outcomes,
+    changedKeys: [...changed],
+    evictedKeys: [...evicted].filter(
+      (key) => next.get(key) === UNDELIVERED_SEND_TOMBSTONE,
+    ),
+  };
 }
 
 /**
@@ -222,6 +251,7 @@ function capDelivered(
   name: string,
   keep: number,
   changed: Set<string>,
+  evicted: Set<string>,
 ): UndeliveredSendWriteOutcome {
   const prefix = undeliveredSendRecordPrefix(name);
   const delivered: { readonly id: string; readonly createdAt: number }[] = [];
@@ -249,6 +279,7 @@ function capDelivered(
         continue;
       entries.set(key, UNDELIVERED_SEND_TOMBSTONE);
       changed.add(key);
+      evicted.add(key);
     }
   }
   return "written";

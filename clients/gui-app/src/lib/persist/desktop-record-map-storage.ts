@@ -14,6 +14,7 @@ import {
   listUndeliveredSends,
   markUndeliveredSendsLoaded,
   requestUndeliveredSendsReload,
+  takeMintedUndeliveredSend,
   writeUndeliveredSends,
   type UndeliveredSendsWriteResult,
 } from "@/lib/persist/undelivered-sends-port";
@@ -40,6 +41,21 @@ function isRecordStorageHeader(raw: string): boolean {
     "recordStorage" in header &&
     header.recordStorage === true
   );
+}
+
+/**
+ * A compare-and-set against what this window saw, or a create for a record
+ * whose key this gesture minted: a key no record ever held needs no list of
+ * the store, so a window main has fenced still creates it.
+ */
+function recordWrite(
+  key: string,
+  value: string,
+  expected: string | null,
+): UndeliveredSendWrite {
+  return expected === null && takeMintedUndeliveredSend(key)
+    ? { kind: "create", key, value }
+    : { kind: "put", key, value, expected };
 }
 
 function storeName(name: string): UndeliveredSendStoreName {
@@ -143,12 +159,13 @@ export function createDesktopRecordMapStorage(
       const ids: (string | null)[] = [];
       for (const [id, record] of next) {
         if (observed.get(id) === record) continue;
-        writes.push({
-          kind: "put",
-          key: recordMapStorageKey(name, id),
-          value: record,
-          expected: observed.get(id) ?? null,
-        });
+        writes.push(
+          recordWrite(
+            recordMapStorageKey(name, id),
+            record,
+            observed.get(id) ?? null,
+          ),
+        );
         ids.push(id);
       }
       for (const [id, record] of observed) {

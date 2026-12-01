@@ -23,6 +23,7 @@ import {
   nodeUndeliveredSendsFs,
   UNDELIVERED_SENDS_FILE_NAME,
   UNDELIVERED_SENDS_IMPORT_KEY,
+  UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
   UndeliveredSendsStore,
   type UndeliveredSendsFs,
 } from "../undelivered-sends-store";
@@ -147,6 +148,7 @@ async function launchAt(now: number): Promise<Launch> {
     clock,
     logger: new RecordingLogger(),
     ledger: service,
+    staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
   });
   store.load();
   const changes: (readonly string[])[] = [];
@@ -380,6 +382,7 @@ describe("UndeliveredSendsStore", () => {
         retireImportKey: () => undefined,
         importKeyRetired: (key) => first.service.importKeyRetired(key),
       },
+      staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
     });
     crashing.load();
     crashing.call(
@@ -792,8 +795,12 @@ describe("UndeliveredSendsStore", () => {
       ).toEqual([]);
       // The tail kept for the stale window, plus the last batch's own: a
       // send and its mailbox, or a stage.
-      expect(await tombstonesOnDisk(SENDS)).toBeLessThanOrEqual(64 + 2);
-      expect(await tombstonesOnDisk(STAGES)).toBeLessThanOrEqual(64 + 1);
+      expect(await tombstonesOnDisk(SENDS)).toBeLessThanOrEqual(
+        UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT + 2,
+      );
+      expect(await tombstonesOnDisk(STAGES)).toBeLessThanOrEqual(
+        UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT + 1,
+      );
 
       // The window that never listed again puts the first send as new, and a
       // retry for it: neither brings it back.
@@ -821,6 +828,15 @@ describe("UndeliveredSendsStore", () => {
         writeAs(first, "w2", [putWrite(sendKey("s0"), send("s0", {}), null)]),
       ).toEqual(["conflict"]);
       expect(read(first, sendKey("s0"))).toBeNull();
+
+      // A record under a key minted from a fresh id needs no list; one under a
+      // key that holds anything, a tombstone included, is refused.
+      expect(
+        writeAs(first, "w2", [
+          { kind: "create", key: sendKey("minted"), value: send("minted", {}) },
+          { kind: "create", key: sendKey("s79"), value: send("s79", {}) },
+        ]),
+      ).toEqual(["written", "conflict"]);
 
       // Once it lists, it decides afresh, and a new send is taken.
       listAs(first, "w2", SENDS);

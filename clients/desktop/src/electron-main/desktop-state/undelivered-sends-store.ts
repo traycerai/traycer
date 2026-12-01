@@ -60,7 +60,7 @@ const FORMAT_VERSION = 1;
  * back gets a floor: a put of its that expects a record absent is refused
  * until it lists the store again.
  */
-const STALE_TOMBSTONES_KEPT = 64;
+export const UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT = 64;
 const RETRY_BASE_MS = 1_000;
 const RETRY_MAX_MS = 30_000;
 
@@ -216,6 +216,8 @@ export interface UndeliveredSendsAnswer {
   readonly response: UndeliveredSendsResponse;
   /** Keys this call changed, for the other windows to reload. */
   readonly changedKeys: readonly string[];
+  /** Keys the delivered cap evicted, for the writer itself to reload. */
+  readonly evictedKeys: readonly string[];
 }
 
 /**
@@ -290,7 +292,7 @@ export class UndeliveredSendsStore {
    * after it reads the record as gone, as a window after a relaunch does. So
    * a tombstone goes with the next commit once no open window holds an
    * observation of its store older than it. A window that never lists again
-   * holds back at most `STALE_TOMBSTONES_KEPT`; its floor answers for the
+   * holds back at most `staleTombstonesKept`; its floor answers for the
    * rest.
    */
   private readonly tombstones = new Map<string, TombstoneMark>();
@@ -314,6 +316,8 @@ export class UndeliveredSendsStore {
       readonly clock: DesktopStateClock;
       readonly logger: DesktopStateLogger;
       readonly ledger: UndeliveredSendsLedger;
+      /** `UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT`. */
+      readonly staleTombstonesKept: number;
     },
   ) {
     this.path = join(options.directory, UNDELIVERED_SENDS_FILE_NAME);
@@ -459,6 +463,7 @@ export class UndeliveredSendsStore {
         return {
           response: { kind: "list", revision: fence.revision, entries },
           changedKeys: [],
+          evictedKeys: [],
         };
       }
       case "get":
@@ -469,10 +474,15 @@ export class UndeliveredSendsStore {
             value: ready.entries.get(request.key) ?? null,
           },
           changedKeys: [],
+          evictedKeys: [],
         };
       case "import": {
         if (ready.imported)
-          return { response: { kind: "imported" }, changedKeys: [] };
+          return {
+            response: { kind: "imported" },
+            changedKeys: [],
+            evictedKeys: [],
+          };
         const entries = new Map(ready.entries);
         const changed: string[] = [];
         for (const [key, value] of Object.entries(request.entries)) {
@@ -489,7 +499,11 @@ export class UndeliveredSendsStore {
         // Local Storage's own record maps carry tombstones too.
         this.markUnmarkedTombstones();
         this.retireImport();
-        return { response: { kind: "imported" }, changedKeys: changed };
+        return {
+          response: { kind: "imported" },
+          changedKeys: changed,
+          evictedKeys: [],
+        };
       }
       case "write": {
         // Synchronous from decision to write in the renderer, so a write
@@ -498,6 +512,7 @@ export class UndeliveredSendsStore {
           return {
             response: { kind: "fenced", revision: fence.revision },
             changedKeys: [],
+            evictedKeys: [],
           };
         }
         this.observeWriter(caller.windowId, request.writes);
@@ -513,6 +528,7 @@ export class UndeliveredSendsStore {
             outcomes: applied.outcomes,
           },
           changedKeys: applied.changedKeys,
+          evictedKeys: applied.evictedKeys,
         } as const;
         if (applied.changedKeys.length === 0) return written;
         const reclaimed = this.reclaimableTombstones(
@@ -579,6 +595,7 @@ export class UndeliveredSendsStore {
         return {
           response: { kind: "list", revision, entries },
           changedKeys: [],
+          evictedKeys: [],
         };
       }
       case "get":
@@ -589,10 +606,15 @@ export class UndeliveredSendsStore {
             value: held.entries.get(request.key) ?? null,
           },
           changedKeys: [],
+          evictedKeys: [],
         };
       case "import": {
         if (held.journal.imported !== null)
-          return { response: { kind: "imported" }, changedKeys: [] };
+          return {
+            response: { kind: "imported" },
+            changedKeys: [],
+            evictedKeys: [],
+          };
         // Not served: whether the file already took an import is unknown
         // until the ledger reads, and copies of an import must not come back.
         const offered: Record<string, string> = {};
@@ -605,11 +627,19 @@ export class UndeliveredSendsStore {
         const failure = this.writeJournal(held.journal, journal);
         if (failure !== null) return failure;
         this.state = { ...held, journal };
-        return { response: { kind: "imported" }, changedKeys: [] };
+        return {
+          response: { kind: "imported" },
+          changedKeys: [],
+          evictedKeys: [],
+        };
       }
       case "write": {
         if (request.clearRevision < revision) {
-          return { response: { kind: "fenced", revision }, changedKeys: [] };
+          return {
+            response: { kind: "fenced", revision },
+            changedKeys: [],
+            evictedKeys: [],
+          };
         }
         // Never reclaimed here: a journal's tombstone masks a record of the
         // unread file, and replay writes it over that file.
@@ -622,6 +652,7 @@ export class UndeliveredSendsStore {
         const written = {
           response: { kind: "written", revision, outcomes: applied.outcomes },
           changedKeys: applied.changedKeys,
+          evictedKeys: applied.evictedKeys,
         } as const;
         const caps = new Map(held.journal.caps);
         for (const write of request.writes) {
@@ -1132,7 +1163,7 @@ export class UndeliveredSendsStore {
   /**
    * The tombstones to drop with the next commit, outside `changed`: every one
    * no open window observed before, and past the newest
-   * `STALE_TOMBSTONES_KEPT` of a store the oldest of the rest, each with the
+   * `staleTombstonesKept` of a store the oldest of the rest, each with the
    * windows that held it back.
    */
   private reclaimableTombstones(
@@ -1155,10 +1186,11 @@ export class UndeliveredSendsStore {
       kept.push({ key, seq: mark.seq, heldBy });
       held.set(name, kept);
     }
+    const limit = this.options.staleTombstonesKept;
     for (const kept of held.values()) {
-      if (kept.length <= STALE_TOMBSTONES_KEPT) continue;
+      if (kept.length <= limit) continue;
       kept.sort((left, right) => left.seq - right.seq);
-      reclaimed.push(...kept.slice(0, kept.length - STALE_TOMBSTONES_KEPT));
+      reclaimed.push(...kept.slice(0, kept.length - limit));
     }
     return reclaimed;
   }
@@ -1564,11 +1596,19 @@ function withoutTombstones(
 }
 
 function unavailable(reason: string): UndeliveredSendsAnswer {
-  return { response: { kind: "unavailable", reason }, changedKeys: [] };
+  return {
+    response: { kind: "unavailable", reason },
+    changedKeys: [],
+    evictedKeys: [],
+  };
 }
 
 function undecided(reason: string): UndeliveredSendsAnswer {
-  return { response: { kind: "undecided", reason }, changedKeys: [] };
+  return {
+    response: { kind: "undecided", reason },
+    changedKeys: [],
+    evictedKeys: [],
+  };
 }
 
 function withBackup(name: string): readonly string[] {

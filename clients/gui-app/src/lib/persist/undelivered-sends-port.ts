@@ -44,6 +44,8 @@ let imported = false;
 const loadedStores = new Set<string>();
 const changeListeners = new Set<(keys: readonly string[]) => void>();
 const reloadListeners = new Set<(name: string) => void>();
+/** Record keys minted from a fresh id whose first write has not gone yet. */
+const mintedKeys = new Set<string>();
 
 /**
  * Serve the three stores from main in this window. The desktop entry calls
@@ -207,10 +209,26 @@ export function requireUndeliveredSendsLoaded(name: string): void {
 }
 
 /** Forget the bridge; for tests that model a fresh window. */
+/**
+ * `key` names a record this gesture minted from a fresh id, so no record
+ * ever held it. Its first write goes as a create, which needs no observation
+ * of the store. Mark nothing else: main lets a create through a window's
+ * floor, which otherwise stops it putting back a record it never saw removed.
+ */
+export function markMintedUndeliveredSend(key: string): void {
+  if (bridge !== null) mintedKeys.add(key);
+}
+
+/** Consume `key`'s mark; answers whether it was minted and not yet written. */
+export function takeMintedUndeliveredSend(key: string): boolean {
+  return mintedKeys.delete(key);
+}
+
 export function resetUndeliveredSendsForTests(): void {
   bridge = null;
   imported = false;
   loadedStores.clear();
   changeListeners.clear();
   reloadListeners.clear();
+  mintedKeys.clear();
 }

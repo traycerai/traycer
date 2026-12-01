@@ -643,14 +643,20 @@ describe("undelivered sends on the desktop", () => {
     expect(reopened.budget.landingLiveImageRootHashes().has(HASH)).toBe(true);
   });
 
-  it("stays bounded over many deliveries while a second window never reloads, and that window brings no delivered send back", async () => {
-    const main = await start(null, nodeUndeliveredSendsFs);
+  it("stays bounded while a second window never reloads; its first fresh send is taken, and it brings no removed send back", async () => {
+    // Main keeps 4 tombstones for a window that does not list again.
+    const main = await UndeliveredSendsTestMain.startKeeping(
+      null,
+      nodeUndeliveredSendsFs,
+      4,
+    );
+    mains.push(main);
     const busy = await openWindow(main, "w1");
     const stale = await openWindow(main, "w2");
     // The second window hears nothing again.
     main.hold("w2");
     const delivered: string[] = [];
-    for (let index = 0; index < 130; index += 1) {
+    for (let index = 0; index < 20; index += 1) {
       const id = handSend(busy, MESSAGE_CONTENT, true, 1_000 + index);
       if (id === null) throw new Error(`send ${index} not handed`);
       created(busy, id);
@@ -666,10 +672,20 @@ describe("undelivered sends on the desktop", () => {
       ownership.release();
       delivered.push(id);
     }
-    // The tail main keeps for the window that never listed again, plus the
-    // last delivery's own.
-    expect(await tombstonesOnDisk(main, SENDS)).toBeLessThanOrEqual(66);
-    expect(await tombstonesOnDisk(main, STAGES)).toBeLessThanOrEqual(66);
+    // The delivered sends leave by name, as at sign-out.
+    busy.pending.usePendingSandboxSendStore.getState().clearDelivered();
+
+    // The window that never listed again sends: its first fresh send goes
+    // through on the first try.
+    const fresh = handSend(stale, MESSAGE_CONTENT, true, 2_000);
+    if (fresh === null) throw new Error("the fresh send was refused");
+    expect(stored(main, SENDS, fresh)).toMatchObject({ createdAt: 2_000 });
+    expect(
+      stored(main, STAGES, stale.pending.pendingSendSurfaceKey(fresh)),
+    ).not.toBeNull();
+    // Its commit reclaimed all but the tail main keeps for that window.
+    expect(await tombstonesOnDisk(main, SENDS)).toBeLessThanOrEqual(4);
+    expect(await tombstonesOnDisk(main, STAGES)).toBeLessThanOrEqual(4 + 1);
 
     // The stale window still holds the first send's absence from its one
     // list, and puts the send back as new.
@@ -691,12 +707,41 @@ describe("undelivered sends on the desktop", () => {
       },
     }));
     expect(stored(main, SENDS, first)).toBeNull();
-    // Refused, it loads again and decides afresh: a new send is taken.
+    // Refused, it loads again and no longer holds it.
     await reloaded;
     expect(
       stale.pending.usePendingSandboxSendStore.getState().sends[first],
     ).toBeUndefined();
-    expect(handSend(stale, MESSAGE_CONTENT, true, 1_000)).not.toBeNull();
+  });
+
+  it("saves a new epic's first message from a window main has fenced, and refuses a handoff it did not mint", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    await openWindow(main, "w1");
+    const fenced = await openWindow(main, "w2");
+    main.hold("w2");
+    // Another window removes the store: the second window's list is older.
+    expect(
+      main.bridgeFor("w1").call({
+        kind: "write",
+        clearRevision: 0,
+        writes: [{ kind: "remove-store", name: HANDOFFS }],
+      }),
+    ).toMatchObject({ kind: "written" });
+
+    expect(
+      fenced.handoffs.registerInitialChatHandoff(
+        handoffFor("epic-existing", "action-1"),
+      ),
+    ).toBe(false);
+    fenced.handoffs.markMintedInitialChatHandoff({
+      userId: USER,
+      epicId: "epic-new",
+    });
+    expect(
+      fenced.handoffs.registerInitialChatHandoff(
+        handoffFor("epic-new", "action-2"),
+      ),
+    ).toBe(true);
   });
 
   it("tells the writing window what its cap evicted, and every other window all it changed", async () => {
@@ -755,6 +800,23 @@ describe("undelivered sends on the desktop", () => {
     expect(new Set(heard.get("w2"))).toEqual(
       new Set([recordKey(SENDS, "a"), recordKey(SENDS, "c")]),
     );
+
+    // A put the same batch's cap evicts: the writer's own view of it is out
+    // of date, so it hears it too.
+    heard.set("w1", []);
+    heard.set("w2", []);
+    write([
+      {
+        kind: "put",
+        key: recordKey(SENDS, "d"),
+        value: deliveredAt("d", 0),
+        expected: null,
+      },
+      { kind: "cap-delivered", name: SENDS, keep: 2 },
+    ]);
+    expect(stored(main, SENDS, "d")).toBeNull();
+    expect(heard.get("w1")).toEqual([recordKey(SENDS, "d")]);
+    expect(heard.get("w2")).toEqual([recordKey(SENDS, "d")]);
   });
 
   it("keeps no replay request once a send is delivered", async () => {

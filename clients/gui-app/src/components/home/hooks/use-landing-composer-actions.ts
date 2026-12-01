@@ -81,6 +81,7 @@ import {
   type DraftSubmissionSettlement,
 } from "@/stores/home/draft-runtime-registry";
 import {
+  markMintedInitialChatHandoff,
   registerInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
@@ -824,6 +825,7 @@ export function useLandingComposerActions(
 
       // A message this device did not save is not sent; the draft stays, and
       // nothing is remembered for an epic that is never created.
+      markMintedInitialChatHandoff({ userId, epicId });
       if (
         !registerInitialChatHandoff({
           hostId: activeHostId,
