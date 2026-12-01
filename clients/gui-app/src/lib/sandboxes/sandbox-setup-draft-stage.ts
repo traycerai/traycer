@@ -1,5 +1,5 @@
-import { isRecord } from "@/lib/editor/prosemirror-json";
 import type { DesktopJsonValue } from "@/lib/windows/types";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import {
   parseStagedTarget,
   stagedTargetToJson,

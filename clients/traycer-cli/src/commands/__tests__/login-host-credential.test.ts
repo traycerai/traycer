@@ -3,7 +3,15 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import {
   pollDeviceToken,
@@ -13,7 +21,10 @@ import {
 } from "../../../../shared/auth/device-auth";
 import { validateAuthTokenIdentityAccessOnly } from "../../../../shared/auth/auth-validation";
 import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
+import { runDeviceAuthFlow } from "../../auth/login-flow";
 import { buildLoginCommand, loginCommand } from "../login";
+import { logoutCommand } from "../logout";
+import * as cliHostTokens from "../../internal/cli-host-tokens";
 import { runHostStart } from "../host-start";
 import { runHostStartCommand } from "../host-start-command";
 import { config } from "../../config";
@@ -22,9 +33,14 @@ import { noopLogger } from "../../logger";
 import type { CommandContext, CommandResult } from "../../runner/runner";
 import type { RuntimeContext } from "../../runner/runtime";
 import { isProcessAlive } from "../../store/cli-lock";
-import { hostPidMetadataPath } from "../../store/paths";
-import { hostTokensPath } from "@traycer-clients/shared/auth/host-token-file";
+import { cliChatPartCacheDir, hostPidMetadataPath } from "../../store/paths";
+import {
+  createHostTokenFilePersistence,
+  hostTokensPath,
+} from "@traycer-clients/shared/auth/host-token-file";
+import type { HostTokenTable } from "@traycer-clients/shared/auth/host-token-store";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
+import { readCredentialsFile } from "@traycer/protocol/config/credentials";
 
 // `traycer login` persists the sign-in, then hands a host that is already
 // running its credential. The device poll, the access-token probe, and the
@@ -39,7 +55,33 @@ const mocks = vi.hoisted(() => ({
   provisionInstalledHostCredential: vi.fn(),
   fetch: vi.fn(),
   home: { path: null as string | null },
+  rejectNextCredentialsRead: false,
+  refuseSidecarFinalize: "",
+  refuseCacheRemoval: "",
 }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const rename: typeof actual.rename = async (from, to) => {
+    if (to === mocks.refuseSidecarFinalize) {
+      const contents: unknown = JSON.parse(await actual.readFile(from, "utf8"));
+      if (
+        contents !== null &&
+        typeof contents === "object" &&
+        Reflect.get(contents, "pending") === null
+      ) {
+        throw new Error("sidecar finalization refused");
+      }
+    }
+    await actual.rename(from, to);
+  };
+  const rm: typeof actual.rm = async (path, options) => {
+    if (path === mocks.refuseCacheRemoval)
+      throw new Error("cache removal refused");
+    await actual.rm(path, options);
+  };
+  return { ...actual, rename, rm };
+});
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
@@ -89,6 +131,21 @@ vi.mock("../../../../shared/auth/auth-validation", async (importOriginal) => {
       typeof import("../../../../shared/auth/auth-validation")
     >();
   return { ...actual, validateAuthTokenIdentityAccessOnly: vi.fn() };
+});
+
+vi.mock("../../store/credentials", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../store/credentials")>();
+  return {
+    ...actual,
+    readCredentials: async () => {
+      if (mocks.rejectNextCredentialsRead) {
+        mocks.rejectNextCredentialsRead = false;
+        throw new Error("credentials read failed");
+      }
+      return actual.readCredentials();
+    },
+  };
 });
 
 // `openInBrowser` spawns the platform opener. Nothing else in login should
@@ -275,8 +332,15 @@ async function runTokenLogin(): Promise<CommandResult> {
   return buildLoginCommand({ token: "-" })(makeCtx());
 }
 
+async function seedCacheResidue(): Promise<void> {
+  const prefix = join(cliChatPartCacheDir(), "aa");
+  await mkdir(prefix, { recursive: true });
+  await writeFile(join(prefix, "a".repeat(64)), "cached chat part");
+}
+
 beforeEach(async () => {
   vi.clearAllMocks();
+  mocks.rejectNextCredentialsRead = false;
   mocks.home.path = await mkdtemp(join(tmpdir(), "traycer-cli-login-"));
   mocks.fetch.mockReset();
   mocks.fetch.mockImplementation(
@@ -398,6 +462,195 @@ describe("traycer login credentials a host already running", () => {
     expect(tokens).not.toHaveProperty("users.old-user");
     expect(tokens).toHaveProperty(
       "users.new-user.host-1.token",
+      "login-host-token",
+    );
+  });
+
+  it("retires every old persisted token partition when there is no prior sign-in", async () => {
+    await writeHostPid(process.pid);
+    const persistence = createHostTokenFilePersistence({
+      environment: config.environment,
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+    });
+    const oldPartitions: HostTokenTable = new Map([
+      [
+        "old-user",
+        new Map([
+          ["host-old", { token: "old-host-token", expiresAtMs: 9_000 }],
+        ]),
+      ],
+      [
+        "another-old-user",
+        new Map([
+          ["host-old", { token: "another-old-host-token", expiresAtMs: 9_000 }],
+        ]),
+      ],
+    ]);
+    await persistence.update(() => oldPartitions);
+    identityMock.mockResolvedValue({
+      kind: "valid",
+      user: userWith("new-user", "new@traycer.ai", "New"),
+    });
+
+    await runDeviceLogin();
+
+    const stored = JSON.parse(
+      await readFile(hostTokensPath(config.environment), "utf8"),
+    );
+    expect(stored).toHaveProperty(
+      "users.new-user.host-1.token",
+      "login-host-token",
+    );
+    expect(stored).not.toHaveProperty("users.old-user");
+    expect(stored).not.toHaveProperty("users.another-old-user");
+  });
+
+  it("retires the previous account's disk state without a standalone credential read during host setup", async () => {
+    await writeHostPid(process.pid);
+    await runDeviceLogin();
+    await seedCacheResidue();
+    identityMock.mockResolvedValue({
+      kind: "valid",
+      user: userWith("new-user", "new@traycer.ai", "New"),
+    });
+    mocks.rejectNextCredentialsRead = true;
+
+    const login = await runDeviceAuthFlow(makeCtx());
+
+    expect(login.user.id).toBe("new-user");
+    const stored = JSON.parse(
+      await readFile(hostTokensPath(config.environment), "utf8"),
+    );
+    expect.soft(stored).not.toHaveProperty(["users", signedInIdentity.id]);
+    expect(existsSync(cliChatPartCacheDir())).toBe(false);
+  });
+
+  it.each([
+    {
+      account: "another",
+      userId: "new-user",
+      email: "new@traycer.ai",
+      name: "New",
+    },
+    {
+      account: "the same",
+      userId: signedInIdentity.id,
+      email: signedInIdentity.email,
+      name: signedInIdentity.name,
+    },
+  ])(
+    "removes cache residue before signing in as $account account",
+    async ({ userId, email, name }) => {
+      await runDeviceLogin();
+      await seedCacheResidue();
+      identityMock.mockResolvedValue({
+        kind: "valid",
+        user: userWith(userId, email, name),
+      });
+
+      const { result } = await runDeviceLogin();
+
+      expect(result.exitCode).toBe(0);
+      expect(
+        (await readCredentialsFile(cliCredentialsPath(config.environment)))
+          ?.user.id,
+      ).toBe(userId);
+      expect(existsSync(cliChatPartCacheDir())).toBe(false);
+    },
+  );
+
+  it("removes the residue even when the credentials apply but sidecar finalization fails", async () => {
+    await runDeviceLogin();
+    await seedCacheResidue();
+    identityMock.mockResolvedValue({
+      kind: "valid",
+      user: userWith("new-user", "new@traycer.ai", "New"),
+    });
+    const path = cliCredentialsPath(config.environment);
+    mocks.refuseSidecarFinalize = `${path}.meta.json`;
+    try {
+      await expect(loginCommand(makeCtx())).rejects.toThrow(
+        "sidecar finalization refused",
+      );
+      expect((await readCredentialsFile(path))?.user.id).toBe("new-user");
+      expect(existsSync(cliChatPartCacheDir())).toBe(false);
+    } finally {
+      mocks.refuseSidecarFinalize = "";
+    }
+  });
+
+  it("keeps the sign-in result when cache removal fails and tries again on the next login", async () => {
+    const { result: expected } = await runDeviceLogin();
+    await seedCacheResidue();
+    mocks.refuseCacheRemoval = cliChatPartCacheDir();
+    try {
+      const { result } = await runDeviceLogin();
+      expect(result).toEqual(expected);
+      expect(existsSync(cliChatPartCacheDir())).toBe(true);
+    } finally {
+      mocks.refuseCacheRemoval = "";
+    }
+    await runDeviceLogin();
+    expect(existsSync(cliChatPartCacheDir())).toBe(false);
+  });
+
+  it("removes the whole cache root when signing out", async () => {
+    await runDeviceLogin();
+    await seedCacheResidue();
+
+    const result = await logoutCommand(makeCtx());
+
+    expect(result.exitCode).toBe(0);
+    expect(
+      await readCredentialsFile(cliCredentialsPath(config.environment)),
+    ).toBeNull();
+    expect(existsSync(cliChatPartCacheDir())).toBe(false);
+  });
+
+  it("retries obsolete-token cleanup on same-account login", async () => {
+    await writeHostPid(process.pid);
+    identityMock.mockResolvedValue({
+      kind: "valid",
+      user: userWith("user-a", "a@traycer.ai", "A"),
+    });
+    pollMock.mockResolvedValue({
+      kind: "authorized",
+      token: "user-a-sign-in-token",
+      refreshToken: "user-a-refresh-token",
+    });
+    await runDeviceLogin();
+
+    identityMock.mockResolvedValue({
+      kind: "valid",
+      user: userWith("user-b", "b@traycer.ai", "B"),
+    });
+    pollMock.mockResolvedValue({
+      kind: "authorized",
+      token: "user-b-sign-in-token",
+      refreshToken: "user-b-refresh-token",
+    });
+    const realSweep = cliHostTokens.forgetOtherCliHostTokens;
+    const sweep = vi
+      .spyOn(cliHostTokens, "forgetOtherCliHostTokens")
+      .mockImplementationOnce(() =>
+        Promise.reject(new Error("first token sweep failed")),
+      )
+      .mockImplementation((currentUserId) => realSweep(currentUserId));
+    onTestFinished(() => sweep.mockRestore());
+
+    await runDeviceLogin();
+
+    expect(sweep).toHaveBeenCalledTimes(1);
+    await runDeviceLogin();
+
+    expect(sweep).toHaveBeenCalledTimes(2);
+    const stored = JSON.parse(
+      await readFile(hostTokensPath(config.environment), "utf8"),
+    );
+    expect(stored).not.toHaveProperty("users.user-a");
+    expect(stored).toHaveProperty(
+      "users.user-b.host-1.token",
       "login-host-token",
     );
   });
