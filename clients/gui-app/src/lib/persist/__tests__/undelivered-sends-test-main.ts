@@ -188,6 +188,11 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
     };
   }
 
+  /** The window closes: main no longer counts its renderer. */
+  closeWindow(windowId: string): void {
+    this.windows.delete(windowId);
+  }
+
   /** Hold `windowId`'s change notices until `deliver`. */
   hold(windowId: string): void {
     const window = this.windows.get(windowId);
@@ -205,7 +210,10 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
 
   /** What main has for `key` right now. */
   read(key: string): string | null {
-    const answer = this.store.call({ kind: "get", key }).response;
+    const answer = this.store.call(
+      { kind: "get", key },
+      { windowId: null, liveWindowIds: [...this.windows.keys()] },
+    ).response;
     if (answer.kind !== "value") throw new Error(`answered ${answer.kind}`);
     return answer.value;
   }

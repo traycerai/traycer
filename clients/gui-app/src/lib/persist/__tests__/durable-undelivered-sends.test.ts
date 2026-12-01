@@ -1,7 +1,9 @@
 /// <reference types="node" />
-import { rm, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import type { UndeliveredSendWrite } from "@traycer-clients/shared/undelivered-sends-operations";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   nodeUndeliveredSendsFs,
@@ -113,6 +115,7 @@ function handSend(
   window: SendsWindow,
   content: JsonContent,
   epicConfirmed: boolean,
+  now: number,
 ): string | null {
   window.staged.useStagedSandboxStore
     .getState()
@@ -125,7 +128,7 @@ function handSend(
     text: "fix the login bug",
     settings: PICKED_SETTINGS,
     epicConfirmed,
-    now: 1_000,
+    now,
   });
 }
 
@@ -289,7 +292,7 @@ describe("undelivered sends on the desktop", () => {
   it("keeps a claimed send and its create key across a Chromium wipe and a relaunch", async () => {
     const main = await start(null, nodeUndeliveredSendsFs);
     const first = await openWindow(main, "w1");
-    const id = handSend(first, MESSAGE_CONTENT, true);
+    const id = handSend(first, MESSAGE_CONTENT, true, 1_000);
     if (id === null) throw new Error("not handed");
     const key = created(first, id);
     expect(key).not.toBeNull();
@@ -321,7 +324,7 @@ describe("undelivered sends on the desktop", () => {
     const main = await start(null, nodeUndeliveredSendsFs);
     const owner = await openWindow(main, "w1");
     const stale = await openWindow(main, "w2");
-    const id = handSend(owner, MESSAGE_CONTENT, true);
+    const id = handSend(owner, MESSAGE_CONTENT, true, 1_000);
     if (id === null) throw new Error("not handed");
     const surface = owner.pending.pendingSendSurfaceKey(id);
     const firstKey = created(owner, id);
@@ -377,7 +380,7 @@ describe("undelivered sends on the desktop", () => {
     const main = await start(null, nodeUndeliveredSendsFs);
     const first = await openWindow(main, "w1");
     const second = await openWindow(main, "w2");
-    const id = handSend(first, MESSAGE_CONTENT, true);
+    const id = handSend(first, MESSAGE_CONTENT, true, 1_000);
     if (id === null) throw new Error("not handed");
     created(first, id);
     main.hold("w1");
@@ -467,7 +470,7 @@ describe("undelivered sends on the desktop", () => {
   it("Clear local app state removes them; a refused clear keeps them", async () => {
     const main = await start(null, nodeUndeliveredSendsFs);
     const window = await openWindow(main, "w1");
-    const id = handSend(window, MESSAGE_CONTENT, true);
+    const id = handSend(window, MESSAGE_CONTENT, true, 1_000);
     if (id === null) throw new Error("not handed");
     await main.close();
 
@@ -547,7 +550,7 @@ describe("undelivered sends on the desktop", () => {
     const window = await openWindow(main, "w1");
     fs.failWrites = true;
 
-    expect(handSend(window, MESSAGE_CONTENT, true)).toBeNull();
+    expect(handSend(window, MESSAGE_CONTENT, true, 1_000)).toBeNull();
     // The composer keeps its stage; nothing was handed.
     expect(
       window.staged.useStagedSandboxStore.getState().bySurface[
@@ -567,7 +570,7 @@ describe("undelivered sends on the desktop", () => {
     ).toEqual({});
 
     fs.failWrites = false;
-    const id = handSend(window, MESSAGE_CONTENT, true);
+    const id = handSend(window, MESSAGE_CONTENT, true, 1_000);
     if (id === null) throw new Error("not handed");
     const surface = window.pending.pendingSendSurfaceKey(id);
     const handedKey = stored(main, STAGES, surface)?.clientRequestId;
@@ -620,7 +623,7 @@ describe("undelivered sends on the desktop", () => {
   it("holds image collection while the sends cannot be read, then serves them", async () => {
     const first = await start(null, nodeUndeliveredSendsFs);
     const window = await openWindow(first, "w1");
-    const id = handSend(window, IMAGE_CONTENT, true);
+    const id = handSend(window, IMAGE_CONTENT, true, 1_000);
     if (id === null) throw new Error("not handed");
     await first.close();
 
@@ -640,10 +643,124 @@ describe("undelivered sends on the desktop", () => {
     expect(reopened.budget.landingLiveImageRootHashes().has(HASH)).toBe(true);
   });
 
+  it("stays bounded over many deliveries while a second window never reloads, and that window brings no delivered send back", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const busy = await openWindow(main, "w1");
+    const stale = await openWindow(main, "w2");
+    // The second window hears nothing again.
+    main.hold("w2");
+    const delivered: string[] = [];
+    for (let index = 0; index < 130; index += 1) {
+      const id = handSend(busy, MESSAGE_CONTENT, true, 1_000 + index);
+      if (id === null) throw new Error(`send ${index} not handed`);
+      created(busy, id);
+      const chatId = `chat-${index}`;
+      expect(await claim(busy, id, chatId)).toBe(true);
+      const ownership = busy.ownership.holdPendingSandboxSendOwnership(id);
+      await ownership.ready;
+      expect(
+        busy.pending.usePendingSandboxSendStore
+          .getState()
+          .markDelivered(id, dispatchFor(chatId).delivery),
+      ).toBe(true);
+      ownership.release();
+      delivered.push(id);
+    }
+    // The tail main keeps for the window that never listed again, plus the
+    // last delivery's own.
+    expect(await tombstonesOnDisk(main, SENDS)).toBeLessThanOrEqual(66);
+    expect(await tombstonesOnDisk(main, STAGES)).toBeLessThanOrEqual(66);
+
+    // The stale window still holds the first send's absence from its one
+    // list, and puts the send back as new.
+    const first = delivered[0];
+    expect(stored(main, SENDS, first)).toBeNull();
+    const reloaded = new Promise<void>((resolve) => {
+      const stop =
+        stale.pending.usePendingSandboxSendStore.persist.onFinishHydration(
+          () => {
+            stop();
+            resolve();
+          },
+        );
+    });
+    stale.pending.usePendingSandboxSendStore.setState((state) => ({
+      sends: {
+        ...state.sends,
+        [first]: pendingSend({ id: first, userId: USER }),
+      },
+    }));
+    expect(stored(main, SENDS, first)).toBeNull();
+    // Refused, it loads again and decides afresh: a new send is taken.
+    await reloaded;
+    expect(
+      stale.pending.usePendingSandboxSendStore.getState().sends[first],
+    ).toBeUndefined();
+    expect(handSend(stale, MESSAGE_CONTENT, true, 1_000)).not.toBeNull();
+  });
+
+  it("tells the writing window what its cap evicted, and every other window all it changed", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const writer = main.bridgeFor("w1");
+    const other = main.bridgeFor("w2");
+    const heard = new Map<string, string[]>([
+      ["w1", []],
+      ["w2", []],
+    ]);
+    writer.onChange((keys) => heard.get("w1")?.push(...keys));
+    other.onChange((keys) => heard.get("w2")?.push(...keys));
+    const deliveredAt = (id: string, createdAt: number): string =>
+      JSON.stringify(
+        pendingSend({
+          id,
+          userId: USER,
+          createdAt,
+          delivery: dispatchFor(`chat-${id}`).delivery,
+        }),
+      );
+    const write = (writes: UndeliveredSendWrite[]): void => {
+      expect(
+        writer.call({ kind: "write", clearRevision: 0, writes }),
+      ).toMatchObject({ kind: "written" });
+    };
+    write([
+      {
+        kind: "put",
+        key: recordKey(SENDS, "a"),
+        value: deliveredAt("a", 1),
+        expected: null,
+      },
+    ]);
+    write([
+      {
+        kind: "put",
+        key: recordKey(SENDS, "b"),
+        value: deliveredAt("b", 2),
+        expected: null,
+      },
+    ]);
+    heard.set("w2", []);
+
+    write([
+      {
+        kind: "put",
+        key: recordKey(SENDS, "c"),
+        value: deliveredAt("c", 3),
+        expected: null,
+      },
+      { kind: "cap-delivered", name: SENDS, keep: 2 },
+    ]);
+
+    expect(heard.get("w1")).toEqual([recordKey(SENDS, "a")]);
+    expect(new Set(heard.get("w2"))).toEqual(
+      new Set([recordKey(SENDS, "a"), recordKey(SENDS, "c")]),
+    );
+  });
+
   it("keeps no replay request once a send is delivered", async () => {
     const main = await start(null, nodeUndeliveredSendsFs);
     const window = await openWindow(main, "w1");
-    const id = handSend(window, MESSAGE_CONTENT, true);
+    const id = handSend(window, MESSAGE_CONTENT, true, 1_000);
     if (id === null) throw new Error("not handed");
     created(window, id);
     expect(await claim(window, id, "chat-1")).toBe(true);
@@ -663,6 +780,22 @@ describe("undelivered sends on the desktop", () => {
     });
   });
 });
+
+/** The tombstones of `name` in main's file. */
+async function tombstonesOnDisk(
+  main: UndeliveredSendsTestMain,
+  name: string,
+): Promise<number> {
+  const file: unknown = JSON.parse(
+    await readFile(join(main.directory, "undelivered-sends.json"), "utf8"),
+  );
+  const entries = z
+    .object({ body: z.object({ entries: z.record(z.string(), z.string()) }) })
+    .parse(file).body.entries;
+  return Object.entries(entries).filter(
+    ([key, value]) => key.startsWith(`${name}:records:`) && value === "null",
+  ).length;
+}
 
 /** The preference bridge a window opens, on the same service as the sends. */
 function connect(main: UndeliveredSendsTestMain): DesktopStateTestBridge {

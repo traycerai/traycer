@@ -152,10 +152,15 @@ export interface UndeliveredSendsApplied {
  * Apply `writes` in order to `entries`, each judged on the live entries the
  * earlier ones left. Pure: main runs it on a copy and keeps the result only
  * once it is on disk.
+ *
+ * `refuseAbsentPut` answers whether a put that expects its record absent,
+ * and finds it absent, is a `conflict` anyway: main's answer for a window
+ * whose observation predates a tombstone main has reclaimed.
  */
 export function applyUndeliveredSendWrites(
   entries: ReadonlyMap<string, string>,
   writes: readonly UndeliveredSendWrite[],
+  refuseAbsentPut: (key: string) => boolean,
 ): UndeliveredSendsApplied {
   const next = new Map(entries);
   const changed = new Set<string>();
@@ -171,6 +176,7 @@ export function applyUndeliveredSendWrites(
         const current = next.get(write.key) ?? null;
         if (current === write.value) return "unchanged";
         if (current !== write.expected) return "conflict";
+        if (current === null && refuseAbsentPut(write.key)) return "conflict";
         return set(write.key, write.value);
       }
       case "put-retry": {
