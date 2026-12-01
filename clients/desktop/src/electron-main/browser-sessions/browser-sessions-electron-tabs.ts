@@ -704,7 +704,8 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
         ? undefined
         : birthByRequestId.get(createRequestId);
     if (birth === undefined) {
-      return releaseOrphan(frame.sessionId, frame.tabId, frame.registrationId);
+      await releaseOrphan(frame.sessionId, frame.tabId, frame.registrationId);
+      return;
     }
     await birth.settled;
     if (birth.provisioned?.registrationId !== frame.registrationId) return;
@@ -713,14 +714,15 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
 
   /**
    * Releases the guest at the key that this stream holds no birth for, in
-   * this window. Called synchronously on the frame, so the close is under way
-   * before any later frame - a create for the key waits for it.
+   * this window, and answers the registration it closed. Called synchronously
+   * on the frame, so the close is under way before any later frame - a create
+   * for the key waits for it.
    */
   const releaseOrphan = (
     sessionId: string,
     tabId: string,
     registrationId: string | null,
-  ): Promise<void> =>
+  ): Promise<string | null> =>
     options.tabs
       .releaseOrphanTab(options.windowId, {
         hostId: options.hostId,
@@ -730,13 +732,15 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
         connectionId: options.connectionId(),
       })
       .then((released) => {
-        if (released === null) return;
-        options.onTabReleased({
-          hostId: options.hostId,
-          sessionId,
-          tabId,
-          registrationId: released,
-        });
+        if (released !== null) {
+          options.onTabReleased({
+            hostId: options.hostId,
+            sessionId,
+            tabId,
+            registrationId: released,
+          });
+        }
+        return released;
       });
 
   /**
@@ -755,19 +759,31 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       createRequestId === undefined
         ? undefined
         : birthByRequestId.get(createRequestId);
+    let retired: BrowserViewNativeTabCapability | null = null;
     if (birth !== undefined) {
       if (birth.connectionGeneration === connectionGeneration) return;
+      retired =
+        birth.provisioned === null
+          ? null
+          : nativeKeyFor(birth, birth.provisioned.registrationId);
       retireBirth(birth, false);
     }
-    void releaseOrphan(frame.sessionId, frame.tabId, null).catch(
-      (cause: unknown) => {
+    void releaseOrphan(frame.sessionId, frame.tabId, null)
+      .catch((cause: unknown) => {
         log.warn("[browser-sessions] stale electron guest release failed", {
           error: describeLogError(cause),
           sessionId: frame.sessionId,
           tabId: frame.tabId,
         });
-      },
-    );
+        return null;
+      })
+      .then((released) => {
+        // The retired birth's guest may already be gone; its registration is
+        // still announced once, as `releaseBirth` would have.
+        if (retired !== null && released !== retired.registrationId) {
+          options.onTabReleased(retired);
+        }
+      });
   };
 
   const handleCdpFrame = (frame: CdpRequestFrame): void => {

@@ -8489,6 +8489,43 @@ describe("BrowserViewManager orphan release", () => {
     expect(fresh.registrationId).not.toBe(capability.registrationId);
   });
 
+  it("spares a guest still being born when released by key from a later connection", async () => {
+    const harness = createHarness();
+    // Seeded, so the birth attaches a debugger and its CDP can be held open.
+    const birth = harness.manager.ensureTab("window-1", {
+      ...ensureInput("connection-1"),
+      seedStorageState: {
+        cookies: [],
+        origins: [
+          {
+            origin: "https://example.com",
+            localStorage: [{ name: "token", value: "carried" }],
+          },
+        ],
+      },
+    });
+    const view = harness.guests[0];
+    if (view === undefined) throw new Error("expected native guest");
+    const debug = view.debugger;
+    debug.deferCommands = true;
+    await debug.until(() => debug.commands.length > 0);
+
+    await expect(
+      harness.manager.releaseOrphanTab("window-1", {
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: BASE_TILE_KEY.pageSessionId,
+        registrationId: null,
+        connectionId: "connection-2",
+      }),
+    ).resolves.toBeNull();
+    expect(view.closeCalls).toBe(0);
+
+    debug.deferCommands = false;
+    for (const resolve of debug.commandResolvers.splice(0)) resolve(null);
+    await birth;
+  });
+
   it("leaves another window's guest alone", async () => {
     const { harness, key } = await ensureOn("connection-1");
 

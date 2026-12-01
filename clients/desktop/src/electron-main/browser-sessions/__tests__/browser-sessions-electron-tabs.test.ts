@@ -1611,13 +1611,19 @@ describe("releasing a guest the stream holds no birth for", () => {
 
   it("announces nothing when the port closed no guest", async () => {
     const recorder = createTabRecorder();
+    let answered: Promise<string | null> | null = null;
     const { released, electronTabs } = setup(
-      recorder.port,
+      {
+        ...recorder.port,
+        releaseOrphanTab: (windowId, input) => {
+          answered = recorder.port.releaseOrphanTab(windowId, input);
+          return answered;
+        },
+      },
       () => "connection-1",
     );
     electronTabs.handleFrame(release);
-    await vi.waitFor(() => expect(recorder.orphanReleases).toHaveLength(1));
-    await Promise.resolve();
+    await expect(answered).resolves.toBeNull();
 
     expect(released).toEqual([]);
   });
@@ -1652,7 +1658,6 @@ describe("releasing a guest the stream holds no birth for", () => {
     electronTabs.handleFrame(CREATE);
     await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
     electronTabs.handleFrame(stale);
-    await Promise.resolve();
 
     expect(recorder.orphanReleases).toEqual([]);
     expect(recorder.released).toEqual([]);
@@ -1687,9 +1692,12 @@ describe("releasing a guest the stream holds no birth for", () => {
     expect(recorder.released).toEqual([]);
   });
 
-  it("retires a birth from before a reconnect, so a later create for the key is accepted", async () => {
+  it("retires a birth from before a reconnect, announcing it once, so a later create for the key is accepted", async () => {
     const recorder = createTabRecorder();
-    const { sent, electronTabs } = setup(recorder.port, () => "connection-1");
+    const { sent, released, electronTabs } = setup(
+      recorder.port,
+      () => "connection-1",
+    );
     electronTabs.handleFrame(CREATE);
     await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
     electronTabs.handleFrame(acceptedFrame("registration-1"));
@@ -1700,6 +1708,12 @@ describe("releasing a guest the stream holds no birth for", () => {
     electronTabs.handleFrame(stale);
     expect(recorder.orphanReleases).toHaveLength(1);
     expect(recorder.orphanReleases[0]?.input.registrationId).toBeNull();
+    // The port closed nothing, so the retired birth's own id is announced.
+    await vi.waitFor(() =>
+      expect(released.map((key) => key.registrationId)).toEqual([
+        "registration-1",
+      ]),
+    );
 
     electronTabs.handleFrame({
       ...CREATE,
@@ -1710,37 +1724,5 @@ describe("releasing a guest the stream holds no birth for", () => {
     expect(
       sent.filter((frame) => frame.kind === "electronTabCreateFailed"),
     ).toEqual([]);
-  });
-
-  it("asks only its own window's guests to release", async () => {
-    const recorder = createTabRecorder();
-    const port: BrowserSessionsTabPort = {
-      ...recorder.port,
-      releaseOrphanTab: (windowId) =>
-        Promise.resolve(windowId === "window-1" ? "registration-9" : null),
-    };
-    const make = (windowId: string): Array<unknown> => {
-      const releasedTabs: unknown[] = [];
-      const electronTabs = createElectronTabs({
-        hostId: "host-1",
-        windowId,
-        tabs: port,
-        connectionId: () => "connection-1",
-        sendFrame: () => undefined,
-        onTabBound: () => undefined,
-        onTabReleased: (capability) => releasedTabs.push(capability),
-        onDemandChanged: () => undefined,
-        nativeCapture: null,
-      });
-      activeElectronTabs.add(electronTabs);
-      electronTabs.handleFrame(release);
-      return releasedTabs;
-    };
-    const first = make("window-1");
-    const second = make("window-2");
-    await vi.waitFor(() => expect(first).toHaveLength(1));
-    await Promise.resolve();
-
-    expect(second).toEqual([]);
   });
 });
