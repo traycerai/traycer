@@ -658,6 +658,45 @@ describe("NativeDialogRelay", () => {
     expect(h.opened).toEqual([]);
   });
 
+  it.each<{
+    readonly abandon: string;
+    readonly run: (h: DialogHarness) => void;
+  }>([
+    {
+      abandon: "Chromium cancels its dialogs",
+      run: (h) => h.source.emit("-cancel-dialogs"),
+    },
+    {
+      abandon: "the page navigates",
+      run: (h) =>
+        h.source.emit(
+          "did-start-navigation",
+          {},
+          "https://a.test/",
+          false,
+          true,
+        ),
+    },
+  ])(
+    "shows nothing again for an alert whose box closes after the relay is gone, when $abandon first",
+    async ({ run }) => {
+      const h = setup(1);
+      h.relay.install();
+      const answers = emitDialog(h, "alert", "Opened in the gap", undefined);
+      h.relay.engage();
+      h.relay.dispose();
+
+      run(h);
+      h.builtinCalls[0]?.resolve();
+      await h.builtinCalls[0]?.promise;
+
+      expect(h.builtinCalls).toHaveLength(1);
+      expect(answers).toEqual([]);
+      expect(h.source.listeners("-cancel-dialogs")).toEqual([h.electronCancel]);
+      expect(h.source.listeners("did-start-navigation")).toEqual([]);
+    },
+  );
+
   it("drops an alert whose box closes after the relay and its guest are gone", async () => {
     const h = setup(1);
     h.relay.install();
