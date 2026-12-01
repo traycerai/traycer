@@ -2261,7 +2261,8 @@ describe("HostOverviewPanel — a manual activate open during the held gate spen
  * - Ordinary host error (not transport): latch released; "Couldn't start the
  *   update."
  * - `HostRequestAbortedError`: silent. `mayHaveDispatched: true` keeps the
- *   latch; `false` releases it. One call covers both.
+ *   latch and re-reads `host.status`; `false` releases it. One call covers
+ *   both.
  *
  * THE BARRIER is the mutation cache. `onMutate` arms the latch before the
  * request goes out, so "still armed" is true until `onError` has run —
@@ -2665,7 +2666,7 @@ describe("update dispatch onError — outcome class decides the latch and the to
     });
   }
 
-  it("host.update.install — dispatched abort keeps the latch and stays silent; pre-send abort releases it", async () => {
+  it("host.update.install — dispatched abort keeps the latch, re-reads host.status and stays silent; pre-send abort releases it", async () => {
     const install = UPDATE_CALLS[0];
     const dispatched = new HostRequestAbortedError({
       message: "authority replaced after send",
@@ -2676,6 +2677,7 @@ describe("update dispatch onError — outcome class decides the latch and the to
     const dispatchedResult = await dispatchAndSettle(install, dispatched);
     expectDeliveredClass(dispatchedResult.settledError, dispatched);
     expect(latch()).not.toBeNull();
+    expect(dispatchedResult.hostStatusInvalidatedAfterDispatch).toBe(true);
     expect(raisedToastMessages()).toEqual([]);
 
     cleanup();
@@ -2694,6 +2696,7 @@ describe("update dispatch onError — outcome class decides the latch and the to
     const preSendResult = await dispatchAndSettle(install, preSend);
     expectDeliveredClass(preSendResult.settledError, preSend);
     expect(latch()).toBeNull();
+    expect(preSendResult.hostStatusInvalidatedAfterDispatch).toBe(false);
     expect(raisedToastMessages()).toEqual([]);
   });
 });

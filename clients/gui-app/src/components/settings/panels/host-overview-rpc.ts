@@ -1049,19 +1049,29 @@ function settleUpdateDispatch(
 }
 
 /**
+ * Whether a dispatch that ended in an error may be running on the host: the
+ * request may have reached it, and no answer came back. True for a lost or late
+ * reply and for an abort after the send. False for a transport failure before
+ * the send (an abort included), for one the host attested it never dispatched,
+ * for a session already closed for good, and for any error that is not a
+ * transport failure.
+ */
+function isUpdateDispatchOutcomeUnknown(error: unknown): boolean {
+  return (
+    error instanceof HostTransportFailureError && mayHaveReachedHost(error)
+  );
+}
+
+/**
  * The settle for a dispatch that ended in an error instead of an answer.
  *
- * A transport failure after the request may have reached the host is this
- * dispatch's probable-success shape, exactly as it is register's and
- * deregister's: the swap is DETACHED and outlives the request by design, and
- * the process that would have answered may be the one being replaced. Releasing
- * would re-enable Restart and the service verbs over a swap that is already
- * running, so the latch stays armed, with its bounded 60s timer as the backstop,
- * and the reads are refreshed because the session can be healthy (a slow relay,
- * a reply past the response timeout). Only an error that definitively PRECEDED
- * execution refutes the dispatch, and a transport failure can be one: a request
- * never sent, one the host attested it never dispatched, a session already
- * closed for good.
+ * An unknown outcome is this dispatch's probable-success shape, exactly as it is
+ * register's and deregister's: the swap is DETACHED and outlives the request by
+ * design, and the process that would have answered may be the one being
+ * replaced. Releasing would re-enable Restart and the service verbs over a swap
+ * that is already running, so the latch stays armed, with its bounded 60s timer
+ * as the backstop, and the reads are refreshed because the session can be
+ * healthy (a slow relay, a reply past the response timeout).
  *
  * NOT the same call as a host-answered `dispatch-indeterminate`, which releases
  * the latch (O3): this settle has no answer to release it on.
@@ -1072,7 +1082,7 @@ function settleUpdateDispatchError(
   error: unknown,
 ): void {
   if (context === undefined || context.hostId === null) return;
-  if (error instanceof HostTransportFailureError && mayHaveReachedHost(error)) {
+  if (isUpdateDispatchOutcomeUnknown(error)) {
     invalidateUpdateReads(queryClient, context.hostId);
     return;
   }
