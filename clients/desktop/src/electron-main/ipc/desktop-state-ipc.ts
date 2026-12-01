@@ -2,6 +2,7 @@ import {
   LegacyLandingPickMigration,
   type LandingPreferenceWindows,
 } from "../windows/legacy-landing-picks";
+import { landingStagingShownElsewhere } from "../windows/landing-staging-shown";
 import { accountPreferenceOperationSchema } from "@traycer-clients/shared/account-preference-operations";
 import { devicePreferenceOperationSchema } from "@traycer-clients/shared/device-preference-operations";
 import { randomUUID } from "node:crypto";
@@ -236,6 +237,11 @@ export function registerDesktopStateIpc(
         }
       },
       (hostId) => bridge.pinHostAbsentFromCompleteFleet?.(hostId) === true,
+      landingStagingShownElsewhere(
+        windows ?? null,
+        windowId,
+        (hostId) => bridge.pinHostAbsentFromCompleteFleet?.(hostId) === true,
+      ),
     );
   };
 

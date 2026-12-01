@@ -120,6 +120,15 @@ export const accountPreferenceOperationSchema = z.discriminatedUnion("kind", [
     intent: worktreeIntentSchema.nullable(),
     consumeId: z.string().nullable(),
   }),
+  // A window following the app-wide host lets go of the landing slot it
+  // showed on the host it left: applied as `staging-guarded-set` to null,
+  // unless main finds another window still showing that draft on that host.
+  z.strictObject({
+    kind: z.literal("staging-release-observed"),
+    slot,
+    expected: worktreeIntentSchema.nullable(),
+    expectedConsumeId: z.string().nullable(),
+  }),
   z.strictObject({
     kind: z.literal("staging-remove-entry"),
     slot,

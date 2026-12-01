@@ -723,6 +723,12 @@ const refusalListeners = new Map<
   Set<(operation: PreferenceOperation, reason: string) => void>
 >();
 
+/** Stores whose guarded changes main can decline without a newer record. */
+const GUARDED_RECORD_STORES: ReadonlySet<string> = new Set([
+  "traycer-gui-app:surface-host-selection",
+  "traycer-gui-app:worktree-intent-staging",
+]);
+
 function notifyRefusal(
   key: string,
   operation: PreferenceOperation,
@@ -2605,9 +2611,10 @@ class DesktopPreferences implements PreferenceBackend {
     if (held === null) return;
     if (
       held.revision <= Math.max(copy.revision, this.snapshotRevision) &&
-      storeLabel(key) === "traycer-gui-app:surface-host-selection"
+      GUARDED_RECORD_STORES.has(storeLabel(key))
     ) {
-      // Main can reject a guarded pin change without advancing the record.
+      // Main can reject a guarded pin or staging change without advancing
+      // the record.
       this.rebase(key, copy);
       return;
     }

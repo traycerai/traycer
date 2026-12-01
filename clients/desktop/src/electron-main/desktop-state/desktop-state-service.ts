@@ -80,6 +80,18 @@ const CLEAR_STORE = "clear";
  */
 export type DesktopStateAdmit = (id: DesktopStateRecordId) => void;
 
+/** Whether another window still shows the staging `slot`, given the account's surface pins. */
+export type StagingShownElsewhere = (
+  slot: string,
+  pins: ReadonlyMap<string, string>,
+) => boolean;
+
+/** What only main can judge about a window's write. */
+interface WriteGuards {
+  readonly pinHostAbsent: (hostId: string) => boolean;
+  readonly stagingShownElsewhere: StagingShownElsewhere;
+}
+
 const ADMIT_ALL: DesktopStateAdmit = () => undefined;
 
 /** The operations that change a record, each judged by one `DesktopStateAdmit`. */
@@ -646,13 +658,22 @@ export class DesktopStateService {
     return snapshot;
   }
 
-  /** The write operations, each refused in its own turn unless `admit` accepts it. */
+  /**
+   * The write operations, each refused in its own turn unless `admit` accepts
+   * it. `stagingShownElsewhere` answers, from the account's surface pins,
+   * whether another window still shows a staging slot a release lets go of.
+   */
   admitting(
     admit: DesktopStateAdmit,
     pinHostAbsent: (hostId: string) => boolean,
+    stagingShownElsewhere: StagingShownElsewhere,
   ): DesktopStateWrites {
     return {
-      setItem: (request) => this.setItemIn(request, admit, pinHostAbsent),
+      setItem: (request) =>
+        this.setItemIn(request, admit, {
+          pinHostAbsent,
+          stagingShownElsewhere,
+        }),
       setPins: (request) => this.setPinsIn(request, admit),
       setClearTime: (request) => this.setClearTimeIn(request, admit),
       markSeen: (request) => this.markSeenIn(request, admit),
@@ -794,7 +815,7 @@ export class DesktopStateService {
   setItem(
     request: DesktopStateSetItemRequest,
   ): Promise<DesktopStateWriteResult> {
-    return this.setItemIn(request, ADMIT_ALL, undefined);
+    return this.setItemIn(request, ADMIT_ALL, null);
   }
 
   async legacyLandingEligibility(
@@ -863,7 +884,7 @@ export class DesktopStateService {
   private setItemIn(
     request: DesktopStateSetItemRequest,
     admit: DesktopStateAdmit,
-    pinHostAbsent: ((hostId: string) => boolean) | undefined,
+    guards: WriteGuards | null,
   ): Promise<DesktopStateWriteResult> {
     return this.turn(async () => {
       admit(request.id);
@@ -885,7 +906,18 @@ export class DesktopStateService {
           if (edit !== undefined) {
             if (
               edit.operation?.kind === "pin-prune" &&
-              pinHostAbsent?.(edit.operation.hostId) !== true
+              guards?.pinHostAbsent(edit.operation.hostId) !== true
+            ) {
+              return { kind: "unchanged" };
+            }
+            // Main decides, under this record's turn, whether the slot is
+            // still another window's.
+            if (
+              edit.operation?.kind === "staging-release-observed" &&
+              guards?.stagingShownElsewhere(
+                edit.operation.slot,
+                this.surfacePins(request.id.accountId),
+              ) === true
             ) {
               return { kind: "unchanged" };
             }
@@ -899,6 +931,23 @@ export class DesktopStateService {
         () => admit(request.id),
       );
     });
+  }
+
+  /** The surface pins main holds for `accountId`, by surface key. */
+  private surfacePins(accountId: string | null): ReadonlyMap<string, string> {
+    const route = this.options.routes.find(
+      (candidate) => candidate.members?.kind === "surface-host-selection",
+    );
+    if (route === undefined || accountId === null) return new Map();
+    const unit = this.records.get(`${route.file}.${accountHash(accountId)}`);
+    const state = asRecordValue(unit?.current.value?.state ?? null);
+    const pins = new Map<string, string>();
+    for (const [surfaceKey, hostId] of Object.entries(
+      asRecordValue(state?.selections ?? null) ?? {},
+    )) {
+      if (typeof hostId === "string") pins.set(surfaceKey, hostId);
+    }
+    return pins;
   }
 
   /** A write made before the latest clear: refused, and nothing changes. */

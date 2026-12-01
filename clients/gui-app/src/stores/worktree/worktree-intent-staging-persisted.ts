@@ -325,7 +325,8 @@ export function applyStagingOperation(
 ): StagingApplyResult {
   let next: StagingContents;
   switch (operation.kind) {
-    case "staging-guarded-set": {
+    case "staging-guarded-set":
+    case "staging-release-observed": {
       const existing = contents.intentByKey[operation.slot] ?? null;
       if (
         (contents.consumeIdBySlot[operation.slot] ?? null) !==
@@ -333,12 +334,15 @@ export function applyStagingOperation(
         !jsonValuesEqual(existing, operation.expected)
       )
         return { kind: "refused", reason: "guard" };
-      next = putSlot(
-        contents,
-        operation.slot,
-        operation.intent,
-        operation.consumeId,
-      );
+      next =
+        operation.kind === "staging-guarded-set"
+          ? putSlot(
+              contents,
+              operation.slot,
+              operation.intent,
+              operation.consumeId,
+            )
+          : putSlot(contents, operation.slot, null, null);
       break;
     }
     case "staging-set":

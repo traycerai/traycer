@@ -1,5 +1,6 @@
 import { LegacyLandingPickMigration } from "../../../../../desktop/src/electron-main/windows/legacy-landing-picks";
 import type { PerWindowState } from "../../../../../desktop/src/electron-main/windows/per-window-state";
+import { landingStagingShownElsewhere } from "../../../../../desktop/src/electron-main/windows/landing-staging-shown";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -166,6 +167,7 @@ export class DesktopStateTestMain {
 
   attachSavedLandingWindows(windows: PerWindowState): void {
     this.landingWindows = windows;
+    for (const window of this.windows) window.landingWindows = windows;
     this.bridge.landingMigration?.dispose();
     this.stopLandingLineage?.();
     this.stopLandingLineage = windows.onDurableLandingLineage(() =>
@@ -248,6 +250,7 @@ export class DesktopStateTestMain {
       windowId,
       true,
     );
+    bridge.landingWindows = this.landingWindows;
     this.windows.add(bridge);
     return bridge;
   }
@@ -355,6 +358,8 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
   private readonly admissions: DesktopStateAdmissions;
   private readonly windowId: string;
   private readonly enforceAdmissions: boolean;
+  /** Main's window state, which judges a staging release as the IPC layer does. */
+  landingWindows: PerWindowState | null = null;
   private readonly changeHandlers = new Set<
     (change: PreferenceChange) => void
   >();
@@ -390,6 +395,15 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
     }
     return this.deliver(
       this.service
+        .admitting(
+          () => undefined,
+          () => false,
+          landingStagingShownElsewhere(
+            this.landingWindows,
+            this.windowId,
+            () => false,
+          ),
+        )
         .setItem({
           requestId: request.requestId,
           id: request.id,

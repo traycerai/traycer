@@ -635,8 +635,15 @@ interface WorktreeIntentStagingStore {
     workspacePaths: readonly string[],
   ) => void;
   readonly clear: (key: WorktreeStagingKey) => void;
-  /** Clear an observed pick during an automatic host change. */
-  readonly clearObserved: (key: WorktreeStagingKey) => boolean;
+  /**
+   * Let go of the pick a window following the app-wide host showed on the
+   * host it left. Main clears the slot unless another window still shows
+   * that draft on that host; `onCleared` hears that it did.
+   */
+  readonly clearObserved: (
+    key: WorktreeStagingKey,
+    onCleared: () => void,
+  ) => void;
   /**
    * `clear` for every host's copy of one slot identity - what CONSUMING a slot
    * means on a surface whose host can change under it (the landing composer,
@@ -1763,16 +1770,28 @@ export const useWorktreeIntentStagingStore =
             // The revision moves even for an empty slot: the clear records the consume.
             if (!changed) set((state) => clearStagingSlots(state, [slot]));
           },
-          clearObserved: (key) => {
+          clearObserved: (key, onCleared) => {
             const slot = worktreeStagingKeyString(key);
             const state = get();
-            if (state.intentByKey[slot] === undefined) return false;
-            stageOperation(
-              guardedStagingSet(state, slot, null, null),
+            const expected = state.intentByKey[slot];
+            if (expected === undefined) return;
+            // A slot only this window keeps is its own to clear.
+            const persistable = isPersistableStagingKey(slot);
+            const changed = stageOperation(
+              {
+                kind: "staging-release-observed",
+                slot,
+                expected,
+                expectedConsumeId: null,
+              },
               (current) => clearStagingSlots(current, [slot]),
-              null,
+              persistable
+                ? (result) => {
+                    if (result.outcome === "applied") onCleared();
+                  }
+                : null,
             );
-            return true;
+            if (changed && !persistable) onCleared();
           },
           consumeForDispatch: (key, clientActionId) => {
             const slot = worktreeStagingKeyString(key);
