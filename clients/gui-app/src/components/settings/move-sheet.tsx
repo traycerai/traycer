@@ -744,7 +744,7 @@ function MoveRowText(props: {
     <>
       {moveRowLabel(row)}
       <span className="text-muted-foreground">
-        {row.kind === "secret" ? ": " : separator}
+        {separator}
         {row.detail}
       </span>
     </>
