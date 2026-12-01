@@ -317,6 +317,14 @@ interface TabFocus {
   /** Held while this tile, driven by no agent, is the owner a hand-back targets. */
   ownerLease: BrowserDebugLease | null;
   ownerEmulated: boolean;
+  /**
+   * A new document is on its way into the tab's main frame: from the start of
+   * that navigation until it commits or the tab stops loading. The guard's
+   * focus emulation stays off the page meanwhile (`liftFocusEmulation`).
+   */
+  navigating: boolean;
+  /** Its agent emulation came off for that navigation, and goes back on after it. */
+  agentEmulationLifted: boolean;
 }
 
 /** Outside every viewport: only a page's own root widget can be hit there. */
@@ -404,6 +412,12 @@ export class BrowserViewAgentFocus {
   >();
   /** Takes each window page's navigation listeners off it, by window. */
   private readonly appNavigation = new Map<string, () => void>();
+  /**
+   * Windows whose page has a navigation to a new document in flight, from
+   * its start until it commits or the page stops loading: the guard keeps
+   * its focus emulation off that page meanwhile (`liftFocusEmulation`).
+   */
+  private readonly appNavigating = new Set<string>();
 
   constructor(options: BrowserViewAgentFocusOptions) {
     this.entries = options.entries;
@@ -784,14 +798,52 @@ export class BrowserViewAgentFocus {
     this.noteReadyToCommit(windowId, entry, entry, frame);
   }
 
+  /**
+   * A guest's main frame starts a navigation to a new document: the focus
+   * emulation the guard put on the page comes off before it can commit
+   * (`liftFocusEmulation`), and stays off until `navigationEnded`.
+   */
+  navigationStarted(entry: BrowserViewEntry): void {
+    const tab = this.tabFor(entry);
+    tab.navigating = true;
+    const agentEmulated = tab.preparedAttachment !== null;
+    if (agentEmulated) tab.agentEmulationLifted = true;
+    const emulated = agentEmulated || tab.ownerEmulated;
+    tab.preparedAttachment = null;
+    tab.ownerEmulated = false;
+    if (emulated) liftFocusEmulation(entry.webContents);
+  }
+
   /** A frame of a guest committed a new document, an error page included (`noteCommit`). */
-  frameCommitted(entry: BrowserViewEntry, frame: BrowserViewFrame): void {
+  frameCommitted(
+    entry: BrowserViewEntry,
+    frame: BrowserViewFrame,
+    isMainFrame: boolean,
+  ): void {
     this.noteCommit(entry.identity.lifecycleWindowId, entry, entry, frame);
+    if (isMainFrame) this.navigationEnded(entry);
   }
 
   /** A guest has stopped loading: no navigation of its frames is in flight. */
   loadingStopped(entry: BrowserViewEntry): void {
     this.committing.delete(entry);
+    this.navigationEnded(entry);
+  }
+
+  /** The guest's new document committed, or its navigation went no further: emulation goes back. */
+  private navigationEnded(entry: BrowserViewEntry): void {
+    const tab = this.tabs.get(entry);
+    if (tab === undefined || !tab.navigating) return;
+    tab.navigating = false;
+    if (tab.agentEmulationLifted) {
+      tab.agentEmulationLifted = false;
+      const session = entry.debugSession;
+      if (isAgentTab(entry) && session !== null && session.isReady()) {
+        this.emulateAgentTab(tab, session).catch(() => undefined);
+      }
+    }
+    const window = this.windows.get(entry.identity.lifecycleWindowId);
+    if (window !== undefined) void this.syncEmulation(window);
   }
 
   forget(entry: BrowserViewEntry): void {
@@ -834,20 +886,9 @@ export class BrowserViewAgentFocus {
   ): Promise<void> {
     const tab = this.tabFor(entry);
     if (session.isReady()) {
-      const attachment = session.attachment();
       try {
         await Promise.all([
-          tab.preparedAttachment === attachment
-            ? Promise.resolve()
-            : session
-                .sendCommand(
-                  "Emulation.setFocusEmulationEnabled",
-                  { enabled: true },
-                  undefined,
-                )
-                .then(() => {
-                  tab.preparedAttachment = attachment;
-                }),
+          this.emulateAgentTab(tab, session),
           ensureFocusedFrame(tab, session),
         ]);
       } catch (error) {
@@ -859,6 +900,34 @@ export class BrowserViewAgentFocus {
     }
     await this.holdOwnerTile(this.resolveOwner(window), entry);
     await this.syncEmulation(window);
+  }
+
+  /** Focus emulation on an agent tab's attachment, once per attachment, never while it navigates. */
+  private emulateAgentTab(
+    tab: TabFocus,
+    session: BrowserDebugSession,
+  ): Promise<void> {
+    const attachment = session.attachment();
+    if (tab.preparedAttachment === attachment || tab.navigating) {
+      return Promise.resolve();
+    }
+    // Marked when sent, so a navigation starting before the answer lifts it.
+    tab.preparedAttachment = attachment;
+    return session
+      .sendCommand(
+        "Emulation.setFocusEmulationEnabled",
+        { enabled: true },
+        undefined,
+      )
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          if (tab.preparedAttachment === attachment) {
+            tab.preparedAttachment = null;
+          }
+          throw error;
+        },
+      );
   }
 
   /** The owner, when it is a tile other than `entry` that no agent drives, held as `holdOwner` does. */
@@ -1435,6 +1504,17 @@ export class BrowserViewAgentFocus {
     if (window === null || window.isDestroyed()) return false;
     const app = window.webContents;
     if (app.isDestroyed()) return false;
+    const onStart = (
+      _event: unknown,
+      _url: string,
+      isInPlace: boolean,
+      isMainFrame: boolean,
+    ): void => {
+      if (!isMainFrame || isInPlace) return;
+      this.appNavigating.add(windowId);
+      const state = this.windows.get(windowId);
+      if (state !== undefined) void this.syncEmulation(state);
+    };
     const onReadyToCommit = (
       _details: unknown,
       _url: string,
@@ -1460,26 +1540,33 @@ export class BrowserViewAgentFocus {
       routingId: number,
     ): void => {
       this.noteCommit(windowId, "app", app, { processId, routingId });
-      if (isMainFrame) this.pageReplaced(windowId, true);
+      if (isMainFrame) {
+        this.pageReplaced(windowId, true);
+        this.appNavigationEnded(windowId);
+      }
     };
     const onStopLoading = (): void => {
       this.committing.delete(app);
+      this.appNavigationEnded(windowId);
     };
     const onGone = (): void => {
       this.pageReplaced(windowId, false);
     };
     const remove = (): void => {
       this.appNavigation.delete(windowId);
+      this.appNavigating.delete(windowId);
       // Its page said it runs the guard, whether or not an agent acted here.
       this.guards.delete(windowId);
       window.off("closed", remove);
       if (app.isDestroyed()) return;
+      app.off("did-start-navigation", onStart);
       app.off(READY_TO_COMMIT_EVENT, onReadyToCommit);
       app.off("did-frame-navigate", onCommit);
       app.off("did-fail-provisional-load", onCommit);
       app.off("did-stop-loading", onStopLoading);
       app.off("render-process-gone", onGone);
     };
+    app.on("did-start-navigation", onStart);
     app.on(READY_TO_COMMIT_EVENT, onReadyToCommit);
     app.on("did-frame-navigate", onCommit);
     app.on("did-fail-provisional-load", onCommit);
@@ -1488,6 +1575,13 @@ export class BrowserViewAgentFocus {
     window.on("closed", remove);
     this.appNavigation.set(windowId, remove);
     return true;
+  }
+
+  /** The page's new document committed, or its navigation went no further: emulation goes back. */
+  private appNavigationEnded(windowId: string): void {
+    if (!this.appNavigating.delete(windowId)) return;
+    const window = this.windows.get(windowId);
+    if (window !== undefined) void this.syncEmulation(window);
   }
 
   /**
@@ -1993,8 +2087,12 @@ export class BrowserViewAgentFocus {
     const work: Promise<unknown>[] = [];
     // Only while the guard holds the page: an attachment another user made
     // outlives the guard's release, and would keep the emulation with it.
+    // Never across a navigation of the page (`liftFocusEmulation`).
     const appWanted =
-      focused && window.owner === "app" && window.hostHold !== null;
+      focused &&
+      window.owner === "app" &&
+      window.hostHold !== null &&
+      !this.appNavigating.has(window.windowId);
     if (
       window.appEmulated !== appWanted &&
       this.debuggerFor(window, "app") !== null
@@ -2013,7 +2111,9 @@ export class BrowserViewAgentFocus {
       if (tab === undefined || tab.ownerLease === null) continue;
       // An owner tile an agent has since started driving keeps the
       // emulation every agent tab has.
-      const wanted = isAgentTab(entry) || (focused && window.owner === entry);
+      const wanted =
+        !tab.navigating &&
+        (isAgentTab(entry) || (focused && window.owner === entry));
       if (tab.ownerEmulated === wanted) continue;
       // Sent on the bare attachment the lease holds: no domain gates it.
       const browserDebugger = this.debuggerFor(window, entry);
@@ -2313,6 +2413,8 @@ export class BrowserViewAgentFocus {
       focusWorld: null,
       ownerLease: null,
       ownerEmulated: false,
+      navigating: false,
+      agentEmulationLifted: false,
     };
     this.tabs.set(entry, tab);
     return tab;
@@ -2410,6 +2512,28 @@ function reclaimNeed(from: BrowserViewEntry | null): ReclaimNeed {
       all.resolve(next.all);
     },
   };
+}
+
+/**
+ * Takes the guard's focus emulation off a page whose main frame starts a
+ * navigation to a new document. A frame swapped out at commit turns off the
+ * emulation its debugger session still has after its document has shut
+ * down, and on an unfocused page Blink then updates that frame's dead
+ * selection and the renderer crashes. Sent as the navigation starts, the
+ * command reaches the old document before the commit does.
+ */
+function liftFocusEmulation(page: {
+  readonly debugger: BrowserViewDebugger;
+  isDestroyed(): boolean;
+}): void {
+  if (page.isDestroyed() || !page.debugger.isAttached()) return;
+  void page.debugger
+    .sendCommand(
+      "Emulation.setFocusEmulationEnabled",
+      { enabled: false },
+      undefined,
+    )
+    .catch(() => undefined);
 }
 
 /**
