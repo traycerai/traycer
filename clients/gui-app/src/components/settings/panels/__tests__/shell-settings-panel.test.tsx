@@ -101,6 +101,8 @@ import {
 } from "@/components/settings/panels/__tests__/host-config-rpc-test-support";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
+import type { ReactNode } from "react";
+import { useEnvironmentMoveStopMutation } from "@/hooks/environment/use-environment-move-stop-mutation";
 
 afterEach(() => {
   cleanup();
@@ -1421,6 +1423,148 @@ describe("<ShellSettingsPanel /> host environment variables", () => {
 
     expect(screen.getByPlaceholderText("OPENAI_API_KEY")).toBeTruthy();
     expect(screen.queryByPlaceholderText("NODE_ENV")).toBeNull();
+  });
+});
+
+describe("<ShellSettingsPanel /> adding a variable", () => {
+  function typeNewVariable(name: string, value: string): void {
+    fireEvent.change(screen.getByLabelText("New variable name"), {
+      target: { value: name },
+    });
+    fireEvent.change(screen.getByLabelText("New variable value"), {
+      target: { value },
+    });
+  }
+
+  async function expectListed(name: string, value: string): Promise<void> {
+    expect(await screen.findByLabelText(`Value for ${name}`)).toHaveProperty(
+      "value",
+      value,
+    );
+    expect(screen.queryByLabelText("New variable name")).toBeNull();
+  }
+
+  it.each([["New variable name"], ["New variable value"]])(
+    "adds on Enter in the %s box",
+    async (field) => {
+      const { cli } = renderShellPanelOverRpc({});
+      await openEnvAdd();
+      typeNewVariable("NODE_ENV", "production");
+      fireEvent.keyDown(screen.getByLabelText(field), { key: "Enter" });
+
+      await expectListed("NODE_ENV", "production");
+      expect(cli.envOverrides).toEqual([
+        { key: "NODE_ENV", value: "production" },
+      ]);
+    },
+  );
+
+  it("does not add on Enter while Apply is disabled", async () => {
+    const { cli } = renderShellPanelOverRpc({});
+    await openEnvAdd();
+    typeNewVariable("", "production");
+    fireEvent.keyDown(screen.getByLabelText("New variable value"), {
+      key: "Enter",
+    });
+
+    expect(screen.getByLabelText("New variable value")).toHaveProperty(
+      "value",
+      "production",
+    );
+    expect(cli.envOverrides).toEqual([]);
+  });
+
+  it("lists a variable added with Apply", async () => {
+    const { cli } = renderShellPanelOverRpc({});
+    await openEnvAdd();
+    typeNewVariable("NODE_ENV", "production");
+    fireEvent.click(screen.getByRole("button", { name: "Apply variable" }));
+
+    await expectListed("NODE_ENV", "production");
+    expect(cli.envOverrides).toEqual([
+      { key: "NODE_ENV", value: "production" },
+    ]);
+  });
+
+  it("lists a variable added with Apply on a stopped computer", async () => {
+    const cli = renderShellPanelStoppedLocal({ configure: () => undefined });
+    await openEnvAdd();
+    typeNewVariable("NODE_ENV", "production");
+    fireEvent.click(screen.getByRole("button", { name: "Apply variable" }));
+
+    await expectListed("NODE_ENV", "production");
+    expect(cli.envOverrides).toEqual([
+      { key: "NODE_ENV", value: "production" },
+    ]);
+  });
+
+  it("adds on Enter on a stopped computer", async () => {
+    const cli = renderShellPanelStoppedLocal({ configure: () => undefined });
+    await openEnvAdd();
+    typeNewVariable("NODE_ENV", "production");
+    fireEvent.keyDown(screen.getByLabelText("New variable value"), {
+      key: "Enter",
+    });
+
+    await expectListed("NODE_ENV", "production");
+    expect(cli.envOverrides).toEqual([
+      { key: "NODE_ENV", value: "production" },
+    ]);
+  });
+});
+
+describe("<ShellSettingsPanel /> after Stop using Personal", () => {
+  function StopButton(props: {
+    readonly client: ConfigHostFixture["client"];
+  }): ReactNode {
+    const stop = useEnvironmentMoveStopMutation(props.client);
+    return (
+      <button
+        type="button"
+        onClick={() =>
+          stop.mutate({
+            profileMode: null,
+            profileSignIns: [],
+            choices: [
+              {
+                kind: "variable",
+                key: "NODE_ENV",
+                choice: "remove_from_this_computer",
+              },
+            ],
+          })
+        }
+      >
+        Stop
+      </button>
+    );
+  }
+
+  it("drops a variable Stop removed from this computer", async () => {
+    const cli = new MockTraycerCli();
+    cli.envOverrides = [{ key: "NODE_ENV", value: "production" }];
+    const stopped = vi.fn(() => {
+      cli.envOverrides = [];
+      return Promise.resolve({ outcome: "stopped" as const });
+    });
+    const fixture = renderShellPanelOverRpc({
+      cli,
+      methods: [...CONFIG_SHELL_METHODS, "environment.move.stop"],
+      overrideHandlers: { "environment.move.stop": stopped },
+    });
+    render(
+      <QueryClientProvider client={fixture.queryClient}>
+        <StopButton client={fixture.client} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByLabelText("Value for NODE_ENV")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+
+    await waitFor(() => expect(stopped).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Value for NODE_ENV")).toBeNull(),
+    );
   });
 });
 

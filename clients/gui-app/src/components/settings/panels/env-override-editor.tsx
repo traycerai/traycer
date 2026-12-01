@@ -759,6 +759,11 @@ function EnvOverrideAddRow(props: {
     }
     onAdd(nextKey, nextValue);
   };
+  const canAdd = !disabled && draft.key.trim().length > 0;
+  // Enter does what the check button does, while the button is enabled.
+  const addOnEnter = (): void => {
+    if (canAdd) add();
+  };
 
   const editor = (
     <>
@@ -779,6 +784,9 @@ function EnvOverrideAddRow(props: {
             onChange={(event) =>
               setDraft((current) => ({ ...current, key: event.target.value }))
             }
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !props.phone) addOnEnter();
+            }}
             font="mono"
             size="xs"
           />
@@ -795,6 +803,7 @@ function EnvOverrideAddRow(props: {
             setDraft((current) => ({ ...current, value }))
           }
           onBlur={() => undefined}
+          onEnter={addOnEnter}
         />
         {props.phone ? null : (
           <div className={cn(ROW_ACTIONS_PLACEMENT, "flex")}>
@@ -802,7 +811,7 @@ function EnvOverrideAddRow(props: {
               type="button"
               size="icon-sm"
               variant="ghost"
-              disabled={disabled || draft.key.trim().length === 0}
+              disabled={!canAdd}
               aria-label="Apply variable"
               onClick={add}
             >
@@ -899,6 +908,7 @@ function EnvDraftFields(props: {
         onModeChange={props.onMode}
         onValueChange={props.onValue}
         onBlur={onBlur}
+        onEnter={(field) => field.blur()}
       />
     </>
   );
@@ -914,6 +924,8 @@ function EnvValueField(props: {
   readonly onModeChange: (mode: EnvMode) => void;
   readonly onValueChange: (value: string) => void;
   readonly onBlur: () => void;
+  /** Enter in the single-line value; the multi-line one keeps it as a newline. */
+  readonly onEnter: (field: HTMLInputElement) => void;
 }) {
   const {
     value,
@@ -924,6 +936,7 @@ function EnvValueField(props: {
     onModeChange,
     onValueChange,
     onBlur,
+    onEnter,
   } = props;
   return (
     <div
@@ -976,7 +989,7 @@ function EnvValueField(props: {
           className="h-8 min-w-0 flex-1"
           onChange={(event) => onValueChange(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter") event.currentTarget.blur();
+            if (event.key === "Enter") onEnter(event.currentTarget);
           }}
           onBlur={onBlur}
           font="mono"

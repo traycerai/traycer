@@ -3,6 +3,7 @@ import {
   useId,
   useRef,
   useState,
+  type KeyboardEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -915,6 +916,13 @@ function EditableTextRow(props: {
   const valueLabel = isNew
     ? "New variable value"
     : `Value for ${props.displayName}`;
+  // A new row's Enter is its Apply, which refuses what the disabled button
+  // would; a saved row's Enter commits through the blur.
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (event.key !== "Enter") return;
+    if (isNew) props.onApply();
+    else event.currentTarget.blur();
+  };
   return (
     <div className={GRID}>
       <div className="flex min-w-0 items-center gap-1.5">
@@ -928,9 +936,7 @@ function EditableTextRow(props: {
           placeholder={isNew ? "NODE_ENV" : undefined}
           className="h-8 min-w-0 flex-1"
           onChange={(event) => props.onName(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") event.currentTarget.blur();
-          }}
+          onKeyDown={onKeyDown}
           onBlur={props.onCommit}
           font="mono"
           size="xs"
@@ -949,9 +955,7 @@ function EditableTextRow(props: {
         placeholder="value"
         className={cn("h-8 min-w-0", VALUE_FIELD_PLACEMENT)}
         onChange={(event) => props.onValue(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") event.currentTarget.blur();
-        }}
+        onKeyDown={onKeyDown}
         onBlur={props.onCommit}
         font="mono"
         size="xs"

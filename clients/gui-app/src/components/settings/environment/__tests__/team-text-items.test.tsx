@@ -1229,6 +1229,64 @@ describe("TeamTextItems editor", () => {
     ).toMatchObject([{ key: "FOO", revision: null, value: { value: "one" } }]);
   });
 
+  it.each([["New variable name"], ["New variable value"]])(
+    "adds a new variable on Enter in its %s box",
+    async (field) => {
+      let items: EnvironmentConfigurationItem[] = [];
+      const harness = mountEditor(
+        () => ({ items }),
+        () => {
+          items = [
+            configurationItem({
+              kind: "variable",
+              key: "FOO",
+              os: "any",
+              value: { value: "one" },
+              revision: 2,
+            }),
+          ];
+          return { outcome: "saved", revision: 2 };
+        },
+      );
+      render(<TextItemsPage />, { wrapper: harness.Wrapper });
+      await openAdd();
+      await userEvent.type(screen.getByLabelText("New variable name"), "FOO");
+      await userEvent.type(screen.getByLabelText("New variable value"), "one");
+      await userEvent.type(screen.getByLabelText(field), "{Enter}");
+      await expectUnlocked();
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toMatchObject([
+        { key: "FOO", revision: null, value: { value: "one" } },
+      ]);
+      expect(screen.getByLabelText("Value for FOO")).toHaveProperty(
+        "value",
+        "one",
+      );
+    },
+  );
+
+  it("does not add on Enter while Apply is disabled", async () => {
+    const harness = mountEditor(
+      () => ({ items: [] }),
+      () => ({ outcome: "saved", revision: 2 }),
+    );
+    render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    await openAdd();
+    await userEvent.type(screen.getByLabelText("New variable name"), "1BAD");
+    await userEvent.type(
+      screen.getByLabelText("New variable value"),
+      "one{Enter}",
+    );
+    expect(screen.getByLabelText("New variable name")).toHaveProperty(
+      "value",
+      "1BAD",
+    );
+    expect(
+      harness.paramsOf("environment.configuration.items.put"),
+    ).toHaveLength(0);
+  });
+
   it("discards a new variable without writing", async () => {
     const harness = mountEditor(
       () => ({ items: [] }),
