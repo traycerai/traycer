@@ -6,11 +6,10 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 const NODE_ID = "artifact-1";
 const FALLBACK_HOST_ID = "host-fallback";
 
-// Minimal store state: the resolver only reads chats / tuiAgents / artifacts.
+// Minimal store state: the resolver only reads chats and artifacts.
 function emptyState(): OpenEpicState {
   return {
     chats: { byId: {} },
-    tuiAgents: { byId: {} },
     artifacts: { byId: {} },
   } as never;
 }
@@ -18,7 +17,6 @@ function emptyState(): OpenEpicState {
 function stateWithArtifact(): OpenEpicState {
   return {
     chats: { byId: {} },
-    tuiAgents: { byId: {} },
     artifacts: {
       byId: {
         [NODE_ID]: { id: NODE_ID, kind: "spec", title: "A spec" },

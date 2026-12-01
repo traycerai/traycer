@@ -126,15 +126,15 @@ describe("resolveChatWriteRoute", () => {
 
   it("a non-chat row is always registry-rpc, even on a record-plane host with no matching row", () => {
     // The sidebar row component is polymorphic; an ungated call would find no
-    // chat row for a terminal agent or artifact id and disable its affordance
-    // on any host with a record plane. `isChatRow: false` must short-circuit
-    // before the row lookup even runs.
+    // chat row for an artifact id and disable its affordance on any host with
+    // a record plane. `isChatRow: false` must short-circuit before the row
+    // lookup even runs.
     recordNegotiatedHostMethods(RECORD_PLANE_HOST, ["epic.listChatRecords"]);
 
     const route = resolveChatWriteRoute({
       chatsById: {},
       isChatRow: false,
-      nodeId: "terminal-agent-1",
+      nodeId: "artifact-1",
       sessionHostId: RECORD_PLANE_HOST,
     });
 

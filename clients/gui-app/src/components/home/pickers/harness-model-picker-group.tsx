@@ -36,9 +36,6 @@ import { cn } from "@/lib/utils";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import type { RemovedProviderProfile } from "@/components/providers/provider-profile-model";
 
-const LOCKED_PROVIDER_TOOLTIP =
-  "Provider cannot be changed while forking terminal agent";
-
 interface ProviderRailProps {
   readonly harnesses: ReadonlyArray<HarnessOption>;
   readonly fallbackHarnesses: ReadonlyArray<HarnessOption>;
@@ -52,7 +49,6 @@ interface ProviderRailProps {
   >;
   readonly activeProviderId: ProviderId;
   readonly activeProfileIdByHarnessId: ReadonlyMap<GuiHarnessId, string | null>;
-  readonly lockedHarnessId: ProviderId | null;
   readonly degradedHarnessIds: ReadonlySet<GuiHarnessId>;
   readonly preparingByHarnessId: ReadonlyMap<
     GuiHarnessId,
@@ -76,7 +72,6 @@ export function ProviderRail(props: ProviderRailProps) {
     removedProfilesByHarnessId,
     activeProviderId,
     activeProfileIdByHarnessId,
-    lockedHarnessId,
     degradedHarnessIds,
     preparingByHarnessId,
     pending,
@@ -119,11 +114,7 @@ export function ProviderRail(props: ProviderRailProps) {
             entry={entry}
             index={index}
             active={railEntryKey(entry.harness.id) === activeEntryKey}
-            disabled={
-              (lockedHarnessId !== null &&
-                entry.harness.id !== lockedHarnessId) ||
-              harnessAvailabilityUnsettled(entry.harness)
-            }
+            disabled={harnessAvailabilityUnsettled(entry.harness)}
             onEntryChange={onEntryChange}
             onRetryPack={onRetryPack}
           />
@@ -164,16 +155,15 @@ interface ProviderRailButtonProps {
 }
 
 // Hover/AT title for a rail tab: surfaces the probe-in-flight state, then the
-// fork-lock reason, then the managed-pack preparing state, else the plain
+// managed-pack preparing state, else the plain
 // label. A function (not a nested ternary) so it stays lint-clean and the
 // states read top to bottom. Only an UNSETTLED probe is announced - a
 // revalidating one is a background refresh the user has no reason to hear
 // about, and it keeps its cached verdict while it runs.
-function railButtonTitle(entry: RailEntry, disabled: boolean): string {
+function railButtonTitle(entry: RailEntry): string {
   if (harnessAvailabilityUnsettled(entry.harness)) {
     return `${entry.harness.label} — checking availability…`;
   }
-  if (disabled) return LOCKED_PROVIDER_TOOLTIP;
   if (entry.preparing !== null) {
     const status = providerPackPreparingLabel(
       entry.preparing,
@@ -320,11 +310,8 @@ function ProviderRailButton(props: ProviderRailButtonProps) {
   };
   const unsettled = harnessAvailabilityUnsettled(harness);
   return (
-    // One wrapper, not two: `railButtonTitle` already resolves the locked
-    // reason, the "checking availability…" state and the plain harness label,
-    // so a second wrapper for the locked case put two tooltips on one trigger.
     <TooltipWrapper
-      label={railButtonTitle(entry, disabled)}
+      label={railButtonTitle(entry)}
       side="right"
       sideOffset={6}
       align={undefined}

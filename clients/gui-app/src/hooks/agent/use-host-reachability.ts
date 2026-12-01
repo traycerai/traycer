@@ -71,9 +71,7 @@ export type HostReachabilityBasis = "directory" | "starting-deadline";
  * reader did not close anything, and telling them a terminal closed is a claim
  * about a machine this client cannot observe.
  *
- * That distinction was academic while terminal agents were doc-shared and
- * rarely opened cross-host. The TUI roster's phase 2 makes it routine: every
- * agent on every other machine the user owns is now in the tree, and most of
+ * The distinction is routine: every agent on every other machine the user owns is now in the tree, and most of
  * those machines are asleep most of the time.
  *
  * The directory's own `HostKind` is reused rather than narrowed to the two

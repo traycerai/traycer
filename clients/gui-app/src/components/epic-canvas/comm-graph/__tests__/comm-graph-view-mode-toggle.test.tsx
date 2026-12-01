@@ -132,7 +132,6 @@ function seedDoc(doc: Y.Doc): void {
 
   epic.set("title", "Epic");
   epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("tuiAgents", new Y.Map<unknown>());
   epic.set("chats", chats);
 }
 

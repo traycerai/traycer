@@ -128,12 +128,9 @@ function RunningTerminal(props: {
   const canvases = useEpicCanvasStore((state) => state.canvasByTabId);
   const tabsById = useEpicCanvasStore((state) => state.tabsById);
   const status = useStore(props.handle.store, (state) => state.status);
-  const kind = useStore(props.handle.store, (state) => state.kind);
   const title = useStore(props.handle.store, (state) => state.title);
   const scope = props.handle.scope;
-  if (kind !== "terminal" || status !== "running" || scope.kind !== "epic") {
-    return null;
-  }
+  if (status !== "running" || scope.kind !== "epic") return null;
   const tile = Object.entries(canvases)
     .filter(([tabId]) => tabsById[tabId]?.epicId === scope.epicId)
     .flatMap(([, canvas]) =>

@@ -248,11 +248,11 @@ function isSourceValid(
  *
  *  - already staged: never overwrite a folder the user has touched this session.
  *  - seed: an explicit intent projected from a source conversation's live
- *    binding (the fork dialog, and creating a new GUI/terminal agent from the
+ *    binding (the fork dialog, and creating a new agent from the
  *    latest conversation). It is the single source of truth and is staged
  *    directly - it already reflects a binding running on this host, so the
  *    generic memory/default tiers below never compete. This is what keeps a new
- *    terminal agent on the SAME workspace as the chat it was created from.
+ *    agent on the SAME workspace as the chat it was created from.
  *  - per-epic intent: replay the remembered entry for this folder, validated
  *    against disk (its own `isPrimary` carries over) - reopening an epic
  *    restores it, but a stale branch/worktree self-heals to the default rather

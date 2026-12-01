@@ -333,8 +333,6 @@ export function HostSwitcher(props: {
    * whose every row would be refused.
    */
   readonly disabled: boolean;
-  /** Keep a disabled trigger focusable so its explanatory tooltip is reachable. */
-  readonly keepFocusableWhenDisabled?: boolean;
   readonly isLoading: boolean;
   /** A host list request FAILED, so an empty `hosts` proves nothing. */
   readonly listsFailed: boolean;
@@ -420,7 +418,6 @@ export function HostSwitcher(props: {
             intent={props.intent}
             selected={selected}
             disabled={props.disabled}
-            keepFocusableWhenDisabled={props.keepFocusableWhenDisabled}
             surfaceKind={props.surface}
             surface={surface}
             composer={props.composer}
@@ -1362,7 +1359,6 @@ function HostSwitcherTrigger(props: {
   readonly intent: HostPickIntent;
   readonly selected: HostScopeOption | null;
   readonly disabled: boolean;
-  readonly keepFocusableWhenDisabled?: boolean;
   readonly surfaceKind: HostSwitcherSurface;
   readonly surface: HostSwitcherSurfacePresentation;
   readonly composer: HostSwitcherComposerMode | null;
@@ -1374,8 +1370,6 @@ function HostSwitcherTrigger(props: {
     text.label,
   );
   const tooltip = useHostSwitcherTriggerTooltip(isTruncated);
-  const keepFocusableWhenDisabled =
-    props.disabled && props.keepFocusableWhenDisabled === true;
 
   return (
     <TooltipWrapper
@@ -1398,18 +1392,10 @@ function HostSwitcherTrigger(props: {
           // a screen reader that hears "Settings host" in the composer is being
           // told about a different control than the one it is on.
           aria-label={text.ariaLabel}
-          aria-disabled={keepFocusableWhenDisabled ? true : undefined}
-          disabled={props.disabled ? !keepFocusableWhenDisabled : undefined}
-          onClick={
-            keepFocusableWhenDisabled
-              ? (event: React.MouseEvent<HTMLButtonElement>) =>
-                  event.preventDefault()
-              : undefined
-          }
+          disabled={props.disabled}
           data-testid="settings-host-switcher"
           className={cn(
             "group/host-switcher h-auto w-full min-w-0 justify-start gap-3 px-3 py-2 text-start",
-            "aria-disabled:cursor-not-allowed aria-disabled:opacity-60 aria-disabled:hover:bg-transparent",
             props.surface.trigger,
           )}
         >

@@ -256,7 +256,6 @@ describe("sandbox confirm dialogs", () => {
         cols: 80,
         rows: 24,
         reattachMode: "fresh",
-        kind: "terminal",
         viewer: "presentation",
         streamClientFactory: () => ({
           supportsViewerFrames: () => false,
@@ -264,7 +263,7 @@ describe("sandbox confirm dialogs", () => {
           close: () => undefined,
         }),
       });
-      handle.store.setState({ status: "running", kind: "terminal", title });
+      handle.store.setState({ status: "running", title });
       mocks.handles = [handle];
       mocks.handleHosts.set(handle, hostId);
       useEpicCanvasStore.setState({
@@ -384,6 +383,9 @@ describe("sandbox confirm dialogs", () => {
         expect(screen.getByTestId("known-host-sessions").textContent).toBe(
           "PlannerTerminal agentmake watch",
         );
+        expect(
+          screen.queryByRole("button", { name: "Terminal agent" }),
+        ).toBeNull();
         expect(
           screen.getByText(
             "Known running agents and Task terminals. Other sessions may also keep this sandbox awake.",

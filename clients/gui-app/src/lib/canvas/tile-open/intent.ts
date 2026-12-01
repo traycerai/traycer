@@ -208,7 +208,6 @@ export type TileOpenPlan =
  */
 const TILE_CATEGORY_BY_KIND: Record<TileKindId, TileCategory> = {
   chat: "conversation",
-  "terminal-agent": "conversation",
   terminal: "conversation",
   "browser-session": "browser",
   spec: "content",

@@ -207,12 +207,6 @@ const liveAgentsMock = vi.hoisted(() => {
   return { byAgentId };
 });
 
-const agentSessionCountsMock = vi.hoisted(() => ({
-  byEpicId: new Map<
-    string,
-    { readonly running: number; readonly sleeping: number }
-  >(),
-}));
 vi.mock("@/lib/epic-selectors", () => ({
   useRegisteredEpicLiveArtifactTitle: (
     _epicId: string,
@@ -247,10 +241,6 @@ vi.mock("@/lib/epic-selectors", () => ({
       }
       return null;
     }),
-  // The session tally the task header reads. Empty by default: every case in
-  // this file is about processes, and an epic this window holds no session for
-  // is exactly what the real hook answers with an absent entry.
-  useRegisteredEpicAgentSessionCounts: () => agentSessionCountsMock.byEpicId,
 }));
 
 vi.mock("@/lib/history-navigation/use-history-nav-available", () => ({
@@ -897,7 +887,6 @@ afterEach(() => {
   resourcesKillMock.mutate.mockClear();
   stopTerminalOwnerMock.mutate.mockClear();
   managedCommandStopMock.mutate.mockClear();
-  agentSessionCountsMock.byEpicId = new Map();
   Reflect.deleteProperty(globalThis, "runnerHost");
   routerMock.navigate.mockReset();
   routerMock.pathname = "/epics/epic-1/tab-1";
@@ -5588,44 +5577,6 @@ describe("ResourceMonitorPopover · host picker", () => {
       expect.objectContaining({ instanceId: "tile-term-shared-a" }),
       expect.anything(),
     );
-  });
-});
-
-/**
- * The task header's "N running · M sleeping" tally - the record plane's
- * answer to the same question the process list cannot ask (a sleeping agent
- * owns no process to report).
- */
-describe("ResourceMonitorPopover · task agent session tally", () => {
-  it('renders "N running · M sleeping" from the record plane', () => {
-    agentSessionCountsMock.byEpicId = new Map([
-      ["epic-1", { running: 2, sleeping: 3 }],
-    ]);
-    const stub = installStubFactory();
-    renderPopover();
-    act(() => {
-      stub.emit().onSnapshot(projection({ owners: [owner({})] }));
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "Resources" }));
-
-    const tally = screen.getByTestId("resource-task-agent-sessions");
-    expect(tally.textContent).toBe("2 running · 3 sleeping");
-  });
-
-  it("renders nothing when the epic has no sleeping agents", () => {
-    agentSessionCountsMock.byEpicId = new Map([
-      ["epic-1", { running: 4, sleeping: 0 }],
-    ]);
-    const stub = installStubFactory();
-    renderPopover();
-    act(() => {
-      stub.emit().onSnapshot(projection({ owners: [owner({})] }));
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "Resources" }));
-
-    expect(screen.queryByTestId("resource-task-agent-sessions")).toBeNull();
   });
 });
 

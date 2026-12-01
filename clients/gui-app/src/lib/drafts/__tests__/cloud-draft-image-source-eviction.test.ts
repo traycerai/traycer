@@ -160,7 +160,6 @@ function makeDraft(input: {
     selection: null,
     lastTouchedAt: 1,
     settings: null,
-    composerMode: "chat",
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     ...freshLandingMirrorState(),
   };

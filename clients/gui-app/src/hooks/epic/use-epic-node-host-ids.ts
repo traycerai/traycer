@@ -5,15 +5,8 @@ import { parseHostIdStamp, stampHostIds } from "@/lib/host/host-id-stamp";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 const selectNodeHostStamp = createSelector(
-  [
-    (state: OpenEpicState) => state.chats,
-    (state: OpenEpicState) => state.tuiAgents,
-  ],
-  (chats, terminalAgents) =>
-    stampHostIds([
-      ...chats.allIds.map((id) => chats.byId[id].hostId),
-      ...terminalAgents.allIds.map((id) => terminalAgents.byId[id].hostId),
-    ]),
+  [(state: OpenEpicState) => state.chats],
+  (chats) => stampHostIds(chats.allIds.map((id) => chats.byId[id].hostId)),
 );
 
 /** The same task default for callers outside the Epic context, such as the palette. */
@@ -26,8 +19,8 @@ export const selectSoleEpicNodeHostId = createSelector(
 );
 
 /**
- * The hosts the OPEN Epic's node records name - every GUI chat and terminal
- * agent in the projection, folded to the set of machines they live on.
+ * The hosts the OPEN Epic's node records name - every chat in the
+ * projection, folded to the set of machines they live on.
  *
  * Zero RPC by construction: every node record already carries its `hostId`,
  * so this is a read of data the session has projected anyway. It is the
@@ -40,9 +33,8 @@ export const selectSoleEpicNodeHostId = createSelector(
  *     are best-effort host-side. That is why the picker lists every usable
  *     host rather than only the ones this set names.
  *   - it OVER-claims: `ChatProjection` carries no workspace information at
- *     all, and while `TuiAgentProjection` carries `workspaceFolders`, nothing
- *     in the projection says whether a folder is a WORKTREE - the
- *     `local`/`worktree` entry mode exists only in the host's binding rows.
+ *     all - the `local`/`worktree` entry mode exists only in the host's
+ *     binding rows.
  *     So a badged host may have nothing to sweep, and the dialog's empty
  *     state is the correct outcome. Do not try to narrow this by reading path
  *     shapes; the only reliable per-host oracle is that host's own binding

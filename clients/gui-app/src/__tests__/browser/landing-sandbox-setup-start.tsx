@@ -393,7 +393,6 @@ async function installAndRehydrateDraft(): Promise<void> {
     selection: null,
     lastTouchedAt: Date.now(),
     settings: mode === "resubmit" ? resubmitSettings : PICKED_SETTINGS,
-    composerMode: "chat",
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     closed: false,
     returnedSandbox: null,

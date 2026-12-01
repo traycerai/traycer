@@ -165,10 +165,7 @@ export function TaskAttentionGlyph(): ReactNode {
 
 /**
  * The glyph an agent row carries, read off the SAME registry the epic tree and
- * the sidebars read (`EPIC_NODE_ICONS`): a chat is a `MessageSquare`, a
- * terminal agent is a `Bot`. A terminal agent is deliberately not a `Terminal`
- * - that glyph means "a shell" everywhere else on this page, and a TUI agent is
- * not one.
+ * the sidebars read (`EPIC_NODE_ICONS`): a chat is a `MessageSquare`.
  *
  * Tinted by the same rule too (`useEpicNodeIconTone`): Settings ▸
  * Appearance's per-type icon colour under `byType`, muted under `none`. This

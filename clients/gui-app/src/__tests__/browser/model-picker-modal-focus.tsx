@@ -164,7 +164,6 @@ export function ModalFixture() {
               activeProviderProfiles={[]}
               profileEnablementPending={() => false}
               activeProviderState={null}
-              lockedHarnessId={null}
               degradedHarnessIds={new Set()}
               preparingByHarnessId={new Map()}
               catalogHarnessesLoading={false}

@@ -7,10 +7,7 @@
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
-import type {
-  ChatProjection,
-  TuiAgentProjection,
-} from "@/stores/epics/open-epic/types";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
@@ -57,38 +54,6 @@ function chatProjection(
     pendingMove: false,
     archivedAt: null,
     settings: null,
-    ...overrides,
-  };
-}
-
-function tuiAgentProjection(
-  id: string,
-  overrides: Partial<TuiAgentProjection>,
-): TuiAgentProjection {
-  return {
-    id,
-    docResident: false,
-    origin: "registry",
-    harnessId: "codex",
-    title: "Codex",
-    parentId: null,
-    createdAt: 0,
-    updatedAt: 0,
-    userId: null,
-    hostId: "host-a",
-    workspaceFolders: [],
-    workspaceMode: undefined,
-    model: null,
-    reasoningEffort: null,
-    agentMode: "regular",
-    profileId: null,
-    archivedAt: null,
-    harnessSessionId: null,
-    terminalAgentArgs: null,
-    terminalShellCommand: null,
-    terminalShellArgs: null,
-    sessionState: null,
-    lastExit: null,
     ...overrides,
   };
 }
@@ -152,18 +117,12 @@ describe("SideTabHoverCardBody", () => {
         allIds: ["agent-1"],
         byId: { "agent-1": chatProjection("agent-1", { title: "Fix login" }) },
       },
-      tuiAgents: {
-        allIds: ["agent-2"],
-        byId: {
-          "agent-2": tuiAgentProjection("agent-2", { title: "Agent Two" }),
-        },
-      },
     });
     act(() => {
       registry.acquire("epic-warm", () => handle);
     });
     __setAgentActivityStateForTests(
-      { "epic-warm": { working: ["agent-1", "agent-2"], turn: ["agent-1"] } },
+      { "epic-warm": { working: ["agent-1"], turn: ["agent-1"] } },
       "local",
       "connected",
     );
@@ -184,11 +143,9 @@ describe("SideTabHoverCardBody", () => {
     // text the (possibly nested) running spinner paints.
     expect(items.map((item) => item.children[1]?.textContent)).toEqual([
       "Fix login",
-      "Agent Two",
     ]);
     expect(items.map((item) => (item as HTMLElement).dataset.tier)).toEqual([
       "turn",
-      "background",
     ]);
     // G5: only the agent rows draw a running/background status glyph - the
     // state line's own counts stay plain text.
@@ -203,7 +160,7 @@ describe("SideTabHoverCardBody", () => {
           .querySelector("[data-status-glyph]")
           ?.getAttribute("data-status-glyph"),
       ),
-    ).toEqual(["running", "background"]);
+    ).toEqual(["running"]);
   });
 
   it("names an untitled warm agent rather than leaving it blank", () => {

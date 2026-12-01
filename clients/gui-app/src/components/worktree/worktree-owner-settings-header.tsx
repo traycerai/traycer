@@ -1,7 +1,5 @@
 import { Fragment, type ReactNode } from "react";
 import { Zap } from "lucide-react";
-import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-schemas";
 import { ProfileBadgedHarnessIcon } from "@/components/providers/profile-badged-harness-icon";
 import {
   findPermissionOption,
@@ -20,27 +18,17 @@ import {
   useGuiHarnessModelsWarmup,
 } from "@/hooks/harnesses/use-gui-harness-catalog";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
-import { useEpicStore } from "@/hooks/use-epic-store";
 import { useChatById } from "@/lib/epic-selectors";
-import type { TuiAgentProjection } from "@/stores/epics/open-epic/types";
 
 interface SettingsSegment {
   readonly key: string;
   readonly node: ReactNode;
 }
 
-interface TuiHeaderFields {
-  readonly tuiHarnessId: TuiAgentProjection["harnessId"] | null;
-  readonly tuiModel: string | null;
-  readonly tuiReasoningEffort: string | null;
-  readonly tuiProfileId: string | null;
-}
-
 /**
- * The run-settings header block atop the chat/terminal-agent hover card. It
- * self-sources the owner's settings from the already-local per-Epic store
- * (`useChatById` / the `tuiAgents` slice) keyed by the `ownerId` the tooltip
- * already carries - it takes no settings prop, so the sidebar row that renders
+ * The run-settings header block atop the chat hover card. It self-sources
+ * the owner's settings from the already-local per-Epic store (`useChatById`)
+ * keyed by the `ownerId` the tooltip already carries - it takes no settings prop, so the sidebar row that renders
  * the tooltip owns none of this. Labels resolve against the OWNER's host's
  * live GUI harness catalog, with a raw-slug fallback whenever the catalog
  * lacks the entry (or the owner's host cannot be resolved at all).
@@ -49,9 +37,8 @@ interface TuiHeaderFields {
  * which has no `forceMount`), so nothing here can fire before open: the catalog
  * observer attaches on open and detaches on close.
  *
- * The settings themselves cost nothing - they are a store read. Chat profile
- * labels remain pure cache reads; managed terminal profiles can fetch the same
- * live provider list their launch/fork surfaces use. The catalog is NOT free,
+ * The settings themselves cost nothing - they are a store read, and profile
+ * labels are pure cache reads. The catalog is NOT free,
  * though: the harnesses query carries a finite 15-min staleTime, so opening
  * the card on a stale availability query can refetch it - on the OWNER's host.
  * Models are narrower still: the catalog read is `"cached-only"` (a cold
@@ -68,21 +55,15 @@ export function WorktreeOwnerSettingsHeader(props: {
   readonly ownerId: string;
   readonly hostId: string;
   readonly epicId: string;
-  readonly ownerKind: WorktreeBindingOwnerKind;
 }): ReactNode {
   const chat = useChatById(props.ownerId);
-  const tuiAgent = useEpicStore((state) =>
-    selectTuiAgent(state.tuiAgents.byId, props.ownerId),
-  );
-  const isChat = props.ownerKind === "chat";
-  const localChatSettings = ownerChatSettings(isChat, chat?.settings ?? null);
+  const localChatSettings = chat?.settings ?? null;
   // Pinned to the OWNER's host, not the tab's or the app-active one - shared
   // with the provider-list read below, which needs the same host for the same
   // reason. A chat on another of the viewer's hosts is served by that host.
   const hostClient = useHostClientForHostId(props.hostId);
-  // Terminal agents still carry their settings on the store projection, so this
-  // is CHAT-ONLY: the single-write pivot took the doc chat entry away and left
-  // the registry row's harness-id summary, which is not a tuple.
+  // The single-write pivot took the doc chat entry away and left the registry
+  // row's harness-id summary, which is not a tuple.
   //
   // Runs for EVERY chat, including one that already has a local tuple, because
   // that tuple can be stale in a way nothing here can detect. `unionChatsSlice`
@@ -97,7 +78,7 @@ export function WorktreeOwnerSettingsHeader(props: {
     client: hostClient,
     epicId: props.epicId,
     chatId: props.ownerId,
-    enabled: isChat,
+    enabled: true,
   });
   // Keyed on whether the read SETTLED, not on whether it produced a tuple.
   // `{ settings: null }` is a successful answer - the host stating this chat has
@@ -110,8 +91,8 @@ export function WorktreeOwnerSettingsHeader(props: {
   const chatSettings = runSettingsQuery.isSuccess
     ? runSettingsQuery.data.settings
     : localChatSettings;
-  const hasSubject = ownerHasSubject(isChat, chatSettings, tuiAgent);
-  const subjectHarnessId = ownerHarnessId(chatSettings, tuiAgent);
+  const hasSubject = chatSettings !== null;
+  const subjectHarnessId = chatSettings?.harnessId ?? null;
 
   // The dynamic label source, gated on `hasSubject` so a legacy row with no
   // settings never mounts the reads at all. Warm entries render from cache;
@@ -150,109 +131,27 @@ export function WorktreeOwnerSettingsHeader(props: {
     subscribed: hasSubject,
   });
 
-  // Every CHAT needs the provider list, not just profile-bearing ones: a null
-  // `profileId` is the AMBIENT profile and now earns its own accent dot, so a
+  // Subscribed for every chat, not just profile-bearing ones: a null
+  // `profileId` is the AMBIENT profile and earns its own accent dot, so a
   // subscription gated on `profileId !== null` left ambient chats unable to
-  // re-render when the list landed in cache after mount.
-  // Terminal agents only badge managed profiles. Ambient stays the bare
-  // harness mark; a managed id needs the live list for its label and accent,
-  // while an unknown/tombstoned id silently stays bare.
-  const profileActivity = ownerProfileActivity(isChat, tuiAgent);
-  // Chats preserve their cache-only behavior. A managed terminal profile
-  // actively resolves against this owner's fixed host, so the hover card is
-  // self-sufficient even if no other profile surface warmed the query first.
+  // re-render when the list landed in cache after mount. Cache-only: the card
+  // never fetches it.
   const providersList = useProvidersListForClient(hostClient, {
-    enabled: profileActivity.enabled,
-    subscribed: profileActivity.subscribed,
+    enabled: false,
+    subscribed: true,
   });
-  const tuiFields = tuiHeaderFields(tuiAgent);
+  if (chatSettings === null) return null;
   const view = deriveOwnerSettingsHeader({
-    ownerKind: props.ownerKind,
-    chatSettings,
-    ...tuiFields,
+    settings: chatSettings,
     harnesses: catalog.harnesses,
     profiles: harnessProfiles(
       providersList.data?.providers ?? null,
       subjectHarnessId,
     ),
   });
-  if (view === null) return null;
   return (
-    <OwnerSettingsHeaderRows
-      view={view}
-      updatedAt={ownerUpdatedAt(props.ownerKind, chat, tuiAgent)}
-    />
+    <OwnerSettingsHeaderRows view={view} updatedAt={chat?.updatedAt ?? null} />
   );
-}
-
-function selectTuiAgent(
-  byId: Readonly<Record<string, TuiAgentProjection>>,
-  ownerId: string,
-): TuiAgentProjection | null {
-  return Object.hasOwn(byId, ownerId) ? byId[ownerId] : null;
-}
-
-function ownerChatSettings(
-  isChat: boolean,
-  settings: ChatRunSettings | null,
-): ChatRunSettings | null {
-  return isChat ? settings : null;
-}
-
-function ownerHasSubject(
-  isChat: boolean,
-  chatSettings: ChatRunSettings | null,
-  tuiAgent: TuiAgentProjection | null,
-): boolean {
-  return isChat ? chatSettings !== null : tuiAgent !== null;
-}
-
-function ownerProfileActivity(
-  isChat: boolean,
-  tuiAgent: TuiAgentProjection | null,
-): { readonly enabled: boolean; readonly subscribed: boolean } {
-  const managedTerminalProfile =
-    tuiAgent !== null && tuiAgent.profileId !== null;
-  return {
-    enabled: !isChat && managedTerminalProfile,
-    subscribed: isChat || managedTerminalProfile,
-  };
-}
-
-function tuiHeaderFields(tuiAgent: TuiAgentProjection | null): TuiHeaderFields {
-  if (tuiAgent === null) {
-    return {
-      tuiHarnessId: null,
-      tuiModel: null,
-      tuiReasoningEffort: null,
-      tuiProfileId: null,
-    };
-  }
-  return {
-    tuiHarnessId: tuiAgent.harnessId,
-    tuiModel: tuiAgent.model,
-    tuiReasoningEffort: tuiAgent.reasoningEffort,
-    tuiProfileId: tuiAgent.profileId,
-  };
-}
-
-function ownerHarnessId(
-  chatSettings: ChatRunSettings | null,
-  tuiAgent: TuiAgentProjection | null,
-): TuiAgentProjection["harnessId"] | ChatRunSettings["harnessId"] | null {
-  if (chatSettings !== null) return chatSettings.harnessId;
-  return tuiAgent === null ? null : tuiAgent.harnessId;
-}
-
-/** Both record kinds carry `updatedAt`; read whichever this owner is. */
-function ownerUpdatedAt(
-  ownerKind: WorktreeBindingOwnerKind,
-  chat: { readonly updatedAt: number } | null | undefined,
-  tuiAgent: { readonly updatedAt: number } | null,
-): number | null {
-  const subject = ownerKind === "chat" ? chat : tuiAgent;
-  if (subject === null || subject === undefined) return null;
-  return subject.updatedAt;
 }
 
 /**
@@ -336,12 +235,10 @@ function OwnerSettingsHeaderRows(props: {
             </span>
           ),
         },
-    view.permissionMode === null
-      ? null
-      : {
-          key: "permissions",
-          node: <OwnerSettingsPermission mode={view.permissionMode} />,
-        },
+    {
+      key: "permissions",
+      node: <OwnerSettingsPermission mode={view.permissionMode} />,
+    },
   ];
   const segments = allSegments.filter(
     (segment): segment is SettingsSegment => segment !== null,
@@ -408,8 +305,6 @@ function OwnerSettingsHarnessMark(props: {
 }
 
 /**
- * Terminal-agent mode in the same icon + label grammar as chat permission.
- *
  * Permission mode with the icon the rest of the app already uses for it -
  * `Eye` / `FilePen` / `ShieldCheck` / `ShieldOff`, resolved through
  * the shared `findPermissionOption` table rather than chosen here.

@@ -16,9 +16,8 @@ import {
 export type RailBadgeKind = "approval" | "reply" | "failed" | "unread";
 
 /**
- * The tone each badge draws, the notification feed's own. A task spans GUI
- * and TUI agents, so its failure takes the surface-neutral chat failure, as
- * the Agents tree's collapsed rollup does.
+ * The tone each badge draws, the notification feed's own. A task's
+ * failure takes the chat failure, as the Agents tree's collapsed rollup does.
  */
 export const RAIL_BADGE_TONE: Readonly<Record<RailBadgeKind, IndicatorTone>> = {
   approval: APPROVAL_TONE,

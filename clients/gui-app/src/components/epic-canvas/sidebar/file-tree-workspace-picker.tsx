@@ -6,7 +6,7 @@
  * searchable `WorktreeFolderList`.
  *
  * Data comes from the epic binding list so the file tree shows the same
- * chat/terminal-agent workspace set as terminals and git diff. The picker does
+ * chat workspace set as terminals and git diff. The picker does
  * NOT expose "Add folder…" (file-tree is a consumer, not a folder editor -
  * folder management lives on the home / chat surfaces).
  *

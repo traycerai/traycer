@@ -29,7 +29,7 @@ export interface FocusPromptRow {
 export interface FocusAgentRow {
   readonly agentId: string;
   readonly title: string | null; // null when the epic is not mounted here
-  readonly surface: "chat" | "terminal-agent" | null;
+  readonly surface: "chat" | null;
   readonly tier: "turn" | "background";
   readonly parentId: string | null; // null when unknown
   readonly hostId: string | null; // the agent's host when known

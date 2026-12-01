@@ -3060,11 +3060,9 @@ function navigationPayloadFromKnown(
     case "workspace_operation_failed":
       return { kind: "chat", epicId: known.epicId, chatId: known.chatId };
     case "epic":
-      // TUI agent-stopped rows use the persisted `epic` payload shape, but
-      // their actionable entity is the terminal agent itself. The canvas
-      // addresses that record through the same chat-shaped route used for
-      // `terminal-agent` tiles, so retain `tuiAgentId` instead of degrading
-      // the click to the owning epic.
+      // Old terminal-agent-stopped rows use the persisted `epic` payload
+      // shape. The agent they name is a chat with the same id now, so the
+      // click opens that chat instead of degrading to the owning epic.
       return {
         kind: "chat",
         epicId: known.epicId,
@@ -3103,9 +3101,8 @@ function navigationPayloadFromKnown(
     // The chat's queue is paused and its remedy lives in that chat.
     case "managed_command_delivery_parked":
       return { kind: "chat", epicId: known.epicId, chatId: known.chatId };
-    // A chat's recovery opens that chat. A terminal agent's opens its task:
-    // the detached folder is a fact about the task's workspace, and the row
-    // never names the agent's tile.
+    // A chat's recovery opens that chat. A row naming no chat opens its task:
+    // the detached folder is a fact about the task's workspace.
     case "workspace_recovery":
       return known.chatId === null
         ? { kind: "epic", epicId: known.epicId }

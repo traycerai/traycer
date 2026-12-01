@@ -1,7 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActiveAgentsPanel } from "@/components/chat/chat-active-agents-panel";
-import { AgentStopList } from "@/components/chat/chat-agent-stop-list";
 import { readEpicCanvasDragSourceData } from "@/components/epic-canvas/dnd/dnd";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
@@ -42,11 +41,6 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   }),
 }));
 
-vi.mock("@/lib/epic-selectors", () => ({
-  useMaybeEpicTuiAgentHarnessId: (nodeId: string) =>
-    nodeId === "child-2" ? "claude" : null,
-}));
-
 // Stub the host-coupled stop button so these render tests stay focused on the
 // panel/list structure (header "Stop all", per-row hover stops, self-stop
 // inclusion) without the host client / mutation stack.
@@ -72,7 +66,6 @@ vi.mock("@/components/chat/agent-stop-button", () => ({
 function row(over: Partial<AgentRow> & Pick<AgentRow, "id">): AgentRow {
   return {
     title: `title-${over.id}`,
-    surface: "gui",
     activity: "turn",
     hostId: "d1",
     ...over,
@@ -98,7 +91,6 @@ describe("ActiveAgentsPanel", () => {
           row({
             id: "child-2",
             title: "Sub-agent two",
-            surface: "tui",
             hostId: "d2",
           }),
         ]}
@@ -216,7 +208,7 @@ describe("ActiveAgentsPanel", () => {
         instanceIdType: "string",
         node: {
           id: "child-2",
-          type: "terminal-agent",
+          type: "chat",
           name: "Sub-agent two",
           hostId: "d2",
         },
@@ -254,7 +246,6 @@ describe("ActiveAgentsPanel", () => {
             type: "chat",
             name: "Root chat",
             hostId: "d1",
-            harnessId: null,
           },
         },
       },
@@ -269,7 +260,6 @@ describe("ActiveAgentsPanel", () => {
             type: "chat",
             name: "Sub-agent one",
             hostId: "d1",
-            harnessId: null,
           },
         },
       },
@@ -281,38 +271,12 @@ describe("ActiveAgentsPanel", () => {
           viewTabId: "tab-1",
           agent: {
             id: "child-2",
-            type: "terminal-agent",
+            type: "chat",
             name: "Sub-agent two",
             hostId: "d2",
-            harnessId: "claude",
           },
         },
       },
     ]);
-  });
-});
-
-describe("AgentStopList (TUI popover surface)", () => {
-  it("keeps an inline, always-visible 'Stop all' on the self row", () => {
-    render(
-      <AgentStopList
-        epicId="epic-1"
-        viewTabId="tab-1"
-        self={row({ id: "self", title: "Root chat" })}
-        descendants={[row({ id: "child-1", title: "Sub-agent one" })]}
-        surface="tui-popover"
-      />,
-    );
-
-    const stopAll = screen.getByTestId("agent-stop-all");
-    expect(stopAll.getAttribute("data-agent-id")).toBe("self");
-    // Inline (labelled, not icon-only) and not wrapped in the hover affordance.
-    expect(stopAll.getAttribute("data-icon-only")).toBe("false");
-    expect(stopAll.parentElement?.className ?? "").not.toContain(
-      "group-hover:opacity-100",
-    );
-
-    const childStop = screen.getByTestId("agent-stop-row");
-    expect(childStop.getAttribute("data-icon-only")).toBe("false");
   });
 });

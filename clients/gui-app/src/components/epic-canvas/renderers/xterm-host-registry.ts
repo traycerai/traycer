@@ -326,10 +326,9 @@ let followerInstalled = false;
 /**
  * Evict any kept-alive engine whose tab instance has left the
  * `TerminalSessionRegistry`. Live sessions keep their engine cached across
- * unmount (`releaseXtermHost(..., true)`) - terminal-agents for as long as the
- * agent runs, plain terminals for the registry's release-linger window - so
- * the engine's true owner is the session handle, and this follower is what
- * finally disposes the engine when the registry evicts that handle (agent
+ * unmount (`releaseXtermHost(..., true)`) for the registry's release-linger
+ * window - so the engine's true owner is the session handle, and this follower is what
+ * finally disposes the engine when the registry evicts that handle (session
  * exit, linger expiry, or a forced release). Only exited sessions release
  * their engine eagerly. The registry keys handles by `instanceId` too, so the
  * membership sets line up.
@@ -378,7 +377,7 @@ export function acquireXtermHost(
 
 /**
  * Drop a host's reference to the engine. `keepAlive` is the caller's "this
- * session is still live" signal (a running terminal-agent or plain terminal):
+ * session is still live" signal (a running terminal):
  * true keeps the engine cached for the next host so scrollback and cursor
  * state survive a split / tab-switch / reopen, with the follower disposing it
  * once the session registry evicts the matching handle; false (exited

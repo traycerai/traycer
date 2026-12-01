@@ -112,22 +112,12 @@ export interface ComposerToolbarCatalog {
   /** Discovery settled without any catalog for this account. */
   readonly modelsFailed: boolean;
   /**
-   * True when the consuming surface is the terminal launcher. A selection
-   * carried over from a chat surface that isn't TUI-capable is rerouted to the
-   * first available TUI-capable harness, the same single clamp site that
-   * reroutes off an unavailable harness. Chat surfaces push `false` and the
-   * selection is never narrowed by surface, so flipping back to chat
-   * re-presents the raw sticky harness.
-   */
-  readonly tuiOnly: boolean;
-  /**
    * The host is a sandbox: the person's pick is presented and sent as it is,
    * never swapped for the first runnable harness. A sandbox reports a harness
    * whose install is still running as unavailable, so a swap there replaces
    * the model the person chose with one they did not; the surface holds the
    * send until the install is done (the pack gate) and refuses a harness that
-   * cannot run there (`useSandboxAgentGate`). Only the terminal surface's
-   * capability rule still applies. A stage arriving keeps the pick shown at
+   * cannot run there (`useSandboxAgentGate`). A stage arriving keeps the pick shown at
    * that moment, a reroute or a healed model included (`shownPickValues`).
    */
   readonly keepsUnavailablePick: boolean;
@@ -282,10 +272,9 @@ const EMPTY_MODELS: ReadonlyArray<ModelOption> = [];
  * creation and never changes.
  *
  * - `"run"`: the store configures a turn about to launch (every composer, the
- *   terminal launcher, the fork dialogs, the add-node menu). The derived
- *   selection is clamped to what can run here - an unavailable (or, on the
- *   terminal surface, GUI-only) provider is swapped for the first eligible
- *   one, and a slug the loaded catalog does not list is presented as its
+ *   fork dialogs, the add-node menu). The derived selection is clamped to
+ *   what can run here - an unavailable provider is swapped for the first
+ *   eligible one, and a slug the loaded catalog does not list is presented as its
  *   first row (`selectionHealedForDisplay`) - and a provider switch is a
  *   composer `HarnessChanged`.
  * - `"setting"`: the store edits a stored value that is shown back exactly as
@@ -294,7 +283,7 @@ const EMPTY_MODELS: ReadonlyArray<ModelOption> = [];
  *   and a non-empty slug the catalog does not list is held with no
  *   substitute. An EMPTY slug still resolves to the catalog's default once
  *   that catalog loads, with the emit deferred until it does - that is what
- *   lets a provider switch land on a real model. `tuiOnly` narrows nothing.
+ *   lets a provider switch land on a real model.
  *   And it is not a composer, so `applyComposerSelection` tracks no
  *   `HarnessChanged`.
  */
@@ -305,8 +294,6 @@ export interface CreateComposerToolbarStoreInput {
   readonly seedKey: string;
   readonly values: ComposerToolbarValues;
   readonly onSettingsChange: ((settings: ChatRunSettings) => void) | null;
-  /** Seeds `catalog.tuiOnly`; kept in sync at runtime via `setCatalog`. */
-  readonly tuiOnly: boolean;
   /** Seeds `catalog.chatLineCarriesAutoMode`; kept in sync via `setCatalog`. */
   readonly chatLineCarriesAutoMode: boolean | null;
   readonly ultracodeCarried: boolean;
@@ -365,7 +352,6 @@ export function createComposerToolbarStore(
     models: EMPTY_MODELS,
     modelsLoaded: false,
     modelsFailed: false,
-    tuiOnly: input.tuiOnly,
     // No harness list yet, so nothing to keep a pick against.
     keepsUnavailablePick: false,
   };
@@ -382,11 +368,10 @@ export function createComposerToolbarStore(
       const settings = settingsFromDerived(derived);
       // Never persist a surface-rerouted harness. When the derived harness
       // differs from the user's raw choice it was clamped by the surface
-      // (terminal `tuiOnly` narrowing, or an unavailable-harness fallback) -
-      // that clamp is display/launch-only, so emitting it would overwrite the
-      // sticky harness the user actually picked. Hold the edit until the
-      // derived harness matches the chosen one again (e.g. switching back to
-      // chat, or the harness becoming available).
+      // (an unavailable-harness fallback) - that clamp is display/launch-only,
+      // so emitting it would overwrite the sticky harness the user actually
+      // picked. Hold the edit until the derived harness matches the chosen one
+      // again (the harness becoming available).
       const rerouted =
         derived.selection.harnessId !== values.selection.harnessId;
       const catalogMatchesAccount = catalogMatchesSelection(
@@ -1112,7 +1097,6 @@ function sameCatalog(
     // otherwise be skipped here, stranding a deferred emit that never flushes.
     a.modelsLoaded === b.modelsLoaded &&
     a.modelsFailed === b.modelsFailed &&
-    a.tuiOnly === b.tuiOnly &&
     // A pick kept or swapped is a different presented selection: a stage
     // written, or a sandbox's row answering after its catalog, changes
     // nothing else.
@@ -1220,9 +1204,9 @@ function presentedModelSlug(
 // The selection a store presents before its model slug resolves.
 //
 // A `"run"` store is about to launch, so if the active provider is unavailable
-// (disabled in Settings, or its CLI can't launch) - or, on the terminal
-// surface, isn't TUI-capable - it presents the first eligible one instead, so
-// a hidden/disabled/GUI-only provider is never shown as selected or sent.
+// (disabled in Settings, or its CLI can't launch) it presents the first
+// eligible one instead, so a hidden/disabled provider is never shown as
+// selected or sent.
 //
 // A `"setting"` store presents the stored provider as it is, runnable or not:
 // the surface explains what is wrong with it instead of swapping it out.
@@ -1235,62 +1219,30 @@ function presentedHarnessSelection(
   return effectiveSelectionFromHarnesses(
     selection,
     catalog.harnesses,
-    catalog.tuiOnly,
     catalog.keepsUnavailablePick,
   );
-}
-
-/**
- * Whether a kept pick (`keepsUnavailablePick`) passes the one rule a sandbox
- * still applies: the terminal surface's capability rule. A harness the list
- * does not name is kept as it is.
- */
-function pickFitsSurface(
-  selection: HarnessModelSelection,
-  harnesses: ReadonlyArray<HarnessOption>,
-  tuiOnly: boolean,
-): boolean {
-  if (!tuiOnly) return true;
-  const picked = harnesses.find(
-    (harness) => harness.id === selection.harnessId,
-  );
-  return picked === undefined || picked.modes.includes("tui");
 }
 
 function effectiveSelectionFromHarnesses(
   selection: HarnessModelSelection,
   harnesses: ReadonlyArray<HarnessOption> | undefined,
-  tuiOnly: boolean,
   keepsUnavailablePick: boolean,
 ): HarnessModelSelection {
   if (harnesses === undefined) return selection;
-  if (keepsUnavailablePick && pickFitsSurface(selection, harnesses, tuiOnly)) {
-    return selection;
-  }
+  if (keepsUnavailablePick) return selection;
   let firstEligible: HarnessOption | null = null;
   for (const harness of sortGuiHarnessesByProviderOrder(harnesses)) {
     // A harness whose availability probe is still in flight is NOT yet known to
     // be unavailable. Keep the user's selection on it rather than rerouting to
     // whichever provider settled first - otherwise a cold boot flickers the
     // composer and, mid-probe, a Send would dispatch the turn on the wrong
-    // harness. Capability (`modes`) is static and known even while pending, so
-    // the terminal-surface reroute still applies. The send gate blocks on the
+    // harness. The send gate blocks on the
     // unresolved (empty) model slug until the probe settles, so a pending
     // selection can't actually launch.
-    if (
-      harness.id === selection.harnessId &&
-      harness.availabilityPending &&
-      (!tuiOnly || harness.modes.includes("tui"))
-    ) {
+    if (harness.id === selection.harnessId && harness.availabilityPending) {
       return selection;
     }
     if (!harness.available) continue;
-    // On the terminal surface only TUI-capable harnesses are eligible, so a
-    // GUI-only selection carried over from chat is rerouted off it - mirroring
-    // the availability reroute. Capability is the runtime `modes` advertised by
-    // `listGuiHarnesses` (the same signal the terminal picker filters its rail
-    // by), not the schema id.
-    if (tuiOnly && !harness.modes.includes("tui")) continue;
     firstEligible ??= harness;
     if (harness.id === selection.harnessId) return selection;
   }

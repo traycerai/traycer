@@ -17,16 +17,7 @@
  * `OpenEpicState.getArtifactFragment(id)` - the editor escape hatch.
  */
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
-import type {
-  AgentMode,
-  ChatRunSettings,
-  TuiHarnessId,
-} from "@traycer/protocol/persistence/epic/schemas";
-import type { WorktreeBindingWorkspaceMode } from "@traycer/protocol/host/worktree-schemas";
-import type {
-  AgentSessionLastExit,
-  AgentSessionState,
-} from "@traycer/protocol/host/agent-session-state";
+import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/schemas";
 import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
@@ -36,7 +27,7 @@ import type {
   ArtifactObjectRef,
 } from "@traycer/protocol/persistence/epic/artifacts";
 
-export type EpicTreeNodeType = "chat" | "terminal-agent" | EpicArtifactKind;
+export type EpicTreeNodeType = "chat" | EpicArtifactKind;
 
 export interface ArtifactProjection {
   readonly layout?: "folder" | "file";
@@ -126,9 +117,7 @@ export interface ChatProjection {
   readonly isTitleEditedByUser: boolean;
   /**
    * Whether the epic doc is this chat's authoritative HOME, and the gate every
-   * registry-plane mutation consults - the chat twin of
-   * {@link TuiAgentProjection.docResident}, with one member the terminal plane
-   * does not need.
+   * registry-plane mutation consults.
    *
    * `null` is "the plane that delivered this row did not say", and it is
    * REACHABLE rather than defensive: `host.chatRecords.subscribe` carries the
@@ -136,9 +125,7 @@ export interface ChatProjection {
    * doc-homed chats on it - `ChatRegistryService.acquire` calls
    * `hydrateLegacyDocSecondary(legacyDocChats, true)` so a chat-list stream
    * that won the first acquire with no Y.Doc learns its baseline grew. So a
-   * delta-delivered row genuinely can be either, and the terminal plane's
-   * justification for stamping `false` ("a doc-resident agent has no registry
-   * row, so it can never produce a delta") does not hold here.
+   * delta-delivered row genuinely can be either.
    *
    * `true` and `null` are both NOT-registry-addressable for write routing.
    * `renameChat` / `reparentChat` / `setChatArchived` / `deleteChat` reach a
@@ -191,124 +178,6 @@ export interface HeldChatRecordRow extends ChatRecordSummary {
   readonly docResident: boolean | null;
   /** See {@link ChatProjection.pendingMove}. */
   readonly pendingMove: boolean;
-}
-
-/**
- * The three planes a terminal-agent row can reach this renderer from, mirroring
- * `epic.listTuiAgents@1.2`'s `origin`. See {@link TuiAgentProjection.origin}.
- */
-export type TuiAgentProjectionOrigin = "registry" | "doc" | "cloud";
-
-/**
- * Projected terminal-agent row from the registry, doc or cloud plane.
- * Mirrors `TuiAgent` from the persistence registry but keeps the fields
- * the renderer needs to surface a tile + cascade them into the tree slice.
- */
-export interface TuiAgentProjection {
-  readonly id: string;
-  /**
-   * Whether this agent's parent pointer still lives in the epic Y.Doc rather
-   * than on the host's record plane - the routing fact `isDocOnlyTerminalAgent`
-   * needs, carried on the agent instead of inferred from which slice produced
-   * it.
-   *
-   * Inference used to be sound: the doc arm meant doc, the record arm meant
-   * registry. `epic.listTuiAgents@1.1` broke that by serving the doc-resident
-   * remainder AS records (an agent bound to an un-upgraded peer host), and
-   * `epic.subscribe@2` finishes the job by removing the doc arm entirely - at
-   * which point "which slice was it in" has no answer at all and every agent
-   * looks registry-backed. Routing one of these to `epic.reparentChat` names
-   * no registry chat and fails host-side.
-   */
-  readonly docResident: boolean;
-  /**
-   * WHICH PLANE this agent's row came from, and therefore how much of the
-   * projection below is real.
-   *
-   * `registry` and `doc` are LOCAL to the host serving this epic and carry the
-   * whole record. `cloud` is a read-only REPLICA of an agent bound to another
-   * of the user's machines, and the cloud metadata projection it came from has
-   * no resume metadata in it at all - so on a `cloud` row `workspaceFolders`
-   * is empty, `agentMode` is the launch default, and every launch override and
-   * `harnessSessionId` is null. Those are PLACEHOLDERS, not values.
-   *
-   * Read this before any of them. It is not a decoration on `docResident` - it
-   * answers a different question ("does this row have the fields") from the one
-   * `docResident` answers ("is this row addressable through the registry
-   * affordances"), which is why both are carried.
-   *
-   * The one thing it settles for good: a `cloud` row can never be cloned,
-   * forked or resumed onto this machine. There is no `harnessSessionId` to
-   * resume from and there never will be - which is also the no-double-driver
-   * property, one driver per provider CLI session, by construction.
-   */
-  readonly origin: TuiAgentProjectionOrigin;
-  readonly harnessId: TuiHarnessId | null;
-  readonly title: string;
-  readonly parentId: string | null;
-  readonly createdAt: number;
-  readonly updatedAt: number;
-  readonly userId: string | null;
-  readonly hostId: string;
-  readonly workspaceFolders: readonly string[];
-  readonly workspaceMode: WorktreeBindingWorkspaceMode | undefined;
-  readonly model: string | null;
-  readonly reasoningEffort: string | null;
-  readonly agentMode: AgentMode;
-  /**
-   * Host-backed archive flag, the terminal-agent twin of
-   * {@link ChatProjection.archivedAt} - one `epic.setChatArchived` RPC keyed by
-   * id covers both record kinds, so the sidebar treats them identically.
-   */
-  readonly archivedAt: number | null;
-  /**
-   * Which of the harness's logged-in profiles (subscriptions) this agent runs
-   * on. `null` = the ambient/host login, so agents persisted before profiles
-   * existed still project cleanly.
-   */
-  readonly profileId: string | null;
-  /**
-   * Upstream harness's CLI-resumable id. Always non-null for Claude/OpenCode;
-   * `null` for Codex until `thread/started` back-fills the saved-session id.
-   */
-  readonly harnessSessionId: string | null;
-  /**
-   * Raw durable per-agent CLI args override (source of truth for relaunch).
-   * `null` for legacy/absent records and untouched Settings-prefilled values
-   * ("resolve provider Settings default"); `""` is an explicit "no extra
-   * args" override; a non-empty string is a durable override. Distinct from
-   * the computed `terminalShellArgs` below, which is cached launch output.
-   */
-  readonly terminalAgentArgs: string | null;
-  readonly terminalShellCommand: string | null;
-  readonly terminalShellArgs: readonly string[] | null;
-  /**
-   * Whether this agent's session is alive, asleep or over, as its BINDING host
-   * knows it - `epic.listTuiAgents@1.3`'s facet, carried through so a reaped
-   * agent reads as asleep and resumable rather than as absent.
-   *
-   * `null` is a real answer and not a gap: the serving host cannot know. A row
-   * bound to a PEER host (only the binding host observes its own session
-   * transitions), a cloud replica (the metadata projection does not carry the
-   * facet), a doc-resident entry and a row served by a host that predates the
-   * facet all read `null`, and every consumer renders them exactly as it did
-   * before this field shipped. `null` NEVER means `stopped`.
-   */
-  readonly sessionState: AgentSessionState | null;
-  /**
-   * Why the last session ended, for an agent that is `sleeping`.
-   *
-   * Display metadata only. All four reasons resume identically - branching on
-   * this to decide whether an agent can be revived would re-introduce the
-   * dead/asleep confusion one level down - so it exists so the UI can say
-   * "exited on its own" instead of only "asleep".
-   */
-  readonly lastExit: AgentSessionLastExit | null;
-}
-
-export interface TerminalAgentsSlice {
-  readonly byId: Readonly<Record<string, TuiAgentProjection>>;
-  readonly allIds: readonly string[];
 }
 
 export interface AgentRolesSlice {
@@ -431,16 +300,6 @@ export interface EpicProjectedSlices {
   readonly docChats: ChatsSlice;
   /** Doc entries unioned with the host's records. Components read THIS. */
   readonly chats: ChatsSlice;
-  /**
-   * The Y.Doc's own terminal-agent entries, before the host's registry rows
-   * (`epic.listTuiAgents`) are folded in - the terminal-agent twin of
-   * {@link EpicProjectedSlices.docChats}, kept separate for the same reason: a
-   * doc removal must reconcile against the doc's own history rather than
-   * against the union, or it would take a live registry-backed agent with it.
-   */
-  readonly docTuiAgents: TerminalAgentsSlice;
-  /** Doc entries unioned with the host's registry rows. Components read THIS. */
-  readonly tuiAgents: TerminalAgentsSlice;
   readonly agentRoles: AgentRolesSlice;
   readonly tree: TreeSlice;
 }
@@ -471,15 +330,6 @@ export const EMPTY_ARTIFACT_ROOM_DIRTY: Readonly<Record<string, boolean>> =
  */
 export const EMPTY_CHATS_SLICE: ChatsSlice = Object.freeze({
   byId: Object.freeze({} as Record<string, ChatProjection>),
-  allIds: EMPTY_ARRAY,
-});
-
-/**
- * The empty terminal-agent table, shared by the doc slice, the record slice
- * and the union for the same identity reason as {@link EMPTY_CHATS_SLICE}.
- */
-export const EMPTY_TERMINAL_AGENTS_SLICE: TerminalAgentsSlice = Object.freeze({
-  byId: Object.freeze({} as Record<string, TuiAgentProjection>),
   allIds: EMPTY_ARRAY,
 });
 
@@ -528,8 +378,6 @@ export const EMPTY_PROJECTED_SLICES: EpicProjectedSlices = Object.freeze({
   }),
   docChats: EMPTY_CHATS_SLICE,
   chats: EMPTY_CHATS_SLICE,
-  docTuiAgents: EMPTY_TERMINAL_AGENTS_SLICE,
-  tuiAgents: EMPTY_TERMINAL_AGENTS_SLICE,
   agentRoles: EMPTY_AGENT_ROLES_SLICE,
   tree: EMPTY_TREE_SLICE,
 });

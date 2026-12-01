@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatPortForward } from "@traycer/protocol/host/port-forward";
 import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
-import { AgentStopList } from "@/components/chat/chat-agent-stop-list";
 import {
   disposeManagedCommandChatSessions,
   installManagedCommandChatSession,
@@ -377,7 +376,6 @@ function renderAttached(section: ChatDockSection) {
               selfAgent={{
                 id: "chat-1",
                 title: "This chat",
-                surface: "gui",
                 activity: "turn",
                 hostId: "host-1",
               }}
@@ -560,45 +558,6 @@ describe("the five attached dock panels share one row metric", () => {
       expect([...sizes].sort()).toEqual([...ROW_TEXT_SIZES[section]].sort());
     });
   }
-
-  /**
-   * The same list on its OTHER surface.
-   *
-   * `AgentStopList` is one list drawn twice - the Active agents panel and the
-   * TUI agent tile's popover - and it took this metric unconditionally, which
-   * grew the popover's rows from 26.25px to 30px. That is the right answer,
-   * one metric for one list, but it was an answer nobody had written down and
-   * nothing measured. This is the pin: the popover renders the same recipe, so
-   * a later "the dock needs its own" cannot quietly fork them.
-   */
-  it("draws the TUI agent popover's rows from the same recipe", () => {
-    render(
-      <TabHostProvider hostId="host-1">
-        <TooltipProvider delayDuration={0}>
-          <AgentStopList
-            epicId="epic-1"
-            viewTabId="tab-1"
-            self={{
-              id: "chat-1",
-              title: "This chat",
-              surface: "tui",
-              activity: "turn",
-              hostId: "host-1",
-            }}
-            descendants={[]}
-            surface="tui-popover"
-          />
-        </TooltipProvider>
-      </TabHostProvider>,
-    );
-    const list = document.querySelector("ul");
-    if (list === null) throw new Error("the popover drew no list");
-    expect(missingFrom(list, CHAT_DOCK_PANEL_LIST)).toEqual([]);
-    const rows = [...list.children].filter(
-      (node) => missingFrom(node, CHAT_DOCK_PANEL_ROW).length === 0,
-    );
-    expect(rows).toHaveLength(1);
-  });
 
   /**
    * What the queue gave up when it took the shared box, and what replaced it.

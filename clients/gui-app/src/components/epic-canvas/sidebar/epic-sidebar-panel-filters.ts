@@ -16,7 +16,6 @@
  */
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { ChatFilter } from "@/stores/epics/left-panel-store";
 import { useEpicArtifactRecords, useEpicTreeIndex } from "@/lib/epic-selectors";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -25,8 +24,6 @@ import {
   useArtifactReadStateStore,
 } from "@/stores/epics/artifact-read-state-store";
 import {
-  CHAT_ORIGIN,
-  CHAT_OWNERSHIP,
   isArtifactFilterActive,
   isChatFilterActive,
   matchesChatOwnershipFilter,
@@ -42,18 +39,9 @@ import { CHATS_TREE_FILTER } from "@/components/epic-canvas/sidebar/epic-sidebar
  */
 export const FILTERED_EMPTY_TITLE = "No matches for the current filters.";
 
-/** Which of the Agents facets is doing the hiding, when only one of them is. */
-export function chatFilterEmptyStateDescription(filter: ChatFilter): string {
-  const interfaceActive = filter.origin !== CHAT_ORIGIN.All;
-  const ownershipActive = filter.ownership !== CHAT_OWNERSHIP.All;
-  if (interfaceActive && !ownershipActive) {
-    return "The Interface filter is hiding the other agents.";
-  }
-  if (ownershipActive && !interfaceActive) {
-    return "The Ownership filter is hiding the other agents.";
-  }
-  return "The current filters are hiding the other agents.";
-}
+/** What the Agents filter empty state says: ownership is its only facet. */
+export const CHAT_FILTER_EMPTY_DESCRIPTION =
+  "The Ownership filter is hiding the other agents.";
 
 /**
  * What "No agents match your search." says underneath itself. Both clauses are
@@ -86,10 +74,10 @@ export const ARTIFACT_FILTER_EMPTY_DESCRIPTION =
   "Status, Type, or Read state may be hiding artifacts.";
 
 /**
- * Nodes the active interface and ownership filters MATCH. Every local agent is
- * owned by the viewer; collaborators' agents arrive only as cloud rows, which
- * are not in the tree and answer both axes directly at their own call site.
- * `null` when neither filter is active.
+ * Nodes the active ownership filter MATCHES. Every local agent is owned by the
+ * viewer; collaborators' agents arrive only as cloud rows, which are not in the
+ * tree and answer the filter directly at their own call site. `null` when the
+ * filter is not active.
  */
 export function useChatFilterMatchIds(
   epicId: string,
@@ -101,14 +89,7 @@ export function useChatFilterMatchIds(
     const includeLocal = matchesChatOwnershipFilter(true, filter.ownership);
     return new Set(
       liveRecords.flatMap((record): string[] =>
-        includeLocal &&
-        CHATS_TREE_FILTER(record.type) &&
-        (filter.origin === CHAT_ORIGIN.All ||
-          (filter.origin === CHAT_ORIGIN.Gui && record.type === "chat") ||
-          (filter.origin === CHAT_ORIGIN.Tui &&
-            record.type === "terminal-agent"))
-          ? [record.id]
-          : [],
+        includeLocal && CHATS_TREE_FILTER(record.type) ? [record.id] : [],
       ),
     );
   }, [filter, liveRecords]);

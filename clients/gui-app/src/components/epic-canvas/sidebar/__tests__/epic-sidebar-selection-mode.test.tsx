@@ -21,10 +21,6 @@ import type { Mock } from "vitest";
 import type { ChatSearchMessageHitsStatus } from "@/hooks/chats/use-chat-search-message-hits";
 import type { ProviderId } from "@/components/home/data/landing-options";
 import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
-import type {
-  AgentSessionLastExit,
-  AgentSessionState,
-} from "@traycer/protocol/host/agent-session-state";
 import type { HoverCardProps } from "@/components/ui/hover-card";
 import {
   createChatSessionStore,
@@ -62,13 +58,7 @@ interface TestTreeNode {
   readonly id: string;
   readonly parentId: string | null;
   readonly title: string;
-  readonly type:
-    | "spec"
-    | "ticket"
-    | "story"
-    | "review"
-    | "chat"
-    | "terminal-agent";
+  readonly type: "spec" | "ticket" | "story" | "review" | "chat";
   readonly status: number | null;
   readonly createdAt: number;
   readonly updatedAt: number;
@@ -96,7 +86,6 @@ interface TestState {
   readonly createArtifactMutate: Mock;
   readonly deleteArtifactMutateAsync: Mock;
   readonly deleteChatMutateAsync: Mock;
-  readonly deleteTuiAgentMutateAsync: Mock;
   /**
    * Rename RPCs, deliberately NEVER settled by default (they return a promise
    * that stays pending). The rename editor must close on COMMIT, not on the
@@ -104,7 +93,6 @@ interface TestState {
    * pass on the old close-on-success code too.
    */
   readonly renameChatMutateAsync: Mock;
-  readonly renameTuiAgentMutateAsync: Mock;
   /** Phase 1.1 optimistic-overlay stamps, as the rename path calls them. */
   readonly beginRenameMutation: Mock;
   readonly retirePendingMutation: Mock;
@@ -137,15 +125,12 @@ interface TestState {
   chatPublicationRedirectRevision: string | null;
   chatPublicationRedirectRevisionSupported: boolean | null;
   readonly publicationTargetArgs: Mock;
-  /** The terminal twin: `epic.listTuiAgents` has answered. */
-  tuiAgentRecordListAuthoritative: boolean;
   /** Whether the session's host serves Deleted artifacts. */
   deletedArtifactsAvailable: boolean;
   activeArtifactId: string | null;
   openTileContentIds: ReadonlySet<string>;
   activePanelId: "chats" | "artifacts";
   artifactFilterKinds: ReadonlyArray<string>;
-  chatFilterOrigin: "all" | "gui" | "tui";
   chatFilterOwnership: "all" | "mine" | "others";
   expandedIds: ReadonlySet<string>;
   unreadArtifactIds: ReadonlySet<string>;
@@ -166,36 +151,6 @@ interface TestState {
   /** The id of every chat row that rendered, one entry per render (the row's `useEpicNodeUpdatedAt` read). */
   rowRenders: string[];
   chatHarnessIds: Readonly<Partial<Record<string, ProviderId>>>;
-  tuiHarnessIds: Readonly<Partial<Record<string, ProviderId>>>;
-  /**
-   * Optional TUI agent projection fields for the leading harness mark. When a
-   * node is missing here, the row still renders the harness (via
-   * `tuiHarnessIds`) but without a managed-profile accent.
-   */
-  tuiAgentById: Readonly<
-    Partial<
-      Record<
-        string,
-        {
-          readonly hostId: string;
-          readonly profileId: string | null;
-          /**
-           * The session facet (`@1.3`'s `sessionState`/`lastExit`), for the
-           * "Asleep"/"Stopped" sidebar badge. Optional and defaulted to `null`
-           * in the store mock below - every fixture that predates the badge
-           * never sets these, and `null` is the honest "not stated" answer.
-           */
-          readonly sessionState?: AgentSessionState | null;
-          readonly lastExit?: AgentSessionLastExit | null;
-        }
-      >
-    >
-  >;
-  tuiProviderProfiles: ReadonlyArray<{
-    readonly profileId: string;
-    readonly kind: "ambient" | "managed";
-    readonly label: string;
-  }>;
   permissionRole: "owner" | "editor" | null;
   /**
    * The host's `epic.setChatArchived` support, as the registry reports it:
@@ -244,18 +199,12 @@ interface TestState {
   >;
 }
 
-const EMPTY_WORKSPACE_FOLDERS = vi.hoisted<readonly string[]>(() =>
-  Object.freeze([]),
-);
-
 const testState = vi.hoisted<TestState>(() => ({
   createChatMutate: vi.fn(),
   createArtifactMutate: vi.fn(),
   deleteArtifactMutateAsync: vi.fn(),
   deleteChatMutateAsync: vi.fn(),
-  deleteTuiAgentMutateAsync: vi.fn(),
   renameChatMutateAsync: vi.fn(() => new Promise(() => {})),
-  renameTuiAgentMutateAsync: vi.fn(() => new Promise(() => {})),
   beginRenameMutation: vi.fn(() => "req-rename-1"),
   retirePendingMutation: vi.fn(),
   exportArtifactsMutate: vi.fn(),
@@ -273,13 +222,11 @@ const testState = vi.hoisted<TestState>(() => ({
   chatPublicationRedirectRevision: null,
   chatPublicationRedirectRevisionSupported: null,
   publicationTargetArgs: vi.fn(),
-  tuiAgentRecordListAuthoritative: true,
   deletedArtifactsAvailable: false,
   activeArtifactId: null,
   openTileContentIds: new Set<string>(),
   activePanelId: "chats",
   artifactFilterKinds: [],
-  chatFilterOrigin: "all",
   chatFilterOwnership: "all",
   expandedIds: new Set<string>(),
   unreadArtifactIds: new Set<string>(),
@@ -296,9 +243,6 @@ const testState = vi.hoisted<TestState>(() => ({
   activityTierListeners: new Set<() => void>(),
   rowRenders: [],
   chatHarnessIds: {},
-  tuiHarnessIds: {},
-  tuiAgentById: {},
-  tuiProviderProfiles: [],
   permissionRole: "owner",
   archiveSupport: true,
   archiveVisibility: "unarchived",
@@ -420,16 +364,6 @@ vi.mock("@/components/epic-canvas/git-diff/git-diff-panel-body-live", () => ({
 vi.mock("@/components/epic-canvas/git-diff/git-diff-panel-actions", () => ({
   GitDiffPanelActions: () => null,
 }));
-
-vi.mock(
-  "@/components/epic-canvas/hooks/use-terminal-agent-worktree-gate",
-  () => ({
-    useTerminalAgentWorktreeGate: () => ({
-      isPending: false,
-      requestCreate: vi.fn(),
-    }),
-  }),
-);
 
 vi.mock("@/components/worktree/worktree-owner-metadata", () => ({
   WorktreeOwnerMetadataTooltip: (props: { readonly trigger: ReactNode }) =>
@@ -719,13 +653,6 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   }),
 }));
 
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgentForClient: () => ({
-    create: vi.fn(() => Promise.resolve(null)),
-    isPending: false,
-  }),
-}));
-
 /**
  * The two host queries behind the unified list's cloud rows, stubbed to
  * "nothing to add".
@@ -904,29 +831,6 @@ vi.mock("@/lib/tab-recovery/history", async (importOriginal) => ({
   },
 }));
 
-// Tile-close and closed-payload cleanup for a TUI delete are owned by
-// `useEpicDeleteTuiAgentInBatch` itself (`discardDeletedTuiAgentPayloads` is a
-// private, unexported detail of that module) - this suite only pins that the
-// SIDEBAR never does that work itself, so the hook is a plain mock.
-vi.mock("@/hooks/epic/use-epic-tui-agent-mutations", () => ({
-  useEpicDeleteTuiAgent: () => ({
-    mutate: vi.fn(),
-    mutateAsync: testState.deleteTuiAgentMutateAsync,
-    isPending: false,
-  }),
-  useEpicDeleteTuiAgentInBatch: () => ({
-    mutate: vi.fn(),
-    mutateAsync: testState.deleteTuiAgentMutateAsync,
-    isPending: false,
-  }),
-  useEpicRenameTuiAgent: () => ({
-    mutate: vi.fn(),
-    mutateAsync: testState.renameTuiAgentMutateAsync,
-    // Honest pending, for the same reason as `useEpicRenameChat` above.
-    isPending: testState.renameTuiAgentMutateAsync.mock.calls.length > 0,
-  }),
-}));
-
 vi.mock("@/providers/use-open-epic-handle", () => ({
   // The row-level optional-session gate reads no mounted EpicSessionContext.
   // The deletion controller below gets its own store fixture for preflight.
@@ -945,21 +849,6 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
           // The controller's real preflight routes through this handle union,
           // so keep owner hosts and list authority aligned with the panel's
           // store fixture.
-          const tuiAgentRecords = testState.records.filter(
-            (record) => record.type === "terminal-agent",
-          );
-          const tuiAgentsById = Object.fromEntries(
-            tuiAgentRecords.map((record) => [
-              record.id,
-              state.tuiAgents.byId[record.id] ?? {
-                id: record.id,
-                hostId: record.hostId,
-                profileId: null,
-                sessionState: null,
-                lastExit: null,
-              },
-            ]),
-          );
           return {
             ...state,
             deleteArtifact: testState.localDeleteArtifact,
@@ -968,16 +857,6 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
             beginRenameMutation: testState.beginRenameMutation,
             retirePendingMutation: testState.retirePendingMutation,
             isLatestRenameStamp: () => true,
-            tuiAgents: {
-              ...state.tuiAgents,
-              allIds: [
-                ...new Set([
-                  ...state.tuiAgents.allIds,
-                  ...tuiAgentRecords.map((record) => record.id),
-                ]),
-              ],
-              byId: { ...state.tuiAgents.byId, ...tuiAgentsById },
-            },
           };
         },
         subscribe: () => () => undefined,
@@ -1093,16 +972,9 @@ vi.mock("@/stores/epics/left-panel-store", () => ({
     Mine: "mine",
     Others: "others",
   },
-  CHAT_ORIGIN: {
-    All: "all",
-    Gui: "gui",
-    Tui: "tui",
-  },
   DEFAULT_LEFT_PANEL_ID: "chats",
   isArtifactFilterActive: () => testState.artifactFilterKinds.length > 0,
-  isChatFilterActive: () =>
-    testState.chatFilterOrigin !== "all" ||
-    testState.chatFilterOwnership !== "all",
+  isChatFilterActive: () => testState.chatFilterOwnership !== "all",
   matchesChatOwnershipFilter: (
     isOwnedByViewer: boolean,
     ownership: "all" | "mine" | "others",
@@ -1118,7 +990,6 @@ vi.mock("@/stores/epics/left-panel-store", () => ({
   }),
   useArtifactSort: () => ({ field: "updated", direction: "desc" }),
   useChatFilter: () => ({
-    origin: testState.chatFilterOrigin,
     ownership: testState.chatFilterOwnership,
   }),
   useChatArchiveVisibility: () => testState.archiveVisibility,
@@ -1217,18 +1088,6 @@ vi.mock("@/lib/epic-selectors", async () => {
       testState.tree.childrenByParent[parentId] ?? [],
     useEpicActiveAgentIds: () => testState.activeAgentIds,
     useEpicAgentRoleClaims: () => [],
-    // The row's session facet, sourced from the same `tuiAgentById` fixture the
-    // `useEpicStore` mock builds `tuiAgents.byId` from - one source, so the
-    // badge (this selector) and the row's aria-label (which reads the same
-    // facet through `useEpicStore`, per the production comment on that read)
-    // cannot disagree in a fixture.
-    useEpicAgentSessionFacet: (nodeId: string) => {
-      const agent = testState.tuiAgentById[nodeId];
-      return {
-        sessionState: agent?.sessionState ?? null,
-        lastExit: agent?.lastExit ?? null,
-      };
-    },
     // Awareness reports a tier per working agent. An agent whose host did not
     // classify it reads as "turn", so tests that only set `activeAgentIds` keep
     // their pre-tier behaviour.
@@ -1309,45 +1168,23 @@ vi.mock("@/lib/epic-selectors", async () => {
       testState.rowRenders.push(nodeId);
       return testState.tree.nodeById[nodeId]?.updatedAt ?? 0;
     },
-    // Stable empty array (reference-stable across renders) so the chat-row seed
-    // effect's dependency never changes and it never seeds in these tests.
-    useEpicNodeWorkspaceFolders: () => EMPTY_WORKSPACE_FOLDERS,
     useEpicPermissionRole: () => testState.permissionRole,
     useRegisteredEpicPermissionRole: () => testState.permissionRole,
     useEpicSnapshotMeta: () => ({ epicLight: { title: "Test epic" } }),
     useEpicTreeIndex: () => testState.tree,
     useEpicTreeNode: (nodeId: string) =>
       testState.tree.nodeById[nodeId] ?? null,
-    useMaybeEpicTuiAgentHarnessId: (nodeId: string) =>
-      testState.tuiHarnessIds[nodeId] ?? null,
     useRootIds: () => testState.tree.rootIds,
   };
 });
 
 function fakeEpicStoreState() {
-  const tuiAgentEntries = Object.entries(testState.tuiAgentById).flatMap(
-    ([id, agent]) => {
-      if (agent === undefined) return [];
-      return [
-        [
-          id,
-          {
-            id,
-            hostId: agent.hostId,
-            profileId: agent.profileId,
-            sessionState: agent.sessionState ?? null,
-            lastExit: agent.lastExit ?? null,
-          },
-        ] as const,
-      ];
-    },
-  );
   const chatRecords = testState.records.filter(
     (record) => record.type === "chat",
   );
   return {
     snapshotLoaded: testState.snapshotLoaded,
-    // Whether each record list has answered. True in every fixture that
+    // Whether the chat record list has answered. True in every fixture that
     // predates the delete disclosure's readiness read, which is the settled
     // state every count assertion here is about.
     chatRecordListAuthoritative: testState.chatRecordListAuthoritative,
@@ -1357,12 +1194,11 @@ function fakeEpicStoreState() {
     chatPublicationTargetCoverage: [],
     chatRecordListAnswerSequence: 0,
     recordChatPublicationRedirectRevision: () => undefined,
-    tuiAgentRecordListAuthoritative: testState.tuiAgentRecordListAuthoritative,
     // The list's sort-clock override reads the record heads, which these
     // fixtures still publish none of, so the override stays empty and every
     // row sorts by the stamp on its node; `chats` itself is populated below
     // so the real `useEpicNodeHostIds`/`useSurfaceHostPin` selector can see
-    // this task's GUI hosts alongside `tuiAgents`' TUI ones.
+    // this task's chat hosts.
     chatRecordHeads: {},
     chatRecordStarters: {},
     chats: {
@@ -1381,7 +1217,6 @@ function fakeEpicStoreState() {
     artifacts: {
       allIds: testState.records
         .filter((record) => record.type !== "chat")
-        .filter((record) => record.type !== "terminal-agent")
         .map((record) => record.id),
       byId: Object.fromEntries(
         testState.records.map((record) => [
@@ -1395,10 +1230,6 @@ function fakeEpicStoreState() {
           },
         ]),
       ),
-    },
-    tuiAgents: {
-      allIds: tuiAgentEntries.map(([id]) => id),
-      byId: Object.fromEntries(tuiAgentEntries),
     },
   };
 }
@@ -1419,29 +1250,8 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
     data: {
       providers: [
         {
-          // Wire id for the `claude` / `codex` harnesses used in identity tests.
-          // Codex is not multi-profile here; claude-code carries the profiles
-          // the managed-badge case resolves against.
           providerId: "claude-code",
-          profiles: testState.tuiProviderProfiles.map((entry) => ({
-            profileId: entry.profileId,
-            kind: entry.kind,
-            authType: "oauth",
-            label: entry.label,
-            auth: {
-              status: "authenticated",
-              badgeText: null,
-              label: null,
-              detail: null,
-            },
-            identity: null,
-            usageUpdatedAt: null,
-            rateLimitStatus: "unknown",
-            rateLimitLimitedScopes: null,
-            duplicateOfProfileId: null,
-            accentColor: null,
-            ambientDriftNotice: null,
-          })),
+          profiles: [],
         },
       ],
     },
@@ -1491,7 +1301,6 @@ vi.mock("@/stores/settings/settings-store", async (importOriginal) => {
       spec: undefined,
       story: undefined,
       ticket: undefined,
-      "terminal-agent": undefined,
     },
     tilePlacement: actual.DEFAULT_TILE_PLACEMENT_SETTINGS,
   };
@@ -1594,7 +1403,6 @@ describe("epic sidebar selection mode", () => {
     testState.archiveMutateAsync.mockResolvedValue({ updated: true });
     testState.deleteArtifactMutateAsync.mockResolvedValue({ deleted: true });
     testState.deleteChatMutateAsync.mockResolvedValue({ deleted: true });
-    testState.deleteTuiAgentMutateAsync.mockResolvedValue({ deleted: true });
   });
 
   afterEach(() => {
@@ -1607,13 +1415,11 @@ describe("epic sidebar selection mode", () => {
     testState.publicationTargetArgs.mockClear();
     testState.chatPublicationRedirectRevision = null;
     testState.chatPublicationRedirectRevisionSupported = null;
-    testState.tuiAgentRecordListAuthoritative = true;
     testState.deletedArtifactsAvailable = false;
     testState.activeArtifactId = null;
     testState.openTileContentIds = new Set<string>();
     testState.activePanelId = "chats";
     testState.artifactFilterKinds = [];
-    testState.chatFilterOrigin = "all";
     testState.chatFilterOwnership = "all";
     testState.expandedIds = new Set<string>();
     testState.unreadArtifactIds = new Set<string>();
@@ -1628,7 +1434,6 @@ describe("epic sidebar selection mode", () => {
     testState.activeAgentIds = new Set<string>();
     testState.activityTierById = new Map();
     testState.chatHarnessIds = {};
-    testState.tuiHarnessIds = {};
     testState.permissionRole = "owner";
     testState.archiveSupport = true;
     testState.archiveVisibility = "unarchived";
@@ -1852,12 +1657,12 @@ describe("epic sidebar selection mode", () => {
         hostId: null,
       });
     });
-    expect(testState.deleteChatMutateAsync).toHaveBeenCalledTimes(2);
-    expect(testState.deleteTuiAgentMutateAsync).toHaveBeenCalledWith({
+    expect(testState.deleteChatMutateAsync).toHaveBeenCalledWith({
       epicId: EPIC_ID,
-      tuiAgentId: "agent-root",
-      hostId: "host-1",
+      chatId: "agent-root",
+      hostId: null,
     });
+    expect(testState.deleteChatMutateAsync).toHaveBeenCalledTimes(3);
   });
 
   it("keeps deleting the other selected agents when one delete fails", async () => {
@@ -1877,10 +1682,10 @@ describe("epic sidebar selection mode", () => {
     fireEvent.click(screen.getByTestId("confirm-action"));
 
     await waitFor(() => {
-      expect(testState.deleteTuiAgentMutateAsync).toHaveBeenCalledWith({
+      expect(testState.deleteChatMutateAsync).toHaveBeenCalledWith({
         epicId: EPIC_ID,
-        tuiAgentId: "agent-root",
-        hostId: "host-1",
+        chatId: "agent-root",
+        hostId: null,
       });
     });
     expect(testState.deleteChatMutateAsync).toHaveBeenCalledWith({
@@ -1932,35 +1737,6 @@ describe("epic sidebar selection mode", () => {
     } finally {
       toastError.mockRestore();
     }
-  });
-
-  it("reports one notice naming several hosts when a GUI and terminal agent bulk delete spans two unreachable hosts", async () => {
-    // The chats resolve to the (null) session host and the terminal agent to
-    // host-1: two owner hosts, neither reachable.
-    seedChatTree();
-    const toastMessage = vi.spyOn(toast, "message");
-    testState.deleteChatMutateAsync.mockImplementation(() =>
-      Promise.reject(unreachableOwnerHost("epic.deleteChat")),
-    );
-    testState.deleteTuiAgentMutateAsync.mockImplementation(() =>
-      Promise.reject(unreachableOwnerHost("epic.deleteTuiAgent")),
-    );
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select agents" }));
-    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-delete-selected-chats"));
-    fireEvent.click(screen.getByTestId("confirm-action"));
-
-    await waitFor(() => {
-      expect(toastMessage).toHaveBeenCalledWith(
-        "Traycer can't reach the hosts these agents run on, so nothing on them was changed. Try again once they are reachable.",
-        expect.anything(),
-      );
-    });
-    expect(toastMessage).toHaveBeenCalledTimes(1);
-    toastMessage.mockRestore();
   });
 
   // Deletes go out deepest agent first; the notice's advice follows the
@@ -2037,68 +1813,6 @@ describe("epic sidebar selection mode", () => {
     });
     expect(toastMessage).toHaveBeenCalledTimes(1);
     toastMessage.mockRestore();
-  });
-
-  it("bulk-deletes a terminal agent on its owning host, targeting a same-id row correctly and leaving tile/payload teardown to the mutation hook", async () => {
-    // A host-minted id is unique per host, not globally (see `tileHostId` in
-    // `actions.ts`) - the sidebar's single row for "agent-shared" is bound to
-    // host-B, distinct from whatever a same-id row on another host would be.
-    const agentShared = treeNode(
-      "agent-shared",
-      null,
-      "Shared terminal agent",
-      "terminal-agent",
-    );
-    testState.tree = {
-      rootIds: ["agent-shared"],
-      childrenByParent: {},
-      nodeById: { "agent-shared": agentShared },
-    };
-    testState.records = [{ ...recordFromNode(agentShared), hostId: "host-B" }];
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select agents" }));
-    fireEvent.click(screen.getByTestId("epic-sidebar-select-agent-shared"));
-    fireEvent.click(screen.getByTestId("epic-sidebar-delete-selected-chats"));
-    fireEvent.click(screen.getByTestId("confirm-action"));
-
-    await waitFor(() => {
-      expect(testState.deleteTuiAgentMutateAsync).toHaveBeenCalledWith({
-        epicId: EPIC_ID,
-        tuiAgentId: "agent-shared",
-        hostId: "host-B",
-      });
-    });
-
-    // Tile-close and closed-payload teardown are now owned entirely by
-    // `useEpicDeleteTuiAgent` (mocked here), not the caller - the controller
-    // must never touch the canvas itself for a terminal-agent target.
-    expect(testState.closeCanvasTab).not.toHaveBeenCalled();
-
-    // The bare-id `selfDeletedArtifactIds` marker is global, not host-scoped -
-    // setting it for this row would also block Back/Forward restoration of a
-    // same-id row on another host. Terminal-agent targets are deliberately
-    // excluded from marking.
-    expect(testState.markArtifactSelfDeleted).not.toHaveBeenCalled();
-
-    // The broad recovery-tile prune this controller runs itself excludes
-    // both agent kinds entirely - their own delete mutations already prune,
-    // scoped to the host they actually deleted from.
-    expect(testState.pruneRecoveryTiles).toHaveBeenCalledTimes(1);
-    const isDeleted = testState.pruneRecoveryTiles.mock.calls[0][0] as (
-      tile: { readonly type: string; readonly id: string },
-      epicId: string,
-    ) => boolean;
-    expect(
-      isDeleted({ type: "terminal-agent", id: "agent-shared" }, EPIC_ID),
-    ).toBe(false);
-    expect(isDeleted({ type: "chat", id: "agent-shared" }, EPIC_ID)).toBe(
-      false,
-    );
-    // Proves the predicate isn't trivially false for everything - an
-    // artifact sharing the deleted id would still be pruned.
-    expect(isDeleted({ type: "spec", id: "agent-shared" }, EPIC_ID)).toBe(true);
   });
 
   it("archives the topmost selected agents and exits selection mode", async () => {
@@ -2679,9 +2393,8 @@ describe("epic sidebar selection mode", () => {
     expect(screen.getByTestId("epic-chat-sidebar-empty")).not.toBeNull();
     expect(screen.getByText("No agents yet.")).not.toBeNull();
     expect(
-      screen.getByText("Add an agent and choose a Chat or Terminal interface."),
+      screen.getByText("Add an agent to start a conversation."),
     ).not.toBeNull();
-    expect(screen.queryByText("No agents use this interface.")).toBeNull();
   });
 
   it("exposes each full agent title on hover without worktree metadata", () => {
@@ -2694,24 +2407,6 @@ describe("epic sidebar selection mode", () => {
     expect(
       screen.getByRole("tooltip", { name: "Terminal agent" }),
     ).toBeTruthy();
-  });
-
-  it("blames the interface filter, not the Task, when a filter hides every agent", () => {
-    seedGuiChatTree();
-    testState.chatFilterOrigin = "tui";
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    expect(screen.getByTestId("epic-chat-sidebar-filter-empty")).not.toBeNull();
-    // The Task HAS agents - they just use the other interface. The empty state
-    // must not read as "this Task has no agents".
-    expect(
-      screen.getByText("No matches for the current filters."),
-    ).not.toBeNull();
-    expect(
-      screen.getByText("The Interface filter is hiding the other agents."),
-    ).not.toBeNull();
-    expect(screen.queryByText("No agents yet.")).toBeNull();
   });
 
   it("hides local agents as Mine when the Ownership filter selects Others", () => {
@@ -2766,7 +2461,7 @@ describe("epic sidebar selection mode", () => {
     expect(screen.queryByTestId("epic-sidebar-select-chat-root")).toBeNull();
   });
 
-  it("uses the shared chat menu for terminal-agent row actions", () => {
+  it("uses the shared chat menu for every agent row", () => {
     seedChatTree();
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
@@ -2778,37 +2473,8 @@ describe("epic sidebar selection mode", () => {
     expect(screen.getByTestId("epic-sidebar-more-chat-root")).not.toBeNull();
   });
 
-  it("renders chat glyph (never harness brand) on chat rows and harness brand on idle TUI rows", () => {
-    seedChatTree();
-    testState.chatHarnessIds = {
-      "chat-root": "codex",
-      "chat-child": "claude",
-    };
-    testState.tuiHarnessIds = { "agent-root": "codex" };
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    // Chat rows deliberately keep the plain chat glyph even when a harness id
-    // is known - brand marks are a TUI-only leading-icon affordance.
-    const chatRow = screen.getByTestId("epic-sidebar-item-chat-root");
-    expect(chatRow.querySelector(".lucide-message-square")).not.toBeNull();
-    expect(screen.queryByTestId("sidebar-agent-harness-chat-root")).toBeNull();
-    expect(screen.queryByTestId("sidebar-agent-surface-chat-root")).toBeNull();
-
-    // Idle TUI rows wear the harness brand + terminal surface subscript.
-    expect(
-      screen.getByTestId("sidebar-agent-harness-agent-root"),
-    ).not.toBeNull();
-    expect(
-      screen.getByTestId("sidebar-agent-surface-agent-root"),
-    ).not.toBeNull();
-  });
-
   it("consolidates row actions into one menu with 'New child agent' first, reachable from both the ⋯ dropdown and right-click", async () => {
     seedChatTree();
-    useNewConversationModalStore
-      .getState()
-      .setComposerMode(EPIC_ID, "terminal");
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
@@ -2837,10 +2503,6 @@ describe("epic sidebar selection mode", () => {
 
     fireEvent.click(newChildAgent);
 
-    expect(
-      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
-        ?.composerMode,
-    ).toBe("terminal");
     expect(useNewConversationModalOpenStore.getState().request).toMatchObject({
       epicId: EPIC_ID,
       tabId: TAB_ID,
@@ -2926,13 +2588,13 @@ describe("epic sidebar selection mode", () => {
     expect(dialog.textContent).not.toContain("2 agents");
   });
 
-  it("says a deleted terminal agent's nested agents are kept and moved to the top level", async () => {
+  it("says a deleted agent's nested agents are kept and moved to the top level", async () => {
     seedChatTree();
     const agentChild = treeNode(
       "agent-child",
       "agent-root",
       "Nested terminal agent",
-      "terminal-agent",
+      "chat",
     );
     testState.tree = {
       ...testState.tree,
@@ -3444,7 +3106,9 @@ describe("epic sidebar selection mode", () => {
     expect(toastError.mock.calls[0]?.[0]).toBe(
       "Couldn't confirm all 3 selected agents were deleted. Check them and delete any that weren't. You don't have permission to do that.",
     );
-    expect(testState.deleteTuiAgentMutateAsync).not.toHaveBeenCalled();
+    expect(testState.deleteChatMutateAsync).not.toHaveBeenCalledWith(
+      expect.objectContaining({ chatId: "agent-root" }),
+    );
     toastError.mockRestore();
   });
 
@@ -3645,7 +3309,7 @@ describe("epic sidebar selection mode", () => {
       "agent-child",
       "agent-root",
       "Nested terminal agent",
-      "terminal-agent",
+      "chat",
     );
     testState.tree = {
       ...testState.tree,
@@ -3818,49 +3482,8 @@ describe("epic sidebar selection mode", () => {
     );
   });
 
-  /**
-   * Answered chats say nothing about terminal agents, which arrive on their
-   * own list. Here that list has not answered, so the tree holds no children
-   * for `agent-root` while a persisted one can exist, and a count of zero would
-   * disarm the very sentence that exists for this row. Row menu and select mode
-   * are both asked, because each reads the flags through its own subscription.
-   */
-  it.each([
-    [
-      "select mode",
-      (): void => {
-        openChatDeleteDialog(["agent-root"]);
-      },
-    ],
-    [
-      "the row menu",
-      (): void => {
-        render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-        fireEvent.click(dropdownItem("delete-agent-root"));
-      },
-    ],
-  ])(
-    "states no agent count from %s while only the terminal-agent list is unanswered",
-    (_route, openDialog) => {
-      seedChatTree();
-      testState.chatRecordListAuthoritative = true;
-      testState.tuiAgentRecordListAuthoritative = false;
-
-      openDialog();
-
-      expect(
-        screen.getByText(
-          "This action cannot be undone. Any agents nested under it will be kept and moved to the top level.",
-        ),
-      ).toBeTruthy();
-      expect(screen.getByTestId("confirm-action").matches(":disabled")).toBe(
-        false,
-      );
-    },
-  );
-
   /** The other half of that AND: both answered, so the tree's count stands. */
-  it("states the count once the terminal-agent child has arrived with its list", () => {
+  it("states the count once the nested chat has arrived with its list", () => {
     seedChatTree();
     nestUnderAgentRoot();
 
@@ -3874,18 +3497,13 @@ describe("epic sidebar selection mode", () => {
   });
 
   /**
-   * The artifact arm does NOT take that readiness answer. An artifact's
-   * subtree is artifacts (the projector is family-separated) and artifacts are
-   * doc-sourced, so the agent lists have nothing to say about this count - and
-   * the signals are independent, so hedging here would withhold a known count
-   * for as long as either RPC is slow or failing, on every artifact row,
-   * including childless ones.
+   * An artifact's subtree is doc-sourced, so the chat record list's readiness
+   * does not withhold the count.
    */
-  it("states the artifact count whatever the agent record lists have answered", async () => {
+  it("states the artifact count while the chat list has not answered", async () => {
     seedArtifactTree();
     testState.activePanelId = "artifacts";
     testState.chatRecordListAuthoritative = false;
-    testState.tuiAgentRecordListAuthoritative = false;
 
     openArtifactDeleteDialog(["spec-root"]);
     const dialog = await screen.findByTestId("confirm-destructive-dialog");
@@ -3994,7 +3612,6 @@ describe("chat descendant status rollup", () => {
     testState.indicatorChats = {};
     testState.activeAgentIds = new Set<string>();
     testState.activityTierById = new Map();
-    testState.chatFilterOrigin = "all";
   });
 
   function seedNestedChatTree(): void {
@@ -4010,7 +3627,7 @@ describe("chat descendant status rollup", () => {
       "agent-child",
       "chat-root",
       "Terminal agent",
-      "terminal-agent",
+      "chat",
     );
     testState.activePanelId = "chats";
     testState.expandedIds = new Set<string>();
@@ -4111,7 +3728,7 @@ describe("chat descendant status rollup", () => {
     ).toBeTruthy();
   });
 
-  it("rolls an active terminal-agent descendant up as running, outranked by failure", () => {
+  it("rolls an active chat descendant up as running, outranked by failure", () => {
     seedNestedChatTree();
     testState.activeAgentIds = new Set(["agent-child"]);
     testState.indicatorChats = {
@@ -4141,11 +3758,8 @@ describe("chat descendant status rollup", () => {
     ).toBeTruthy();
   });
 
-  it("surfaces a terminal-agent's chat-scoped unread-done: rollup while collapsed, own row indicator when expanded", () => {
+  it("surfaces a nested chat's unread-done: rollup while collapsed, own row indicator when expanded", () => {
     seedNestedChatTree();
-    testState.tuiHarnessIds = { "agent-child": "codex" };
-    // TUI `agent.stopped` rows are chat-scoped to the agent id, so the
-    // indicator entry lands under the terminal-agent's own id.
     testState.indicatorChats = {
       "agent-child": indicator({ unreadDone: true }),
     };
@@ -4165,11 +3779,8 @@ describe("chat descendant status rollup", () => {
       screen.queryByTestId("chat-descendant-status-done-chat-root"),
     ).toBeNull();
     expect(
-      screen.getByTestId("terminal-agent-sidebar-done-agent-child"),
+      screen.getByTestId("chat-sidebar-spinner-done-agent-child"),
     ).toBeTruthy();
-    expect(
-      screen.queryByTestId("sidebar-agent-harness-agent-child"),
-    ).toBeNull();
   });
 
   it("lets a hidden failure take the slot from a merely-running parent, with a breakdown tooltip", () => {
@@ -4337,24 +3948,6 @@ describe("chat descendant status rollup", () => {
       screen.getByTestId("chat-descendant-status-failure-chat-root"),
     ).toBeTruthy();
   });
-
-  it("excludes a filter-hidden subtree from the rollup while keeping a visible descendant's status", () => {
-    seedNestedChatTree();
-    // GUI-only origin filter hides the terminal-agent descendant entirely -
-    // its active-run state must not leak into the rollup as "running" - while
-    // the chat subtree (still reachable under the filter) keeps surfacing.
-    testState.chatFilterOrigin = "gui";
-    testState.activeAgentIds = new Set(["agent-child"]);
-    seedLocalChatFailure("chat-grandchild");
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    expect(
-      screen.queryByTestId("chat-descendant-status-running-chat-root"),
-    ).toBeNull();
-    expect(
-      screen.getByTestId("chat-descendant-status-failure-chat-root"),
-    ).toBeTruthy();
-  });
 });
 
 describe("chat row leading status icon", () => {
@@ -4479,42 +4072,6 @@ describe("chat row leading status icon", () => {
     // Through all of it the trailing slot keeps the relative time: the icon
     // carries status, the slot carries time, and neither displaces the other.
     expect(idleTime("chat-child")).toBeTruthy();
-  });
-
-  it("splits a TUI terminal-agent row's own icon by activity tier, as the rollup already does", () => {
-    seedChatTree();
-
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    // With no notification state for this agent the icon only reaches the
-    // tier / idle arms: idle wears the harness brand.
-    const agentRow = screen.getByTestId("epic-sidebar-item-agent-root");
-    expect(
-      within(agentRow).queryByTestId(
-        "terminal-agent-sidebar-activity-agent-root",
-      ),
-    ).toBeNull();
-    expect(idleTime("agent-root")).toBeTruthy();
-
-    testState.activeAgentIds = new Set(["agent-root"]);
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    expect(
-      screen.getByTestId("terminal-agent-sidebar-activity-agent-root"),
-    ).toBeTruthy();
-
-    // Background-only work reads calm, not busy. Without this split the agent's
-    // own row wore the turn spinner while its collapsed parent rendered the
-    // background glyph for that same agent - two surfaces disagreeing about one
-    // fact. The trailing chip used to carry the tier; the icon carries it now.
-    testState.activityTierById = new Map([["agent-root", "background"]]);
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    expect(
-      screen.getByTestId(
-        "terminal-agent-sidebar-background-activity-agent-root",
-      ),
-    ).toBeTruthy();
-    expect(
-      screen.queryByTestId("terminal-agent-sidebar-activity-agent-root"),
-    ).toBeNull();
   });
 });
 
@@ -4915,12 +4472,11 @@ describe("chat row idle-time compact format", () => {
 });
 
 /**
- * Leading identity icon on chat / terminal-agent sidebar rows.
+ * Leading identity icon on chat sidebar rows.
  *
  * The row is a horizontal flex (`items-center`): chevron → leading icon slot →
- * text column → trailing time. Chat rows always wear the chat glyph (never a
- * harness brand); idle TUI rows wear the harness brand + surface subscript (or
- * bot fallback / spinner when active).
+ * text column → trailing time. Chat rows wear the chat glyph, never a harness
+ * brand.
  *
  * This icon is also the row's ONLY status surface since the trailing chip was
  * removed, so the tests below cover both jobs it now holds: identity, and
@@ -4938,9 +4494,6 @@ describe("sidebar leading identity icon", () => {
     testState.activeAgentIds = new Set<string>();
     testState.activityTierById = new Map();
     testState.chatHarnessIds = {};
-    testState.tuiHarnessIds = {};
-    testState.tuiAgentById = {};
-    testState.tuiProviderProfiles = [];
     testState.permissionRole = "owner";
   });
 
@@ -4966,15 +4519,6 @@ describe("sidebar leading identity icon", () => {
     }
     expect(screen.queryByTestId(`sidebar-agent-harness-${nodeId}`)).toBeNull();
     expect(screen.queryByTestId(`sidebar-agent-surface-${nodeId}`)).toBeNull();
-  }
-
-  function expectTuiHarness(nodeId: string): void {
-    expect(
-      screen.getByTestId(`sidebar-agent-harness-${nodeId}`),
-    ).not.toBeNull();
-    expect(
-      screen.getByTestId(`sidebar-agent-surface-${nodeId}`),
-    ).not.toBeNull();
   }
 
   it("renders the chat glyph (never harness brand) in display, selection, and rename variants", () => {
@@ -5004,112 +4548,8 @@ describe("sidebar leading identity icon", () => {
     expectChatGlyphWithoutHarness("chat-root");
   });
 
-  it("renders TUI harness brand + surface subscript in display, selection, and rename variants", () => {
-    seedChatTree();
-    testState.tuiHarnessIds = { "agent-root": "codex" };
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    expectTuiHarness("agent-root");
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select agents" }));
-    expectTuiHarness("agent-root");
-
-    cleanup();
-    seedChatTree();
-    testState.tuiHarnessIds = { "agent-root": "codex" };
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    fireEvent.click(dropdownItem("rename-agent-root"));
-    expect(
-      screen.getByTestId("epic-sidebar-rename-input-agent-root"),
-    ).toBeTruthy();
-    expectTuiHarness("agent-root");
-  });
-
-  it("badges a managed-profile TUI row while keeping the terminal surface glyph", () => {
-    seedChatTree();
-    testState.tuiHarnessIds = { "agent-root": "claude" };
-    testState.tuiAgentById = {
-      "agent-root": { hostId: "host-1", profileId: "profile-1" },
-    };
-    testState.tuiProviderProfiles = [
-      {
-        profileId: "ambient",
-        kind: "ambient",
-        label: "Terminal account",
-      },
-      {
-        profileId: "profile-1",
-        kind: "managed",
-        label: "Work account",
-      },
-    ];
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    expectTuiHarness("agent-root");
-    expect(
-      screen.getByTestId("sidebar-agent-profile-mark-agent-root"),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("img", { name: "claude, Work account" }),
-    ).toBeTruthy();
-    // Terminal surface mark still marks the row as a TUI agent.
-    expect(screen.getByTestId("sidebar-agent-surface-agent-root")).toBeTruthy();
-  });
-
-  it("keeps ambient TUI rows unbadged (bare harness + terminal glyph)", () => {
-    seedChatTree();
-    testState.tuiHarnessIds = { "agent-root": "claude" };
-    testState.tuiAgentById = {
-      "agent-root": { hostId: "host-1", profileId: null },
-    };
-    testState.tuiProviderProfiles = [
-      {
-        profileId: "ambient",
-        kind: "ambient",
-        label: "Terminal account",
-      },
-      {
-        profileId: "profile-1",
-        kind: "managed",
-        label: "Work account",
-      },
-    ];
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    expectTuiHarness("agent-root");
-    expect(screen.getByRole("img", { name: "claude" })).toBeTruthy();
-    const mark = screen.getByTestId("sidebar-agent-profile-mark-agent-root");
-    expect(mark.querySelector('span[style*="background-color"]')).toBeNull();
-  });
-
-  it("falls back to the bot glyph when a TUI row has no harness id", () => {
-    seedChatTree();
-    // tuiHarnessIds stays empty → useMaybeEpicTuiAgentHarnessId returns null.
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    const tuiRow = screen.getByTestId("epic-sidebar-item-agent-root");
-    expect(tuiRow.querySelector(".lucide-bot")).not.toBeNull();
-    expect(screen.queryByTestId("sidebar-agent-harness-agent-root")).toBeNull();
-    expect(screen.queryByTestId("sidebar-agent-surface-agent-root")).toBeNull();
-  });
-
-  it("swaps an active TUI row to the terminal spinner and hides the harness brand", () => {
-    seedChatTree();
-    testState.tuiHarnessIds = { "agent-root": "codex" };
-    testState.activeAgentIds = new Set(["agent-root"]);
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    expect(
-      screen.getByTestId("terminal-agent-sidebar-activity-agent-root"),
-    ).not.toBeNull();
-    expect(screen.queryByTestId("sidebar-agent-harness-agent-root")).toBeNull();
-    expect(screen.queryByTestId("sidebar-agent-surface-agent-root")).toBeNull();
-  });
-
   it("centers the leading icon via horizontal items-center siblings (no fixed row height)", () => {
     seedChatTree();
-    testState.tuiHarnessIds = { "agent-root": "codex" };
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
@@ -5158,7 +4598,6 @@ describe("sidebar leading identity icon", () => {
 
   it("carries status on the leading icon while the trailing slot keeps the time", () => {
     seedChatTree();
-    testState.tuiHarnessIds = { "agent-root": "codex" };
     testState.activeAgentIds = new Set(["chat-child"]);
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
@@ -5179,14 +4618,13 @@ describe("sidebar leading identity icon", () => {
     expect(chatChild.querySelector(".lucide-message-square")).toBeNull();
     expect(idleTime("chat-child")).toBeTruthy();
 
-    // Idle TUI: leading harness brand, trailing relative time.
-    expectTuiHarness("agent-root");
+    const agentRoot = screen.getByTestId("epic-sidebar-item-agent-root");
+    expect(agentRoot.querySelector(".lucide-message-square")).not.toBeNull();
     expect(idleTime("agent-root")).toBeTruthy();
   });
 
   it("announces the leading icon, now that it is the row's only status surface", () => {
     seedChatTree();
-    testState.tuiHarnessIds = { "agent-root": "codex" };
     testState.activeAgentIds = new Set(["chat-child"]);
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
@@ -5206,211 +4644,6 @@ describe("sidebar leading identity icon", () => {
     // keeps the status, badges and timestamp inside it from being concatenated
     // into the name.
     expect(chatChild.getAttribute("aria-label")).toBe("Child chat");
-
-    // Identity-only icons carry no status role to announce in the first place.
-    const harnessSlot = screen.getByTestId("sidebar-agent-harness-agent-root");
-    expect(harnessSlot.getAttribute("role")).toBeNull();
-  });
-});
-
-describe("terminal-agent row session-state badge", () => {
-  afterEach(() => {
-    cleanup();
-    vi.clearAllMocks();
-    testState.activePanelId = "chats";
-    testState.expandedIds = new Set<string>();
-    testState.tree = { rootIds: [], childrenByParent: {}, nodeById: {} };
-    testState.records = [];
-    testState.tuiHarnessIds = {};
-    testState.tuiAgentById = {};
-    // The archive knobs too, because this block is OUTSIDE the top describe
-    // whose `beforeEach` resets them - the archived-row case below sets both,
-    // and a leaked "all" visibility makes the `chat row archive` block's
-    // hidden-subtree assertions find rows that should not be on screen.
-    testState.archivedIds = [];
-    testState.archiveVisibility = "unarchived";
-  });
-
-  it('renders "Asleep" for a sleeping agent, with the process-exit sentence only for that reason', () => {
-    seedChatTree();
-    testState.tuiAgentById = {
-      "agent-root": {
-        hostId: "host-1",
-        profileId: null,
-        sessionState: "sleeping",
-        lastExit: "process-exit",
-      },
-    };
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    const badge = screen.getByTestId("chat-row-session-state-agent-root");
-    expect(badge.textContent).toBe("Asleep");
-    expect(badge.getAttribute("data-session-state")).toBe("sleeping");
-    // Focus, not hover: Radix honours it immediately, where pointer-enter
-    // sits behind the provider's open delay. `getAllByRole` and a filter,
-    // rather than `getByRole`, because the focus event bubbles to the row's
-    // own ancestor tooltip triggers (e.g. the offline lock) as well.
-    fireEvent.focus(badge);
-    const tooltips = screen.getAllByRole("tooltip").map((el) => el.textContent);
-    expect(tooltips).toContain(
-      "Sleeping. Resumes on the next message or when you open it. Last run exited on its own.",
-    );
-
-    // And the channel a keyboard user actually has. The assertion above proves
-    // the tooltip's CONTENT, not its reachability: the trigger is a decorative
-    // `span`, so `fireEvent.focus` works here and a real Tab key would never
-    // land on it - and the row button's explicit `aria-label` replaces its
-    // subtree anyway, so nothing on the badge is announced either.
-    //
-    // The row's own name is therefore the only place the guidance can reach
-    // assistive tech, and "asleep" alone would state a condition without
-    // saying it is recoverable - the exact misreading this change exists to
-    // stop. Asserted as a SUBSTRING of the row name rather than by re-stating
-    // the whole label, so an unrelated suffix (archived, shared, an offline
-    // lock) does not make this case red for the wrong reason.
-    // Reached from the badge rather than by name, so it is provably the SAME
-    // row this case seeded rather than whichever row happens to match.
-    const sleepingRow = screen.getByTestId("epic-sidebar-item-agent-root");
-    expect(sleepingRow.getAttribute("aria-label")).toContain(
-      "asleep, resumes on the next message or when you open it",
-    );
-
-    // The other three reasons resume identically and are deliberately not
-    // spelled out - only `process-exit` contradicts what a reader would
-    // otherwise assume.
-    for (const lastExit of ["reaped", "user-stop", "restart"] as const) {
-      cleanup();
-      testState.tuiAgentById = {
-        "agent-root": {
-          hostId: "host-1",
-          profileId: null,
-          sessionState: "sleeping",
-          lastExit,
-        },
-      };
-      render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-      const rowBadge = screen.getByTestId("chat-row-session-state-agent-root");
-      expect(rowBadge.textContent).toBe("Asleep");
-      fireEvent.focus(rowBadge);
-      expect(
-        screen.getAllByRole("tooltip").map((el) => el.textContent),
-      ).toContain("Sleeping. Resumes on the next message or when you open it.");
-    }
-  });
-
-  it("keeps the session state visible AND spoken in selection mode", () => {
-    // Selection mode takes its own early return and rebuilds the row, so the
-    // badge is not inherited - it has to be rendered there too. This is also
-    // the moment the state matters most: bulk-selecting is where a reader
-    // decides what to act on, and asleep-versus-stopped changes that decision.
-    seedChatTree();
-    testState.tuiAgentById = {
-      "agent-root": {
-        hostId: "host-1",
-        profileId: null,
-        sessionState: "sleeping",
-        lastExit: "reaped",
-      },
-    };
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Select agents" }));
-
-    expect(
-      screen.getByTestId("chat-row-session-state-agent-root").textContent,
-    ).toBe("Asleep");
-
-    // And spoken: the checkbox is the only NAMED control on a selection row -
-    // the row is a `<label>` with no name of its own - so its label is the
-    // whole of what a screen reader gets. A visible badge beside an unchanged
-    // "Select X" would be the same visible-but-unspoken split the row button
-    // already has to close.
-    expect(
-      screen
-        .getByTestId("epic-sidebar-select-agent-root")
-        .getAttribute("aria-label"),
-    ).toBe("Select Terminal agent, asleep");
-  });
-
-  it('renders "Stopped" for an agent whose record is over', () => {
-    seedChatTree();
-    testState.tuiAgentById = {
-      "agent-root": {
-        hostId: "host-1",
-        profileId: null,
-        sessionState: "stopped",
-        lastExit: null,
-      },
-    };
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    const badge = screen.getByTestId("chat-row-session-state-agent-root");
-    expect(badge.textContent).toBe("Stopped");
-    expect(badge.getAttribute("data-session-state")).toBe("stopped");
-  });
-
-  it('says "Stopped" once, not twice, on a row that already reads Archived', () => {
-    seedChatTree();
-    // The only way a row normally reaches `stopped`: the archive mutation
-    // writes it, and a delete tombstones the row before anything could. So
-    // this pairing is the COMMON case for the badge, not an edge one - and
-    // "Archived · Stopped" would be the same fact said twice.
-    testState.archivedIds = ["agent-root"];
-    testState.archiveVisibility = "all";
-    testState.tuiAgentById = {
-      "agent-root": {
-        hostId: "host-1",
-        profileId: null,
-        sessionState: "stopped",
-        lastExit: null,
-      },
-    };
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    // The prefix still renders - suppressing the badge must not cost the row
-    // the state it does still need to show.
-    expect(
-      screen.getAllByTestId("chat-row-archived-label").length,
-    ).toBeGreaterThan(0);
-    expect(
-      screen.queryByTestId("chat-row-session-state-agent-root"),
-    ).toBeNull();
-    // And the same suppression in the ACCESSIBLE NAME, which replaces the
-    // row's subtree: a badge hidden visually while the name still said both
-    // would leave the repeat only for the reader who cannot see the row.
-    const rowName =
-      screen
-        .getByTestId("epic-sidebar-item-agent-root")
-        .getAttribute("aria-label") ?? "";
-    expect(rowName).toContain("archived");
-    expect(rowName).not.toContain("stopped");
-  });
-
-  it("renders NO badge for `null` (unknown) or `running` - the same row as before the facet shipped", () => {
-    seedChatTree();
-    testState.tuiAgentById = {
-      "agent-root": { hostId: "host-1", profileId: null, sessionState: null },
-    };
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    expect(
-      screen.queryByTestId("chat-row-session-state-agent-root"),
-    ).toBeNull();
-
-    cleanup();
-    testState.tuiAgentById = {
-      "agent-root": {
-        hostId: "host-1",
-        profileId: null,
-        sessionState: "running",
-      },
-    };
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-    expect(
-      screen.queryByTestId("chat-row-session-state-agent-root"),
-    ).toBeNull();
   });
 });
 
@@ -5429,13 +4662,11 @@ describe("chat row archive", () => {
     testState.sessionReady = true;
     testState.snapshotLoaded = true;
     testState.chatRecordListAuthoritative = true;
-    testState.tuiAgentRecordListAuthoritative = true;
     testState.deletedArtifactsAvailable = false;
     testState.activeArtifactId = null;
     testState.openTileContentIds = new Set<string>();
     testState.activePanelId = "chats";
     testState.artifactFilterKinds = [];
-    testState.chatFilterOrigin = "all";
     testState.expandedIds = new Set<string>();
     testState.unreadArtifactIds = new Set<string>();
     testState.tree = { rootIds: [], childrenByParent: {}, nodeById: {} };
@@ -5445,7 +4676,6 @@ describe("chat row archive", () => {
     testState.activeAgentIds = new Set<string>();
     testState.activityTierById = new Map();
     testState.chatHarnessIds = {};
-    testState.tuiHarnessIds = {};
     testState.permissionRole = "owner";
     testState.archiveSupport = true;
     testState.archiveVisibility = "unarchived";
@@ -5491,12 +4721,7 @@ describe("chat row archive", () => {
       "Grandchild chat",
       "chat",
     );
-    const agentRoot = treeNode(
-      "agent-root",
-      null,
-      "Terminal agent",
-      "terminal-agent",
-    );
+    const agentRoot = treeNode("agent-root", null, "Terminal agent", "chat");
     testState.activePanelId = "chats";
     testState.expandedIds = new Set(["chat-root", "chat-child"]);
     testState.tree = {
@@ -5924,7 +5149,7 @@ describe("chat row archive", () => {
     expect(screen.getByTestId("epic-sidebar-item-chat-root")).toBeTruthy();
   });
 
-  it("uses the same archive mutation for a terminal-agent row (B9)", () => {
+  it("uses the same archive mutation for another chat row (B9)", () => {
     seedChatTree();
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
@@ -6648,12 +5873,7 @@ function unreachableOwnerHost(method: string): RetryableTransportError {
 function seedChatTree(): void {
   const chatRoot = treeNode("chat-root", null, "Root chat", "chat");
   const chatChild = treeNode("chat-child", "chat-root", "Child chat", "chat");
-  const agentRoot = treeNode(
-    "agent-root",
-    null,
-    "Terminal agent",
-    "terminal-agent",
-  );
+  const agentRoot = treeNode("agent-root", null, "Terminal agent", "chat");
   testState.activePanelId = "chats";
   testState.expandedIds = new Set(["chat-root"]);
   testState.tree = {

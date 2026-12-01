@@ -51,7 +51,6 @@ import type {
 const EMPTY_PROJECTION_COUNTS: EpicReplicaProjectionCounts = {
   artifacts: 0,
   chats: 0,
-  tuiAgents: 0,
   deletedArtifacts: 0,
   roleClaims: 0,
   treeNodes: 0,
@@ -268,7 +267,6 @@ function narrowProjectionCounts(value: unknown): EpicReplicaProjectionCounts {
   return {
     artifacts: readCount(value, "artifacts"),
     chats: readCount(value, "chats"),
-    tuiAgents: readCount(value, "tuiAgents"),
     deletedArtifacts: readCount(value, "deletedArtifacts"),
     roleClaims: readCount(value, "roleClaims"),
     treeNodes: readCount(value, "treeNodes"),

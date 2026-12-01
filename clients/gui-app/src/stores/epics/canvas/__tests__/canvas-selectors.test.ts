@@ -36,16 +36,6 @@ function chatTile(id: string, hostId: string): EpicCanvasTileRef {
   };
 }
 
-function terminalAgentTile(id: string, hostId: string): EpicCanvasTileRef {
-  return {
-    id,
-    instanceId: `inst-${id}`,
-    type: "terminal-agent",
-    name: id,
-    hostId,
-  };
-}
-
 function liveness(
   overrides: Partial<TileRefLivenessCheck>,
 ): TileRefLivenessCheck {
@@ -53,7 +43,6 @@ function liveness(
     hasLiveRecord: () => false,
     isCloudKnown: () => false,
     recordListAuthorizesChatAbsence: true,
-    recordListAuthorizesTuiAgentAbsence: true,
     ...overrides,
   };
 }
@@ -130,67 +119,6 @@ describe("isTileRefRecordLive", () => {
     ).toBe(true);
   });
 
-  it("TRIPWIRE: exempts a cross-host TERMINAL-AGENT ref, or the tile self-closes", () => {
-    // The roster's phase 2 put terminal agents into the host-authoritative
-    // population: this device may hold a REPLICA of an agent bound to another
-    // of the user's machines, and a replica arrives on the record feed's
-    // schedule. Any window before the inbox has caught up - a cold open, a
-    // reconnect - has the tile bound to `host-b` with no local record.
-    //
-    // ABLATION: narrow `isHostAuthoritativeRef` back to `chat` and this
-    // answers `false`, which the route-synchronization cleanup reads as
-    // "remotely deleted" and auto-closes the tile of an agent that is alive
-    // and running on its own host. Nothing errors; the tab just vanishes.
-    expect(
-      isTileRefRecordLive(
-        terminalAgentTile("tui-remote", "host-b"),
-        new Set(),
-        liveness({}),
-        "host-a",
-      ),
-    ).toBe(true);
-  });
-
-  it("keeps a TERMINAL-AGENT live while the projection host identity is unresolved", () => {
-    // Same reason as the chat arm's: with no projection host there is nothing
-    // to compare the ref's binding against, so absence cannot be classified.
-    expect(
-      isTileRefRecordLive(
-        terminalAgentTile("tui-unresolved", "host-b"),
-        new Set(),
-        liveness({}),
-        null,
-      ),
-    ).toBe(true);
-  });
-
-  it("still polices a TERMINAL-AGENT ref bound to the projection's own host", () => {
-    // The exemption is about CROSS-host refs only. An agent on this very host
-    // whose record is gone really is gone, and the tile must still close.
-    expect(
-      isTileRefRecordLive(
-        terminalAgentTile("tui-local", "host-a"),
-        new Set(),
-        liveness({}),
-        "host-a",
-      ),
-    ).toBe(false);
-  });
-
-  it("keeps a same-host TERMINAL-AGENT ref until its own list has answered", () => {
-    // The record lives in the host's registry and arrives on
-    // `epic.listTuiAgents` alone, so an unanswered list proves nothing. The
-    // chat list's answer is no substitute, which is why it stays true here.
-    expect(
-      isTileRefRecordLive(
-        terminalAgentTile("tui-local", "host-a"),
-        new Set(),
-        liveness({ recordListAuthorizesTuiAgentAbsence: false }),
-        "host-a",
-      ),
-    ).toBe(true);
-  });
-
   it("still polices a cross-host ARTIFACT ref - artifact records are doc-shared", () => {
     const ref: EpicCanvasTileRef = {
       id: "art-x",
@@ -238,9 +166,8 @@ describe("isTileRefRecordLive", () => {
   });
 
   it("does not extend the cloud-known exemption to a non-chat ref", () => {
-    // The exemption is scoped to `ref.type === "chat"` deliberately -
-    // artifact/terminal-agent records are doc-shared and a cloud-chat id
-    // match would be a coincidence, never a real exemption.
+    // The exemption is scoped to `ref.type === "chat"`. Artifact records are
+    // doc-shared, so a cloud-chat id match is not an exemption.
     expect(
       isTileRefRecordLive(
         specTile("art-1"),

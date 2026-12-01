@@ -6,7 +6,7 @@ import { createReportIssueContext } from "@/lib/report-issue-context";
 import type { TerminalConnectionOverlayState } from "./terminal-connection-overlay-state";
 
 /**
- * Overlay surfaced over a terminal/TUI tile whose live stream is no longer
+ * Overlay surfaced over a terminal tile whose live stream is no longer
  * connected. Without it a dropped session reads as a live terminal - the stale
  * frame stays painted and xterm's local cursor keeps blinking, so the user types
  * into a dead PTY with no feedback. The overlay covers the grid (so input lands

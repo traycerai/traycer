@@ -38,10 +38,8 @@ import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-stor
  * need a `HostRuntimeContext` provider in production; their return values
  * are discarded since `useHostStreamClientFor` ignores its args here.
  *
- * `PrDetailSidebar` renders `PrOwnerLabel`, which unconditionally calls
- * `useChatById` / `useEpicTerminalAgent` (rules-of-hooks - the id argument
- * gates only which one resolves a record, not whether the hook itself
- * runs). Both read `useEpicStore()` -> `useOpenEpicHandle()`, which throws
+ * `PrDetailSidebar` renders `PrOwnerLabel`, which calls `useChatById`.
+ * That reads `useEpicStore()` -> `useOpenEpicHandle()`, which throws
  * outside `<EpicSessionProvider>`. That per-Epic projection chain is unrelated
  * to PR-detail behavior under test here (every fixture's `owners` is empty),
  * so it is stubbed the same way `pr-panel-body.test.tsx` stubs it for
@@ -83,21 +81,16 @@ vi.mock("@/lib/host", () => ({
 vi.mock("@/lib/epic-selectors", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/epic-selectors")>()),
   useChatById: () => null,
-  useEpicTerminalAgent: () => null,
-  // The quote-target picker enumerates the epic's chats and terminal agents.
-  // Both selectors reach the same `useOpenEpicHandle()` chain the two above do,
-  // so they are stubbed for the same reason: that per-epic projection is
-  // unrelated to the PR-detail behaviour under test.
+  // The quote-target picker enumerates the epic's chats. The selector reaches
+  // the same `useOpenEpicHandle()` chain `useChatById` does, so it is stubbed
+  // for the same reason: that per-epic projection is unrelated to the
+  // PR-detail behaviour under test.
   useEpicChatRecords: () => chatRecordsRef.value,
-  useEpicTerminalAgentRecords: () => EMPTY_EPIC_RECORDS,
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => tileNavigationMock,
 }));
-
-/** Stable identity: a fresh `[]` each call would re-run every dependent memo. */
-const EMPTY_EPIC_RECORDS: readonly never[] = [];
 
 /**
  * Per-test chat fixtures. Hoisted and mutable because the selector mock is

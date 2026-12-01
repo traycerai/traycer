@@ -160,7 +160,6 @@ export function CreateBotForm(props: {
     {
       hostClient: client,
       hostId,
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       stagedSurfaceKey: null,
@@ -298,8 +297,6 @@ export function CreateBotForm(props: {
             store={toolbarStore}
             withServiceTier={false}
             withReasoning
-            tuiOnly={false}
-            lockedHarnessId={null}
             disabled={create.isPending || hostId === null}
             registerActivation={false}
             createProfileHostId={hostId}

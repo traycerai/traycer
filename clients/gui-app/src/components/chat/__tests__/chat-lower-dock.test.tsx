@@ -733,7 +733,6 @@ function agentRow(id: string, title: string, active: boolean): AgentRow {
   return {
     id,
     title,
-    surface: "gui",
     activity: active ? "turn" : false,
     hostId: "host-1",
   };

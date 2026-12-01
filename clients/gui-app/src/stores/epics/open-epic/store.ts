@@ -72,7 +72,6 @@ import {
   type ChatRecordEvictionRow,
 } from "./chat-record-evictions";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
-import type { TuiAgentRecordSummaryV13 } from "@traycer/protocol/host/epic/tui-agent-records";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -90,7 +89,6 @@ import type {
   DeletedArtifactsSlice,
   EpicArtifactRoomAvailability,
   EpicHeader,
-  TerminalAgentsSlice,
   TreeSlice,
 } from "./types";
 import type {
@@ -381,9 +379,8 @@ export interface OpenEpicState {
    * its guard accepts or rejects a whole row on a strictly-exceeds test; a
    * head advances on its own server-monotonic `publishedAt` and routinely
    * moves at an UNCHANGED revision (a turn published, nothing renamed), which
-   * that guard correctly drops. Rather than teach the shared table - which
-   * the terminal-agent plane also uses - a second ordering fact for a field
-   * only chats have, the head is folded in here, at the two seams where both
+   * that guard correctly drops. Rather than teach the shared record table a
+   * second ordering fact for a field only heads have, the head is folded in here, at the two seams where both
    * of its inputs already arrive on this thread: the `epic.listChatRecords`
    * answer and the `host.chatRecords.subscribe` delta.
    *
@@ -428,25 +425,6 @@ export interface OpenEpicState {
   readonly chatPublicationTargetCoverage: readonly string[];
   /** Monotonic successful answer identity, or zero since the last viewer reset. */
   readonly chatRecordListAnswerSequence: number;
-  /**
-   * Whether `epic.listTuiAgents` has produced an answer this session: the
-   * terminal twin of {@link OpenEpicState.chatRecordListAuthoritative}, with
-   * the same contract. Until it is true a persisted terminal agent can be
-   * absent from the tree. A transient failure leaves it false, and
-   * `E_HOST_UNSUPPORTED` marks it true, because such a host's doc projection
-   * is its authoritative record table. Withdrawn on a viewer switch; a new
-   * epic session starts from false in its own store.
-   */
-  readonly tuiAgentRecordListAuthoritative: boolean;
-  /**
-   * `epic.listTuiAgents` ran out its retries this session. A latch rather than
-   * the query's own error state, because a query with no data drops back to
-   * `pending` on every poll, and a surface reading that would flip each time.
-   * It says nothing once the list has answered, so read it through
-   * `useEpicTuiAgentRecordListFailed`. Main-thread, like `chatRecordHeads`:
-   * only surfaces read it and the worker's projection never needs it.
-   */
-  readonly tuiAgentRecordListFailed: boolean;
   /** Projected adapter arm - see `EpicControlProjection`. */
   readonly installedArm: EpicAdapterArm | null;
   /**
@@ -458,7 +436,6 @@ export interface OpenEpicState {
   readonly heldAttachmentHashes: readonly string[];
   /** Projected ingest counters - see `EpicRecordsProjection`. */
   readonly chatIngestSeq: number;
-  readonly tuiAgentIngestSeq: number;
   /**
    * Projected incomplete-apply counters - see `EpicRecordsProjection`.
    *
@@ -468,9 +445,7 @@ export interface OpenEpicState {
    * declines it and asks for a snapshot instead.
    */
   readonly chatSnapshotIncompleteSeq: number;
-  readonly tuiAgentSnapshotIncompleteSeq: number;
   readonly chatDeltaIncompleteSeq: number;
-  readonly tuiAgentDeltaIncompleteSeq: number;
   /**
    * Chats the record plane RETRACTED while this session was open, and why.
    *
@@ -492,34 +467,6 @@ export interface OpenEpicState {
    */
   readonly chatRetractions: Readonly<Record<string, ChatRecordRemovalReason>>;
   readonly chats: ChatsSlice;
-  /**
-   * The Y.Doc's own terminal-agent entries - the projector's working state,
-   * NOT a component-facing slice. Read {@link OpenEpicState.tuiAgents}, which
-   * is this unioned with the host's registry rows. Kept separate for the same
-   * reason as {@link OpenEpicState.docChats}: a doc-side removal (a migrated
-   * host sweeping its own entries) must reconcile against the doc's history,
-   * not against the union, or it would take a live registry row with it.
-   */
-  readonly docTuiAgents: TerminalAgentsSlice;
-  /**
-   * The host's registry-backed terminal-agent rows (`epic.listTuiAgents`), as
-   * last served. Empty in doc-only mode: an older host that lacks the method
-   * (and therefore still writes the doc's `tuiAgents` map), or before the
-   * first response lands.
-   */
-  readonly tuiAgentRecords: TerminalAgentsSlice;
-  /**
-   * Terminal agents the record plane RETRACTED while this session was open,
-   * and why - the terminal twin of {@link OpenEpicState.chatRetractions},
-   * ABSORBING for the session's life for the same reason: an in-flight
-   * `epic.listTuiAgents` answer issued before the retraction must not
-   * resurrect the row seconds after its tab said it was gone.
-   */
-  readonly tuiAgentRetractions: Readonly<
-    Record<string, ChatRecordRemovalReason>
-  >;
-  /** Doc entries unioned with the host's registry rows. Components read THIS. */
-  readonly tuiAgents: TerminalAgentsSlice;
   readonly agentRoles: AgentRolesSlice;
   /**
    * Comment threads the RECORDS LANE has served, grouped by artifact. Empty on
@@ -801,9 +748,6 @@ export interface OpenEpicState {
     answerSequence: number,
     snapshotChatIds: readonly string[] | null,
   ) => void;
-  /** The terminal twin of {@link OpenEpicState.markChatRecordListAuthoritative}. */
-  markTuiAgentRecordListAuthoritative: () => void;
-  markTuiAgentRecordListFailed: () => void;
   /**
    * Applies ONE `host.chatRecords.subscribe` delta - the push half of the same
    * record table {@link OpenEpicState.applyChatRecords} fills from the poll.
@@ -829,35 +773,7 @@ export interface OpenEpicState {
   /** Reconcile an acknowledged mutation without manufacturing a host-stream event. */
   applyConfirmedChatMutation: (mutation: ConfirmedChatMutation) => void;
   /**
-   * Publishes the host's `epic.listTuiAgents` answer into the terminal-agent
-   * record table - the terminal twin of {@link OpenEpicState.applyChatRecords},
-   * with the same contract: idempotent, change-gated, and never called in
-   * doc-only mode.
-   *
-   * MERGED against what the table already holds, not clear-and-replace: a
-   * served row is revision-guarded, and a row the answer omits is retracted
-   * only if it was already held when the answer was ISSUED.
-   */
-  applyTuiAgentRecords: (
-    records: readonly TuiAgentRecordSummaryV13[],
-    issuedAtSeq: number | null,
-  ) => void;
-  /**
-   * The terminal twin of {@link OpenEpicState.applyChatRecordTouches}, with
-   * the identical contract.
-   */
-  applyTuiAgentRecordTouches: (
-    patches: readonly RecordListRecencyPatch[],
-  ) => void;
-  /**
-   * The terminal-agent ingest counter as it stands now - the value a list
-   * request captures at dispatch and passes back to
-   * {@link OpenEpicState.applyTuiAgentRecords} as `issuedAtSeq`. Monotonic,
-   * per session; every accepted row write advances it.
-   */
-  peekTuiAgentIngestSeq: () => number;
-  /**
-   * Which STORE GENERATION the two ingest counters above belong to. The
+   * Which STORE GENERATION the ingest counter above belongs to. The
    * counters are per-store and restart at zero when an epic session is
    * rebuilt after eviction, while the TanStack cache outlives the store - and
    * a fence from another generation is numerically meaningless here, since
@@ -865,7 +781,7 @@ export interface OpenEpicState {
    * rows the old counter never covered.
    *
    * So the record hooks put THIS VALUE IN THEIR CACHE KEY
-   * (`use-epic-chat-records.ts` / `use-epic-tui-agent-records.ts`). A cached
+   * (`use-epic-chat-records.ts`). A cached
    * answer therefore belongs to exactly one session: a rebuilt store is a
    * different cache entry, its first read is a real request, and no fence can
    * cross a generation in the first place. That also makes renderer parking
@@ -881,8 +797,8 @@ export interface OpenEpicState {
   ingestFenceIdentity: number;
   /**
    * Rebuilds the record slices for the CURRENTLY signed-in user from the raw
-   * rows this session has retained - both tables, chats and terminal agents,
-   * since each is built for one owner at ingest.
+   * rows this session has retained, since they are built for one owner at
+   * ingest.
    *
    * Internal, and driven by exactly one caller: the auth subscription, on a
    * user switch. The slice is keyed on the record id alone and so can only
@@ -976,9 +892,9 @@ export interface OpenEpicState {
   // value already matches).
   //
   // These cover EVERY plane, which the doc write above does not: a
-  // registry-backed chat or terminal agent has no doc entry, so
+  // registry-backed chat has no doc entry, so
   // `renameArtifact` no-ops for it and has done since chats moved off YJS.
-  /** Optimistic rename for an artifact, chat, or terminal agent. */
+  /** Optimistic rename for an artifact or chat. */
   beginRenameMutation: (
     nodeId: string,
     nextTitle: string,
@@ -1022,11 +938,10 @@ export interface OpenEpicState {
   /** Returns true when a delete actually happened. Reparents children. */
   deleteArtifact: (artifactId: string) => Promise<boolean>;
   /**
-   * Move an artifact, chat, or terminal-agent to a new parent within its own
-   * family.
+   * Move an artifact or chat to a new parent within its own family.
    *
    * Validated against the PROJECTED TREE, not the doc, so a record-backed
-   * parent is a legal target: a doc-only terminal agent can be nested under a
+   * parent is a legal target: a doc-only chat can be nested under a
    * registry-backed chat, which is what the sidebar has always displayed as
    * possible. REJECTS when the PROJECTION rejects the move - and what a
    * caller receives is a `BridgeCallError` whose `remoteName` is
@@ -1277,9 +1192,6 @@ function projectedNodeTitle(
   }
   if (Object.hasOwn(state.chats.byId, nodeId)) {
     return state.chats.byId[nodeId].title;
-  }
-  if (Object.hasOwn(state.tuiAgents.byId, nodeId)) {
-    return state.tuiAgents.byId[nodeId].title;
   }
   return null;
 }
@@ -1910,8 +1822,7 @@ export function createOpenEpicStore(
    *
    * The projector aliases deliberately: `unionChats` returns `docChats` itself
    * when no record answered (`projection-helpers.ts`, `if
-   * (records.allIds.length === 0) return docChats;`), and `unionTerminalAgents`
-   * does the same with `docAgents`. "Doc-only mode hands the doc slice through
+   * (records.allIds.length === 0) return docChats;`). "Doc-only mode hands the doc slice through
    * by reference" is a contract a consumer reads with `===`, not a coincidence.
    *
    * {@link stabilizeProjectionKey} reconciles each key against ITS OWN previous
@@ -2200,7 +2111,6 @@ export function createOpenEpicStore(
           chatPublicationRedirectRevisionSupported: null,
           chatPublicationTargetCoverage: [],
           chatRecordListAnswerSequence: 0,
-          tuiAgentRecordListFailed: false,
           ingestFenceIdentity: mintedIngestFenceIdentity,
           lastFocusedArtifactId: null,
           lastFocusedThreadId: null,
@@ -2401,16 +2311,6 @@ export function createOpenEpicStore(
                   }),
             });
           },
-          markTuiAgentRecordListAuthoritative: () => {
-            runtime.command({
-              kind: "mark-tui-agent-records-authoritative",
-              payload: {},
-            });
-          },
-          markTuiAgentRecordListFailed: () => {
-            if (get().tuiAgentRecordListFailed) return;
-            set({ tuiAgentRecordListFailed: true });
-          },
           applyConfirmedChatMutation: (mutation) => {
             runtime.command({
               kind: "apply-confirmed-chat-mutation",
@@ -2455,19 +2355,6 @@ export function createOpenEpicStore(
               payload: { delta },
             });
           },
-          applyTuiAgentRecords: (records, issuedAtSeq) => {
-            runtime.command({
-              kind: "apply-tui-agent-records",
-              payload: { records, issuedAtSeq },
-            });
-          },
-          applyTuiAgentRecordTouches: (patches) => {
-            runtime.command({
-              kind: "apply-tui-agent-record-touches",
-              payload: { touched: patches },
-            });
-          },
-          peekTuiAgentIngestSeq: () => get().tuiAgentIngestSeq,
           republishChatRecordsForCurrentUser: () => {
             runtime.command({
               kind: "republish-records-for-current-user",
@@ -2816,7 +2703,7 @@ export function createOpenEpicStore(
             acquireResidentBodyLease(artifactId, retention),
           readArtifactTitle: (artifactId) => {
             // The PROJECTION, in the doc read's own family order: artifacts,
-            // then chats, then terminal agents, falling through on ENTRY
+            // then chats, falling through on ENTRY
             // PRESENCE exactly as the doc version falls through on a missing
             // map entry.
             //
@@ -2834,9 +2721,6 @@ export function createOpenEpicStore(
             }
             if (Object.hasOwn(state.chats.byId, artifactId)) {
               return state.chats.byId[artifactId].title;
-            }
-            if (Object.hasOwn(state.tuiAgents.byId, artifactId)) {
-              return state.tuiAgents.byId[artifactId].title;
             }
             return null;
           },
@@ -2888,17 +2772,12 @@ export function createOpenEpicStore(
       kind: "mark-chat-records-not-authoritative",
       payload: {},
     });
-    runtime.command({
-      kind: "mark-tui-agent-records-not-authoritative",
-      payload: {},
-    });
     store.setState({
       chatRecordListFailed: false,
       chatPublicationRedirectRevision: null,
       chatPublicationRedirectRevisionSupported: null,
       chatPublicationTargetCoverage: [],
       chatRecordListAnswerSequence: 0,
-      tuiAgentRecordListFailed: false,
     });
     // Re-derive the record slices from the RETAINED raw rows, then re-project.
     // The slices are built for one owner (a `byId` keyed on `chatId` can hold

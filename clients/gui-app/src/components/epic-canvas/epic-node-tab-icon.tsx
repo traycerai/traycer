@@ -1,12 +1,8 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { ChatProgressIcon } from "@/components/chat/chat-progress-icon";
-import {
-  NotificationIndicatorIcon,
-  type IndicatorRunningKind,
-} from "@/components/notifications/notification-indicator-icon";
+import { NotificationIndicatorIcon } from "@/components/notifications/notification-indicator-icon";
 import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
-import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import {
   EPIC_NODE_ICONS,
   FILE_ARTIFACT_VIEWER_ICONS,
@@ -15,16 +11,11 @@ import {
 import type { ArtifactFileViewer } from "@/lib/files/artifact-file-viewer";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import {
-  useMaybeEpicTuiAgentHarnessId,
-  useRegisteredEpicActiveAgentIds,
   useRegisteredEpicFileArtifactViewer,
   useRegisteredEpicNodeArchived,
 } from "@/lib/epic-selectors";
-import type { AgentActivityCoverage } from "@/lib/agent-activity";
-import { useAgentActivityCoverage } from "@/stores/agent-activity-store";
 import {
   WORKSPACE_FILE_TAB_KIND,
-  type EpicArtifactRef,
   type EpicNodeRef,
 } from "@/stores/epics/canvas/types";
 import { WorkspaceFileIcon } from "@/components/epic-canvas/workspace-file/workspace-file-icons";
@@ -52,17 +43,14 @@ export function EpicNodeTabIcon(props: {
    */
   readonly defaultIcon: ReactNode | undefined;
 }) {
-  if (
-    props.variant === "live" &&
-    (props.node.type === "chat" || props.node.type === "terminal-agent")
-  ) {
+  if (props.variant === "live" && props.node.type === "chat") {
     return <ArchiveAwareEpicNodeTabIcon {...props} />;
   }
   return <EpicNodeTabIconContent {...props} />;
 }
 
 /**
- * Live chat/TUI tab icon decoration. Kept in a leaf so non-archivable node
+ * Live chat tab icon decoration. Kept in a leaf so non-archivable node
  * kinds do not subscribe to the epic projection, and provider-less drag
  * previews keep rendering through the registry-backed selector.
  */
@@ -122,34 +110,9 @@ function EpicNodeTabIconContent(props: {
         nodeId={props.node.id}
         epicId={props.epicId}
         originHostId={props.node.hostId}
-        running={false}
-        // A plain shell tab has no agent, so there is no activity claim for the
-        // plane to be missing - the hook-free path stays hook-free.
-        activityCoverage="indeterminate"
-        runningTitle=""
         defaultIcon={
           <StaticEpicNodeIcon type="terminal" className={props.className} />
         }
-      />
-    );
-  }
-  if (props.variant === "live" && props.node.type === "terminal-agent") {
-    return (
-      <TuiAgentLiveTabIcon
-        nodeId={props.node.id}
-        epicId={props.epicId}
-        originHostId={props.node.hostId}
-        pendingTuiHarnessId={props.node.pendingTuiHarnessId}
-        className={props.className}
-      />
-    );
-  }
-  if (props.node.type === "terminal-agent") {
-    return (
-      <TuiAgentTabIcon
-        nodeId={props.node.id}
-        pendingTuiHarnessId={props.node.pendingTuiHarnessId}
-        className={props.className}
       />
     );
   }
@@ -187,14 +150,6 @@ function TerminalNodeTabIcon(props: {
   readonly nodeId: string;
   readonly epicId: string;
   readonly originHostId: string;
-  readonly running: IndicatorRunningKind;
-  /**
-   * Taken as a PROP rather than read here, because the two callers ask
-   * different questions: a plain shell tab has no agent to be uncertain about,
-   * while a TUI agent's only run authority is the activity plane.
-   */
-  readonly activityCoverage: AgentActivityCoverage;
-  readonly runningTitle: string;
   readonly defaultIcon: ReactNode;
 }) {
   const indicatorState = useSurfaceNotificationIndicatorState(
@@ -207,84 +162,19 @@ function TerminalNodeTabIcon(props: {
   return (
     <NotificationIndicatorIcon
       state={indicatorState}
-      running={props.running}
-      activityCoverage={props.activityCoverage}
+      // A plain shell tab has no agent, so it never runs a turn and there is no
+      // activity claim for the plane to be missing.
+      running={false}
+      activityCoverage="indeterminate"
       subjectId={props.nodeId}
       testIdPrefix="terminal-tab"
       className={undefined}
       style={undefined}
-      runningTitle={props.runningTitle}
+      runningTitle=""
       defaultIcon={props.defaultIcon}
       agentSurface="tui"
     />
   );
-}
-
-/**
- * Live TUI-agent tab icon: swaps the harness brand mark for the running
- * spinner while the agent is working, mirroring the sidebar's terminal-agent
- * row so both surfaces read the same. Epic-wide active-agent awareness is the
- * sole authority - a TUI agent's PTY runs host-side, so there is no renderer
- * run-status to smooth against and no background tier to distinguish.
- * Notification tones still outrank the spinner (see NotificationIndicatorIcon).
- *
- * Reads awareness through the registry rather than `useOpenEpicHandle`, so this
- * icon stays renderable outside an `<EpicSessionProvider>` (drag previews,
- * mount-lifecycle tests) - an unregistered Epic degrades to "not working"
- * instead of throwing. The plain-terminal path stays hook-free entirely: a
- * shell tab has no agent to be active.
- */
-function TuiAgentLiveTabIcon(props: {
-  readonly nodeId: string;
-  readonly epicId: string;
-  readonly originHostId: string;
-  readonly pendingTuiHarnessId: EpicArtifactRef["pendingTuiHarnessId"];
-  readonly className: string;
-}) {
-  const isActive = useRegisteredEpicActiveAgentIds(props.epicId).has(
-    props.nodeId,
-  );
-  const activityCoverage = useAgentActivityCoverage(props.originHostId);
-  return (
-    <TerminalNodeTabIcon
-      nodeId={props.nodeId}
-      epicId={props.epicId}
-      originHostId={props.originHostId}
-      running={isActive ? "turn" : false}
-      activityCoverage={activityCoverage}
-      runningTitle="Agent in progress"
-      defaultIcon={
-        <TuiAgentTabIcon
-          nodeId={props.nodeId}
-          pendingTuiHarnessId={props.pendingTuiHarnessId}
-          className={props.className}
-        />
-      }
-    />
-  );
-}
-
-/**
- * TUI-agent tab/node icon: the underlying harness's brand mark (Claude, Codex,
- * …) so a terminal agent reads as the tool driving it rather than a generic
- * bot. Falls back to the static bot glyph when the harness can't be resolved -
- * a legacy record, or the provider-less drag overlay (see
- * {@link useMaybeEpicTuiAgentHarnessId}). Brand marks render in their own
- * colors; they intentionally don't follow the per-type icon-color customization.
- */
-function TuiAgentTabIcon(props: {
-  readonly nodeId: string;
-  readonly pendingTuiHarnessId: EpicArtifactRef["pendingTuiHarnessId"];
-  readonly className: string;
-}) {
-  const projectedHarnessId = useMaybeEpicTuiAgentHarnessId(props.nodeId);
-  const harnessId = projectedHarnessId ?? props.pendingTuiHarnessId ?? null;
-  if (harnessId === null) {
-    return (
-      <StaticEpicNodeIcon type="terminal-agent" className={props.className} />
-    );
-  }
-  return <HarnessIcon harnessId={harnessId} className={props.className} />;
 }
 
 export function StaticEpicNodeIcon(props: {

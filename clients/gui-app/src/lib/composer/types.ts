@@ -3,7 +3,6 @@ import type {
   EpicMentionSuggestion,
   WorkspaceMentionSuggestion,
 } from "@traycer/protocol/host/index";
-import type { TuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import type { MentionPathTree } from "@/lib/path";
 import type {
   BrowserTabMentionContextType,
@@ -52,19 +51,9 @@ export type ComposerPromptSegment =
 
 export type WorkspaceEntry = WorkspaceMentionSuggestion;
 
-/**
- * Which interface a referenceable Agent is interacted with through. Agent is
- * the durable entity; Chat and Terminal are interfaces on it, not sibling
- * entity types - so both arms below are Agents and both are referenceable.
- */
-export type AgentMentionInterface = "chat" | "terminal";
-
-/**
- * Fields every referenceable Agent carries, regardless of interface. The two
- * arms differ only in which durable record they name (`chatId` vs
- * `terminalAgentId`) and in the token prefix that encodes it.
- */
-interface EpicAgentMentionEntryBase {
+/** A referenceable Agent in the open Task. */
+export interface EpicChatMentionEntry {
+  readonly kind: "epic-chat";
   readonly id: string;
   readonly token: string;
   readonly epicId: string;
@@ -80,53 +69,13 @@ interface EpicAgentMentionEntryBase {
    * shadows the active one the user almost certainly means.
    */
   readonly archived: boolean;
-  readonly agentInterface: AgentMentionInterface;
-  /**
-   * Whether this Agent's RUNTIME supports agent-to-agent delivery at all - the
-   * surface/harness arm of the host's send gate (`canReceiveA2AMessages`). It
-   * is
-   * deliberately NOT a claim of actual routability: the host additionally
-   * requires the receiver to be same-user and host-local (`agent.list`'s
-   * `capabilities.sendMessage` = `sameUser && isLocal &&
-   * canReceiveA2AMessages`),
-   * and the picker does not carry viewer host/user identity.
-   *
-   * So `false` is a definite "this runtime has no inbox" and is surfaced on the
-   * row; `true` means only "not ruled out here" and is surfaced as nothing at
-   * all. The picker inserts a REFERENCE - delivery is attempted elsewhere and
-   * the host returns the authoritative error (e.g. `RECEIVER_NOT_LOCAL`), so an
-   * unmarked row never promises the message will land.
-   *
-   * Referenceability is a SEPARATE capability either way: this field changes
-   * how a row is labelled, never whether it is listed.
-   */
-  readonly runtimeSupportsMessageDelivery: boolean;
-}
-
-export interface EpicChatMentionEntry extends EpicAgentMentionEntryBase {
-  readonly kind: "epic-chat";
-  readonly agentInterface: "chat";
   readonly chatId: string;
 }
 
-export interface EpicTerminalAgentMentionEntry extends EpicAgentMentionEntryBase {
-  readonly kind: "epic-terminal-agent";
-  readonly agentInterface: "terminal";
-  readonly terminalAgentId: string;
-  /** Coding agent backing the Terminal interface; disambiguates same-named rows. */
-  readonly harnessId: TuiHarnessId;
-}
-
-export type EpicAgentMentionEntry =
-  | EpicChatMentionEntry
-  | EpicTerminalAgentMentionEntry;
-
 /**
  * A plain interactive terminal in the open Task - the shell itself, not an
- * Agent reached through one. Deliberately NOT an `EpicAgentMentionEntry` arm:
- * a coding agent can only READ a terminal (it has no inbox), so it carries
- * none of the Agent interface/delivery metadata and lists under its own
- * category.
+ * Agent reached through one. A coding agent can only READ a terminal (it has
+ * no inbox), so it lists under its own category.
  *
  * Sourced from the same host `terminal.list` rows the Task's Terminals sidebar
  * renders, so the picker and that panel never disagree about what exists.
@@ -145,7 +94,7 @@ export interface EpicTerminalMentionEntry {
   readonly updatedAt: number;
 }
 
-export type EpicMentionEntry = EpicMentionSuggestion | EpicAgentMentionEntry;
+export type EpicMentionEntry = EpicMentionSuggestion | EpicChatMentionEntry;
 
 /**
  * One browser tab as the @-mention picker lists it - sourced live from

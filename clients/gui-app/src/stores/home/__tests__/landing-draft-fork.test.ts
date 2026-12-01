@@ -20,7 +20,7 @@ describe("landing draft store: forkDraft", () => {
     resetLandingDraftRetirementsForTests();
   });
 
-  it("copies content/selection/settings/composerMode/workspace into a fresh unadopted row and moves activeDraftId when the source was active", () => {
+  it("copies content/selection/settings/workspace into a fresh unadopted row and moves activeDraftId when the source was active", () => {
     const sourceId = useLandingDraftStore.getState().createDraft(null);
     const content = {
       type: "doc" as const,
@@ -43,7 +43,6 @@ describe("landing draft store: forkDraft", () => {
       .getState()
       .setDraftContent(sourceId, content, selection);
     useLandingDraftStore.getState().setDraftSettings(sourceId, settings);
-    useLandingDraftStore.getState().setDraftComposerMode(sourceId, "terminal");
     useLandingDraftStore.getState().setActiveDraft(sourceId);
     expect(useLandingDraftStore.getState().activeDraftId).toBe(sourceId);
 
@@ -65,7 +64,6 @@ describe("landing draft store: forkDraft", () => {
     expect(next.content).toEqual(content);
     expect(next.selection).toEqual(selection);
     expect(next.settings).toEqual(settings);
-    expect(next.composerMode).toBe("terminal");
     expect(next.workspace).toEqual(source?.workspace);
 
     expect(next.origin).toBeNull();
@@ -133,7 +131,6 @@ describe("landing draft store: forkDraft", () => {
           selection: null,
           lastTouchedAt: 0,
           settings: null,
-          composerMode: "chat",
           workspace: emptyLandingDraftWorkspaceSnapshot(),
           ...freshLandingMirrorState(),
         },

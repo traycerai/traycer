@@ -29,7 +29,6 @@ function seedOpenEpicWithChatTitle(title: string): {
   const listeners = new Set<() => void>();
   const stateOf = () => ({
     chats: { allIds: ["chat-1"] as const, byId: chatsById },
-    tuiAgents: { allIds: [] as const, byId: {} },
     snapshotMeta: null,
     isDirty: false,
     unsyncedQueueSize: 0,

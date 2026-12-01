@@ -37,7 +37,6 @@ export function resolveOwnerWorkspaceInheritanceSeed(input: {
   readonly bindingResultReady: boolean;
   readonly binding: WorktreeBinding | null;
   readonly stagedIntent: WorktreeIntent | null;
-  readonly fallbackWorkspaceFolders: readonly string[];
   readonly hostId: string | null;
 }): ForkWorkspaceSeed | null {
   if (!input.enabled) return null;
@@ -47,7 +46,6 @@ export function resolveOwnerWorkspaceInheritanceSeed(input: {
   return buildOwnerWorkspaceInheritanceSeed({
     binding: input.binding,
     stagedIntent: input.stagedIntent,
-    fallbackWorkspaceFolders: input.fallbackWorkspaceFolders,
     hostId: input.hostId,
   });
 }
@@ -60,7 +58,6 @@ export function useOwnerWorkspaceInheritanceSeed(args: {
   readonly ownerId: string;
   readonly ownerKind: WorktreeBindingOwnerKind | null;
   readonly enabled: boolean;
-  readonly fallbackWorkspaceFolders: readonly string[];
 }): {
   readonly seed: ForkWorkspaceSeed | null;
   readonly pending: boolean;
@@ -106,12 +103,10 @@ export function useOwnerWorkspaceInheritanceSeed(args: {
         bindingResultReady,
         binding: bindingQuery.data?.binding ?? null,
         stagedIntent,
-        fallbackWorkspaceFolders: args.fallbackWorkspaceFolders,
         hostId: args.hostId,
       }),
     [
       args.enabled,
-      args.fallbackWorkspaceFolders,
       args.hostId,
       bindingReadEnabled,
       bindingResultReady,

@@ -117,10 +117,10 @@ export function filterCloudChatsBySearch(
  *
  * Both inputs must be raw matches, never ancestor-expanded sets. Expanding
  * first and intersecting after lets a row that matched NEITHER predicate
- * survive: given a terminal-agent parent with a GUI-chat child, a GUI-only
+ * survive: given a parent the filter rejects and a child it accepts, the
  * filter expands to {child, parent} and a search for the parent's title expands
- * to {parent}, whose intersection is {parent} - a terminal agent rendered under
- * a GUI-only filter, with the child that actually matched the filter dropped.
+ * to {parent}, whose intersection is {parent} - a rejected row rendered under
+ * the filter, with the child that actually matched it dropped.
  * Intersecting the matches first correctly yields nothing.
  */
 export function intersectMatchIds(

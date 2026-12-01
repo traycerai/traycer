@@ -103,8 +103,7 @@ export interface RecordTransactionEvent<TRow> {
 }
 
 /**
- * A full-set answer from a POLL rather than a push - `epic.listChatRecords`,
- * `epic.listTuiAgents`.
+ * A full-set answer from a POLL rather than a push - `epic.listChatRecords`.
  *
  * It is not a snapshot: it carries no watermark it can claim, and it may be
  * older than pushes the client has already applied. `issuedAtFence` is what
@@ -113,8 +112,8 @@ export interface RecordTransactionEvent<TRow> {
  * poll by construction and survives it.
  *
  * Modelled here rather than left to each plane because it is currently
- * implemented three times: twice in `open-epic/store.ts` (chats, terminal
- * agents) and a third time in different vocabulary in the chat plane.
+ * implemented twice: once in `open-epic/store.ts` (chats) and a second time
+ * in different vocabulary in the chat plane.
  */
 export interface RecordPollAnswerEvent<TRow> {
   readonly kind: "record-poll-answer";

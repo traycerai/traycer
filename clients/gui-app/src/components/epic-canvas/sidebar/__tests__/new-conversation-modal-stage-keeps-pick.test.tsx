@@ -249,9 +249,6 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
     mutateAsync: host.createChat,
   }),
 }));
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgentForClient: () => ({ isPending: false, create: vi.fn() }),
-}));
 vi.mock("@/lib/composer/repointed-staging-toast", () => ({
   toastRepointedStagingReset: () => undefined,
 }));
@@ -259,7 +256,6 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicPermissionRole: () => "owner",
   useEpicConnectionStatus: () => "open",
   useEpicNodeOwnerKind: () => "chat",
-  useEpicNodeWorkspaceFolders: () => [],
   useEpicTitle: () => "Epic",
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -297,7 +293,6 @@ vi.mock("@/hooks/worktree/use-owner-workspace-inheritance-seed", () => ({
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: () => ({
     chats: { byId: {}, allIds: [] },
-    tuiAgents: { byId: {}, allIds: [] },
   }),
 }));
 vi.mock("@/providers/use-runner-host", () => ({

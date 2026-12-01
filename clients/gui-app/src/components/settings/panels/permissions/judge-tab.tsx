@@ -699,8 +699,6 @@ function PickTileContent(
           // `drawsEffortFooter` above.
           withServiceTier={false}
           withReasoning={drawsEffortFooter}
-          tuiOnly={false}
-          lockedHarnessId={null}
           disabled={judgePickerDisabled(state)}
           // Not the composer's toggle target: the model-picker shortcut and
           // the palette's "Change model…" belong to the chat behind Settings.

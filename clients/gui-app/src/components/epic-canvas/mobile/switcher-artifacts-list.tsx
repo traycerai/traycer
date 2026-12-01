@@ -74,8 +74,8 @@ interface SwitcherListProps {
 
 /**
  * Artifacts category: spec / ticket / story / review over the shared
- * `useEpicArtifactRecords()` projection (everything that is not a chat or
- * terminal-agent). Reuses the desktop status-dot helpers, the desktop indent
+ * `useEpicArtifactRecords()` projection (everything that is not a chat).
+ * Reuses the desktop status-dot helpers, the desktop indent
  * step and the desktop tree's roles, so a nested artifact reads as nested here
  * exactly as it does in the sidebar and in the Agents category beside it -
  * which mounts the desktop chat tree outright.
@@ -89,10 +89,7 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
   const { epicId, tabId, onClose } = props;
   const records = useEpicArtifactRecords();
   const filtered = useMemo(
-    () =>
-      records.filter(
-        (record) => record.type !== "chat" && record.type !== "terminal-agent",
-      ),
+    () => records.filter((record) => record.type !== "chat"),
     [records],
   );
   const artifactFilter = useArtifactFilter(epicId);

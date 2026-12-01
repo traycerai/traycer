@@ -102,7 +102,7 @@ export function useMountedEpicProjection(
 const EMPTY_SNAPSHOT = "[]";
 
 /**
- * Per-ref tuples of `[title, [[kind, title, parentId, hostId] | null, ...]]`,
+ * Per-ref tuples of `[title, [[title, parentId, hostId] | null, ...]]`,
  * or `null`
  * for an epic this window has not mounted. JSON rather than a structural
  * comparator because `useSyncExternalStore` compares snapshots with `===` and
@@ -127,17 +127,11 @@ function projectionSnapshot(
 function liveAgentIdentity(
   handle: OpenEpicStoreHandle,
   agentId: string,
-): readonly [string, string, string | null, string | null] | null {
+): readonly [string, string | null, string | null] | null {
   const state = handle.store.getState();
-  if (Object.hasOwn(state.chats.byId, agentId)) {
-    const chat = state.chats.byId[agentId];
-    return ["chat", chat.title, chat.parentId, chat.hostId];
-  }
-  if (Object.hasOwn(state.tuiAgents.byId, agentId)) {
-    const agent = state.tuiAgents.byId[agentId];
-    return ["terminal-agent", agent.title, agent.parentId, agent.hostId];
-  }
-  return null;
+  if (!Object.hasOwn(state.chats.byId, agentId)) return null;
+  const chat = state.chats.byId[agentId];
+  return [chat.title, chat.parentId, chat.hostId];
 }
 
 function decodeProjection(
@@ -170,13 +164,10 @@ function decodeProjection(
 
 function decodeAgentIdentity(entry: unknown): FocusAgentIdentity | null {
   if (!Array.isArray(entry)) return null;
-  const surface: unknown = entry[0];
-  const title: unknown = entry[1];
-  const parentId: unknown = entry[2];
-  const hostId: unknown = entry[3];
-  if (surface !== "chat" && surface !== "terminal-agent") return null;
+  const title: unknown = entry[0];
+  const parentId: unknown = entry[1];
+  const hostId: unknown = entry[2];
   return {
-    surface,
     title: typeof title === "string" && title.length > 0 ? title : null,
     parentId: typeof parentId === "string" ? parentId : null,
     hostId: typeof hostId === "string" && hostId.length > 0 ? hostId : null,

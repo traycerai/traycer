@@ -1,30 +1,10 @@
 /**
- * The three host classes the released floor makes reachable, and what the doc
- * arm does on each.
+ * Whether this host still leaves the epic doc as a chat record source.
  *
- * This is the verification the cutover's flip actually needs.
- * `GUI_PROJECTS_EPIC_DOC_REPLICA` is now `false`, and the reason that is safe is
- * NOT that the doc arm was deleted - it is that the arm survives exactly where
- * the record plane cannot cover the rows, decided per population from what the
- * host negotiated.
- *
- * `epic.listChatRecords` and `epic.listTuiAgents` are both permanently OFF
- * `RELEASED_FLOOR_METHOD_NAMES` (adding a name to that list is handshake-fatal
- * against every released peer, so it cannot grow), which is what makes a host
- * that answers `E_HOST_UNSUPPORTED` to both a supported host rather than a
- * hypothetical one. On such a host the doc is the ONLY place its chats and
- * terminal agents exist, and deleting the arm would render the epic empty -
- * not degraded, empty.
- *
- * The two planes do not share a condition, and a single test over one of them
- * would have missed it:
- *
- *  - **Chats** are complete on any host that answers the method at all, at any
- *    minor, because `EpicChatRegistry.hydrate()` runs
- *    `hydrateLegacyDocSecondary` unconditionally before any resolver executes.
- *  - **Terminal agents** are complete only at `@1.1`. There is no shim on that
- *    plane, and at `@1.0` the host deliberately WITHHOLDS doc-only entries
- *    because its contract says the caller still unions its own doc projection.
+ * `epic.listChatRecords` is off the released floor, so a host that does not
+ * answer it keeps its chats only in the doc. A host that answers the method
+ * at any minor covers every chat: the registry hydrates doc-only rows before
+ * any resolver runs. An unknown handshake fails closed with the doc still on.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -45,9 +25,8 @@ afterEach(() => {
 });
 
 /**
- * Record a manifest carrying VERSIONS, which is what a real `openAck` does -
- * `recordNegotiatedHostMethods` is the legacy name-only path and deliberately
- * clears versions, so a test that used it could never reach the `@1.1` arm.
+ * Record a manifest carrying versions, which is what a real `openAck` does.
+ * `recordNegotiatedHostMethods` is the name-only path and clears versions.
  */
 function negotiate(entries: Readonly<Record<string, [number, number]>>): void {
   recordNegotiatedHostManifest(
@@ -61,116 +40,50 @@ function negotiate(entries: Readonly<Record<string, [number, number]>>): void {
   );
 }
 
-describe("class 1: a released-floor host, answering neither list method", () => {
-  it("keeps the doc arm on for BOTH populations", () => {
-    // Nothing recorded at all. Its chats and terminal agents exist only in the
-    // doc, so switching the arm off here empties the epic.
-    expect(readEpicDocRecordArms(HOST)).toEqual({
-      chats: true,
-      tuiAgents: true,
-    });
+describe("a host that does not answer epic.listChatRecords", () => {
+  it("keeps the doc arm on when nothing is recorded", () => {
+    expect(readEpicDocRecordArms(HOST)).toEqual({ chats: true });
   });
 
-  it("keeps it on for a host that negotiated OTHER methods but not these", () => {
-    // The stronger version: a handshake completed, and it did not include
-    // either list method. Absence here is an answer, not silence.
+  it("keeps it on for a host that negotiated other methods but not the list", () => {
     negotiate({ "epic.subscribe": [1, 3], "epic.renameChat": [1, 0] });
-    expect(readEpicDocRecordArms(HOST)).toEqual({
-      chats: true,
-      tuiAgents: true,
-    });
+    expect(readEpicDocRecordArms(HOST)).toEqual({ chats: true });
   });
 });
 
-describe("class 2: listChatRecords present, listTuiAgents only at @1.0", () => {
-  it("switches the CHAT arm off and leaves the TERMINAL arm on", () => {
-    // The class a single condition would have got wrong. Chats are covered by
-    // the registry's unconditional hydration shim at any minor; terminal agents
-    // are not covered at all until `@1.1` serves the remainder.
-    negotiate({
-      "epic.listChatRecords": [1, 7],
-      "epic.listTuiAgents": [1, 0],
-    });
-    expect(readEpicDocRecordArms(HOST)).toEqual({
-      chats: false,
-      tuiAgents: true,
-    });
-  });
-});
-
-describe("class 3: both planes at @1.1", () => {
-  it("switches BOTH arms off - the post-cutover normal", () => {
-    negotiate({
-      "epic.listChatRecords": [1, 7],
-      "epic.listTuiAgents": [1, 1],
-    });
-    expect(readEpicDocRecordArms(HOST)).toEqual({
-      chats: false,
-      tuiAgents: false,
-    });
+describe("a host that answers epic.listChatRecords", () => {
+  it("switches the chat arm off at any minor, including the first", () => {
+    negotiate({ "epic.listChatRecords": [1, 0] });
+    expect(readEpicDocRecordArms(HOST)).toEqual({ chats: false });
   });
 
-  it("and a later minor keeps them off", () => {
-    // `< 1.1` is the test, not `=== 1.1`: a `@1.2` host serves the remainder
-    // too, and a version-equality check would silently restore the doc arm on
-    // every host that moves past this minor.
-    negotiate({
-      "epic.listChatRecords": [1, 7],
-      "epic.listTuiAgents": [1, 2],
-    });
-    expect(readEpicDocRecordArms(HOST)).toEqual({
-      chats: false,
-      tuiAgents: false,
-    });
-  });
-});
-
-describe("fail-closed means the DOC stays on", () => {
-  it("answers doc-for-both for a session with no host bound yet", () => {
-    expect(readEpicDocRecordArms(null)).toEqual({
-      chats: true,
-      tuiAgents: true,
-    });
-  });
-
-  it("answers doc-for-both for a host whose handshake has not completed", () => {
+  it("keeps the chat arm off at a later minor", () => {
     negotiate({ "epic.listChatRecords": [1, 7] });
-    // A DIFFERENT host, with nothing recorded.
-    expect(readEpicDocRecordArms("some-other-host")).toEqual({
-      chats: true,
-      tuiAgents: true,
-    });
+    expect(readEpicDocRecordArms(HOST)).toEqual({ chats: false });
+  });
+});
+
+describe("fail-closed means the doc stays on", () => {
+  it("answers doc for a session with no host bound yet", () => {
+    expect(readEpicDocRecordArms(null)).toEqual({ chats: true });
   });
 
-  it("keeps the TERMINAL arm on when only a name-only recording exists", () => {
-    // `recordNegotiatedHostMethods` carries no versions and clears any it had,
-    // so the registry answers `null` for the minor. That is one of three cases
-    // it cannot distinguish - absent, not yet handshaked, name-only - and all
-    // three mean "we cannot prove `@1.1`", which is the arm-ON answer. The chat
-    // arm still switches off, because presence alone is its condition.
-    recordNegotiatedHostMethods(HOST, [
-      "epic.listChatRecords",
-      "epic.listTuiAgents",
-    ]);
-    expect(readEpicDocRecordArms(HOST)).toEqual({
-      chats: false,
-      tuiAgents: true,
-    });
+  it("answers doc for a host whose handshake has not completed", () => {
+    negotiate({ "epic.listChatRecords": [1, 7] });
+    expect(readEpicDocRecordArms("some-other-host")).toEqual({ chats: true });
   });
 
-  it("is self-correcting: a host upgraded in place moves the arms", () => {
-    // The registry is overwritten by the next handshake, so an unknown resolves
-    // rather than latching - which is what stops a `false` verdict outliving
-    // the host that gave it.
-    negotiate({ "epic.listTuiAgents": [1, 0] });
-    expect(readEpicDocRecordArms(HOST).tuiAgents).toBe(true);
-    negotiate({
-      "epic.listChatRecords": [1, 7],
-      "epic.listTuiAgents": [1, 1],
-    });
-    expect(readEpicDocRecordArms(HOST)).toEqual({
-      chats: false,
-      tuiAgents: false,
-    });
+  it("switches the chat arm off from a name-only recording", () => {
+    // Presence alone is the chat condition. A name-only recording carries no
+    // minor and still names the method.
+    recordNegotiatedHostMethods(HOST, ["epic.listChatRecords"]);
+    expect(readEpicDocRecordArms(HOST)).toEqual({ chats: false });
+  });
+
+  it("is self-correcting: a host upgraded in place moves the arm", () => {
+    negotiate({ "epic.subscribe": [1, 3] });
+    expect(readEpicDocRecordArms(HOST)).toEqual({ chats: true });
+    negotiate({ "epic.listChatRecords": [1, 7] });
+    expect(readEpicDocRecordArms(HOST)).toEqual({ chats: false });
   });
 });

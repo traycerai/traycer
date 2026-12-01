@@ -34,8 +34,7 @@ function makeRecord(
  * leaving each one to remember.
  */
 function treeFromRecords(records: ReadonlyArray<EpicTreeRecord>): TreeSlice {
-  const isAgent = (type: EpicTreeRecord["type"]): boolean =>
-    type === "chat" || type === "terminal-agent";
+  const isAgent = (type: EpicTreeRecord["type"]): boolean => type === "chat";
   const typeById = new Map(records.map((r) => [r.id, r.type]));
   const nodeById: Record<string, TreeNode> = {};
   const childrenByParent: Record<string, string[]> = {};
@@ -114,7 +113,7 @@ describe("describeTreeDeleteDisclosure", () => {
       const tree = treeFromRecords([
         makeRecord("a", "chat", null),
         makeRecord("b", "chat", "a"),
-        makeRecord("c", "terminal-agent", "a"),
+        makeRecord("c", "chat", "a"),
       ]);
       expect(agentDelete(tree, ["a"]).description).toBe(
         promotionSentence("2 agents", "it"),
@@ -144,18 +143,18 @@ describe("describeTreeDeleteDisclosure", () => {
       const tree = treeFromRecords([
         makeRecord("a", "chat", null),
         makeRecord("b", "chat", "a"),
-        makeRecord("t", "terminal-agent", null),
-        makeRecord("u", "terminal-agent", "t"),
+        makeRecord("t", "chat", null),
+        makeRecord("u", "chat", "t"),
       ]);
       expect(agentDelete(tree, ["a", "t"]).description).toBe(
         promotionSentence("2 agents", "them"),
       );
     });
 
-    it("counts the agents nested under a terminal agent", () => {
+    it("counts the agents nested under a chat", () => {
       const tree = treeFromRecords([
-        makeRecord("t", "terminal-agent", null),
-        makeRecord("u", "terminal-agent", "t"),
+        makeRecord("t", "chat", null),
+        makeRecord("u", "chat", "t"),
         makeRecord("v", "chat", "t"),
       ]);
       expect(agentDelete(tree, ["t"]).description).toBe(
@@ -385,7 +384,7 @@ describe("describeTreeDeleteDisclosure", () => {
     it("addresses a selection as them", () => {
       const tree = treeFromRecords([
         makeRecord("a", "chat", null),
-        makeRecord("t", "terminal-agent", null),
+        makeRecord("t", "chat", null),
       ]);
       expect(pendingAgentDelete(tree, ["a", "t"]).description).toBe(
         `${UNDONE} Any agents nested under them will be kept and moved to the top level.`,
@@ -401,13 +400,13 @@ describe("describeTreeDeleteDisclosure", () => {
 });
 
 describe("agentSubtreeDeleteIds", () => {
-  it("returns every nested chat and terminal agent deepest first, then the requested row", () => {
+  it("returns every nested chat deepest first, then the requested row", () => {
     const tree = treeFromRecords([
       makeRecord("root", "chat", null),
       makeRecord("child-chat", "chat", "root"),
-      makeRecord("child-terminal", "terminal-agent", "root"),
+      makeRecord("child-terminal", "chat", "root"),
       makeRecord("grandchild", "chat", "child-terminal"),
-      makeRecord("great-grandchild", "terminal-agent", "grandchild"),
+      makeRecord("great-grandchild", "chat", "grandchild"),
       makeRecord("outside", "chat", null),
     ]);
 
@@ -435,9 +434,9 @@ describe("agentSubtreeDeleteIds", () => {
 
   it("counts every level in the canonical tree", () => {
     const tree = treeFromRecords([
-      makeRecord("root", "terminal-agent", null),
+      makeRecord("root", "chat", null),
       makeRecord("child-chat", "chat", "root"),
-      makeRecord("grandchild-terminal", "terminal-agent", "child-chat"),
+      makeRecord("grandchild-terminal", "chat", "child-chat"),
     ]);
 
     expect(agentSubtreeDeleteIds(tree, "root")).toEqual([
@@ -465,23 +464,15 @@ describe("agentSubtreeDeleteIds", () => {
 });
 
 describe("selectNestedAgentsKnown", () => {
-  it("requires both chat and terminal-agent record lists to be authoritative", () => {
+  it("is true only when the chat record list is authoritative", () => {
     expect(
       selectNestedAgentsKnown({
         chatRecordListAuthoritative: true,
-        tuiAgentRecordListAuthoritative: true,
       }),
     ).toBe(true);
     expect(
       selectNestedAgentsKnown({
         chatRecordListAuthoritative: false,
-        tuiAgentRecordListAuthoritative: true,
-      }),
-    ).toBe(false);
-    expect(
-      selectNestedAgentsKnown({
-        chatRecordListAuthoritative: true,
-        tuiAgentRecordListAuthoritative: false,
       }),
     ).toBe(false);
   });

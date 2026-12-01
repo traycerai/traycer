@@ -883,7 +883,7 @@ export class RunnerIpcBridge {
 
   /**
    * Resolves the live window already holding a notification click's exact
-   * target - chat/terminal-agent/terminal tile (`chatId`), terminal tab
+   * target - chat/terminal tile (`chatId`), terminal tab
    * (`tabId`), or artifact tile (`artifactId`) - or null when there is no
    * epicId or no such target is open anywhere.
    */
@@ -921,8 +921,8 @@ export class RunnerIpcBridge {
   }
 
   /**
-   * Routes a native-notification click. When the click carries a chat/
-   * terminal-agent target, a terminal-route tab target, or an artifact
+   * Routes a native-notification click. When the click carries a chat
+   * target, a terminal-route tab target, or an artifact
    * target, that is already open in some live window, focuses that exact
    * window - `NotificationFocusBridge` there brings the tile to the
    * foreground itself. Otherwise falls back to owned-or-MRU delivery, as for

@@ -24,8 +24,7 @@ import type { ChatRecordHeadStamp } from "@traycer/protocol/host/epic/chat-recor
  * the row's metadata is newer.
  *
  * Teaching that table a second ordering fact would mean a per-field merge in
- * an algorithm shared with the terminal-agent plane, for a field only chats
- * have. So the head rides beside it instead: its own table, its own ordering
+ * the shared algorithm. So the head rides beside it instead: its own table, its own ordering
  * fact, fed from the same two inputs (the list answer and the stream delta) at
  * the seams where both are already in hand on the main thread. The record
  * table never sees `head`, and its rules are untouched.

@@ -345,7 +345,6 @@ async function runStashConversion(
       settings: useComposerRunSettingsStore
         .getState()
         .getGlobalRunSettings(readComposerHostIdSnapshot()),
-      composerMode: "chat",
       workspace: emptyLandingDraftWorkspaceSnapshot(),
       closed: true,
       returnedSandbox: null,

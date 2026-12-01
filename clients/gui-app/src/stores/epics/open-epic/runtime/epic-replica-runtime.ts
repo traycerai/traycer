@@ -35,7 +35,6 @@ import * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
-import type { TuiAgentRecordSummaryV13 } from "@traycer/protocol/host/epic/tui-agent-records";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type {
   AdapterDetachReason,
@@ -153,10 +152,9 @@ export interface EpicReplicaRuntimeOptions {
    */
   readonly getCurrentUserId: () => string | null;
   /**
-   * Whether the epic doc is still a record SOURCE, per population - read live,
-   * because it is settled by what this host negotiated for
-   * `epic.listChatRecords` / `epic.listTuiAgents` and that arrives on its own
-   * schedule. Supplied by the composition root: the negotiated-manifest
+   * Whether the epic doc is still a chat record SOURCE - read live, because
+   * it is settled by what this host negotiated for `epic.listChatRecords` and
+   * that arrives on its own schedule. Supplied by the composition root: the negotiated-manifest
    * registry is ambient main-thread state and must not be reached from inside
    * `runtime/`. See `EpicDocRecordArms`.
    */
@@ -322,18 +320,8 @@ export interface EpicReplicaRuntime {
   markChatRecordListAuthoritative(): void;
   /** Withdraw the record list's authority for a new viewer. */
   markChatRecordListNotAuthoritative(): void;
-  markTuiAgentRecordListAuthoritative(): void;
-  /** Withdraw the terminal-agent list's authority for a new viewer. */
-  markTuiAgentRecordListNotAuthoritative(): void;
   applyChatRecordDelta(delta: ChatRecordDelta): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
-  applyTuiAgentRecords(
-    records: readonly TuiAgentRecordSummaryV13[],
-    issuedAtSeq: number | null,
-  ): void;
-  /** The terminal twin of {@link EpicReplicaRuntime.applyChatRecordTouches}. */
-  applyTuiAgentRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
-  peekTuiAgentIngestSeq(): number;
   republishRecordsForCurrentUser(): void;
   /**
    * Re-run the projection because the VIEWER changed, not because the doc did.
@@ -890,7 +878,6 @@ export function createEpicReplicaRuntime(
       return {
         artifacts: projection.artifacts.allIds.length,
         chats: projection.chats.allIds.length,
-        tuiAgents: projection.tuiAgents.allIds.length,
         deletedArtifacts: projection.deletedArtifacts.allIds.length,
         roleClaims: Object.keys(projection.agentRoles.byAgentId).length,
         treeNodes: Object.keys(projection.tree.nodeById).length,
@@ -1637,25 +1624,12 @@ export function createEpicReplicaRuntime(
     markChatRecordListAuthoritative: () => {
       records.markChatRecordListAuthoritative();
     },
-    markTuiAgentRecordListNotAuthoritative: () => {
-      records.markTuiAgentRecordListNotAuthoritative();
-    },
-    markTuiAgentRecordListAuthoritative: () => {
-      records.markTuiAgentRecordListAuthoritative();
-    },
     applyConfirmedChatMutation: (mutation) => {
       records.applyConfirmedChatMutation(mutation);
     },
     applyChatRecordDelta: (delta) => {
       records.applyChatRecordDelta(delta);
     },
-    applyTuiAgentRecords: (recordRows, issuedAtSeq) => {
-      records.applyTuiAgentRecords(recordRows, issuedAtSeq);
-    },
-    applyTuiAgentRecordTouches: (patches) => {
-      records.applyTuiAgentRecordTouches(patches);
-    },
-    peekTuiAgentIngestSeq: () => records.peekTuiAgentIngestSeq(),
     reprojectForViewerChange: () => {
       records.project();
     },

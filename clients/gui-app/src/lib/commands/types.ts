@@ -124,7 +124,6 @@ export interface CommandItem {
     readonly depth: number;
     readonly ancestorIds: ReadonlyArray<string>;
     readonly hasChildren: boolean;
-    readonly interface: "chat" | "terminal";
     readonly activity: "turn" | "background" | "idle";
   };
   /** Artifact-tree presentation metadata used by the Artifacts opener. */

@@ -10,12 +10,9 @@ import {
   getArtifactsMap,
   getChatsMap,
   getEpicMap,
-  getTerminalAgentsMap,
-  isTerminalAgentVisibleToUser,
   NEW_ARTIFACT_TITLES,
   projectArtifact,
   projectChat,
-  projectTerminalAgent,
   type AddableArtifactType,
 } from "@/stores/epics/open-epic/projection-helpers";
 import { LOCAL_ORIGIN } from "@/stores/epics/open-epic/store";
@@ -24,8 +21,6 @@ import type {
   ArtifactsSlice,
   ChatProjection,
   ChatsSlice,
-  TuiAgentProjection,
-  TerminalAgentsSlice,
 } from "@/stores/epics/open-epic/types";
 import { EMPTY_ARRAY } from "@/stores/epics/open-epic/types";
 
@@ -103,25 +98,4 @@ export function createArtifactInDocForTests(
     artifacts.set(id, entry);
   }, LOCAL_ORIGIN);
   return id;
-}
-
-export function projectTerminalAgentsSliceForTests(
-  doc: Y.Doc,
-  currentUserId: string | null,
-): TerminalAgentsSlice {
-  const map = getTerminalAgentsMap(doc);
-  if (map === null) return { byId: {}, allIds: EMPTY_ARRAY };
-  const byId: Record<string, TuiAgentProjection> = {};
-  const allIds: string[] = [];
-  for (const [id, entry] of map.entries()) {
-    if (!(entry instanceof Y.Map)) continue;
-    const projected = projectTerminalAgent(id, entry as Y.Map<unknown>);
-    if (projected === null) continue;
-    if (!isTerminalAgentVisibleToUser(projected.userId, currentUserId)) {
-      continue;
-    }
-    byId[id] = projected;
-    allIds.push(id);
-  }
-  return { byId, allIds: allIds.length === 0 ? EMPTY_ARRAY : allIds };
 }

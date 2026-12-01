@@ -401,9 +401,7 @@ function MobileTilePane(props: {
 }) {
   const { epicId, tabId, slot, selection, form, engaged, onEngage } = props;
   const { keyboardInset, keyboardOpen, trailing, children } = props;
-  const isTerminalTile =
-    selection.ref.type === "terminal" ||
-    selection.ref.type === "terminal-agent";
+  const isTerminalTile = selection.ref.type === "terminal";
   const shortKeyboardViewport = useShortKeyboardViewport();
   const openTarget = useMemo(
     () => ({ tabId, slot: OTHER_SLOT[slot] }),

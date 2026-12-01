@@ -135,7 +135,6 @@ function createHarness() {
     cols: 80,
     rows: 24,
     reattachMode: "fresh",
-    kind: "terminal",
     viewer: "presentation",
     streamClientFactory: (streamArgs) => {
       callbacks = streamArgs.callbacks;
@@ -1016,7 +1015,6 @@ describe("createTerminalSessionStore", () => {
         cols: 80,
         rows: 24,
         reattachMode: "fresh",
-        kind: "terminal-agent",
         viewer: "presentation",
         streamClientFactory: (streamArgs) => {
           viewers.push(streamArgs.viewer);
@@ -1042,7 +1040,6 @@ describe("createTerminalSessionStore", () => {
         cols: 80,
         rows: 24,
         reattachMode: "fresh",
-        kind: "terminal-agent",
         viewer: "presentation",
         streamClientFactory: (streamArgs) => {
           callbacks = streamArgs.callbacks;
@@ -1099,7 +1096,6 @@ describe("createTerminalSessionStore", () => {
         cols: 80,
         rows: 24,
         reattachMode: "fresh",
-        kind: "terminal",
         viewer: "presentation",
         streamClientFactory: (streamArgs) => {
           viewers.push(streamArgs.viewer);
@@ -1125,7 +1121,6 @@ describe("createTerminalSessionStore", () => {
         cols: 80,
         rows: 24,
         reattachMode: "fresh",
-        kind: "terminal-agent",
         viewer: "presentation",
         streamClientFactory: (streamArgs) => {
           callbacks = streamArgs.callbacks;
@@ -1184,7 +1179,6 @@ describe("createTerminalSessionStore", () => {
         cols: 80,
         rows: 24,
         reattachMode: "fresh",
-        kind: "terminal-agent",
         viewer: "presentation",
         streamClientFactory: (streamArgs) => {
           callbacks = streamArgs.callbacks;
@@ -1243,7 +1237,6 @@ describe("createTerminalSessionStore", () => {
         cols: 80,
         rows: 24,
         reattachMode: "fresh",
-        kind: "terminal-agent",
         viewer: "presentation",
         streamClientFactory: (streamArgs) => {
           callbacks = streamArgs.callbacks;
@@ -1281,7 +1274,6 @@ describe("createTerminalSessionStore", () => {
         cols: 80,
         rows: 24,
         reattachMode: "fresh",
-        kind: "terminal-agent",
         viewer,
         streamClientFactory: (streamArgs) => {
           factory();
@@ -1469,7 +1461,6 @@ describe("viewer intent while the stream is held", () => {
       cols: 80,
       rows: 24,
       reattachMode: "fresh",
-      kind: "terminal-agent",
       viewer: "presentation",
       streamClientFactory: (streamArgs) => {
         const frames: TerminalSubscribeClientFrameV17[] = [];
@@ -1687,7 +1678,6 @@ describe("viewer intent while the stream is held", () => {
       cols: 80,
       rows: 24,
       reattachMode: "fresh",
-      kind: "terminal-agent",
       viewer: "presentation",
       streamClientFactory: (streamArgs) => {
         const client: RacingClient = {

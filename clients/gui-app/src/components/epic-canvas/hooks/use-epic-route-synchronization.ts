@@ -13,6 +13,7 @@ import {
   type UseNavigateResult,
 } from "@tanstack/react-router";
 import { v4 as uuidv4 } from "uuid";
+import { isOptionalFocusRequest } from "@/lib/optional-focus-requests";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   useActiveEpicArtifactId,
@@ -41,8 +42,6 @@ import {
   epicNodeRecency,
   useEpicArtifactRecords,
   useEpicChatRecordListAuthoritative,
-  useEpicTuiAgentRecordListAuthoritative,
-  useEpicTuiAgentRecordListFailed,
   useEpicLastFocusedArtifactId,
   useEpicSnapshotLoaded,
 } from "@/lib/epic-selectors";
@@ -118,12 +117,6 @@ export function useEpicRouteSynchronization(
   const persistedFocus = useEpicLastFocusedArtifactId();
   const records = useEpicArtifactRecords();
   const chatRecordListAuthoritative = useEpicChatRecordListAuthoritative();
-  const tuiAgentRecordListAuthoritative =
-    useEpicTuiAgentRecordListAuthoritative();
-  const tuiAgentRecordListFailed = useEpicTuiAgentRecordListFailed();
-  const agentRecordsAnswered =
-    chatRecordListAuthoritative &&
-    (tuiAgentRecordListAuthoritative || tuiAgentRecordListFailed);
   // Same-host counterpart of the cross-host cloud fallback:
   // `epic.listCloudChats` already excludes anything this host's
   // own registry has tombstoned, so "still cloud-known" is what tells a
@@ -295,6 +288,15 @@ export function useEpicRouteSynchronization(
     lastReturnSeq,
   });
 
+  const requestedArtifactId = awaitedFocusArtifactId({
+    epicId,
+    focusArtifactId,
+    focusedAt,
+    requestRetired: focusRequestRetired,
+    chatRecordsAnswered: chatRecordListAuthoritative,
+    records,
+  });
+
   // Dropped when this surface goes, so the per-tab stamps stay bounded by the
   // tabs actually mounted. Unconditional, and safe to run while this surface
   // still holds a baseline taken from the dropped stamp - see
@@ -328,7 +330,7 @@ export function useEpicRouteSynchronization(
     if (nestedRouteTarget === null) {
       if (
         shouldDeferToLegacyArtifactFocus({
-          focusArtifactId,
+          focusArtifactId: requestedArtifactId,
           focusThreadId,
           activeArtifactId,
           requestRetired: focusRequestRetired,
@@ -360,7 +362,7 @@ export function useEpicRouteSynchronization(
     nestedFocusEnabled,
     hasRestoredCanvas,
     nestedRouteTarget,
-    focusArtifactId,
+    requestedArtifactId,
     focusThreadId,
     activeArtifactId,
     focusRequestRetired,
@@ -426,17 +428,17 @@ export function useEpicRouteSynchronization(
   useEffect(() => {
     if (!snapshotLoaded) return;
     if (
-      focusArtifactId !== undefined &&
+      requestedArtifactId !== undefined &&
       !legacyFocusHonorableAfterArtifactActivation
     ) {
       return;
     }
-    const target = focusArtifactId ?? persistedFocus;
+    const target = requestedArtifactId ?? persistedFocus;
     if (target === null) return;
     handle.store.getState().setLastFocusedArtifactId(target);
   }, [
     snapshotLoaded,
-    focusArtifactId,
+    requestedArtifactId,
     focusedAt,
     persistedFocus,
     legacyFocusHonorableAfterArtifactActivation,
@@ -516,7 +518,7 @@ export function useEpicRouteSynchronization(
       shouldSuppressLegacyAutoOpen({
         nestedFocusEnabled,
         nestedRouteTarget,
-        focusArtifactId,
+        focusArtifactId: requestedArtifactId,
         recordCount: records.length,
         requestOutrunsNestedRoute: focusRequestOutrunsNestedRoute,
         landingAwaitsFirstRecords,
@@ -526,7 +528,7 @@ export function useEpicRouteSynchronization(
     }
 
     const key = `${epicId}|${focusArtifactId ?? ""}|${focusedAt ?? ""}`;
-    const hasExplicitFocus = focusArtifactId !== undefined;
+    const hasExplicitFocus = requestedArtifactId !== undefined;
     // A retirement SPENT this key (below), which is what stops a late record
     // reviving a request the person left. Coming back to the request's own
     // entry is them asking for it again, so the spend is released - once per
@@ -559,9 +561,9 @@ export function useEpicRouteSynchronization(
     // "no recency available" input.
     const target = resolveAutoOpenTarget(
       records,
-      focusArtifactId ?? null,
+      requestedArtifactId ?? null,
       persistedFocus,
-      landingRecency(handle.store.getState(), agentRecordsAnswered),
+      landingRecency(handle.store.getState(), chatRecordListAuthoritative),
     );
     // The person acted while this request was waiting, so it is theirs to lose
     // rather than ours to honour over whatever they moved to. Spend the key so
@@ -591,7 +593,7 @@ export function useEpicRouteSynchronization(
         nullResolveSpendsKey({
           hasExplicitFocus,
           landingAwaitsFirstRecords,
-          agentRecordsAnswered,
+          chatRecordsAnswered: chatRecordListAuthoritative,
         })
       ) {
         lastAutoOpenKey.current = key;
@@ -662,6 +664,7 @@ export function useEpicRouteSynchronization(
     records,
     handle,
     focusArtifactId,
+    requestedArtifactId,
     focusedAt,
     persistedFocus,
     canvasHoldsTiles,
@@ -677,7 +680,7 @@ export function useEpicRouteSynchronization(
     lastReturnSeq,
     focusRequestOutrunsNestedRoute,
     landingAwaitsFirstRecords,
-    agentRecordsAnswered,
+    chatRecordListAuthoritative,
   ]);
 
   const lastSyncedFocus = useRef<string | null>(persistedFocus);
@@ -734,8 +737,7 @@ export function useEpicRouteSynchronization(
   // on that ignorance.
   //
   // Only the chat verdict is withheld, though, not the sweep. Artifacts are
-  // doc-shared and a same-host terminal agent is this host's own record, so
-  // once its own list has answered, absence from the projection is evidence
+  // doc-shared, so absence from the projection is evidence
   // of deletion whatever the cloud list can or cannot say - and an unverified
   // user deleting a record
   // in a local-homed epic used to leave its tile open and stale until a
@@ -773,7 +775,6 @@ export function useEpicRouteSynchronization(
       hasLiveRecord,
       isCloudKnown,
       recordListAuthorizesChatAbsence: chatAbsenceAuthoritative,
-      recordListAuthorizesTuiAgentAbsence: tuiAgentRecordListAuthoritative,
     };
     const pendingClosedInstances = new Set(
       Object.values(useEpicCanvasStore.getState().closedTilePayloadsByTabId)
@@ -817,7 +818,6 @@ export function useEpicRouteSynchronization(
     snapshotLoaded,
     recordSweepRuns,
     chatAbsenceAuthoritative,
-    tuiAgentRecordListAuthoritative,
     canvas,
     records,
     cloudChats.data,
@@ -934,12 +934,39 @@ function gateLegacyAutoOpen(args: {
   return anyKeySpent ? "skip" : "resolve";
 }
 
-/** The resolver's recency input: `null` until the agent records are complete. */
+/**
+ * The artifact the route still asks for. An optional request whose record the
+ * answered chat list does not hold is over, and the tab lands as it would have
+ * without it. One the person has retired stays a request, so it spends its key.
+ */
+function awaitedFocusArtifactId(args: {
+  readonly epicId: string;
+  readonly focusArtifactId: string | undefined;
+  readonly focusedAt: number | undefined;
+  readonly requestRetired: boolean;
+  readonly chatRecordsAnswered: boolean;
+  readonly records: ReadonlyArray<{ readonly id: string }>;
+}): string | undefined {
+  const { focusArtifactId } = args;
+  if (focusArtifactId === undefined) return undefined;
+  const over =
+    args.chatRecordsAnswered &&
+    !args.requestRetired &&
+    isOptionalFocusRequest({
+      epicId: args.epicId,
+      artifactId: focusArtifactId,
+      focusedAt: args.focusedAt,
+    }) &&
+    !args.records.some((record) => record.id === focusArtifactId);
+  return over ? undefined : focusArtifactId;
+}
+
+/** The resolver's recency input: `null` until the chat records are complete. */
 function landingRecency(
-  state: Pick<OpenEpicState, "chats" | "tuiAgents">,
-  agentRecordsAnswered: boolean,
+  state: Pick<OpenEpicState, "chats">,
+  chatRecordsAnswered: boolean,
 ): AutoOpenRecencyByNodeId | null {
-  return agentRecordsAnswered ? epicNodeRecency(state) : null;
+  return chatRecordsAnswered ? epicNodeRecency(state) : null;
 }
 
 /**
@@ -955,12 +982,12 @@ function landingRecency(
 function nullResolveSpendsKey(args: {
   readonly hasExplicitFocus: boolean;
   readonly landingAwaitsFirstRecords: boolean;
-  readonly agentRecordsAnswered: boolean;
+  readonly chatRecordsAnswered: boolean;
 }): boolean {
   return (
     !args.hasExplicitFocus &&
     !args.landingAwaitsFirstRecords &&
-    args.agentRecordsAnswered
+    args.chatRecordsAnswered
   );
 }
 

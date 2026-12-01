@@ -265,7 +265,6 @@ function Composer(props: { readonly pick: ChatRunSettings }): ReactNode {
     {
       hostClient,
       hostId: "local",
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       stagedSurfaceKey: SURFACE,
@@ -283,8 +282,6 @@ function Composer(props: { readonly pick: ChatRunSettings }): ReactNode {
             maxModeContext={{ kind: "none" }}
             withServiceTier={false}
             withReasoning
-            tuiOnly={false}
-            lockedHarnessId={null}
             disabled={false}
             registerActivation={false}
             createProfileHostId={null}

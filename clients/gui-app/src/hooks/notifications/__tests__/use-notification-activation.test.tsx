@@ -640,7 +640,7 @@ describe("useNotificationActivation", () => {
     );
   });
 
-  it("does not restore a closed terminal-agent tile after its row becomes pending", () => {
+  it("does not restore a closed chat tile after its row becomes pending", () => {
     const epicId = "epic-pending-notification";
     const chatId = "chat-pending-notification";
     const session = newEmptyEpicSession(epicId, "stub-host");
@@ -670,14 +670,14 @@ describe("useNotificationActivation", () => {
     const oldTile = makeOpenableNodeRef({
       id: chatId,
       instanceId: "closed-pending-agent-instance",
-      type: "terminal-agent",
+      type: "chat",
       name: "Moving chat",
       hostId: "stub-host",
     });
     canvasStore.openTileInTab(tabId, oldTile);
     const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
     if (canvas?.root?.kind !== "pane") {
-      throw new Error("expected a pane for the closed terminal-agent tile");
+      throw new Error("expected a pane for the closed chat tile");
     }
     useEpicCanvasStore
       .getState()
@@ -974,51 +974,6 @@ describe("useNotificationActivation", () => {
         chatTranscriptJumpKey("stub-host", "chat-final-done")
       ]?.target,
     ).toEqual({ kind: "end" });
-  });
-
-  it("routes TUI agent notifications to the exact open terminal-agent tile", () => {
-    const store = useEpicCanvasStore.getState();
-    const notifiedTabId = store.openEpicTab("epic-tui", "TUI task");
-    store.openTileInTab(notifiedTabId, {
-      id: "tui-notified",
-      instanceId: "tui-notified-instance",
-      type: "terminal-agent",
-      name: "Notified terminal agent",
-      hostId: "host-1",
-    });
-    const canvas = useEpicCanvasStore.getState().canvasByTabId[notifiedTabId];
-    if (canvas === undefined || canvas.activePaneId === null) {
-      throw new Error("expected notified TUI agent canvas");
-    }
-    const paneId = canvas.activePaneId;
-    store.openEpicTab("epic-tui", "Other task view");
-    const hook = renderHook(() => useNotificationActivation(), {
-      wrapper: createWrapper(),
-    });
-
-    act(() => {
-      hook.result.current.activate({
-        payload: {
-          kind: "chat",
-          epicId: "epic-tui",
-          chatId: "tui-notified",
-        },
-        receivedAt: 904,
-        feedId: "host:tui",
-        onResult: null,
-      });
-    });
-
-    expect(navigateSpy.mock.calls[0][0]).toMatchObject({
-      to: "/epics/$epicId/$tabId",
-      params: { epicId: "epic-tui", tabId: notifiedTabId },
-      search: {
-        focusedAt: 904,
-        focusArtifactId: "tui-notified",
-        focusPaneId: paneId,
-        focusTileInstanceId: "tui-notified-instance",
-      },
-    });
   });
 
   it("reopens a closed Task at its exact open chat tile", () => {

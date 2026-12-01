@@ -2228,7 +2228,6 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                 immediateDisabled={view.teardownCommit.immediateDisabled}
                 refusalReason={view.teardownCommit.refusalReason}
                 onImmediate={view.teardownCommit.onImmediate}
-                onDefer={view.teardownCommit.onDismiss}
                 onDismiss={view.teardownCommit.onDismiss}
               />
               <ChatForkDialog
@@ -3548,7 +3547,6 @@ function useChatTileSessionViewModel(
     ownerId: node.id,
     ownerLabel: node.name,
     hasActiveTurn: composerActiveTurnStatus !== null,
-    ptyLive: false,
   });
   // A queued message's edit stops nothing when it is saved. When its row
   // starts, the host stops this chat's own shells in a worktree the row
@@ -3562,7 +3560,6 @@ function useChatTileSessionViewModel(
     ownerId: node.id,
     ownerLabel: node.name,
     hasActiveTurn: false,
-    ptyLive: false,
   });
   const [teardownDialog, setTeardownDialog] = useState<{
     readonly holders: readonly WorktreeBusyHolder[];
@@ -3672,14 +3669,8 @@ function useChatTileSessionViewModel(
             draft,
             revision: stagedWorktreeIntentRevision(stagedKey),
             binding,
-            removedWorkspacePaths: [],
-            stopTargets: snapshot.stopTargets,
           },
-          commitsRebind: worktreeDraftCommitsRebind({
-            binding,
-            draft,
-            removedWorkspacePaths: [],
-          }),
+          commitsRebind: worktreeDraftCommitsRebind({ binding, draft }),
           holders: snapshot.holders,
         };
       }
@@ -3729,8 +3720,6 @@ function useChatTileSessionViewModel(
           draft: editedIntent,
           revision: stagedWorktreeIntentRevision(editKey),
           binding: live.worktreeBinding,
-          removedWorkspacePaths: [],
-          stopTargets: snapshot.stopTargets,
         },
         commitsRebind: left.length > 0,
         holders: snapshot.holders,

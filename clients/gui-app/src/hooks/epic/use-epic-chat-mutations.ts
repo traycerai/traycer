@@ -54,7 +54,6 @@ import {
 } from "@/lib/owner-host-write-error-toast";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { invalidateChatRunSettings } from "@/hooks/chats/use-chat-run-settings-query";
-import { invalidateEpicTuiAgentRecords } from "@/hooks/chats/use-epic-tui-agent-records";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import {
   beginPendingChatCreation,
@@ -695,8 +694,7 @@ export function useEpicRenameChat() {
 }
 
 /**
- * Chats and terminal agents share the archive RPC. The caller names the
- * record's owning host; the viewing epic may only hold a replica. When that
+ * The caller names the chat record's owning host; the viewing epic may only hold a replica. When that
  * host is down the call goes to a live host instead (see
  * `useEpicRecordLifecycleMutationClient`), and an `outcome: "requested"`
  * answer is told to the person: the owner finishes the archive when it is back.
@@ -776,7 +774,6 @@ function useEpicArchiveChatMutation(
           handle?.hostId ?? null,
         ])) {
           invalidateEpicChatRecords(queryClient, hostId);
-          invalidateEpicTuiAgentRecords(queryClient, hostId);
         }
         if (data.outcome === "requested") {
           // The owner did not enact it: there is no owner record to read back,
@@ -862,7 +859,6 @@ function useEpicArchiveChatMutation(
             handle?.hostId ?? null,
           ])) {
             invalidateEpicChatRecords(queryClient, hostId);
-            invalidateEpicTuiAgentRecords(queryClient, hostId);
           }
         }
         if (failurePresentation === "individual") {
@@ -1205,7 +1201,6 @@ function useEpicDeleteChatMutation(
               variables.epicId,
               variables.chatId,
               ownerHostId,
-              "chat",
             );
         }
         // A deleted chat can never be reopened -

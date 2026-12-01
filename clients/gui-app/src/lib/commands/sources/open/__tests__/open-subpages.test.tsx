@@ -31,12 +31,10 @@ import {
   type ArtifactProjection,
   type ChatProjection,
   type EpicProjectedSlices,
-  type TuiAgentProjection,
 } from "@/stores/epics/open-epic/types";
 
 const spies = vi.hoisted(() => ({
   openTileIntoTargetGroup: vi.fn<(args: OpenTileIntoTargetGroupArgs) => void>(),
-  createTuiAgent: vi.fn(),
   refreshHostDirectory: vi.fn(() => Promise.resolve([])),
   toast: vi.fn(),
   toastError: vi.fn(),
@@ -101,7 +99,7 @@ const effectiveHostIdMock = vi.hoisted<{ current: string | null }>(() => ({
   current: "default-host",
 }));
 // Overridable per test so a sole-task-host scenario can supply a projection
-// whose chats/tuiAgents all name one host; defaults to `FAKE_PROJECTION`
+// whose chats all name one host; defaults to `FAKE_PROJECTION`
 // once that is declared below.
 const activeEpicProjectionMock = vi.hoisted<{
   current:
@@ -250,35 +248,6 @@ function chat(
     settings: null,
   };
 }
-function agent(id: string, title: string, hostId: string): TuiAgentProjection {
-  return {
-    id,
-    // An ordinary registry-backed agent - this suite exercises the open
-    // command's subpages, not doc residency.
-    docResident: false,
-    origin: "registry",
-    harnessId: "claude",
-    title,
-    parentId: null,
-    createdAt: 0,
-    updatedAt: 0,
-    userId: null,
-    hostId,
-    workspaceFolders: [],
-    workspaceMode: undefined,
-    model: null,
-    reasoningEffort: null,
-    agentMode: "regular",
-    profileId: null,
-    archivedAt: null,
-    harnessSessionId: null,
-    terminalAgentArgs: null,
-    terminalShellCommand: null,
-    terminalShellArgs: null,
-    sessionState: null,
-    lastExit: null,
-  };
-}
 function artifact(args: {
   readonly id: string;
   readonly title: string;
@@ -316,10 +285,6 @@ const FAKE_PROJECTION: EpicProjectedSlices = {
       "c:colon": chat("c:colon", "Colon Chat", "default-host", null),
     },
   },
-  tuiAgents: {
-    allIds: ["a1"],
-    byId: { a1: agent("a1", "Agent One", "agent-host") },
-  },
   artifacts: {
     allIds: ["s1", "t1"],
     byId: {
@@ -342,17 +307,13 @@ const FAKE_PROJECTION: EpicProjectedSlices = {
 };
 activeEpicProjectionMock.current = FAKE_PROJECTION;
 
-/** A projection whose chats and tui agents all name the same one host. */
+/** A projection whose chats all name the same one host. */
 function soleHostProjection(hostId: string): EpicProjectedSlices {
   return {
     ...EMPTY_PROJECTED_SLICES,
     chats: {
       allIds: ["only-chat"],
       byId: { "only-chat": chat("only-chat", "Only chat", hostId, null) },
-    },
-    tuiAgents: {
-      allIds: ["only-agent"],
-      byId: { "only-agent": agent("only-agent", "Only agent", hostId) },
     },
   };
 }
@@ -682,24 +643,6 @@ vi.mock("@/hooks/terminal/use-terminal-list-query", () => ({
     },
   }),
 }));
-vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
-  useGuiHarnessCatalog: () => ({
-    harnesses: [
-      {
-        id: "claude",
-        label: "Claude",
-        available: true,
-        models: [{ harnessId: "claude", slug: "sonnet", label: "Sonnet" }],
-      },
-      // GUI-only provider must be filtered out of the TUI harness picker.
-      { id: "traycer", label: "Traycer", available: true, models: [] },
-    ],
-  }),
-}));
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgent: () => ({ create: spies.createTuiAgent, isPending: false }),
-}));
-
 import { useAgentsOpenerItems } from "@/lib/commands/sources/open/agents-subpage";
 import { useTerminalsOpenerItems } from "@/lib/commands/sources/open/terminals-subpage";
 import { useBrowserOpenerItems } from "@/lib/commands/sources/open/browser-subpage";
@@ -871,18 +814,11 @@ describe("Agents opener sub-page", () => {
 
   it("leads with creation leaves, then follows the canonical nested Agent tree", () => {
     const items = renderItems(useAgentsOpenerItems);
-    // Creation for both interfaces sits at the top; records follow as one list
-    // rather than two interface-grouped collections.
-    expect(items.slice(0, 2).map((i) => i.id)).toEqual([
-      "open:chats:new",
-      "open:tui:new",
-    ]);
-    expect(items[0].label).toBe("New agent (Chat)");
-    expect(items[1].label).toBe("New agent (Terminal)");
-    expect(items[1].subpage).toBeNull();
+    expect(items[0]?.id).toBe("open:chats:new");
+    expect(items[0]?.label).toBe("New agent (Chat)");
+    expect(items[0]?.subpage).toBeNull();
     const ids = items.map((i) => i.id);
     expect(ids).toContain("open:chats:c1");
-    expect(ids).toContain("open:tui:a1");
     expect(ids).toContain("open:chats:c:colon");
     expect(ids.indexOf("open:chats:c2")).toBeGreaterThan(
       ids.indexOf("open:chats:c1"),
@@ -896,7 +832,6 @@ describe("Agents opener sub-page", () => {
       depth: 0,
       ancestorIds: [],
       hasChildren: true,
-      interface: "chat",
       activity: "idle",
     });
     expect(
@@ -905,7 +840,6 @@ describe("Agents opener sub-page", () => {
       depth: 1,
       ancestorIds: ["c1"],
       hasChildren: false,
-      interface: "chat",
       activity: "idle",
     });
   });
@@ -962,7 +896,6 @@ describe("Agents opener sub-page", () => {
     expect(olderItem?.agentTreeRow).toMatchObject({
       nodeId: "cloud:user-test:older-remote",
       depth: 0,
-      interface: "chat",
     });
     expect(items.find((i) => i.id === newer)?.hostBadge).toBeUndefined();
 
@@ -1005,10 +938,10 @@ describe("Agents opener sub-page", () => {
 
   it("preserves the leaf id prefixes the palette keys analytics off", () => {
     const items = renderItems(useAgentsOpenerItems);
-    // `palette-cmdk-controller` maps `open:chats:*` -> open_chat and
-    // `open:tui:*` -> open_terminal. Merging the visible category must not
-    // renumber the leaves out from under that routing.
-    expect(items.every((i) => /^open:(chats|tui):/.test(i.id))).toBe(true);
+    // `palette-cmdk-controller` maps `open:chats:*` -> open_chat. Merging
+    // the visible category must not renumber the leaves out from under
+    // that routing.
+    expect(items.every((i) => /^open:chats:/.test(i.id))).toBe(true);
   });
 
   it("starts a Chat-interface agent and opens an existing one into the target", () => {
@@ -1021,10 +954,6 @@ describe("Agents opener sub-page", () => {
       parentId: null,
       hostId: null,
     });
-    expect(
-      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
-        ?.composerMode,
-    ).toBe("chat");
     runById(items, "open:chats:c1");
     const opened = lastTileOpen();
     expect(opened.groupId).toBe("group-1");
@@ -1066,32 +995,6 @@ describe("Agents opener sub-page", () => {
     expect(c1?.hostBadge).toBeUndefined();
     expect(c2?.hostBadge).toBeUndefined();
     expect(c3?.hostBadge).toBeUndefined();
-  });
-
-  it("starts a Terminal-interface agent from the same category", () => {
-    const items = renderItems(useAgentsOpenerItems);
-    runById(items, "open:tui:new");
-    expect(useNewConversationModalOpenStore.getState().request).toEqual({
-      epicId: "epic-1",
-      tabId: "tab-1",
-      placement: { kind: "tab", paneId: "group-1", index: null },
-      parentId: null,
-      hostId: null,
-    });
-    expect(
-      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
-        ?.composerMode,
-    ).toBe("terminal");
-  });
-
-  it("opens an existing Terminal-interface agent into the target group", () => {
-    const items = renderItems(useAgentsOpenerItems);
-    runById(items, "open:tui:a1");
-    const opened = lastTileOpen();
-    expect(opened.groupId).toBe("group-1");
-    expect(opened.ref.id).toBe("a1");
-    expect(opened.ref.type).toBe("terminal-agent");
-    expect(opened.navigateNestedFocus).toBe(navigateNestedFocusSpy);
   });
 });
 
@@ -1822,8 +1725,8 @@ describe("Terminals opener sub-page", () => {
     });
 
     it("falls back to the app's effective host when the task has no sole host", () => {
-      // `FAKE_PROJECTION` (the default) names four different hosts across its
-      // chats/tuiAgents, so there is no sole task default to resolve to.
+      // `FAKE_PROJECTION` (the default) names different hosts across its
+      // chats, so there is no sole task default to resolve to.
       activeEpicProjectionMock.current = FAKE_PROJECTION;
       effectiveHostIdMock.current = "default-host";
       const items = renderItems(useTerminalsOpenerItems);

@@ -9,6 +9,25 @@ export function inferPathKind(path: string): PathKind {
   return path.endsWith("/") ? "folder" : "file";
 }
 
+/**
+ * Terminal agents became chats under the same id. A historical
+ * `terminal-agent` mention decodes as the chat it became, so its chip resolves
+ * and opens that chat.
+ */
+export function normalizeLegacyAgentMention(
+  mention: MentionAttachment,
+): MentionAttachment {
+  if (mention.contextType !== "terminal-agent") return mention;
+  const chatId = mention.terminalAgentId;
+  return {
+    ...mention,
+    contextType: "chat",
+    path: chatId === null ? mention.path : `chat:${mention.epicId}/${chatId}`,
+    chatId,
+    terminalAgentId: null,
+  };
+}
+
 export function createLegacyMentionAttachment(path: string): MentionAttachment {
   const entityMention = legacyEntityMentionAttachment(path);
   if (entityMention !== null) return entityMention;
@@ -52,16 +71,19 @@ function legacyEntityMentionAttachment(path: string): MentionAttachment | null {
     };
   }
 
-  // `chat:` is the durable reference syntax for a chat-interface Agent and stays
-  // parseable indefinitely - persisted references are never rewritten.
-  const chatMatch = path.match(/^chat:([^/\s]+)\/([^\s]+)$/u);
+  // `chat:` is the durable reference syntax for an Agent and stays parseable
+  // indefinitely - persisted references are never rewritten. A historical
+  // `terminal-agent:` reference names the chat that agent became.
+  const chatMatch = path.match(
+    /^(?:chat|terminal-agent):([^/\s]+)\/([^\s]+)$/u,
+  );
   if (chatMatch !== null) {
     const epicId = chatMatch[1];
     const chatId = chatMatch[2];
     return {
       kind: "mention",
       contextType: "chat",
-      path,
+      path: `chat:${epicId}/${chatId}`,
       pathKind: null,
       relPath: null,
       absolutePath: null,
@@ -80,38 +102,8 @@ function legacyEntityMentionAttachment(path: string): MentionAttachment | null {
     };
   }
 
-  const terminalAgentMatch = path.match(
-    /^terminal-agent:([^/\s]+)\/([^\s]+)$/u,
-  );
-  if (terminalAgentMatch !== null) {
-    const epicId = terminalAgentMatch[1];
-    const terminalAgentId = terminalAgentMatch[2];
-    return {
-      kind: "mention",
-      contextType: "terminal-agent",
-      path,
-      pathKind: null,
-      relPath: null,
-      absolutePath: null,
-      workspacePath: null,
-      label: terminalAgentId,
-      description: "",
-      epicId,
-      artifactId: null,
-      artifactType: null,
-      chatId: null,
-      terminalAgentId,
-      terminalId: null,
-      botId: null,
-      botTrunkChatId: null,
-      status: null,
-    };
-  }
-
   // `terminal:` names the shell itself, not an Agent - see `ContextType.Terminal`.
-  // Order against the `terminal-agent:` branch above does not matter: each
-  // pattern is separately anchored, so `@terminal-agent:…` cannot satisfy this
-  // one however the branches are arranged.
+  // The pattern is anchored, so `@terminal-agent:…` cannot satisfy it.
   const terminalMatch = path.match(/^terminal:([^/\s]+)\/([^\s]+)$/u);
   if (terminalMatch !== null) {
     const epicId = terminalMatch[1];

@@ -16,10 +16,8 @@ import type {
   BotMentionEntry,
   BrowserTabMentionEntry,
   EpicChatMentionEntry,
-  EpicTerminalAgentMentionEntry,
   EpicTerminalMentionEntry,
 } from "@/lib/composer/types";
-import type { TuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import type { GithubMentionRow } from "@traycer/protocol/host/mention-schemas";
 
 function context(
@@ -87,40 +85,6 @@ function chatAgent(
     parentId: null,
     updatedAt,
     archived: false,
-    agentInterface: "chat",
-    runtimeSupportsMessageDelivery: true,
-  };
-}
-
-function terminalAgent(fields: {
-  terminalAgentId: string;
-  label: string;
-  harnessId: TuiHarnessId;
-  runtimeSupportsMessageDelivery: boolean;
-  updatedAt: number;
-}): EpicTerminalAgentMentionEntry {
-  const {
-    terminalAgentId,
-    label,
-    harnessId,
-    runtimeSupportsMessageDelivery,
-    updatedAt,
-  } = fields;
-  return {
-    kind: "epic-terminal-agent",
-    id: `terminal-agent:epic-1:${terminalAgentId}`,
-    token: `terminal-agent:epic-1/${terminalAgentId}`,
-    epicId: "epic-1",
-    epicTitle: "Auth epic",
-    terminalAgentId,
-    harnessId,
-    label,
-    description: "Auth epic",
-    parentId: null,
-    updatedAt,
-    archived: false,
-    agentInterface: "terminal",
-    runtimeSupportsMessageDelivery,
   };
 }
 
@@ -433,24 +397,8 @@ describe("mention provider registry", () => {
     ).toBeNull();
   });
 
-  it("adds Agents as a current-epic provider covering both interfaces", () => {
-    const agentEntries = [
-      chatAgent("chat-1", "Kickoff chat", 10),
-      terminalAgent({
-        terminalAgentId: "tui-1",
-        label: "Refactor run",
-        harnessId: "claude",
-        runtimeSupportsMessageDelivery: true,
-        updatedAt: 20,
-      }),
-      terminalAgent({
-        terminalAgentId: "tui-2",
-        label: "Codex run",
-        harnessId: "codex",
-        runtimeSupportsMessageDelivery: false,
-        updatedAt: 5,
-      }),
-    ];
+  it("adds Agents as a current-epic provider", () => {
+    const agentEntries = [chatAgent("chat-1", "Kickoff chat", 10)];
     const entries = mentionProviderRegistry.entries(
       ROOT_MENTION_STEP,
       context({ currentEpicId: "epic-1", agentEntries }),
@@ -474,31 +422,18 @@ describe("mention provider registry", () => {
       context({ currentEpicId: "epic-1", agentEntries }),
     );
 
-    // Chat- and Terminal-interface Agents sit in ONE category. With no query
-    // every row scores equally, so recency decides the order.
-    expect(labels(agentRows)).toEqual([
-      "Back",
-      "Refactor run",
-      "Kickoff chat",
-      "Codex run",
-    ]);
+    expect(labels(agentRows)).toEqual(["Back", "Kickoff chat"]);
     expect(
       mentionProviderRegistry.menuCopy(
         navigateEntry(entryByLabel(entries, "Agents")),
       ),
     ).toEqual({ header: "Agents", empty: "No agents available" });
 
-    expect(completeEntry(agentRows[2])).toMatchObject({
+    expect(completeEntry(agentRows[1])).toMatchObject({
       contextType: "chat",
       path: "chat:epic-1/chat-1",
       epicId: "epic-1",
       chatId: "chat-1",
-    });
-    expect(completeEntry(agentRows[1])).toMatchObject({
-      contextType: "terminal-agent",
-      path: "terminal-agent:epic-1/tui-1",
-      epicId: "epic-1",
-      terminalAgentId: "tui-1",
     });
   });
 
@@ -586,31 +521,7 @@ describe("mention provider registry", () => {
     ).not.toContain("Terminals");
   });
 
-  it("labels each Agent row by interface, and marks unsupported delivery without hiding it", () => {
-    const agentEntries = [
-      chatAgent("chat-1", "Kickoff", 10),
-      terminalAgent({
-        terminalAgentId: "tui-1",
-        label: "Claude run",
-        harnessId: "claude",
-        runtimeSupportsMessageDelivery: true,
-        updatedAt: 9,
-      }),
-      terminalAgent({
-        terminalAgentId: "tui-2",
-        label: "Codex run",
-        harnessId: "codex",
-        runtimeSupportsMessageDelivery: false,
-        updatedAt: 8,
-      }),
-      terminalAgent({
-        terminalAgentId: "tui-3",
-        label: "OpenCode run",
-        harnessId: "opencode",
-        runtimeSupportsMessageDelivery: false,
-        updatedAt: 7,
-      }),
-    ];
+  it("keeps an Agent row selectable and stamps its activity on updatedAt", () => {
     const rows = mentionProviderRegistry
       .entries(
         {
@@ -619,20 +530,15 @@ describe("mention provider registry", () => {
           stepId: "root",
           workspacePath: null,
         },
-        context({ currentEpicId: "epic-1", agentEntries }),
+        context({
+          currentEpicId: "epic-1",
+          agentEntries: [chatAgent("chat-1", "Kickoff", 10)],
+        }),
       )
       .slice(1);
 
-    // The row detail carries harness and reference-only capability, never an
-    // interface label; the trailing slot's time rides `updatedAt` separately.
-    expect(rows.map((row) => row.detail)).toEqual([
-      "",
-      "Claude Code",
-      "Codex · Reference only",
-      "OpenCode · Reference only",
-    ]);
-    expect(rows.map((row) => row.updatedAt)).toEqual([10, 9, 8, 7]);
-    // Reference-only Agents stay selectable - only delivery is unavailable.
+    expect(rows.map((row) => row.detail)).toEqual([""]);
+    expect(rows.map((row) => row.updatedAt)).toEqual([10]);
     expect(rows.every((row) => row.action.kind === "complete")).toBe(true);
   });
 
@@ -724,7 +630,7 @@ describe("mention provider registry", () => {
     ]);
   });
 
-  it("filters mixed-interface Agents by query and falls back to untitled labels", () => {
+  it("filters Agents by query and falls back to untitled labels", () => {
     const rows = mentionProviderRegistry
       .entries(
         {
@@ -738,26 +644,13 @@ describe("mention provider registry", () => {
           query: "untitled",
           agentEntries: [
             chatAgent("chat-1", "Untitled chat", 10),
-            terminalAgent({
-              terminalAgentId: "tui-1",
-              label: "Untitled terminal agent",
-              harnessId: "codex",
-              runtimeSupportsMessageDelivery: false,
-              updatedAt: 9,
-            }),
-            terminalAgent({
-              terminalAgentId: "tui-2",
-              label: "Refactor run",
-              harnessId: "claude",
-              runtimeSupportsMessageDelivery: true,
-              updatedAt: 8,
-            }),
+            chatAgent("chat-2", "Refactor run", 8),
           ],
         }),
       )
       .slice(1);
 
-    expect(labels(rows)).toEqual(["Untitled chat", "Untitled terminal agent"]);
+    expect(labels(rows)).toEqual(["Untitled chat"]);
   });
 
   it("uses provider search rows instead of static root providers when querying", () => {
@@ -1418,7 +1311,7 @@ describe("mention preview payloads", () => {
     });
   });
 
-  it("previews an Agent entry with its interface and delivery capability, not the epic title", () => {
+  it("previews an Agent entry with its title, not the epic title", () => {
     const step: MentionFlowStep = {
       kind: "provider",
       providerId: "chat",
@@ -1429,29 +1322,14 @@ describe("mention preview payloads", () => {
       step,
       context({
         currentEpicId: "epic-1",
-        agentEntries: [
-          terminalAgent({
-            terminalAgentId: "tui-1",
-            label: "Codex run",
-            harnessId: "codex",
-            runtimeSupportsMessageDelivery: false,
-            updatedAt: 20,
-          }),
-          chatAgent("chat-1", "Kickoff", 10),
-        ],
+        agentEntries: [chatAgent("chat-1", "Kickoff", 10)],
       }),
     );
 
     expect(entries[1].preview).toEqual({
       kind: "text",
-      primary: "Codex run",
-      secondary: "Terminal · Codex · Reference only",
-      mono: false,
-    });
-    expect(entries[2].preview).toEqual({
-      kind: "text",
       primary: "Kickoff",
-      secondary: "Chat",
+      secondary: null,
       mono: false,
     });
   });

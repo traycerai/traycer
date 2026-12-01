@@ -148,11 +148,7 @@ function renderSpecialSegment(segment: MessageSegment): ReactElement | null {
         data-chat-find-unit={chatFindSegmentUnitId(segment.id)}
         className="flex w-full flex-col"
       >
-        <SetupCardSegment
-          model={segment.model}
-          viewTabId={segment.viewTabId}
-          variant="card"
-        />
+        <SetupCardSegment model={segment.model} viewTabId={segment.viewTabId} />
       </div>
     );
   }

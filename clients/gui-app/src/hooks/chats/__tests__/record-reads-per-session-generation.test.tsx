@@ -2,16 +2,15 @@
  * The park-then-show cache-reuse defect.
  *
  * `EpicRecordSyncEffects` (`components/epic-canvas/epic-route-session-body.tsx`)
- * gates `useEpicSyncChatRecords` and `useEpicSyncTuiAgentRecords` on
- * `useEpicParked(epicId)`. A park unmounts BOTH hooks and releases the epic
- * session - the open-epic store is disposed - so showing the tab again
- * remounts them against a BRAND-NEW session store. Both hooks read through
- * `useHostQueryWithResponseMap` with `staleTime: 10_000`; before the fix
- * their cache key carried no session identity
+ * gates `useEpicSyncChatRecords` on `useEpicParked(epicId)`. A park unmounts
+ * the hook and releases the epic session - the open-epic store is disposed -
+ * so showing the tab again remounts it against a BRAND-NEW session store. The
+ * hook reads through `useHostQueryWithResponseMap` with `staleTime: 10_000`;
+ * before the fix its cache key carried no session identity
  * (`cacheKeyIdentity: [viewerUserId]`), so a park-then-show inside that 10s
  * window remounted against the SAME cache entry and served the pre-park
- * answer verbatim: zero new requests, and a chat/terminal-agent deleted at
- * the host while parked reappeared as though it still existed.
+ * answer verbatim: zero new requests, and a chat deleted at the host while
+ * parked reappeared as though it still existed.
  *
  * The fix appends the session generation to the key
  * (`cacheKeyIdentity: [viewerUserId, fenceIdentity]`, where `fenceIdentity`
@@ -19,8 +18,8 @@
  * once per store CONSTRUCTION). A reopened epic is then a different cache
  * entry, and its first read is a real request.
  *
- * This file drives both real hooks together, in one render, exactly as
- * `EpicRecordSyncEffects` mounts them, against a real `QueryClient`, a real
+ * This file drives the real chat-record hook, exactly as
+ * `EpicRecordSyncEffects` mounts it, against a real `QueryClient`, a real
  * `HostClient` over `MockHostMessenger`, and two real open-epic store
  * generations - mirroring `chat-record-freshness.test.tsx`'s harness shape.
  */
@@ -30,10 +29,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import * as Y from "yjs";
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
-import type {
-  TuiAgentRecordSummaryV11,
-  TuiAgentRecordSummaryV12,
-} from "@traycer/protocol/host/epic/tui-agent-records";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -53,7 +48,6 @@ import {
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";
-import { useEpicSyncTuiAgentRecords } from "@/hooks/chats/use-epic-tui-agent-records";
 
 const EPIC_ID = "epic-records-gen";
 const VIEWER_ID = "viewer-1";
@@ -110,41 +104,6 @@ function chatRow(
   };
 }
 
-/** Mirrors `tui-agent-records-merge.test.ts`'s `row()` fixture. */
-function tuiRow(
-  overrides: Partial<TuiAgentRecordSummaryV11>,
-): Extract<TuiAgentRecordSummaryV12, { origin: "registry" | "doc" }> {
-  const base: TuiAgentRecordSummaryV11 = {
-    tuiAgentId: "tui-1",
-    ownerUserId: VIEWER_ID,
-    hostId: HOST_ID,
-    harnessId: "claude",
-    harnessSessionId: null,
-    parentId: null,
-    title: "",
-    isTitleEditedByUser: false,
-    createdAt: 1,
-    updatedAt: 2,
-    archived: false,
-    archivedAt: null,
-    workspaceFolders: [],
-    workspaceMode: null,
-    model: null,
-    reasoningEffort: null,
-    agentMode: "regular",
-    profileId: null,
-    terminalAgentArgs: null,
-    terminalShellCommand: null,
-    terminalShellArgs: null,
-    revision: 1,
-    docResident: false,
-    ...overrides,
-  };
-  return base.docResident
-    ? { ...base, origin: "doc" as const }
-    : { ...base, origin: "registry" as const };
-}
-
 function encodeBase64(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes));
 }
@@ -178,9 +137,6 @@ function makeMeta(): SnapshotMetaEpic {
 
 /**
  * A fresh open-epic session - one "generation" - with an empty doc replica.
- * Seeding only `epic.chats` (never `epic.tuiAgents`) is deliberate: the
- * doc-projection layer defaults a missing `tuiAgents` sub-map to an empty
- * slice, so both hooks run safely against this minimal seed.
  */
 function newSession(): OpenedStoreForTest {
   const captured: { value: EpicStreamCallbacks | null } = { value: null };
@@ -216,11 +172,7 @@ interface Fixture {
   readonly queryClient: QueryClient;
   readonly handle: OpenedStoreForTest;
   readonly chatListCalls: { value: number };
-  readonly tuiListCalls: { value: number };
   readonly chatRows: ChatRecordSummaryV17[];
-  readonly tuiRows: Array<
-    Extract<TuiAgentRecordSummaryV12, { origin: "registry" | "doc" }>
-  >;
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
 }
 
@@ -247,11 +199,7 @@ function wrapperFor(
 
 function createFixture(): Fixture {
   const chatRows: ChatRecordSummaryV17[] = [];
-  const tuiRows: Array<
-    Extract<TuiAgentRecordSummaryV12, { origin: "registry" | "doc" }>
-  > = [];
   const chatListCalls = { value: 0 };
-  const tuiListCalls = { value: 0 };
   const requestSeq = { value: 0 };
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -280,21 +228,6 @@ function createFixture(): Fixture {
             chats: chatRows.map((row) => ({ ...row })),
           });
         },
-        "epic.listTuiAgents": () => {
-          tuiListCalls.value += 1;
-          return Promise.resolve({
-            kind: "snapshot" as const,
-            listStamp: null,
-            // The `@1.3` row carries the session facet; the fixture builder
-            // stays on the `@1.2` shape because that is what the store
-            // consumes, so the two keys are stamped on at the wire edge.
-            tuiAgents: tuiRows.map((row) => ({
-              ...row,
-              sessionState: null,
-              lastExit: null,
-            })),
-          });
-        },
       },
     }),
   });
@@ -309,9 +242,7 @@ function createFixture(): Fixture {
     queryClient,
     handle,
     chatListCalls,
-    tuiListCalls,
     chatRows,
-    tuiRows,
     Wrapper: wrapperFor(queryClient, handle, client),
   };
 }
@@ -333,23 +264,20 @@ afterEach(() => {
 });
 
 describe("record reads are scoped to the session generation", () => {
-  it("issues a fresh request per method, and drops a record deleted while parked, across a park-then-show inside staleTime", async () => {
+  it("issues a fresh request, and drops a chat deleted while parked, across a park-then-show inside staleTime", async () => {
     // Generation A: one row per method that the host will delete while the
     // epic is parked.
     fixture.chatRows.push(chatRow({ chatId: "chat-doomed" }));
-    fixture.tuiRows.push(tuiRow({ tuiAgentId: "tui-doomed" }));
 
     const viewA = renderHook(
       () => {
         useEpicSyncChatRecords(EPIC_ID);
-        useEpicSyncTuiAgentRecords(EPIC_ID);
       },
       { wrapper: fixture.Wrapper },
     );
 
     await waitFor(() => {
       expect(fixture.chatListCalls.value).toBe(1);
-      expect(fixture.tuiListCalls.value).toBe(1);
     });
     await waitFor(() => {
       expect(
@@ -358,17 +286,11 @@ describe("record reads are scoped to the session generation", () => {
           "chat-doomed",
         ),
       ).toBe(true);
-      expect(
-        Object.hasOwn(
-          fixture.handle.store.getState().tuiAgents.byId,
-          "tui-doomed",
-        ),
-      ).toBe(true);
     });
 
     const fenceA = fixture.handle.store.getState().ingestFenceIdentity;
 
-    // Park: unmount BOTH hooks (as `EpicRecordSyncEffects` unmounting does)
+    // Park: unmount the hook (as `EpicRecordSyncEffects` unmounting does)
     // and release generation A's session - the park's actual disposal.
     viewA.unmount();
     fixture.handle.store.getState().dispose();
@@ -379,11 +301,6 @@ describe("record reads are scoped to the session generation", () => {
       0,
       fixture.chatRows.length,
       chatRow({ chatId: "chat-new-in-b" }),
-    );
-    fixture.tuiRows.splice(
-      0,
-      fixture.tuiRows.length,
-      tuiRow({ tuiAgentId: "tui-new-in-b" }),
     );
 
     // Show: generation B, a brand-new session, mounted well inside
@@ -396,7 +313,6 @@ describe("record reads are scoped to the session generation", () => {
     renderHook(
       () => {
         useEpicSyncChatRecords(EPIC_ID);
-        useEpicSyncTuiAgentRecords(EPIC_ID);
       },
       { wrapper: WrapperB },
     );
@@ -404,18 +320,14 @@ describe("record reads are scoped to the session generation", () => {
     // Synchronous observable, checked before any await settles anything: the
     // pre-fix bug applies the A-fenced cached answer to the new store inside
     // the same synchronous `act()` flush that `renderHook` performs, so a
-    // reverted fix would already show `chat-doomed` / `tui-doomed` here.
+    // reverted fix would already show `chat-doomed` here.
     expect(
       Object.hasOwn(handleB.store.getState().chats.byId, "chat-doomed"),
-    ).toBe(false);
-    expect(
-      Object.hasOwn(handleB.store.getState().tuiAgents.byId, "tui-doomed"),
     ).toBe(false);
 
     // Pin 1: a real second request per method - not a cache hit.
     await waitFor(() => {
       expect(fixture.chatListCalls.value).toBe(2);
-      expect(fixture.tuiListCalls.value).toBe(2);
     });
 
     // Pin 2: generation B's fence differs from A's - states what "generation"
@@ -429,9 +341,6 @@ describe("record reads are scoped to the session generation", () => {
       expect(
         Object.hasOwn(handleB.store.getState().chats.byId, "chat-new-in-b"),
       ).toBe(true);
-      expect(
-        Object.hasOwn(handleB.store.getState().tuiAgents.byId, "tui-new-in-b"),
-      ).toBe(true);
     });
 
     // Pin 4 (re-checked directly against store contents
@@ -439,9 +348,6 @@ describe("record reads are scoped to the session generation", () => {
     // record deleted at the host while parked never resurrects in B.
     expect(
       Object.hasOwn(handleB.store.getState().chats.byId, "chat-doomed"),
-    ).toBe(false);
-    expect(
-      Object.hasOwn(handleB.store.getState().tuiAgents.byId, "tui-doomed"),
     ).toBe(false);
 
     handleB.store.getState().dispose();

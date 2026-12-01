@@ -27,7 +27,6 @@ import {
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 const EPIC_ID = "epic-chat-order";
-const AGENT_ID = "agent-parent";
 const NESTED_UNDER_AGENT_ID = "chat-under-agent";
 const ARCHIVED_PARENT_ID = "chat-archived-parent";
 const LIVE_CHILD_ID = "chat-live-child";
@@ -77,44 +76,20 @@ function chat(
   return entry;
 }
 
-function terminalAgent(id: string): Y.Map<unknown> {
-  const entry = new Y.Map<unknown>();
-  entry.set("id", id);
-  entry.set("harnessId", "codex");
-  entry.set("title", id);
-  entry.set("parentId", null);
-  entry.set("createdAt", 1);
-  entry.set("updatedAt", 1);
-  entry.set("userId", "user-1");
-  entry.set("hostId", "host-a");
-  entry.set("workspaceFolders", ["/repo"]);
-  entry.set("model", null);
-  entry.set("reasoningEffort", null);
-  entry.set("agentMode", "regular");
-  entry.set("harnessSessionId", null);
-  entry.set("terminalShellCommand", null);
-  entry.set("terminalShellArgs", null);
-  return entry;
-}
-
 /**
- * The two shapes the send-to-chat picker used to get wrong, in one tree:
- * a chat nested under a terminal agent (a chat-rooted walk never reaches it)
- * and a live chat under an archived parent (the sidebar hides the whole
- * subtree; a per-row `archivedAt` check offers the child anyway).
+ * A chat nested under another chat, and a live chat under an archived parent
+ * (the sidebar hides the whole subtree; a per-row `archivedAt` check offers
+ * the child anyway).
  */
 function seedDoc(doc: Y.Doc): void {
   const chats = new Y.Map<unknown>();
-  chats.set(NESTED_UNDER_AGENT_ID, chat(NESTED_UNDER_AGENT_ID, AGENT_ID, null));
+  chats.set(NESTED_UNDER_AGENT_ID, chat(NESTED_UNDER_AGENT_ID, PLAIN_ID, null));
   chats.set(ARCHIVED_PARENT_ID, chat(ARCHIVED_PARENT_ID, null, 2));
   chats.set(LIVE_CHILD_ID, chat(LIVE_CHILD_ID, ARCHIVED_PARENT_ID, null));
   chats.set(PLAIN_ID, chat(PLAIN_ID, null, null));
-  const tuiAgents = new Y.Map<unknown>();
-  tuiAgents.set(AGENT_ID, terminalAgent(AGENT_ID));
   const epic = doc.getMap("epic");
   epic.set("title", "Chat order");
   epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("tuiAgents", tuiAgents);
   epic.set("chats", chats);
 }
 
@@ -178,7 +153,6 @@ function ChatOrderProbe() {
         expandedIds: new Set(Object.keys(tree.nodeById)),
         tree,
         treeFilter: CHATS_TREE_FILTER,
-        emitFilter: CHATS_TREE_FILTER,
         visibleIds: combineSidebarVisibleIds(null, archiveHiddenIds, tree),
         comparator: null,
         clock: null,
@@ -276,10 +250,7 @@ describe("useSidebarChatOrder", () => {
       });
       const chatOrder = screen.getByTestId("chat-order").textContent;
 
-      // A chat parented to a terminal agent is a real send target: the agent
-      // is walked through, and only the agent itself is left out.
       expect(chatOrder).toContain(NESTED_UNDER_AGENT_ID);
-      expect(chatOrder).not.toContain(AGENT_ID);
       // An archived parent hides its whole subtree, so the live child under it
       // is not offered either - the sidebar has no row for it to point at.
       expect(chatOrder).not.toContain(ARCHIVED_PARENT_ID);

@@ -73,7 +73,7 @@ interface OpenerSubpageLeafArgs {
   readonly subpage: CommandSubpage;
 }
 
-/** An opener leaf that pushes a nested sub-page (e.g. "New TUI" → harness). */
+/** An opener leaf that pushes a nested sub-page (e.g. "Create new terminal" → folder). */
 export function openerSubpageLeaf(args: OpenerSubpageLeafArgs): CommandItem {
   return {
     id: args.id,

@@ -121,10 +121,8 @@ interface ProfileDropdownProps {
   /** Settings passes controls and may select disabled rows for maintenance.
    *  Run-target pickers pass null, so disabled rows remain unselectable. */
   readonly eligibilityControls: ProfileDropdownEligibilityControls | null;
-  /** Per-row admission override keyed by `profileCommitId` (the TUI continue-
-   *  under-another-profile dialog's bulk fork-admission preflight). `null`
-   *  for every other caller - no row is overridden, matching today's
-   *  behavior exactly. */
+  /** Per-row admission override keyed by `profileCommitId`. `null`
+   *  overrides no row. */
   readonly admissionByProfileId: ReadonlyMap<
     string | null,
     ProfileRowAdmission

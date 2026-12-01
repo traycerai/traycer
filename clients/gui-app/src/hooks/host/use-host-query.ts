@@ -119,8 +119,8 @@ export interface UseHostQueryWithResponseMapOptions<
    * almost every method that identity is the right one: what you asked for is
    * what identifies the answer. One use is a REVISION THE CLIENT ALREADY
    * HOLDS, which says nothing about which resource is being read and everything
-   * about how much of it needs to come back. The revision-gated record lists
-   * (`epic.listChatRecords@1.3`, `epic.listTuiAgents@1.3`) send their last
+   * about how much of it needs to come back. The revision-gated record list
+   * (`epic.listChatRecords@1.3`) sends its last
    * answer's list stamp this way: putting it in `params` would mint a new cache
    * entry on every poll tick, so the 20s cadence would refetch from scratch
    * forever and the gating would never fire. A stamp frozen into the key at

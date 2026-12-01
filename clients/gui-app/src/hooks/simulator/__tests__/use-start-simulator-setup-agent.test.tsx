@@ -7,7 +7,6 @@ import { browserTabId } from "@/lib/browser-tab-identity";
 import { setMobileApp } from "@/lib/mobile-app";
 import { simulatorSetupPromptContent } from "@/lib/simulator-view/simulator-setup-agent";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
-import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   composerSurfaceKey,
@@ -70,7 +69,6 @@ afterEach(() => {
   setMobileApp(false);
   useSelectionAuthorityStore.getState().reset();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
-  useSettingsStore.setState({ composerMode: "chat" });
 });
 
 describe("useStartSimulatorSetupAgent", () => {
@@ -113,7 +111,6 @@ describe("useStartSimulatorSetupAgent", () => {
         }),
       );
       expect(created?.namedHostId).toBe(HOST);
-      expect(created?.composerMode).toBe("chat");
       expect(drafts.find((draft) => draft.id === existing)?.content).toEqual(
         before,
       );
@@ -132,16 +129,6 @@ describe("useStartSimulatorSetupAgent", () => {
       .drafts.map((draft) => draft.namedHostId);
     expect(bound.sort()).toEqual([HOST, "host-2"]);
     expect(composerPin()).toBeUndefined();
-  });
-
-  it("opens a chat draft even when the person's last-used mode is the terminal agent", () => {
-    useSettingsStore.setState({ composerMode: "terminal" });
-    attach([ready(HOST)]);
-    const { result } = renderHook(() => useStartSimulatorSetupAgent(HOST));
-    act(() => result.current.start(INPUT));
-    expect(
-      useLandingDraftStore.getState().drafts.map((draft) => draft.composerMode),
-    ).toEqual(["chat"]);
   });
 
   it("refuses a host whose lease is dead or missing: no pin, no draft, no navigation", () => {

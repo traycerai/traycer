@@ -18,7 +18,6 @@ import {
 import { TerminalSessionRegistry } from "@/stores/terminals/terminal-session-registry";
 import type {
   ListTerminalsResponseV23,
-  TerminalSessionKind,
   TerminalScope,
 } from "@traycer/protocol/host/terminal/unary-schemas";
 import type { TerminalSubscribeViewer } from "@traycer/protocol/host/terminal/subscribe";
@@ -69,7 +68,7 @@ export interface UseTerminalSessionHandleArgs {
   readonly sessionId: string;
   /**
    * Per-tab instance id this handle is registered under. Keying by
-   * `instanceId` (not `sessionId`) lets two tab instances of the same PTY/TUI
+   * `instanceId` (not `sessionId`) lets two tab instances of the same
    * session each hold their own handle + stream client subscribing to the
    * shared `sessionId`.
    */
@@ -77,7 +76,6 @@ export interface UseTerminalSessionHandleArgs {
   readonly cols: number;
   readonly rows: number;
   readonly reattachMode: TerminalReattachMode;
-  readonly kind: TerminalSessionKind;
   /** Set false until the host-side session is known to exist (post-create or post-list-hit). */
   readonly enabled: boolean;
   /**
@@ -98,8 +96,8 @@ export function useTerminalSessionHandle(
   const requestContextUserId = useRequestContextUserId(globalClient);
   // Terminal is a DURABLE per-tab stream: its `WsStreamClient` is OWNED by the
   // session store for the session's warm lifetime (live sessions are kept warm
-  // across tile unmount - agents indefinitely, plain terminals for the
-  // release-linger window), NOT by this tile - so closing then reopening
+  // across tile unmount for the release-linger window), NOT by this tile -
+  // so closing then reopening
   // the tab no longer hands the revived warm session a socket the unmounting
   // tile already closed. The opener wires the shared "durable stream = auth +
   // wake" recovery; the returned handle's `close()` tears it down on dispose.
@@ -206,7 +204,7 @@ export function useTerminalSessionHandle(
         return streamClientFactoryOverride(streamArgs);
       }
       // The session OWNS this transport (built here, torn down by `close()`), so
-      // it survives tile unmount for warm terminal-agent sessions instead of
+      // it survives tile unmount while the session is warm instead of
       // being closed with the tile. `openOwnedDurableStreamClient` composes the
       // close and closes the half-built transport if `new TerminalStreamClient`
       // (it subscribes on the socket) throws synchronously, so no socket or wake
@@ -246,7 +244,6 @@ export function useTerminalSessionHandle(
           cols: creationConfig.cols,
           rows: creationConfig.rows,
           reattachMode: creationConfig.reattachMode,
-          kind: args.kind,
           viewer: creationConfig.viewer,
           streamClientFactory: factory,
         });
@@ -271,7 +268,6 @@ export function useTerminalSessionHandle(
     scope,
     args.sessionId,
     args.instanceId,
-    args.kind,
     transportKey,
     ownerIdentityKey,
     openTransport,

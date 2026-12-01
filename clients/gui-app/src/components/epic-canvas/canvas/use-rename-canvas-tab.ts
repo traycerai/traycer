@@ -2,7 +2,6 @@ import { useCallback } from "react";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicRenameChat } from "@/hooks/epic/use-epic-chat-mutations";
-import { useEpicRenameTuiAgent } from "@/hooks/epic/use-epic-tui-agent-mutations";
 import { useEpicRenameArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import { resolveChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
@@ -13,14 +12,11 @@ import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutati
 // Shared across panes editing the same host-bound agent; cleared on settlement.
 const snapshotRenames = new Map<string, symbol>();
 
-function matchesProjectedAgentHost(
+function matchesProjectedChatHost(
   state: OpenEpicState,
   tab: EpicCanvasTileRef,
 ): boolean {
-  const projectedHostId =
-    (tab.type === "chat"
-      ? state.chats.byId[tab.id]?.hostId
-      : state.tuiAgents.byId[tab.id]?.hostId) ?? tab.hostId;
+  const projectedHostId = state.chats.byId[tab.id]?.hostId ?? tab.hostId;
   return projectedHostId === tab.hostId;
 }
 
@@ -38,9 +34,8 @@ function matchesProjectedAgentHost(
  *
  * The overlay replaced a `renameArtifact` doc write here. That write assumed
  * every renameable node lives in the epic Y.Doc, which stopped being true when
- * chats moved off YJS and the terminal-agent doc entries were evicted - it
- * resolved the id through three doc maps and returned false when all three
- * missed, which is precisely a registry-backed row.
+ * chats moved off YJS - it resolved the id through the doc maps and returned
+ * false when they all missed, which is precisely a registry-backed row.
  *
  * Plain terminals never reach this handler: they are host sessions (not
  * Y.Doc artifacts) whose titles live on the host, so `TabItem` routes their
@@ -58,7 +53,6 @@ export function useRenameCanvasTab(
   const epicHandle = useOpenEpicHandle();
   const renameArtifactInTab = useEpicCanvasStore((s) => s.renameArtifactInTab);
   const renameChat = useEpicRenameChat();
-  const renameTerminalAgent = useEpicRenameTuiAgent();
   // `null`, same reason as the mobile twin: the tab this commits for is an
   // argument to the returned callback, and no caller reads `isPending`.
   const renameArtifact = useEpicRenameArtifact(null, true);
@@ -75,35 +69,7 @@ export function useRenameCanvasTab(
       if (trimmed.length === 0) return;
       if (tab.type === "terminal") return;
       const id = tab.id;
-      // A same-id clone on another host must not receive this rename overlay.
-      const matchesProjection = matchesProjectedAgentHost(
-        epicHandle.store.getState(),
-        tab,
-      );
-      // DOC-RESIDENT terminal agents keep the direct doc write: an agent
-      // whose title still lives in the epic Y.Doc (bound to an un-upgraded
-      // peer host) has no registry row on the serving host, so
-      // `epic.renameTuiAgent` refuses it (`E_AGENT_NOT_LOCAL`) and the
-      // overlay would only ever roll back. Same union-carried `docResident`
-      // routing fact the reparent commit reads (`isDocOnlyTerminalAgent`),
-      // absent-from-union included. The doc write is synchronous authority -
-      // no stamp to retire - and the snapshot follows the write's own
-      // success.
-      if (tab.type === "terminal-agent" && matchesProjection) {
-        const agents = epicHandle.store.getState().tuiAgents.byId;
-        if (!Object.hasOwn(agents, id) || agents[id].docResident) {
-          // AWAITED: the replica is on the worker thread now, so the doc
-          // write's verdict is a round trip rather than a return value. Still
-          // "synchronous authority" in the sense that matters - there is no
-          // stamp to retire and the snapshot follows the write's own success -
-          // just no longer synchronous in time.
-          if (await epicHandle.store.getState().renameArtifact(id, trimmed)) {
-            renameArtifactInTab(viewTabId, id, trimmed, null);
-          }
-          return;
-        }
-      }
-      if (tab.type !== "chat" && tab.type !== "terminal-agent") {
+      if (tab.type !== "chat") {
         settleDetachedEpicMutation(
           renameArtifact
             .mutateAsync({ epicId, artifactId: id, title: trimmed })
@@ -153,6 +119,11 @@ export function useRenameCanvasTab(
         );
         return;
       }
+      // A same-id clone on another host must not receive this rename overlay.
+      const matchesProjection = matchesProjectedChatHost(
+        epicHandle.store.getState(),
+        tab,
+      );
       // Last line for a chat the host's chat store cannot address. A tab
       // title is renamed by inline edit rather than by a menu entry, so
       // there is no affordance to disable here; the sidebar and switcher
@@ -166,7 +137,7 @@ export function useRenameCanvasTab(
         matchesProjection &&
         resolveChatWriteRoute({
           chatsById: epicHandle.store.getState().chats.byId,
-          isChatRow: tab.type === "chat",
+          isChatRow: true,
           nodeId: id,
           sessionHostId: getEpicSessionHandleHostId(epicHandle),
         }) === "unavailable"
@@ -175,8 +146,7 @@ export function useRenameCanvasTab(
       }
       // The optimistic overlay, NOT the doc write this used to do. The doc
       // write covered artifacts and doc-backed chats and silently no-opped for
-      // every registry-backed row, which post chats-off-YJS is most of the
-      // agent family - so a tab rename of one of those had no local feedback
+      // every registry-backed row, which post chats-off-YJS is most chats - so a tab rename of one of those had no local feedback
       // at all and merely looked slow.
       // AWAITED: the overlay stamp is minted by the worker's queue now, so the
       // id comes back over the bridge. Everything below reads `requestId`, so
@@ -255,35 +225,19 @@ export function useRenameCanvasTab(
       // or from `failed` itself - `retirePendingMutation` or
       // `isLatestRenameStamp` rejecting after the RPC already succeeded -
       // rejects the promise `.then` returns, which nothing above consumes.
-      if (tab.type === "chat") {
-        settleDetachedEpicMutation(
-          renameChat
-            .mutateAsync({
-              epicId,
-              chatId: id,
-              title: trimmed,
-              hostId: tab.hostId,
-            })
-            .then(landed, failed)
-            .finally(clearSnapshotRename),
-          "canvas tab",
-          "chat rename settlement",
-        );
-      } else {
-        settleDetachedEpicMutation(
-          renameTerminalAgent
-            .mutateAsync({
-              epicId,
-              tuiAgentId: id,
-              title: trimmed,
-              hostId: tab.hostId,
-            })
-            .then(landed, failed)
-            .finally(clearSnapshotRename),
-          "canvas tab",
-          "terminal-agent rename settlement",
-        );
-      }
+      settleDetachedEpicMutation(
+        renameChat
+          .mutateAsync({
+            epicId,
+            chatId: id,
+            title: trimmed,
+            hostId: tab.hostId,
+          })
+          .then(landed, failed)
+          .finally(clearSnapshotRename),
+        "canvas tab",
+        "chat rename settlement",
+      );
     },
     [
       epicHandle,
@@ -291,7 +245,6 @@ export function useRenameCanvasTab(
       renameArtifact,
       renameArtifactInTab,
       renameChat,
-      renameTerminalAgent,
       viewTabId,
     ],
   );
@@ -303,7 +256,7 @@ export function useRenameCanvasTab(
   //
   // Explicit is not the same as SAFE, which is what `settleDetachedEpicMutation`
   // adds: `commit` rejects for a worker handler fault or a malformed bridge
-  // response on the `beginRenameMutation` and doc-backed terminal arms, and
+  // response on the `beginRenameMutation` arm, and
   // `TabGroupView` calls this callback synchronously, so that rejection has
   // nowhere to go but the unhandled channel unless something terminates it.
   return useCallback(

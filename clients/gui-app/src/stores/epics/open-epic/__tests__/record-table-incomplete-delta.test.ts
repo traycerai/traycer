@@ -20,22 +20,10 @@
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
-import type {
-  TuiAgentRecordSummaryV11,
-  TuiAgentRecordSummaryV13,
-} from "@traycer/protocol/host/epic/tui-agent-records";
-import type {
-  AgentSessionLastExit,
-  AgentSessionState,
-} from "@traycer/protocol/host/agent-session-state";
 import {
   createChatRecordTable,
   type ChatRecordTable,
 } from "../runtime/chat-record-table";
-import {
-  createTuiAgentRecordTable,
-  type TuiAgentRecordTable,
-} from "../runtime/tui-agent-record-table";
 
 const EPIC_ID = "epic-incomplete-delta";
 const VIEWER_ID = "viewer-1";
@@ -72,62 +60,13 @@ function chatStreamRow(overrides: Partial<ChatRecordSummaryV17>) {
   return rest;
 }
 
-type TuiRowOverrides = Partial<
-  TuiAgentRecordSummaryV11 & {
-    readonly sessionState: AgentSessionState | null;
-    readonly lastExit: AgentSessionLastExit | null;
-  }
->;
-
-function tuiRow(overrides: TuiRowOverrides): TuiAgentRecordSummaryV13 {
-  const base: TuiAgentRecordSummaryV11 = {
-    tuiAgentId: "a1",
-    ownerUserId: VIEWER_ID,
-    hostId: HOST_ID,
-    harnessId: "claude",
-    harnessSessionId: null,
-    parentId: null,
-    title: "",
-    isTitleEditedByUser: false,
-    createdAt: 1,
-    updatedAt: 2,
-    archived: false,
-    archivedAt: null,
-    workspaceFolders: [],
-    workspaceMode: null,
-    model: null,
-    reasoningEffort: null,
-    agentMode: "regular",
-    profileId: null,
-    terminalAgentArgs: null,
-    terminalShellCommand: null,
-    terminalShellArgs: null,
-    revision: 1,
-    docResident: false,
-    ...overrides,
-  };
-  const wire = {
-    ...base,
-    sessionState: overrides.sessionState ?? null,
-    lastExit: overrides.lastExit ?? null,
-  };
-  return base.docResident
-    ? { ...wire, origin: "doc" as const }
-    : { ...wire, origin: "registry" as const };
-}
-
 let chatTable: ChatRecordTable;
-let tuiTable: TuiAgentRecordTable;
 
 beforeEach(() => {
   chatTable = createChatRecordTable({
     getCurrentUserId: () => VIEWER_ID,
     onBeforePublish: () => undefined,
     now: () => 0,
-  });
-  tuiTable = createTuiAgentRecordTable({
-    getCurrentUserId: () => VIEWER_ID,
-    onBeforePublish: () => undefined,
   });
 });
 
@@ -198,49 +137,5 @@ describe("D1 - a chat delta that introduces a row with no home", () => {
       record: chatStreamRow({ chatId: "c-new", revision: 10, title: "x" }),
     });
     expect(chatTable.deltaIncompleteSeq()).toBe(1);
-  });
-});
-
-describe("D3 - the equal-revision facet repair a snapshot answer needs", () => {
-  it("fills in lastExit alone, for an agent already known to be sleeping", () => {
-    tuiTable.applyRecords(
-      [tuiRow({ tuiAgentId: "a1", revision: 9, sessionState: "sleeping" })],
-      null,
-    );
-    tuiTable.applyRecords(
-      [
-        tuiRow({
-          tuiAgentId: "a1",
-          revision: 9,
-          sessionState: "sleeping",
-          lastExit: "reaped",
-        }),
-      ],
-      tuiTable.ingestSeq(),
-    );
-    expect(tuiTable.current().byId.a1.lastExit).toBe("reaped");
-  });
-
-  it("does not let a facet-stating answer blank a facet already held", () => {
-    // The no-loss half. At equal revision the two are reads of one row and
-    // should agree; refusing is cheaper than reasoning about what it means
-    // when they do not.
-    tuiTable.applyRecords(
-      [
-        tuiRow({
-          tuiAgentId: "a1",
-          revision: 9,
-          sessionState: "sleeping",
-          lastExit: "reaped",
-        }),
-      ],
-      null,
-    );
-    tuiTable.applyRecords(
-      [tuiRow({ tuiAgentId: "a1", revision: 9, sessionState: null })],
-      tuiTable.ingestSeq(),
-    );
-    expect(tuiTable.current().byId.a1.sessionState).toBe("sleeping");
-    expect(tuiTable.current().byId.a1.lastExit).toBe("reaped");
   });
 });

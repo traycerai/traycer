@@ -33,12 +33,6 @@ import {
 import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-store";
-import { useSettingsStore } from "@/stores/settings/settings-store";
-import {
-  DEFAULT_COMPOSER_MODE,
-  isComposerMode,
-  type ComposerMode,
-} from "@/components/home/data/landing-options";
 import type {
   DesktopJsonValue,
   DesktopPerWindowLandingDraft,
@@ -119,7 +113,6 @@ export interface LandingDraftTab {
   /** Bumped on every content/selection edit; drives LRU eviction. */
   readonly lastTouchedAt: number;
   readonly settings: ChatRunSettings | null;
-  readonly composerMode: ComposerMode;
   readonly workspace: LandingDraftWorkspaceSnapshot;
   readonly adoption: LandingDraftAdoption;
   readonly hostRevision: number;
@@ -214,7 +207,6 @@ export interface InstallLandingDraftInput {
   readonly selection: DraftSelection | null;
   readonly lastTouchedAt: number;
   readonly settings: ChatRunSettings | null;
-  readonly composerMode: ComposerMode;
   readonly workspace: LandingDraftWorkspaceSnapshot;
   readonly closed: boolean;
   /**
@@ -343,8 +335,6 @@ interface LandingDraftStoreState {
   setDraftSettings: (id: string, settings: ChatRunSettings) => void;
   /** Local: nothing is published. */
   setDraftAccountFollowsDefault: (id: string, follows: boolean) => void;
-  /** Update the chat-vs-terminal starting point of a specific draft. */
-  setDraftComposerMode: (id: string, mode: ComposerMode) => void;
   /**
    * Records, under the signed-in account, or forgets where the draft's
    * given-back message was going. Not an edit: nothing is published, and the
@@ -498,7 +488,6 @@ function readProjectedDrafts(
         selection: parseLandingDraftSelection(draft.selection),
         lastTouchedAt: parseLandingDraftLastTouchedAt(draft.lastTouchedAt),
         settings: parseChatRunSettings(draft.settings),
-        composerMode: parseComposerMode(draft.composerMode),
         workspace: parseLandingDraftWorkspaceSnapshot(draft.workspace),
         ...mirrorFieldsFromExisting(draft.id),
         closed: draft.closed === true,
@@ -592,7 +581,6 @@ function parsePersistedLandingDrafts(
           selection: parseLandingDraftSelection(raw.selection),
           lastTouchedAt: parseLandingDraftLastTouchedAt(raw.lastTouchedAt),
           settings: parseChatRunSettings(raw.settings),
-          composerMode: parsePersistedComposerMode(raw.composerMode),
           workspace: parseLandingDraftWorkspaceSnapshot(raw.workspace),
           ...parseLandingMirrorFields(raw),
           closed: raw.closed === true,
@@ -621,16 +609,6 @@ function parsePersistedActiveDraftId(
   return drafts.some((draft) => draft.id === value && !draft.closed)
     ? value
     : null;
-}
-
-// Rehydration-safe composer-mode parse. Unlike `parseComposerMode` (which seeds
-// a missing value from the live settings store), this stays self-contained: the
-// persist `merge` runs during synchronous module-init rehydration, so it must
-// not reach into another store, and falls back to the static default.
-function parsePersistedComposerMode(value: unknown): ComposerMode {
-  return typeof value === "string" && isComposerMode(value)
-    ? value
-    : DEFAULT_COMPOSER_MODE;
 }
 
 /**
@@ -789,8 +767,6 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
                 .getState()
                 .getGlobalRunSettings(hostId),
           ),
-          // Seed from the global last-used mode; the draft owns it from here.
-          composerMode: useSettingsStore.getState().composerMode,
           workspace: readLandingDraftWorkspaceSnapshotForHost(hostId),
           ...freshLandingMirrorState(),
           accountFollowsDefault: settings === null,
@@ -844,7 +820,6 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           selection: source.selection,
           lastTouchedAt: Date.now(),
           settings: copyChatRunSettings(source.settings),
-          composerMode: source.composerMode,
           workspace: source.workspace,
           ...freshLandingMirrorState(),
           // A fresh row with content is dirty by definition: the mirror
@@ -880,7 +855,6 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           selection: input.selection,
           lastTouchedAt: input.lastTouchedAt,
           settings: copyChatRunSettings(input.settings),
-          composerMode: input.composerMode,
           workspace: input.workspace,
           ...freshLandingMirrorState(),
           // A fresh row with content is dirty by definition: the mirror
@@ -1123,19 +1097,6 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         notifyDraftLocalEdit(id);
       },
 
-      setDraftComposerMode: (id, mode) => {
-        const draft = get().drafts.find((d) => d.id === id);
-        if (!draft || draft.composerMode === mode) return;
-        set((state) => ({
-          drafts: state.drafts.map((d) =>
-            d.id === id
-              ? { ...d, composerMode: mode, generation: d.generation + 1 }
-              : d,
-          ),
-        }));
-        notifyDraftLocalEdit(id);
-      },
-
       setDraftAccountFollowsDefault: (id, follows) => {
         const draft = get().drafts.find((d) => d.id === id);
         if (draft === undefined || draft.accountFollowsDefault === follows) {
@@ -1364,7 +1325,6 @@ function areLandingDraftsEqual(
     if (!sameDraftSelection(left[index].selection, right[index].selection)) {
       return false;
     }
-    if (left[index].composerMode !== right[index].composerMode) return false;
     if (
       !sameNullableChatRunSettings(left[index].settings, right[index].settings)
     ) {
@@ -1459,7 +1419,6 @@ function projectLandingDraftForDesktop(
         : { from: stripped.selection.from, to: stripped.selection.to },
     lastTouchedAt: draft.lastTouchedAt,
     settings: chatRunSettingsToDesktopValue(draft.settings),
-    composerMode: draft.composerMode,
     workspace: landingDraftWorkspaceToDesktopValue(draft.workspace),
     closed: draft.closed,
     ...(draft.returnedSandbox === null
@@ -1503,15 +1462,6 @@ function toDesktopJsonValue(value: unknown): DesktopJsonValue {
     return out;
   }
   return null;
-}
-
-function parseComposerMode(value: unknown): ComposerMode {
-  if (typeof value === "string" && isComposerMode(value)) return value;
-  // Drafts persisted before `composerMode` existed (or carrying an unknown
-  // value) adopt the user's global last-used mode - the same seed a fresh
-  // draft gets in `createDraft`. The settings store hydrates synchronously
-  // from localStorage, so it is readable by the time drafts are restored.
-  return useSettingsStore.getState().composerMode;
 }
 
 function parseNamedHostId(value: unknown): string | null {
@@ -2315,7 +2265,6 @@ export function applyLandingHostDocument(
     selection: document.portable.selection,
     lastTouchedAt: document.lastTouchedAt,
     settings: echoedRunSettings(document.portable.runSettings, existing),
-    composerMode: document.portable.composerMode,
     workspace:
       document.workspace === null
         ? emptyLandingDraftWorkspaceSnapshot()

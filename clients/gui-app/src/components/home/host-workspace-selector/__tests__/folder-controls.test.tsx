@@ -890,9 +890,6 @@ describe("WorkspaceFolderRows", () => {
               addFolderPending={false}
               addFolderDisabled={false}
               addFolderDisabledReason={null}
-              onUpdate={null}
-              updateEnabled={false}
-              updatePending={false}
               discardDisabled={false}
               onEditEnvironment={NOOP}
               environmentDisabledReason={null}
@@ -956,9 +953,6 @@ describe("WorkspaceFolderRows", () => {
           addFolderPending={false}
           addFolderDisabled={false}
           addFolderDisabledReason={null}
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
           discardDisabled={false}
           onEditEnvironment={NOOP}
           environmentDisabledReason={null}
@@ -1011,9 +1005,6 @@ describe("WorkspaceFolderRows", () => {
           addFolderPending={false}
           addFolderDisabled={false}
           addFolderDisabledReason={null}
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
           discardDisabled={false}
           onEditEnvironment={NOOP}
           environmentDisabledReason={null}
@@ -1069,9 +1060,6 @@ describe("WorkspaceFolderRows", () => {
           addFolderPending={false}
           addFolderDisabled={false}
           addFolderDisabledReason={null}
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
           discardDisabled={false}
           onEditEnvironment={NOOP}
           environmentDisabledReason={null}
@@ -1101,9 +1089,6 @@ describe("WorkspaceFolderRows", () => {
           addFolderPending={false}
           addFolderDisabled={false}
           addFolderDisabledReason={null}
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
           discardDisabled={false}
           onEditEnvironment={NOOP}
           environmentDisabledReason={null}
@@ -1128,9 +1113,6 @@ describe("WorkspaceFolderRows", () => {
           addFolderPending={false}
           addFolderDisabled={false}
           addFolderDisabledReason={null}
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
           discardDisabled={false}
           onEditEnvironment={NOOP}
           environmentDisabledReason={null}
@@ -1152,97 +1134,6 @@ describe("WorkspaceFolderRows", () => {
     expect(screen.queryByTestId("folder-remove")).toBeNull();
   });
 
-  it("hides the Update button on surfaces with no live PTY to resume", () => {
-    render(
-      <TooltipProvider>
-        <WorkspaceFolderRows
-          recentWorkspaces={null}
-          moveToRecent={false}
-          items={[item({})]}
-          trailingSlot={null}
-          onAddFolder={NOOP_ADD}
-          addFolderPending={false}
-          addFolderDisabled={false}
-          addFolderDisabledReason={null}
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
-          discardDisabled={false}
-          onEditEnvironment={NOOP}
-          environmentDisabledReason={null}
-          readOnly={false}
-          bindingResolved
-        />
-      </TooltipProvider>,
-    );
-    expect(screen.getByTestId("folder-add")).toBeTruthy();
-    expect(screen.queryByTestId("folder-update")).toBeNull();
-  });
-
-  it("renders the Update button disabled with nothing staged and ignores clicks", () => {
-    let updates = 0;
-    render(
-      <TooltipProvider>
-        <WorkspaceFolderRows
-          recentWorkspaces={null}
-          moveToRecent={false}
-          items={[item({})]}
-          trailingSlot={null}
-          onAddFolder={NOOP_ADD}
-          addFolderPending={false}
-          addFolderDisabled={false}
-          addFolderDisabledReason={null}
-          onUpdate={() => {
-            updates += 1;
-          }}
-          updateEnabled={false}
-          updatePending={false}
-          discardDisabled={false}
-          onEditEnvironment={NOOP}
-          environmentDisabledReason={null}
-          readOnly={false}
-          bindingResolved
-        />
-      </TooltipProvider>,
-    );
-    const update = screen.getByTestId("folder-update");
-    expect(update.hasAttribute("disabled")).toBe(true);
-    fireEvent.click(update);
-    expect(updates).toBe(0);
-  });
-
-  it("enables Update once changes are staged and applies them on click", () => {
-    let updates = 0;
-    render(
-      <TooltipProvider>
-        <WorkspaceFolderRows
-          recentWorkspaces={null}
-          moveToRecent={false}
-          items={[item({})]}
-          trailingSlot={null}
-          onAddFolder={NOOP_ADD}
-          addFolderPending={false}
-          addFolderDisabled={false}
-          addFolderDisabledReason={null}
-          onUpdate={() => {
-            updates += 1;
-          }}
-          updateEnabled
-          updatePending={false}
-          discardDisabled={false}
-          onEditEnvironment={NOOP}
-          environmentDisabledReason={null}
-          readOnly={false}
-          bindingResolved
-        />
-      </TooltipProvider>,
-    );
-    const update = screen.getByTestId("folder-update");
-    expect(update.hasAttribute("disabled")).toBe(false);
-    fireEvent.click(update);
-    expect(updates).toBe(1);
-  });
-
   it("does not activate Discard via Enter while a captured run is pending", async () => {
     const onDiscardStaged = vi.fn();
     const view = (discardDisabled: boolean) => (
@@ -1256,9 +1147,6 @@ describe("WorkspaceFolderRows", () => {
           addFolderPending={false}
           addFolderDisabled={false}
           addFolderDisabledReason={null}
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
           onDiscardStaged={onDiscardStaged}
           discardDisabled={discardDisabled}
           draftPending
@@ -1566,9 +1454,6 @@ describe("WorkspaceFolderSummaryControl", () => {
           addFolderDisabled={false}
           addFolderDisabledReason={null}
           onAddFolder={NOOP_ADD}
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
           onDiscardStaged={null}
           discardDisabled={false}
           onEditEnvironment={NOOP}
@@ -1628,9 +1513,6 @@ describe("WorkspaceFolderSummaryControl", () => {
           addFolderDisabled={false}
           addFolderDisabledReason={null}
           onAddFolder={NOOP_ADD}
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
           onDiscardStaged={null}
           discardDisabled={false}
           onEditEnvironment={NOOP}
@@ -1663,9 +1545,6 @@ describe("WorkspaceFolderSummaryControl", () => {
           addFolderDisabled={false}
           addFolderDisabledReason={null}
           onAddFolder={NOOP_ADD}
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
           onDiscardStaged={null}
           discardDisabled={false}
           onEditEnvironment={NOOP}
@@ -1748,9 +1627,6 @@ describe("WorkspaceFolderSummaryControl", () => {
           addFolderDisabled={false}
           addFolderDisabledReason={null}
           onAddFolder={NOOP_ADD}
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
           onDiscardStaged={null}
           discardDisabled={false}
           onEditEnvironment={NOOP}
@@ -1791,9 +1667,6 @@ describe("WorkspaceFolderSummaryControl", () => {
           addFolderDisabled={false}
           addFolderDisabledReason={null}
           onAddFolder={NOOP_ADD}
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
           onDiscardStaged={null}
           discardDisabled={false}
           onEditEnvironment={NOOP}
@@ -1828,9 +1701,6 @@ describe("WorkspaceFolderSummaryControl", () => {
           addFolderDisabled={false}
           addFolderDisabledReason={null}
           onAddFolder={NOOP_ADD}
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
           onDiscardStaged={null}
           discardDisabled={false}
           onEditEnvironment={NOOP}
@@ -1881,9 +1751,6 @@ describe("WorkspaceFolderSummaryControl", () => {
             added += 1;
             return Promise.resolve(true);
           }}
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
           onDiscardStaged={null}
           discardDisabled={false}
           onEditEnvironment={NOOP}
@@ -1914,9 +1781,6 @@ describe("WorkspaceFolderSummaryControl", () => {
           addFolderDisabled={false}
           addFolderDisabledReason={null}
           onAddFolder={NOOP_ADD}
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
           onDiscardStaged={null}
           discardDisabled={false}
           onEditEnvironment={NOOP}
@@ -1947,9 +1811,6 @@ describe("WorkspaceFolderSummaryControl", () => {
           addFolderDisabled
           addFolderDisabledReason="Wait for the current task to finish."
           onAddFolder={NOOP_ADD}
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
           onDiscardStaged={null}
           discardDisabled={false}
           onEditEnvironment={NOOP}
@@ -1988,9 +1849,6 @@ describe("WorkspaceFolderSummaryControl", () => {
           addFolderDisabled={false}
           addFolderDisabledReason={null}
           onAddFolder={NOOP_ADD}
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
           onDiscardStaged={null}
           discardDisabled={false}
           onEditEnvironment={NOOP}
@@ -2023,9 +1881,6 @@ describe("WorkspaceFolderSummaryControl", () => {
           addFolderDisabled={false}
           addFolderDisabledReason={null}
           onAddFolder={addFolder}
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
           onDiscardStaged={null}
           discardDisabled={false}
           onEditEnvironment={NOOP}
@@ -2053,9 +1908,6 @@ describe("WorkspaceFolderSummaryControl", () => {
           addFolderDisabled={false}
           addFolderDisabledReason={null}
           onAddFolder={addFolder}
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
           onDiscardStaged={null}
           discardDisabled={false}
           onEditEnvironment={NOOP}
@@ -2073,7 +1925,6 @@ describe("WorkspaceFolderSummaryControl", () => {
     expect(screen.getByTestId("workspace-rows-popover").className).toContain(
       "w-[min(92vw,42rem)]",
     );
-    expect(screen.queryByTestId("folder-update")).toBeNull();
   });
 
   it("closes the pending rows popover when a direct empty-state add rejects", async () => {
@@ -2091,9 +1942,6 @@ describe("WorkspaceFolderSummaryControl", () => {
           addFolderDisabled={false}
           addFolderDisabledReason={null}
           onAddFolder={addFolder}
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
           onDiscardStaged={null}
           discardDisabled={false}
           onEditEnvironment={NOOP}
@@ -2121,9 +1969,6 @@ describe("WorkspaceFolderSummaryControl", () => {
           addFolderDisabled={false}
           addFolderDisabledReason={null}
           onAddFolder={addFolder}
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
           onDiscardStaged={null}
           discardDisabled={false}
           onEditEnvironment={NOOP}

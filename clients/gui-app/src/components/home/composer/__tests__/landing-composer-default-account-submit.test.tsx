@@ -139,15 +139,6 @@ vi.mock(
     useEpicDiscardCreatedIfEmpty: () => vi.fn(() => Promise.resolve(false)),
   }),
 );
-vi.mock("@/hooks/agent/use-create-tui-agent", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/agent/use-create-tui-agent")
-  >()),
-  useCreateTuiAgentForClient: () => ({
-    create: vi.fn(() => Promise.resolve(null)),
-    isPending: false,
-  }),
-}));
 vi.mock(
   "@/hooks/harnesses/use-gui-harness-catalog",
   async (importOriginal) => ({

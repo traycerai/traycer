@@ -7,7 +7,6 @@
 import {
   FileCode,
   BookOpen,
-  Bot,
   ClipboardCheck,
   FileText,
   File,
@@ -27,20 +26,14 @@ import {
   type MarkdownArtifactKind,
   type EpicArtifactKind,
 } from "@traycer/protocol/common/registry";
-import type { TuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import type { ArtifactFileViewer } from "@/lib/files/artifact-file-viewer";
 
 const HEX_COLOR_PATTERN = /^#[0-9a-f]{6}$/i;
 
-export type EpicNodeKind =
-  | EpicArtifactKind
-  | "chat"
-  | "terminal-agent"
-  | "terminal";
+export type EpicNodeKind = EpicArtifactKind | "chat" | "terminal";
 
 export const EPIC_NODE_KINDS: ReadonlyArray<EpicNodeKind> = [
   "chat",
-  "terminal-agent",
   ...markdownArtifactKindSchema.options,
   "html",
   "canvas",
@@ -116,7 +109,6 @@ export interface EpicNodeData {
  */
 export const EPIC_NODE_ICONS: Readonly<Record<EpicNodeKind, LucideIcon>> = {
   chat: MessageSquare,
-  "terminal-agent": Bot,
   spec: FileText,
   ticket: Ticket,
   story: BookOpen,
@@ -146,7 +138,6 @@ export const FILE_ARTIFACT_VIEWER_ICONS: Readonly<
 
 export const EPIC_NODE_LABELS: Readonly<Record<EpicNodeKind, string>> = {
   chat: "Chat",
-  "terminal-agent": "Terminal Agent",
   spec: "Spec",
   ticket: "Ticket",
   story: "Story",
@@ -161,16 +152,13 @@ export const EPIC_NODE_LABELS: Readonly<Record<EpicNodeKind, string>> = {
  * Lower-case noun naming a node inside a sentence - destructive confirmations,
  * summaries, and similar prose.
  *
- * `chat` and `terminal-agent` both collapse to **agent**: Agent is the durable
- * entity the action operates on and Chat/Terminal are only the interfaces used
- * to reach it, so "Delete agent "Foo"?" is true for either. Interpolating the
- * raw node kind here previously leaked the hyphenated `terminal-agent` into
- * user-facing copy.
+ * `chat` collapses to **agent**: Agent is the durable entity the action
+ * operates on and Chat is only the interface used to reach it, so
+ * "Delete agent "Foo"?" is the truthful sentence.
  */
 export const EPIC_NODE_SENTENCE_NOUNS: Readonly<Record<EpicNodeKind, string>> =
   {
     chat: "agent",
-    "terminal-agent": "agent",
     spec: "spec",
     ticket: "ticket",
     story: "story",
@@ -185,7 +173,6 @@ export type EpicNodeIconColors = Readonly<Record<EpicNodeKind, string>>;
 
 export const DEFAULT_EPIC_NODE_ICON_COLORS: EpicNodeIconColors = {
   chat: "#38bdf8",
-  "terminal-agent": "#22d3ee",
   spec: "#fbbf24",
   ticket: "#a78bfa",
   story: "#34d399",
@@ -200,7 +187,6 @@ function createEpicNodeIconColors(
 ): EpicNodeIconColors {
   return {
     chat: getColor("chat"),
-    "terminal-agent": getColor("terminal-agent"),
     spec: getColor("spec"),
     ticket: getColor("ticket"),
     story: getColor("story"),
@@ -246,7 +232,6 @@ export const EPIC_NODE_PLACEHOLDER_TEXT: Readonly<
 
 export const DEFAULT_EPIC_NODE_NAMES: Readonly<Record<EpicNodeKind, string>> = {
   chat: "New chat",
-  "terminal-agent": "New terminal agent",
   spec: "New spec",
   ticket: "New ticket",
   story: "New story",
@@ -256,16 +241,6 @@ export const DEFAULT_EPIC_NODE_NAMES: Readonly<Record<EpicNodeKind, string>> = {
   file: "New file",
   terminal: "Terminal",
 };
-
-export const TUI_AGENT_HARNESS_LABELS: Readonly<Record<TuiHarnessId, string>> =
-  {
-    claude: "Claude Code",
-    codex: "Codex",
-    opencode: "OpenCode",
-    // Reserved schema value; current runtime catalogs and epic projection hide
-    // Cursor terminal agents until the TUI surface is supported.
-    cursor: "Cursor",
-  };
 
 /**
  * Flat node record - mirrors the shape that the backend will eventually

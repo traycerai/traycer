@@ -43,8 +43,7 @@ interface PickerLeaderScopeInput {
    *  action. */
   readonly activeProviderProfiles: ReadonlyArray<ProviderProfile>;
   /** Same admission override the dropdown renders rows with (`profile-
-   *  dropdown.tsx`'s `admissionByProfileId`) - `null` for every caller outside
-   *  the TUI continue-under-another-profile dialog. A disabled row must
+   *  dropdown.tsx`'s `admissionByProfileId`). A disabled row must
    *  refuse the digit dispatch the same way it refuses a click; without this
    *  the shortcut bypasses the exact admission gate the row itself enforces. */
   readonly activeProviderProfileAdmission: ReadonlyMap<

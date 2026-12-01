@@ -14,7 +14,6 @@ import { DndContext } from "@dnd-kit/core";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { CHAT_PENDING_MOVE_LINE } from "@/lib/chats/chat-pending-move-copy";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
-import type { TuiAgentRecordSummaryV13 } from "@traycer/protocol/host/epic/tui-agent-records";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
 import { CHAT_TREE_MESSAGE_HITS_NONE } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
@@ -42,7 +41,6 @@ import {
   mountedItems,
   applyPendingChatRecord,
   openChatSession,
-  renderChatTree,
   rootChats,
   type SeedChat,
 } from "./chat-tree-test-support";
@@ -179,37 +177,6 @@ function mountTree(chats: readonly SeedChat[]): void {
       </EpicSessionContext.Provider>
     </QueryClientProvider>,
   );
-}
-
-function terminalAgentRecord(tuiAgentId: string): TuiAgentRecordSummaryV13 {
-  return {
-    tuiAgentId,
-    ownerUserId: "user-1",
-    hostId: "host-a",
-    harnessId: "claude",
-    harnessSessionId: null,
-    parentId: null,
-    title: "Terminal agent",
-    isTitleEditedByUser: false,
-    createdAt: 1,
-    updatedAt: 2,
-    archived: false,
-    archivedAt: null,
-    workspaceFolders: [],
-    workspaceMode: null,
-    model: null,
-    reasoningEffort: null,
-    agentMode: "regular",
-    profileId: null,
-    terminalAgentArgs: null,
-    terminalShellCommand: null,
-    terminalShellArgs: null,
-    revision: 1,
-    docResident: false,
-    sessionState: null,
-    lastExit: null,
-    origin: "registry",
-  };
 }
 
 function itemByKey(rowKey: string): HTMLElement | null {
@@ -691,22 +658,6 @@ describe("a chat while it is moving into the chat record plane", () => {
     expect(screen.queryByRole("menu")).toBeNull();
     expect(row.tagName).toBe("BUTTON");
     expect(row.querySelectorAll("button")).toHaveLength(0);
-  });
-
-  it("keeps the pending chat row when a terminal-agent row has the same id", () => {
-    const opened = openChatSession(rootChats(1));
-    session = opened;
-    act(() => {
-      applyPendingChatRecord(opened, "c0");
-      opened.store
-        .getState()
-        .applyTuiAgentRecords([terminalAgentRecord("c0")], null);
-    });
-    renderChatTree(opened);
-
-    expect(opened.store.getState().tree.nodeById.c0.type).toBe("chat");
-    expect(screen.getByTestId("epic-sidebar-pending-move-c0")).toBeTruthy();
-    expect(screen.queryByTestId("epic-sidebar-item-c0")).toBeNull();
   });
 });
 

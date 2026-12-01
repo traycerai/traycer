@@ -1874,7 +1874,7 @@ describe("usePlainTerminalAuthority integration", () => {
               "late-agent": {
                 id: "terminal-1",
                 instanceId: "late-agent",
-                type: "terminal-agent",
+                type: "chat",
                 name: "Agent",
                 hostId: HOST_ID,
               },

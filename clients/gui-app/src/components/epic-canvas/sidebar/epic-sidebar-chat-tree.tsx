@@ -2,16 +2,12 @@ import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-res
 import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-sidebar-copy-id-menu-entry";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 /**
- * Chat/terminal-agent tree body for the sidebar. Renders the tree of chat nodes
+ * Chat tree body for the sidebar. Renders the tree of chat nodes
  * with expansion, rename, delete, and drag-drop behaviors.
  */
 import { useDraggable } from "@dnd-kit/core";
 import { AnimatePresence, m, useReducedMotion } from "motion/react";
 import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
-import type {
-  AgentSessionLastExit,
-  AgentSessionState,
-} from "@traycer/protocol/host/agent-session-state";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { v4 as uuidv4 } from "uuid";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
@@ -76,10 +72,6 @@ import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-cli
 import { useChatSharingInFlight } from "@/lib/chats/chat-sharing-inflight";
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import {
-  useEpicDeleteTuiAgent,
-  useEpicRenameTuiAgent,
-} from "@/hooks/epic/use-epic-tui-agent-mutations";
-import {
   EPIC_NODE_ICONS,
   EPIC_NODE_SENTENCE_NOUNS,
   type EpicNodeKind,
@@ -95,7 +87,6 @@ import { useCompactRelativeTime } from "@/lib/relative-time";
 import { NavigatorResourceHotspotChip } from "@/components/resources/resource-usage-chip";
 import type { ResourceOwnerKindWire } from "@traycer/protocol/host/resources/subscribe";
 import { ChatProgressIcon } from "@/components/chat/chat-progress-icon";
-import { TerminalAgentProgressIcon } from "@/components/chat/terminal-agent-progress-icon";
 import { ChatIndicatorHostScopes } from "@/components/notifications/chat-indicator-host-scopes";
 import { chatIndicatorHostScopes } from "@/lib/notifications/chat-indicator-scopes";
 import {
@@ -126,8 +117,6 @@ import type {
   EpicTreeNodeType,
   TreeSlice,
 } from "@/stores/epics/open-epic/types";
-import type { ProviderId } from "@/components/home/data/landing-options";
-import { ProfileBadgedHarnessIcon } from "@/components/providers/profile-badged-harness-icon";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { AgentDeleteConfirmDialog } from "@/components/epic-canvas/sidebar/agent-delete-confirm-dialog";
@@ -144,7 +133,6 @@ import { TreeChevronSpacer } from "@/components/ui/tree-chevron";
 import { NodeChevron } from "@/components/epic-canvas/sidebar/tree-node-chevron";
 import {
   CHAT_ARCHIVE_VISIBILITY,
-  CHAT_ORIGIN,
   isChatFilterActive,
   matchesChatOwnershipFilter,
   useAcknowledgedRootCreatePending,
@@ -180,7 +168,6 @@ import { useSidebarNodeRevealRequest } from "@/stores/epics/sidebar-node-reveal-
 import {
   useAncestorIds,
   useEpicAgentRoleClaims,
-  useEpicAgentSessionFacet,
   useEpicAgentActivityTiers,
   type AgentActivityTier,
   useEpicChatIds,
@@ -199,7 +186,6 @@ import {
   useEpicNodeOwnerKind,
   useEpicPermissionRole,
   useEpicTreeIndex,
-  useMaybeEpicTuiAgentHarnessId,
 } from "@/lib/epic-selectors";
 import { EpicSidebarCloudChatRow } from "@/components/epic-canvas/sidebar/epic-sidebar-cloud-chat-row";
 import {
@@ -275,7 +261,6 @@ import {
   ARCHIVED_ROW_CLASS,
   INDENT_PX,
   SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
-  anyMutationPending,
   chatRowClassName,
   useNodeIconDisplay,
   useTreeRowMotion,
@@ -320,7 +305,7 @@ import {
   type ChatDescendantStatusRollup,
 } from "./use-chat-archive-hidden-ids";
 import {
-  chatFilterEmptyStateDescription,
+  CHAT_FILTER_EMPTY_DESCRIPTION,
   chatSearchEmptyStateDescription,
   FILTERED_EMPTY_TITLE,
   useChatFilterMatchIds,
@@ -347,8 +332,6 @@ import {
   usePanelHeaderSearchQuery,
   usePanelHeaderSearchStore,
 } from "@/stores/epics/panel-header-search-store";
-import { resolveProfileAccentDot } from "@/components/worktree/worktree-owner-settings-model";
-import { harnessProfiles } from "@/components/worktree/worktree-owner-settings-profiles";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
 import type { ChatRecordHeadStamp } from "@traycer/protocol/host/epic/chat-records";
@@ -363,8 +346,6 @@ import { chatActivityIndicator } from "@/components/epic-canvas/renderers/chat-t
 import type { IndicatorRunningKind } from "@/components/notifications/notification-indicator-icon";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import {
   useChatTreeSurface,
   useRevealRowControls,
@@ -462,13 +443,12 @@ const CHAT_STATUS_RANKS: Record<ChatDescendantStatusKind, number> = {
 const EMPTY_CHAT_DESCENDANT_IDS: ReadonlyArray<string> = [];
 
 /**
- * Collects the chat / terminal-agent descendants of `nodeId` so a collapsed
+ * Collects the chat descendants of `nodeId` so a collapsed
  * parent can roll their statuses up without mounting the child rows. Mirrors
  * the artifact tree's `collectDescendantArtifactEntries`: filter-hidden
  * subtrees are skipped along with their children (the rollup must never point
  * at a row the user cannot reach by expanding) and the walk is cycle-guarded
- * via `visited`. Chats and terminal-agents are collected alike - both are
- * chat-scoped notification entities carrying an activity tier.
+ * via `visited`.
  */
 function collectDescendantChatIds(
   nodeId: string,
@@ -507,9 +487,7 @@ function collectDescendantChatIds(
  * there are none or none has a notable status. Each descendant is classified
  * once, under its own highest tier - the per-chat attention precedence goes
  * through the shared `attentionTone`, so failure > interview > approval lives
- * in exactly one place. Terminal-agent descendants are classified the same
- * way: their `agent.stopped` notifications are chat-scoped to the agent id,
- * so they carry real indicator entries alongside their activity tier. Only
+ * in exactly one place. Only
  * mounted inside `ChatRowLeadingIconWithNestedRollup` (rendered solely for
  * collapsed parents), so leaves and expanded rows carry none of these
  * subscriptions; the shallow-compared flat result lets Zustand bail re-renders
@@ -584,12 +562,9 @@ function usePanelRootIds(
     if (panelId === "artifacts") {
       return [];
     }
-    // Roots = chats/terminal-agents that have no parent in the rendered tree,
-    // read off the projector's `rootIds` so chats and terminal-agents
-    // interleave by the chosen sort key instead of grouping by type -
-    // consistent with how nested children render off `childrenByParent`.
-    // Iterating the record list instead would surface the projector's slice
-    // order (all chats, then all terminal-agents) and drop the sort. Child
+    // Roots = chats that have no parent in the rendered tree, read off the
+    // projector's `rootIds` so they follow the chosen sort key - consistent
+    // with how nested children render off `childrenByParent`. Child
     // agents (spawned via `agent.create`, which sets the new agent's
     // `parentId` to its sender) are nested through `useChildIds` off
     // `childrenByParent` and are absent from `rootIds`, so they correctly
@@ -629,19 +604,6 @@ function cloudRowMatchesArchiveVisibility(
   return visibility === CHAT_ARCHIVE_VISIBILITY.Archived
     ? chat.isArchived
     : !chat.isArchived;
-}
-
-/**
- * Whether a cloud row survives the origin filter.
- *
- * Every cloud row is a GUI chat - the cloud list carries chats, and a terminal
- * agent is not one - so a TUI-origin filter excludes all of them and any other
- * state includes all of them. It takes no row argument for that reason; the
- * signature stays row-shaped at the call site so a future origin that IS
- * expressible per row has an obvious place to go.
- */
-function cloudRowMatchesOriginFilter(filter: ChatFilter): boolean {
-  return filter.origin !== CHAT_ORIGIN.Tui;
 }
 
 function cloudRowMatchesOwnershipFilter(
@@ -934,9 +896,9 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
   );
   // The sidebar's own filters apply to cloud rows too. They were reaching only
   // the local tree, so an "Unarchived only" list still drew archived remote
-  // chats (and "Archived only" drew unarchived ones), and a TUI-origin filter
-  // left every cloud row in place - each row carries the fact the filter asks
-  // about, so showing it anyway is the list contradicting its own filter chips.
+  // chats (and "Archived only" drew unarchived ones) - each row carries the
+  // fact the filter asks about, so showing it anyway is the list contradicting
+  // its own filter chips.
   //
   // No attention-reveal exception, unlike the local side's `alwaysVisibleIds`:
   // that exists so a row whose activity THIS device tracks cannot be archived
@@ -948,10 +910,8 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
   const filterMatchingCloudChats = useMemo(
     () =>
       filterCloudChatsBySearch(
-        unfoldedCloudChats.filter(
-          (chat) =>
-            cloudRowMatchesOriginFilter(chatFilter) &&
-            cloudRowMatchesOwnershipFilter(chat, chatFilter),
+        unfoldedCloudChats.filter((chat) =>
+          cloudRowMatchesOwnershipFilter(chat, chatFilter),
         ),
         searchQuery,
       ),
@@ -1186,7 +1146,6 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
         expandedIds,
         tree: state.tree,
         treeFilter: CHATS_TREE_FILTER,
-        emitFilter: CHATS_TREE_FILTER,
         visibleIds,
         comparator,
         clock: sortClock,
@@ -1418,7 +1377,7 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
       <SidebarPanelEmptyState
         icon={MessagesSquare}
         title="No agents yet."
-        description="Add an agent and choose a Chat or Terminal interface."
+        description="Add an agent to start a conversation."
         action={null}
         testId="epic-chat-sidebar-empty"
       />
@@ -1459,7 +1418,7 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
       <SidebarPanelEmptyState
         icon={MessagesSquare}
         title={FILTERED_EMPTY_TITLE}
-        description={chatFilterEmptyStateDescription(chatFilter)}
+        description={CHAT_FILTER_EMPTY_DESCRIPTION}
         action={null}
         testId="epic-chat-sidebar-filter-empty"
       />
@@ -1802,9 +1761,7 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
   const epicHandle = useOpenEpicHandle();
 
   const deleteChat = useEpicDeleteChat();
-  const deleteTerminalAgent = useEpicDeleteTuiAgent();
   const renameChat = useEpicRenameChat();
-  const renameTerminalAgent = useEpicRenameTuiAgent();
   const renameArtifactInTab = useEpicCanvasStore((s) => s.renameArtifactInTab);
 
   // What this row's default delete dialog says about agents nested under it (they
@@ -1863,10 +1820,7 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
   // its input holds focus until a blur commits it, and the focused row stays
   // mounted.
   useVirtualRowPin(rowKey, confirmDeleteOpen);
-  const deletePending = anyMutationPending([
-    deleteChat.isPending,
-    deleteTerminalAgent.isPending,
-  ]);
+  const deletePending = deleteChat.isPending;
 
   const ownerHostId = useEpicNodeHostId(nodeId);
   const sessionHostId = useEpicSessionHostId();
@@ -1924,8 +1878,7 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
   // Own-host rows read the chat store's real activity timestamp. A row owned
   // elsewhere is a metadata replica, so its publication clock - the record
   // head first, then the matching cloud row - supplies the content clock
-  // instead. Terminal agents have no cloud content plane and keep their
-  // record timestamp.
+  // instead.
   const updatedAt = localTreeNodeLastActiveAt({
     isChat: artifactType === "chat",
     recordUpdatedAt,
@@ -1938,7 +1891,6 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
     epicId,
     nodeId,
     nodeName,
-    openableType,
     ownerHostId,
     ownerUserId,
     sessionHostId,
@@ -1999,8 +1951,7 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
     [nodeId, onToggleExpanded],
   );
 
-  // Chat rows only - the hook returns `"registry-rpc"` for every other kind,
-  // so a terminal agent or artifact in this same row component is untouched.
+  // Chat rows only - the hook returns `"registry-rpc"` for every other kind.
   // Read HERE rather than in the shell body because `startRename` needs it:
   // an unadopted chat's title must never become editable in the first place.
   const writeRoute = useChatWriteRoute(artifactType === "chat", nodeId);
@@ -2040,22 +1991,6 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
     // no-RPC-arm `else` retired the stamp and left the input open forever,
     // because the only `setIsRenaming(false)` lived in the success callback.
     setIsRenaming(false);
-    // DOC-RESIDENT terminal agents keep the direct doc write - see the same
-    // branch in `use-rename-canvas-tab.ts`: `epic.renameTuiAgent` refuses a
-    // row the serving host has no registry entry for (`E_AGENT_NOT_LOCAL`),
-    // so the overlay path would only ever roll back.
-    if (artifactType === "terminal-agent") {
-      const agents = epicHandle.store.getState().tuiAgents.byId;
-      if (!Object.hasOwn(agents, nodeId) || agents[nodeId].docResident) {
-        // AWAITED: the replica is on the worker thread, so the doc write's
-        // verdict is a round trip. A promise here is truthy, so the branch
-        // would be taken even for a write that failed.
-        if (await epicHandle.store.getState().renameArtifact(nodeId, trimmed)) {
-          renameArtifactInTab(tabId, nodeId, trimmed, null);
-        }
-        return;
-      }
-    }
     // The optimistic overlay, in place of the `renameArtifact` doc write this
     // used to do. That write no-opped for every registry-backed row — which
     // post chats-off-YJS is most of this tree — so these renames had no local
@@ -2103,19 +2038,6 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
         "sidebar tree",
         "chat rename settlement",
       );
-    } else if (artifactType === "terminal-agent") {
-      settleDetachedEpicMutation(
-        renameTerminalAgent
-          .mutateAsync({
-            epicId,
-            tuiAgentId: nodeId,
-            title: trimmed,
-            hostId: mutationHostId,
-          })
-          .then(landed, failed),
-        "sidebar tree",
-        "terminal-agent rename settlement",
-      );
     } else {
       // No RPC arm for this kind - nothing can ack it, so a lingering stamp
       // would never land; drop it outright. Detached because the retire is a
@@ -2135,7 +2057,6 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
     nodeId,
     renameArtifactInTab,
     renameChat,
-    renameTerminalAgent,
     renameValue,
     mutationHostId,
     setIsRenaming,
@@ -2167,20 +2088,13 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
   };
 
   const confirmDelete = () => {
-    if (artifactType !== "chat" && artifactType !== "terminal-agent") return;
-    const rollback = prepareAgentDelete(nodeId, artifactType);
-    const deletion =
-      artifactType === "chat"
-        ? deleteChat.mutateAsync({
-            epicId,
-            chatId: nodeId,
-            hostId: mutationHostId,
-          })
-        : deleteTerminalAgent.mutateAsync({
-            epicId,
-            tuiAgentId: nodeId,
-            hostId: mutationHostId,
-          });
+    if (artifactType !== "chat") return;
+    const rollback = prepareAgentDelete(nodeId);
+    const deletion = deleteChat.mutateAsync({
+      epicId,
+      chatId: nodeId,
+      hostId: mutationHostId,
+    });
     settleDetachedEpicMutation(
       deletion.then(({ deleted }) => {
         if (!deleted) rollback();
@@ -2566,38 +2480,13 @@ function SidebarRowCheckbox(props: {
   readonly onToggleSelection: (id: string) => void;
 }) {
   const { inputId, nodeId, nodeName, isSelected, onToggleSelection } = props;
-  // The checkbox is the only named control on a selection-mode row - its
-  // `aria-label` is what a screen reader announces, and the row `<label>`
-  // around it carries no name of its own. Without the state here the badge
-  // beside it is visible and unspoken, which is the same split the row
-  // button's own `aria-label` already has to close.
-  //
-  // Read here rather than passed in: the badge reads the same selector, so the
-  // two cannot disagree, and threading it would add a prop to a component
-  // whose call site is already at this file's complexity ceiling.
-  //
-  // `isArchived: false` deliberately, and it is not a lie by omission. That
-  // flag exists to stop the row BUTTON saying "archived, stopped" - one fact
-  // twice - and this name does not say "archived" at all, so there is nothing
-  // for `stopped` to repeat here. Suppressing it would drop the state from the
-  // one string this control announces.
-  const sessionFacet = useEpicAgentSessionFacet(nodeId);
-  const stateForAria = describeSessionStateForAria(
-    sessionFacet.sessionState,
-    false,
-    false,
-  );
   return (
     <span className="relative flex size-4 shrink-0">
       <input
         id={inputId}
         type="checkbox"
         checked={isSelected}
-        aria-label={
-          stateForAria === null
-            ? `Select ${nodeName}`
-            : `Select ${nodeName}, ${stateForAria}`
-        }
+        aria-label={`Select ${nodeName}`}
         data-testid={`epic-sidebar-select-${nodeId}`}
         className="peer absolute inset-0 m-0 size-4 cursor-pointer opacity-0"
         onChange={() => {
@@ -2682,9 +2571,6 @@ const ChatRowLeadingIconWithNestedRollup = memo(
     );
     if (rollup !== null) {
       const selfTier = activityTiers.get(props.nodeId);
-      // Chat and terminal-agent parents rank alike: a TUI agent's
-      // `agent.stopped` notifications are chat-scoped to its id, so its
-      // indicator entry is as real as a chat's.
       const selfRank = chatSelfStatusRank(selfIndicator, selfTier);
       if (CHAT_STATUS_RANKS[rollup.kind] > selfRank) {
         return <NestedChatStatusIcon nodeId={props.nodeId} rollup={rollup} />;
@@ -2703,8 +2589,8 @@ const ChatRowLeadingIconWithNestedRollup = memo(
 
 /**
  * A row's OWN identity/status glyph, ignoring any descendants. Chat rows get
- * the status-aware chat glyph, TUI rows the harness brand, and any other node
- * kind its static registry glyph.
+ * the status-aware chat glyph, and any other node kind its static registry
+ * glyph.
  */
 function ChatRowOwnLeadingIcon(props: {
   readonly epicId: string;
@@ -2738,140 +2624,7 @@ function ChatRowOwnLeadingIcon(props: {
       />
     );
   }
-  if (props.artifactType === "terminal-agent") {
-    return (
-      <SidebarTerminalAgentProgressIcon
-        epicId={props.epicId}
-        nodeId={props.nodeId}
-        ownerHostId={props.ownerHostId}
-      />
-    );
-  }
   return <StaticSidebarNodeIcon artifactType={props.artifactType} />;
-}
-
-/**
- * Terminal-agent (TUI) sidebar icon: the sidebar's idle glyph (harness brand
- * mark, generic bot as fallback) over the shared
- * {@link TerminalAgentProgressIcon} status mapping, which is what makes
- * notification status outrank live activity and splits the running arm into
- * turn vs background. Only the idle glyph and the icon-color display are the
- * sidebar's own; every other surface listing agents renders a different idle
- * glyph over that same mapping rather than re-deriving one.
- */
-function SidebarTerminalAgentProgressIcon(props: {
-  readonly epicId: string;
-  readonly nodeId: string;
-  readonly ownerHostId: string | null;
-}) {
-  const harnessId = useMaybeEpicTuiAgentHarnessId(props.nodeId);
-  const icon = useNodeIconDisplay("terminal-agent");
-  // The underlying harness's brand mark (Claude, Codex, …) so the row reads
-  // as the tool driving the agent. Brand marks keep their own colors and
-  // intentionally don't follow the per-type icon-color customization; the
-  // generic bot glyph is the fallback for unresolved/legacy records.
-  const idleIcon =
-    harnessId !== null ? (
-      <SidebarAgentHarnessIcon nodeId={props.nodeId} harnessId={harnessId} />
-    ) : (
-      <StaticSidebarNodeIcon artifactType="terminal-agent" />
-    );
-  return (
-    <TerminalAgentProgressIcon
-      epicId={props.epicId}
-      nodeId={props.nodeId}
-      originHostId={props.ownerHostId}
-      className={icon.className}
-      style={icon.style}
-      testIdPrefix="terminal-agent-sidebar"
-      idleIcon={idleIcon}
-    />
-  );
-}
-
-/**
- * TUI-agent harness identity with a terminal surface mark. The brand mark is a
- * TUI-only affordance - GUI chat rows keep the plain chat glyph - so the bare
- * terminal glyph rides along without a background, keeping the harness mark
- * visible beneath it.
- */
-function SidebarAgentHarnessIcon(props: {
-  readonly nodeId: string;
-  readonly harnessId: ProviderId;
-}) {
-  const TerminalIcon = EPIC_NODE_ICONS.terminal;
-  const tuiAgent = useEpicStore((state) =>
-    Object.hasOwn(state.tuiAgents.byId, props.nodeId)
-      ? state.tuiAgents.byId[props.nodeId]
-      : null,
-  );
-  const managedProfileId = tuiAgent?.profileId ?? null;
-  return (
-    <LazySidebarTooltipWrapper
-      label="TUI terminal agent"
-      side="top"
-      sideOffset={undefined}
-      align={undefined}
-    >
-      <span
-        data-testid={`sidebar-agent-harness-${props.nodeId}`}
-        data-agent-surface="tui"
-        className="relative inline-flex h-3.5 w-[1.125rem] shrink-0 items-center"
-      >
-        {managedProfileId === null ? (
-          <ProfileBadgedHarnessIcon
-            harnessId={props.harnessId}
-            harnessName={props.harnessId}
-            profileAccentDot={null}
-            iconClassName="size-3.5"
-            className={undefined}
-            testId={`sidebar-agent-profile-mark-${props.nodeId}`}
-          />
-        ) : (
-          <ManagedProfileSidebarHarnessIcon
-            nodeId={props.nodeId}
-            harnessId={props.harnessId}
-            hostId={tuiAgent?.hostId ?? null}
-            profileId={managedProfileId}
-          />
-        )}
-        <TerminalIcon
-          aria-hidden="true"
-          data-testid={`sidebar-agent-surface-${props.nodeId}`}
-          data-agent-surface="tui"
-          className="pointer-events-none absolute -top-1.5 -right-1 size-2 text-muted-foreground"
-          strokeWidth={3}
-        />
-      </span>
-    </LazySidebarTooltipWrapper>
-  );
-}
-
-function ManagedProfileSidebarHarnessIcon(props: {
-  readonly nodeId: string;
-  readonly harnessId: ProviderId;
-  readonly hostId: string | null;
-  readonly profileId: string;
-}) {
-  const hostClient = useHostClientForHostId(props.hostId);
-  const providersList = useProvidersListForClient(hostClient, {
-    enabled: true,
-    subscribed: true,
-  });
-  const profiles = harnessProfiles(
-    providersList.data?.providers ?? null,
-    props.harnessId,
-  );
-  return (
-    <ProfileBadgedHarnessIcon
-      harnessId={props.harnessId}
-      harnessName={props.harnessId}
-      profileAccentDot={resolveProfileAccentDot(props.profileId, profiles)}
-      iconClassName="size-3.5"
-      className={undefined}
-      testId={`sidebar-agent-profile-mark-${props.nodeId}`}
-    />
-  );
 }
 
 function StaticSidebarNodeIcon(props: { readonly artifactType: EpicNodeKind }) {
@@ -2999,60 +2752,7 @@ function describeOfflineLockForAria(
   if (lock.reason === "host-older-than-data") {
     return `on ${lock.hostLabel}, needs a host update, opens read-only`;
   }
-  const outcome =
-    lock.access === "published-copy"
-      ? "opens read-only"
-      : "unavailable until that computer is back";
-  return `on ${lock.hostLabel}, offline, ${outcome}`;
-}
-
-/**
- * The session facet as a word in the row's accessible NAME.
- *
- * The badge below is inside the row button, whose explicit `aria-label`
- * replaces its subtree, so without this line the one state a reader most needs
- * - the agent is asleep, not gone - would be visible and unspoken. `null`
- * (unknown) and `running` add nothing: the row already reads as a live agent.
- *
- * `stopped` is dropped under an archived row for the reason the badge is: the
- * name already opens with "archived", and `stopped` is written only by the
- * archive mutation, so "archived, stopped" would be one fact said twice - to
- * the reader with the least context to discard the repeat. Suppressing it in
- * only one of the two channels would be worse than in neither.
- */
-function describeSessionStateForAria(
-  sessionState: AgentSessionState | null,
-  isArchived: boolean,
-  withResumeGuidance: boolean,
-): string | null {
-  // The RESUME GUIDANCE rides here, not only in the badge's tooltip.
-  //
-  // That tooltip hangs off a decorative `span`, so it is unreachable by
-  // keyboard - and this row button's explicit `aria-label` replaces its
-  // subtree anyway, so a description on the badge would never be announced
-  // either. This string is the one channel a screen-reader user actually
-  // gets, and "asleep" alone tells them a state without telling them it is
-  // recoverable, which is the misreading this whole change exists to stop.
-  //
-  // Deliberately NOT solved by making the badge focusable: that adds a tab
-  // stop per sleeping row inside a tree, which is a worse experience than the
-  // one it fixes. The `lastExit` detail stays visual - it is display-only, and
-  // all four exits resume identically, so it earns a tooltip and not a place
-  // in every row's accessible name.
-  //
-  // `withResumeGuidance` because the two callers are asking different
-  // questions. The row BUTTON is the control that opens the agent, so "you can
-  // get it back" belongs in its name. The selection CHECKBOX is not - the
-  // reader is picking rows to bulk-act on, and repeating a resume sentence on
-  // every sleeping row they arrow past is noise in front of the one word that
-  // changes the decision.
-  if (sessionState === "sleeping") {
-    return withResumeGuidance
-      ? "asleep, resumes on the next message or when you open it"
-      : "asleep";
-  }
-  if (sessionState === "stopped" && !isArchived) return "stopped";
-  return null;
+  return `on ${lock.hostLabel}, offline, opens read-only`;
 }
 
 function chatRowAriaLabel(input: {
@@ -3063,11 +2763,9 @@ function chatRowAriaLabel(input: {
   /** The owner sandbox's line, which replaces the offline wording. */
   readonly sandboxLine: string | null;
   readonly ownerNotReachable: boolean;
-  readonly sessionState: AgentSessionState | null;
 }): string {
   const stateSuffix = [
     input.isArchived ? "archived" : null,
-    describeSessionStateForAria(input.sessionState, input.isArchived, true),
     input.sharedWithTask ? "shared with task" : null,
     describeOfflineLockForAria(input.offlineLock, input.sandboxLine),
     input.ownerNotReachable ? TASK_HOST_UNREACHABLE_LINE : null,
@@ -3080,30 +2778,19 @@ function chatRowAriaLabel(input: {
 }
 
 /**
- * The lock a row shows when its owner host is unreachable, and WHAT IT
- * PROMISES - which is not the same promise for the two record kinds.
+ * The lock a chat row shows when it opens its published copy: its transcript
+ * was replicated to the cloud, so an owner that cannot serve it still leaves
+ * something to read, and the row says so before the click.
  *
- * A CHAT has a published copy: its transcript was replicated to the cloud, so
- * an unreachable owner still leaves something to read, and the row says so
- * (`published-copy`). That is a real, distinct access tier.
- *
- * A TERMINAL AGENT has no such tier and cannot have one. Its content is a live
- * PTY and its resume metadata is host-local state that never crosses the cloud
- * metadata projection - so there is nothing published to fall back to, and
- * borrowing the chat copy here would promise a read the click cannot deliver.
- * The honest word is UNAVAILABLE: the agent is intact, on its own machine, and
- * comes back when that machine does (`unavailable`).
- *
- * Carrying the promise on the lock rather than deriving it at each of the two
- * render sites is what stops the tooltip and the accessible name from telling
- * a reader two different stories about the same row.
+ * Carrying the lock rather than deriving it at each of the two render sites is
+ * what stops the tooltip and the accessible name from telling a reader two
+ * different stories about the same row.
  */
 type OfflineRowLock = {
   readonly hostLabel: string;
-  readonly access: "published-copy" | "unavailable";
   /**
-   * WHY the row is locked. `owner-offline` is the original case, and the
-   * only one a terminal agent can be in. `host-older-than-data` is a chat
+   * WHY the row is locked. `owner-offline` is the original case.
+   * `host-older-than-data` is a chat
    * whose owner is up but runs a build older than this epic's chat store
    * (`HOST_OLDER_THAN_DATA`): "offline" would send the reader to wake a
    * machine that is already answering, so the copy names the host update
@@ -3114,7 +2801,7 @@ type OfflineRowLock = {
 
 /** Whether a lock opens a chat's published copy because its owner is out. */
 function opensCopyWhileOwnerOffline(lock: OfflineRowLock | null): boolean {
-  return lock?.access === "published-copy" && lock.reason === "owner-offline";
+  return lock?.reason === "owner-offline";
 }
 
 /**
@@ -3130,9 +2817,7 @@ function offlineRowLockTooltip(
   if (lock.reason === "host-older-than-data") {
     return `Lives on ${lock.hostLabel}, which needs a host update to read this agent. Opens read-only from the last published copy.`;
   }
-  return lock.access === "published-copy"
-    ? `Lives on ${lock.hostLabel}, which is offline. Opens read-only from the last published copy.`
-    : `Lives on ${lock.hostLabel}, which is offline. The agent and its transcript stay on that computer, and it becomes available again when ${lock.hostLabel} is back.`;
+  return `Lives on ${lock.hostLabel}, which is offline. Opens read-only from the last published copy.`;
 }
 
 /**
@@ -3164,14 +2849,12 @@ function chatRowHoverContent(
   );
 }
 
-// Only chats and terminal-agents own a resource-tracked process tree; other
-// node kinds (specs, tickets, …) never carry a resource snapshot.
+// Only chats own a resource-tracked process tree; other node kinds (specs,
+// tickets, …) never carry a resource snapshot.
 function resourceOwnerKindForNode(
   artifactType: EpicNodeKind,
 ): ResourceOwnerKindWire | null {
-  if (artifactType === "chat") return "chat";
-  if (artifactType === "terminal-agent") return "terminal-agent";
-  return null;
+  return artifactType === "chat" ? "chat" : null;
 }
 
 function AgentRoleBadgesForOwner(props: {
@@ -3180,88 +2863,6 @@ function AgentRoleBadgesForOwner(props: {
 }) {
   if (props.ownerKind === null) return null;
   return <AgentRoleBadges claims={props.claims} />;
-}
-
-/**
- * What a sleeping agent's tooltip says.
- *
- * Two sentences, and the first one carries the whole fix: an idle-reaped agent
- * is not gone, and the reader does not have to do anything special to get it
- * back. The second is added only for `process-exit`, where the CLI ended on
- * its own rather than being taken down - a reader who left an agent running
- * and came back to "asleep" deserves to know which of those happened. The
- * other three reasons (`reaped`, `user-stop`, `restart`) are deliberately not
- * spelled out here: all four resume identically, and only this one contradicts
- * what the reader would otherwise assume.
- */
-function sleepingAgentTooltip(lastExit: AgentSessionLastExit | null): string {
-  const base = "Sleeping. Resumes on the next message or when you open it.";
-  return lastExit === "process-exit"
-    ? `${base} Last run exited on its own.`
-    : base;
-}
-
-/**
- * The session badge on a terminal-agent row: "Asleep" for a resumable agent
- * whose session is not running, "Stopped" for one that is over as a record.
- *
- * Reads the facet itself rather than taking it as a prop, so the row button
- * that hosts it neither grows a parameter nor re-renders when a sibling
- * agent's session moves - and so the two states cannot be rendered from two
- * different reads of the same store.
- *
- * `null` (unknown) and `running` render NOTHING, which is the same row every
- * build before the facet drew. A peer-host row and a cloud replica are both
- * `null`: only the binding host observes its own session transitions, so a
- * badge here would be this client guessing about another machine.
- *
- * "Stopped" gets no tooltip, matching {@link ArchivedTitlePrefix}: it states a
- * terminal fact with no follow-on action, where "Asleep" has to say what wakes
- * it - and it is SUPPRESSED under a row that already reads Archived, because
- * on that row the two are the same fact twice. `stopped` is written only by the
- * archive mutation (a delete tombstones the row before the lifecycle could
- * stamp it), so an archived row is the only one that normally carries it. The
- * badge is kept for the unarchived case rather than dropped: a `stopped` row
- * with no Archived prefix should not exist, and if one ever does it is better
- * seen than swallowed.
- *
- * `isArchived` is the ROW's own prop - the same value that renders the prefix -
- * not a second read of the store, so the prefix and the suppression cannot
- * disagree by a render.
- */
-function AgentSessionStateBadge(props: {
-  readonly nodeId: string;
-  readonly isArchived: boolean;
-}) {
-  const facet = useEpicAgentSessionFacet(props.nodeId);
-  if (facet.sessionState === "stopped" && !props.isArchived) {
-    return (
-      <span
-        className="shrink-0 text-ui-xs text-muted-foreground"
-        data-testid={`chat-row-session-state-${props.nodeId}`}
-        data-session-state="stopped"
-      >
-        Stopped
-      </span>
-    );
-  }
-  if (facet.sessionState !== "sleeping") return null;
-  return (
-    <LazySidebarTooltipWrapper
-      label={sleepingAgentTooltip(facet.lastExit)}
-      side="top"
-      sideOffset={undefined}
-      align={undefined}
-    >
-      <span
-        className="shrink-0 text-ui-xs text-muted-foreground"
-        data-testid={`chat-row-session-state-${props.nodeId}`}
-        data-session-state="sleeping"
-      >
-        Asleep
-      </span>
-    </LazySidebarTooltipWrapper>
-  );
 }
 
 function ChatRowButton(props: ChatRowButtonProps) {
@@ -3290,10 +2891,6 @@ function ChatRowButton(props: ChatRowButtonProps) {
   const roleClaims = useEpicAgentRoleClaims(nodeId);
   const placement = useColumnOverlayPlacement("row");
   const popoverSide = placement?.side ?? "right";
-  // Read HERE as well as inside the badge, because the row button's explicit
-  // `aria-label` replaces its subtree - a state only the badge knows would be
-  // visible and unspoken. The same store read, so the two cannot disagree.
-  const sessionFacet = useEpicAgentSessionFacet(nodeId);
   const ownerHostId = useEpicNodeHostId(nodeId);
   // Session host as the fallback, for the same reason `ChatNode` opens with
   // it: the drag payload names the host the dropped tile binds to.
@@ -3324,8 +2921,7 @@ function ChatRowButton(props: ChatRowButtonProps) {
   // same registry `ChatNode` builds the click's ref from.
   const ownerRefusesStore = useHostRefusesEpicStore(ownerHostId, epicId);
   // A CHAT whose owner is a sandbox at rest opens live (the pool serves it),
-  // so its lock reads the same narrowed verdict the click does. A terminal
-  // agent has no at-rest serving and keeps the raw one below.
+  // so its lock reads the same narrowed verdict the click does.
   const ownerSandboxOpensLive = useOwnerSandboxOpensLive(ownerHostId);
   const chatOwnerIsUnreachable = ownerIsUnreachable && !ownerSandboxOpensLive;
   const offlineLock = useMemo<OfflineRowLock | null>(() => {
@@ -3340,7 +2936,6 @@ function ChatRowButton(props: ChatRowButtonProps) {
     ) {
       return {
         hostLabel: ownerReachability.hostLabel,
-        access: "published-copy",
         // Offline outranks the store verdict: a host that is not answering
         // is the fact a reader can act on now, and the refusal is only
         // known to hold for a build that is currently running.
@@ -3349,23 +2944,11 @@ function ChatRowButton(props: ChatRowButtonProps) {
           : "host-older-than-data",
       };
     }
-    // The terminal-agent sibling. It needs no owner-user check where the chat
-    // predicate does: that check exists because the published read is keyed by
-    // `(task, owner, chat)` and an incomplete identity could not address one.
-    // There is no published read here, so the only thing the row has to be
-    // able to name is the machine it lives on.
-    if (artifactType !== "terminal-agent") return null;
-    if (ownerHostId === null || !ownerIsUnreachable) return null;
-    return {
-      hostLabel: ownerReachability.hostLabel,
-      access: "unavailable",
-      reason: "owner-offline",
-    };
+    return null;
   }, [
     artifactType,
     chatOwnerIsUnreachable,
     ownerHostId,
-    ownerIsUnreachable,
     ownerReachability.hostLabel,
     ownerRefusesStore,
     rowOwnerUserId,
@@ -3463,21 +3046,10 @@ function ChatRowButton(props: ChatRowButtonProps) {
           nodeName={nodeName}
           isArchived={isArchived}
           badges={
-            <>
-              <AgentRoleBadgesForOwner
-                ownerKind={resourceOwnerKind}
-                claims={roleClaims}
-              />
-              {/*
-               * The session state survives selection mode, unlike the owner
-               * metadata below. Bulk-selecting is exactly where a reader decides
-               * what to act on, and "this one is asleep, not stopped" is the
-               * distinction that changes the decision - dropping it here would
-               * hide the fact this change exists to surface, at the one moment
-               * it is being used.
-               */}
-              <AgentSessionStateBadge nodeId={nodeId} isArchived={isArchived} />
-            </>
+            <AgentRoleBadgesForOwner
+              ownerKind={resourceOwnerKind}
+              claims={roleClaims}
+            />
           }
         />
       </label>
@@ -3517,7 +3089,6 @@ function ChatRowButton(props: ChatRowButtonProps) {
         offlineLock,
         sandboxLine,
         ownerNotReachable,
-        sessionState: sessionFacet.sessionState,
       })}
       data-testid={`epic-sidebar-item-${nodeId}`}
       data-sidebar-node-id={nodeId}
@@ -3552,7 +3123,6 @@ function ChatRowButton(props: ChatRowButtonProps) {
         isArchived={isArchived}
         badges={
           <>
-            <AgentSessionStateBadge nodeId={nodeId} isArchived={isArchived} />
             {showSharedIndicator ? (
               <LazySidebarTooltipWrapper
                 label={SHARED_WITH_TASK_TOOLTIP}
@@ -3685,8 +3255,6 @@ const CHAT_DESCENDANT_STATUS_TONES: Record<
   interview: INTERVIEW_TONE,
   approval: APPROVAL_TONE,
   done: DONE_TONE,
-  // A collapsed aggregate can contain GUI and TUI descendants, so it uses the
-  // surface-neutral chat failure glyph. Leaf TUI rows keep TerminalSquare.
   "terminal-failure": FAILURE_TONE,
 };
 
@@ -3791,10 +3359,8 @@ type ChatOwnStatusKind =
 /**
  * The precedence lattice, reused unchanged from the per-row notification icon
  * (`NotificationIndicatorIcon`): attention tone (failure > fork > interview >
- * approval) > running turn > background > unread-done > terminal failure > default. Terminal-agent
- * rows resolve through the same lattice - their `agent.stopped` notifications
- * are chat-scoped to the agent id, so `state` is populated for them too; only
- * the read-only arm stays chat-only.
+ * approval) > running turn > background > unread-done > terminal failure >
+ * default.
  *
  * `read-only` sits in the DEFAULT slot, not above it - the pre-refactor icon
  * rendered the lock as `NotificationIndicatorIcon`'s `defaultIcon`, i.e. only

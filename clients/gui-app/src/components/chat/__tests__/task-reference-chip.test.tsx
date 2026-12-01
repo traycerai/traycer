@@ -185,7 +185,6 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   useEpicAgentRoleClaimsByAgentId: () => ({}),
   useOpenEpicId: () => "epic-1",
   useEpicChatHarnessId: () => null,
-  useMaybeEpicTuiAgentHarnessId: () => null,
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({

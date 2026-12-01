@@ -2437,7 +2437,6 @@ describe("a send recovered without its message going back to a task", () => {
       selection: null,
       lastTouchedAt: Date.now(),
       settings: PICKED_SETTINGS,
-      composerMode: "chat",
       workspace: emptyLandingDraftWorkspaceSnapshot(),
       closed: false,
       returnedSandbox: { target: NEW_TARGET, clientRequestId: null },

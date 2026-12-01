@@ -7,9 +7,11 @@ import {
   DEFAULT_SIDEBAR_WIDTH_PX,
   MAX_SIDEBAR_WIDTH_PX,
   MIN_SIDEBAR_WIDTH_PX,
+  isChatFilterActive,
   matchesChatOwnershipFilter,
   useLeftPanelStore,
   useChatArchiveVisibility,
+  useChatFilter,
   useMainPanelCollapsed,
   type ArtifactFilter,
   type ChatFilter,
@@ -454,7 +456,6 @@ describe("useLeftPanelStore", () => {
 
   it("persists active chat and artifact filters set through actions", () => {
     act(() => {
-      useLeftPanelStore.getState().setChatOrigin("epic-a", "gui");
       useLeftPanelStore.getState().setChatOwnership("epic-a", "others");
       useLeftPanelStore.getState().toggleArtifactStatus("epic-a", 1);
       useLeftPanelStore.getState().toggleArtifactKind("epic-a", "ticket");
@@ -463,19 +464,19 @@ describe("useLeftPanelStore", () => {
 
     const persisted = readPersistedLeftPanelState();
     expect(persisted.state.chatFilterByEpicId).toEqual({
-      "epic-a": { origin: "gui", ownership: "others" },
+      "epic-a": { ownership: "others" },
     });
     expect(persisted.state.artifactFilterByEpicId).toEqual({
       "epic-a": { statuses: [1], kinds: ["ticket"], read: "unread" },
     });
   });
 
-  it("restores persisted filters per epic on hydrate", async () => {
+  it("reads a persisted tui origin chat filter as inactive and restores artifact filters", async () => {
     window.localStorage.setItem(
       PERSIST_KEY,
       JSON.stringify({
         state: {
-          chatFilterByEpicId: { "epic-a": { origin: "gui" } },
+          chatFilterByEpicId: { "epic-a": { origin: "tui" } },
           artifactFilterByEpicId: {
             "epic-a": { statuses: [1], kinds: ["ticket"], read: "unread" },
           },
@@ -486,10 +487,9 @@ describe("useLeftPanelStore", () => {
 
     await useLeftPanelStore.persist.rehydrate();
 
-    expect(useLeftPanelStore.getState().chatFilterByEpicId["epic-a"]).toEqual({
-      origin: "gui",
-      ownership: "all",
-    });
+    const { result } = renderHook(() => useChatFilter("epic-a"));
+    expect(result.current).toEqual({ ownership: CHAT_OWNERSHIP.All });
+    expect(isChatFilterActive(result.current)).toBe(false);
     expect(
       useLeftPanelStore.getState().artifactFilterByEpicId["epic-a"],
     ).toEqual({ statuses: [1], kinds: ["ticket"], read: "unread" });
@@ -497,7 +497,6 @@ describe("useLeftPanelStore", () => {
 
   it("does not persist filters that toggle back to inactive", () => {
     act(() => {
-      useLeftPanelStore.getState().setChatOrigin("epic-a", "all");
       useLeftPanelStore.getState().toggleArtifactStatus("epic-a", 1);
       useLeftPanelStore.getState().toggleArtifactStatus("epic-a", 1);
     });

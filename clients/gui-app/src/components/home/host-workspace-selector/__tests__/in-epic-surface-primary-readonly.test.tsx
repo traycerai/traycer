@@ -353,7 +353,6 @@ vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
       chats: {
         byId: { "agent-1": { id: "agent-1", title: "Planner" } },
       },
-      tuiAgents: { byId: {} },
     }),
 }));
 vi.mock("@/lib/epic-selectors", () => ({
@@ -452,16 +451,8 @@ let queueEdit: {
   readonly editSessionId: string;
   readonly carriesWorktreeIntent: boolean | null;
 } | null = null;
-const THREE_FOLDER_BINDING: WorktreeBinding = {
-  entries: [
-    bindingEntry({ workspacePath: "/repo/alpha", isPrimary: false }),
-    bindingEntry({ workspacePath: "/repo/gamma", isPrimary: false }),
-    bindingEntry({ workspacePath: "/repo/beta", isPrimary: true }),
-  ],
-};
-
 function BoundSurfaceTree(props: {
-  readonly kind: "chat" | "terminal-agent";
+  readonly kind: "chat";
   readonly bindingResolved: boolean;
   readonly onBindingCommitted: ((paths: ReadonlyArray<string>) => void) | null;
   readonly binding: WorktreeBinding;
@@ -497,7 +488,7 @@ function BoundSurfaceTree(props: {
 }
 
 function renderBoundSurface(
-  kind: "chat" | "terminal-agent",
+  kind: "chat",
   bindingResolved: boolean,
   onBindingCommitted: ((paths: ReadonlyArray<string>) => void) | null,
   binding: WorktreeBinding,
@@ -1087,46 +1078,30 @@ it("lets a dispatched entry win its folder over the seed, keeping the seeded sib
   expect(branchFor("/repo/beta")).toContain("polite-otter");
 });
 
-describe.each(["chat", "terminal-agent"] as const)(
-  "InEpicSurface (%s owner)",
-  (kind) => {
-    it("renders the primary pin read-only and offers NO Set-as-primary action on any bound row", async () => {
-      renderBoundSurface(kind, true, null, BINDING);
+describe("InEpicSurface (chat owner)", () => {
+  it("renders the primary pin read-only and offers NO Set-as-primary action on any bound row", async () => {
+    renderBoundSurface("chat", true, null, BINDING);
 
-      // Open the folder-rows popover from the collapsed summary.
-      fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
-      const rows = await screen.findAllByTestId("folder-row");
-      expect(rows).toHaveLength(2);
+    // Open the folder-rows popover from the collapsed summary.
+    fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
+    const rows = await screen.findAllByTestId("folder-row");
+    expect(rows).toHaveLength(2);
 
-      // The filled pin marks the bound primary (read-only display)...
-      expect(screen.getByTestId("folder-primary-pin")).toBeTruthy();
-      // ...and the collapsed chip agreed with it (isPrimary, not items[0]).
-      expect(
-        screen.getByRole("button", { name: /^beta/ }).textContent,
-      ).toContain("beta");
+    // The filled pin marks the bound primary (read-only display)...
+    expect(screen.getByTestId("folder-primary-pin")).toBeTruthy();
+    // ...and the collapsed chip agreed with it (isPrimary, not items[0]).
+    expect(screen.getByRole("button", { name: /^beta/ }).textContent).toContain(
+      "beta",
+    );
 
-      // No atomic set-primary RPC exists for a live binding - the action
-      // must be absent on EVERY row of a bound surface.
-      expect(screen.queryByTestId("folder-make-primary")).toBeNull();
-      // The other row actions are still there (the rows are editable).
-      expect(
-        screen.getAllByRole("button", { name: /^(?:Move|Remove) / }).length,
-      ).toBeGreaterThan(0);
-    });
-  },
-);
-
-it("explains why a terminal agent's host selector is locked", async () => {
-  renderBoundSurface("terminal-agent", true, null, BINDING);
-
-  const switcher = screen.getByRole("button", { name: "Host: Test host" });
-  expect(switcher.getAttribute("aria-disabled")).toBe("true");
-  fireEvent.click(switcher);
-  expect(screen.queryByTestId("settings-host-switcher-list")).toBeNull();
-  await userEvent.setup().tab();
-  expect((await screen.findByRole("tooltip")).textContent).toContain(
-    "Terminal host is fixed",
-  );
+    // No atomic set-primary RPC exists for a live binding - the action
+    // must be absent on EVERY row of a bound surface.
+    expect(screen.queryByTestId("folder-make-primary")).toBeNull();
+    // The other row actions are still there (the rows are editable).
+    expect(
+      screen.getAllByRole("button", { name: /^(?:Move|Remove) / }).length,
+    ).toBeGreaterThan(0);
+  });
 });
 
 it("uses the shared host switcher for a live chat", () => {
@@ -1144,19 +1119,12 @@ it("uses the shared host switcher for a live chat", () => {
   expect(screen.queryByTestId("composer-host-popover")).toBeNull();
 });
 
-it("shows Recent folders in a live chat picker but not a terminal-agent binding", async () => {
+it("shows Recent folders in a live chat picker", async () => {
   renderBoundSurface("chat", true, null, BINDING);
   fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
   expect(
     await screen.findByRole("button", { name: "Recent folders, 1" }),
   ).toBeTruthy();
-
-  cleanup();
-  renderBoundSurface("terminal-agent", true, null, BINDING);
-  fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
-  expect(
-    screen.queryByRole("button", { name: "Recent folders, 1" }),
-  ).toBeNull();
 });
 
 it("keeps Recent unavailable until a chat binding snapshot resolves", () => {
@@ -1263,52 +1231,6 @@ it("lets a chat remove its last folder and commits the folderless rebind", async
   });
 });
 
-it("refuses terminal Update when metadata regresses to unresolved", async () => {
-  const key = {
-    surface: "owner" as const,
-    hostId: "host-test",
-    epicId: "epic-1",
-    ownerKind: "terminal-agent" as const,
-    ownerId: "owner-1",
-  };
-  useWorktreeIntentStagingStore.getState().stageIntent(key, {
-    entries: [
-      {
-        kind: "worktree",
-        scripts: null,
-        workspacePath: "/repo/alpha",
-        repoIdentifier: null,
-        isPrimary: false,
-        branch: {
-          type: "new",
-          name: "feat-unresolved",
-          source: "main",
-          carryUncommittedChanges: false,
-        },
-      },
-    ],
-  });
-
-  renderBoundSurface("terminal-agent", true, null, BINDING);
-  fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
-  const update = await screen.findByRole("button", { name: "Update" });
-  fireEvent.click(update);
-
-  expect(mutationMocks.createWorktree).not.toHaveBeenCalled();
-  expect(
-    useWorktreeIntentStagingStore.getState().intentByKey[
-      worktreeStagingKeyString(key)
-    ],
-  ).toBeDefined();
-});
-
-const TERMINAL_STAGING_KEY = {
-  surface: "owner" as const,
-  hostId: "host-test",
-  epicId: "epic-1",
-  ownerKind: "terminal-agent" as const,
-  ownerId: "owner-1",
-};
 const CHAT_STAGING_KEY = {
   surface: "owner" as const,
   hostId: "host-test",
@@ -1328,19 +1250,6 @@ function shellHolder(
       ownerId: "owner-1",
     },
     holdKind: "supervised-shell",
-    activity: "working",
-    label,
-  };
-}
-
-function chatTurnHolder(label: string): WorktreeBusyHolder {
-  return {
-    ownerRef: {
-      epicId: "epic-1",
-      ownerKind: "chat",
-      ownerId: "owner-1",
-    },
-    holdKind: "chat-turn",
     activity: "working",
     label,
   };
@@ -1412,186 +1321,14 @@ function seedResolvedBindingMetadata(): void {
   ];
 }
 
-async function openTerminalFolderPopover(): Promise<{
+async function openChatFolderPopover(): Promise<{
   rerenderSurface: () => void;
 }> {
-  const view = renderBoundSurface("terminal-agent", true, null, BINDING);
+  const view = renderBoundSurface("chat", true, null, BINDING);
   fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
   await screen.findAllByTestId("folder-row");
   return view;
 }
-
-it("stages a TUI folder removal and discloses a shell under it on Update", async () => {
-  teardownMocks.snapshot.mockImplementation((dropped: readonly string[]) =>
-    dropped.includes("/repo/alpha")
-      ? shellSnapshot("npm run dev", "sh-1", "terminal-agent")
-      : { holders: [], stopTargets: [] },
-  );
-
-  await openTerminalFolderPopover();
-  fireEvent.click(screen.getByRole("button", { name: "Remove alpha" }));
-
-  expect(mutationMocks.removeBindingFolder).not.toHaveBeenCalled();
-
-  fireEvent.click(await screen.findByRole("button", { name: "Update" }));
-
-  expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
-  expect(screen.getByTestId("teardown-disclosure").textContent).toContain(
-    "npm run dev",
-  );
-  expect(screen.getByTestId("teardown-disclosure").textContent).toContain(
-    "Shell",
-  );
-  expect(teardownMocks.snapshot).toHaveBeenCalledWith(["/repo/alpha"]);
-
-  fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
-
-  await waitFor(() => {
-    expect(mutationMocks.removeBindingFolder).toHaveBeenCalledWith({
-      epicId: "epic-1",
-      ownerId: "owner-1",
-      ownerKind: "terminal-agent",
-      workspacePath: "/repo/alpha",
-    });
-  });
-  expect(mutationMocks.createWorktree).not.toHaveBeenCalled();
-});
-
-it("re-discloses when TUI staging mutates under an open confirmation", async () => {
-  seedResolvedBindingMetadata();
-  teardownMocks.snapshot.mockImplementation(() =>
-    shellSnapshot("npm run dev", "sh-1", "terminal-agent"),
-  );
-  useWorktreeIntentStagingStore.getState().stageIntent(TERMINAL_STAGING_KEY, {
-    entries: [newWorktreeIntent("/repo/alpha", "feat-a")],
-  });
-
-  await openTerminalFolderPopover();
-  fireEvent.click(await screen.findByRole("button", { name: "Update" }));
-  expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
-
-  act(() => {
-    useWorktreeIntentStagingStore.getState().stageIntent(TERMINAL_STAGING_KEY, {
-      entries: [newWorktreeIntent("/repo/alpha", "feat-b")],
-    });
-  });
-
-  fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
-
-  expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
-  expect(mutationMocks.createWorktree).not.toHaveBeenCalled();
-
-  fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
-
-  await waitFor(() => {
-    expect(mutationMocks.createWorktree).toHaveBeenCalledTimes(1);
-  });
-  const createArg = mutationMocks.createWorktree.mock.calls[0]?.[0] as {
-    readonly entries: ReadonlyArray<{
-      readonly branch?: { readonly name?: string };
-    }>;
-  };
-  expect(createArg.entries[0]?.branch?.name).toBe("feat-b");
-});
-
-it("commits the disclosed TUI draft when staging is unchanged", async () => {
-  seedResolvedBindingMetadata();
-  teardownMocks.snapshot.mockImplementation(() =>
-    shellSnapshot("npm run dev", "sh-1", "terminal-agent"),
-  );
-  useWorktreeIntentStagingStore.getState().stageIntent(TERMINAL_STAGING_KEY, {
-    entries: [newWorktreeIntent("/repo/alpha", "feat-a")],
-  });
-
-  await openTerminalFolderPopover();
-  fireEvent.click(await screen.findByRole("button", { name: "Update" }));
-  expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
-
-  fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
-
-  await waitFor(() => {
-    expect(mutationMocks.createWorktree).toHaveBeenCalledTimes(1);
-  });
-  const createArg = mutationMocks.createWorktree.mock.calls[0]?.[0] as {
-    readonly entries: ReadonlyArray<{
-      readonly branch?: { readonly name?: string };
-    }>;
-  };
-  expect(createArg.entries[0]?.branch?.name).toBe("feat-a");
-});
-
-function deferredValue(): {
-  readonly promise: Promise<unknown>;
-  readonly resolve: (value: unknown) => void;
-} {
-  let resolve!: (value: unknown) => void;
-  const promise = new Promise((res) => {
-    resolve = res;
-  });
-  return { promise, resolve };
-}
-
-async function drainMicrotasks(): Promise<void> {
-  await act(async () => {
-    for (let i = 0; i < 8; i += 1) {
-      await Promise.resolve();
-    }
-  });
-}
-
-it("awaits a disclosed shell stop before worktree.create", async () => {
-  seedResolvedBindingMetadata();
-  teardownMocks.snapshot.mockImplementation(() =>
-    shellSnapshot("npm run dev", "sh-1", "terminal-agent"),
-  );
-  useWorktreeIntentStagingStore.getState().stageIntent(TERMINAL_STAGING_KEY, {
-    entries: [newWorktreeIntent("/repo/alpha", "feat-a")],
-  });
-  const stop = deferredValue();
-  teardownStopMocks.stopShell.mockImplementation(() => stop.promise);
-
-  await openTerminalFolderPopover();
-  fireEvent.click(await screen.findByRole("button", { name: "Update" }));
-  fireEvent.click(await screen.findByTestId("teardown-commit-immediate"));
-
-  await waitFor(() => {
-    expect(teardownStopMocks.stopShell).toHaveBeenCalledWith({
-      hostId: "host-test",
-      epicId: "epic-1",
-      commandId: "sh-1",
-    });
-  });
-  expect(mutationMocks.createWorktree).not.toHaveBeenCalled();
-
-  act(() => {
-    stop.resolve({});
-  });
-  await waitFor(() => {
-    expect(mutationMocks.createWorktree).toHaveBeenCalledTimes(1);
-  });
-});
-
-it("keeps the dialog open and skips create when a disclosed stop fails", async () => {
-  seedResolvedBindingMetadata();
-  teardownMocks.snapshot.mockImplementation(() =>
-    shellSnapshot("npm run dev", "sh-1", "terminal-agent"),
-  );
-  useWorktreeIntentStagingStore.getState().stageIntent(TERMINAL_STAGING_KEY, {
-    entries: [newWorktreeIntent("/repo/alpha", "feat-a")],
-  });
-  teardownStopMocks.stopShell.mockRejectedValue(
-    new Error("shell still running"),
-  );
-
-  await openTerminalFolderPopover();
-  fireEvent.click(await screen.findByRole("button", { name: "Update" }));
-  fireEvent.click(await screen.findByTestId("teardown-commit-immediate"));
-
-  expect(
-    (await screen.findByTestId("teardown-holder-failure")).textContent,
-  ).toBe("shell still running");
-  expect(mutationMocks.createWorktree).not.toHaveBeenCalled();
-});
 
 it("discloses idle-chat folder removal when a live shell is under the folder", async () => {
   teardownMocks.snapshot.mockImplementation((dropped: readonly string[]) =>
@@ -1628,202 +1365,6 @@ it("discloses idle-chat folder removal when a live shell is under the folder", a
       workspacePath: "/repo/alpha",
     });
   });
-});
-
-it("keeps a newer TUI draft after an in-flight commit of an older capture", async () => {
-  seedResolvedBindingMetadata();
-  let releaseCreate: ((value: unknown) => void) | null = null;
-  mutationMocks.createWorktree.mockImplementation(
-    () =>
-      new Promise((resolve) => {
-        releaseCreate = resolve;
-      }),
-  );
-  useWorktreeIntentStagingStore.getState().stageIntent(TERMINAL_STAGING_KEY, {
-    entries: [newWorktreeIntent("/repo/alpha", "feat-a")],
-  });
-
-  await openTerminalFolderPopover();
-  fireEvent.click(await screen.findByRole("button", { name: "Update" }));
-  await waitFor(() => {
-    expect(mutationMocks.createWorktree).toHaveBeenCalledTimes(1);
-  });
-
-  act(() => {
-    useWorktreeIntentStagingStore.getState().stageIntent(TERMINAL_STAGING_KEY, {
-      entries: [newWorktreeIntent("/repo/alpha", "feat-b")],
-    });
-  });
-  act(() => {
-    releaseCreate?.({
-      perEntry: [
-        {
-          workspacePath: "/repo/alpha",
-          ok: true,
-          worktreePath: "/wt/alpha",
-          branch: "feat-a",
-          errorMessage: null,
-        },
-      ],
-    });
-  });
-
-  await waitFor(() => {
-    expect(
-      useWorktreeIntentStagingStore.getState().intentByKey[
-        worktreeStagingKeyString(TERMINAL_STAGING_KEY)
-      ]?.entries[0],
-    ).toMatchObject({ branch: { name: "feat-b" } });
-  });
-});
-
-it("stops a chat turn once and does not re-stop expanded agent.stop-consequence shells", async () => {
-  seedResolvedBindingMetadata();
-  const turn = chatTurnHolder(
-    "Owner is working. Stopping the agent also stops its background shells and clears queued messages",
-  );
-  const shell = shellHolder("sleep 1", "chat");
-  teardownMocks.snapshot.mockImplementation(() => ({
-    holders: [
-      { ...turn, holderKey: teardownHolderKey(turn, undefined) },
-      { ...shell, holderKey: teardownHolderKey(shell, undefined) },
-    ],
-    stopTargets: [
-      {
-        kind: "chat-turn",
-        holderKey: teardownHolderKey(turn, undefined),
-      },
-    ],
-  }));
-  useWorktreeIntentStagingStore.getState().stageIntent(TERMINAL_STAGING_KEY, {
-    entries: [newWorktreeIntent("/repo/alpha", "feat-a")],
-  });
-
-  await openTerminalFolderPopover();
-  fireEvent.click(await screen.findByRole("button", { name: "Update" }));
-  expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
-  expect(screen.getByTestId("teardown-disclosure").textContent).toContain(
-    "sleep 1",
-  );
-  fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
-
-  await waitFor(() => {
-    expect(teardownStopMocks.stopAgent).toHaveBeenCalledTimes(1);
-  });
-  expect(teardownStopMocks.stopShell).not.toHaveBeenCalled();
-  await waitFor(() => {
-    expect(mutationMocks.createWorktree).toHaveBeenCalledTimes(1);
-  });
-});
-
-it("does not apply a cancelled teardown after a newer confirm starts", async () => {
-  seedResolvedBindingMetadata();
-  teardownMocks.snapshot.mockImplementation(() =>
-    shellSnapshot("npm run dev", "sh-1", "terminal-agent"),
-  );
-  useWorktreeIntentStagingStore.getState().stageIntent(TERMINAL_STAGING_KEY, {
-    entries: [newWorktreeIntent("/repo/alpha", "feat-a")],
-  });
-  const firstStop = deferredValue();
-  const secondStop = deferredValue();
-  teardownStopMocks.stopShell
-    .mockImplementationOnce(() => firstStop.promise)
-    .mockImplementationOnce(() => secondStop.promise);
-
-  await openTerminalFolderPopover();
-  fireEvent.click(await screen.findByRole("button", { name: "Update" }));
-  fireEvent.click(await screen.findByTestId("teardown-commit-immediate"));
-  await waitFor(() => {
-    expect(teardownStopMocks.stopShell).toHaveBeenCalledTimes(1);
-  });
-  fireEvent.click(screen.getByTestId("teardown-commit-cancel"));
-
-  act(() => {
-    useWorktreeIntentStagingStore.getState().stageIntent(TERMINAL_STAGING_KEY, {
-      entries: [newWorktreeIntent("/repo/alpha", "feat-b")],
-    });
-  });
-  fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
-  await screen.findAllByTestId("folder-row");
-  fireEvent.click(await screen.findByRole("button", { name: "Update" }));
-  fireEvent.click(await screen.findByTestId("teardown-commit-immediate"));
-  await waitFor(() => {
-    expect(teardownStopMocks.stopShell).toHaveBeenCalledTimes(2);
-  });
-
-  act(() => {
-    firstStop.resolve({});
-  });
-  await drainMicrotasks();
-  expect(mutationMocks.createWorktree).not.toHaveBeenCalled();
-
-  act(() => {
-    secondStop.resolve({});
-  });
-  await waitFor(() => {
-    expect(mutationMocks.createWorktree).toHaveBeenCalledTimes(1);
-  });
-  const createArg = mutationMocks.createWorktree.mock.calls[0]?.[0] as {
-    readonly entries: ReadonlyArray<{
-      readonly branch?: { readonly name?: string };
-    }>;
-  };
-  expect(createArg.entries[0]?.branch?.name).toBe("feat-b");
-});
-
-it("does not stop holders when a staged create cannot apply after confirm", async () => {
-  seedResolvedBindingMetadata();
-  teardownMocks.snapshot.mockImplementation(() =>
-    shellSnapshot("npm run dev", "sh-1", "terminal-agent"),
-  );
-  useWorktreeIntentStagingStore.getState().stageIntent(TERMINAL_STAGING_KEY, {
-    entries: [newWorktreeIntent("/repo/alpha", "feat-a")],
-  });
-
-  await openTerminalFolderPopover();
-  fireEvent.click(await screen.findByRole("button", { name: "Update" }));
-  expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
-  act(() => {
-    useWorktreeIntentStagingStore
-      .getState()
-      .setSuspendedWorkspacePaths(TERMINAL_STAGING_KEY, ["/repo/alpha"]);
-  });
-  fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
-
-  expect(await screen.findByTestId("teardown-commit-refusal")).toBeTruthy();
-  expect(teardownStopMocks.stopShell).not.toHaveBeenCalled();
-  expect(mutationMocks.createWorktree).not.toHaveBeenCalled();
-});
-
-it("does not apply remove or create if the user cancels during in-flight teardown", async () => {
-  seedResolvedBindingMetadata();
-  teardownMocks.snapshot.mockImplementation(() =>
-    shellSnapshot("npm run dev", "sh-1", "terminal-agent"),
-  );
-  useWorktreeIntentStagingStore.getState().stageIntent(TERMINAL_STAGING_KEY, {
-    entries: [newWorktreeIntent("/repo/alpha", "feat-a")],
-  });
-  const stop = deferredValue();
-  teardownStopMocks.stopShell.mockImplementation(() => stop.promise);
-
-  await openTerminalFolderPopover();
-  fireEvent.click(await screen.findByRole("button", { name: "Update" }));
-  fireEvent.click(await screen.findByTestId("teardown-commit-immediate"));
-  await waitFor(() => {
-    expect(teardownStopMocks.stopShell).toHaveBeenCalled();
-  });
-  fireEvent.click(screen.getByTestId("teardown-commit-cancel"));
-  act(() => {
-    stop.resolve({});
-  });
-  await drainMicrotasks();
-  expect(mutationMocks.createWorktree).not.toHaveBeenCalled();
-  expect(mutationMocks.removeBindingFolder).not.toHaveBeenCalled();
-  expect(
-    useWorktreeIntentStagingStore.getState().intentByKey[
-      worktreeStagingKeyString(TERMINAL_STAGING_KEY)
-    ]?.entries[0],
-  ).toMatchObject({ branch: { name: "feat-a" } });
 });
 
 it("applies only the disclosed folder removal and leaves a staged draft intact", async () => {
@@ -1887,7 +1428,6 @@ it("restores a same-folder draft when a removal disclosure is dismissed", async 
     )[0],
   );
   expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
-  expect(screen.queryByTestId("teardown-commit-defer")).toBeNull();
   fireEvent.click(screen.getByTestId("teardown-commit-cancel"));
 
   expect(mutationMocks.removeBindingFolder).not.toHaveBeenCalled();
@@ -1904,26 +1444,8 @@ it("restores a same-folder draft when a removal disclosure is dismissed", async 
 it("keeps location selection enabled while the workspace snapshot is loading", async () => {
   seedResolvedBindingMetadata();
   listByPathsMocks.isLoading = true;
-  await openTerminalFolderPopover();
+  await openChatFolderPopover();
   const triggers = await screen.findAllByTestId("folder-location-trigger");
-  expect(triggers.length).toBeGreaterThan(0);
-  for (const trigger of triggers) {
-    expect(trigger instanceof HTMLButtonElement && trigger.disabled).toBe(
-      false,
-    );
-  }
-});
-
-it("keeps location selection enabled while a folder Update is in flight", async () => {
-  seedResolvedBindingMetadata();
-  mutationMocks.createPending = true;
-  useWorktreeIntentStagingStore.getState().stageIntent(TERMINAL_STAGING_KEY, {
-    entries: [newWorktreeIntent("/repo/alpha", "feat-a")],
-  });
-  await openTerminalFolderPopover();
-  const update = await screen.findByTestId("folder-update");
-  expect(update instanceof HTMLButtonElement && update.disabled).toBe(true);
-  const triggers = screen.getAllByTestId("folder-location-trigger");
   expect(triggers.length).toBeGreaterThan(0);
   for (const trigger of triggers) {
     expect(trigger instanceof HTMLButtonElement && trigger.disabled).toBe(
@@ -1934,7 +1456,7 @@ it("keeps location selection enabled while a folder Update is in flight", async 
 
 it("stages a location change from the last resolved snapshot while a refresh is pending", async () => {
   seedResolvedBindingMetadata();
-  const view = await openTerminalFolderPopover();
+  const view = await openChatFolderPopover();
   listByPathsMocks.workspaces = listByPathsMocks.workspaces.map(
     (workspace) => ({
       ...workspace,
@@ -1953,7 +1475,7 @@ it("stages a location change from the last resolved snapshot while a refresh is 
   fireEvent.click(within(alphaRow).getByTestId("folder-location-worktree"));
   expect(
     useWorktreeIntentStagingStore.getState().intentByKey[
-      worktreeStagingKeyString(TERMINAL_STAGING_KEY)
+      worktreeStagingKeyString(CHAT_STAGING_KEY)
     ]?.entries[0],
   ).toMatchObject({
     workspacePath: "/repo/alpha",
@@ -1961,265 +1483,21 @@ it("stages a location change from the last resolved snapshot while a refresh is 
   });
 });
 
-it("acknowledges a captured create that committed after Discard cancelled the run", async () => {
-  seedResolvedBindingMetadata();
-  const onBindingCommitted = vi.fn();
-  let releaseCreate:
-    | ((value: { perEntry: readonly unknown[] }) => void)
-    | null = null;
-  mutationMocks.createWorktree.mockImplementation(
-    () =>
-      new Promise((resolve) => {
-        releaseCreate = resolve;
-      }),
-  );
-  useWorktreeIntentStagingStore.getState().stageIntent(TERMINAL_STAGING_KEY, {
-    entries: [newWorktreeIntent("/repo/alpha", "feat-a")],
-  });
-  renderBoundSurface("terminal-agent", true, onBindingCommitted, BINDING);
-  fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
-  fireEvent.click(await screen.findByRole("button", { name: "Update" }));
-  await waitFor(() => {
-    expect(mutationMocks.createWorktree).toHaveBeenCalled();
-  });
-  fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
-  const discard = await screen.findByTestId("folder-discard-staged");
-  expect(discard instanceof HTMLButtonElement).toBe(true);
-  if (!(discard instanceof HTMLButtonElement)) return;
-  expect(discard.disabled).toBe(true);
-  fireEvent.click(discard);
-  expect(
-    useWorktreeIntentStagingStore.getState().intentByKey[
-      worktreeStagingKeyString(TERMINAL_STAGING_KEY)
-    ],
-  ).toBeDefined();
-  act(() => {
-    releaseCreate?.({
-      perEntry: [
-        {
-          workspacePath: "/repo/alpha",
-          ok: true,
-          worktreePath: "/wt/feat-a",
-          branch: "feat-a",
-          errorMessage: null,
-        },
-      ],
-    });
-  });
-  await waitFor(() => {
-    expect(onBindingCommitted).toHaveBeenCalledWith(["/repo/alpha"]);
-  });
-  expect(
-    useWorktreeIntentStagingStore.getState().intentByKey[
-      worktreeStagingKeyString(TERMINAL_STAGING_KEY)
-    ],
-  ).toBeUndefined();
-});
-
-it("acknowledges a host-committed folder removal even if Discard cancelled the run", async () => {
-  seedResolvedBindingMetadata();
-  const onBindingCommitted = vi.fn();
-  let releaseRemove: ((value: unknown) => void) | null = null;
-  mutationMocks.removeBindingFolder.mockImplementation(
-    () =>
-      new Promise((resolve) => {
-        releaseRemove = resolve;
-      }),
-  );
-  renderBoundSurface("terminal-agent", true, onBindingCommitted, BINDING);
-  fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
-  fireEvent.click(await screen.findByRole("button", { name: "Remove alpha" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Update" }));
-  await waitFor(() => {
-    expect(mutationMocks.removeBindingFolder).toHaveBeenCalledWith({
-      epicId: "epic-1",
-      ownerId: "owner-1",
-      ownerKind: "terminal-agent",
-      workspacePath: "/repo/alpha",
-    });
-  });
-  fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
-  fireEvent.click(await screen.findByTestId("folder-discard-staged"));
-  act(() => {
-    releaseRemove?.({});
-  });
-  await waitFor(() => {
-    expect(onBindingCommitted).toHaveBeenCalledWith(["/repo/alpha"]);
-  });
-  expect(
-    useWorktreeIntentStagingStore.getState().intentByKey[
-      worktreeStagingKeyString(TERMINAL_STAGING_KEY)
-    ],
-  ).toBeUndefined();
-});
-
-it("disables Discard while a captured folder commit is in flight", async () => {
-  seedResolvedBindingMetadata();
-  mutationMocks.removeBindingFolder.mockImplementation(
-    () => new Promise(() => undefined),
-  );
-  await openTerminalFolderPopover();
-  fireEvent.click(screen.getByRole("button", { name: "Remove alpha" }));
-  expect(screen.getByTestId("folder-discard-staged")).toBeTruthy();
-  fireEvent.click(await screen.findByRole("button", { name: "Update" }));
-  await waitFor(() => {
-    expect(mutationMocks.removeBindingFolder).toHaveBeenCalled();
-  });
-  fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
-  await screen.findAllByTestId("folder-row");
-  const discard = screen.getByTestId("folder-discard-staged");
-  expect(discard.getAttribute("aria-disabled")).toBe("true");
-  expect(discard.className).toContain("pointer-events-none");
-});
-
-it("preserves dirty-without-resume after Discard of a staged overlay", async () => {
-  seedResolvedBindingMetadata();
-  folderActionsMocks.pickAndPrepareFolders.mockResolvedValue({
-    folders: [
-      {
-        workspacePath: "/repo/gamma",
-        workspaceName: "gamma",
-        repoIdentifier: { owner: "acme", repo: "app" },
-        repoUrl: null,
-      },
-    ],
-  });
-  mutationMocks.addBindingFolder.mockResolvedValue({});
-  useWorktreeIntentStagingStore.getState().stageIntent(TERMINAL_STAGING_KEY, {
-    entries: [newWorktreeIntent("/repo/alpha", "feat-a")],
-  });
-  await openTerminalFolderPopover();
-  fireEvent.click(screen.getByTestId("folder-add"));
-  await waitFor(() => {
-    expect(mutationMocks.addBindingFolder).toHaveBeenCalledWith({
-      epicId: "epic-1",
-      ownerId: "owner-1",
-      ownerKind: "terminal-agent",
-      workspacePath: "/repo/gamma",
-    });
-  });
-  fireEvent.click(await screen.findByTestId("folder-discard-staged"));
-  expect(
-    useWorktreeIntentStagingStore.getState().intentByKey[
-      worktreeStagingKeyString(TERMINAL_STAGING_KEY)
-    ],
-  ).toBeUndefined();
-  const update = screen.getByTestId("folder-update");
-  expect(update instanceof HTMLButtonElement && update.disabled).toBe(false);
-});
-
 it("discards a staged location draft without a host RPC", async () => {
   seedResolvedBindingMetadata();
-  useWorktreeIntentStagingStore.getState().stageIntent(TERMINAL_STAGING_KEY, {
+  useWorktreeIntentStagingStore.getState().stageIntent(CHAT_STAGING_KEY, {
     entries: [newWorktreeIntent("/repo/alpha", "feat-a")],
   });
-  await openTerminalFolderPopover();
+  await openChatFolderPopover();
   fireEvent.click(await screen.findByTestId("folder-discard-staged"));
   expect(
     useWorktreeIntentStagingStore.getState().intentByKey[
-      worktreeStagingKeyString(TERMINAL_STAGING_KEY)
+      worktreeStagingKeyString(CHAT_STAGING_KEY)
     ],
   ).toBeUndefined();
   expect(mutationMocks.createWorktree).not.toHaveBeenCalled();
   expect(mutationMocks.removeBindingFolder).not.toHaveBeenCalled();
   expect(screen.queryByTestId("workspace-summary-draft")).toBeNull();
-});
-
-it("discards a staged folder removal without a host RPC", async () => {
-  await openTerminalFolderPopover();
-  fireEvent.click(screen.getByRole("button", { name: "Remove alpha" }));
-  expect(mutationMocks.removeBindingFolder).not.toHaveBeenCalled();
-  fireEvent.click(await screen.findByTestId("folder-discard-staged"));
-  expect(mutationMocks.removeBindingFolder).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "Remove alpha" })).toBeTruthy();
-});
-
-async function openThreeFolderTerminalPopover(
-  onBindingCommitted: ((paths: ReadonlyArray<string>) => void) | null,
-): Promise<void> {
-  renderBoundSurface(
-    "terminal-agent",
-    true,
-    onBindingCommitted,
-    THREE_FOLDER_BINDING,
-  );
-  fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
-  await screen.findAllByTestId("folder-row");
-}
-
-async function stageTwoFolderRemovalsAndUpdate(): Promise<void> {
-  fireEvent.click(screen.getByRole("button", { name: "Remove alpha" }));
-  fireEvent.click(screen.getByRole("button", { name: "Remove gamma" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Update" }));
-}
-
-it("settles and keeps both staged removals when the first folder rejects", async () => {
-  const onBindingCommitted = vi.fn();
-  mutationMocks.removeBindingFolder.mockRejectedValueOnce(
-    new Error("folder in use"),
-  );
-  await openThreeFolderTerminalPopover(onBindingCommitted);
-  await stageTwoFolderRemovalsAndUpdate();
-  await waitFor(() => {
-    expect(mutationMocks.removeBindingFolder).toHaveBeenCalledTimes(1);
-  });
-  await waitFor(() => {
-    expect(toastMocks.reportableErrorToast).toHaveBeenCalled();
-  });
-  expect(onBindingCommitted).not.toHaveBeenCalled();
-  expect(mutationMocks.createWorktree).not.toHaveBeenCalled();
-  const firstToast = toastMocks.reportableErrorToast.mock.calls[0];
-  expect(String(firstToast[0])).toContain("alpha");
-  expect(firstToast[2]).toMatchObject({
-    title: "Folder update incomplete",
-  });
-  fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
-  const discard = await screen.findByTestId("folder-discard-staged");
-  expect(discard.getAttribute("aria-disabled")).toBeNull();
-  const update = screen.getByTestId("folder-update");
-  expect(update instanceof HTMLButtonElement && update.disabled).toBe(false);
-  mutationMocks.removeBindingFolder.mockClear();
-  mutationMocks.removeBindingFolder.mockResolvedValue({});
-  fireEvent.click(update);
-  await waitFor(() => {
-    expect(mutationMocks.removeBindingFolder).toHaveBeenCalledTimes(2);
-  });
-});
-
-it("acknowledges a committed earlier removal when a later folder rejects", async () => {
-  const onBindingCommitted = vi.fn();
-  mutationMocks.removeBindingFolder
-    .mockResolvedValueOnce({})
-    .mockRejectedValueOnce(new Error("folder in use"));
-  await openThreeFolderTerminalPopover(onBindingCommitted);
-  await stageTwoFolderRemovalsAndUpdate();
-  await waitFor(() => {
-    expect(mutationMocks.removeBindingFolder).toHaveBeenCalledTimes(2);
-  });
-  await waitFor(() => {
-    expect(onBindingCommitted).toHaveBeenCalledWith(["/repo/alpha"]);
-  });
-  expect(toastMocks.reportableErrorToast).toHaveBeenCalled();
-  const laterToast = toastMocks.reportableErrorToast.mock.calls[0];
-  expect(String(laterToast[0])).toContain("gamma");
-  expect(mutationMocks.createWorktree).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
-  const discard = await screen.findByTestId("folder-discard-staged");
-  expect(discard.getAttribute("aria-disabled")).toBeNull();
-  const update = screen.getByTestId("folder-update");
-  expect(update instanceof HTMLButtonElement && update.disabled).toBe(false);
-  mutationMocks.removeBindingFolder.mockClear();
-  mutationMocks.removeBindingFolder.mockResolvedValue({});
-  fireEvent.click(update);
-  await waitFor(() => {
-    expect(mutationMocks.removeBindingFolder).toHaveBeenCalledTimes(1);
-    expect(mutationMocks.removeBindingFolder).toHaveBeenCalledWith({
-      epicId: "epic-1",
-      ownerId: "owner-1",
-      ownerKind: "terminal-agent",
-      workspacePath: "/repo/gamma",
-    });
-  });
 });
 
 describe("the chat chip is the composer's picker", () => {

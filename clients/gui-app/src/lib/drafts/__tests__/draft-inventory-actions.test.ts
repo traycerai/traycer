@@ -374,11 +374,10 @@ describe("deleteNewChatDraftRow reaches the host with the modal unmounted (criti
     ).toBeUndefined();
   });
 
-  it("Undo puts the patch back with its settings, mode and workspace, and republishes it under the owner", async () => {
+  it("Undo puts the patch back with its settings and workspace, and republishes it under the owner", async () => {
     const log = emptyLog();
     const store = useNewConversationModalStore.getState();
     store.setContent(EPIC_ID, typed("later"));
-    store.setComposerMode(EPIC_ID, "terminal");
     store.addResolvedFolders(
       EPIC_ID,
       { folders: [], folderInfoByPath: {}, primaryPath: null },
@@ -410,7 +409,6 @@ describe("deleteNewChatDraftRow reaches the host with the modal unmounted (criti
     const after =
       useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
     expect(after?.content).toEqual(typed("later"));
-    expect(after?.composerMode).toBe("terminal");
     expect(after?.workspace).toEqual(before.workspace);
 
     // No modal is mounted for this epic, so nothing routes the restore: the
