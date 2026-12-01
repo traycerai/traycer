@@ -1,5 +1,15 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
+import { deserializedEntries } from "@/lib/persist/serialized-entries";
+import {
+  draftsServedByMainProcess,
+  hydrateWhenDraftRecordServed,
+  sendDraftEdit,
+  sendDraftFieldEdits,
+  servedDraftRecord,
+} from "@/lib/persist/desktop-drafts";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { PendingHostDelete } from "@/lib/drafts/draft-mirror-session";
 import type { DraftDocument, DraftPublication } from "@traycer/protocol/host";
@@ -29,9 +39,14 @@ import { containsPendingInlineImageNode } from "@/lib/composer/image-atoms";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { stripBase64ImageNodesWithSelection } from "@/lib/composer/strip-base64-image-nodes";
 import {
+  type CanvasAnnotationsByDraft,
+  desktopCanvasAnnotationImageHashes,
+  nativeWindowId,
   persistWindowCanvasAnnotations,
   readWindowCanvasAnnotations,
   persistedCanvasAnnotationImageHashes,
+  windowCanvasAnnotationsOf,
+  windowCanvasAnnotationsProjection,
 } from "./composer-canvas-persistence";
 import { composerDraftStorage } from "./composer-draft-legacy-migration";
 
@@ -310,6 +325,89 @@ function hasDraftMap(value: unknown): value is Record<string, unknown> & {
   return isRecord(value) && isRecord(value.drafts);
 }
 
+/** The composer record's key, in Local Storage and, on the desktop, routed. */
+const COMPOSER_DRAFTS_KEY = persistKey(STORE_KEYS.composerDraftByTask);
+
+/**
+ * Where this window keeps its drafts, decided once before any store loads.
+ * On the desktop the main process keeps them in its routed composer record,
+ * every window's canvas annotations included (under `canvasByWindow`, by
+ * window id); `windowId` is this window's. The web and the phone keep Local
+ * Storage, the canvas annotations in their own window-keyed records.
+ */
+const draftHome:
+  | { readonly kind: "desktop"; readonly windowId: string | null }
+  | { readonly kind: "local" } = draftsServedByMainProcess()
+  ? { kind: "desktop", windowId: nativeWindowId() }
+  : { kind: "local" };
+
+/**
+ * What the composer persists. On the desktop each row is serialized on its
+ * own (`deserializedEntries` reads it back), so the main process keeps a
+ * draft whatever its document's depth, and this window's canvas annotations
+ * ride along under `canvasByWindow`, serialized the same way.
+ */
+interface PersistedComposerDrafts {
+  readonly drafts: Partial<Record<string, DraftState | string>>;
+  readonly pendingSubmittedDraftDeletes: ComposerDraftStore["pendingSubmittedDraftDeletes"];
+  readonly canvasByWindow?: Record<string, Record<string, string>>;
+}
+
+/**
+ * Sends a named removal of fences from the desktop's record. A persist
+ * write's diff never removes a fence or a row (they are kept whole and
+ * set-only), so a fence leaves the saved record only by name.
+ */
+/** A fence moved from a retired draft id to the id the host holds the row under. */
+interface FenceMove {
+  readonly from: string;
+  readonly to: string;
+  readonly fence: PendingSubmittedDraftDelete;
+}
+
+/**
+ * This window's canvas annotations as saved: its own Local Storage on the
+ * web, its entry in the record's `canvasByWindow` on the desktop.
+ */
+function savedWindowAnnotations(
+  persistedState: unknown,
+): CanvasAnnotationsByDraft {
+  if (draftHome.kind === "local") return readWindowCanvasAnnotations();
+  if (draftHome.windowId === null || !isRecord(persistedState)) return {};
+  return windowCanvasAnnotationsOf(
+    persistedState.canvasByWindow,
+    draftHome.windowId,
+  );
+}
+
+/** The saved draft rows, each read back from its own string on the desktop. */
+function savedDraftRows(persistedState: unknown): Record<string, unknown> {
+  if (!hasDraftMap(persistedState)) return {};
+  return draftHome.kind === "desktop"
+    ? deserializedEntries(persistedState.drafts)
+    : persistedState.drafts;
+}
+
+/**
+ * Moves fences in the desktop record by name, in one operation the main
+ * process applies to the record as it stands: a fence another window's
+ * completion removed meanwhile is not put back.
+ */
+function sendFenceMoves(moves: ReadonlyArray<FenceMove>): void {
+  if (draftHome.kind !== "desktop" || moves.length === 0) return;
+  sendDraftEdit(COMPOSER_DRAFTS_KEY, {
+    fields: [],
+    operation: {
+      kind: "draft-fences-move",
+      moves: moves.map(({ from, to, fence }) => ({
+        from,
+        to,
+        fence: { hostId: fence.hostId, retract: fence.retract },
+      })),
+    },
+  });
+}
+
 function isDraftSelection(value: unknown): value is DraftSelection {
   return (
     isRecord(value) &&
@@ -321,7 +419,7 @@ function isDraftSelection(value: unknown): value is DraftSelection {
 }
 
 export const useComposerDraftStore = create<ComposerDraftStore>()(
-  persist(
+  persistRouted(
     (set, get) => ({
       drafts: {},
       pendingSubmittedDraftDeletes: {},
@@ -549,6 +647,11 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         const pendingSubmittedDraftDeletes = { ...pending };
         delete pendingSubmittedDraftDeletes[draftId];
         set({ pendingSubmittedDraftDeletes });
+        if (draftHome.kind === "desktop") {
+          sendDraftFieldEdits(COMPOSER_DRAFTS_KEY, [
+            { kind: "delete", path: ["pendingSubmittedDraftDeletes", draftId] },
+          ]);
+        }
       },
       setComposerDraftTitles: (address, chatTitle, epicTitle) => {
         const key = writableChatDraftKey(address);
@@ -582,14 +685,19 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       },
     }),
     {
-      ...basePersistOptions(persistKey(STORE_KEYS.composerDraftByTask)),
-      // Every read of the saved drafts first moves this device's drafts from
-      // the retired chat-id-keyed record, row by row
-      // (`adoptLegacyComposerDrafts`). On the read, not at module load, so a
-      // rehydrate meets the same rule as the first launch.
-      storage: createJSONStorage<
-        Pick<ComposerDraftStore, "drafts" | "pendingSubmittedDraftDeletes">
-      >(() => composerDraftStorage(window.localStorage)),
+      ...basePersistOptions(COMPOSER_DRAFTS_KEY),
+      // On the desktop the main process keeps the drafts: the record is
+      // routed, imported once from Local Storage after the retired records
+      // were folded into it (`foldDraftsForDesktopImport`). Elsewhere every
+      // read of the saved drafts first moves this device's drafts from the
+      // retired chat-id-keyed record, row by row (`adoptLegacyComposerDrafts`).
+      // On the read, not at module load, so a rehydrate meets the same rule
+      // as the first launch.
+      storage: createJSONStorage<PersistedComposerDrafts>(() =>
+        draftHome.kind === "desktop"
+          ? preferenceStorage
+          : composerDraftStorage(window.localStorage),
+      ),
       // Serialization boundary: a persisted chat draft NEVER carries base64.
       // The in-memory `drafts` map is canonical and DOES hold a paste's
       // still-pending b64 node - that node is the work token its background
@@ -608,28 +716,31 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       // with every position after the removed image shifted. See
       // `stripBase64ImageNodesWithSelection` for why it is dropped rather than
       // rebased.
-      partialize: (state) => {
-        // The shared draft bucket never carries canvas evidence. Native
-        // windows retain their own sidecars separately, including across reload.
-        persistWindowCanvasAnnotations(state.drafts);
+      partialize: (state): PersistedComposerDrafts => {
+        // The shared drafts never carry canvas evidence: each window keeps
+        // its own, including across reload. On the desktop that is this
+        // window's entry under `canvasByWindow`, and no other window's.
+        let canvasByWindow: PersistedComposerDrafts["canvasByWindow"];
+        if (draftHome.kind === "local") {
+          persistWindowCanvasAnnotations(state.drafts);
+        } else if (draftHome.windowId !== null) {
+          canvasByWindow = windowCanvasAnnotationsProjection(
+            state.drafts,
+            draftHome.windowId,
+          );
+        }
         return {
+          ...(canvasByWindow === undefined ? {} : { canvasByWindow }),
           pendingSubmittedDraftDeletes: state.pendingSubmittedDraftDeletes,
           drafts: Object.fromEntries(
-            Object.entries(state.drafts).map(([key, draft]) => [
-              key,
-              draft === undefined
-                ? draft
-                : {
-                    ...draft,
-                    browserAnnotations: draft.browserAnnotations.filter(
-                      (record) => record.source.kind === "browser",
-                    ),
-                    ...stripBase64ImageNodesWithSelection(
-                      draft.content,
-                      draft.selection,
-                    ),
-                  },
-            ]),
+            Object.entries(state.drafts).map(([key, draft]) => {
+              if (draft === undefined) return [key, draft];
+              const row = persistedDraftRow(draft);
+              return [
+                key,
+                draftHome.kind === "desktop" ? JSON.stringify(row) : row,
+              ];
+            }),
           ),
         };
       },
@@ -637,16 +748,15 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       // before an `onFinishHydration` subscriber can be registered. Normalize
       // at the merge boundary so legacy revisions are safe on initial import.
       merge: (persistedState, currentState) => {
-        const windowAnnotations = readWindowCanvasAnnotations();
+        const windowAnnotations = savedWindowAnnotations(persistedState);
         if (
           !hasDraftMap(persistedState) &&
           Object.keys(windowAnnotations).length === 0
         )
           return currentState;
-        const savedDrafts = hasDraftMap(persistedState)
-          ? persistedState.drafts
-          : {};
-        const drafts = parsePersistedComposerDrafts(savedDrafts);
+        const drafts = parsePersistedComposerDrafts(
+          savedDraftRows(persistedState),
+        );
         for (const [key, annotations] of Object.entries(windowAnnotations)) {
           if (annotations === undefined || annotations.length === 0) continue;
           if (chatDraftAddressFromKey(key) === null) continue;
@@ -656,34 +766,99 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
             browserAnnotations: [...draft.browserAnnotations, ...annotations],
           };
         }
-        const pendingSubmittedDraftDeletes: Partial<
-          Record<string, PendingSubmittedDraftDelete>
-        > = {};
-        if (
-          isRecord(persistedState) &&
-          isRecord(persistedState.pendingSubmittedDraftDeletes)
-        ) {
-          for (const [draftId, value] of Object.entries(
-            persistedState.pendingSubmittedDraftDeletes,
-          )) {
-            if (!isRecord(value)) continue;
-            const hostId = normalizedNullableId(value.hostId);
-            if (draftId.length === 0 || hostId === null) continue;
-            // A fence keyed by the retired prefixed id guards the same row
-            // the host now holds under the derived id.
-            const fencedId = migratedLegacyComposerDraftId(draftId);
-            if (pendingSubmittedDraftDeletes[fencedId] !== undefined) continue;
-            pendingSubmittedDraftDeletes[fencedId] = {
-              hostId,
-              retract: value.retract === true,
-            };
-          }
-        }
+        Object.assign(
+          drafts,
+          rowsServedAsHeld(persistedState, currentState.drafts),
+        );
+        const { pendingSubmittedDraftDeletes, movedFences } =
+          savedFences(persistedState);
+        sendFenceMoves(movedFences);
         return { ...currentState, drafts, pendingSubmittedDraftDeletes };
       },
     },
   ),
 );
+
+/**
+ * A row as the record keeps it: browser annotations only (canvas evidence is
+ * the window's own), and never a pasted image still pending, whose caret
+ * goes with it.
+ */
+function persistedDraftRow(draft: DraftState): DraftState {
+  return {
+    ...draft,
+    browserAnnotations: draft.browserAnnotations.filter(
+      (record) => record.source.kind === "browser",
+    ),
+    ...stripBase64ImageNodesWithSelection(draft.content, draft.selection),
+  };
+}
+
+/**
+ * The rows this window holds whose saved copy is its own write of them, on
+ * the desktop. A read that comes after this window started writing (the
+ * record became known late: an open answered after the store loaded, or a
+ * held ledger released) keeps those rows as held, since only memory has a
+ * pasted image still pending and the caret around it. A row whose saved copy
+ * is anything else is read from the record.
+ */
+function rowsServedAsHeld(
+  persistedState: unknown,
+  held: Partial<Record<string, DraftState>>,
+): Partial<Record<string, DraftState>> {
+  const kept: Partial<Record<string, DraftState>> = {};
+  if (draftHome.kind !== "desktop" || !hasDraftMap(persistedState)) {
+    return kept;
+  }
+  for (const [key, draft] of Object.entries(held)) {
+    if (draft === undefined) continue;
+    const saved = persistedState.drafts[key];
+    if (saved === JSON.stringify(persistedDraftRow(draft))) kept[key] = draft;
+  }
+  return kept;
+}
+
+/**
+ * The saved submitted-draft fences, each under the id the host now holds.
+ * On the desktop the record is written by key, never whole, so a fence this
+ * read moves to another id is moved there by name (`movedFences`): the saved
+ * key would otherwise outlive the fence's completion and come back on the
+ * next read.
+ */
+function savedFences(persistedState: unknown): {
+  readonly pendingSubmittedDraftDeletes: Partial<
+    Record<string, PendingSubmittedDraftDelete>
+  >;
+  readonly movedFences: FenceMove[];
+} {
+  const pendingSubmittedDraftDeletes: Partial<
+    Record<string, PendingSubmittedDraftDelete>
+  > = {};
+  const movedFences: FenceMove[] = [];
+  if (
+    !isRecord(persistedState) ||
+    !isRecord(persistedState.pendingSubmittedDraftDeletes)
+  ) {
+    return { pendingSubmittedDraftDeletes, movedFences };
+  }
+  for (const [draftId, value] of Object.entries(
+    persistedState.pendingSubmittedDraftDeletes,
+  )) {
+    if (!isRecord(value)) continue;
+    const hostId = normalizedNullableId(value.hostId);
+    if (draftId.length === 0 || hostId === null) continue;
+    // A fence keyed by the retired prefixed id guards the same row the host
+    // now holds under the derived id.
+    const fencedId = migratedLegacyComposerDraftId(draftId);
+    const fence = { hostId, retract: value.retract === true };
+    if (fencedId !== draftId) {
+      movedFences.push({ from: draftId, to: fencedId, fence });
+    }
+    if (pendingSubmittedDraftDeletes[fencedId] !== undefined) continue;
+    pendingSubmittedDraftDeletes[fencedId] = fence;
+  }
+  return { pendingSubmittedDraftDeletes, movedFences };
+}
 
 function parsePersistedComposerDrafts(
   savedDrafts: Record<string, unknown>,
@@ -1189,11 +1364,24 @@ function normalizedNonNegative(value: unknown): number {
     : 0;
 }
 
+if (draftHome.kind === "desktop") {
+  hydrateWhenDraftRecordServed(COMPOSER_DRAFTS_KEY, () => {
+    void useComposerDraftStore.persist.rehydrate();
+  });
+}
+
 registerExtraImageRootSource({
   hashes: () => [
     ...collectDraftAnnotationImageHashes(
       useComposerDraftStore.getState().drafts,
     ),
-    ...persistedCanvasAnnotationImageHashes(),
+    // Every window's saved annotations, not only this one's: on the desktop
+    // as the main process serves them, which throws while this window does
+    // not know them yet.
+    ...(draftHome.kind === "desktop"
+      ? desktopCanvasAnnotationImageHashes(
+          servedDraftRecord(COMPOSER_DRAFTS_KEY),
+        )
+      : persistedCanvasAnnotationImageHashes()),
   ],
 });

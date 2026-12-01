@@ -591,6 +591,34 @@ export class DesktopStateService {
     return this.openAnswer(request.requestId);
   }
 
+  /**
+   * The values main serves for the device records under `keys`, accepted
+   * edits included, for a reader that must never take an unknown record for
+   * an empty one. Throws until the files have loaded, while the import ledger
+   * or one of the records is blocked, while an import into one is in flight,
+   * and while a window serves one from its Local Storage.
+   */
+  deviceRecordValues(
+    keys: readonly string[],
+  ): readonly (DesktopStateRecordValue | null)[] {
+    if (!this.loadDone) throw new Error("desktop state has not loaded");
+    if (this.ledger.blocked) throw new Error("the import ledger is blocked");
+    return keys.map((key) => {
+      const route = this.routesByKey.get(key);
+      const unit =
+        route?.scope === "device" ? this.records.get(route.file) : undefined;
+      if (unit === undefined) throw new Error(`not a device record: ${key}`);
+      if (unit.blocked) throw new Error(`${key} is blocked`);
+      if (unit.importPending !== null) {
+        throw new Error(`${key} is importing`);
+      }
+      if (this.servedFromLocalStorage(unit)) {
+        throw new Error(`${key} is served from Local Storage`);
+      }
+      return unit.current.value;
+    });
+  }
+
   /** The snapshot an open answers with, freezing the import if it leaves a key in Local Storage. */
   private openAnswer(requestId: string): DesktopStateSnapshot {
     if (this.ledger.blocked) this.openedWhileLedgerBlocked = true;

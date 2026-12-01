@@ -163,6 +163,7 @@ import {
   nodeUndeliveredSendsFs,
   UndeliveredSendsStore,
 } from "../desktop-state/undelivered-sends-store";
+import { draftRecordImageRoots } from "../desktop-state/draft-record-image-roots";
 import { QUIT_STATE_FLUSH_TIMEOUT_MS, QuitGate } from "./quit-gate";
 import { DesktopStateAdmissions } from "../desktop-state/desktop-state-admissions";
 import {
@@ -906,6 +907,10 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     hexHashesIn(desktopStateStore.getWindowSnapshots(), roots);
     return roots;
   });
+  // Every unsent draft's images, as the draft records name them.
+  draftImageStore.registerPersistedImageRootSource(() =>
+    draftRecordImageRoots(desktopStateService),
+  );
   // The person's host-only tokens, in the file beside the credentials file and
   // written under its lock. Main is the only writer on this machine's desktop.
   const hostTokens = createHostTokenSource({

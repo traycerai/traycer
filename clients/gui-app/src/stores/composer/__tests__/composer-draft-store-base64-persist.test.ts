@@ -53,6 +53,15 @@ function persistedDraftsFromLocalStorage(): Record<string, unknown> {
   return drafts as Record<string, unknown>;
 }
 
+/** A persisted row off the desktop, where each row is kept as a value. */
+function persistedRow<T extends object>(
+  row: T | string | undefined,
+): T | undefined {
+  if (typeof row === "string")
+    throw new Error("a serialized row off the desktop");
+  return row;
+}
+
 function containsB64String(value: unknown): boolean {
   if (Array.isArray(value)) return value.some(containsB64String);
   if (typeof value === "object" && value !== null) {
@@ -103,8 +112,9 @@ describe("composer draft store: base64 strip at the persist boundary", () => {
     expect(
       containsB64String(partialized.drafts[chatDraftKey(epic1Chat(taskId))]),
     ).toBe(false);
-    const persistedContent =
-      partialized.drafts[chatDraftKey(epic1Chat(taskId))]?.content;
+    const persistedContent = persistedRow(
+      partialized.drafts[chatDraftKey(epic1Chat(taskId))],
+    )?.content;
     expect(persistedContent).toBeDefined();
     expect(JSON.stringify(persistedContent)).not.toContain("b64content");
 
@@ -149,7 +159,8 @@ describe("composer draft store: base64 strip at the persist boundary", () => {
 
     // Stripped: the caret cannot be trusted against the shorter document.
     expect(
-      partialized.drafts[chatDraftKey(epic1Chat(pendingId))]?.selection,
+      persistedRow(partialized.drafts[chatDraftKey(epic1Chat(pendingId))])
+        ?.selection,
     ).toBeNull();
     // ...and the in-memory draft still has both the node and the caret, which
     // is what the live editor is actually pointing at.
@@ -174,7 +185,8 @@ describe("composer draft store: base64 strip at the persist boundary", () => {
     );
     const afterClean = options.partialize?.(useComposerDraftStore.getState());
     expect(
-      afterClean?.drafts[chatDraftKey(epic1Chat(cleanId))]?.selection,
+      persistedRow(afterClean?.drafts[chatDraftKey(epic1Chat(cleanId))])
+        ?.selection,
     ).toEqual(caret);
   });
 
@@ -210,7 +222,8 @@ describe("composer draft store: base64 strip at the persist boundary", () => {
     expect(partialized).toBeDefined();
     if (partialized === undefined) return;
     expect(
-      partialized.drafts[chatDraftKey(epic1Chat(taskId))]?.content,
+      persistedRow(partialized.drafts[chatDraftKey(epic1Chat(taskId))])
+        ?.content,
     ).toEqual(content);
     expect(
       containsB64String(partialized.drafts[chatDraftKey(epic1Chat(taskId))]),
