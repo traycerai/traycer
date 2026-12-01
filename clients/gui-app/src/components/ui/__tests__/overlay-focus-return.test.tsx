@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { flushSync } from "react-dom";
 import {
   act,
   cleanup,
@@ -63,25 +64,41 @@ function closeDialog(method: "Escape" | "close button"): void {
 
 function TileOpenerDialog({
   removeLayerWithOpener,
+  removePaneWithOpener,
+  includeActivePaneFallback,
 }: {
   readonly removeLayerWithOpener: boolean;
+  readonly removePaneWithOpener: boolean;
+  readonly includeActivePaneFallback: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [showOpener, setShowOpener] = useState(true);
   const [showLayer, setShowLayer] = useState(true);
+  const [showPane, setShowPane] = useState(true);
   return (
     <>
-      <div data-testid="tab-group" data-group-id="pane-1" tabIndex={-1}>
-        {showLayer ? (
+      {showPane ? (
+        <div data-testid="tab-group" data-group-id="pane-1" tabIndex={-1}>
+          {showLayer ? (
+            <div
+              data-testid="pane-tab-layer"
+              data-tab-instance-id="tile-1"
+              tabIndex={-1}
+            >
+              {showOpener ? <input aria-label="Page search" /> : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {includeActivePaneFallback ? (
+        <div data-testid="tab-group" data-active="true" tabIndex={-1}>
           <div
             data-testid="pane-tab-layer"
-            data-tab-instance-id="tile-1"
+            data-selected="true"
             tabIndex={-1}
-          >
-            {showOpener ? <input aria-label="Page search" /> : null}
-          </div>
-        ) : null}
-      </div>
+          />
+        </div>
+      ) : null}
       <button type="button" onClick={() => setOpen(true)}>
         Open programmatically
       </button>
@@ -93,6 +110,7 @@ function TileOpenerDialog({
             onClick={() => {
               setShowOpener(false);
               if (removeLayerWithOpener) setShowLayer(false);
+              if (removePaneWithOpener) setShowPane(false);
             }}
           >
             Remove opener
@@ -323,8 +341,64 @@ describe("overlay focus return", () => {
     expect(focus).not.toHaveBeenCalled();
   });
 
+  it("keeps its return place when the same dialog reopens before close autofocus runs", async () => {
+    function ReopenableDialog() {
+      const [open, updateOpen] = useState(false);
+      return (
+        <>
+          <input aria-label="Page search" />
+          <button type="button" onClick={() => updateOpen(true)}>
+            Open programmatically
+          </button>
+          <Dialog open={open} onOpenChange={updateOpen}>
+            <DialogContent>
+              <DialogTitle>Dialog title</DialogTitle>
+              <button type="button">Dialog action</button>
+              <button
+                type="button"
+                onClick={() => {
+                  flushSync(() => updateOpen(false));
+                  flushSync(() => updateOpen(true));
+                }}
+              >
+                Close and reopen
+              </button>
+            </DialogContent>
+          </Dialog>
+        </>
+      );
+    }
+
+    render(<ReopenableDialog />);
+    const opener = screen.getByRole("textbox", { name: "Page search" });
+    opener.focus();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open programmatically" }),
+    );
+    await screen.findByRole("dialog", { name: "Dialog title" });
+
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Close and reopen" }));
+    const reopenedDialog = screen.getByRole("dialog", { name: "Dialog title" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+      await Promise.resolve();
+    });
+    expect(reopenedDialog.contains(document.activeElement)).toBe(true);
+
+    await closeAndSettle();
+
+    expect(document.activeElement).toBe(opener);
+  });
+
   it("falls back to the tile layer when its focused opener is removed", async () => {
-    render(<TileOpenerDialog removeLayerWithOpener={false} />);
+    render(
+      <TileOpenerDialog
+        removeLayerWithOpener={false}
+        removePaneWithOpener={false}
+        includeActivePaneFallback={false}
+      />,
+    );
     const opener = screen.getByRole("textbox", { name: "Page search" });
     opener.focus();
     fireEvent.click(
@@ -339,7 +413,13 @@ describe("overlay focus return", () => {
   });
 
   it("falls back to the pane root when the focused opener and tile are removed", async () => {
-    render(<TileOpenerDialog removeLayerWithOpener />);
+    render(
+      <TileOpenerDialog
+        removeLayerWithOpener
+        removePaneWithOpener={false}
+        includeActivePaneFallback={false}
+      />,
+    );
     const opener = screen.getByRole("textbox", { name: "Page search" });
     opener.focus();
     fireEvent.click(
@@ -351,6 +431,29 @@ describe("overlay focus return", () => {
     await closeAfterRemovingOpener();
 
     expect(document.activeElement).toBe(pane);
+  });
+
+  it("falls back to the selected layer in the active pane when the opener chain is removed", async () => {
+    render(
+      <TileOpenerDialog
+        removeLayerWithOpener
+        removePaneWithOpener
+        includeActivePaneFallback
+      />,
+    );
+    const opener = screen.getByRole("textbox", { name: "Page search" });
+    opener.focus();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open programmatically" }),
+    );
+    await screen.findByRole("dialog", { name: "Dialog title" });
+    await closeAfterRemovingOpener();
+
+    expect(document.activeElement).toBe(
+      document.querySelector(
+        '[data-testid="tab-group"][data-active="true"] [data-testid="pane-tab-layer"][data-selected="true"]',
+      ),
+    );
   });
 
   it.each([

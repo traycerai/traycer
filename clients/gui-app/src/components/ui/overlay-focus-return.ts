@@ -5,29 +5,39 @@ import { hasPrimaryFocusIntent } from "@/lib/focus/primary-focus-coordinator";
 
 type Focusable = HTMLElement | SVGElement;
 
-/** Each open overlay's return targets, by its content node, nearest first. */
-const overlayReturnTargets = new WeakMap<Element, Focusable[]>();
+/** Where focus goes back to when an overlay closes, nearest first. */
+interface ReturnTargets {
+  readonly targets: Focusable[];
+}
+
+/** The return targets of each open overlay, by every content node it has mounted. */
+const overlayReturnTargets = new WeakMap<Element, ReturnTargets>();
 
 /**
  * Gives keyboard focus back to where it was when a modal overlay opened, when
  * closing the overlay would otherwise leave it on the body.
  *
  * A modal Radix Dialog (and every surface built on one: sheet, drawer,
- * command palette) cancels its focus scope's own restore on close and
- * focuses the dialog's trigger instead. An overlay opened without a trigger
- * (from a shortcut, a menu item or app code) therefore leaves focus on the
- * body, and the next key reaches neither the field the person was typing in
- * nor the page of a browser tile they were using.
+ * command palette, the Settings and History frame) cancels its focus scope's
+ * own restore on close and focuses the dialog's trigger instead. An overlay
+ * opened without a trigger (from a shortcut, a menu item or app code)
+ * therefore leaves focus on the body, and the next key reaches neither the
+ * field the person was typing in nor the page of a browser tile they were
+ * using.
  *
- * `ref` records, as the content mounts and before Radix moves focus into it,
- * the focused element and then the tile and pane that hold it. The close
- * handler runs `onCloseAutoFocus` first: a handler that prevents the default
- * has placed focus itself, or kept it out on purpose, and is left alone.
- * Otherwise Radix focuses the trigger once the handler returns, and only when
- * that leaves focus on the body, with no primary-focus request waiting to
- * place it, does the first recorded place that can still take it get it: the
- * element, or the tile or pane it was in when the element has gone or is
- * hidden. When focus has moved on into another open overlay (a dialog one of
+ * `ref` records, as the overlay's first content mounts and before Radix moves
+ * focus into it, the focused element and then the tile and pane that hold it.
+ * Content Radix remounts while the overlay stays open (a modality change, a
+ * close and reopen faster than the close's focus step) keeps that record. The
+ * close handler runs `onCloseAutoFocus` first: a handler that prevents the
+ * default has placed focus itself, or kept it out on purpose, and is left
+ * alone. A close step that finds content of this overlay mounted again is not
+ * the overlay closing and does nothing more. Otherwise Radix focuses the
+ * trigger once the handler returns, and only when that leaves focus on the
+ * body, with no primary-focus request waiting to place it, does the first
+ * recorded place that can still take it get it: the element, or the tile or
+ * pane it was in when the element has gone or is hidden, or else the active
+ * pane. When focus has moved on into another open overlay (a dialog one of
  * the palette's commands opened), that overlay takes these places over, after
  * its own, for when it closes in turn.
  */
@@ -38,40 +48,56 @@ export function useOverlayFocusReturn<T extends Element>(
   readonly ref: RefCallback<T>;
   readonly onCloseAutoFocus: (event: Event) => void;
 } {
-  const openContentRef = useRef<T | null>(null);
+  const mountedContentRef = useRef<T | null>(null);
+  const returnTargetsRef = useRef<ReturnTargets | null>(null);
   const ref = useCallback(
     (node: T | null) => {
-      if (node !== null) {
-        const active = document.activeElement;
-        // A re-attached ref of an open overlay finds focus inside it.
-        if (!node.contains(active)) {
-          openContentRef.current = node;
-          overlayReturnTargets.set(node, focusReturnTargets(active));
-        }
+      if (node === null) {
+        mountedContentRef.current = null;
+        return contentRef(null);
       }
-      return contentRef(node);
+      mountedContentRef.current = node;
+      let record = returnTargetsRef.current;
+      if (record === null) {
+        const active = document.activeElement;
+        record = {
+          targets: node.contains(active) ? [] : focusReturnTargets(active),
+        };
+        returnTargetsRef.current = record;
+      }
+      overlayReturnTargets.set(node, record);
+      const release = contentRef(node);
+      // With a cleanup returned, React detaches through it and never calls
+      // the ref with null.
+      return () => {
+        if (mountedContentRef.current === node) {
+          mountedContentRef.current = null;
+        }
+        if (typeof release === "function") release();
+        else contentRef(null);
+      };
     },
     [contentRef],
   );
   const handleCloseAutoFocus = useCallback(
     (event: Event) => {
-      const content = openContentRef.current;
-      openContentRef.current = null;
-      const targets =
-        content === null ? [] : (overlayReturnTargets.get(content) ?? []);
-      if (content !== null) overlayReturnTargets.delete(content);
       onCloseAutoFocus?.(event);
-      if (event.defaultPrevented || targets.length === 0) return;
+      if (mountedContentRef.current !== null) return;
+      const record = returnTargetsRef.current;
+      returnTargetsRef.current = null;
+      if (event.defaultPrevented || record === null) return;
+      const { targets } = record;
+      if (targets.length === 0) return;
       queueMicrotask(() => {
         // A pending primary-focus request has somewhere to put focus, and a
         // focus moved here first would cancel it.
         if (hasPrimaryFocusIntent(() => true)) return;
         const active = document.activeElement;
         if (active !== null && active !== document.body) {
-          overlayHolding(active)?.push(...targets);
+          handOver(active, targets);
           return;
         }
-        for (const target of targets) {
+        for (const target of [...targets, ...activePaneTargets()]) {
           if (!canTakeFocus(target)) continue;
           target.focus({ preventScroll: true });
           if (document.activeElement === target) return;
@@ -114,17 +140,40 @@ function focusReturnTargets(active: Element | null): Focusable[] {
   return targets;
 }
 
-/** The return targets of the open overlay holding `element`, if one does. */
-function overlayHolding(element: Element): Focusable[] | undefined {
+/**
+ * Adds a closing overlay's places to the open overlay holding `element`,
+ * leaving out those inside that overlay and those it already has.
+ */
+function handOver(element: Element, targets: readonly Focusable[]): void {
   for (
     let node: Element | null = element;
     node !== null;
     node = node.parentElement
   ) {
-    const targets = overlayReturnTargets.get(node);
-    if (targets !== undefined) return targets;
+    const record = overlayReturnTargets.get(node);
+    if (record === undefined) continue;
+    for (const target of targets) {
+      if (!node.contains(target) && !record.targets.includes(target)) {
+        record.targets.push(target);
+      }
+    }
+    return;
   }
-  return undefined;
+}
+
+/** The active pane's selected tile, then the pane: where a pane that lost its tile puts focus. */
+function activePaneTargets(): Focusable[] {
+  const targets: Focusable[] = [];
+  for (const pane of document.querySelectorAll(
+    '[data-testid="tab-group"][data-active="true"]',
+  )) {
+    const layer = pane.querySelector(
+      '[data-testid="pane-tab-layer"][data-selected="true"]',
+    );
+    if (isFocusable(layer)) targets.push(layer);
+    if (isFocusable(pane)) targets.push(pane);
+  }
+  return targets;
 }
 
 /** Still in the document and not hidden from the person: a parked tile's page is neither seen nor typed into. */
