@@ -18,6 +18,8 @@ import {
 } from "@traycer/protocol/host-transport/remote/tunnel-client";
 import { loopbackAddressOf } from "./loopback-page";
 
+const DISMISSED_VIEW_DRAIN_DEADLINE_MS = 10_000;
+
 export interface HostPageConnectorDeps {
   readonly epicId: string;
   /** `loopbackGrant.create` on the host the page is on. */
@@ -46,6 +48,8 @@ export class HostPageConnection {
   private grant: Promise<string> | null = null;
   private released = false;
   private refused = false;
+  private readonly activeTunnels = new Set<() => void>();
+  private finishDraining: (() => void) | null = null;
 
   /**
    * Whether the host's verdict (a forbidden grant, edit access gone) asked
@@ -76,11 +80,15 @@ export class HostPageConnection {
     });
   };
 
-  /** Releases the grant, once the view has closed. */
+  /** Releases the grant after the closed view's remaining tunnels drain. */
   async release(): Promise<void> {
+    if (this.released) return;
     this.released = true;
     const grant = this.grant;
     this.grant = null;
+    // Releasing the grant closes its streams. Only a closed view puts a
+    // deadline on the remaining drains.
+    if (this.activeTunnels.size > 0) await this.drainTunnels();
     if (grant === null) return;
     let grantId: string;
     try {
@@ -95,7 +103,21 @@ export class HostPageConnection {
     }
   }
 
+  private drainTunnels(): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const deadline = window.setTimeout(() => {
+        for (const abort of this.activeTunnels) abort();
+      }, DISMISSED_VIEW_DRAIN_DEADLINE_MS);
+      this.finishDraining = () => {
+        window.clearTimeout(deadline);
+        this.finishDraining = null;
+        resolve();
+      };
+    });
+  }
+
   private currentGrant(view: HostPageViewHandle): Promise<string> {
+    if (this.released) return Promise.reject(new Error("The page has closed"));
     if (this.grant !== null) return this.grant;
     const grant = this.deps.createGrant().then((response) => {
       if (response.ok) return response.grantId;
@@ -125,13 +147,34 @@ export class HostPageConnection {
       port: target.port,
       address,
     });
-    return openHostTunnel(stream, {
-      ...handlers,
-      onReset: (reason) => {
-        this.onReset(reason, grant, view);
-        handlers.onReset(reason);
-      },
-    });
+    const unregister = (): boolean => {
+      const removed = this.activeTunnels.delete(abort);
+      if (this.activeTunnels.size === 0) this.finishDraining?.();
+      return removed;
+    };
+    let tunnel: HostTunnel;
+    const abort = (): void => {
+      if (unregister()) tunnel.reset();
+    };
+    this.activeTunnels.add(abort);
+    try {
+      tunnel = openHostTunnel(stream, {
+        ...handlers,
+        onFinished: () => {
+          unregister();
+          handlers.onFinished();
+        },
+        onReset: (reason) => {
+          unregister();
+          this.onReset(reason, grant, view);
+          handlers.onReset(reason);
+        },
+      });
+    } catch (error) {
+      unregister();
+      throw error;
+    }
+    return { ...tunnel, reset: abort };
   }
 
   private onReset(

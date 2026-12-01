@@ -1,7 +1,6 @@
 package com.traycer.app;
 
 import android.annotation.SuppressLint;
-import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -13,12 +12,16 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Process;
 import android.util.Log;
+import android.view.ViewGroup;
 import android.webkit.HttpAuthHandler;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import androidx.activity.ComponentActivity;
+import androidx.activity.OnBackPressedCallback;
 import androidx.core.content.ContextCompat;
 import androidx.webkit.ProxyConfig;
 import androidx.webkit.ProxyController;
@@ -35,7 +38,7 @@ import androidx.webkit.ProxyController;
  * directory, so nothing outlives one opening. The view binds
  * {@link HostPageLinkService} in the main process for as long as it is open.
  */
-public class HostPageActivity extends Activity {
+public class HostPageActivity extends ComponentActivity {
     static final String TAG = HostPageProxy.TAG;
     static final String PROCESS_SUFFIX = ":hostpage";
     static final String DATA_DIRECTORY_SUFFIX = "hostpage";
@@ -71,6 +74,19 @@ public class HostPageActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Intent intent = getIntent();
+        viewId = intent.getStringExtra(EXTRA_VIEW_ID);
+        // A re-created view would point at a proxy that no longer exists.
+        if (savedInstanceState != null || viewId == null) {
+            end("failed");
+            return;
+        }
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                end("dismissed");
+            }
+        });
         // Before anything in this process touches WebView. The plugin starts
         // each view in a fresh process; a process whose WebView is already
         // loaded would carry the last view's state, so it shows nothing.
@@ -83,13 +99,6 @@ public class HostPageActivity extends Activity {
         }
         if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true);
-        }
-        Intent intent = getIntent();
-        viewId = intent.getStringExtra(EXTRA_VIEW_ID);
-        // A re-created view would point at a proxy that no longer exists.
-        if (savedInstanceState != null || viewId == null) {
-            finish();
-            return;
         }
         IntentFilter filter = new IntentFilter(ACTION_FINISH);
         // Below Android 13 this guards the receiver with the app's own permission.
@@ -110,7 +119,7 @@ public class HostPageActivity extends Activity {
             .setReverseBypassEnabled(true)
             .build();
         ProxyController.getInstance().setProxyOverride(config, Runnable::run, () -> runOnUiThread(() -> {
-            if (!isFinishing()) present(intent);
+            if (!isFinishing() && !isDestroyed()) present(intent);
         }));
     }
 
@@ -127,6 +136,13 @@ public class HostPageActivity extends Activity {
         webView.setWebViewClient(new WebViewClient() {
             /** The first document load has finished or failed. */
             private boolean firstLoadSettled = false;
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                destroyWebView();
+                end("failed");
+                return true;
+            }
 
             @Override
             public void onReceivedHttpAuthRequest(WebView view, HttpAuthHandler handler, String host, String requestRealm) {
@@ -162,9 +178,12 @@ public class HostPageActivity extends Activity {
         finish();
     }
 
-    @Override
-    public void onBackPressed() {
-        end("dismissed");
+    private void destroyWebView() {
+        WebView view = webView;
+        webView = null;
+        if (view == null) return;
+        if (view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);
+        view.destroy();
     }
 
     @Override
@@ -185,7 +204,7 @@ public class HostPageActivity extends Activity {
             unbindService(link);
             linked = false;
         }
-        if (webView != null) webView.destroy();
+        destroyWebView();
         super.onDestroy();
         if (isFinishing()) {
             Log.d(TAG, "host page process ending");

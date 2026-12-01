@@ -4262,6 +4262,21 @@ export type ProvidersStartLoginRequestV15 = z.infer<
   typeof providersStartLoginRequestSchemaV15
 >;
 
+/** The first start line that validates a listed target at its route claim. */
+export const PROVIDERS_LISTED_SIGN_IN_START_MINOR = 6;
+
+/** A listed sign-in repeats its selected ID in the environment destination. */
+export function listedProviderSignInTarget(
+  request: ProvidersStartLoginRequestV15,
+): { readonly environmentId: string; readonly profileId: string } | null {
+  const { target, profileId } = request;
+  return target?.kind === "environment" &&
+    profileId !== null &&
+    profileId === target.profileId
+    ? { environmentId: target.environmentId, profileId }
+    : null;
+}
+
 /**
  * `providers.startLogin@1.1` response - echoes the profile this login
  * targeted, so a `createProfile` caller learns the host-minted id without a

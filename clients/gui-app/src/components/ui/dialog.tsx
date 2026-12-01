@@ -9,6 +9,7 @@ import { usePaneAwareContentGuard } from "@/components/epic-tabs/pane-visibility
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { useOverlayDragSuppressionRef } from "@/stores/layout/title-bar-drag-store";
+import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
 
 function Dialog({
   ...props
@@ -90,12 +91,14 @@ function DialogContent({
   // re-present when the region returns.
   const concealed = usePortalConcealed();
   const contentRef = useOverlayDragSuppressionRef(ref);
+  const { ref: focusReturnRef, onCloseAutoFocus: returnFocusOnClose } =
+    useOverlayFocusReturn(contentRef, handleCloseAutoFocus);
   if (!paneFocused || concealed) return null;
   return (
     <DialogPortal>
       <DialogOverlay />
       <DialogPrimitive.Content
-        ref={contentRef}
+        ref={focusReturnRef}
         data-slot="dialog-content"
         data-layout={layout}
         data-close-button={showCloseButton ? "true" : "false"}
@@ -136,7 +139,7 @@ function DialogContent({
           className,
         )}
         onOpenAutoFocus={declineListSearchAutoFocus}
-        onCloseAutoFocus={handleCloseAutoFocus}
+        onCloseAutoFocus={returnFocusOnClose}
         {...props}
       >
         {children}
