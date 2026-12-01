@@ -505,6 +505,48 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     expect(screen.queryByText("Gone snapshot")).toBeNull();
   });
 
+  it("drops a picked version that a refresh makes unavailable, for the first available one or for the list alone", () => {
+    const first = observation("observation-first", "First snapshot");
+    const picked = observation("observation-picked", "Picked snapshot");
+    state.historyEntries = [first, picked];
+    state.blobByObservationId.set("observation-first", {
+      contentHash: HASH_A,
+      markdown: "first body",
+    });
+    state.blobByObservationId.set("observation-picked", {
+      contentHash: HASH_A,
+      markdown: "picked body",
+    });
+    const result = openHistory();
+    fireEvent.click(
+      screen.getByTestId("artifact-version-observation-observation-picked"),
+    );
+    expect(screen.getByTestId("diff-content").textContent).toContain(
+      "picked body",
+    );
+
+    state.historyEntries = [first, { ...picked, available: false }];
+    result.rerender(historyTree(epicHandle));
+
+    expect(screen.getByTestId("diff-content").textContent).toContain(
+      "first body",
+    );
+
+    state.historyEntries = [
+      { ...first, available: false },
+      { ...picked, available: false },
+    ];
+    result.rerender(historyTree(epicHandle));
+
+    expect(
+      screen.getByTestId("artifact-version-history-list").parentElement
+        ?.classList,
+    ).toContain("grid-cols-1");
+    expect(
+      screen.queryByRole("button", { name: "Restore this version" }),
+    ).toBeNull();
+  });
+
   it("shows a retry control when history loading fails", () => {
     state.historyIsError = true;
     openHistory();

@@ -463,7 +463,7 @@ function ArtifactVersionHistoryPanel(props: {
   const availableEntries = entries.filter((entry) => entry.available);
   const unavailableCount = entries.length - availableEntries.length;
   const selected =
-    entries.find((entry) => entry.observationId === selectedId) ??
+    availableEntries.find((entry) => entry.observationId === selectedId) ??
     availableEntries.at(0) ??
     null;
   const comparison = comparisonFor(entries, selected);
@@ -485,7 +485,7 @@ function ArtifactVersionHistoryPanel(props: {
     cacheKeyIdentity:
       selected?.contentHash === undefined ? undefined : [selected.contentHash],
     options: {
-      enabled: selected !== null && selected.available,
+      enabled: selected !== null,
     },
   });
   const comparisonBlob = useHostQuery({
