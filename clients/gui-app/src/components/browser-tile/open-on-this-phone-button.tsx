@@ -98,7 +98,8 @@ function OpenOnThisPhoneAction(
       try {
         reason = await bridge.open(target.url, connection.connect);
       } finally {
-        await connection.release();
+        // The button settles with dismissal. The grant stays alive while orderly tunnels drain.
+        void connection.release();
       }
       // Something the person did not do stopped the view: the device, the
       // first load, or the host's verdict.

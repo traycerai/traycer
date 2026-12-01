@@ -195,7 +195,7 @@ public class HostPageViewPlugin: CAPPlugin, CAPBridgedPlugin {
         current = view
         proxy.start { [weak self, weak view] port in
             DispatchQueue.main.async {
-                guard let self, let view, self.current === view else { return }
+                guard let self, let view, self.current === view, !view.closing else { return }
                 guard let port, let presenter = self.bridge?.viewController else {
                     self.failedToStart(view)
                     return
@@ -244,14 +244,17 @@ public class HostPageViewPlugin: CAPPlugin, CAPBridgedPlugin {
             end: { [weak self] connection in
                 self?.notifyListeners("end", data: ["connectionId": connection.id])
             },
-            closed: { [weak self] connection in
+            closed: { [weak self] connection, orderly in
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.connectionsLock.lock()
                     let published = self.connections.removeValue(forKey: connection.id) != nil
                     self.connectionsLock.unlock()
                     if published {
-                        self.notifyListeners("connectionClosed", data: ["connectionId": connection.id])
+                        self.notifyListeners("connectionClosed", data: [
+                            "connectionId": connection.id,
+                            "orderly": orderly,
+                        ])
                     }
                 }
             }
@@ -273,13 +276,17 @@ public class HostPageViewPlugin: CAPPlugin, CAPBridgedPlugin {
     /// The view is gone, whatever ended it. Main thread.
     private func finished(_ view: OpenView, reason: String) {
         guard current === view else { return }
-        current = nil
+        view.closing = true
         view.controller = nil
-        view.proxy.close()
-        let result: [String: Any] = ["viewId": view.id, "reason": reason]
-        notifyListeners("viewClosed", data: result)
-        view.call.resolve(result)
-        launchPending()
+        // Publish socket closes before resolving the view and releasing its grant.
+        view.proxy.close { [weak self] in
+            guard let self, self.current === view else { return }
+            self.current = nil
+            let result: [String: Any] = ["viewId": view.id, "reason": reason]
+            self.notifyListeners("viewClosed", data: result)
+            view.call.resolve(result)
+            self.launchPending()
+        }
     }
 
     /// The proxy did not start, or there is nothing to present on. Main thread.

@@ -58,7 +58,7 @@ final class HostPageProxy {
     interface ConnectionEvents {
         void onData(Connection connection, byte[] bytes, int length);
         void onEnd(Connection connection);
-        void onClosed(Connection connection);
+        void onClosed(Connection connection, boolean orderly);
     }
 
     private final ServerSocket server;
@@ -499,13 +499,15 @@ final class HostPageProxy {
         void endOutbound() {
             try {
                 writer.execute(() -> {
+                    if (finished.get() || outboundEnded) return;
                     try {
                         socket.shutdownOutput();
-                    } catch (IOException ignored) {
-                        // Already closed.
+                    } catch (IOException e) {
+                        reset();
+                        return;
                     }
                     outboundEnded = true;
-                    if (inboundEnded) finish();
+                    if (inboundEnded) finish(true);
                 });
             } catch (RejectedExecutionException ignored) {
                 // Already finished.
@@ -521,21 +523,20 @@ final class HostPageProxy {
         }
 
         void reset() {
-            closeQuietly(socket);
-            finish();
+            finish(false);
         }
 
-        private void finish() {
-            if (!finished.compareAndSet(false, true)) return;
-            closeQuietly(socket);
-            writer.shutdown();
-            synchronized (windowLock) {
-                windowLock.notifyAll();
+        private void finish(boolean orderly) {
+            synchronized (endEvents) {
+                if (!finished.compareAndSet(false, true)) return;
+                closeQuietly(socket);
+                writer.shutdown();
+                synchronized (windowLock) {
+                    windowLock.notifyAll();
+                }
+                events.onClosed(this, orderly);
             }
             forget(this);
-            synchronized (endEvents) {
-                events.onClosed(this);
-            }
         }
 
         private void readLoop() {
@@ -571,7 +572,7 @@ final class HostPageProxy {
                     events.onEnd(this);
                     inboundEnded = true;
                 }
-                if (outboundEnded) finish();
+                if (outboundEnded) finish(true);
             } catch (IOException | InterruptedException e) {
                 reset();
             }
