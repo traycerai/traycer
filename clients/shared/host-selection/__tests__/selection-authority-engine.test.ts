@@ -6360,6 +6360,32 @@ describe("SelectionAuthorityEngineImpl - a host the relay says is absent leaves 
     return { authority, clock, ingest, effective, leaseStatus };
   }
 
+  it("keeps a proved host effective when the park that kept an earlier-ranked host out ends after one refusal", () => {
+    const { authority, clock, ingest, effective, leaseStatus } = coldStart(
+      [routedHost("A", "relay"), routedHost("B", "relay")],
+      null,
+    );
+    expect(effective()).toBe("A");
+    ingest(hostAbsentRefusal("A", "n1", "park-A", clock.now()));
+    expect(effective()).toBe("B");
+    ingest(dialOutcome("B", "ok", "success", clock.now()));
+    ingest(sessionEvidence("B", "s1", "established", clock.now()));
+    const selected: (string | null)[] = [];
+    const subscription = authority.engine.onSelectionChanged((event) => {
+      selected.push(event.change.effectiveHostId);
+    });
+
+    ingest(absenceEnded("A", "park-A", clock.now()));
+    expect(effective()).toBe("B");
+    clock.advance(FAILOVER_CANDIDATE_STABILITY_MS + 1_000);
+
+    expect(leaseStatus("A")).toBe("connecting");
+    expect(effective()).toBe("B");
+    expect(selected).not.toContain("A");
+    subscription.dispose();
+    authority.dispose();
+  });
+
   it("keeps an incumbent that has served until its lease dies at the third host-absent refusal", () => {
     const { authority, clock, ingest, effective, leaseStatus } = coldStart(
       [fleetHost("A", "remote"), fleetHost("B", "remote")],
