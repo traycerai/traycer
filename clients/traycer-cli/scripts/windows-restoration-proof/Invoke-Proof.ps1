@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory)] [string] $Kit,
     [Parameter(Mandatory)] [string] $Transcript,
+    [string] $RegistryRoot,
     [switch] $DemandStartRecordingPassed,
     [switch] $InJobFallback
 )
@@ -13,8 +14,13 @@ Set-StrictMode -Version Latest
 $transcriptPath = [IO.Path]::GetFullPath($Transcript)
 $kitPath = (Get-Item -LiteralPath $Kit).FullName
 $powerShell = Join-Path $PSHOME 'powershell.exe'
-$probeRootsPath = "$transcriptPath.probe-roots"
-$fixtureRootsPath = "$transcriptPath.fixture-roots"
+$ownsRegistry = -not $RegistryRoot
+if ($ownsRegistry) {
+    $RegistryRoot = Join-Path ([IO.Path]::GetTempPath()) ("proof-registry-" + [Guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($RegistryRoot)
+}
+$probeRootsPath = Join-Path $RegistryRoot 'lg.roots'
+$fixtureRootsPath = Join-Path $RegistryRoot 'fx.roots'
 [IO.File]::WriteAllText($probeRootsPath, '', [Text.UTF8Encoding]::new($false))
 [IO.File]::WriteAllText($fixtureRootsPath, '', [Text.UTF8Encoding]::new($false))
 $signature = [Guid]::NewGuid().ToString('N')
@@ -22,6 +28,7 @@ $probe = "Traycer-Restoration-Logon-$signature"
 $probeRoot = Join-Path ([IO.Path]::GetTempPath()) $probe
 $marker = Join-Path $probeRoot 'interactive-task-started'
 [IO.File]::WriteAllText($transcriptPath, '', [Text.UTF8Encoding]::new($false))
+if ($ownsRegistry) { Write-ProofLine "Cleanup registry: $RegistryRoot" $transcriptPath }
 [IO.File]::AppendAllText($probeRootsPath, "$probe`t$probeRoot$([Environment]::NewLine)", [Text.UTF8Encoding]::new($false))
 $heading = if ($InJobFallback) { 'In-job fallback' } else { 'Armed handoff' }
 Write-ProofLine "Windows restoration proof: $heading" $transcriptPath
@@ -179,6 +186,7 @@ try {
         }
     }
     if ($failures.Count -gt 0) { throw ($failures -join '; ') }
+    if ($ownsRegistry) { Remove-Item -LiteralPath $RegistryRoot -Recurse -Force }
     if ($InJobFallback) {
         Write-ProofLine 'PASS in-job Windows restart fallback' $transcriptPath
     } else {

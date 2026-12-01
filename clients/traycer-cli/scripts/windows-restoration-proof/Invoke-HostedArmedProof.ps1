@@ -101,10 +101,11 @@ if ($CandidateRoot) {
             # must independently arm and acknowledge the stop in every case.
             $capability = Test-ProofBreakaway
             $capabilityPath = Join-Path $CandidateRoot 'capability'
-            [IO.File]::WriteAllText("$capabilityPath.tmp", $capability)
-            [IO.File]::Move("$capabilityPath.tmp", $capabilityPath)
+            $capabilityScratch = Join-Path $CandidateRoot 'cap.tmp'
+            [IO.File]::WriteAllText($capabilityScratch, $capability)
+            [IO.File]::Move($capabilityScratch, $capabilityPath)
             if ($capability.EndsWith('/job-free', [StringComparison]::Ordinal)) {
-                & (Join-Path $kitPath 'Invoke-Proof.ps1') -Kit $kitPath -Transcript $Transcript
+                & (Join-Path $kitPath 'Invoke-Proof.ps1') -Kit $kitPath -Transcript $Transcript -RegistryRoot $CandidateRoot
                 $outcome = 'passed'
             } else {
                 $outcome = 'job denies breakaway'
@@ -114,8 +115,9 @@ if ($CandidateRoot) {
         [IO.File]::WriteAllText((Join-Path $CandidateRoot 'error'), $_.Exception.Message)
     } finally {
         $result = Join-Path $CandidateRoot 'result'
-        [IO.File]::WriteAllText("$result.tmp", $outcome)
-        [IO.File]::Move("$result.tmp", $result)
+        $resultScratch = Join-Path $CandidateRoot 'rs.tmp'
+        [IO.File]::WriteAllText($resultScratch, $outcome)
+        [IO.File]::Move($resultScratch, $result)
     }
     return
 }
@@ -250,12 +252,12 @@ try {
                     $cleanupFailures.Add("launcher cleanup failed: $($_.Exception.Message)")
                 }
                 try {
-                    Remove-ProofFixtureRootsFromRegistry $kitPath "$candidateTranscript.fixture-roots"
+                    Remove-ProofFixtureRootsFromRegistry $kitPath (Join-Path $dir 'fx.roots')
                 } catch {
                     $cleanupFailures.Add("fixture-root recovery failed: $($_.Exception.Message)")
                 }
                 try {
-                    Remove-ProofLogonProbeRootsFromRegistry "$candidateTranscript.probe-roots"
+                    Remove-ProofLogonProbeRootsFromRegistry (Join-Path $dir 'lg.roots')
                 } catch {
                     $cleanupFailures.Add("Logon-probe recovery failed: $($_.Exception.Message)")
                 }

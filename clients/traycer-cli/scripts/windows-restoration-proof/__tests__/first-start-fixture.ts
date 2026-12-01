@@ -148,16 +148,18 @@ function Write-ProcessIdentity([string] $role, [Diagnostics.Process] $process) {
   $record = Join-Path $root "$role.$($process.Id).json"
   $identity = 'win32:' + $process.StartTime.ToUniversalTime().ToString('o')
   $json = @{ pid = $process.Id; processStartIdentity = $identity } | ConvertTo-Json -Compress
-  [IO.File]::WriteAllText("$record.tmp", $json)
-  [IO.File]::Move("$record.tmp", $record)
+  $scratch = [IO.Path]::ChangeExtension($record, '.tmp')
+  [IO.File]::WriteAllText($scratch, $json)
+  [IO.File]::Move($scratch, $record)
 }
 function Write-CimProcessIdentity([string] $role, $process) {
   $root = [IO.Path]::GetDirectoryName($env:TRAYCER_PROOF_SUPERVISOR_STDERR)
   $record = Join-Path $root "$role.$([int]$process.ProcessId).json"
   $created = $process.CreationDate.ToUniversalTime().ToString('o')
   $json = @{ pid = [int]$process.ProcessId; processStartIdentity = 'win32:' + $created } | ConvertTo-Json -Compress
-  [IO.File]::WriteAllText("$record.tmp", $json)
-  [IO.File]::Move("$record.tmp", $record)
+  $scratch = [IO.Path]::ChangeExtension($record, '.tmp')
+  [IO.File]::WriteAllText($scratch, $json)
+  [IO.File]::Move($scratch, $record)
 }
 function Stop-DisposableProcessTree([Diagnostics.Process] $process) {
   if ($process.HasExited) { return }

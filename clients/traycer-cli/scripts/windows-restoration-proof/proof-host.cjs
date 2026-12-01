@@ -32,8 +32,9 @@ const processIdentity = {
   processStartIdentity: `win32:${started}`,
 };
 const record = join(fixture.root, `runtime.${process.pid}.json`);
-writeFileSync(`${record}.tmp`, JSON.stringify(processIdentity), { flag: "wx" });
-renameSync(`${record}.tmp`, record);
+const recordScratch = join(fixture.root, `runtime.${process.pid}.tmp`);
+writeFileSync(recordScratch, JSON.stringify(processIdentity), { flag: "wx" });
+renameSync(recordScratch, record);
 
 const server = createServer((request, response) => {
   if (request.method === "POST" && request.url === "/proof-stop") {
@@ -58,7 +59,10 @@ server.listen(0, "127.0.0.1", () => {
     startedAt: started,
   };
   const body = JSON.stringify(metadata);
-  const temporary = `${fixture.pidFile}.${process.pid}.tmp`;
+  const temporary = join(
+    dirname(fixture.pidFile),
+    `p${process.pid.toString(36)}`,
+  );
   writeFileSync(temporary, body, { flag: "wx" });
   renameSync(temporary, fixture.pidFile);
 });

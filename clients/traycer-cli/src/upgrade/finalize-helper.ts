@@ -15,7 +15,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createConnection, type Socket } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { spawn, type SpawnOptions } from "node:child_process";
@@ -968,7 +968,9 @@ function renderWindowsHelperScript(opts: {
   return `${UTF8_BOM}$ErrorActionPreference = 'Stop'
 $NotArmedPath = ${psString(opts.notArmedPath)}
 function Publish-ExclusiveFile([string]$Destination, [byte[]]$Bytes, [switch]$IgnoreDestinationCollision) {
-  $scratch = "$Destination.writing-$PID-$([Guid]::NewGuid()).tmp"
+  # A longer path can fail on Windows PowerShell 5.1 even when the destination fits.
+  $name = ".r-$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 24))"
+  $scratch = [IO.Path]::Combine([IO.Path]::GetDirectoryName($Destination), $name)
   $stream = [System.IO.File]::Open($scratch, 'CreateNew', 'Write', 'None')
   try {
     try {
@@ -1094,7 +1096,7 @@ function Close-VerifiedCopy {
 $RefusalReason = 'runner-unverified'
 try {
   $invokeDir = (New-Item -ItemType Directory -ErrorAction Stop -Path (
-    Join-Path (Split-Path -Parent $MarkerPath) ('traycer-cli-' + $PID + '-' + [Guid]::NewGuid())
+    Join-Path (Split-Path -Parent $MarkerPath) (".x-$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 24))")
   )).FullName
   $invokeBinary = Join-Path $invokeDir 'traycer.exe'
   [System.IO.File]::Copy(${psString(opts.runner.path)}, $invokeBinary, $false)
@@ -1413,7 +1415,7 @@ write_marker() {
   status="$1"; errmsg="$2"
   ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   mkdir -p "$(dirname "$MARKER")"
-  scratch="$(mktemp "$MARKER.writing-$$-XXXXXX")" || return
+  scratch="$(mktemp "$(dirname "$MARKER")/.r$(printf '%08x' "$$")XXXXXX")" || return
   if (
     if command -v python3 >/dev/null 2>&1; then
       python3 -c 'import json,sys; sys.stdout.write(json.dumps({"status":sys.argv[1],"attemptedAt":sys.argv[2],"livePath":sys.argv[3],"stagedBinaryPath":sys.argv[4],"errorMessage":(sys.argv[5] or None),"serviceStartError":None}))' \\
@@ -1520,8 +1522,14 @@ async function publishFinalizeReceipt(
   marker: PostFinalizeMarker,
   replace: boolean,
 ): Promise<void> {
-  await mkdir(dirname(markerPath), { recursive: true });
-  const scratch = `${markerPath}.writing-${process.pid}-${randomUUID()}.tmp`;
+  const directory = dirname(markerPath);
+  await mkdir(directory, { recursive: true });
+  // Keep the scratch leaf within the legacy post-finalize.json path budget.
+  const owner = process.pid.toString(16).padStart(8, "0");
+  const scratch = join(
+    directory,
+    `.r${owner}${randomBytes(6).toString("base64url")}`,
+  );
   const handle = await open(scratch, "wx", 0o600);
   try {
     try {
@@ -1710,10 +1718,10 @@ interface LocatedFinalizeReceipt {
 }
 
 const LEGACY_FINALIZE_CLAIM_PREFIX = ".post-finalize-legacy-";
-const RECEIPT_SCRATCH =
-  /^post-finalize(?:\.[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})?\.json\.writing-([1-9]\d*)-(?:[a-z0-9]{6}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.tmp)$/iu;
-const RUNNER_COPY =
-  /^traycer-cli-([1-9]\d*)-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
+const WINDOWS_RECEIPT_SCRATCH = /^\.r-([1-9]\d*)-[a-f0-9]{24}$/u;
+const COMPACT_RECEIPT_SCRATCH =
+  /^\.r([a-f0-9]{8})(?:[a-zA-Z0-9]{6}|[a-zA-Z0-9_-]{8})$/u;
+const WINDOWS_RUNNER_COPY = /^\.x-([1-9]\d*)-[a-f0-9]{24}$/u;
 
 async function removeRetiredFinalizeScratch(
   directory: string,
@@ -1721,17 +1729,20 @@ async function removeRetiredFinalizeScratch(
 ): Promise<void> {
   const verdicts = new Map<number, Promise<ProcessLivenessVerdict>>();
   for (const name of names) {
-    const receipt = RECEIPT_SCRATCH.exec(name);
-    const runner = RUNNER_COPY.exec(name);
+    const receipt = WINDOWS_RECEIPT_SCRATCH.exec(name);
+    const compact = COMPACT_RECEIPT_SCRATCH.exec(name);
+    const runner = WINDOWS_RUNNER_COPY.exec(name);
     const owner = receipt?.[1] ?? runner?.[1];
-    if (owner === undefined) continue;
-    const pid = Number(owner);
-    if (!Number.isSafeInteger(pid) || pid > 0xffffffff) continue;
+    const pid =
+      compact?.[1] === undefined
+        ? Number(owner)
+        : Number.parseInt(compact[1], 16);
+    if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0xffffffff) continue;
     const verdict = verdicts.get(pid) ?? probeProcessLivenessAsync(pid);
     verdicts.set(pid, verdict);
     if ((await verdict) !== "dead") continue;
     const path = join(directory, name);
-    if (receipt !== null) {
+    if (receipt !== null || compact !== null) {
       await safeUnlink(path);
     } else {
       const stats = await lstat(path).catch(() => null);

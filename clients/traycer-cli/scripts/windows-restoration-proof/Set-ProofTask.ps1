@@ -115,7 +115,7 @@ public static class ProofTokenElevation {
             }
         }
         $resultPath = Join-Path $Root 'limited-observer-result.json'
-        $temporary = "$resultPath.tmp"
+        $temporary = [IO.Path]::ChangeExtension($resultPath, '.tmp')
         [IO.File]::WriteAllText($temporary, (ConvertTo-Json -InputObject $result -Compress), [Text.UTF8Encoding]::new($false))
         [IO.File]::Move($temporary, $resultPath)
         return
