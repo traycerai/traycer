@@ -37,14 +37,9 @@ export function startPlayback(element: HTMLVideoElement): void {
  * The tile's video plane, as what a render needs to know about it: whether a
  * track exists to mount, and whether it has decoded a frame.
  *
- * `active` is entered by the first decoded frame and nothing else - that is
- * what `videoPlaneState: "live"` reports. It is deliberately NOT what turns
- * the host's JPEG pump off: the pump is already off for the whole attempt,
- * and this report only confirms the attempt paid off.
- *
- * Between `ontrack` and that first frame the `<video>` is mounted but blank -
- * it has to be in the tree to decode - and the tile shows its connecting
- * loader over it. Nothing paints a JPEG frame underneath it.
+ * The first decoded frame sets `active` and reports `videoPlaneState: "live"`.
+ * The host then confirms the handoff from JPEG. Until a track is decoded,
+ * its element can mount and decode invisibly beneath the current surface.
  *
  * This is the SINK half of the split `webrtc-media-registry` documents:
  * peer-level failures (track death, terminal connection state) are the
@@ -52,9 +47,8 @@ export function startPlayback(element: HTMLVideoElement): void {
  * no-first-frame deadline are only visible from the `<video>` and are
  * reported in from here.
  *
- * There is no client-scheduled retry: the broker re-offers on its own
- * backoff, and the next natural re-subscribe - reconnect, visibility
- * toggle, `runtime.revision` remount - re-arms it as well.
+ * The broker owns connectivity retries. A fresh subscription gives the
+ * viewer a fresh attachment.
  */
 export interface VideoPlaneView {
   /** Non-null from `ontrack` onwards, blank until the first decoded frame. */

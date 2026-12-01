@@ -93,21 +93,8 @@ export function ScreencastPixels(props: {
 }
 
 /**
- * The tile's half. ONE plane paints at a time, and the loader covers every gap
- * between two:
- *
- * ```
- *   loader ──video live──▶ VIDEO ──track death──▶ loader ──JPEG frames──▶ JPEG
- *   loader ──deadline/no-capability──▶ JPEG
- *   JPEG ──renegotiation──▶ loader ──▶ VIDEO
- * ```
- *
- * The `<img>` and the `<video>` share one overlay button and the same
- * `object-contain` geometry, so the overlay handlers, the arm ring and the
- * hit-test normalization are shared rather than duplicated per plane. The
- * `<video>` still mounts before it can paint - an element has to be in the tree
- * to decode - but it mounts over the LOADER: the host has stopped the JPEG cast
- * for the whole attempt, so there is no frame left underneath it.
+ * JPEG stays visible while an incoming track decodes. Both planes share the
+ * overlay and its hit-test geometry, which follows the plane on screen.
  */
 export function ScreencastSurface(props: {
   readonly session: ScreencastSession;

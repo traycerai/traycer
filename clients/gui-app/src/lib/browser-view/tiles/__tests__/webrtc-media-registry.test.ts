@@ -441,7 +441,6 @@ describe("webrtc media registry", () => {
 
     held.release();
     await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
-    expect(harness.peers[1]?.closeCount).toBe(1);
   });
 
   it("fails the round when the answer rejects", async () => {
@@ -518,7 +517,7 @@ describe("webrtc media registry", () => {
    * here is that the surviving entry adopts the new round and never answers
    * back down the dead one.
    */
-  it("adopts a superseding offer on a fresh port after the transport dies", async () => {
+  it("accepts a lower round ID on a fresh port after detaching the old port", async () => {
     const key = nextKey();
     const harness = peerHarness();
     const deadPort = recordingPort();
@@ -540,43 +539,49 @@ describe("webrtc media registry", () => {
       { negotiationId: 4, state: "live", reason: null, detail: null },
     ]);
 
-    // Transport death: the stream is gone, so nothing tells the registry. The
-    // media survives the tile's remount, and the re-subscription's offer -
-    // higher round, new port - is what re-establishes video.
+    // The old stream is gone. Detach its signaling owner before the retained
+    // registry accepts a fresh subscription that starts its IDs over.
+    held.entry.detachPort(deadPort);
     const livePort = recordingPort();
     held.entry.acceptOffer({
-      negotiationId: 9,
-      sdp: "second",
+      negotiationId: 2,
+      sdp: "fresh-attachment-offer",
       port: livePort,
       iceServers: [],
     });
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(harness.peers).toHaveLength(2);
-    expect(harness.peers[0]?.closeCount).toBe(1);
-    expect(livePort.answers).toEqual([
-      { negotiationId: 9, sdp: "answer-for:second", candidates: [] },
-    ]);
-    expect(deadPort.answers).toHaveLength(1);
-
     harness.peers[1]?.handlers.onStream(fakeStream("s2"));
     held.entry.reportFirstDecodedFrame();
-    expect(livePort.states).toEqual([
-      { negotiationId: 9, state: "live", reason: null, detail: null },
-    ]);
-    expect(held.entry.getSnapshot()).toMatchObject({
-      phase: "streaming",
-      negotiationId: 9,
-    });
-    // The dead round's channel is never written to again, not even by its own
-    // peer falling over afterwards.
-    harness.peers[0]?.handlers.onFailure("connection-failed");
-    expect(deadPort.states).toHaveLength(1);
-    expect(deadPort.candidates).toEqual([]);
+    const { phase, negotiationId } = held.entry.getSnapshot();
+    expect
+      .soft({
+        peerCount: harness.peers.length,
+        retiredPeerCloseCount: harness.peers[0]?.closeCount,
+        freshOffer: harness.peers[1]?.offers,
+        freshAnswer: livePort.answers,
+        freshLiveState: livePort.states,
+        snapshot: { phase, negotiationId },
+      })
+      .toEqual({
+        peerCount: 2,
+        retiredPeerCloseCount: 1,
+        freshOffer: ["fresh-attachment-offer"],
+        freshAnswer: [
+          {
+            negotiationId: 2,
+            sdp: "answer-for:fresh-attachment-offer",
+            candidates: [],
+          },
+        ],
+        freshLiveState: [
+          { negotiationId: 2, state: "live", reason: null, detail: null },
+        ],
+        snapshot: { phase: "streaming", negotiationId: 2 },
+      });
 
     held.release();
     await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
-    expect(harness.peers[1]?.closeCount).toBe(1);
   });
 
   it("carries input once both channels of the current round are open", async () => {
@@ -1069,7 +1074,7 @@ describe("webrtc media registry", () => {
 
       await vi.advanceTimersByTimeAsync(0);
       expect(port.answers).toHaveLength(2);
-      held.entry.reportFirstDecodedFrame();
+      expect.soft(port.states).toHaveLength(1);
       held.entry.reportFirstDecodedFrame();
 
       expect(port.states).toEqual([

@@ -108,18 +108,11 @@ export interface ScreencastImage extends ScreencastPresentedFrame {
 
 export interface ScreencastSession {
   readonly refs: ScreencastSessionRefs;
-  /**
-   * The last JPEG frame, or `null` when the JPEG plane is not painting -
-   * either none has arrived yet, or the host stopped the cast to attempt
-   * video. Exactly one of this and {@link video}`.active` is ever the tile's
-   * surface; when neither is, the tile shows its connecting loader.
-   */
+  /** The latest JPEG, kept available for negotiation and fallback. */
   readonly image: ScreencastImage | null;
   /**
-   * The video plane's display state. `media` is non-null from the inbound
-   * track onwards so the `<video>` can mount and decode; `active` says it has
-   * decoded a frame and is the surface to show. The window in between is the
-   * loader's, never a JPEG frame kept alive underneath.
+   * The track mounts as soon as it can decode. It paints after its first
+   * frame and the host's switch to video.
    */
   readonly video: VideoPlaneView;
   /** The video plane's latest 5s stats sample; `null` off the live round. */
@@ -183,6 +176,7 @@ function scopedToClient<T>(
 }
 
 interface ScreencastRenderState {
+  readonly captureMode: BrowserScreencastCaptureMode;
   readonly logicalViewport: ScreencastFrameSize | null;
   readonly client: ScreencastHostClient | null;
   readonly image: ScreencastImage | null;
@@ -397,6 +391,7 @@ export function useScreencastSession(
   const [videoFrameSize, setVideoFrameSize] =
     useState<ScreencastFrameSize | null>(null);
   const [streamState, setStreamState] = useState<ScreencastRenderState>(() => ({
+    captureMode: "jpeg",
     client,
     image: null,
     lifecycle: "connecting",
@@ -655,7 +650,7 @@ export function useScreencastSession(
           },
         }));
       } else {
-        patchStreamState({ heldPresentation: null });
+        patchStreamState({ captureMode: "jpeg", heldPresentation: null });
         handleStreamStatus(status, reason, patchStreamState);
       }
     };
@@ -693,24 +688,21 @@ export function useScreencastSession(
         controller.noteInputAck(frame.armEpoch, frame.lastSeq);
       } else if (frame.kind === "captureMode") {
         controller.setCaptureMode(frame.mode);
-        // The JPEG cast has stopped, so the frame still on screen is the last
-        // one of a plane that is no longer producing: drop it - and with it the
-        // geometry its hit test was measured against - and let the tile show
-        // its connecting loader until a plane actually paints again.
-        // This is the ONLY thing that retires a JPEG frame; a frame
-        // arriving is what puts one up.
         if (frame.mode === "video") {
           attemptedVideo = true;
           patchStreamState((base) => ({
-            image: null,
-            frameSize: null,
+            captureMode: frame.mode,
             lifecycle: base.lifecycle === "live" ? "waiting" : base.lifecycle,
             heldPresentation:
               base.heldPresentation?.lifecycle === "live"
                 ? { lifecycle: "waiting", details: null }
                 : base.heldPresentation,
           }));
+        } else {
+          patchStreamState({ captureMode: frame.mode });
         }
+      } else if (frame.kind === "sdpOffer") {
+        attemptedVideo = true;
       } else if (frame.kind === "agentCursor") {
         // Only the video plane can be looking at a superseded viewport: a
         // JPEG tile's cursor is decoration over whatever frame it has painted,
@@ -1014,7 +1006,12 @@ export function useScreencastSession(
 
   const notePresented = useCallback(
     (image: ScreencastImage) => {
-      if (!controller.notePresentedFrame(image)) return;
+      if (
+        controller.captureMode() !== "jpeg" ||
+        !controller.notePresentedFrame(image)
+      ) {
+        return;
+      }
       patchStreamState((base) => {
         if (base.heldPresentation !== null) {
           return { heldPresentation: { lifecycle: "live", details: null } };
@@ -1092,8 +1089,16 @@ function deriveScreencastPlaneView(input: {
   | "navigationsEnded"
 > {
   const { streamState, subscribed } = input;
-  const video = subscribed ? input.videoViewState : NO_VIDEO_VIEW;
   const current = streamState.client === input.client;
+  const video = subscribed
+    ? {
+        ...input.videoViewState,
+        active:
+          current &&
+          streamState.captureMode === "video" &&
+          input.videoViewState.active,
+      }
+    : NO_VIDEO_VIEW;
   // The first decoded frame makes video live. After that, peer and stream
   // state own liveness because a static page can stop producing frames.
   const lifecycle = current ? streamState.lifecycle : "connecting";
@@ -1137,6 +1142,7 @@ function resetScreencastStateForClient(
 ): ScreencastRenderState {
   if (current.client === client) return current;
   return {
+    captureMode: "jpeg",
     client,
     image: null,
     lifecycle: "connecting",
