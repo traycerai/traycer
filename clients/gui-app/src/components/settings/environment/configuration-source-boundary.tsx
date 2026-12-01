@@ -485,8 +485,12 @@ function useGoneConfiguration(input: {
     // The selection is a store every page and the picker's trigger read, so
     // it moves after the render that found the team gone, never during it. It
     // moves whether or not the team can be named: no page can read it. The
-    // surface stays where the person is; its page answers for Personal.
-    setPickUnprompted(PERSONAL_PICK);
+    // surface stays where the person is; its page answers for Personal. Only
+    // while the gone team is still the pick: a newer pick is left alone.
+    const current = useSettingsEnvironmentPickStore.getState().pick;
+    if (current?.kind === "team" && current.environmentId === goneId) {
+      setPickUnprompted(PERSONAL_PICK);
+    }
   }, [goneId, label, setPickUnprompted]);
 
   return { invitation };
@@ -497,7 +501,6 @@ function InvitedInstead(props: {
   readonly invitation: EnvironmentInvitation;
 }): ReactNode {
   const [reviewing, setReviewing] = useState(false);
-  const setPick = useSettingsEnvironmentPickStore((state) => state.setPick);
   return (
     <div className="flex flex-wrap items-center gap-2">
       <p role="status" className="text-ui-sm text-muted-foreground">
@@ -514,10 +517,7 @@ function InvitedInstead(props: {
       <InviteAcceptDialog
         invitation={reviewing ? props.invitation : null}
         onClose={() => setReviewing(false)}
-        onAccepted={(environmentId) => {
-          setReviewing(false);
-          setPick({ kind: "team", environmentId });
-        }}
+        onAccepted={() => setReviewing(false)}
       />
     </div>
   );

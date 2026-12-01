@@ -86,16 +86,24 @@ function useEnvironmentPickerModel(scope: HostScope): {
     (state) => state.setDefaultPick,
   );
   const statuses = model.statuses;
-  const stale = isStaleLocalPick(pick, model.picker, statuses);
+  const staleHostId =
+    pick?.kind === "local" && isStaleLocalPick(pick, model.picker, statuses)
+      ? pick.hostId
+      : null;
   const { defaultPick } = model.picker;
   // Syncs host-reported state into the window's pick: the store is read by
   // pages that do not mount this hook.
   useEffect(() => {
     setDefaultPick(defaultPick, scope.activeHostId);
   }, [defaultPick, setDefaultPick, scope.activeHostId]);
+  // Only the pick this render found stale: a newer pick is left alone.
   useEffect(() => {
-    if (stale) setPickUnprompted(PERSONAL_PICK);
-  }, [stale, setPickUnprompted]);
+    if (staleHostId === null) return;
+    const current = useSettingsEnvironmentPickStore.getState().pick;
+    if (current?.kind === "local" && current.hostId === staleHostId) {
+      setPickUnprompted(PERSONAL_PICK);
+    }
+  }, [staleHostId, setPickUnprompted]);
   return model;
 }
 
@@ -284,10 +292,7 @@ export function EnvironmentPicker(props: {
       <InviteAcceptDialog
         invitation={reviewing}
         onClose={() => setReviewing(null)}
-        onAccepted={(environmentId) => {
-          setReviewing(null);
-          setPick({ kind: "team", environmentId });
-        }}
+        onAccepted={() => setReviewing(null)}
       />
     </>
   );

@@ -10,6 +10,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EnvironmentPicker } from "@/components/settings/environment-picker";
 import type {
@@ -41,6 +42,9 @@ const reads = vi.hoisted(
     }>;
     acceptOutcome: "accepted" | "not_found";
     accepted: string[];
+    /** While set, an Accept's answer waits until a test calls it. */
+    holdAccept: boolean;
+    heldAccept: (() => void) | null;
     /** The account's configurations, as `environment.list` answers them. */
     environments: Array<{
       environmentId: string;
@@ -56,6 +60,8 @@ const reads = vi.hoisted(
     invitations: [],
     acceptOutcome: "accepted",
     accepted: [],
+    holdAccept: false,
+    heldAccept: null,
     environments: [],
     invitationReads: 0,
   }),
@@ -91,7 +97,11 @@ vi.mock("@/hooks/environment/use-environment-invitations", () => ({
       },
     ) => {
       reads.accepted.push(variables.environmentId);
-      options.onSuccess({ outcome: reads.acceptOutcome });
+      const answer = (): void => {
+        options.onSuccess({ outcome: reads.acceptOutcome });
+      };
+      if (reads.holdAccept) reads.heldAccept = answer;
+      else answer();
     },
   }),
 }));
@@ -228,6 +238,8 @@ beforeEach(() => {
   reads.invitations = [];
   reads.acceptOutcome = "accepted";
   reads.accepted = [];
+  reads.holdAccept = false;
+  reads.heldAccept = null;
   reads.environments = [];
   reads.invitationReads = 0;
   runningOn([], {});
@@ -481,6 +493,28 @@ describe("<EnvironmentPicker />", () => {
     expect(
       screen.getByTestId("environment-picker-trigger").textContent,
     ).toContain("MacBook Pro");
+  });
+
+  it("keeps a pick made in the same commit that found the Local pick's computer moved", () => {
+    const later = { kind: "team", environmentId: "env-later" } as const;
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: "old", hostName: "Old laptop" },
+    });
+    answer("old", running, V11);
+    function LaterPick(): null {
+      useLayoutEffect(() => {
+        useSettingsEnvironmentPickStore.getState().setPick(later);
+      }, []);
+      return null;
+    }
+    render(
+      <>
+        {pickerElement("mac")}
+        <LaterPick />
+      </>,
+    );
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(later);
   });
 
   it("drops a Local pick only once that host has answered and moved", () => {
@@ -922,6 +956,27 @@ describe("<EnvironmentPicker />", () => {
         environmentId: "env-beta",
       });
       expect(screen.queryByTestId("invite-accept-dialog")).toBeNull();
+    });
+
+    it("joins the team but keeps a pick made while its Accept was answering", async () => {
+      reads.holdAccept = true;
+      inviteTo("env-beta", "Beta");
+      fireEvent.click(
+        screen.getByTestId("environment-invitation-review-env-beta"),
+      );
+      fireEvent.click(await screen.findByTestId("invite-accept"));
+      act(() => {
+        useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
+      });
+
+      act(() => {
+        reads.heldAccept?.();
+      });
+
+      expect(reads.accepted).toEqual(["env-beta"]);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        PERSONAL_PICK,
+      );
     });
 
     it("says the invitation is gone, and keeps the pick, when it was withdrawn", async () => {
