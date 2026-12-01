@@ -68,7 +68,7 @@ function saveShell(args: ConfigShellSetArgs): Promise<{
         path: args.path,
         args: args.args,
       }),
-    viaHost: () =>
+    viaHost: (signIn) =>
       writeConfigViaRunningHost(
         "config.shell.set",
         args.path !== null
@@ -84,6 +84,7 @@ function saveShell(args: ConfigShellSetArgs): Promise<{
               selection: { kind: "not_stated" },
               executableWriteGrant: null,
             },
+        signIn,
       ),
     toFile: () => setShell(args.path, args.args),
   });

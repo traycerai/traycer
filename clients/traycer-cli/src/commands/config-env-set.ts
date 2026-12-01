@@ -34,12 +34,12 @@ export function buildConfigEnvSetCommand(args: ConfigEnvSetArgs): CommandFn {
     await saveConfig<unknown>({
       inEnvironment: (target) =>
         putEnvironmentVariable(target, args.key, args.value),
-      viaHost: () =>
-        writeConfigViaRunningHost("config.env.set", {
-          key: args.key,
-          value: args.value,
-          executableWriteGrant: null,
-        }),
+      viaHost: (signIn) =>
+        writeConfigViaRunningHost(
+          "config.env.set",
+          { key: args.key, value: args.value, executableWriteGrant: null },
+          signIn,
+        ),
       toFile: () => setEnvOverride(args.key, args.value),
     });
     return {

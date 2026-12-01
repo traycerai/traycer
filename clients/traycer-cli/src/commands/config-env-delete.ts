@@ -43,13 +43,15 @@ export function buildConfigEnvDeleteCommand(
     const removed = await saveConfig({
       inEnvironment: (target) => deleteEnvironmentVariable(target, args.key),
       // A key the file does not have is not sent to a running host.
-      viaHost: async () =>
+      viaHost: async (signIn) =>
         (await getEnvOverride(args.key)) === undefined
           ? null
           : ((
-              await writeConfigViaRunningHost("config.env.delete", {
-                key: args.key,
-              })
+              await writeConfigViaRunningHost(
+                "config.env.delete",
+                { key: args.key },
+                signIn,
+              )
             )?.deleted ?? null),
       toFile: () => deleteEnvOverride(args.key),
     });

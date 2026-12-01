@@ -16,10 +16,12 @@ export const configShellResetCommand: CommandFn = async (
 ): Promise<CommandResult> => {
   await saveConfig<unknown>({
     inEnvironment: (target) => saveEnvironmentShell(target, { op: "reset" }),
-    viaHost: () =>
-      writeConfigViaRunningHost("config.shell.reset", {
-        executableWriteGrant: null,
-      }),
+    viaHost: (signIn) =>
+      writeConfigViaRunningHost(
+        "config.shell.reset",
+        { executableWriteGrant: null },
+        signIn,
+      ),
     toFile: resetShell,
   });
   return {

@@ -46,6 +46,7 @@ import {
   ownershipUnconfirmedCliError,
   storedCredentialRejectedCliError,
 } from "./host-door-words";
+import type { HostAuth } from "./host-auth";
 import { resolveEndpoint } from "./host-rpc";
 
 // The host already prints these when it refuses an environment write.
@@ -153,15 +154,26 @@ function authnUnreachable(): CliError {
   return error;
 }
 
-/** A read of authn: an unreachable answer leaves the save to a running host. */
-async function readAuthn<T>(read: () => Promise<T>): Promise<T> {
+/**
+ * A read of authn. Its answer, whatever it is, counts only while the sign-in
+ * it was sent under is still the stored one. An unreachable answer then
+ * leaves the save to a running host.
+ */
+async function readAuthn<T>(
+  session: CliEnvironmentCloud,
+  read: () => Promise<T>,
+): Promise<T> {
+  let result: T;
   try {
-    return await read();
+    result = await read();
   } catch (error) {
+    if (signInChanged(session)) throw ownershipUnconfirmedCliError();
     if (error instanceof CliError && unreachableErrors.has(error))
       unreachableBeforeChange.add(error);
     throw error;
   }
+  if (signInChanged(session)) throw ownershipUnconfirmedCliError();
+  return result;
 }
 
 /**
@@ -283,7 +295,7 @@ async function computerEnvironmentId(
   session: CliEnvironmentCloud,
   hostId: string,
 ): Promise<string | null> {
-  const answer = await readAuthn(async () => {
+  const answer = await readAuthn(session, async () => {
     const sent = await ask(session, "GET", HOSTS_PATH, null);
     const failure = refusalOf(session, sent);
     if (failure !== null) throw failure;
@@ -308,52 +320,92 @@ async function computerEnvironmentId(
 
 const LOCAL: EnvironmentPlacement = { kind: "local" };
 
+/** The command line's sign-in, held for the whole command. */
+interface SignIn {
+  readonly session: CliEnvironmentCloud;
+  readonly userId: string;
+}
+
 /**
- * Sign-in is the credentials file, not `resolveHostAuth`: the existing config
- * tests mock that function, and they have no credentials file.
+ * Null where today's way is taken without asking authn: Desktop, an agent
+ * session, no sign-in. Sign-in is the credentials file, not `resolveHostAuth`:
+ * the existing config tests mock that function, and they have no credentials
+ * file.
  */
-async function environmentPlacement(): Promise<EnvironmentPlacement> {
-  if (isAgentSession(process.env) || runByDesktop()) return LOCAL;
+async function commandSignIn(): Promise<SignIn | null> {
+  if (isAgentSession(process.env) || runByDesktop()) return null;
   const stored = await readCredentials();
-  if (stored === null || stored.token.length === 0) return LOCAL;
+  if (stored === null || stored.token.length === 0) return null;
+  return {
+    session: createCliEnvironmentCloud({
+      token: stored.token,
+      authnBaseUrl: config.authnBaseUrl,
+      userId: stored.user.id,
+    }),
+    userId: stored.user.id,
+  };
+}
+
+async function environmentPlacement(
+  signIn: SignIn,
+): Promise<EnvironmentPlacement> {
   const hostId = await enrolledHostId();
   if (hostId === null) return LOCAL;
-  const session = createCliEnvironmentCloud({
-    token: stored.token,
-    authnBaseUrl: config.authnBaseUrl,
-    userId: stored.user.id,
-  });
-  const environmentId = await computerEnvironmentId(session, hostId);
+  const environmentId = await computerEnvironmentId(signIn.session, hostId);
   return environmentId === null
     ? LOCAL
-    : { kind: "environment", environmentId, session };
+    : { kind: "environment", environmentId, session: signIn.session };
+}
+
+/**
+ * The sign-in a host is asked under: the one this command's reads were made
+ * under, never one stored since.
+ */
+function pinnedHostAuth(signIn: SignIn): HostAuth {
+  const token = signInChanged(signIn.session)
+    ? null
+    : signIn.session.cloud.bearer.getBearerToken();
+  if (token === null || token.length === 0)
+    throw ownershipUnconfirmedCliError();
+  return {
+    token,
+    authnBaseUrl: signIn.session.cloud.authnBaseUrl,
+    userId: signIn.userId,
+  };
 }
 
 /**
  * A save. In an environment it is made at authn. Elsewhere it goes today's
  * way: `viaHost`, then `toFile` when no host answered (`viaHost` is null).
- * When authn could not be reached before anything was sent that changes
- * the environment, a running host takes the save as today. With none, the
- * unreachable error stands and the shared file is not written.
+ * `viaHost` gets the sign-in to ask the host under, or null for the stored
+ * one (no sign-in is held). When authn could not be reached before anything
+ * was sent that changes the environment, a running host takes the save as
+ * today. With none, the unreachable error stands and the shared file is not
+ * written.
  */
 export async function saveConfig<T>(save: {
   readonly inEnvironment: (target: EnvironmentTarget) => Promise<T>;
-  readonly viaHost: () => Promise<T | null>;
+  readonly viaHost: (signIn: HostAuth | null) => Promise<T | null>;
   readonly toFile: () => Promise<T>;
 }): Promise<T> {
-  let placement: EnvironmentPlacement;
+  const signIn = await commandSignIn();
+  if (signIn === null)
+    return (await save.viaHost(null)) ?? (await save.toFile());
   try {
-    placement = await environmentPlacement();
+    const placement = await environmentPlacement(signIn);
     if (placement.kind === "environment")
       return await save.inEnvironment(placement);
   } catch (error) {
     if (!(error instanceof CliError) || !unreachableBeforeChange.has(error))
       throw error;
-    const answered = await save.viaHost();
+    const answered = await save.viaHost(pinnedHostAuth(signIn));
     if (answered === null) throw error;
     return answered;
   }
-  return (await save.viaHost()) ?? (await save.toFile());
+  const answered = await save.viaHost(pinnedHostAuth(signIn));
+  if (answered !== null) return answered;
+  pinnedHostAuth(signIn);
+  return save.toFile();
 }
 
 /**
@@ -364,8 +416,10 @@ export async function saveConfig<T>(save: {
 export async function readEnvironment<T>(
   read: (target: EnvironmentTarget) => Promise<T>,
 ): Promise<T | null> {
+  const signIn = await commandSignIn();
+  if (signIn === null) return null;
   try {
-    const placement = await environmentPlacement();
+    const placement = await environmentPlacement(signIn);
     return placement.kind === "environment" ? await read(placement) : null;
   } catch (error) {
     if (
@@ -386,7 +440,7 @@ async function readItemRows(
   target: EnvironmentTarget,
   kind: ItemKind,
 ): Promise<readonly ItemRow[]> {
-  const { items } = await readAuthn(async () =>
+  const { items } = await readAuthn(target.session, async () =>
     parseAnswer(
       target.session,
       await ask(

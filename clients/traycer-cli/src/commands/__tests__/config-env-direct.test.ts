@@ -92,6 +92,17 @@ const signedInCredentials = {
   user: { id: "user-test-1", email: "test@example.invalid", name: "Test" },
 };
 
+const replacementCredentials = {
+  token: "replacement-token",
+  refreshToken: "replacement-refresh-token",
+  savedAt: "2026-01-02T00:00:00.000Z",
+  user: {
+    id: "replacement-user",
+    email: "replacement@example.invalid",
+    name: "Replacement",
+  },
+};
+
 beforeEach(async () => {
   h.home = await mkdtemp(join(tmpdir(), "traycer-cli-env-direct-"));
   h.isAgentSession.mockReset().mockReturnValue(false);
@@ -229,6 +240,29 @@ async function configFileContents(): Promise<string | null> {
     }
     throw error;
   }
+}
+
+async function replaceStoredSignInOnHostsRead(
+  response: Response,
+): Promise<void> {
+  const originalFetch = globalThis.fetch;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init: RequestInit | undefined) => {
+      const url = new URL(String(input));
+      const path = `${url.pathname}${url.search}`;
+      if (path === HOSTS_PATH) {
+        calls.push({ method: init?.method ?? "GET", path, body: null });
+        await writeCredentialsFile(
+          cliCredentialsPath(config.environment),
+          replacementCredentials,
+          0,
+        );
+        return response;
+      }
+      return originalFetch(input, init);
+    }),
+  );
 }
 
 function lastCall(method: string, path: string): FetchCall | undefined {
@@ -506,6 +540,133 @@ describe("config env direct environment storage", () => {
     expect(calls.some((call) => call.method === "PUT")).toBe(false);
     expect(calls.some((call) => call.path === VARIABLE_ROWS_PATH)).toBe(false);
     expect(await configFileContents()).toBe(before);
+  });
+
+  it("does not use the host when the sign-in changes during an unavailable hosts read", async () => {
+    await signInAndEnroll();
+    await setEnvOverride("KEEP_FILE", "unchanged");
+    const before = await configFileContents();
+    h.resolveEndpoint.mockResolvedValue({
+      hostId: "host-test-1",
+      websocketUrl: "ws://127.0.0.1:4321/rpc",
+    });
+    await replaceStoredSignInOnHostsRead(
+      Response.json({ error: "unavailable" }, { status: 503 }),
+    );
+
+    const error = await buildConfigEnvSetCommand({
+      key: "CHANGED_DURING_503",
+      value: "value",
+    })(makeCtx()).catch((value: unknown) => value);
+
+    expect(error).toMatchObject({
+      code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
+      message: "This computer's ownership could not be confirmed. Try again.",
+    });
+    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+    expect(calls.some((call) => call.method === "PUT")).toBe(false);
+    expect(await configFileContents()).toBe(before);
+  });
+
+  it("does not save as Local or use the host when the sign-in changes during a Local hosts answer", async () => {
+    await signInAndEnroll();
+    await setEnvOverride("KEEP_FILE", "unchanged");
+    const before = await configFileContents();
+    h.resolveEndpoint.mockResolvedValue({
+      hostId: "host-test-1",
+      websocketUrl: "ws://127.0.0.1:4321/rpc",
+    });
+    await replaceStoredSignInOnHostsRead(
+      Response.json({
+        hosts: [{ hostId: "host-test-1", environmentId: null }],
+      }),
+    );
+
+    const error = await buildConfigEnvSetCommand({
+      key: "CHANGED_DURING_LOCAL",
+      value: "value",
+    })(makeCtx()).catch((value: unknown) => value);
+
+    expect(error).toMatchObject({
+      code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
+      message: "This computer's ownership could not be confirmed. Try again.",
+    });
+    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+    expect(calls.some((call) => call.method === "PUT")).toBe(false);
+    expect(await configFileContents()).toBe(before);
+  });
+
+  it("pins an authn-unreachable fallback host write to the command sign-in", async () => {
+    await signInAndEnroll();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("offline");
+      }),
+    );
+    h.resolveHostAuth.mockResolvedValue({
+      token: "different-host-token",
+      authnBaseUrl: "https://other-authn.test.invalid",
+      userId: "different-host-user",
+    });
+    h.resolveEndpoint.mockResolvedValue({
+      hostId: "host-test-1",
+      websocketUrl: "ws://127.0.0.1:4321/rpc",
+    });
+    h.callHostRpcAtResolvedEndpoint.mockResolvedValue({
+      key: "PINNED_FALLBACK",
+      value: "host-value",
+    });
+
+    await buildConfigEnvSetCommand({
+      key: "PINNED_FALLBACK",
+      value: "requested",
+    })(makeCtx());
+
+    expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
+    expect(h.callHostRpcAtResolvedEndpoint.mock.calls[0]?.[0]).toBe(
+      "config.env.set",
+    );
+    expect(h.callHostRpcAtResolvedEndpoint.mock.calls[0]?.[3]).toMatchObject({
+      token: signedInCredentials.token,
+      userId: signedInCredentials.user.id,
+      authnBaseUrl: config.authnBaseUrl,
+    });
+    expect(h.resolveHostAuth).not.toHaveBeenCalled();
+  });
+
+  it("pins a confirmed Local host write to the command sign-in", async () => {
+    await signInAndEnroll();
+    hostPlacements = [{ hostId: "host-test-1", environmentId: null }];
+    h.resolveHostAuth.mockResolvedValue({
+      token: "different-host-token",
+      authnBaseUrl: "https://other-authn.test.invalid",
+      userId: "different-host-user",
+    });
+    h.resolveEndpoint.mockResolvedValue({
+      hostId: "host-test-1",
+      websocketUrl: "ws://127.0.0.1:4321/rpc",
+    });
+    h.callHostRpcAtResolvedEndpoint.mockResolvedValue({
+      key: "PINNED_LOCAL",
+      value: "host-value",
+    });
+
+    await buildConfigEnvSetCommand({
+      key: "PINNED_LOCAL",
+      value: "requested",
+    })(makeCtx());
+
+    expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
+    expect(h.callHostRpcAtResolvedEndpoint.mock.calls[0]?.[0]).toBe(
+      "config.env.set",
+    );
+    expect(h.callHostRpcAtResolvedEndpoint.mock.calls[0]?.[3]).toMatchObject({
+      token: signedInCredentials.token,
+      userId: signedInCredentials.user.id,
+      authnBaseUrl: config.authnBaseUrl,
+    });
+    expect(h.resolveHostAuth).not.toHaveBeenCalled();
   });
 
   it("writes environment env and shell settings to authn even when a host is running", async () => {

@@ -30,6 +30,7 @@ export function buildConfigShellRevertArgsCommand(args: {
         selection: { kind: "not_stated" },
         executableWriteGrant: null,
       },
+      null,
     );
     const next = response ?? (await revertShellArgs(args.path));
     return {
