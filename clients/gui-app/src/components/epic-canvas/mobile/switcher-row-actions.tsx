@@ -30,7 +30,6 @@ import { useEpicStore } from "@/hooks/use-epic-store";
 import { useEpicDeleteChat } from "@/hooks/epic/use-epic-chat-mutations";
 import { useChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
 import { CHAT_NOT_ADOPTED_COPY } from "@/stores/epics/open-epic/chat-write-routing";
-import { useEpicDeleteTuiAgent } from "@/hooks/epic/use-epic-tui-agent-mutations";
 import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 import { hasNestedMarkdownArtifacts } from "@/lib/artifacts/artifact-export-selection";
 import { useEpicDeleteArtifact } from "@/hooks/epic/use-epic-node-mutations";
@@ -51,14 +50,13 @@ interface SwitcherRowActionsProps {
   readonly epicId: string;
   readonly tabId: string;
   readonly kind: SwitcherRowKind;
-  /** Content id: the node id for agents/artifacts, the session id for a PTY. */
+  /** Content id: the node id for chats/artifacts, the session id for a PTY. */
   readonly nodeId: string;
   readonly name: string;
 }
 
 const RENAME_TITLE: Record<SwitcherRowKind, string> = {
   chat: "Rename agent",
-  "terminal-agent": "Rename agent",
   artifact: "Rename artifact",
   terminal: "Rename terminal",
 };
@@ -264,7 +262,6 @@ function SwitcherRowActionsBody(
   const sessionHostId = useEpicSessionHostId();
   const mutationHostId = ownerHostId ?? sessionHostId;
   const rename = useSwitcherRename(epicId, mutationHostId);
-  const deleteTuiAgent = useEpicDeleteTuiAgent();
   const deleteArtifact = useEpicDeleteArtifact(nodeId);
   const exportArtifacts = useEpicExportArtifacts();
   const artifact = useArtifactById(nodeId);
@@ -350,12 +347,6 @@ function SwitcherRowActionsBody(
   const confirmDelete = useCallback(() => {
     if (kind === "chat")
       deleteChat.mutate({ epicId, chatId: nodeId, hostId: mutationHostId });
-    else if (kind === "terminal-agent")
-      deleteTuiAgent.mutate({
-        epicId,
-        tuiAgentId: nodeId,
-        hostId: mutationHostId,
-      });
     else if (kind === "artifact")
       deleteArtifact.mutate(
         { epicId, artifactId: nodeId },
@@ -366,7 +357,6 @@ function SwitcherRowActionsBody(
     closeOpenTile,
     deleteArtifact,
     deleteChat,
-    deleteTuiAgent,
     epicId,
     kind,
     nodeId,
@@ -382,10 +372,7 @@ function SwitcherRowActionsBody(
   }, [closeOpenTile, killTerminal, nodeId]);
 
   const isTerminal = kind === "terminal";
-  const deletePending =
-    deleteChat.isPending ||
-    deleteTuiAgent.isPending ||
-    deleteArtifact.isPending;
+  const deletePending = deleteChat.isPending || deleteArtifact.isPending;
 
   const entries = rowMenuEntries({
     nodeId,

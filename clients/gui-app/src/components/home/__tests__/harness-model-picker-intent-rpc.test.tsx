@@ -659,7 +659,6 @@ function renderPickerWithActivity(
       serviceTier: "",
     },
     onSettingsChange: null,
-    tuiOnly: false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
     hostId: "host-a",
@@ -675,8 +674,6 @@ function renderPickerWithActivity(
             maxModeContext={{ kind: "none" }}
             withServiceTier={false}
             withReasoning
-            tuiOnly={false}
-            lockedHarnessId={null}
             disabled={false}
             registerActivation={false}
             createProfileHostId={null}

@@ -40,15 +40,19 @@ export interface SupportContextSnapshot {
   /** The app-wide effective host - NOT the host a chat tab is bound to. */
   readonly hostId: CapturedField<string>;
   /**
-   * The host the active chat / terminal-agent tab is bound to for life, or
-   * `unavailable` outside such a tab. Differs from `hostId` whenever the tab
-   * was opened on a host other than the app default.
+   * The host the active chat tab is bound to for life, or `unavailable`
+   * outside such a tab. Differs from `hostId` whenever the tab was opened on a
+   * host other than the app default.
    */
   readonly tabHostId: CapturedField<string>;
   readonly epicId: CapturedField<string>;
   readonly tabId: CapturedField<string>;
   readonly artifactId: CapturedField<string>;
   readonly chatId: CapturedField<string>;
+  /**
+   * Always `unavailable`: every agent tile is a chat, reported as `chatId`.
+   * The desktop's support IPC still parses the field as required.
+   */
   readonly agentId: CapturedField<string>;
   readonly harnessId: CapturedField<string>;
   readonly model: CapturedField<string>;

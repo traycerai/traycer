@@ -6,7 +6,6 @@ import {
   type ReactNode,
 } from "react";
 import { v4 as uuidv4 } from "uuid";
-import type { LucideIcon } from "lucide-react";
 import type { PrOwnerRef } from "@traycer/protocol/host/pr-schemas";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -21,7 +20,7 @@ import {
 } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import {
   buildPrOwnerTree,
-  prOwnerCollectionNouns,
+  PR_OWNER_COLLECTION_NOUNS,
   prOwnerKey,
   type PrOwnerTreeNode,
 } from "@/components/epic-canvas/pr/pr-owner-tree";
@@ -32,25 +31,25 @@ import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import {
   useChatById,
   useEpicNodeHostId,
-  useEpicTerminalAgent,
   useEpicTreeIndex,
   type EpicChatProjection,
-  type EpicTuiAgentProjection,
 } from "@/lib/epic-selectors";
 import { usePresentPrOwners } from "@/hooks/pr/use-present-pr-owners";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 
-const DELETED_OWNER_LABEL: Record<PrOwnerRef["ownerKind"], string> = {
-  chat: "Removed chat",
-  "terminal-agent": "Removed terminal agent",
-};
+const DELETED_OWNER_LABEL = "Removed chat";
+const OwnerIcon = EPIC_NODE_ICONS.chat;
 
 /**
  * The resolution `PrOwnerBadge` and `PrOwnerRow` must agree on, in one place:
- * the two gated lookups, the legacy host fallback, the display label, the
- * kind's icon, and the tile-open payload. The two surfaces render differently
+ * the chat lookup, the legacy host fallback, the display label, and the
+ * tile-open payload.
+ *
+ * Every owner resolves as a chat, whatever its `ownerKind`: a
+ * `terminal-agent` owner a host recorded before terminal agents became chats
+ * names the chat that agent became, under the same id. The two surfaces render differently
  * (pill vs. menu row) but have to decide "can this be opened, and as what?"
  * identically - kept as two copies they could only drift.
  */
@@ -61,17 +60,9 @@ function usePrOwnerResolution(args: {
 }): {
   readonly label: string | null;
   readonly hostId: string | null;
-  readonly Icon: LucideIcon;
   readonly openOwner: () => void;
 } {
-  // Both lookup hooks run unconditionally (rules-of-hooks) with the id gated
-  // to `null` for the kind that doesn't apply, so only one ever resolves.
-  const chat = useChatById(
-    args.owner.ownerKind === "chat" ? args.owner.ownerId : null,
-  );
-  const tuiAgent = useEpicTerminalAgent(
-    args.owner.ownerKind === "terminal-agent" ? args.owner.ownerId : null,
-  );
+  const chat = useChatById(args.owner.ownerId);
   // A chat predating the per-node `hostId` field falls back to the host the
   // CALLER nominated, exactly as the sidebar's own node opener does - a tile
   // ref has no null host, and refusing to open would be worse than the fallback
@@ -79,9 +70,9 @@ function usePrOwnerResolution(args: {
   const nodeHostId = useEpicNodeHostId(args.owner.ownerId);
   const hostId = nodeHostId ?? args.fallbackHostId;
   const { openTile } = useEpicTileNavigation();
-  const label = resolvePrOwnerLabel({ owner: args.owner, chat, tuiAgent });
+  const label = resolvePrOwnerLabel(chat);
   const { epicId } = args;
-  const { ownerId, ownerKind } = args.owner;
+  const { ownerId } = args.owner;
   const openOwner = useCallback((): void => {
     if (label === null || hostId === null) return;
     openTile(
@@ -89,7 +80,7 @@ function usePrOwnerResolution(args: {
         {
           id: ownerId,
           instanceId: uuidv4(),
-          type: ownerKind,
+          type: "chat",
           name: label,
           hostId,
         },
@@ -99,28 +90,17 @@ function usePrOwnerResolution(args: {
       ),
       "user",
     );
-  }, [epicId, hostId, label, openTile, ownerId, ownerKind]);
+  }, [epicId, hostId, label, openTile, ownerId]);
 
-  return { label, hostId, Icon: EPIC_NODE_ICONS[ownerKind], openOwner };
+  return { label, hostId, openOwner };
 }
 
-function resolvePrOwnerLabel(args: {
-  readonly owner: PrOwnerRef;
-  readonly chat: EpicChatProjection | null;
-  readonly tuiAgent: EpicTuiAgentProjection | null;
-}): string | null {
-  if (args.owner.ownerKind === "chat") {
-    if (args.chat === null) return null;
-    return displayTitle(args.chat.title, "chat");
-  }
-  if (args.tuiAgent === null) return null;
-  // Harness identity is interface metadata, never the title fallback (see
-  // `display-title.ts`), so an untitled owner reads "Untitled terminal agent".
-  return displayTitle(args.tuiAgent.title, "terminal-agent");
+function resolvePrOwnerLabel(chat: EpicChatProjection | null): string | null {
+  return chat === null ? null : displayTitle(chat.title, "chat");
 }
 
 /**
- * The owning chat/terminal-agent title as plain text - the PR detail view's
+ * The owning chat's title as plain text - the PR detail view's
  * sidebar, where the surrounding list is read-only prose and a row of buttons
  * would be noise. The panel row uses {@link PrOwnerBadges} instead.
  */
@@ -128,16 +108,9 @@ export function PrOwnerLabel(props: {
   readonly owner: PrOwnerRef | null;
   readonly className: string | undefined;
 }): ReactNode {
-  const chat = useChatById(
-    props.owner?.ownerKind === "chat" ? props.owner.ownerId : null,
-  );
-  const tuiAgent = useEpicTerminalAgent(
-    props.owner?.ownerKind === "terminal-agent" ? props.owner.ownerId : null,
-  );
+  const chat = useChatById(props.owner?.ownerId ?? null);
   if (props.owner === null) return null;
-  const label =
-    resolvePrOwnerLabel({ owner: props.owner, chat, tuiAgent }) ??
-    DELETED_OWNER_LABEL[props.owner.ownerKind];
+  const label = resolvePrOwnerLabel(chat) ?? DELETED_OWNER_LABEL;
   return (
     <span
       className={cn(
@@ -164,7 +137,7 @@ export function PrOwnerLabel(props: {
 const VISIBLE_PR_OWNER_COUNT = 3;
 
 /**
- * The chats/terminal agents a PR was derived from, as badges that open their
+ * The chats a PR was derived from, as badges that open their
  * own tile - the same affordance the Worktrees panel gives a worktree's owning
  * Task, so "which conversation produced this?" is one click away rather than a
  * name you have to go find. Past {@link VISIBLE_PR_OWNER_COUNT} the tail
@@ -267,7 +240,7 @@ function PrOwnerOverflow(props: {
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const close = useCallback((): void => setOpen(false), []);
-  const nouns = prOwnerCollectionNouns(props.owners);
+  const nouns = PR_OWNER_COLLECTION_NOUNS;
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -539,7 +512,7 @@ function PrOwnerRow(props: {
   readonly fallbackHostId: string | null;
   readonly onOpened: () => void;
 }): ReactNode {
-  const { label, hostId, Icon, openOwner } = usePrOwnerResolution({
+  const { label, hostId, openOwner } = usePrOwnerResolution({
     owner: props.owner,
     epicId: props.epicId,
     fallbackHostId: props.fallbackHostId,
@@ -569,7 +542,7 @@ function PrOwnerRow(props: {
         className="flex min-w-0 items-center gap-2 rounded py-1.5 pr-2 text-ui-xs text-muted-foreground/70"
         data-testid="pr-owner-row-unopenable"
       >
-        <Icon className="size-3.5 shrink-0" aria-hidden />
+        <OwnerIcon className="size-3.5 shrink-0" aria-hidden />
         <span className="min-w-0 truncate">{label}</span>
       </span>
     );
@@ -584,7 +557,7 @@ function PrOwnerRow(props: {
       style={indent}
       className="flex w-full min-w-0 items-center gap-2 rounded py-1.5 pr-2 text-left text-ui-xs text-muted-foreground hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 focus-visible:outline-none"
     >
-      <Icon className="size-3.5 shrink-0" aria-hidden />
+      <OwnerIcon className="size-3.5 shrink-0" aria-hidden />
       <span className="min-w-0 truncate">{label}</span>
     </button>
   );

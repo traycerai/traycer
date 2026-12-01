@@ -86,13 +86,6 @@ export interface WorktreeDeleteCommandOpts {
  * `deleted` flag, and a failure (busy path, unexpected host error) surfaces as
  * a clean non-zero CliError.
  *
- * The delete is destructive, so it is a capability boundary in the readonly
- * agent surface, not merely a hidden command. That refusal is no longer made
- * here: `READONLY_REFUSED_COMMANDS` lists `worktree delete`, and `withRunner`
- * enforces the whole table before any command body runs (CLI-019). One
- * mechanism covers this command and every gated agent mutation, so nothing
- * reaches this function on a readonly surface.
- *
  * On a host that has `worktree.deleteBatchByPath` this runs as a ONE-TARGET
  * command, so the CLI's delete queues on the same host-wide scheduler as every
  * other deletion and leaves the same completion notification behind. Older

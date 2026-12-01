@@ -28,7 +28,7 @@ export function useAgentSubtreeDeleteBlocker(
           ids,
           sessionHostId,
         )) {
-          if (target.kind !== "chat" || target.hostId === null) continue;
+          if (target.hostId === null) continue;
           const session = registry.peek(
             handle.epicId,
             target.id,

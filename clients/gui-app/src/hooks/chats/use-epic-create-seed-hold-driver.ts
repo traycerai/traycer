@@ -58,8 +58,8 @@ interface EpicCreateSeedHoldDriverOptions {
  * owns a marker entry, so a sibling chat tile opened in the epic during the
  * window - which would read the seeded message id, find neither a delivery
  * naming it nor a queue item and release on its first snapshot - releases
- * nothing. The terminal-agent landing create files under `chatId: null` and is
- * therefore never this driver's.
+ * nothing. A create with no chat files under `chatId: null` and is therefore
+ * never this driver's.
  */
 export function useEpicCreateSeedHoldDriver(
   options: EpicCreateSeedHoldDriverOptions,
@@ -144,8 +144,8 @@ interface StillProvisioningInput {
 function stillProvisioning(input: StillProvisioningInput): boolean {
   const { seededMessageId } = input;
   // Nothing was seeded, so there is nothing to wait for. (The unheld landing
-  // entry of a create with no initial message; the driver never owns the
-  // terminal-agent entry, which is filed under a null chat id.)
+  // entry of a create with no initial message; the driver never owns an
+  // entry filed under a null chat id.)
   if (seededMessageId === null) return false;
   if (
     !seededOpeningStillWaiting(

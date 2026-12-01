@@ -240,11 +240,7 @@ function MentionChipIcon({
   }
   // A node is drawn the way the sidebar draws it, tinted by kind: the kind,
   // unlike a PR's state above, does not go stale on the reader.
-  if (
-    mention.contextType === "chat" ||
-    mention.contextType === "terminal-agent" ||
-    mention.contextType === "terminal"
-  ) {
+  if (mention.contextType === "chat" || mention.contextType === "terminal") {
     return (
       <StaticEpicNodeIcon
         type={mention.contextType}

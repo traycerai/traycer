@@ -1,29 +1,26 @@
 /**
- * Renderer parking vs the two record polls, observed as REQUESTS.
+ * Renderer parking vs the chat record poll, observed as REQUESTS.
  *
  * `epic-route-session-body.tsx` gates `EpicRecordSyncEffects` on
- * `useEpicParked`, and the reason given there is a claim about the wire: each
- * of those reads opens the epic on the host under a request-scoped VISIBLE
+ * `useEpicParked`, and the reason given there is a claim about the wire: the
+ * read opens the epic on the host under a request-scoped VISIBLE
  * lease, so a parked epic that kept polling would rebuild the slot the park
  * just released every 20 seconds and the park would free nothing.
  *
  * That claim is about an interval and a transport, and it can only be checked
- * against an interval and a transport. The pins this file replaces mocked both
- * hooks and counted how many times they were INVOKED - a number that moves with
- * React re-renders, says nothing about whether a `refetchInterval` is armed,
- * and (with the terminal-agent hook mocked to a no-op) covered one of the two
- * reads not at all. Every one of them would have passed with the interval still
- * running.
+ * against an interval and a transport. Counting hook invocations moves with
+ * React re-renders and says nothing about whether a `refetchInterval` is armed.
+ * That count would pass with the interval still running.
  *
- * So this suite mounts the REAL hooks - real `QueryClient`, real `HostClient`
+ * So this suite mounts the REAL hook - real `QueryClient`, real `HostClient`
  * over the mock messenger, real open-epic stores - and counts the
- * `epic.listChatRecords` / `epic.listTuiAgents` frames that actually leave the
+ * `epic.listChatRecords` frames that actually leave the
  * renderer, across a real park driven by the real clock.
  *
  * Ablations each test is written against:
- *  - drop the `parked ?` gate in `epic-route-session-body.tsx` and the polls
- *    keep firing past the park;
- *  - drop `poll: true` from either hook and the "still polling at 4:59" arm
+ *  - drop the `parked ?` gate in `epic-route-session-body.tsx` and the poll
+ *    keeps firing past the park;
+ *  - drop `poll: true` from the hook and the "still polling at 4:59" arm
  *    reads one request instead of many.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -119,7 +116,7 @@ const CHAT_ID = "chat-record-poll-park";
 const VIEWER_ID = "viewer-record-poll-park";
 
 /**
- * The cadence both reads declare in `HOST_METHOD_POLL_TABLE`, restated as a
+ * The cadence the chat-record read declares in `HOST_METHOD_POLL_TABLE`, restated as a
  * local constant so the arithmetic below reads. Pinned against the table in
  * the first test rather than imported through a narrowing dance, so a change
  * to the table fails here with a sentence rather than a type error.
@@ -142,12 +139,10 @@ interface RecordChannelFixture {
   readonly queryClient: QueryClient;
   /** Frames that actually left the renderer, per method. */
   readonly chatCalls: { value: number };
-  readonly tuiCalls: { value: number };
 }
 
 function createRecordChannelFixture(): RecordChannelFixture {
   const chatCalls = { value: 0 };
-  const tuiCalls = { value: 0 };
   const requestSeq = { value: 0 };
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -173,14 +168,6 @@ function createRecordChannelFixture(): RecordChannelFixture {
             chats: [],
           });
         },
-        "epic.listTuiAgents": () => {
-          tuiCalls.value += 1;
-          return Promise.resolve({
-            kind: "snapshot" as const,
-            listStamp: null,
-            tuiAgents: [],
-          });
-        },
       },
     }),
   });
@@ -191,7 +178,6 @@ function createRecordChannelFixture(): RecordChannelFixture {
     client: spine.createRequester(mockLocalHostEntry),
     queryClient,
     chatCalls,
-    tuiCalls,
   };
 }
 
@@ -371,14 +357,10 @@ describe("epic route record polls across a park (plan C, C1)", () => {
     vi.useRealTimers();
   });
 
-  it("keeps both 20s polls on the wire while hidden, and stops them dead at the park", async () => {
+  it("keeps the 20s poll on the wire while hidden, and stops it dead at the park", async () => {
     // The cadence this test does arithmetic with is the table's, not a number
     // invented here.
     expect(HOST_METHOD_POLL_TABLE["epic.listChatRecords"].poll).toEqual({
-      kind: "fixed",
-      intervalMs: RECORD_POLL_INTERVAL_MS,
-    });
-    expect(HOST_METHOD_POLL_TABLE["epic.listTuiAgents"].poll).toEqual({
       kind: "fixed",
       intervalMs: RECORD_POLL_INTERVAL_MS,
     });
@@ -394,9 +376,8 @@ describe("epic route record polls across a park (plan C, C1)", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
-    // The mount read - one frame per method, on the wire.
+    // The mount read, on the wire.
     expect(fixture.chatCalls.value).toBe(1);
-    expect(fixture.tuiCalls.value).toBe(1);
 
     hideEpicTab();
 
@@ -419,9 +400,7 @@ describe("epic route record polls across a park (plan C, C1)", () => {
     // What matters is that it is not 1 - a dead interval reads exactly 1 here,
     // which is what makes the arm below evidence of anything.
     const chatCallsWhileHidden = fixture.chatCalls.value;
-    const tuiCallsWhileHidden = fixture.tuiCalls.value;
     expect(chatCallsWhileHidden).toBeGreaterThan(1);
-    expect(tuiCallsWhileHidden).toBeGreaterThan(1);
 
     // ── Arm 2: the remaining second - now 5:00 hidden, and parked.
     await act(async () => {
@@ -435,20 +414,18 @@ describe("epic route record polls across a park (plan C, C1)", () => {
       __getChatSessionRegistryForTests().peek(EPIC_ID, CHAT_ID, CHAT_HOST_ID),
     ).toBeNull();
     const chatCallsAtPark = fixture.chatCalls.value;
-    const tuiCallsAtPark = fixture.tuiCalls.value;
 
     // Three more poll intervals with the tab still open and still hidden. Not
-    // one further frame: the queries stopped being OBSERVERS, so there is no
+    // one further frame: the query stopped being an OBSERVER, so there is no
     // `refetchInterval` left to fire and no visible lease to rebuild the slot
     // the park just released.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(RECORD_POLL_INTERVAL_MS * 3);
     });
     expect(fixture.chatCalls.value).toBe(chatCallsAtPark);
-    expect(fixture.tuiCalls.value).toBe(tuiCallsAtPark);
   });
 
-  it("re-reads both records and re-arms both polls when the parked tab is shown again", async () => {
+  it("re-reads the records and re-arms the poll when the parked tab is shown again", async () => {
     const parked = buildParkableSession();
     __getOpenEpicRegistryForTests().acquireMounted(
       EPIC_ID,
@@ -467,7 +444,6 @@ describe("epic route record polls across a park (plan C, C1)", () => {
     });
     expect(isEpicParked(EPIC_ID)).toBe(true);
     const chatCallsAtPark = fixture.chatCalls.value;
-    const tuiCallsAtPark = fixture.tuiCalls.value;
 
     // Showing the tab unparks synchronously.
     act(() => {
@@ -488,16 +464,13 @@ describe("epic route record polls across a park (plan C, C1)", () => {
     // A real re-read, on the wire - not a remounted hook serving the answer it
     // had before the park.
     expect(fixture.chatCalls.value).toBeGreaterThan(chatCallsAtPark);
-    expect(fixture.tuiCalls.value).toBeGreaterThan(tuiCallsAtPark);
 
-    // And the cadence is armed again rather than the reads being one-shot: one
-    // further interval, one further frame per method.
+    // And the cadence is armed again rather than the read being one-shot: one
+    // further interval, one further frame.
     const chatCallsAfterShow = fixture.chatCalls.value;
-    const tuiCallsAfterShow = fixture.tuiCalls.value;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(RECORD_POLL_INTERVAL_MS);
     });
     expect(fixture.chatCalls.value).toBeGreaterThan(chatCallsAfterShow);
-    expect(fixture.tuiCalls.value).toBeGreaterThan(tuiCallsAfterShow);
   });
 });

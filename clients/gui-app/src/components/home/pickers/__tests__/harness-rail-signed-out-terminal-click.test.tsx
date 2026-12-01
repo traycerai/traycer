@@ -394,7 +394,6 @@ function renderPicker(): RenderedPicker {
       serviceTier: "",
     },
     onSettingsChange: null,
-    tuiOnly: false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
     hostId: HOST_ID,
@@ -415,8 +414,6 @@ function renderPicker(): RenderedPicker {
           maxModeContext={{ kind: "none" }}
           withServiceTier={false}
           withReasoning
-          tuiOnly={false}
-          lockedHarnessId={null}
           disabled={false}
           registerActivation={false}
           createProfileHostId={null}

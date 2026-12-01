@@ -57,7 +57,8 @@ const OPEN_EPIC_ID = "epic-open-persisted";
 const localSnapshot: LocalHostSnapshot = {
   hostId: "desktop-pid-reconciler",
   websocketUrl: "ws://127.0.0.1:4918/rpc",
-  version: "1.2.3",
+  // Below the dial floor the reconciler cannot pin a client, so it closes nothing.
+  version: "2.0.0",
   pid: 4343,
   systemHostName: "hardiks-macbook",
   displayName: "hardiks-macbook",
@@ -69,7 +70,8 @@ const SECOND_HOST: HostDirectoryEntry = {
   label: "Remote protection host",
   kind: "remote",
   websocketUrl: "ws://127.0.0.1:4920/rpc",
-  version: "1.2.3",
+  // Below the dial floor the reconciler drops the whole directory probe.
+  version: "2.0.0",
   transportDialability: "dialable",
 };
 

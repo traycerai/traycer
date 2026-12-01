@@ -36,7 +36,7 @@ export function useOpenA2AMessagePeer(): (
       const node: EpicArtifactRef = {
         id: peer.agentId,
         instanceId: uuidv4(),
-        type: peer.surface === "gui" ? "chat" : "terminal-agent",
+        type: "chat",
         name,
         hostId: peer.hostId,
       };

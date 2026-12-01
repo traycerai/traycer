@@ -104,7 +104,7 @@ vi.mock("@/lib/tab-navigation", async (importOriginal) => {
 
 function expectCrossTaskActivation(node: {
   readonly id: string;
-  readonly type: "chat" | "terminal-agent";
+  readonly type: "chat";
   readonly hostId: string;
 }): void {
   expect(navigationMocks.activateTabIntent).toHaveBeenCalledTimes(1);
@@ -159,14 +159,6 @@ vi.mock("@/lib/epic-selectors", () => ({
         hostId: "host-1",
       };
     }
-    if (referenceId === "agent-receiver-tui-1") {
-      return {
-        id: "agent-receiver-tui-1",
-        title: "Receiver Terminal Agent",
-        hostId: "host-1",
-        harnessId: "claude",
-      };
-    }
     return null;
   },
   useMaybeOpenEpicId: () => "epic-1",
@@ -185,7 +177,7 @@ const peerMocks = vi.hoisted(() => ({
       agentId: string;
       hostId: string;
       title: string | null;
-      surface: "gui" | "tui";
+      surface: "gui";
       bot: { botId: string; title: string } | null;
     } | null
   >,
@@ -726,64 +718,6 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
     ).toBeUndefined();
   });
 
-  it("does not park a transcript jump for a terminal-agent (TUI) receiver", () => {
-    render(
-      <ToolSegment
-        headerFindUnitId={null}
-        id="a2a-send-tui-receiver"
-        toolName="traycer_a2a/traycer_send_message"
-        {...inputProps("traycer_a2a/traycer_send_message", {
-          toAgentId: "agent-receiver-tui-1",
-          message: "Please inspect the failing test.",
-          responseId: null,
-          expectReply: false,
-        })}
-        error={null}
-        agentMessageSend={{
-          receiverAgentId: "agent-receiver-tui-1",
-          message: "Please inspect the failing test.",
-          responseId: null,
-          expectReply: false,
-        }}
-        managedCommand={null}
-        agentMessageReceipt={{
-          receiverAgentId: "agent-receiver-tui-1",
-          messageId: "receiver-message-1",
-        }}
-        agentMessageDelivery={null}
-        botSendReceipt={null}
-        isStreaming={false}
-        endState={null}
-        stopped={false}
-        progress={null}
-        backgroundOutput={null}
-        backgroundTask={false}
-        startedAt={0}
-        durationMs={null}
-        variant="card"
-      />,
-    );
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "Receiver Terminal Agent" }),
-    );
-
-    expect(tileNavigationMocks.openTile).toHaveBeenCalledWith(
-      expect.objectContaining({
-        node: expect.objectContaining({
-          id: "agent-receiver-tui-1",
-          type: "terminal-agent",
-        }) as EpicCanvasTileRef,
-        target: { epicId: "epic-1" },
-      }),
-      "user",
-    );
-    const key = chatTranscriptJumpKey("host-1", "agent-receiver-tui-1");
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[key],
-    ).toBeUndefined();
-  });
-
   describe("cross-task receivers", () => {
     const CROSS_ID = "cross-receiver-1";
     const CANONICAL_ID = "cccc1234-1111-4111-8111-111111111111";
@@ -1037,32 +971,6 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
           screen.getByRole("button", { name: "Tracy · traycerai" }),
         ).toBeTruthy();
       });
-    });
-
-    it("opens a cross-task terminal agent without parking a jump", () => {
-      peerMocks.byId[CROSS_ID] = {
-        epicId: "epic-2",
-        agentId: CROSS_ID,
-        hostId: "host-2",
-        title: "Cross Terminal",
-        surface: "tui",
-        bot: null,
-      };
-      renderSend(CROSS_ID, {
-        receiverAgentId: CROSS_ID,
-        messageId: "cross-message-1",
-      });
-
-      fireEvent.click(screen.getByRole("button", { name: "Cross Terminal" }));
-
-      expectCrossTaskActivation({
-        id: CROSS_ID,
-        type: "terminal-agent",
-        hostId: "host-2",
-      });
-      expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual(
-        {},
-      );
     });
 
     it("opens a bot receiver's channel on the window host, landing on the session, and parks no transcript jump", () => {

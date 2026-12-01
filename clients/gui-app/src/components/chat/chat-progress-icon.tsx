@@ -56,8 +56,7 @@ export function ChatProgressIcon(props: ChatProgressIconProps) {
   // Both reads go through the REGISTERED (keyed, non-throwing) selectors, not
   // the ambient `useEpicAgentActivityTiers()` / `useEpicPermissionRole()`: this
   // icon already carries its `epicId`, and it is a presentational leaf that
-  // must stay renderable wherever a chat node is drawn - the same rule the
-  // sibling `TuiAgentLiveTabIcon` follows. With the ambient hooks it was the
+  // must stay renderable wherever a chat node is drawn. With the ambient hooks it was the
   // least-defended node icon: any render outside an `<EpicSessionProvider>`
   // (or under one whose handle is momentarily `null`) threw from here and
   // blanked the window via the root boundary. Outside a session both degrade

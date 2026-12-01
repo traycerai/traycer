@@ -65,7 +65,6 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
     useEpicChatHarnessId: () => null,
     useEpicNodeHostId: () => agentReferenceHostState.ownerHostId,
     useEpicNodeOwnerUserId: () => agentReferenceHostState.ownerUserId,
-    useMaybeEpicTuiAgentHarnessId: () => null,
   };
 });
 

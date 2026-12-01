@@ -14,7 +14,6 @@ import type {
   CanonicalTerminalSessionInfoWithCurrentCwd,
   TerminalSessionExitReason,
   TerminalSessionInfo,
-  TerminalSessionKind,
   TerminalScope,
 } from "@traycer/protocol/host/terminal/unary-schemas";
 import type {
@@ -137,8 +136,8 @@ export interface TerminalSessionState {
   /**
    * Why the PTY ended, from the host's exit frame / exited snapshot.
    * `null` until exited, and for hosts predating the field (treat as
-   * `process-exit`). A `reaped` exit is host lifecycle - the idle-reap of
-   * an unwatched terminal-agent - and must not be presented as a crash.
+   * `process-exit`). A `reaped` exit is host lifecycle and must not be
+   * presented as a crash.
    */
   readonly exitReason: TerminalSessionExitReason | null;
   readonly effectiveCols: number;
@@ -146,12 +145,6 @@ export interface TerminalSessionState {
   readonly requestedCols: number;
   readonly requestedRows: number;
   readonly reattachMode: TerminalReattachMode;
-  /**
-   * Whether this session backs a plain terminal tab or a terminal-agent. The
-   * agent-activity monitor counts a live terminal-agent PTY as "an agent in
-   * progress" (for sleep prevention) but ignores an idle plain shell.
-   */
-  readonly kind: TerminalSessionKind;
   /**
    * `terminal.subscribe@1.6` attachment intent this store stands for. A
    * lease-free keep-warm / linger attachment is `cache`; a leased tile is
@@ -217,7 +210,6 @@ export interface TerminalSessionStoreOptions {
   readonly cols: number;
   readonly rows: number;
   readonly reattachMode: TerminalReattachMode;
-  readonly kind: TerminalSessionKind;
   /**
    * Attachment intent the first stream opens with. A tile created off screen
    * passes `cache`, so it never holds a `presentation` attachment at all.
@@ -971,7 +963,6 @@ export function createTerminalSessionStore(
       requestedCols: options.cols,
       requestedRows: options.rows,
       reattachMode: options.reattachMode,
-      kind: options.kind,
       viewer: options.viewer,
       pendingActions: {},
       lastOutputPreview: null,

@@ -78,7 +78,6 @@ function landingTab(
     selection: null,
     lastTouchedAt: 1_000,
     settings: null,
-    composerMode: "chat",
     workspace: EMPTY_WORKSPACE,
     adoption: { state: "unadopted" },
     hostRevision: 0,

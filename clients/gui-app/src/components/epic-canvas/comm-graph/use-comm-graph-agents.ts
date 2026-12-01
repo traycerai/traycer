@@ -1,6 +1,6 @@
 /**
  * Canvas node set for the comm-graph tile: the epic's agents, projected from
- * the per-epic Y.Doc (GUI chats + terminal agents). Agents are the ONLY node
+ * the epic's chat records. Agents are the ONLY node
  * class: the log records who talked to whom, so anything else on the canvas
  * would be a node with no edges to justify it.
  *
@@ -12,10 +12,7 @@
  * chats stay unattributed and render as "host unknown".
  */
 import { useMemo } from "react";
-import {
-  useEpicChatRecords,
-  useEpicTerminalAgentRecords,
-} from "@/lib/epic-selectors";
+import { useEpicChatRecords } from "@/lib/epic-selectors";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 
 export interface CommGraphAgents {
@@ -33,37 +30,25 @@ export interface CommGraphAgents {
 
 export function useCommGraphAgents(): CommGraphAgents {
   const chats = useEpicChatRecords();
-  const terminalAgents = useEpicTerminalAgentRecords();
 
-  const nodes = useMemo<ReadonlyArray<CommGraphAgentNode>>(() => {
-    const chatNodes = chats.map<CommGraphAgentNode>((chat) => ({
-      id: chat.id,
-      kind: "chat",
-      name: chat.title,
-      hostId: chat.hostId,
-      parentId: chat.parentId,
-      // A chat's harness and model live in its persisted run settings, which
-      // are absent until the chat has been given some.
-      harnessId: chat.settings?.harnessId ?? null,
-      model: chat.settings?.model ?? null,
-      archived: chat.archivedAt !== null,
-      archivedAt: chat.archivedAt,
-      createdAt: chat.createdAt,
-    }));
-    const agentNodes = terminalAgents.map<CommGraphAgentNode>((agent) => ({
-      id: agent.id,
-      kind: "terminal-agent",
-      name: agent.title,
-      hostId: agent.hostId,
-      parentId: agent.parentId,
-      harnessId: agent.harnessId,
-      model: agent.model,
-      archived: agent.archivedAt !== null,
-      archivedAt: agent.archivedAt,
-      createdAt: agent.createdAt,
-    }));
-    return [...chatNodes, ...agentNodes];
-  }, [chats, terminalAgents]);
+  const nodes = useMemo<ReadonlyArray<CommGraphAgentNode>>(
+    () =>
+      chats.map<CommGraphAgentNode>((chat) => ({
+        id: chat.id,
+        kind: "chat",
+        name: chat.title,
+        hostId: chat.hostId,
+        parentId: chat.parentId,
+        // A chat's harness and model live in its persisted run settings, which
+        // are absent until the chat has been given some.
+        harnessId: chat.settings?.harnessId ?? null,
+        model: chat.settings?.model ?? null,
+        archived: chat.archivedAt !== null,
+        archivedAt: chat.archivedAt,
+        createdAt: chat.createdAt,
+      })),
+    [chats],
+  );
 
   // Derived through a string key so the array identity is stable across
   // projection churn: the subscription effect keys on `hostIds`, and a fresh

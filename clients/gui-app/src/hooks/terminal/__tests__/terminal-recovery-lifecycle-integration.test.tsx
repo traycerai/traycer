@@ -16,7 +16,6 @@ import type {
   CanonicalTerminalSessionInfo,
   CanonicalTerminalSessionInfoWithLifecycleOwner,
   TerminalScope,
-  TerminalSessionKind,
 } from "@traycer/protocol/host/terminal/unary-schemas";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useTerminalListFor } from "@/hooks/terminal/use-terminal-list-for-query";
@@ -84,14 +83,11 @@ import {
 const HOST_ID = "lifecycle-harness-host";
 const SCOPE: TerminalScope = { kind: "epic", epicId: "epic-1" };
 
-function canonicalSession(
-  sessionId: string,
-  kind: TerminalSessionKind,
-): CanonicalTerminalSessionInfo {
+function canonicalSession(sessionId: string): CanonicalTerminalSessionInfo {
   return {
     sessionId,
     scope: SCOPE,
-    sessionKind: kind,
+    sessionKind: "terminal",
     cwd: "/repo",
     shellCommand: "/bin/zsh",
     shellArgs: [],
@@ -106,10 +102,9 @@ function canonicalSession(
 
 function listedSession(
   sessionId: string,
-  kind: TerminalSessionKind,
 ): CanonicalTerminalSessionInfoWithLifecycleOwner {
   return {
-    ...canonicalSession(sessionId, kind),
+    ...canonicalSession(sessionId),
     currentCwd: "/repo",
     lifecycleOwner: "registry",
   };
@@ -130,10 +125,7 @@ function requireHandle(
   return handle;
 }
 
-function buildHostFixture(
-  sessionId: string,
-  kind: TerminalSessionKind,
-): HostFixture {
+function buildHostFixture(sessionId: string): HostFixture {
   let sessionStillRunning = true;
   let createCalls = 0;
   let requestCounter = 0;
@@ -148,12 +140,12 @@ function buildHostFixture(
     requestId: () => `req-${(requestCounter += 1)}`,
     handlers: {
       "terminal.list": () => ({
-        sessions: sessionStillRunning ? [listedSession(sessionId, kind)] : [],
+        sessions: sessionStillRunning ? [listedSession(sessionId)] : [],
         homeCwd: "/home",
       }),
       "terminal.create": () => {
         createCalls += 1;
-        return { session: canonicalSession(sessionId, kind) };
+        return { session: canonicalSession(sessionId) };
       },
     },
   });
@@ -180,7 +172,6 @@ function buildHostFixture(
 interface BootstrapSubtreeProps {
   readonly instanceId: string;
   readonly sessionId: string;
-  readonly kind: TerminalSessionKind;
   readonly client: HostClient<HostRpcRegistry>;
   readonly recovery: TerminalSessionRecovery;
   readonly onHandle: (handle: TerminalSessionStoreHandle | null) => void;
@@ -196,7 +187,7 @@ function BootstrapSubtree(props: BootstrapSubtreeProps): ReactNode {
     list.data.sessions.some(
       (s) =>
         s.sessionId === props.sessionId &&
-        s.sessionKind === props.kind &&
+        s.sessionKind === "terminal" &&
         s.status === "running",
     );
   const hostHasSession =
@@ -210,7 +201,7 @@ function BootstrapSubtree(props: BootstrapSubtreeProps): ReactNode {
     if (!createIsIdle) return;
     createMutate({
       scope: SCOPE,
-      sessionKind: props.kind,
+      sessionKind: "terminal",
       tuiHarnessId: null,
       cwd: "/repo",
       shellCommand: null,
@@ -221,7 +212,7 @@ function BootstrapSubtree(props: BootstrapSubtreeProps): ReactNode {
       desiredSessionId: props.sessionId,
       worktreeBusyPaths: [],
     });
-  }, [hostHasSession, createIsIdle, createMutate, props.kind, props.sessionId]);
+  }, [hostHasSession, createIsIdle, createMutate, props.sessionId]);
 
   const sessionReady = sessionListedRunning || create.isSuccess;
   const reattachMode = sessionListedRunning ? "live" : "fresh";
@@ -234,7 +225,6 @@ function BootstrapSubtree(props: BootstrapSubtreeProps): ReactNode {
     cols: 80,
     rows: 24,
     reattachMode,
-    kind: props.kind,
     enabled: sessionReady,
     viewer: "presentation",
   });
@@ -268,7 +258,6 @@ function HandleStatusWatcher(props: {
 function LifecycleHarness(props: {
   readonly instanceId: string;
   readonly sessionId: string;
-  readonly kind: TerminalSessionKind;
   readonly client: HostClient<HostRpcRegistry>;
   readonly onHandle: (handle: TerminalSessionStoreHandle | null) => void;
 }): ReactNode {
@@ -282,7 +271,6 @@ function LifecycleHarness(props: {
       key={recovery.recoverNonce}
       instanceId={props.instanceId}
       sessionId={props.sessionId}
-      kind={props.kind}
       client={props.client}
       recovery={recovery}
       onHandle={props.onHandle}
@@ -299,117 +287,103 @@ describe("terminal recovery lifecycle integration (real recovery + registry + li
     __setTerminalStreamClientFactoryForTests(null);
   });
 
-  it.each([
-    { name: "terminal", kind: "terminal" as const },
-    { name: "terminal-agent", kind: "terminal-agent" as const },
-  ])(
-    "reattaches live to a still-running $name session after the handle is reaped",
-    async ({ kind }) => {
-      const sessionId = `session-${kind}`;
-      const instanceId = `inst-${kind}`;
-      const fixture = buildHostFixture(sessionId, kind);
-      hostEntryRef.value = { ...mockLocalHostEntry, hostId: HOST_ID };
-      globalClientRef.value = fixture.client;
-      __setTerminalStreamClientFactoryForTests(() => ({
-        supportsViewerFrames: () => false,
-        sendAction: () => undefined,
-        close: () => undefined,
-      }));
+  it("reattaches live to a still-running terminal session after the handle is reaped", async () => {
+    const sessionId = "session-terminal";
+    const instanceId = "inst-terminal";
+    const fixture = buildHostFixture(sessionId);
+    hostEntryRef.value = { ...mockLocalHostEntry, hostId: HOST_ID };
+    globalClientRef.value = fixture.client;
+    __setTerminalStreamClientFactoryForTests(() => ({
+      supportsViewerFrames: () => false,
+      sendAction: () => undefined,
+      close: () => undefined,
+    }));
 
-      let latestHandle: TerminalSessionStoreHandle | null = null;
-      render(
-        <QueryClientProvider client={fixture.queryClient}>
-          <LifecycleHarness
-            instanceId={instanceId}
-            sessionId={sessionId}
-            kind={kind}
-            client={fixture.client}
-            onHandle={(handle) => {
-              latestHandle = handle;
-            }}
-          />
-        </QueryClientProvider>,
-      );
+    let latestHandle: TerminalSessionStoreHandle | null = null;
+    render(
+      <QueryClientProvider client={fixture.queryClient}>
+        <LifecycleHarness
+          instanceId={instanceId}
+          sessionId={sessionId}
+          client={fixture.client}
+          onHandle={(handle) => {
+            latestHandle = handle;
+          }}
+        />
+      </QueryClientProvider>,
+    );
 
-      await waitFor(() => expect(latestHandle).not.toBeNull());
-      const firstHandle = requireHandle(latestHandle);
-      expect(firstHandle.store.getState().reattachMode).toBe("live");
-      expect(fixture.createCallCount()).toBe(0);
+    await waitFor(() => expect(latestHandle).not.toBeNull());
+    const firstHandle = requireHandle(latestHandle);
+    expect(firstHandle.store.getState().reattachMode).toBe("live");
+    expect(fixture.createCallCount()).toBe(0);
 
-      // The host confirms via TERMINAL_NOT_FOUND that THIS handle's PTY
-      // incarnation is gone, but the host still lists the session running
-      // under the same id (e.g. the host restarted and restored it) -
-      // `terminal.list` keeps reporting it for the whole test.
-      act(() => {
-        firstHandle.store.setState({ status: "reaped" });
-      });
+    // The host confirms via TERMINAL_NOT_FOUND that THIS handle's PTY
+    // incarnation is gone, but the host still lists the session running
+    // under the same id (e.g. the host restarted and restored it) -
+    // `terminal.list` keeps reporting it for the whole test.
+    act(() => {
+      firstHandle.store.setState({ status: "reaped" });
+    });
 
-      await waitFor(() => {
-        expect(latestHandle).not.toBeNull();
-        expect(latestHandle).not.toBe(firstHandle);
-      });
-      const secondHandle = requireHandle(latestHandle);
-      expect(secondHandle.store.getState().reattachMode).toBe("live");
-      expect(secondHandle.store.getState().status).not.toBe("reaped");
-      // Reattached to the still-listed session - never created a new one.
-      expect(fixture.createCallCount()).toBe(0);
-    },
-  );
+    await waitFor(() => {
+      expect(latestHandle).not.toBeNull();
+      expect(latestHandle).not.toBe(firstHandle);
+    });
+    const secondHandle = requireHandle(latestHandle);
+    expect(secondHandle.store.getState().reattachMode).toBe("live");
+    expect(secondHandle.store.getState().status).not.toBe("reaped");
+    // Reattached to the still-listed session - never created a new one.
+    expect(fixture.createCallCount()).toBe(0);
+  });
 
-  it.each([
-    { name: "terminal", kind: "terminal" as const },
-    { name: "terminal-agent", kind: "terminal-agent" as const },
-  ])(
-    "creates a fresh $name session when the host no longer lists it after the handle is lost",
-    async ({ kind }) => {
-      const sessionId = `session-${kind}`;
-      const instanceId = `inst-${kind}`;
-      const fixture = buildHostFixture(sessionId, kind);
-      hostEntryRef.value = { ...mockLocalHostEntry, hostId: HOST_ID };
-      globalClientRef.value = fixture.client;
-      __setTerminalStreamClientFactoryForTests(() => ({
-        supportsViewerFrames: () => false,
-        sendAction: () => undefined,
-        close: () => undefined,
-      }));
+  it("creates a fresh terminal session when the host no longer lists it after the handle is lost", async () => {
+    const sessionId = "session-terminal";
+    const instanceId = "inst-terminal";
+    const fixture = buildHostFixture(sessionId);
+    hostEntryRef.value = { ...mockLocalHostEntry, hostId: HOST_ID };
+    globalClientRef.value = fixture.client;
+    __setTerminalStreamClientFactoryForTests(() => ({
+      supportsViewerFrames: () => false,
+      sendAction: () => undefined,
+      close: () => undefined,
+    }));
 
-      let latestHandle: TerminalSessionStoreHandle | null = null;
-      render(
-        <QueryClientProvider client={fixture.queryClient}>
-          <LifecycleHarness
-            instanceId={instanceId}
-            sessionId={sessionId}
-            kind={kind}
-            client={fixture.client}
-            onHandle={(handle) => {
-              latestHandle = handle;
-            }}
-          />
-        </QueryClientProvider>,
-      );
+    let latestHandle: TerminalSessionStoreHandle | null = null;
+    render(
+      <QueryClientProvider client={fixture.queryClient}>
+        <LifecycleHarness
+          instanceId={instanceId}
+          sessionId={sessionId}
+          client={fixture.client}
+          onHandle={(handle) => {
+            latestHandle = handle;
+          }}
+        />
+      </QueryClientProvider>,
+    );
 
-      await waitFor(() => expect(latestHandle).not.toBeNull());
-      const firstHandle = requireHandle(latestHandle);
-      expect(firstHandle.store.getState().reattachMode).toBe("live");
+    await waitFor(() => expect(latestHandle).not.toBeNull());
+    const firstHandle = requireHandle(latestHandle);
+    expect(firstHandle.store.getState().reattachMode).toBe("live");
 
-      // The transport drops (recoverable "lost", not a confirmed reap) AND
-      // the host has genuinely lost the session by the time recovery
-      // re-lists - the bootstrap must create a fresh PTY under the same
-      // desired id rather than getting stuck waiting for a session that will
-      // never come back as "running".
-      fixture.setSessionStillRunning(false);
-      act(() => {
-        firstHandle.store.setState({ status: "lost" });
-      });
+    // The transport drops (recoverable "lost", not a confirmed reap) AND
+    // the host has genuinely lost the session by the time recovery
+    // re-lists - the bootstrap must create a fresh PTY under the same
+    // desired id rather than getting stuck waiting for a session that will
+    // never come back as "running".
+    fixture.setSessionStillRunning(false);
+    act(() => {
+      firstHandle.store.setState({ status: "lost" });
+    });
 
-      await waitFor(() => {
-        expect(latestHandle).not.toBeNull();
-        expect(latestHandle).not.toBe(firstHandle);
-      });
-      const secondHandle = requireHandle(latestHandle);
-      expect(secondHandle.store.getState().reattachMode).toBe("fresh");
-      expect(secondHandle.store.getState().status).not.toBe("lost");
-      expect(fixture.createCallCount()).toBe(1);
-    },
-  );
+    await waitFor(() => {
+      expect(latestHandle).not.toBeNull();
+      expect(latestHandle).not.toBe(firstHandle);
+    });
+    const secondHandle = requireHandle(latestHandle);
+    expect(secondHandle.store.getState().reattachMode).toBe("fresh");
+    expect(secondHandle.store.getState().status).not.toBe("lost");
+    expect(fixture.createCallCount()).toBe(1);
+  });
 });

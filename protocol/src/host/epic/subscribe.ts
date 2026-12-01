@@ -792,8 +792,7 @@ export const epicSubscribeServerFrameSchemaV11 = lazySchema(() =>
 //   - A new PROPERTY on an EXISTING frame (this minor's `roomId`) needs no
 //     gate, because zod objects are non-strict: a @1.0/@1.1 peer parsing with
 //     its own frozen schema silently STRIPS the unknown key. The host may
-//     publish it unconditionally - which is what the epic resolver does, and
-//     what `agent.inbox.subscribe@1.2` established for `eventId`.
+//     publish it unconditionally, which is what the epic resolver does.
 //
 // So the version fact lives entirely in the schema, not in a resolver branch;
 // a negotiated-minor check on the producer could only ever suppress a key the

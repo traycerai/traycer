@@ -35,7 +35,6 @@ import {
   providersAwaitLoginDowngradeV22ToV10,
   providersSetEnabledDowngradeV2ToV1,
 } from "@traycer/protocol/host/registry";
-import { prepareTuiLaunchRequestSchema } from "@traycer/protocol/host/agent/tui/unary-schemas";
 import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/foundation";
 import {
   grokChatSessionAnchorSchema,
@@ -119,19 +118,6 @@ describe("legacy (pre-profile) persisted artifacts parse with profile defaults",
       harnessSessionId: "session-1",
     };
     const parsed = claudeTuiAgentSchema.parse(legacy);
-    expect(parsed.profileId).toBeNull();
-  });
-
-  it("prepareTuiLaunchRequestSchema defaults profileId to null", () => {
-    const legacy = {
-      harnessId: "codex",
-      epicId: "epic-1",
-      model: null,
-      agentMode: "regular",
-      tuiAgentId: "agent-1",
-      harnessSessionId: null,
-    };
-    const parsed = prepareTuiLaunchRequestSchema.parse(legacy);
     expect(parsed.profileId).toBeNull();
   });
 

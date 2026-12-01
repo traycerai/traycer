@@ -235,12 +235,6 @@ export type ChatRecordSummary = z.infer<typeof chatRecordSummarySchema>;
 
 // ─── `epic.listChatRecords@1.1` - the doc-remainder union ──────────────────
 //
-// The chat half of the eviction `epic.listTuiAgents@1.1` already made for
-// terminal agents, and it is that minor's shape field-for-field, deliberately:
-// the two methods answer the same question about two record populations, and
-// two different answers to "where did this row come from" would be a seam
-// nobody could keep straight.
-//
 // ## The failure it prevents
 //
 // `epic.listChatRecords@1.0` answers out of this host's chat registry. That was
@@ -259,8 +253,7 @@ export type ChatRecordSummary = z.infer<typeof chatRecordSummarySchema>;
 //      writing it. So a serving host's doc map legitimately holds entries bound
 //      to un-upgraded PEER hosts, and no registry read can produce them.
 //
-// The TUI resolver's own comment names the symptom exactly: they do not error,
-// they are simply absent.
+// They do not error; they are simply absent.
 //
 // ## The gate is the CALLER'S DECLARATION, not its version
 //
@@ -277,8 +270,7 @@ export type ChatRecordSummary = z.infer<typeof chatRecordSummarySchema>;
 //
 // So `@1.1` grows its REQUEST. The client is the only party that knows, and a
 // fact it declares cannot drift out of step with a version it negotiated
-// elsewhere. Both `hasDocReplica` declarations - this one and
-// `epic.listTuiAgents`' - flip at the same cutover, for the same reason.
+// elsewhere.
 
 /**
  * The `@1.1` row: the `@1.0` summary plus its ORIGIN PLANE.
@@ -426,14 +418,9 @@ export type ChatRecordSummaryV12 = z.infer<typeof chatRecordSummaryV12Schema>;
 
 // ─── `epic.listChatRecords@1.3` - revision gating ───────────────────────────
 //
-// The chat half of the record-list revision gating, and it is
-// `epic.listTuiAgents@1.3`'s shape field for field - the two methods answer
-// the same question about two record populations, and two different gating
-// grammars would be a seam nobody could keep straight.
-//
 // ## What it costs today
 //
-// Both lists are polled on a fixed 20s cadence per open epic tab, and neither
+// The list is polled on a fixed 20s cadence per open epic tab, and neither
 // request carries anything but `{ epicId, hasDocReplica }`. The host
 // re-assembles every row, re-parses it, JSON-encodes the body and ships it -
 // on a large epic a multi-MB answer that is almost always identical to the
@@ -446,14 +433,9 @@ export type ChatRecordSummaryV12 = z.infer<typeof chatRecordSummaryV12Schema>;
 // The client sends the stamp it holds; the host answers `snapshot` (the `@1.2`
 // body plus the new keys) or `unchanged` (the stamp plus recency patches).
 // `record-list-revision.ts` carries the vocabulary - why the epoch is
-// load-bearing, why quiet writes get a second counter - and
-// `listTuiAgentsResponseV13Schema` carries the argument for the arm shapes,
-// the nullable snapshot stamp and the emission gate. Restating either here
-// would be two copies of one rule.
+// load-bearing, why quiet writes get a second counter.
 //
-// The row is UNCHANGED from `@1.2`. The session facet this minor adds to the
-// terminal-agent list has no chat counterpart: a chat has no PTY session to
-// be asleep.
+// The row is UNCHANGED from `@1.2`.
 
 /**
  * The `@1.2` request plus the stamp the caller holds.

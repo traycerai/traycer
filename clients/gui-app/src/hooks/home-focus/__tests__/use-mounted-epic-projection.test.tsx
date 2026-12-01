@@ -1,10 +1,7 @@
 import { useMemo, useState } from "react";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type {
-  ChatProjection,
-  TuiAgentProjection,
-} from "@/stores/epics/open-epic/types";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
@@ -54,42 +51,6 @@ function chatProjection(
   };
 }
 
-function tuiAgentProjection(
-  id: string,
-  overrides: Partial<TuiAgentProjection>,
-): TuiAgentProjection {
-  return {
-    id,
-    docResident: false,
-    origin: "registry",
-    harnessId: "codex",
-    title: "Codex",
-    parentId: null,
-    createdAt: 0,
-    updatedAt: 0,
-    userId: null,
-    hostId: "host-a",
-    workspaceFolders: [],
-    workspaceMode: undefined,
-    model: null,
-    reasoningEffort: null,
-    agentMode: "regular",
-    profileId: null,
-    archivedAt: null,
-    harnessSessionId: null,
-    terminalAgentArgs: null,
-    terminalShellCommand: null,
-    terminalShellArgs: null,
-    // Required-and-NULLABLE, so the fixture has to state them: `null` is the
-    // row's own answer ("the serving host cannot know"), and leaving them out
-    // would make `Partial` widen both to `| undefined`, which the projection
-    // deliberately does not accept.
-    sessionState: null,
-    lastExit: null,
-    ...overrides,
-  };
-}
-
 const handles: OpenedStoreForTest[] = [];
 
 function openEpic(epicId: string): OpenedStoreForTest {
@@ -127,7 +88,7 @@ describe("useMountedEpicProjection", () => {
     expect(result.current.agentIdentities.size).toBe(0);
   });
 
-  it("resolves title, parentId, surface and hostId for a mounted epic's agents", () => {
+  it("resolves title, parentId and hostId for a mounted epic's agents", () => {
     const registry = __getOpenEpicRegistryForTests();
     const handle = openEpic("epic-mounted");
     handle.store.setState({
@@ -159,46 +120,9 @@ describe("useMountedEpicProjection", () => {
         focusAgentKey("epic-mounted", "agent-1"),
       ),
     ).toEqual({
-      surface: "chat",
       title: "Agent One",
       parentId: "parent-1",
       hostId: "host-known",
-    });
-  });
-
-  it("resolves a terminal-agent's identity the same way", () => {
-    const registry = __getOpenEpicRegistryForTests();
-    const handle = openEpic("epic-mounted");
-    handle.store.setState({
-      tuiAgents: {
-        allIds: ["tui-1"],
-        byId: {
-          "tui-1": tuiAgentProjection("tui-1", {
-            title: "Codex Agent",
-            parentId: null,
-            hostId: "host-tui",
-          }),
-        },
-      },
-    });
-    act(() => {
-      registry.acquire("epic-mounted", () => handle);
-    });
-
-    const refs: ReadonlyArray<MountedEpicRef> = [
-      { epicId: "epic-mounted", agentIds: ["tui-1"] },
-    ];
-    const { result } = renderHook(() => useMountedEpicProjection(refs));
-
-    expect(
-      result.current.agentIdentities.get(
-        focusAgentKey("epic-mounted", "tui-1"),
-      ),
-    ).toEqual({
-      surface: "terminal-agent",
-      title: "Codex Agent",
-      parentId: null,
-      hostId: "host-tui",
     });
   });
 

@@ -354,9 +354,7 @@ interface StartedSandbox {
 
 /** The original action survives a retry or reload with the stage. */
 function stagedWakeGesture(stage: StagedSandbox): SandboxVerbGesture {
-  return stage.openTerminal || stage.terminalLaunch !== null
-    ? "open-terminal"
-    : "send";
+  return stage.openTerminal ? "open-terminal" : "send";
 }
 
 /** Reports a wake only for the current run, preserving its original action. */

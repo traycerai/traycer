@@ -47,13 +47,6 @@ export type RootCreatePanelId = (typeof ROOT_CREATE_PANEL_IDS)[number];
 // filter restores as the frozen EMPTY_* constant so a reload shows everything
 // by default.
 
-export const CHAT_ORIGIN = {
-  All: "all",
-  Gui: "gui",
-  Tui: "tui",
-} as const;
-export type ChatOriginFilter = (typeof CHAT_ORIGIN)[keyof typeof CHAT_ORIGIN];
-
 export const CHAT_OWNERSHIP = {
   All: "all",
   Mine: "mine",
@@ -97,7 +90,6 @@ export type ArtifactStatusFilter =
   (typeof ARTIFACT_STATUS)[keyof typeof ARTIFACT_STATUS];
 
 export interface ChatFilter {
-  readonly origin: ChatOriginFilter;
   readonly ownership: ChatOwnershipFilter;
 }
 
@@ -110,7 +102,6 @@ export interface ArtifactFilter {
 }
 
 export const EMPTY_CHAT_FILTER: ChatFilter = Object.freeze({
-  origin: CHAT_ORIGIN.All,
   ownership: CHAT_OWNERSHIP.All,
 });
 export const EMPTY_ARTIFACT_FILTER: ArtifactFilter = Object.freeze({
@@ -120,16 +111,11 @@ export const EMPTY_ARTIFACT_FILTER: ArtifactFilter = Object.freeze({
 });
 
 export function isChatFilterActive(filter: ChatFilter): boolean {
-  return (
-    filter.origin !== CHAT_ORIGIN.All || filter.ownership !== CHAT_OWNERSHIP.All
-  );
+  return filter.ownership !== CHAT_OWNERSHIP.All;
 }
 
 export function chatFilterCount(filter: ChatFilter): number {
-  return (
-    (filter.origin === CHAT_ORIGIN.All ? 0 : 1) +
-    (filter.ownership === CHAT_OWNERSHIP.All ? 0 : 1)
-  );
+  return filter.ownership === CHAT_OWNERSHIP.All ? 0 : 1;
 }
 
 export function matchesChatOwnershipFilter(
@@ -328,7 +314,6 @@ interface LeftPanelStore {
     panelId: RootCreatePanelId,
   ) => void;
 
-  readonly setChatOrigin: (epicId: string, origin: ChatOriginFilter) => void;
   readonly setChatOwnership: (
     epicId: string,
     ownership: ChatOwnershipFilter,
@@ -359,10 +344,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object";
 }
 
-function isChatOriginFilter(value: unknown): value is ChatOriginFilter {
-  return Object.values(CHAT_ORIGIN).some((origin) => origin === value);
-}
-
 function isChatOwnershipFilter(value: unknown): value is ChatOwnershipFilter {
   return Object.values(CHAT_OWNERSHIP).some((ownership) => ownership === value);
 }
@@ -370,7 +351,6 @@ function isChatOwnershipFilter(value: unknown): value is ChatOwnershipFilter {
 function normalizeChatFilter(value: unknown): ChatFilter {
   if (!isRecord(value)) return EMPTY_CHAT_FILTER;
   return {
-    origin: isChatOriginFilter(value.origin) ? value.origin : CHAT_ORIGIN.All,
     ownership: isChatOwnershipFilter(value.ownership)
       ? value.ownership
       : CHAT_OWNERSHIP.All,
@@ -382,8 +362,8 @@ function normalizeChatFilter(value: unknown): ChatFilter {
  * three-state archive visibility model. A legacy `true` meant exactly what
  * `All` means now; absent/false remains the default unarchived-only view.
  *
- * v3 adds ownership to each chat filter. Older origin-only filters retain
- * their origin and default ownership to All.
+ * v3 adds ownership to each chat filter. An older filter without it defaults
+ * to All.
  */
 export function migrateLeftPanelPersistedState(persisted: unknown): unknown {
   if (!isRecord(persisted)) return persisted;
@@ -889,26 +869,6 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
         });
       },
 
-      setChatOrigin: (epicId, origin) => {
-        set((state) => {
-          const current = normalizeChatFilter(
-            getFilterOrEmpty(
-              state.chatFilterByEpicId,
-              epicId,
-              EMPTY_CHAT_FILTER,
-            ),
-          );
-          if (current.origin === origin) return state;
-          const nextFilter = { ...current, origin };
-          const next = { ...state.chatFilterByEpicId };
-          if (isChatFilterActive(nextFilter)) next[epicId] = nextFilter;
-          else delete next[epicId];
-          return {
-            chatFilterByEpicId: next,
-          };
-        });
-      },
-
       setChatOwnership: (epicId, ownership) => {
         set((state) => {
           const current = normalizeChatFilter(
@@ -919,7 +879,7 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
             ),
           );
           if (current.ownership === ownership) return state;
-          const nextFilter = { ...current, ownership };
+          const nextFilter: ChatFilter = { ownership };
           const next = { ...state.chatFilterByEpicId };
           if (isChatFilterActive(nextFilter)) next[epicId] = nextFilter;
           else delete next[epicId];

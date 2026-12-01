@@ -2791,8 +2791,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       `home` slice is read past rather than migrated and the next write to any
       layout preference drops it, exactly as the older `home.view` was.
     - **Nesting is task → chat → the chat's own work, and stops there.** Level
-      one under a task is its CHATS - chat agents and terminal agents alike,
-      each with its own status cell. Level two is what that chat owns: the
+      one under a task is its CHATS, each with its own status cell. Level two is what that chat owns: the
       prompts raised in it, the background jobs whose `chatId` is it, and the
       browser tabs it is driving. A chat agent's id IS its chat id, which is
       what lets all three be looked up in one map of agent ids. The third level
@@ -2913,9 +2912,8 @@ browsers` is omitted at zero for a sharper reason still: that plane is
       stay.
     - **Icon vocabulary is row-level only; section headings stay text**, which
       is what keeps the screen-reader heading outline a list of names rather
-      than of glyphs. Agents read off `EPIC_NODE_ICONS` (chat `MessageSquare`,
-      terminal agent `Bot`) - a terminal agent is deliberately NOT `Terminal`,
-      which means "a shell" everywhere else on the page. A managed command is
+      than of glyphs. Agents read off `EPIC_NODE_ICONS` (chat
+      `MessageSquare`). `Terminal` means "a shell", so a managed command is
       `Terminal`; a background item uses the chat Background panel's own
       per-kind map, shared through `lib/chat/background-kind-icon.ts` rather
       than restated, so a sub-agent is a `Bot` in both places. Prompts keep the
@@ -3363,7 +3361,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     `navigateToSettingsSection`, never a router `Link`; the Fallback panel's
     profile-step hint is the same crossing in the other direction.
   - **Provider environment variables.** Each provider detail pane (last, below
-    the CLI picker and terminal-agent args) has an _Environment variables_ card
+    the CLI picker) has an _Environment variables_ card
     holding the per-provider env applied when the host spawns that harness
     (`getProviderSpawnEnv` layers it over the host-process env). Rows set a
     value, explicitly unset a variable inherited from the user's shell, rename a
@@ -3374,21 +3372,6 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     carried in `providers.list`'s `envOverrides`), persisted host-side in
     `provider-overrides.json` so it follows the host picker. Rendered with the
     shared `EnvOverrideEditor` component (also used by Settings → Shell).
-  - **Terminal interface CLI arguments.** A `TerminalAgentArgsSection` text input (saved
-    on blur/Enter) captures extra CLI args spliced into the spawned argv when the
-    provider is launched as a terminal agent. The field re-syncs to the saved
-    value if it changes underneath (refetch / another window) and stays editable
-    while a save is in flight (writes are serialized host-side). Shown only for
-    terminal-agent-capable providers - it checks `useGuiHarnessesQuery` for the
-    mapped harness (`HARNESS_ICON_ID`) advertising the `tui` `mode`, so GUI-only
-    providers do not show it. Persisted as `terminalAgentArgs` in
-    `provider-overrides.json` via `providers.setTerminalAgentArgs`
-    (`useProvidersSetTerminalAgentArgs`, invalidates only `providers.list`). In
-    `agent.tui.prepareLaunch` the host tokenizes the string and each harness
-    adapter splices it where its CLI parses it as top-level flags (appended for
-    Claude/OpenCode, but BEFORE Codex's `resume` subcommand). The launch picker
-    pre-fills this value as a cosmetic default; an untouched pre-fill launches
-    with `null` so the host resolves the current saved value itself.
   - **Native subagents** (`provider-native-subagents-group.tsx`), one switch,
     "Allow native subagents", on by default. When off, the host turns the
     provider's own built-in subagent tool off for that provider's sessions
@@ -3409,7 +3392,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     makes the host turn the provider's AUTOMATIC memory off for the sessions
     Traycer launches, both the recall of existing memories and the writing of
     new ones: `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` in Claude Code's spawn
-    environment (GUI turns and terminal-agent PTYs alike, launch and resume),
+    environment (launch and resume),
     and `features.memories=false` plus `memories.use_memories=false` and
     `memories.generate_memories=false` on Codex's launch config args (the
     app-server and the `--remote` client both). Saved memory files are kept,
@@ -3577,9 +3560,8 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       selector whose every write fails.
     - Otherwise, a two-option `Select`: Traycer's judge, or this provider's
       classifier. It is written through `providers.setAutoJudge` and persisted
-      as `autoJudge` in `provider-overrides.json`, beside `terminalAgentArgs`,
-      so it takes that neighbour's scoping and invalidation (`providers.list`
-      only; a judge choice cannot change availability).
+      as `autoJudge` in `provider-overrides.json`, and invalidates `providers.list`
+      only (a judge choice cannot change availability).
       Under it, whatever is selected, one line says what the classifier costs:
       "Faster and free, but your rules don't apply to it, and it replaces
       Traycer's judge for this provider's conversations." Only this rendering
@@ -5687,8 +5669,8 @@ wrap`). Each row names the account its first usable match runs on, the
     as two accounts. Duplicate labels get a bracketed id prefix; an id that
     cannot be resolved degrades to its 8-character prefix rather than vanishing,
     because a row describing an account still has to name it. `profileId: null`
-    omits the clause entirely - distinct from the chat cards, where `null` is a
-    terminal agent and is NAMED "Terminal account".
+    omits the clause entirely - distinct from the chat cards, where `null` is
+    the ambient account and is NAMED "Terminal account".
     **A FAILED preview is not an absent one, and the editor now says which
     (follow-up FC9).** `preview` is data-or-null and a null renders no line, so a
     failed check looked exactly like a host that had never been asked: no

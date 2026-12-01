@@ -22,9 +22,6 @@ vi.mock("@/components/epic-canvas/renderers/browser-sessions-provider", () => ({
 vi.mock("@/components/epic-canvas/renderers/chat-tile", () => ({
   ChatTile: () => <div data-testid="renderer-chat" />,
 }));
-vi.mock("@/components/epic-canvas/renderers/tui-agent-tile", () => ({
-  TuiAgentTile: () => <div data-testid="renderer-terminal-agent" />,
-}));
 vi.mock("@/components/epic-canvas/renderers/spec-tile", () => ({
   SpecTile: () => <div data-testid="renderer-spec" />,
 }));
@@ -62,12 +59,6 @@ const BASE_NODE = {
 
 const NODES: ReadonlyArray<EpicCanvasTileRef> = [
   { ...BASE_NODE, id: "chat-1", instanceId: "chat-inst", type: "chat" },
-  {
-    ...BASE_NODE,
-    id: "agent-1",
-    instanceId: "agent-inst",
-    type: "terminal-agent",
-  },
   { ...BASE_NODE, id: "spec-1", instanceId: "spec-inst", type: "spec" },
   { ...BASE_NODE, id: "ticket-1", instanceId: "ticket-inst", type: "ticket" },
   { ...BASE_NODE, id: "story-1", instanceId: "story-inst", type: "story" },

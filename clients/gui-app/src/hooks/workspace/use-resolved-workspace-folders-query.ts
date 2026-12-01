@@ -74,9 +74,8 @@ function repoIdentifierLookupToken(repo: TaskRepoIdentifier): string {
  *
  * `client` is the host the repo-identifier resolution runs against. Callers
  * MUST pass the scope-correct client: the active/default host for landing &
- * chat surfaces, the source agent's FIXED host for the terminal-agent fork
- * dialog (otherwise paths would resolve on the wrong machine on multi-host
- * setups).
+ * chat surfaces (otherwise paths would resolve on the wrong machine on
+ * multi-host setups).
  */
 export function useResolvedWorkspaceFolders(
   source: WorkspaceFoldersSource | null,

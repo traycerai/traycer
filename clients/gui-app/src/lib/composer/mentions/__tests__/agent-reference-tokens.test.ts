@@ -9,13 +9,12 @@ import {
 } from "@/lib/composer/tiptap-json-content";
 
 /**
- * The durable Agent reference syntax. `chat:` names a chat-interface Agent and
- * is the syntax already persisted in shipped messages - it must keep parsing
- * byte-for-byte. `terminal-agent:` is the new sibling for terminal-interface
- * Agents; no stored data is rewritten to adopt it.
+ * The durable Agent reference syntax. `chat:` names a chat and is the syntax
+ * already persisted in shipped messages. A historical `terminal-agent:` token
+ * names that same chat.
  */
 describe("Agent reference tokens", () => {
-  it("keeps parsing persisted chat-interface references unchanged", () => {
+  it("keeps parsing persisted chat references unchanged", () => {
     expect(createLegacyMentionAttachment("chat:epic-1/chat-9")).toMatchObject({
       contextType: "chat",
       path: "chat:epic-1/chat-9",
@@ -25,15 +24,15 @@ describe("Agent reference tokens", () => {
     });
   });
 
-  it("parses a terminal-interface Agent reference", () => {
+  it("resolves a terminal-agent token to the chat with the same id", () => {
     expect(
       createLegacyMentionAttachment("terminal-agent:epic-1/tui-9"),
     ).toMatchObject({
-      contextType: "terminal-agent",
-      path: "terminal-agent:epic-1/tui-9",
+      contextType: "chat",
+      path: "chat:epic-1/tui-9",
       epicId: "epic-1",
-      chatId: null,
-      terminalAgentId: "tui-9",
+      chatId: "tui-9",
+      terminalAgentId: null,
     });
   });
 
@@ -52,7 +51,7 @@ describe("Agent reference tokens", () => {
     ]);
   });
 
-  it("round-trips a terminal-interface Agent mention through editor attrs", () => {
+  it("round-trips a terminal-agent token as a chat mention through editor attrs", () => {
     const attachment = createLegacyMentionAttachment(
       "terminal-agent:epic-1/tui-9",
     );
@@ -61,15 +60,16 @@ describe("Agent reference tokens", () => {
     );
 
     expect(restored).toMatchObject({
-      contextType: "terminal-agent",
-      path: "terminal-agent:epic-1/tui-9",
+      contextType: "chat",
+      path: "chat:epic-1/tui-9",
       epicId: "epic-1",
-      terminalAgentId: "tui-9",
+      chatId: "tui-9",
+      terminalAgentId: null,
       artifactId: null,
     });
   });
 
-  it("reconstructs a terminal-agent path from bare attrs with no stored path", () => {
+  it("resolves a JSON terminal-agent mention to the chat with the same id", () => {
     expect(
       mentionAttachmentFromAttrs({
         contextType: "terminal-agent",
@@ -77,23 +77,20 @@ describe("Agent reference tokens", () => {
         id: "tui-9",
       }),
     ).toMatchObject({
-      contextType: "terminal-agent",
-      path: "terminal-agent:epic-1/tui-9",
-      terminalAgentId: "tui-9",
+      contextType: "chat",
+      path: "chat:epic-1/tui-9",
+      chatId: "tui-9",
+      terminalAgentId: null,
     });
   });
 
-  it("emits the contextType the protocol serializer switches on", () => {
-    // The GUI's string and the protocol enum are declared independently, and
-    // this is the exact hop where a Terminal-interface mention used to fall
-    // through to `default:` and reach the coding agent as a bare title with no
-    // agentId. Pin the seam from both ends.
+  it("emits the chat contextType the protocol serializer switches on", () => {
     const attachment = createLegacyMentionAttachment(
       "terminal-agent:epic-1/tui-9",
     );
-    expect(attachment.contextType).toBe(ContextType.TerminalAgent);
+    expect(attachment.contextType).toBe(ContextType.Chat);
     expect(mentionAttrsFromAttachment(attachment).contextType).toBe(
-      ContextType.TerminalAgent,
+      ContextType.Chat,
     );
 
     const chat = createLegacyMentionAttachment("chat:epic-1/chat-9");

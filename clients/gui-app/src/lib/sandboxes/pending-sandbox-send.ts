@@ -230,7 +230,6 @@ export function handPendingSandboxSend(
     clientRequestId: stage.clientRequestId ?? id,
     ownerId: null,
     sendTaken: true,
-    terminalLaunch: null,
     openTerminal: input.request.kind === "terminal",
   });
   usePendingSandboxSendStore.getState().add({
@@ -870,7 +869,6 @@ function installReturnedLandingDraft(
     selection: null,
     lastTouchedAt: Date.now(),
     settings: send.settings,
-    composerMode: "chat",
     // The task's sandbox started empty: the message named no folder here.
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     closed: true,

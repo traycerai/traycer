@@ -1,8 +1,8 @@
 /**
  * Both-direction bridge coverage for the lines `host-v1.1.10` froze without
- * the fields that had been riding them (`epic.createTuiAgent@1.0` without
- * `forkSourceHarnessSessionId`, `providers.list@4.0/5.0/6.0` requests without
- * `native` - the release cherry-pick dropped the commits that added them).
+ * the fields that had been riding them (`providers.list@4.0/5.0/6.0` requests
+ * without `native` - the release cherry-pick dropped the commits that added
+ * them).
  *
  * Drives the real registries through the same traversal helpers the host
  * handler (`upgradeRequestToVersion` / `downgradeResponseAcrossMajors`) and
@@ -19,10 +19,6 @@ import {
 } from "@traycer/protocol/framework/versioned-rpc";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import {
-  createTuiAgentRequestSchemaV10,
-  createTuiAgentRequestSchema,
-} from "@traycer/protocol/host/epic/unary-schemas";
-import {
   providersListRequestSchema,
   providersListRequestSchemaBeforeV70,
   providersListResponseSchema,
@@ -30,73 +26,7 @@ import {
 } from "@traycer/protocol/host/provider-schemas";
 import type { NativeListQuery } from "@traycer/protocol/host/provider-native-schemas";
 
-const createTuiRegistry = hostRpcRegistry["epic.createTuiAgent"];
 const providersListRegistry = hostRpcRegistry["providers.list"];
-
-const canonicalCreateRequest = createTuiAgentRequestSchema.parse({
-  epicId: "e1",
-  parentId: null,
-  title: "t",
-  harnessId: "claude",
-  harnessSessionId: "sess-1",
-  terminalShellCommand: null,
-  terminalShellArgs: null,
-  hostId: "h1",
-  workspaceFolders: ["/w"],
-  model: null,
-  agentMode: "regular",
-  forkSourceHarnessSessionId: "fork-src-1",
-});
-
-describe("epic.createTuiAgent 1.0 <-> 1.1", () => {
-  it("released 1.0 client -> new host: V10 parse accepts the released shape, chain fills null", () => {
-    // Exactly what a released v1.1.10 client sends (no fork field).
-    const released = {
-      epicId: "e1",
-      parentId: null,
-      title: "t",
-      harnessId: "claude",
-      harnessSessionId: null,
-      terminalShellCommand: null,
-      terminalShellArgs: null,
-      hostId: "h1",
-      workspaceFolders: ["/w"],
-      model: null,
-      agentMode: "regular",
-    };
-    const parsed = createTuiAgentRequestSchemaV10.parse(released);
-    const canonical = upgradeRequestToVersion(
-      createTuiRegistry,
-      { major: 1, minor: 0 },
-      { major: 1, minor: 1 },
-      parsed,
-    );
-    expect(canonical.forkSourceHarnessSessionId).toBeNull();
-    expect(() => createTuiAgentRequestSchema.parse(canonical)).not.toThrow();
-    // Host response leg back to the 1.0 caller: same-major identity + strip.
-    const response = { tuiAgentId: "a1" };
-    const up = upgradeResponseToVersion(
-      createTuiRegistry,
-      { major: 1, minor: 0 },
-      { major: 1, minor: 1 },
-      response,
-    );
-    expect(up).toEqual(response);
-  });
-
-  it("new 1.1 client -> released 1.0 host: transport zod-strip projects the fork field away", () => {
-    // Mirrors prepareRequestPayload's same-major newer-client branch.
-    const stripped = createTuiAgentRequestSchemaV10.safeParse(
-      canonicalCreateRequest,
-    );
-    expect(stripped.success).toBe(true);
-    if (!stripped.success) return;
-    expect(stripped.data).not.toHaveProperty("forkSourceHarnessSessionId");
-    // Everything the released host's schema models survives projection.
-    expect(stripped.data.harnessSessionId).toBe("sess-1");
-    expect(stripped.data.profileId).toBeNull();
-  });
-});
 
 const releasedProvidersRequest = { forceAuthRefresh: true };
 

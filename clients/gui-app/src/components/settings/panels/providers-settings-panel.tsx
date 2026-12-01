@@ -118,7 +118,6 @@ import {
   filterProviderRail,
   type ProviderRailView,
 } from "./provider-rail-filter";
-import { TerminalAgentArgsSection } from "./terminal-agent-args-section";
 import { ProviderNativeMemoryGroup } from "./provider-native-memory-group";
 import { ProviderNativeSubagentsGroup } from "./provider-native-subagents-group";
 import { ClaudeSessionNameGroup } from "./claude-session-name-group";
@@ -1937,10 +1936,6 @@ function ProviderTabBody({
             state={state}
             providers={providers}
             hostId={hostId}
-          />
-          <TerminalAgentArgsSection
-            key={state.terminalAgentArgs}
-            state={state}
           />
           {/* Keyed by provider: the group holds a local echo of the user's
               flip while the host's read-back is in flight, and that echo

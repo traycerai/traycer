@@ -284,10 +284,10 @@ function OpenProfileDropdownSurface() {
 
 /**
  * The load-bearing gap named the ACTUAL Radix
- * `DropdownMenu` primitive - `terminal-agent-fork-dialog-real-picker.test.tsx`
- * mocks it as native `<button disabled>` elements, which don't reproduce
- * Radix's own roving-tabindex/focus-skip behavior for a disabled item. This
- * drives the real, unmocked primitive (mirrors the suite above).
+ * `DropdownMenu` primitive. A mock of native `<button disabled>` elements
+ * does not reproduce Radix's own roving-tabindex/focus-skip behavior for a
+ * disabled item. This drives the real, unmocked primitive (mirrors the suite
+ * above).
  */
 describe("real Radix DropdownMenu: disabled-row roving focus and dismissal", () => {
   afterEach(() => cleanup());

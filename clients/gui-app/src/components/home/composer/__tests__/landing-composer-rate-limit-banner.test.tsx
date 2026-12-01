@@ -136,7 +136,7 @@ vi.mock("@/hooks/providers/use-refresh-providers-list-on-turn", () => ({
 }));
 
 vi.mock("@/stores/settings/settings-store", () => {
-  const state = { composerMode: "chat", setComposerMode: vi.fn() };
+  const state = {};
   return {
     useSettingsStore: (selector: (value: typeof state) => unknown) =>
       selector(state),
@@ -146,7 +146,6 @@ vi.mock("@/stores/settings/settings-store", () => {
 vi.mock("@/stores/home/landing-draft-store", () => {
   const state = {
     drafts: [],
-    setDraftComposerMode: vi.fn(),
     setDraftSettings: vi.fn(),
     setDraftAccountFollowsDefault: vi.fn(),
     seedUnseededDraft: vi.fn(() => false),
@@ -331,7 +330,6 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", () => {
 vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
   useLandingComposerActions: () => ({
     submit: vi.fn(),
-    selectTerminalAgent: vi.fn(),
     attachmentUpload: null,
   }),
 }));
@@ -393,9 +391,6 @@ vi.mock("@/hooks/composer/use-landing-image-fetcher", () => ({
 }));
 vi.mock("@/hooks/epic/use-epic-create-mutation", () => ({
   useEpicCreateForClient: () => ({ isPending: false }),
-}));
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgentForClient: () => ({ isPending: false }),
 }));
 // The composer resolves its placement (pin ?? effective) through this
 // one hook. These suites are about paste/gating/banner behaviour, not

@@ -98,8 +98,7 @@ export interface ProviderTabInputs {
  * The visible tab set: what the provider ADVERTISES, minus what would render
  * EMPTY, plus what must stay reachable.
  *
- * - `general` holds exactly the CLI candidate table and the terminal-agent args
- *   field, and is now shown whenever the host advertises it. It used to be
+ * - `general` holds exactly the CLI candidate table, and is now shown whenever the host advertises it. It used to be
  *   suppressed for cursor/amp by a `hidesCliCandidates(providerId)` id check on
  *   the premise that those two have no CLI-binary concept - which was never
  *   true: both route their MCP write verbs through the Traycer-resolved binary

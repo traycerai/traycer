@@ -475,22 +475,6 @@
     },
     {
       "family": "unary",
-      "method": "agent.tui.listHarnesses",
-      "version": "*",
-      "payload": "response",
-      "path": "**.enabled",
-      "reason": "TUI harness row flag with .default(true) (#178): default matches the pre-feature reading that every row an old host lists is usable. The method has no caller in any shipped client (host-internal bootstrap only), so the tolerated key is inert on the wire today."
-    },
-    {
-      "family": "unary",
-      "method": "agent.tui.listHarnesses",
-      "version": "*",
-      "payload": "response",
-      "path": "**.availabilityPending",
-      "reason": "TUI harness row flag with .catch(false), added with an in-schema note that it tolerates old host builds that omit the field (#147): false = probe settled, the pre-feature state. No caller in any shipped client."
-    },
-    {
-      "family": "unary",
       "method": "agent.gui.listModels",
       "version": "*",
       "payload": "response",

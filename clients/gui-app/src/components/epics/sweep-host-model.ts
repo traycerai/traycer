@@ -23,11 +23,7 @@ import type { WorktreeHostEntryV14 } from "@traycer/protocol/host/index";
  *
  * It is a HINT and both surfaces treat it as one. It over-claims (a node on a
  * host does not imply a worktree there - see `useEpicNodeHostIds`), and the
- * dialog's own empty state is the accepted outcome when it does. On History it
- * also under-claims: `HistoryItem.chatHostIds` covers the signed-in user's own
- * CHATS, not terminal agents, so a Task whose only off-host node is a TUI
- * agent still under-enables there. Accepted v1 residual - in-Epic gating
- * catches that case.
+ * dialog's own empty state is the accepted outcome when it does.
  *
  * `null` host ids (a peer that predates the field) answer NO rather than YES:
  * silence is not evidence, and the surface's own worktree listing is still the
@@ -135,7 +131,7 @@ export function buildSweepHostPickerRows(input: {
  *
  * The SAME attribution the Sweep dialog's own candidates query uses as its
  * first step (`use-epic-sweep-worktree-candidates-query.ts`): a worktree
- * counts when any of its owner bindings - GUI chat or terminal agent, archived
+ * counts when any of its owner bindings - a chat, archived
  * or not - names a selected Task. A worktree shared by two selected Tasks
  * counts once, because the listing already lists it once.
  */

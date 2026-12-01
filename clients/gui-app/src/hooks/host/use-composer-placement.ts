@@ -63,8 +63,7 @@ export interface ComposerPlacement {
  * reads through the app-wide bound client and re-points when derivation moves;
  * one whose pin or default tier answered reads that host.
  * That is right for queries and wrong for creates: the app-wide client rebinds IN
- * PLACE, so a multi-RPC submit chain (`epic.create` → `agent.tui.prepareLaunch`
- * → `epic.createTuiAgent`) that awaits between steps can have later steps land
+ * PLACE, so a multi-RPC submit chain (`epic.create` → `epic.createChat`) that awaits between steps can have later steps land
  * on host B against an epic created on host A. Nothing in the chain would
  * notice, because the client object never changed identity.
  *

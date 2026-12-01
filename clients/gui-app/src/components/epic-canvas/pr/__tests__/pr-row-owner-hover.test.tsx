@@ -77,8 +77,6 @@ vi.mock("@/lib/epic-selectors", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/epic-selectors")>()),
   useChatById: (id: string | null) =>
     id === null || deletedNodeIds.has(id) ? null : { title: `Chat ${id}` },
-  useEpicTerminalAgent: (id: string | null) =>
-    id === null || deletedNodeIds.has(id) ? null : { title: `Agent ${id}` },
   useEpicNodeHostId: () => nodeHostId,
   useEpicTreeIndex: () => treeIndexFromParents(),
   useEpicAgentNodeIds: () => presentNodeIds,

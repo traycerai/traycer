@@ -375,7 +375,7 @@ describe("useProvidersAwaitLogin overlay merge", () => {
     expect(copilot?.auth.status).toBe("authenticated");
   });
 
-  it("invalidates both harness catalogs for the awaiting host on a successful login - a sign-in can flip `available`", async () => {
+  it("invalidates the harness catalog for the awaiting host on a successful login - a sign-in can flip `available`", async () => {
     const { queryClient, wrapper } = makeWrapper();
     const listKey = hostQueryKeys.method<HostRpcRegistry, "providers.list">(
       HOST_ID,
@@ -387,12 +387,7 @@ describe("useProvidersAwaitLogin overlay merge", () => {
       HostRpcRegistry,
       "agent.gui.listHarnesses"
     >(HOST_ID, "agent.gui.listHarnesses", {});
-    const tuiKey = hostQueryKeys.method<
-      HostRpcRegistry,
-      "agent.tui.listHarnesses"
-    >(HOST_ID, "agent.tui.listHarnesses", {});
     queryClient.setQueryData(guiKey, { harnesses: [] });
-    queryClient.setQueryData(tuiKey, { harnesses: [] });
     mocks.requestWithResponseTimeout.mockResolvedValue({
       state: v21Echo({}),
       existingProfileId: null,
@@ -410,7 +405,6 @@ describe("useProvidersAwaitLogin overlay merge", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
     expect(queryClient.getQueryState(guiKey)?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(tuiKey)?.isInvalidated).toBe(true);
   });
 });
 

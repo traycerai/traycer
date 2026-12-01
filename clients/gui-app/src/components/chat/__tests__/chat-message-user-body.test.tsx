@@ -224,7 +224,7 @@ vi.mock("@/lib/tab-navigation", async (importOriginal) => {
 
 function expectCrossTaskActivation(node: {
   readonly id: string;
-  readonly type: "chat" | "terminal-agent";
+  readonly type: "chat";
   readonly hostId: string;
 }): void {
   expect(navigationMocks.activateTabIntent).toHaveBeenCalledTimes(1);
@@ -272,17 +272,6 @@ vi.mock("@/lib/epic-selectors", () => ({
         hostId: "host-1",
       };
     }
-    // A terminal-agent (TUI) sender: distinguished from a chat/artifact node
-    // by carrying `harnessId` - see `AgentMessageDisplayView`'s `openTarget`
-    // resolution in chat-message-user-body.tsx.
-    if (artifactId === "agent-sender-terminal") {
-      return {
-        id: "agent-sender-terminal",
-        harnessId: "claude",
-        hostId: "host-2",
-        title: "Terminal Agent",
-      };
-    }
     return null;
   },
   useMaybeOpenEpicId: () => "epic-1",
@@ -304,7 +293,7 @@ const peerMocks = vi.hoisted(() => ({
       agentId: string;
       hostId: string;
       title: string | null;
-      surface: "gui" | "tui";
+      surface: "gui";
       bot: { botId: string; title: string } | null;
     } | null
   >,
@@ -1512,32 +1501,6 @@ describe("<UserMessageBody /> agent messages", () => {
     });
   });
 
-  it("opens the tile but parks no jump when the sender resolves to a terminal agent", () => {
-    const message: ChatMessageModel = {
-      ...agentMessage("Investigate this failure."),
-      agentSenderInfo: {
-        agentId: "agent-sender-terminal",
-        senderTitle: "Terminal Agent",
-        expectReply: true,
-        responseId: "response-1",
-      },
-      agentMessage: {
-        kind: "agent",
-        content: AGENT_CONTENT,
-        fromAgentId: "agent-sender-terminal",
-        senderTitle: "Terminal Agent",
-        senderHarnessId: "claude",
-        reply: { expectsReply: true, responseId: "response-1" },
-      },
-    };
-    render(<UserMessageBody actions={null} message={message} />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Terminal Agent" }));
-
-    expect(tileNavigationMocks.openTile).toHaveBeenCalledTimes(1);
-    expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
-  });
-
   describe("cross-task senders", () => {
     const CROSS_ID = "agent-sender-cross";
 
@@ -1709,29 +1672,6 @@ describe("<UserMessageBody /> agent messages", () => {
 
         expect(senderHeader().querySelector("svg.lucide-inbox")).toBeNull();
       });
-    });
-
-    it("opens a cross-task terminal sender without parking a jump", () => {
-      peerMocks.byId[CROSS_ID] = {
-        epicId: "epic-2",
-        agentId: CROSS_ID,
-        hostId: "host-2",
-        title: "Cross Terminal",
-        surface: "tui",
-        bot: null,
-      };
-      render(<UserMessageBody actions={null} message={crossMessage(null)} />);
-
-      fireEvent.click(screen.getByRole("button", { name: "Cross Terminal" }));
-
-      expectCrossTaskActivation({
-        id: CROSS_ID,
-        type: "terminal-agent",
-        hostId: "host-2",
-      });
-      expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual(
-        {},
-      );
     });
 
     it("opens a bot sender's channel on the window host, landing on the session, and parks no transcript jump", () => {

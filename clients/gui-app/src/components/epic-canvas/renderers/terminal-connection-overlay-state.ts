@@ -7,7 +7,7 @@ export type TerminalConnectionOverlayState =
   | "lost";
 
 /**
- * Resolve which connection overlay (if any) a terminal/TUI tile should show from
+ * Resolve which connection overlay (if any) a terminal tile should show from
  * its session status. `null` means connected/healthy - no overlay. A "lost"
  * session (recoverable - see `TerminalLifecycleStatus`) shows the
  * automatic-recovery spinner until recovery is exhausted, then the manual

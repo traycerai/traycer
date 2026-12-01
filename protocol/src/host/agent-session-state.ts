@@ -1,10 +1,9 @@
 /**
  * Whether a terminal agent's session is alive, asleep or over - the
- * vocabulary three surfaces need and none of them owns.
+ * vocabulary several surfaces need and none of them owns.
  *
- * `epic.listTuiAgents` rows, `host.chatRecords.subscribe`'s `tuiUpsert` rows
- * and `agent.list` summaries all answer the same question about the same
- * fact, so the enums live at the `host/` root beside `worktree-schemas.ts`
+ * `agent.list` summaries and the host's terminal-agent rows answer the same
+ * question about the same fact, so the enums live at the `host/` root beside `worktree-schemas.ts`
  * rather than inside either method's module. A second spelling in the agent
  * surface would be a seam where "asleep" and "sleeping" could drift apart.
  *

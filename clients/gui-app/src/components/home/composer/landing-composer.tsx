@@ -51,7 +51,6 @@ import { ComposerBody } from "@/components/home/composer/composer-body";
 import { LANDING_COMPOSER_EDITOR_CLASSNAME } from "@/components/home/composer/composer-editor-classnames";
 import { useSurfaceActivity } from "@/components/home/composer/surface-activity-hooks";
 import { useComposerDictation } from "@/hooks/composer/use-composer-dictation";
-import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useLandingComposerPaste } from "@/hooks/composer/use-landing-composer-paste";
 import { useStagedTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
 import {
@@ -108,21 +107,13 @@ import {
 } from "@/stores/home/draft-runtime-registry";
 import { useResolvedWorkspaceFolders } from "@/hooks/workspace/use-resolved-workspace-folders-query";
 import { deriveFolderlessAllowedWorkspaceAvailability } from "@/lib/composer/workspace-composer-availability";
-import {
-  useLandingComposerActions,
-  type TerminalAgentLaunch,
-} from "@/components/home/hooks/use-landing-composer-actions";
+import { useLandingComposerActions } from "@/components/home/hooks/use-landing-composer-actions";
 import {
   landingComposerSettingsSeedForDraft,
   landingMintedDraftSettings,
 } from "@/components/home/composer/landing-composer-settings-seed";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
-import {
-  nextComposerMode,
-  type ComposerMode,
-} from "@/components/home/data/landing-options";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { ComposerModeSwitcher } from "@/components/home/composer/composer-mode-switcher";
 import { useComposerPlacement } from "@/hooks/host/use-composer-placement";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
 import { useLandingDraftSandboxSurfaceKey } from "@/hooks/sandboxes/use-landing-draft-sandbox-surface-key";
@@ -136,15 +127,9 @@ import { useStagedWorkspaceGate } from "@/components/composer/use-staged-workspa
 import {
   readStagedSandbox,
   useStagedSandboxStore,
-  useStagedTerminalLaunch,
   type StagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
-import {
-  stagedResubmitReady,
-  stagedTerminalLaunchOnHost,
-} from "@/components/composer/staged-terminal-launch";
-import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useSignedOutTerminalDefaultAccount } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
@@ -180,17 +165,6 @@ interface LandingComposerProps {
   readonly pendingCreateId: string | null;
   readonly initialSettings: ChatRunSettings | null;
   readonly workspaceControls: (disabled: boolean) => ReactNode;
-}
-
-function useLandingDraftComposerMode(
-  draftId: string | null,
-): ComposerMode | null {
-  return useLandingDraftStore((state) => {
-    if (draftId === null) return null;
-    return (
-      state.drafts.find((draft) => draft.id === draftId)?.composerMode ?? null
-    );
-  });
 }
 
 function landingComposerCanSubmit(args: {
@@ -246,8 +220,7 @@ export function LandingComposer(props: LandingComposerProps) {
   // Who the task belongs to, read at submit.
   const owner = useLandingOwner(resolvedHostId);
   const hostClient = placementTarget.client;
-  // A harness a team sandbox does not offer is refused at submit and at a
-  // terminal launch.
+  // A harness a team sandbox does not offer is refused at submit.
   const teamSandboxHarnessBlockedFor = useTeamSandboxHarnessGate({
     hostId: resolvedHostId,
     client: hostClient,
@@ -273,16 +246,6 @@ export function LandingComposer(props: LandingComposerProps) {
     () => runtimeState.selection,
   );
   const draftId = props.draftId;
-  const globalComposerMode = useSettingsStore((state) => state.composerMode);
-  const setGlobalComposerMode = useSettingsStore(
-    (state) => state.setComposerMode,
-  );
-  const draftComposerMode = useLandingDraftComposerMode(draftId);
-  const setDraftComposerMode = useLandingDraftStore(
-    (state) => state.setDraftComposerMode,
-  );
-  const composerMode = draftComposerMode ?? globalComposerMode;
-  const chatComposerActive = activityEnabled && composerMode === "chat";
   // Phones collapse the composer toolbar into a single options-sheet trigger.
   // Only the toolbar slot swaps, so the editor keeps its position in the tree
   // and never remounts when the viewport crosses the breakpoint.
@@ -330,8 +293,8 @@ export function LandingComposer(props: LandingComposerProps) {
     (state) => state.setDraftSettings,
   );
   // Hoisted above the toolbar wiring so the settings handler can reach it:
-  // every control that mutates the persisted draft - the editor, the mode
-  // switcher, the run-settings toolbar - notes its edit, and the first edit
+  // every control that mutates the persisted draft - the editor, the
+  // run-settings toolbar - notes its edit, and the first edit
   // of a draft this host does not own FORKS it underneath: the content moves
   // into a fresh draft of the placement host's own, the tab re-keys onto it
   // and the composer remounts under the new id with the same content and
@@ -369,7 +332,6 @@ export function LandingComposer(props: LandingComposerProps) {
         generation: draft?.generation ?? 0,
         content: draft?.content ?? null,
         settings: draft?.settings ?? null,
-        composerMode: draft?.composerMode ?? null,
         workspace: draft?.workspace ?? null,
         closed: draft?.closed ?? null,
       };
@@ -384,7 +346,6 @@ export function LandingComposer(props: LandingComposerProps) {
     const substantive =
       landingEditMark.content !== seen.content ||
       landingEditMark.settings !== seen.settings ||
-      landingEditMark.composerMode !== seen.composerMode ||
       landingEditMark.workspace !== seen.workspace ||
       landingEditMark.closed !== seen.closed;
     if (substantive) authority.noteEdit();
@@ -480,7 +441,6 @@ export function LandingComposer(props: LandingComposerProps) {
     {
       hostClient,
       hostId: activeHostId,
-      tuiOnly: composerMode === "terminal",
       // The landing composer has no chat yet - see `ComposerBody`.
       chatLineCarriesAutoMode: null,
       ultracodeCarried,
@@ -522,7 +482,7 @@ export function LandingComposer(props: LandingComposerProps) {
     hostClient,
     harnessId,
     profileId,
-    chatComposerActive,
+    activityEnabled,
   );
   const mentionRoots = useLandingComposerMentionRoots(draftId);
   useComposerPickerItems({
@@ -533,8 +493,8 @@ export function LandingComposer(props: LandingComposerProps) {
     mentionRoots,
     currentEpicId: null,
     // Mirror the chat editor's activity (see `isActive` below): skip the eager
-    // catalog fetch when the landing surface is in Terminal mode or occluded.
-    isActive: chatComposerActive,
+    // catalog fetch when the landing surface is occluded.
+    isActive: activityEnabled,
     // No chat exists yet, so there is nothing a `/btw` could fork.
     localSlashCommands: NO_LOCAL_SLASH_COMMANDS,
   });
@@ -613,7 +573,7 @@ export function LandingComposer(props: LandingComposerProps) {
     hostClient,
     harnessId,
     profileId,
-    chatComposerActive && !workspaceGate.stagedAhead,
+    activityEnabled && !workspaceGate.stagedAhead,
   );
   const runnerHost = useRunnerHost();
   const putFileBlob = useDraftsPutFileBlob();
@@ -681,7 +641,7 @@ export function LandingComposer(props: LandingComposerProps) {
   const packGate = useProviderPackGateForClient(
     hostClient,
     harnessId,
-    chatComposerActive,
+    activityEnabled,
   );
   // A sandbox keeps the agent picked even when it cannot run there; the send
   // is refused instead, never moved to another agent.
@@ -689,7 +649,7 @@ export function LandingComposer(props: LandingComposerProps) {
     hostId: resolvedHostId,
     client: hostClient,
     harnessId,
-    active: chatComposerActive,
+    active: activityEnabled,
   });
   // The agent the person picked, which a staged send runs on the sandbox.
   const pickedHarnessId = useStore(
@@ -707,7 +667,7 @@ export function LandingComposer(props: LandingComposerProps) {
     harnessId: pickedHarnessId,
     modelSlug: pickedModelSlug,
     modelName: chipModel,
-    active: chatComposerActive && workspaceGate.stagedAhead,
+    active: activityEnabled && workspaceGate.stagedAhead,
     chooseAnotherHostLabel,
     onOpenTerminalInstead: openStagedTerminal,
     onChooseAnotherHost: () => {
@@ -741,10 +701,9 @@ export function LandingComposer(props: LandingComposerProps) {
     hasSubmittableContent,
   });
 
-  // A terminal agent's Start on a staged sandbox (the sandboxes plan). Phase 2
-  // resets the draft's workspace to the new host's, which starts empty, then
-  // launches it there. The latest resubmit, which is declared below and
-  // reads this hook.
+  // A send on a staged sandbox (the sandboxes plan). Phase 2 resets the
+  // draft's workspace to the new host's, which starts empty, then resubmits it
+  // there. The latest resubmit, which is declared below and reads this hook.
   const stagedSubmitRef = useRef<() => StagedResubmit>(() => false);
   const prepareSandboxHandoff = useCallback(
     (hostId: string): void => {
@@ -773,18 +732,11 @@ export function LandingComposer(props: LandingComposerProps) {
     (): StagedResubmit => stagedSubmitRef.current(),
     [],
   );
-  // A terminal agent's Start that a staged sandbox took: launched on the new
-  // host in phase 2.
-  const stagedTerminalLaunch = useStagedTerminalLaunch(composerSurfaceKey);
-  // Phase 2 launches once the new host's catalog and providers have answered:
-  // they say whether the agent and its profile are offered there.
+  // Phase 2 resubmits once the new host's catalog has answered, under the
+  // send's own gate.
   const catalogSettled = useStore(toolbarStore, (s) =>
     catalogSettledFor(s, resolvedHostId),
   );
-  const stagedProviders = useProvidersListForClient(hostClient, {
-    enabled: stagedTerminalLaunch !== null,
-    subscribed: stagedTerminalLaunch !== null,
-  });
   // The window's drafts share its pin and so its stage: the handoff is the
   // sending draft's alone. It is gone when the draft closes, not when this
   // composer unmounts for another draft or an evicted page: that draft's
@@ -797,13 +749,7 @@ export function LandingComposer(props: LandingComposerProps) {
   useStagedSandboxHandoff({
     surfaceKey: composerSurfaceKey,
     resolvedHostId,
-    canSubmit: stagedResubmitReady({
-      catalogSettled,
-      launch: stagedTerminalLaunch,
-      canSubmit,
-      canStart: [workspaceCanStart, !isSubmitting],
-      providers: stagedProviders,
-    }),
+    canSubmit: catalogSettled && canSubmit,
     submit: submitOnSandbox,
     prepareHandoff: prepareSandboxHandoff,
     ownerId: stagedOwnerId,
@@ -874,7 +820,7 @@ export function LandingComposer(props: LandingComposerProps) {
   }, [activeHostId, composerFollowsEffective, draftId, hostLabelFromDirectory]);
   const { dictationControl, dictationPreparing } = useComposerDictation({
     editorRef,
-    isActive: chatComposerActive,
+    isActive: activityEnabled,
   });
 
   /**
@@ -1039,7 +985,7 @@ export function LandingComposer(props: LandingComposerProps) {
           // sandbox): the sandbox the stage provides comes up first, and this
           // draft is sent on it then, as the person left it.
           if (!actions.placementAdmitsTask()) {
-            stagedSend.intercept(text, null);
+            stagedSend.intercept();
             return false;
           }
           const refusal = actions.startTaskOnStagedSandbox({
@@ -1174,88 +1120,15 @@ export function LandingComposer(props: LandingComposerProps) {
     teamSandboxHarnessBlockedFor,
     toolbarStore,
   ]);
-  // Whether the terminal agent's create went out: false on a refusal, which
-  // says why inline, and on a hold, which creates nothing.
-  const dispatchStartTerminal = useCallback(
-    (launch: TerminalAgentLaunch): boolean => {
-      const dispatched = { value: false };
-      const refusal = actions.selectTerminalAgent({
-        launch,
-        draftId,
-        owner,
-        teamSandboxHarnessBlocked: teamSandboxHarnessBlockedFor(
-          launch.harnessId,
-        ),
-        settled: (sent) => {
-          dispatched.value = sent;
-        },
-      });
-      raiseHostNotice(
-        refusal === null
-          ? null
-          : { kind: "refused", message: refusal.message, action: null },
-      );
-      return dispatched.value;
-    },
-    [actions, draftId, owner, raiseHostNotice, teamSandboxHarnessBlockedFor],
-  );
-  const handleStartTerminal = useCallback(
-    (launch: TerminalAgentLaunch, assembledFor: string | null): boolean => {
-      if (!workspaceCanStart || isSubmitting) return false;
-      // A launch names a harness, model and profile out of the host's own
-      // catalog. `assembledFor` is the host the terminal panel held when it
-      // assembled the launch (the one its picker resolved against), so a
-      // launch put together for a host the placement has since left is
-      // dropped rather than forwarded to a host whose catalog may not hold
-      // them.
-      if (assembledFor !== null && assembledFor !== resolvedHostId) {
-        return false;
-      }
-      // A staged sandbox takes the Start as it takes a send.
-      if (stagedSend.intercept("terminal", launch)) return false;
-      return dispatchStartTerminal(launch);
-    },
-    [
-      dispatchStartTerminal,
-      isSubmitting,
-      resolvedHostId,
-      stagedSend,
-      workspaceCanStart,
-    ],
-  );
   // A layout effect, so the staged handoff's effect (a passive one, declared
-  // earlier) reads this render's submit, not the last one's. A terminal
-  // agent's Start is resubmitted on the sandbox, and so is a send no host
-  // here could take a task for; any other send handed its message to its
-  // task (`startTaskOnStagedSandbox`). No launch on the new host is no agent
-  // there.
+  // earlier) reads this render's submit, not the last one's. A send no host
+  // here could take a task for is resubmitted on the sandbox; any other send
+  // handed its message to its task (`startTaskOnStagedSandbox`).
   useLayoutEffect(() => {
-    const providers = stagedProviders.data?.providers;
-    stagedSubmitRef.current =
-      stagedTerminalLaunch === null
-        ? () =>
-            readStagedSandbox(composerSurfaceKey)?.sendTaken === true &&
-            handleSubmit()
-        : () => {
-            const launch = stagedTerminalLaunchOnHost(
-              stagedTerminalLaunch,
-              toolbarStore.getState(),
-              providers,
-              stagedProviders.data?.removedProfiles ?? [],
-            );
-            if (launch === null) return false;
-            return dispatchStartTerminal(launch)
-              ? true
-              : Promise.resolve(false);
-          };
-  }, [
-    composerSurfaceKey,
-    dispatchStartTerminal,
-    handleSubmit,
-    stagedProviders.data,
-    stagedTerminalLaunch,
-    toolbarStore,
-  ]);
+    stagedSubmitRef.current = () =>
+      readStagedSandbox(composerSurfaceKey)?.sendTaken === true &&
+      handleSubmit();
+  }, [composerSurfaceKey, handleSubmit]);
 
   const handleRemoveImage = useCallback(
     (id: string) => {
@@ -1269,29 +1142,13 @@ export function LandingComposer(props: LandingComposerProps) {
     [mutationsDisabled],
   );
 
-  const switcher = (
-    <ComposerModeSwitcher
-      composerMode={composerMode}
-      disabled={mutationsDisabled}
-      onSwitch={() => {
-        const next = nextComposerMode(composerMode);
-        setGlobalComposerMode(next);
-        if (draftId !== null) {
-          setDraftComposerMode(draftId, next);
-        }
-        authority.noteEdit();
-      }}
-    />
-  );
-
   return (
     <ComposerStagedSurfaceKeyProvider surfaceKey={composerSurfaceKey}>
       <ComposerBody
         pickerStore={pickerStore}
         editorRef={editorRef}
         toolbarStore={toolbarStore}
-        composerMode={composerMode}
-        chatEditorIsActive={chatComposerActive}
+        chatEditorIsActive={activityEnabled}
         // Long prompts scroll inside the shared editor cap, min(50vh, 15rem).
         editorClassName={LANDING_COMPOSER_EDITOR_CLASSNAME}
         initialContent={initialContent}
@@ -1301,8 +1158,7 @@ export function LandingComposer(props: LandingComposerProps) {
         editorReadOnly={false}
         attachmentPending={attachmentPending}
         workspaceDisabledHint={submitBlockedHint}
-        stagedAhead={workspaceGate.stagedAhead}
-        header={<div className="flex justify-start">{switcher}</div>}
+        header={null}
         toolbarLayout={isMobile ? "collapsed" : "full"}
         expansion={composerExpansion}
         topBanner={
@@ -1393,7 +1249,6 @@ export function LandingComposer(props: LandingComposerProps) {
         hostId={resolvedHostId}
         terminalLoginSurface={terminalLoginSurface}
         onSubmit={() => void handleSubmit()}
-        onStartTerminal={handleStartTerminal}
         onDocumentChange={handleDocumentChange}
         onSelectionChange={handleSelectionChange}
       />

@@ -328,7 +328,7 @@ describe("useOwnTurnEpicIds", () => {
 });
 
 describe("useWorkingEpicIds ignores unrelated session updates", () => {
-  it("does not rescan on an epic-store write that touches neither chats nor tuiAgents, but does when the agent list changes", () => {
+  it("does not rescan on an epic-store write that does not touch chats, but does when the agent list changes", () => {
     const handle = registerSessionHoldingAgents([AGENT_ID]);
     renderHook(() => useWorkingEpicIds());
     act(() => {

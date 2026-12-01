@@ -89,7 +89,6 @@ function seedDoc(chats: readonly SeedChat[]): Uint8Array {
   for (const chat of chats) chatMap.set(chat.id, chatEntry(chat));
   epic.set("title", "Chat tree");
   epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("tuiAgents", new Y.Map<unknown>());
   epic.set("chats", chatMap);
   return Y.encodeStateAsUpdate(donor);
 }

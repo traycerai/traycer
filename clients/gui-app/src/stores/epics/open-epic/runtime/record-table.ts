@@ -143,7 +143,7 @@
  *
  * A fence skip is one way to end up holding less than the host has. The other
  * is a DELTA that introduces a row it cannot fully state - a chat the stream
- * seeds with no home, a terminal agent seeded with no session facet, because
+ * seeds with no home, because
  * the frame's minor has no field for it and this table held nothing to carry
  * forward from.
  *

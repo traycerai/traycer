@@ -93,7 +93,7 @@ function wrapper({ children }: { children: ReactNode }) {
   );
 }
 
-function runBootstrap(sessionKind: "terminal" | "terminal-agent") {
+function runBootstrap() {
   return renderHook(
     () =>
       useTerminalTileBootstrap({
@@ -101,7 +101,6 @@ function runBootstrap(sessionKind: "terminal" | "terminal-agent") {
         scope: { kind: "epic", epicId: "epic-1" },
         sessionId: "term-1",
         instanceId: "inst-1",
-        sessionKind,
         viewer: "presentation",
         preparePayload: () =>
           Promise.resolve({
@@ -150,7 +149,7 @@ describe("useTerminalTileBootstrap create gate", () => {
       ],
     };
 
-    const { result } = runBootstrap("terminal");
+    const { result } = runBootstrap();
 
     // Give effects a couple of ticks to settle; assert no create fired.
     await Promise.resolve();
@@ -163,7 +162,7 @@ describe("useTerminalTileBootstrap create gate", () => {
     // Fresh tile (or host-restart resilience): no host record at all.
     mockList.data = { sessions: [] };
 
-    const { result } = runBootstrap("terminal");
+    const { result } = runBootstrap();
     // Measure-before-subscribe: the create is held until the probe reports.
     act(() => {
       result.current.reportMeasuredGrid(120, 40);
@@ -185,36 +184,10 @@ describe("useTerminalTileBootstrap create gate", () => {
     expect(request.rows).toBe(40);
   });
 
-  it("DOES re-create an exited terminal-agent (stable id, reopen restarts)", async () => {
-    // The exit gate is plain-terminal-only. A terminal-agent keys its PTY on
-    // the stable agent-record id, so reopening within the host grace window
-    // must restart it rather than be stranded by a lingering `exited` entry.
-    mockList.data = {
-      sessions: [
-        {
-          sessionId: "term-1",
-          sessionKind: "terminal-agent",
-          status: "exited",
-        },
-      ],
-    };
-
-    const { result } = runBootstrap("terminal-agent");
-    act(() => {
-      result.current.reportMeasuredGrid(120, 40);
-    });
-
-    await waitFor(() => {
-      expect(mockCreate.mutate).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  it("does not let the measure timeout expire while disabled - a late-projecting agent still spawns at the probed grid", async () => {
-    // A TUI tile keeps the bootstrap disabled (and renders no probe) until
-    // its agent record projects. The measure timeout must therefore not run
-    // while disabled: if it expired during a slow projection, enabling would
-    // dispatch the create at the fallback grid before the freshly-mounted
-    // probe could report - the wrong-sized spawn this machinery prevents.
+  it("does not let the measure timeout expire while disabled - a late enable still spawns at the probed grid", async () => {
+    // The measure timeout must not run while the bootstrap is disabled. If
+    // it expired before enable, enabling would dispatch the create at the
+    // fallback grid before the probe could report.
     mockList.data = { sessions: [] };
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
@@ -225,7 +198,6 @@ describe("useTerminalTileBootstrap create gate", () => {
             scope: { kind: "epic", epicId: "epic-1" },
             sessionId: "term-1",
             instanceId: "inst-1",
-            sessionKind: "terminal-agent",
             viewer: "presentation",
             enabled: props.enabled,
             preparePayload: () =>

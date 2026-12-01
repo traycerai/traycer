@@ -20,7 +20,7 @@ import { displayTitle } from "@/lib/display-title";
  * are not a user-stoppable thing here, or cannot be proven from GUI state:
  * - host-only `active-run-cwd` marks after a partial rebind
  * - grace-window PTYs (no live session in the terminal store)
- * - TUI-owned (and any other) supervised shells whose host or cwd is
+ * - supervised shells whose host or cwd is
  *   unproven — the resource projection has no cwd and is not
  *   host-attributed, so those rows are omitted rather than over-matched
  */
@@ -36,7 +36,6 @@ export type OwnerTeardownSnapshotInput = {
   readonly ownerRef: WorktreeBusyHolder["ownerRef"];
   readonly ownerLabel: string;
   readonly hasActiveTurn: boolean;
-  readonly ptyLive: boolean;
   readonly shells: readonly OwnerTeardownShell[];
   readonly droppedRunDirectories: readonly string[];
   readonly queuedMessageCount: number;
@@ -189,8 +188,7 @@ export function worktreesLeftByQueueEdit(input: {
  * Whether committing this draft at send would actually change the owner's
  * binding: a staged folder whose next run directory differs from the bound
  * one (a staged `worktree` create always does — its run directory does not
- * exist yet), a staged folder the binding does not carry, or a pending
- * removal of a bound folder. A draft that merely restates the committed
+ * exist yet), or a staged folder the binding does not carry. A draft that merely restates the committed
  * binding — or no draft at all — commits nothing, so a send with one is not
  * a rebind gesture and must not be gated on teardown disclosure: the
  * disclosure exists to confirm "switch folders and stop what runs there",
@@ -199,15 +197,9 @@ export function worktreesLeftByQueueEdit(input: {
 export function worktreeDraftCommitsRebind(input: {
   readonly binding: WorktreeBinding | null;
   readonly draft: WorktreeIntent | null;
-  readonly removedWorkspacePaths: readonly string[];
 }): boolean {
-  const previousByWorkspace = bindingRunDirectoriesByWorkspace(input.binding);
-  if (
-    input.removedWorkspacePaths.some((path) => previousByWorkspace.has(path))
-  ) {
-    return true;
-  }
   if (input.draft === null) return false;
+  const previousByWorkspace = bindingRunDirectoriesByWorkspace(input.binding);
   return input.draft.entries.some((entry) => {
     const previous = previousByWorkspace.get(entry.workspacePath);
     if (previous === undefined) return true;
@@ -251,19 +243,6 @@ export function snapshotOwnerTeardown(
         holderKey: holder.holderKey,
       });
     }
-  }
-  if (input.ptyLive) {
-    holders.push(
-      disclosedHolder(
-        {
-          ownerRef: input.ownerRef,
-          holdKind: "terminal-agent-pty",
-          activity: "working",
-          label: `${teardownOwnerDisplayName(input.ownerLabel)} will restart in the new folder`,
-        },
-        undefined,
-      ),
-    );
   }
   for (const shell of input.shells) {
     if (!shell.live) continue;
@@ -325,8 +304,7 @@ export function teardownOwnerDisplayName(ownerLabel: string): string {
   if (
     trimmed.length === 0 ||
     trimmed === displayTitle("", "agent") ||
-    trimmed === displayTitle("", "chat") ||
-    trimmed === displayTitle("", "terminal-agent")
+    trimmed === displayTitle("", "chat")
   ) {
     return "This agent";
   }

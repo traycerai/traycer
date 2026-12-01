@@ -112,7 +112,6 @@ function installLandingDraft(
     selection: null,
     lastTouchedAt: Date.now() - 1_000,
     settings: null,
-    composerMode: "chat",
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     closed: false,
     returnedSandbox: null,

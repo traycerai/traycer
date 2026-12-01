@@ -1,25 +1,18 @@
 /**
- * The revision-GATING dispatch contract for the two record-list polls
- * (`epic.listChatRecords@1.7` / `epic.listTuiAgents@1.3`): what goes out as
- * `knownRevision`, when it moves, and when it resets to `null`.
+ * The revision-GATING dispatch contract for `epic.listChatRecords`: what
+ * goes out as `knownRevision`, when it moves, and when it resets to `null`.
  *
  * Mirrors `record-reads-per-session-generation.test.tsx`'s harness shape -
  * real `QueryClient`, real `HostClient` over `MockHostMessenger`, real
- * open-epic store handles via `openStoreForTest`, both real hooks mounted
- * together exactly as `EpicRecordSyncEffects` mounts them. `MockHostMessenger`
- * records every dispatch's params in its `calls` array, which is how the
- * wire payload is asserted rather than inferred from store state.
+ * open-epic store handles via `openStoreForTest`, and the real chat record
+ * hook. `MockHostMessenger` records every dispatch's params in its `calls`
+ * array, which is how the wire payload is asserted rather than inferred from
+ * store state.
  *
  * Record-list transitions are driven through explicit invalidation
- * (`invalidateEpicChatRecords` / `invalidateEpicTuiAgentRecords`) rather than
- * waiting for the 20s poll interval. The target retry case advances a fake
- * clock to prove no timer retries between list answers. Each case asserts the
- * chat method's dispatches (the primary claim) and mirrors the same claim on
- * the terminal-agent method, since both hooks are mounted together and the
- * gating hook (`useRecordListStamp`) is shared code between them - a defect
- * in the shared seam would otherwise only show up on whichever method a case
- * happened to check. R6 is a unit test with no React at all: the
- * wire-projection layer that strips `knownRevision` for an older host.
+ * (`invalidateEpicChatRecords`) rather than waiting for the 20s poll
+ * interval. The target retry case advances a fake clock to prove no timer
+ * retries between list answers.
  *
  * R8 is the other half of the contract, and the one the rest of this
  * file cannot reach: what must NOT be sent. An answer whose rows the store's
@@ -43,7 +36,6 @@ import type {
   RecordListStamp,
 } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
-import type { TuiAgentRecordSummaryV11 } from "@traycer/protocol/host/epic/tui-agent-records";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import {
@@ -51,7 +43,6 @@ import {
   type RequestOfMethod,
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import { prepareRequestPayload } from "@traycer-clients/shared/host-transport/ws-rpc-client";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   mockLocalHostEntry,
@@ -91,10 +82,6 @@ import {
 } from "@/lib/epic-selectors";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
-  invalidateEpicTuiAgentRecords,
-  useEpicSyncTuiAgentRecords,
-} from "@/hooks/chats/use-epic-tui-agent-records";
-import {
   invalidateChatPublicationTargets,
   useChatPublicationTargets,
 } from "@/hooks/chats/use-chat-publication-targets";
@@ -109,8 +96,6 @@ type ChatListResponse = ResponseOfMethod<
   HostRpcRegistry,
   "epic.listChatRecords"
 >;
-type TuiListRequest = RequestOfMethod<HostRpcRegistry, "epic.listTuiAgents">;
-type TuiListResponse = ResponseOfMethod<HostRpcRegistry, "epic.listTuiAgents">;
 
 // Same seam as `record-reads-per-session-generation.test.tsx`: both hooks
 // read the EPIC SESSION's client via `EpicSessionHostClientContext`, but
@@ -161,40 +146,6 @@ function chatRow(
     pendingMove: false,
     ...overrides,
   };
-}
-
-/** Mirrors `tui-agent-records-merge.test.ts`'s `row()` fixture. */
-function tuiRow(overrides: Partial<TuiAgentRecordSummaryV11>) {
-  const base: TuiAgentRecordSummaryV11 = {
-    tuiAgentId: "tui-1",
-    ownerUserId: VIEWER_ID,
-    hostId: HOST_ID,
-    harnessId: "claude",
-    harnessSessionId: null,
-    parentId: null,
-    title: "",
-    isTitleEditedByUser: false,
-    createdAt: 1,
-    updatedAt: 2,
-    archived: false,
-    archivedAt: null,
-    workspaceFolders: [],
-    workspaceMode: null,
-    model: null,
-    reasoningEffort: null,
-    agentMode: "regular",
-    profileId: null,
-    terminalAgentArgs: null,
-    terminalShellCommand: null,
-    terminalShellArgs: null,
-    revision: 1,
-    docResident: false,
-    ...overrides,
-  };
-  const wire = { ...base, sessionState: null, lastExit: null };
-  return base.docResident
-    ? { ...wire, origin: "doc" as const }
-    : { ...wire, origin: "registry" as const };
 }
 
 function encodeBase64(bytes: Uint8Array): string {
@@ -274,7 +225,6 @@ interface Fixture {
   readonly handle: OpenedStoreForTest;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
   readonly chatHandler: HandlerBox<ChatListRequest, ChatListResponse>;
-  readonly tuiHandler: HandlerBox<TuiListRequest, TuiListResponse>;
   readonly targetRequests: Array<readonly string[]>;
   readonly targetRequestProjectedIds: Array<readonly string[]>;
   readonly targetRedirects: {
@@ -339,10 +289,9 @@ function wrapperForHandleBox(
     );
 }
 
-/** Mounts both real record-sync hooks together, exactly as the composer does. */
+/** Mounts the chat record-sync hook, exactly as the composer does. */
 function useBothRecordSyncHooks(): void {
   useEpicSyncChatRecords(EPIC_ID);
-  useEpicSyncTuiAgentRecords(EPIC_ID);
 }
 
 function createFixture(queuedBridge: boolean): Fixture {
@@ -353,9 +302,6 @@ function createFixture(queuedBridge: boolean): Fixture {
       listStamp: null,
       chats: [],
     }),
-  };
-  const tuiHandler: HandlerBox<TuiListRequest, TuiListResponse> = {
-    impl: () => ({ kind: "snapshot", listStamp: null, tuiAgents: [] }),
   };
   const requestSeq = { value: 0 };
   const targetRequests: Array<readonly string[]> = [];
@@ -380,7 +326,6 @@ function createFixture(queuedBridge: boolean): Fixture {
     },
     handlers: {
       "epic.listChatRecords": (params) => chatHandler.impl(params),
-      "epic.listTuiAgents": (params) => tuiHandler.impl(params),
       "epic.listChatPublicationTargets": (params) => {
         targetRequests.push([...params.chatIds]);
         targetRequestProjectedIds.push(
@@ -427,7 +372,6 @@ function createFixture(queuedBridge: boolean): Fixture {
     handle,
     messenger,
     chatHandler,
-    tuiHandler,
     targetRequests,
     targetRequestProjectedIds,
     targetRedirects,
@@ -444,14 +388,6 @@ function chatCalls(
   return messenger.calls
     .filter((call) => call.method === "epic.listChatRecords")
     .map((call) => call.params as ChatListRequest);
-}
-
-function tuiCalls(
-  messenger: MockHostMessenger<HostRpcRegistry>,
-): TuiListRequest[] {
-  return messenger.calls
-    .filter((call) => call.method === "epic.listTuiAgents")
-    .map((call) => call.params as TuiListRequest);
 }
 
 let fixture: Fixture;
@@ -508,21 +444,11 @@ describe("R1 - the first dispatch holds nothing, and a snapshot's stamp is sent 
       revision: 7,
       touchRevision: 3,
     };
-    const tuiStamp: RecordListStamp = {
-      epoch: "F",
-      revision: 4,
-      touchRevision: 1,
-    };
     fixture.chatHandler.impl = () => ({
       kind: "snapshot",
       publicationRedirectRevision: null,
       listStamp: chatStamp,
       chats: [chatRow({ chatId: "chat-a" })],
-    });
-    fixture.tuiHandler.impl = () => ({
-      kind: "snapshot",
-      listStamp: tuiStamp,
-      tuiAgents: [tuiRow({ tuiAgentId: "tui-a" })],
     });
 
     const view = renderHook(useBothRecordSyncHooks, {
@@ -531,14 +457,12 @@ describe("R1 - the first dispatch holds nothing, and a snapshot's stamp is sent 
 
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(1);
-      expect(tuiCalls(fixture.messenger)).toHaveLength(1);
       expect(
         fixture.handle.store.getState()
           .chatPublicationRedirectRevisionSupported,
       ).toBe(true);
     });
     expect(chatCalls(fixture.messenger)[0]?.knownRevision).toBeNull();
-    expect(tuiCalls(fixture.messenger)[0]?.knownRevision).toBeNull();
 
     // Wait for the FIRST answer to actually be APPLIED - not merely
     // dispatched - before invalidating: `stamp.hold` runs in the same effect
@@ -546,20 +470,14 @@ describe("R1 - the first dispatch holds nothing, and a snapshot's stamp is sent 
     // and falsify the very claim this case exists to pin.
     await waitFor(() => {
       expect(fixture.handle.store.getState().chats.allIds).toContain("chat-a");
-      expect(fixture.handle.store.getState().tuiAgents.allIds).toContain(
-        "tui-a",
-      );
     });
 
     invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
-    invalidateEpicTuiAgentRecords(fixture.queryClient, HOST_ID);
 
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
-      expect(tuiCalls(fixture.messenger)).toHaveLength(2);
     });
     expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(chatStamp);
-    expect(tuiCalls(fixture.messenger)[1]?.knownRevision).toEqual(tuiStamp);
 
     view.unmount();
   });
@@ -577,14 +495,6 @@ describe("R2 - an unchanged answer's patches move only the rows they name", () =
         chatRow({ chatId: "chat-c", revision: 1, updatedAt: 10 }),
       ],
     });
-    fixture.tuiHandler.impl = () => ({
-      kind: "snapshot",
-      listStamp: { epoch: "F", revision: 1, touchRevision: 1 },
-      tuiAgents: [
-        tuiRow({ tuiAgentId: "tui-a", revision: 1, updatedAt: 10 }),
-        tuiRow({ tuiAgentId: "tui-b", revision: 1, updatedAt: 10 }),
-      ],
-    });
 
     const view = renderHook(useBothRecordSyncHooks, {
       wrapper: fixture.Wrapper,
@@ -594,20 +504,12 @@ describe("R2 - an unchanged answer's patches move only the rows they name", () =
       expect(
         Object.keys(fixture.handle.store.getState().chats.byId).sort(),
       ).toEqual(["chat-a", "chat-b", "chat-c"]);
-      expect(
-        Object.keys(fixture.handle.store.getState().tuiAgents.byId).sort(),
-      ).toEqual(["tui-a", "tui-b"]);
     });
     const untouchedChat = fixture.handle.store.getState().chats.byId["chat-c"];
-    const untouchedTui =
-      fixture.handle.store.getState().tuiAgents.byId["tui-b"];
 
     const chatPatches: RecordListRecencyPatch[] = [
       { id: "chat-a", ownerUserId: VIEWER_ID, updatedAt: 55, revision: 2 },
       { id: "chat-b", ownerUserId: VIEWER_ID, updatedAt: 66, revision: 2 },
-    ];
-    const tuiPatches: RecordListRecencyPatch[] = [
-      { id: "tui-a", ownerUserId: VIEWER_ID, updatedAt: 77, revision: 2 },
     ];
     fixture.chatHandler.impl = () => ({
       kind: "unchanged",
@@ -615,21 +517,12 @@ describe("R2 - an unchanged answer's patches move only the rows they name", () =
       listStamp: { epoch: "E", revision: 1, touchRevision: 2 },
       touched: chatPatches,
     });
-    fixture.tuiHandler.impl = () => ({
-      kind: "unchanged",
-      listStamp: { epoch: "F", revision: 1, touchRevision: 2 },
-      touched: tuiPatches,
-    });
     invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
-    invalidateEpicTuiAgentRecords(fixture.queryClient, HOST_ID);
 
     await waitFor(() => {
       expect(
         fixture.handle.store.getState().chats.byId["chat-a"]?.updatedAt,
       ).toBe(55);
-      expect(
-        fixture.handle.store.getState().tuiAgents.byId["tui-a"]?.updatedAt,
-      ).toBe(77);
     });
     expect(
       fixture.handle.store.getState().chats.byId["chat-b"]?.updatedAt,
@@ -638,16 +531,10 @@ describe("R2 - an unchanged answer's patches move only the rows they name", () =
     expect(
       Object.keys(fixture.handle.store.getState().chats.byId).sort(),
     ).toEqual(["chat-a", "chat-b", "chat-c"]);
-    expect(
-      Object.keys(fixture.handle.store.getState().tuiAgents.byId).sort(),
-    ).toEqual(["tui-a", "tui-b"]);
     // The untouched rows' projections are the IDENTICAL objects, not merely
     // deep-equal - an `unchanged` answer names nothing about them.
     expect(fixture.handle.store.getState().chats.byId["chat-c"]).toBe(
       untouchedChat,
-    );
-    expect(fixture.handle.store.getState().tuiAgents.byId["tui-b"]).toBe(
-      untouchedTui,
     );
 
     view.unmount();
@@ -661,21 +548,11 @@ describe("R3 - a new touchRevision is what the next dispatch carries", () => {
       revision: 1,
       touchRevision: 1,
     };
-    const tuiStampV1: RecordListStamp = {
-      epoch: "F",
-      revision: 1,
-      touchRevision: 1,
-    };
     fixture.chatHandler.impl = () => ({
       kind: "snapshot",
       publicationRedirectRevision: null,
       listStamp: chatStampV1,
       chats: [chatRow({ chatId: "chat-a" })],
-    });
-    fixture.tuiHandler.impl = () => ({
-      kind: "snapshot",
-      listStamp: tuiStampV1,
-      tuiAgents: [tuiRow({ tuiAgentId: "tui-a" })],
     });
 
     const view = renderHook(useBothRecordSyncHooks, {
@@ -683,24 +560,15 @@ describe("R3 - a new touchRevision is what the next dispatch carries", () => {
     });
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(1);
-      expect(tuiCalls(fixture.messenger)).toHaveLength(1);
     });
     // Wait for the first answer to be APPLIED (see R1) before invalidating,
     // or the second dispatch can race ahead of `stamp.hold` and read `null`.
     await waitFor(() => {
       expect(fixture.handle.store.getState().chats.allIds).toContain("chat-a");
-      expect(fixture.handle.store.getState().tuiAgents.allIds).toContain(
-        "tui-a",
-      );
     });
 
     const chatStampV2: RecordListStamp = {
       epoch: "E",
-      revision: 1,
-      touchRevision: 2,
-    };
-    const tuiStampV2: RecordListStamp = {
-      epoch: "F",
       revision: 1,
       touchRevision: 2,
     };
@@ -715,42 +583,26 @@ describe("R3 - a new touchRevision is what the next dispatch carries", () => {
         { id: "chat-a", ownerUserId: VIEWER_ID, updatedAt: 123, revision: 2 },
       ],
     });
-    fixture.tuiHandler.impl = () => ({
-      kind: "unchanged",
-      listStamp: tuiStampV2,
-      touched: [
-        { id: "tui-a", ownerUserId: VIEWER_ID, updatedAt: 123, revision: 2 },
-      ],
-    });
     invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
-    invalidateEpicTuiAgentRecords(fixture.queryClient, HOST_ID);
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
-      expect(tuiCalls(fixture.messenger)).toHaveLength(2);
     });
     expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(chatStampV1);
-    expect(tuiCalls(fixture.messenger)[1]?.knownRevision).toEqual(tuiStampV1);
     // Wait for the SECOND answer to be applied before invalidating a third
     // time, for the same race reason as above.
     await waitFor(() => {
       expect(
         fixture.handle.store.getState().chats.byId["chat-a"]?.updatedAt,
       ).toBe(123);
-      expect(
-        fixture.handle.store.getState().tuiAgents.byId["tui-a"]?.updatedAt,
-      ).toBe(123);
     });
 
     invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
-    invalidateEpicTuiAgentRecords(fixture.queryClient, HOST_ID);
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(3);
-      expect(tuiCalls(fixture.messenger)).toHaveLength(3);
     });
     // The THIRD dispatch must carry the stamp the SECOND answer just gave,
     // not the one the first snapshot gave.
     expect(chatCalls(fixture.messenger)[2]?.knownRevision).toEqual(chatStampV2);
-    expect(tuiCalls(fixture.messenger)[2]?.knownRevision).toEqual(tuiStampV2);
 
     view.unmount();
   });
@@ -764,33 +616,23 @@ describe("R4 - a snapshot with no revision to report keeps the client on knownRe
       listStamp: null,
       chats: [chatRow({ chatId: "chat-a" })],
     });
-    fixture.tuiHandler.impl = () => ({
-      kind: "snapshot",
-      listStamp: null,
-      tuiAgents: [tuiRow({ tuiAgentId: "tui-a" })],
-    });
 
     const view = renderHook(useBothRecordSyncHooks, {
       wrapper: fixture.Wrapper,
     });
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(1);
-      expect(tuiCalls(fixture.messenger)).toHaveLength(1);
     });
     expect(chatCalls(fixture.messenger)[0]?.knownRevision).toBeNull();
-    expect(tuiCalls(fixture.messenger)[0]?.knownRevision).toBeNull();
 
     invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
-    invalidateEpicTuiAgentRecords(fixture.queryClient, HOST_ID);
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
-      expect(tuiCalls(fixture.messenger)).toHaveLength(2);
     });
     // Still `null`: the `@1.2` peer never gave this client a revision to
     // hold, so every dispatch keeps asking for a full snapshot - today's
     // behaviour, preserved.
     expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
-    expect(tuiCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
 
     view.unmount();
   });
@@ -803,21 +645,11 @@ describe("R5 - an epic reopen starts the new generation on knownRevision: null",
       revision: 9,
       touchRevision: 1,
     };
-    const tuiStamp: RecordListStamp = {
-      epoch: "F",
-      revision: 9,
-      touchRevision: 1,
-    };
     fixture.chatHandler.impl = () => ({
       kind: "snapshot",
       publicationRedirectRevision: null,
       listStamp: chatStamp,
       chats: [chatRow({ chatId: "chat-a" })],
-    });
-    fixture.tuiHandler.impl = () => ({
-      kind: "snapshot",
-      listStamp: tuiStamp,
-      tuiAgents: [tuiRow({ tuiAgentId: "tui-a" })],
     });
 
     const viewA = renderHook(useBothRecordSyncHooks, {
@@ -825,14 +657,12 @@ describe("R5 - an epic reopen starts the new generation on knownRevision: null",
     });
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(1);
-      expect(tuiCalls(fixture.messenger)).toHaveLength(1);
       expect(
         fixture.handle.store.getState()
           .chatPublicationRedirectRevisionSupported,
       ).toBe(true);
     });
     expect(chatCalls(fixture.messenger)[0]?.knownRevision).toBeNull();
-    expect(tuiCalls(fixture.messenger)[0]?.knownRevision).toBeNull();
 
     // Park: unmount and release generation A's session.
     viewA.unmount();
@@ -849,7 +679,6 @@ describe("R5 - an epic reopen starts the new generation on knownRevision: null",
 
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
-      expect(tuiCalls(fixture.messenger)).toHaveLength(2);
       expect(handleB.store.getState().chatRecordListAuthoritative).toBe(true);
       expect(
         handleB.store.getState().chatPublicationRedirectRevisionSupported,
@@ -858,28 +687,8 @@ describe("R5 - an epic reopen starts the new generation on knownRevision: null",
     // Generation B's cache entry is fresh (a different `fenceIdentity`), so
     // its first dispatch must not inherit generation A's held stamp.
     expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
-    expect(tuiCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
 
     handleB.store.getState().dispose();
-  });
-});
-
-describe("R6 - an older host never sees the field at all", () => {
-  it("strips knownRevision when projecting onto a @1.2 epic.listTuiAgents peer", () => {
-    const request: TuiListRequest = {
-      epicId: EPIC_ID,
-      hasDocReplica: false,
-      knownRevision: { epoch: "E", revision: 1, touchRevision: 1 },
-    };
-    const prepared = prepareRequestPayload(
-      hostRpcRegistry["epic.listTuiAgents"],
-      { major: 1, minor: 3 },
-      { major: 1, minor: 2 },
-      request,
-      "req-old-tui-host",
-      "epic.listTuiAgents",
-    );
-    expect(Object.hasOwn(prepared.onWirePayload, "knownRevision")).toBe(false);
   });
 });
 
@@ -901,11 +710,6 @@ describe("R7 - a session-handle swap under a MOUNTED hook also resets to null", 
       listStamp: stamp,
       chats: [chatRow({ chatId: "chat-a" })],
     });
-    fixture.tuiHandler.impl = () => ({
-      kind: "snapshot",
-      listStamp: stamp,
-      tuiAgents: [tuiRow({ tuiAgentId: "tui-a" })],
-    });
 
     const handleBox: { current: OpenedStoreForTest } = {
       current: fixture.handle,
@@ -920,18 +724,13 @@ describe("R7 - a session-handle swap under a MOUNTED hook also resets to null", 
 
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(1);
-      expect(tuiCalls(fixture.messenger)).toHaveLength(1);
     });
     expect(chatCalls(fixture.messenger)[0]?.knownRevision).toBeNull();
-    expect(tuiCalls(fixture.messenger)[0]?.knownRevision).toBeNull();
 
     // Wait for the snapshot to be APPLIED (see R1) before swapping the
     // handle, so the swap cannot race ahead of `stamp.hold`.
     await waitFor(() => {
       expect(fixture.handle.store.getState().chats.allIds).toContain("chat-a");
-      expect(fixture.handle.store.getState().tuiAgents.allIds).toContain(
-        "tui-a",
-      );
       expect(
         fixture.handle.store.getState()
           .chatPublicationRedirectRevisionSupported,
@@ -952,14 +751,12 @@ describe("R7 - a session-handle swap under a MOUNTED hook also resets to null", 
 
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
-      expect(tuiCalls(fixture.messenger)).toHaveLength(2);
     });
     // The new store generation's rows are not the ones the OLD handle's held
     // stamp describes, so the next dispatch must ask for a snapshot again -
     // this is the identity check inside `useRecordListStamp.read()`, not
     // merely "a fresh ref starts empty".
     expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
-    expect(tuiCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
 
     view.unmount();
     newHandle.store.getState().dispose();
@@ -1100,7 +897,7 @@ describe("R8 - an answer the store did not take whole does not license `unchange
  * `useRecordListStreamStamp` keeps a held stamp current from the PUSH
  * channel (`publishRecordListDeltaStamp`), so an ordinary change stops costing
  * a snapshot. Reuses the existing harness verbatim: the same fixture, the same real
- * hooks, the same `chatCalls`/`tuiCalls` dispatch log - the only new
+ * hooks, the same `chatCalls` dispatch log - the only new
  * ingredient is publishing directly onto the per-epic channel the mount would
  * otherwise announce on, since this file has no `ChatRecordsStreamMount`
  * mounted.
@@ -1154,44 +951,6 @@ describe("R10 - the push stream's stamp", () => {
     });
 
     view.unmount();
-  });
-
-  it("advances the TERMINAL-AGENT plane's held stamp from a delta announced for the SAME epic - the per-epic channel, not a per-plane one", async () => {
-    // The channel is per (viewer, epic), not per list method: both planes
-    // answer with the same composite revision, so one announcement - whatever
-    // kind of row actually changed - must move BOTH held stamps.
-    const tuiStamp: RecordListStamp = {
-      epoch: "F",
-      revision: 1,
-      touchRevision: 1,
-    };
-    fixture.tuiHandler.impl = () => ({
-      kind: "snapshot",
-      listStamp: tuiStamp,
-      tuiAgents: [tuiRow({ tuiAgentId: "tui-a" })],
-    });
-
-    renderHook(useBothRecordSyncHooks, { wrapper: fixture.Wrapper });
-    await waitFor(() => {
-      expect(tuiCalls(fixture.messenger)).toHaveLength(1);
-    });
-    await waitFor(() => {
-      expect(fixture.handle.store.getState().tuiAgents.allIds).toContain(
-        "tui-a",
-      );
-    });
-
-    publishRecordListDeltaStamp(EPIC_ID, { epoch: "F", revision: 2 });
-
-    invalidateEpicTuiAgentRecords(fixture.queryClient, HOST_ID);
-    await waitFor(() => {
-      expect(tuiCalls(fixture.messenger)).toHaveLength(2);
-    });
-    expect(tuiCalls(fixture.messenger)[1]?.knownRevision).toEqual({
-      epoch: "F",
-      revision: 2,
-      touchRevision: 1,
-    });
   });
 
   it("triggers exactly one refetch for a delta at held + 2 - a gap, not a jump to follow", async () => {

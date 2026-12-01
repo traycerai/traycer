@@ -1,16 +1,14 @@
 /**
- * `useEpicRenameChat` / `useEpicRenameTuiAgent` / `useEpicDeleteTuiAgent` must
- * address the record's owning host, not the viewing epic session: same-host
- * dispatches through the session client and strips `hostId` from the wire, a
- * remote row routes to its true owner and never writes another host's
- * same-id row, and a `null`/unreachable host rejects without dispatching.
+ * `useEpicRenameChat` / `useEpicDeleteChat` must address the record's owning
+ * host, not the viewing epic session: same-host dispatches through the
+ * session client and strips `hostId` from the wire, a remote row routes to
+ * its true owner and never writes another host's same-id row, and a
+ * `null`/unreachable host rejects without dispatching.
  *
  * Drives the real hooks against a real `HostClient` over `MockHostMessenger`
  * and a real `QueryClient`. The chat suite also drives a real open-epic store
  * and `useEpicSyncChatRecords` to prove the remote row is reachable through
- * this epic's own list projection before it is renamed. Terminal-agent
- * rename/delete never read that store, so those suites assert directly on
- * the fixture's per-host record arrays.
+ * this epic's own list projection before it is renamed.
  */
 import { type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,8 +16,6 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Y from "yjs";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { toast } from "sonner";
-import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
   mockLocalHostEntry,
@@ -36,9 +32,7 @@ import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type {
   DeleteChatRequest,
-  DeleteTuiAgentRequest,
   RenameChatRequest,
-  RenameTuiAgentRequest,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   useEpicDeleteChat,
@@ -46,13 +40,7 @@ import {
 } from "@/hooks/epic/use-epic-chat-mutations";
 import { useCloudChatDeletions } from "@/lib/chats/cloud-chat-deletions";
 import { useEpicDeleteAgentSubtree } from "@/hooks/epic/use-epic-delete-agent-subtree";
-import {
-  useEpicDeleteTuiAgent,
-  useEpicDeleteTuiAgentInBatch,
-  useEpicRenameTuiAgent,
-} from "@/hooks/epic/use-epic-tui-agent-mutations";
 import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";
-import { useEpicSyncTuiAgentRecords } from "@/hooks/chats/use-epic-tui-agent-records";
 import { resolveChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
@@ -93,8 +81,6 @@ const EPIC_ID = "epic-rename-delete-routing";
 const VIEWER_ID = "viewer-rename-delete";
 const REMOTE_CHAT_ID = "chat-remote";
 const LOCAL_CHAT_ID = "chat-local";
-const REMOTE_TUI_ID = "tui-remote";
-const LOCAL_TUI_ID = "tui-local";
 const SUBTREE_PARENT_ID = "chat-subtree-parent";
 const SUBTREE_CHILD_ID = "chat-subtree-child";
 
@@ -129,22 +115,13 @@ interface MutationCall {
   readonly params: unknown;
 }
 
-interface TuiAgentFixtureRow {
-  tuiAgentId: string;
-  title: string;
-}
-
 interface RoutingFixture {
   readonly queryClient: QueryClient;
   readonly handle: OpenedStoreForTest;
   readonly localRecords: ChatRecordSummaryV17[];
   readonly remoteRecords: ChatRecordSummaryV17[];
   readonly viewerForeign: ChatRecordSummaryV17[];
-  readonly localTuiAgents: TuiAgentFixtureRow[];
-  readonly remoteTuiAgents: TuiAgentFixtureRow[];
   readonly renameChatCalls: MutationCall[];
-  readonly renameTuiCalls: MutationCall[];
-  readonly deleteTuiCalls: MutationCall[];
   readonly deleteChatCalls: MutationCall[];
   readonly selfDeletedAtChatDelete: Record<string, boolean>;
   readonly listCallsByHost: Record<string, number>;
@@ -153,9 +130,7 @@ interface RoutingFixture {
    * the delete is still in flight - proving the hook-level `onSuccess`
    * (unlike a per-call one) survives that unmount.
    */
-  holdDeleteTuiAgent: Promise<unknown> | null;
-  /** Thrown by the host's `epic.deleteTuiAgent` handler when set. */
-  failDeleteTuiAgent: Error | null;
+  holdDeleteChat: Promise<unknown> | null;
   failDeleteChatId: string | null;
   refusedDeleteId: string | null;
   requestedDeleteChatId: string | null;
@@ -265,23 +240,17 @@ function createRoutingFixture(): RoutingFixture {
   const localRecords: ChatRecordSummaryV17[] = [];
   const remoteRecords: ChatRecordSummaryV17[] = [];
   const viewerForeign: ChatRecordSummaryV17[] = [];
-  const localTuiAgents: TuiAgentFixtureRow[] = [];
-  const remoteTuiAgents: TuiAgentFixtureRow[] = [];
   const renameChatCalls: MutationCall[] = [];
-  const renameTuiCalls: MutationCall[] = [];
-  const deleteTuiCalls: MutationCall[] = [];
   const deleteChatCalls: MutationCall[] = [];
   const selfDeletedAtChatDelete: Record<string, boolean> = {};
   const listCallsByHost: Record<string, number> = {};
   const mutable: {
-    holdDeleteTuiAgent: Promise<unknown> | null;
-    failDeleteTuiAgent: Error | null;
+    holdDeleteChat: Promise<unknown> | null;
     failDeleteChatId: string | null;
     refusedDeleteId: string | null;
     requestedDeleteChatId: string | null;
   } = {
-    holdDeleteTuiAgent: null,
-    failDeleteTuiAgent: null,
+    holdDeleteChat: null,
     failDeleteChatId: null,
     refusedDeleteId: null,
     requestedDeleteChatId: null,
@@ -327,11 +296,6 @@ function createRoutingFixture(): RoutingFixture {
           chats: [],
         };
       },
-      "epic.listTuiAgents": () => ({
-        kind: "snapshot" as const,
-        listStamp: null,
-        tuiAgents: [],
-      }),
       // `ChatRegistryWriter.commitMetadata` returns early on an absent row
       // rather than failing the call, and `epic.renameChat`'s resolver still
       // answers `updated: true` - a missing row is a no-op, not an error.
@@ -345,20 +309,6 @@ function createRoutingFixture(): RoutingFixture {
         if (target !== undefined) target.title = request.title;
         return { updated: true };
       },
-      // The TUI resolver reports the miss instead: `updated: false` for an
-      // absent row, still no-op, still no throw.
-      "epic.renameTuiAgent": (request: RenameTuiAgentRequest) => {
-        const hostId = lastCallHost(messengerRef.current ?? messenger);
-        renameTuiCalls.push({ hostId, params: request });
-        const pool =
-          hostId === REMOTE.hostId ? remoteTuiAgents : localTuiAgents;
-        const target = pool.find(
-          (row) => row.tuiAgentId === request.tuiAgentId,
-        );
-        if (target === undefined) return { updated: false };
-        target.title = request.title;
-        return { updated: true };
-      },
       "epic.deleteChat": (request: DeleteChatRequest) => {
         const hostId = lastCallHost(messengerRef.current ?? messenger);
         deleteChatCalls.push({ hostId, params: request });
@@ -368,55 +318,34 @@ function createRoutingFixture(): RoutingFixture {
         if (request.chatId === mutable.failDeleteChatId) {
           throw new Error("chat deletion failed");
         }
-        const pool = hostId === REMOTE.hostId ? remoteRecords : localRecords;
-        const index = pool.findIndex((row) => row.chatId === request.chatId);
-        if (index < 0 || request.chatId === mutable.refusedDeleteId) {
+        const respond = () => {
+          const pool = hostId === REMOTE.hostId ? remoteRecords : localRecords;
+          const index = pool.findIndex((row) => row.chatId === request.chatId);
+          if (index < 0 || request.chatId === mutable.refusedDeleteId) {
+            return {
+              deleted: false,
+              publicationChatId: null,
+              outcome: "applied" as const,
+            };
+          }
+          if (request.chatId === mutable.requestedDeleteChatId) {
+            return {
+              deleted: true,
+              publicationChatId: request.chatId,
+              outcome: "requested" as const,
+              ownerHostId: REMOTE.hostId,
+            };
+          }
+          pool.splice(index, 1);
           return {
-            deleted: false,
+            deleted: true,
             publicationChatId: null,
             outcome: "applied" as const,
           };
-        }
-        if (request.chatId === mutable.requestedDeleteChatId) {
-          return {
-            deleted: true,
-            publicationChatId: request.chatId,
-            outcome: "requested" as const,
-            ownerHostId: REMOTE.hostId,
-          };
-        }
-        pool.splice(index, 1);
-        return {
-          deleted: true,
-          publicationChatId: null,
-          outcome: "applied" as const,
         };
-      },
-      "epic.deleteTuiAgent": (request: DeleteTuiAgentRequest) => {
-        const hostId = lastCallHost(messengerRef.current ?? messenger);
-        deleteTuiCalls.push({ hostId, params: request });
-        const pool =
-          hostId === REMOTE.hostId ? remoteTuiAgents : localTuiAgents;
-        const index = pool.findIndex(
-          (row) => row.tuiAgentId === request.tuiAgentId,
-        );
-        const respond = (): {
-          deleted: boolean;
-          outcome: "applied";
-        } => {
-          if (index < 0 || request.tuiAgentId === mutable.refusedDeleteId) {
-            return { deleted: false, outcome: "applied" };
-          }
-          pool.splice(index, 1);
-          return { deleted: true, outcome: "applied" };
-        };
-        if (mutable.failDeleteTuiAgent !== null) {
-          throw mutable.failDeleteTuiAgent;
-        }
-        if (mutable.holdDeleteTuiAgent !== null) {
-          return mutable.holdDeleteTuiAgent.then(respond);
-        }
-        return respond();
+        return mutable.holdDeleteChat === null
+          ? respond()
+          : mutable.holdDeleteChat.then(respond);
       },
     },
   });
@@ -469,25 +398,15 @@ function createRoutingFixture(): RoutingFixture {
     localRecords,
     remoteRecords,
     viewerForeign,
-    localTuiAgents,
-    remoteTuiAgents,
     renameChatCalls,
-    renameTuiCalls,
-    deleteTuiCalls,
     deleteChatCalls,
     selfDeletedAtChatDelete,
     listCallsByHost,
-    get holdDeleteTuiAgent() {
-      return mutable.holdDeleteTuiAgent;
+    get holdDeleteChat() {
+      return mutable.holdDeleteChat;
     },
-    set holdDeleteTuiAgent(value: Promise<unknown> | null) {
-      mutable.holdDeleteTuiAgent = value;
-    },
-    get failDeleteTuiAgent() {
-      return mutable.failDeleteTuiAgent;
-    },
-    set failDeleteTuiAgent(value: Error | null) {
-      mutable.failDeleteTuiAgent = value;
+    set holdDeleteChat(value: Promise<unknown> | null) {
+      mutable.holdDeleteChat = value;
     },
     get failDeleteChatId() {
       return mutable.failDeleteChatId;
@@ -594,7 +513,6 @@ function mountSubtreeDelete(remoteIsDead: boolean) {
   return renderHook(
     () => {
       useEpicSyncChatRecords(EPIC_ID);
-      useEpicSyncTuiAgentRecords(EPIC_ID);
       return useEpicDeleteAgentSubtree();
     },
     { wrapper: fixture.wrapper },
@@ -603,11 +521,6 @@ function mountSubtreeDelete(remoteIsDead: boolean) {
 
 async function settleSubtreeLists(): Promise<void> {
   await settleViewerList();
-  await waitFor(() => {
-    expect(
-      fixture.handle.store.getState().tuiAgentRecordListAuthoritative,
-    ).toBe(true);
-  });
   await waitFor(() => {
     const tree = fixture.handle.store.getState().tree;
     expect(tree.rootIds).toContain(SUBTREE_PARENT_ID);
@@ -761,110 +674,6 @@ describe("useEpicRenameChat routing", () => {
   });
 });
 
-function seedRemoteTuiAgent(): void {
-  fixture.remoteTuiAgents.push({
-    tuiAgentId: REMOTE_TUI_ID,
-    title: "Remote terminal",
-  });
-}
-
-function seedLocalTuiAgent(): void {
-  fixture.localTuiAgents.push({
-    tuiAgentId: LOCAL_TUI_ID,
-    title: "Local terminal",
-  });
-}
-
-describe("useEpicRenameTuiAgent routing", () => {
-  it("dispatches a same-host rename through the session client and strips hostId", async () => {
-    seedLocalTuiAgent();
-    const { result } = renderHook(() => useEpicRenameTuiAgent(), {
-      wrapper: fixture.wrapper,
-    });
-
-    await act(async () => {
-      await result.current.mutateAsync({
-        epicId: EPIC_ID,
-        tuiAgentId: LOCAL_TUI_ID,
-        title: "Renamed local terminal",
-        hostId: LOCAL.hostId,
-      });
-    });
-
-    expect(fixture.renameTuiCalls).toEqual([
-      {
-        hostId: LOCAL.hostId,
-        params: {
-          epicId: EPIC_ID,
-          tuiAgentId: LOCAL_TUI_ID,
-          title: "Renamed local terminal",
-        },
-      },
-    ]);
-    expect(fixture.localTuiAgents[0]?.title).toBe("Renamed local terminal");
-  });
-
-  it("renames a remote terminal agent on the owning host, not the viewing session, and refreshes both list caches", async () => {
-    seedRemoteTuiAgent();
-    const invalidateQueries = vi.spyOn(
-      fixture.queryClient,
-      "invalidateQueries",
-    );
-    const { result } = renderHook(() => useEpicRenameTuiAgent(), {
-      wrapper: fixture.wrapper,
-    });
-
-    await act(async () => {
-      await result.current.mutateAsync({
-        epicId: EPIC_ID,
-        tuiAgentId: REMOTE_TUI_ID,
-        title: "Renamed remote terminal",
-        hostId: REMOTE.hostId,
-      });
-    });
-
-    expect(fixture.renameTuiCalls).toEqual([
-      {
-        hostId: REMOTE.hostId,
-        params: {
-          epicId: EPIC_ID,
-          tuiAgentId: REMOTE_TUI_ID,
-          title: "Renamed remote terminal",
-        },
-      },
-    ]);
-    expect(fixture.remoteTuiAgents[0]?.title).toBe("Renamed remote terminal");
-    // Nothing was ever sent to the session/local host for this row.
-    expect(fixture.localTuiAgents).toEqual([]);
-    expect(invalidateQueries).toHaveBeenCalledWith({
-      queryKey: hostQueryKeys.methodScope(REMOTE.hostId, "epic.listTuiAgents"),
-    });
-    expect(invalidateQueries).toHaveBeenCalledWith({
-      queryKey: hostQueryKeys.methodScope(LOCAL.hostId, "epic.listTuiAgents"),
-    });
-  });
-
-  it("fails closed for a null host without dispatching anywhere", async () => {
-    const { result } = renderHook(() => useEpicRenameTuiAgent(), {
-      wrapper: fixture.wrapper,
-    });
-
-    await expect(
-      result.current.mutateAsync({
-        epicId: EPIC_ID,
-        tuiAgentId: REMOTE_TUI_ID,
-        title: "Should not land",
-        hostId: null,
-      }),
-    ).rejects.toMatchObject({
-      code: "RPC_ERROR",
-      requestId: "client-unavailable",
-      method: "epic.renameTuiAgent",
-    });
-    expect(fixture.renameTuiCalls).toEqual([]);
-  });
-});
-
 it("keeps the chat tile and child link when the host fulfills a delete refusal", async () => {
   seedLocalChatSubtree(false);
   fixture.refusedDeleteId = SUBTREE_PARENT_ID;
@@ -918,377 +727,178 @@ it("keeps the chat tile and child link when the host fulfills a delete refusal",
   expect(readParent()).toBe(SUBTREE_PARENT_ID);
 });
 
-describe("useEpicDeleteTuiAgent routing", () => {
-  it("dispatches a same-host delete through the session client", async () => {
-    seedLocalTuiAgent();
-    const { result } = renderHook(() => useEpicDeleteTuiAgent(), {
-      wrapper: fixture.wrapper,
-    });
-
-    await act(async () => {
-      await result.current.mutateAsync({
-        epicId: EPIC_ID,
-        tuiAgentId: LOCAL_TUI_ID,
-        hostId: LOCAL.hostId,
-      });
-    });
-
-    expect(fixture.deleteTuiCalls).toEqual([
-      {
-        hostId: LOCAL.hostId,
-        params: { epicId: EPIC_ID, tuiAgentId: LOCAL_TUI_ID },
-      },
-    ]);
-    expect(fixture.localTuiAgents).toEqual([]);
-  });
-
-  it("keeps the terminal tile when the host fulfills a delete refusal", async () => {
-    seedLocalTuiAgent();
-    fixture.refusedDeleteId = LOCAL_TUI_ID;
-    const canvas = useEpicCanvasStore.getState();
-    const tabId = canvas.openEpicTab(EPIC_ID, "Task");
-    const tile = {
-      id: LOCAL_TUI_ID,
-      instanceId: "refused-terminal-tile",
-      type: "terminal-agent" as const,
-      name: "Local terminal agent",
-      hostId: LOCAL.hostId,
-    };
-    canvas.openTileInTab(tabId, tile);
-    const { result } = renderHook(() => useEpicDeleteTuiAgent(), {
-      wrapper: fixture.wrapper,
-    });
-
-    await act(async () => {
-      const response = await result.current.mutateAsync({
-        epicId: EPIC_ID,
-        tuiAgentId: LOCAL_TUI_ID,
-        hostId: LOCAL.hostId,
-      });
-      expect(response).toEqual({ deleted: false, outcome: "applied" });
-    });
-
-    expect(
-      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
-        tile.instanceId
-      ],
-    ).toEqual(tile);
-  });
-
-  it("deletes a remote terminal agent on the owning host and never touches a same-id row on another host", async () => {
-    // Two hosts each hold a row under the SAME id - the sharpest version of
-    // "wrong machine": a same-host fallback here would delete the WRONG
-    // agent instead of merely missing the right one.
-    seedRemoteTuiAgent();
-    fixture.localTuiAgents.push({
-      tuiAgentId: REMOTE_TUI_ID,
-      title: "Unrelated local agent, same id",
-    });
-    const invalidateQueries = vi.spyOn(
-      fixture.queryClient,
-      "invalidateQueries",
-    );
-    const { result } = renderHook(() => useEpicDeleteTuiAgent(), {
-      wrapper: fixture.wrapper,
-    });
-
-    await act(async () => {
-      await result.current.mutateAsync({
-        epicId: EPIC_ID,
-        tuiAgentId: REMOTE_TUI_ID,
-        hostId: REMOTE.hostId,
-      });
-    });
-
-    expect(fixture.deleteTuiCalls).toEqual([
-      {
-        hostId: REMOTE.hostId,
-        params: { epicId: EPIC_ID, tuiAgentId: REMOTE_TUI_ID },
-      },
-    ]);
-    expect(fixture.remoteTuiAgents).toEqual([]);
-    expect(fixture.localTuiAgents).toEqual([
-      { tuiAgentId: REMOTE_TUI_ID, title: "Unrelated local agent, same id" },
-    ]);
-    expect(invalidateQueries).toHaveBeenCalledWith({
-      queryKey: hostQueryKeys.methodScope(REMOTE.hostId, "epic.listTuiAgents"),
-    });
-    expect(invalidateQueries).toHaveBeenCalledWith({
-      queryKey: hostQueryKeys.methodScope(LOCAL.hostId, "epic.listTuiAgents"),
-    });
-  });
-
-  it("says the owning host is unreachable when the delete never reached it", async () => {
-    seedRemoteTuiAgent();
-    vi.mocked(toast.error).mockClear();
-    vi.mocked(toast.message).mockClear();
-    fixture.failDeleteTuiAgent = new RetryableTransportError({
-      replaySafetyFromKey: false,
-      code: "RPC_ERROR",
-      message: "Remote session is not ready",
-      requestId: "req-offline-tui",
-      method: "epic.deleteTuiAgent",
-      fatalDetails: null,
-    });
-    const { result } = renderHook(() => useEpicDeleteTuiAgent(), {
-      wrapper: fixture.wrapper,
-    });
-
-    await act(async () => {
-      await result.current
-        .mutateAsync({
-          epicId: EPIC_ID,
-          tuiAgentId: REMOTE_TUI_ID,
-          hostId: REMOTE.hostId,
-        })
-        .catch(() => undefined);
-    });
-
-    expect(toast.message).toHaveBeenCalledWith(
-      "Traycer can't reach that host right now, so nothing on it was changed. Try again once it is reachable.",
-      expect.anything(),
-    );
-    expect(toast.error).not.toHaveBeenCalled();
-  });
-
-  it("leaves a batch member's failure to its caller", async () => {
-    seedRemoteTuiAgent();
-    vi.mocked(toast.error).mockClear();
-    vi.mocked(toast.message).mockClear();
-    fixture.failDeleteTuiAgent = new RetryableTransportError({
-      replaySafetyFromKey: false,
-      code: "RPC_ERROR",
-      message: "Remote session is not ready",
-      requestId: "req-offline-tui-batch",
-      method: "epic.deleteTuiAgent",
-      fatalDetails: null,
-    });
-    const { result } = renderHook(() => useEpicDeleteTuiAgentInBatch(), {
-      wrapper: fixture.wrapper,
-    });
-
-    await act(async () => {
-      await result.current
-        .mutateAsync({
-          epicId: EPIC_ID,
-          tuiAgentId: REMOTE_TUI_ID,
-          hostId: REMOTE.hostId,
-        })
-        .catch(() => undefined);
-    });
-
-    expect(toast.message).not.toHaveBeenCalled();
-    expect(toast.error).not.toHaveBeenCalled();
-  });
-
-  it("fails closed for a null host without dispatching anywhere", async () => {
-    const { result } = renderHook(() => useEpicDeleteTuiAgent(), {
-      wrapper: fixture.wrapper,
-    });
-
-    await expect(
-      result.current.mutateAsync({
-        epicId: EPIC_ID,
-        tuiAgentId: REMOTE_TUI_ID,
-        hostId: null,
-      }),
-    ).rejects.toMatchObject({
-      code: "RPC_ERROR",
-      requestId: "client-unavailable",
-      method: "epic.deleteTuiAgent",
-    });
-    expect(fixture.deleteTuiCalls).toEqual([]);
-  });
-
-  it("does not fall back to the session host when the named host is unavailable", async () => {
-    const { result } = renderHook(() => useEpicDeleteTuiAgent(), {
-      wrapper: fixture.wrapper,
-    });
-
-    await expect(
-      result.current.mutateAsync({
-        epicId: EPIC_ID,
-        tuiAgentId: REMOTE_TUI_ID,
-        hostId: "host-missing",
-      }),
-    ).rejects.toBeTruthy();
-    expect(fixture.deleteTuiCalls).toEqual([]);
-  });
-
-  it("retires every owning-host tile and closed payload after unmount, preserving the peer host's", async () => {
-    // Pre-existing closed-tile payloads, from an unrelated EARLIER close -
-    // not produced by this delete, so a sweep that only ran because a
-    // mounted caller's per-call `onSuccess` fired would miss them. Proves the
-    // cleanup is the HOOK's own `onSuccess` (survives unmount), not the
-    // per-call one TanStack drops when the observer is torn down first.
-    seedRemoteTuiAgent();
-    const canvasTabId = useEpicCanvasStore
-      .getState()
-      .openEpicTab(EPIC_ID, "Tab");
-    const seedClosedPayload = (hostId: string, instanceId: string): void => {
-      useEpicCanvasStore.getState().openTileInTab(canvasTabId, {
-        id: REMOTE_TUI_ID,
-        instanceId,
-        type: "terminal-agent",
-        name: "Shared terminal agent",
-        hostId,
-      });
-      const canvas = useEpicCanvasStore.getState().canvasByTabId[canvasTabId];
-      if (canvas === undefined) throw new Error("expected a canvas");
-      const paneId = collectPanes(canvas.root).at(0)?.id;
-      if (paneId === undefined) throw new Error("expected a pane");
-      useEpicCanvasStore
-        .getState()
-        .closeCanvasTab(canvasTabId, paneId, instanceId);
-    };
-    seedClosedPayload(REMOTE.hostId, "inst-remote-closed");
-    seedClosedPayload(LOCAL.hostId, "inst-local-closed");
-
-    // LIVE tiles for the deleted row (REMOTE.hostId), spread across two view
-    // tabs and, within the first, two separate panes - the sweep must not be
-    // scoped to whichever single tab/pane a caller happened to look in. A
-    // same-id LOCAL.hostId peer, live alongside them, must survive.
+it("retires every owning-host tile and closed payload after unmount, preserving the peer host's", async () => {
+  // Pre-existing closed-tile payloads, from an unrelated EARLIER close -
+  // not produced by this delete, so a sweep that only ran because a
+  // mounted caller's per-call `onSuccess` fired would miss them. Proves the
+  // cleanup is the HOOK's own `onSuccess` (survives unmount), not the
+  // per-call one TanStack drops when the observer is torn down first.
+  seedRemoteChat();
+  const canvasTabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Tab");
+  const seedClosedPayload = (hostId: string, instanceId: string): void => {
     useEpicCanvasStore.getState().openTileInTab(canvasTabId, {
-      id: REMOTE_TUI_ID,
-      instanceId: "inst-b-live-1",
-      type: "terminal-agent",
-      name: "Shared terminal agent",
+      id: REMOTE_CHAT_ID,
+      instanceId,
+      type: "chat",
+      name: "Shared chat",
+      hostId,
+    });
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[canvasTabId];
+    if (canvas === undefined) throw new Error("expected a canvas");
+    const paneId = collectPanes(canvas.root).at(0)?.id;
+    if (paneId === undefined) throw new Error("expected a pane");
+    useEpicCanvasStore
+      .getState()
+      .closeCanvasTab(canvasTabId, paneId, instanceId);
+  };
+  seedClosedPayload(REMOTE.hostId, "inst-remote-closed");
+  seedClosedPayload(LOCAL.hostId, "inst-local-closed");
+
+  // LIVE tiles for the deleted row (REMOTE.hostId), spread across two view
+  // tabs and, within the first, two separate panes - the sweep must not be
+  // scoped to whichever single tab/pane a caller happened to look in. A
+  // same-id LOCAL.hostId peer, live alongside them, must survive.
+  useEpicCanvasStore.getState().openTileInTab(canvasTabId, {
+    id: REMOTE_CHAT_ID,
+    instanceId: "inst-b-live-1",
+    type: "chat",
+    name: "Shared chat",
+    hostId: REMOTE.hostId,
+  });
+  useEpicCanvasStore.getState().openTileInTab(canvasTabId, {
+    id: REMOTE_CHAT_ID,
+    instanceId: "inst-a-live",
+    type: "chat",
+    name: "Peer chat",
+    hostId: LOCAL.hostId,
+  });
+  const canvasForSplit =
+    useEpicCanvasStore.getState().canvasByTabId[canvasTabId];
+  if (canvasForSplit === undefined) throw new Error("expected a canvas");
+  const paneForSplit = collectPanes(canvasForSplit.root).at(0)?.id;
+  if (paneForSplit === undefined) throw new Error("expected a pane");
+  // `splitPaneWithNode` MOVES an existing same-id/host tile into the new
+  // pane rather than opening a second instance - not what a genuinely
+  // separate second live tile needs. `splitPaneEmptyInTab` makes the new
+  // pane, then `openTileInPane` opens directly into it, bypassing dedup
+  // (the same non-dedup path a second view of already-open content uses).
+  const secondPaneId = useEpicCanvasStore
+    .getState()
+    .splitPaneEmptyInTab(canvasTabId, paneForSplit, "horizontal");
+  if (secondPaneId === null) throw new Error("expected a new pane");
+  useEpicCanvasStore.getState().openTileInPane(
+    canvasTabId,
+    secondPaneId,
+    {
+      id: REMOTE_CHAT_ID,
+      instanceId: "inst-b-live-2",
+      type: "chat",
+      name: "Shared chat",
+      hostId: REMOTE.hostId,
+    },
+    { mode: "permanent", index: null },
+  );
+  const secondViewTabId = useEpicCanvasStore
+    .getState()
+    .openEpicTab(EPIC_ID, "Tab 2");
+  useEpicCanvasStore.getState().openTileInTab(secondViewTabId, {
+    id: REMOTE_CHAT_ID,
+    instanceId: "inst-b-live-3",
+    type: "chat",
+    name: "Shared chat",
+    hostId: REMOTE.hostId,
+  });
+
+  function ownedInstanceIds(
+    tabId: string,
+    id: string,
+    hostId: string,
+  ): readonly string[] {
+    const tiles =
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+      {};
+    return Object.entries(tiles)
+      .filter(([, tile]) => tile?.id === id && tile.hostId === hostId)
+      .map(([instanceId]) => instanceId);
+  }
+
+  // Preconditions: every instance this test claims to retire or preserve
+  // genuinely exists, in genuinely separate tabs/panes, BEFORE the delete
+  // runs - otherwise an instance that was never created would pass the
+  // post-delete "is absent" assertions vacuously.
+  expect(secondViewTabId).not.toBe(canvasTabId);
+  const tab1BInstanceIds = ownedInstanceIds(
+    canvasTabId,
+    REMOTE_CHAT_ID,
+    REMOTE.hostId,
+  );
+  const tab2BInstanceIds = ownedInstanceIds(
+    secondViewTabId,
+    REMOTE_CHAT_ID,
+    REMOTE.hostId,
+  );
+  expect(tab1BInstanceIds).toHaveLength(2);
+  expect(tab2BInstanceIds).toHaveLength(1);
+  expect(
+    useEpicCanvasStore.getState().canvasByTabId[canvasTabId]?.tilesByInstanceId[
+      "inst-a-live"
+    ],
+  ).toBeDefined();
+  const canvasBeforeDelete =
+    useEpicCanvasStore.getState().canvasByTabId[canvasTabId];
+  if (canvasBeforeDelete === undefined) throw new Error("expected a canvas");
+  expect(collectPanes(canvasBeforeDelete.root).length).toBeGreaterThanOrEqual(
+    2,
+  );
+
+  const { result, unmount } = renderHook(() => useEpicDeleteChat(), {
+    wrapper: fixture.wrapper,
+  });
+  let resolveHold: (value: unknown) => void = () => {
+    throw new Error("delete resolver is unavailable");
+  };
+  fixture.holdDeleteChat = new Promise((resolve) => {
+    resolveHold = resolve;
+  });
+
+  let pending: Promise<unknown> | undefined;
+  act(() => {
+    pending = result.current.mutateAsync({
+      epicId: EPIC_ID,
+      chatId: REMOTE_CHAT_ID,
       hostId: REMOTE.hostId,
     });
-    useEpicCanvasStore.getState().openTileInTab(canvasTabId, {
-      id: REMOTE_TUI_ID,
-      instanceId: "inst-a-live",
-      type: "terminal-agent",
-      name: "Peer terminal agent",
-      hostId: LOCAL.hostId,
-    });
-    const canvasForSplit =
-      useEpicCanvasStore.getState().canvasByTabId[canvasTabId];
-    if (canvasForSplit === undefined) throw new Error("expected a canvas");
-    const paneForSplit = collectPanes(canvasForSplit.root).at(0)?.id;
-    if (paneForSplit === undefined) throw new Error("expected a pane");
-    // `splitPaneWithNode` MOVES an existing same-id/host tile into the new
-    // pane rather than opening a second instance - not what a genuinely
-    // separate second live tile needs. `splitPaneEmptyInTab` makes the new
-    // pane, then `openTileInPane` opens directly into it, bypassing dedup
-    // (the same non-dedup path a second view of already-open content uses).
-    const secondPaneId = useEpicCanvasStore
-      .getState()
-      .splitPaneEmptyInTab(canvasTabId, paneForSplit, "horizontal");
-    if (secondPaneId === null) throw new Error("expected a new pane");
-    useEpicCanvasStore.getState().openTileInPane(
-      canvasTabId,
-      secondPaneId,
-      {
-        id: REMOTE_TUI_ID,
-        instanceId: "inst-b-live-2",
-        type: "terminal-agent",
-        name: "Shared terminal agent",
-        hostId: REMOTE.hostId,
-      },
-      { mode: "permanent", index: null },
-    );
-    const secondViewTabId = useEpicCanvasStore
-      .getState()
-      .openEpicTab(EPIC_ID, "Tab 2");
-    useEpicCanvasStore.getState().openTileInTab(secondViewTabId, {
-      id: REMOTE_TUI_ID,
-      instanceId: "inst-b-live-3",
-      type: "terminal-agent",
-      name: "Shared terminal agent",
-      hostId: REMOTE.hostId,
-    });
-
-    function ownedInstanceIds(
-      tabId: string,
-      id: string,
-      hostId: string,
-    ): readonly string[] {
-      const tiles =
-        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
-        {};
-      return Object.entries(tiles)
-        .filter(([, tile]) => tile?.id === id && tile.hostId === hostId)
-        .map(([instanceId]) => instanceId);
-    }
-
-    // Preconditions: every instance this test claims to retire or preserve
-    // genuinely exists, in genuinely separate tabs/panes, BEFORE the delete
-    // runs - otherwise an instance that was never created would pass the
-    // post-delete "is absent" assertions vacuously.
-    expect(secondViewTabId).not.toBe(canvasTabId);
-    const tab1BInstanceIds = ownedInstanceIds(
-      canvasTabId,
-      REMOTE_TUI_ID,
-      REMOTE.hostId,
-    );
-    const tab2BInstanceIds = ownedInstanceIds(
-      secondViewTabId,
-      REMOTE_TUI_ID,
-      REMOTE.hostId,
-    );
-    expect(tab1BInstanceIds).toHaveLength(2);
-    expect(tab2BInstanceIds).toHaveLength(1);
-    expect(
-      useEpicCanvasStore.getState().canvasByTabId[canvasTabId]
-        ?.tilesByInstanceId["inst-a-live"],
-    ).toBeDefined();
-    const canvasBeforeDelete =
-      useEpicCanvasStore.getState().canvasByTabId[canvasTabId];
-    if (canvasBeforeDelete === undefined) throw new Error("expected a canvas");
-    expect(collectPanes(canvasBeforeDelete.root).length).toBeGreaterThanOrEqual(
-      2,
-    );
-
-    const { result, unmount } = renderHook(() => useEpicDeleteTuiAgent(), {
-      wrapper: fixture.wrapper,
-    });
-    let resolveHold: (value: unknown) => void = () => {
-      throw new Error("delete resolver is unavailable");
-    };
-    fixture.holdDeleteTuiAgent = new Promise((resolve) => {
-      resolveHold = resolve;
-    });
-
-    let pending: Promise<unknown> | undefined;
-    act(() => {
-      pending = result.current.mutateAsync({
-        epicId: EPIC_ID,
-        tuiAgentId: REMOTE_TUI_ID,
-        hostId: REMOTE.hostId,
-      });
-    });
-    unmount();
-    resolveHold(undefined);
-    await act(async () => {
-      await pending;
-    });
-
-    expect(
-      useEpicCanvasStore.getState().closedTilePayloadsByTabId[canvasTabId]?.[
-        "inst-remote-closed"
-      ],
-    ).toBeUndefined();
-    expect(
-      useEpicCanvasStore.getState().closedTilePayloadsByTabId[canvasTabId]?.[
-        "inst-local-closed"
-      ],
-    ).toBeDefined();
-
-    const tab1Tiles =
-      useEpicCanvasStore.getState().canvasByTabId[canvasTabId]
-        ?.tilesByInstanceId ?? {};
-    const tab2Tiles =
-      useEpicCanvasStore.getState().canvasByTabId[secondViewTabId]
-        ?.tilesByInstanceId ?? {};
-    for (const instanceId of tab1BInstanceIds) {
-      expect(tab1Tiles[instanceId]).toBeUndefined();
-    }
-    for (const instanceId of tab2BInstanceIds) {
-      expect(tab2Tiles[instanceId]).toBeUndefined();
-    }
-    expect(tab1Tiles["inst-a-live"]).toBeDefined();
   });
+  unmount();
+  resolveHold(undefined);
+  await act(async () => {
+    await pending;
+  });
+
+  expect(
+    useEpicCanvasStore.getState().closedTilePayloadsByTabId[canvasTabId]?.[
+      "inst-remote-closed"
+    ],
+  ).toBeUndefined();
+  expect(
+    useEpicCanvasStore.getState().closedTilePayloadsByTabId[canvasTabId]?.[
+      "inst-local-closed"
+    ],
+  ).toBeDefined();
+
+  const tab1Tiles =
+    useEpicCanvasStore.getState().canvasByTabId[canvasTabId]
+      ?.tilesByInstanceId ?? {};
+  const tab2Tiles =
+    useEpicCanvasStore.getState().canvasByTabId[secondViewTabId]
+      ?.tilesByInstanceId ?? {};
+  for (const instanceId of tab1BInstanceIds) {
+    expect(tab1Tiles[instanceId]).toBeUndefined();
+  }
+  for (const instanceId of tab2BInstanceIds) {
+    expect(tab2Tiles[instanceId]).toBeUndefined();
+  }
+  expect(tab1Tiles["inst-a-live"]).toBeDefined();
 });
 
 describe("useEpicDeleteAgentSubtree preflight and progress", () => {

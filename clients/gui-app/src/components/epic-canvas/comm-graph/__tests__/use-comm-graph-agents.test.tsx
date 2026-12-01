@@ -46,7 +46,6 @@ import { createEpicSessionTestHarness } from "@/components/epic-canvas/__tests__
 const EPIC_ID = "epic-comm-graph-agents";
 const SETTLED_CHAT_ID = "chat-settled";
 const BARE_CHAT_ID = "chat-bare";
-const TUI_ID = "tui-1";
 const HOST_A = "host-a";
 
 const harness = createEpicSessionTestHarness(EPIC_ID);
@@ -84,23 +83,8 @@ function seedDoc(doc: Y.Doc): void {
   bare.set("messages", new Y.Array<unknown>());
   chats.set(BARE_CHAT_ID, bare);
 
-  const tuiAgents = new Y.Map<unknown>();
-  const tui = new Y.Map<unknown>();
-  tui.set("id", TUI_ID);
-  tui.set("harnessId", "codex");
-  tui.set("harnessSessionId", "session-1");
-  tui.set("agentMode", "regular");
-  tui.set("model", "gpt-5.4");
-  tui.set("title", "Reviewer");
-  tui.set("parentId", SETTLED_CHAT_ID);
-  tui.set("createdAt", 3);
-  tui.set("updatedAt", 3);
-  tui.set("hostId", HOST_A);
-  tuiAgents.set(TUI_ID, tui);
-
   epic.set("title", "Epic");
   epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("tuiAgents", tuiAgents);
   epic.set("chats", chats);
 }
 
@@ -123,17 +107,15 @@ afterEach(() => {
 
 /**
  * The office draws a harness logo on every desk and names the model on hover,
- * so both have to reach the canvas as facts about the AGENT. They come from
- * two differently-shaped records - a chat's persisted run settings, a terminal
- * agent's own columns - and this is where those two shapes are flattened into
- * one.
+ * so both have to reach the canvas as facts about the AGENT. A chat's
+ * persisted run settings are flattened into that one shape here.
  */
 describe("useCommGraphAgents harness and model", () => {
   it("reads a chat's harness and model out of its run settings", async () => {
     const { result } = renderHook(() => useCommGraphAgents(), { wrapper });
 
     await waitFor(() => {
-      expect(result.current.nodes.length).toBe(3);
+      expect(result.current.nodes.length).toBe(2);
     });
     const settled = result.current.nodes.find(
       (node) => node.id === SETTLED_CHAT_ID,
@@ -146,23 +128,12 @@ describe("useCommGraphAgents harness and model", () => {
     const { result } = renderHook(() => useCommGraphAgents(), { wrapper });
 
     await waitFor(() => {
-      expect(result.current.nodes.length).toBe(3);
+      expect(result.current.nodes.length).toBe(2);
     });
     const bare = result.current.nodes.find((node) => node.id === BARE_CHAT_ID);
     // Not guessed at from a default: a chat that has never been configured has
     // no harness, and the floor draws no logo rather than the wrong one.
     expect(bare?.harnessId).toBeNull();
     expect(bare?.model).toBeNull();
-  });
-
-  it("takes a terminal agent's harness and model from its own record", async () => {
-    const { result } = renderHook(() => useCommGraphAgents(), { wrapper });
-
-    await waitFor(() => {
-      expect(result.current.nodes.length).toBe(3);
-    });
-    const tui = result.current.nodes.find((node) => node.id === TUI_ID);
-    expect(tui?.harnessId).toBe("codex");
-    expect(tui?.model).toBe("gpt-5.4");
   });
 });

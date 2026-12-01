@@ -10,19 +10,19 @@ import {
 } from "@/components/epic-canvas/sidebar/chat-search-fuzzy";
 
 const CHATS_TREE_FILTER = (type: string | null | undefined): boolean =>
-  type === "chat" || type === "terminal-agent";
+  type === "chat";
 
 function node(args: {
   readonly id: string;
   readonly title: string;
-  readonly type: string;
+  readonly type: TreeNode["type"];
   readonly parentId: string | null;
 }): TreeNode {
   return {
     id: args.id,
     parentId: args.parentId,
     title: args.title,
-    type: args.type as TreeNode["type"],
+    type: args.type,
     status: null,
     createdAt: 0,
     updatedAt: 0,
@@ -66,9 +66,6 @@ describe("chatSearchTitle", () => {
     // Searching by the visible label is the whole contract: a user who reads
     // "Untitled chat" on a row must be able to type it and find that row.
     expect(chatSearchTitle({ title: "", type: "chat" })).toBe("Untitled chat");
-    expect(chatSearchTitle({ title: "", type: "terminal-agent" })).toBe(
-      "Untitled terminal agent",
-    );
   });
 
   it("keeps the raw title for a type the display map does not know", () => {
@@ -90,12 +87,6 @@ describe("chatSearchMatchIds", () => {
       id: "c2",
       title: "Refactor the sidebar",
       type: "chat",
-      parentId: null,
-    }),
-    node({
-      id: "t1",
-      title: "Deploy runner",
-      type: "terminal-agent",
       parentId: null,
     }),
     node({ id: "a1", title: "Auth spec", type: "spec", parentId: null }),
@@ -226,36 +217,34 @@ describe("intersectMatchIds", () => {
     expect(combined === null ? [] : [...combined]).toEqual(["b"]);
   });
 
-  // Regression: intersecting ancestor-EXPANDED sets instead of matches let a
-  // row that satisfied neither predicate survive. A GUI-only filter over a
-  // terminal-agent parent with a GUI-chat child expands to {child, parent};
-  // searching the parent's title expands to {parent}; that intersection is
-  // {parent} - a terminal agent rendered under a GUI-only filter, with the
-  // child that actually matched the filter dropped.
+  // Intersecting ancestor-expanded sets lets a path-only parent survive.
+  // A filter that matches only the child and a search that matches only the
+  // parent must intersect to empty, and the ancestor pass must not put the
+  // parent back.
   it("does not let a path-only ancestor satisfy the other narrowing", () => {
     const tree = nodeById([
       node({
-        id: "tui-parent",
+        id: "chat-parent",
         title: "Deploy runner",
-        type: "terminal-agent",
+        type: "chat",
         parentId: null,
       }),
       node({
-        id: "gui-child",
+        id: "chat-child",
         title: "Fix the sidebar",
         type: "chat",
-        parentId: "tui-parent",
+        parentId: "chat-parent",
       }),
     ]);
-    // The GUI-origin filter matches only the child.
-    const filterMatches = new Set(["gui-child"]);
+    // The filter matches only the child.
+    const filterMatches = new Set(["chat-child"]);
     const searchMatches = chatSearchMatchIds({
       query: "Deploy runner",
       nodeById: tree,
       treeFilter: CHATS_TREE_FILTER,
     });
     expect(searchMatches === null ? [] : [...searchMatches]).toEqual([
-      "tui-parent",
+      "chat-parent",
     ]);
 
     const combined = intersectMatchIds(filterMatches, searchMatches);

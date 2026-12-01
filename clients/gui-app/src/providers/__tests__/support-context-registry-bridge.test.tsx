@@ -45,7 +45,7 @@ const ROUTER: AppRouter = createRouter({
 });
 
 function recordRef(
-  type: "chat" | "terminal-agent" | "spec" | "ticket",
+  type: "chat" | "spec" | "ticket",
   hostId: string,
 ): EpicCanvasTileRef {
   return {
@@ -123,7 +123,7 @@ describe("SupportContextRegistryBridge tab host", () => {
     });
   });
 
-  it.each(["terminal-agent", "spec", "ticket"] as const)(
+  it.each(["spec", "ticket"] as const)(
     "records a %s tile's bound host the same way",
     (type) => {
       openActiveTile(recordRef(type, "host-bound"));

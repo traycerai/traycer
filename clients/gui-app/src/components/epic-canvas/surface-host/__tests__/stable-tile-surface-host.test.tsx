@@ -2,7 +2,10 @@ import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import type { EpicCanvasState } from "@/stores/epics/canvas/types";
+import type {
+  EpicCanvasState,
+  EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
 import {
   collectPanes,
   findPanePath,
@@ -102,13 +105,15 @@ function chatRef(instanceId: string) {
   };
 }
 
-function terminalRef(instanceId: string) {
+function terminalRef(instanceId: string): EpicCanvasTileRef {
   return {
     id: instanceId,
     instanceId,
-    type: "terminal-agent" as const,
+    type: "terminal",
     name: `Terminal ${instanceId}`,
+    titleSource: "default",
     hostId: TEST_HOST_ID,
+    cwd: "/repo",
   };
 }
 

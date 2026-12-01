@@ -69,9 +69,11 @@ function terminalRef(instanceId: string): EpicNodeRef {
   return {
     id: instanceId,
     instanceId,
-    type: "terminal-agent",
+    type: "terminal",
     name: `Terminal ${instanceId}`,
+    titleSource: "default",
     hostId: TEST_HOST_ID,
+    cwd: "/repo",
   };
 }
 

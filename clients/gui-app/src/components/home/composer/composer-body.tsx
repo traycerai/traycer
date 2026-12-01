@@ -18,15 +18,10 @@ import type { ComposerExpansion } from "@/components/home/composer/composer-shel
 import { ComposerShell } from "@/components/home/composer/composer-shell";
 import { ComposerMobileToolbar } from "@/components/home/mobile/composer-mobile-toolbar";
 import { ComposerWorkspaceRow } from "@/components/home/composer/composer-workspace-mode-row";
-import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
-import { TerminalLaunchPanel } from "@/components/home/composer/terminal-launch-panel";
-import type { ComposerMode } from "@/components/home/data/landing-options";
-import type { TerminalAgentLaunch } from "@/components/home/hooks/use-landing-composer-actions";
 import { ComposerToolbar } from "@/components/home/toolbar/composer-toolbar";
 import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
-import { cn } from "@/lib/utils";
 
 const COMPOSER_PLACEHOLDER = "Ask Traycer anything. @ mention for context";
 
@@ -34,7 +29,6 @@ export interface ComposerBodyProps {
   readonly pickerStore: ComposerPickerStore;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly toolbarStore: ComposerToolbarStore;
-  readonly composerMode: ComposerMode;
   readonly chatEditorIsActive: boolean;
   readonly editorClassName: string;
   readonly initialContent: JsonContent;
@@ -47,14 +41,11 @@ export interface ComposerBodyProps {
   readonly editorReadOnly: boolean;
   readonly attachmentPending: boolean;
   readonly workspaceDisabledHint: string | null;
-  /** A staged sandbox takes a terminal Start ahead of its handoff - see
-   *  `TerminalLaunchPanel`'s prop of the same name. */
-  readonly stagedAhead: boolean;
   readonly header: ReactNode;
   /**
    * Rendered between `header` and the composer card (`ComposerShell`) - the
    * decision-log-mandated slot for a banner that must sit flush above the
-   * card itself, below any mode-switch header. `null` for callers with
+   * card itself, below any header. `null` for callers with
    * nothing to show there (the chat composer routes its own rate-limit
    * banner through a separate portal and never uses this slot).
    */
@@ -88,9 +79,8 @@ export interface ComposerBodyProps {
    */
   readonly onEditorReady: (() => void) | null;
   /**
-   * The host this composer creates on - threaded to the toolbar's and the
-   * terminal launcher's model pickers as their `createProfileHostId` /
-   * `runTargetHostId`, so the harnesses/models/providers they offer are that
+   * The host this composer creates on - threaded to the toolbar's model
+   * picker as its `createProfileHostId` / `runTargetHostId`, so the harnesses/models/providers they offer are that
    * host's. `null` follows the app-wide default (the landing composer, whose
    * own host picker rebinds that default); the new-conversation modal passes
    * the host it was pinned to.
@@ -103,14 +93,6 @@ export interface ComposerBodyProps {
    */
   readonly terminalLoginSurface: ProviderTerminalLoginSurface | null;
   readonly onSubmit: () => void;
-  /**
-   * `assembledFor` is the host the terminal panel assembled the launch for
-   * (its `hostId` at Start) - see `TerminalLaunchPanel`'s `onStart`.
-   */
-  readonly onStartTerminal: (
-    launch: TerminalAgentLaunch,
-    assembledFor: string | null,
-  ) => void;
   readonly onDocumentChange: (
     content: JsonContent,
     selection: { from: number; to: number },
@@ -122,7 +104,6 @@ export function ComposerBody({
   pickerStore,
   editorRef,
   toolbarStore,
-  composerMode,
   chatEditorIsActive,
   editorClassName,
   initialContent,
@@ -132,7 +113,6 @@ export function ComposerBody({
   editorReadOnly,
   attachmentPending,
   workspaceDisabledHint,
-  stagedAhead,
   header,
   topBanner,
   toolbarLayout,
@@ -149,14 +129,10 @@ export function ComposerBody({
   hostId,
   terminalLoginSurface,
   onSubmit,
-  onStartTerminal,
   onDocumentChange,
   onSelectionChange,
 }: ComposerBodyProps) {
   const harnessId = useStore(toolbarStore, (s) => s.selection.harnessId);
-  const chatPasteActive = composerMode === "chat";
-  const hiddenInTerminal = cn(composerMode !== "chat" && "hidden");
-  const hiddenInChat = cn(composerMode !== "terminal" && "hidden");
   // Every prop both toolbars take, identical for either layout - only the
   // desktop-only permission note below differs. Shared so the two branches
   // cannot drift apart silently; the moment they need different values, stop
@@ -191,77 +167,49 @@ export function ComposerBody({
       {topBanner}
       <ComposerShell
         pickerStore={pickerStore}
-        onDragOver={chatPasteActive ? paste.onDragOver : NOOP}
-        onDrop={chatPasteActive ? paste.onDrop : NOOP}
-        onDragEnter={chatPasteActive ? paste.onDragEnter : NOOP}
-        onDragLeave={chatPasteActive ? paste.onDragLeave : NOOP}
-        dragOverlayVariant={chatPasteActive ? paste.dragOverlayVariant : null}
-        // A terminal-mode draft is still a draft, so the rail renders in
-        // both modes. The attachments strip below stays chat-only - the
-        // terminal launcher has no attachments.
+        onDragOver={paste.onDragOver}
+        onDrop={paste.onDrop}
+        onDragEnter={paste.onDragEnter}
+        onDragLeave={paste.onDragLeave}
+        dragOverlayVariant={paste.dragOverlayVariant}
         utilityRail={draftsControl}
         expansion={expansion}
-        attachmentsStrip={composerMode === "chat" ? attachmentsStrip : null}
+        attachmentsStrip={attachmentsStrip}
         editor={
-          <>
-            <div className={hiddenInTerminal}>
-              <ComposerPromptEditor
-                ref={editorRef}
-                pickerStore={pickerStore}
-                initialContent={initialContent}
-                initialSelection={initialSelection}
-                slashProviderId={harnessId}
-                hasPastedImageBytes={hasPastedImageBytes}
-                ingestPastedComposerImages={ingestPastedComposerImages}
-                isActive={chatEditorIsActive}
-                disabled={isSubmitting || editorReadOnly}
-                placeholder={COMPOSER_PLACEHOLDER}
-                editorClassName={editorClassName}
-                stabilizeImageAttachmentCaret
-                onDocumentChange={onDocumentChange}
-                onSelectionChange={onSelectionChange}
-                onSubmit={onSubmit}
-                onPaste={chatPasteActive ? paste.onPaste : NOOP}
-                onDragOver={chatPasteActive ? paste.onDragOver : NOOP}
-                onDrop={chatPasteActive ? paste.onDrop : NOOP}
-                onKeyDown={undefined}
-                interceptKeyDown={null}
-                onFocus={NOOP}
-                onBlur={NOOP}
-                onEditorReady={onEditorReady}
-              />
-            </div>
-            <div className={hiddenInChat}>
-              <SurfaceActivityProvider active={composerMode === "terminal"}>
-                <TerminalLaunchPanel
-                  store={toolbarStore}
-                  pending={isSubmitting}
-                  disabledHint={
-                    editorReadOnly
-                      ? "Take over this draft to start a terminal agent"
-                      : workspaceDisabledHint
-                  }
-                  stagedAhead={stagedAhead}
-                  hostId={hostId}
-                  terminalLoginSurface={terminalLoginSurface}
-                  onStart={onStartTerminal}
-                />
-              </SurfaceActivityProvider>
-            </div>
-          </>
+          <ComposerPromptEditor
+            ref={editorRef}
+            pickerStore={pickerStore}
+            initialContent={initialContent}
+            initialSelection={initialSelection}
+            slashProviderId={harnessId}
+            hasPastedImageBytes={hasPastedImageBytes}
+            ingestPastedComposerImages={ingestPastedComposerImages}
+            isActive={chatEditorIsActive}
+            disabled={isSubmitting || editorReadOnly}
+            placeholder={COMPOSER_PLACEHOLDER}
+            editorClassName={editorClassName}
+            stabilizeImageAttachmentCaret
+            onDocumentChange={onDocumentChange}
+            onSelectionChange={onSelectionChange}
+            onSubmit={onSubmit}
+            onPaste={paste.onPaste}
+            onDragOver={paste.onDragOver}
+            onDrop={paste.onDrop}
+            onKeyDown={undefined}
+            interceptKeyDown={null}
+            onFocus={NOOP}
+            onBlur={NOOP}
+            onEditorReady={onEditorReady}
+          />
         }
         toolbar={
-          <div className={hiddenInTerminal}>
-            <SurfaceActivityProvider active={composerMode === "chat"}>
-              <ComposerTileIdProvider tileId="landing">
-                {toolbarLayout === "collapsed" ? (
-                  <ComposerMobileToolbar {...sharedToolbarProps} />
-                ) : (
-                  <ComposerToolbar {...sharedToolbarProps} />
-                )}
-              </ComposerTileIdProvider>
-            </SurfaceActivityProvider>
-          </div>
+          <ComposerTileIdProvider tileId="landing">
+            {toolbarLayout === "collapsed" ? (
+              <ComposerMobileToolbar {...sharedToolbarProps} />
+            ) : (
+              <ComposerToolbar {...sharedToolbarProps} />
+            )}
+          </ComposerTileIdProvider>
         }
       />
       <ComposerWorkspaceRow workspaceControls={workspaceControls} />

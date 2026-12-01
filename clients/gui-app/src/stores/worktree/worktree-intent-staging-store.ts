@@ -27,9 +27,9 @@ import {
  * Persisted to localStorage (bucketed by the signed-in user's email) so a
  * pending pick survives a mid-setup reload before send - otherwise the row would
  * revert to the binding's mode. Cleared on send (the binding then owns it). The
- * transient launcher / fork scratch slots are NOT persisted: they back one-shot
- * dialogs that are closed on reload, so a restored stale pick there would be
- * confusing - they re-seed fresh on reopen. Client-local only; intent carries
+ * transient fork scratch slot is NOT persisted: it backs a one-shot
+ * dialog that is closed on reload, so a restored stale pick there would be
+ * confusing - it re-seeds fresh on reopen. Client-local only; intent carries
  * local paths and never enters the cloud-synced Chat Y.Doc.
  *
  * Every slot carries the HOST it stages for. A staged intent is a list of
@@ -84,17 +84,7 @@ export type WorktreeStagingKey =
 // the common case; this bounds pathological growth (FIFO by insertion order).
 export const WORKTREE_INTENT_STAGING_CAP = 100;
 
-const PENDING_TERMINAL_AGENT_OWNER_ID = "__pending_terminal_agent__";
 const PENDING_FORK_CHAT_OWNER_ID = "__pending_fork_chat__";
-// Per-parent child-launcher owner-id prefix. Each chat / terminal-agent row's
-// "+" submenu stages under `<prefix><parentId>` so concurrent rows never share
-// the single `__pending_terminal_agent__` slot (nor the panel-header root
-// create). The serialized owner segment carries the prefix, so the
-// scratch-slot persistence guard matches on it the same way it matches the two
-// fixed scratch ids above.
-const PENDING_CHILD_TERMINAL_AGENT_OWNER_PREFIX =
-  "__pending_child_terminal_agent__:";
-const PENDING_FORK_TERMINAL_AGENT_OWNER_ID = "__pending_fork_terminal_agent__";
 // Per-row slot for the folders picked while one queued message is edited:
 // `<prefix><chatId>:<queueItemId>`. Matched by prefix in the persistence guard.
 const QUEUE_EDIT_OWNER_PREFIX = "__queue_edit__:";
@@ -162,52 +152,9 @@ export function newConversationModalStagingKey(
 }
 
 /**
- * Scratch slot for the pre-create terminal-agent launcher dropdown. The
- * launcher has no owner id yet (the agent does not exist until launch), so the
- * key is scoped by the epic it launches into - opening the launcher in epic A
- * then epic B must not bleed A's seeded picks into B. Only one launcher is open
- * at a time per epic, so the epic id alone disambiguates.
- */
-export function pendingTerminalAgentStagingKey(
-  hostId: string | null,
-  epicId: string,
-): WorktreeStagingKey {
-  return {
-    surface: "owner",
-    hostId,
-    epicId,
-    ownerKind: "terminal-agent",
-    ownerId: PENDING_TERMINAL_AGENT_OWNER_ID,
-  };
-}
-
-/**
- * Scratch slot for a chat / terminal-agent ROW's "+" terminal-agent submenu,
- * scoped to the spawning PARENT (`parentId`) on top of the epic. A per-parent
- * key (distinct owner id from the shared `__pending_terminal_agent__` launcher
- * and the fork slot) keeps two rows' open submenus from clobbering each other's
- * staged folder picks, and is seeded from the parent's `workspaceFolders` so the
- * picker defaults to the parent's workspace. Transient like the launcher slot:
- * never persisted (see `isPersistableStagingKey`).
- */
-export function pendingChildTerminalAgentStagingKey(
-  hostId: string | null,
-  epicId: string,
-  parentId: string,
-): WorktreeStagingKey {
-  return {
-    surface: "owner",
-    hostId,
-    epicId,
-    ownerKind: "terminal-agent",
-    ownerId: `${PENDING_CHILD_TERMINAL_AGENT_OWNER_PREFIX}${parentId}`,
-  };
-}
-
-/**
  * Scratch slot for the fork-chat dialog, which configures a worktree for a chat
  * that does not exist yet (its id is minted on submit). Scoped by the epic the
- * fork lands in for the same cross-epic isolation reason as the launcher above.
+ * fork lands in, so folders staged for one epic never show in another.
  *
  * This is the one `owner` slot whose host segment is NOT redundant. The type's
  * own doc notes that an `ownerId` usually implies one host for life — true of
@@ -293,7 +240,7 @@ export function forkChatStagingKeysForEpic(
  * belongs to that queued message alone, so it must never ride the chat's next
  * send, and cancelling the edit must leave whatever the chat had staged before
  * it untouched. Saving the edit takes it; ending the edit any other way clears
- * it. Transient like the launcher slots: an edit does not survive a reload.
+ * it. Transient like the fork slot: an edit does not survive a reload.
  *
  * One slot per editing SESSION, not per row: two panes editing the same row
  * each pick for their own edit, and one pane ending its edit leaves the other's
@@ -405,19 +352,6 @@ function refusesQueueEditWrite(key: WorktreeStagingKey): boolean {
     key.ownerId.startsWith(QUEUE_EDIT_OWNER_PREFIX) &&
     !queueEditStagingIsOpen(key)
   );
-}
-
-export function pendingForkTerminalAgentStagingKey(
-  hostId: string | null,
-  epicId: string,
-): WorktreeStagingKey {
-  return {
-    surface: "owner",
-    hostId,
-    epicId,
-    ownerKind: "terminal-agent",
-    ownerId: PENDING_FORK_TERMINAL_AGENT_OWNER_ID,
-  };
 }
 
 interface WorktreeIntentStagingStore {
@@ -651,8 +585,7 @@ interface WorktreeIntentStagingStore {
    * just the host that happened to be selected at submit: leaving the other
    * hosts' copies alive lets a reopened surface apply a stale pick from an
    * already-consumed session over its fresh seed. Surfaces pinned to one host
-   * for life, and scratch slots that already clear per key on a host switch
-   * (the terminal-agent launcher), use plain `clear`.
+   * for life use plain `clear`.
    */
   readonly clearForAllHosts: (key: WorktreeStagingKey) => void;
   /**
@@ -1711,15 +1644,12 @@ export function stagedWorktreeIntentIsSuspended(
 }
 
 // Single source of truth for "this owner id backs a one-shot scratch slot and
-// must never persist": the fixed launcher/fork ids (exact) plus any per-parent
-// child slot or queued-message edit slot (prefix). Checked against the
-// structured owner id, not by sniffing the full serialized key.
+// must never persist": the fixed fork id (exact) plus any queued-message edit
+// slot (prefix). Checked against the structured owner id, not by sniffing the
+// full serialized key.
 function isTransientStagingOwnerId(ownerId: string): boolean {
   return (
-    ownerId === PENDING_TERMINAL_AGENT_OWNER_ID ||
     ownerId === PENDING_FORK_CHAT_OWNER_ID ||
-    ownerId === PENDING_FORK_TERMINAL_AGENT_OWNER_ID ||
-    ownerId.startsWith(PENDING_CHILD_TERMINAL_AGENT_OWNER_PREFIX) ||
     ownerId.startsWith(QUEUE_EDIT_OWNER_PREFIX)
   );
 }

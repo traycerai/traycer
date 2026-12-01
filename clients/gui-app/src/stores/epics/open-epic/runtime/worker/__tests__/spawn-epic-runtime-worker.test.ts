@@ -594,14 +594,11 @@ describe("spawnEpicRuntimeWorker — the projection path", () => {
 });
 
 /**
- * A host that serves BOTH record-list methods, at the minor that carries the
- * doc remainder. `epic.listTuiAgents` needs `@1.1` specifically - at `@1.0`
- * the host withholds doc-only entries, so the doc arm stays on - which is why
- * this names a version rather than just a method.
+ * A host that serves the chat record list, at the minor that carries the
+ * doc remainder.
  */
 const RECORD_SERVING_MANIFEST: ConnectionManifest = {
   "epic.listChatRecords": { major: 1, minor: 7 },
-  "epic.listTuiAgents": { major: 1, minor: 1 },
 };
 
 /**
@@ -723,11 +720,10 @@ describe("the negotiated manifest crossing to the worker", () => {
       ),
     );
 
-    // Fail-closed before any handshake: the doc is still a record source for
-    // both planes, which is what `readEpicDocRecordArms(null-ish)` answers.
+    // Fail-closed before any handshake: the doc is still the chat record
+    // source, which is what `readEpicDocRecordArms(null-ish)` answers.
     expect(host.streams.manifest()?.docArm).toEqual({
       chats: true,
-      tuiAgents: true,
     });
 
     // The first unary handshake with `host-1` completes. Nothing about STREAM
@@ -738,7 +734,6 @@ describe("the negotiated manifest crossing to the worker", () => {
 
     expect(host.streams.manifest()?.docArm).toEqual({
       chats: false,
-      tuiAgents: false,
     });
 
     handle.dispose();

@@ -165,7 +165,6 @@ function seedDocWithChat(doc: Y.Doc): void {
   chats.set(CHAT_ID, chat);
   epic.set("title", "Epic");
   epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("tuiAgents", new Y.Map<unknown>());
   epic.set("chats", chats);
 }
 

@@ -189,7 +189,8 @@ describe("the bridge vocabulary and its version", () => {
     // 16 since every chat record row carries `pendingMove` and the worker no
     // longer takes `apply-tui-agent-record-delta`. A v15 worker would project
     // a row the host is still converting as an openable chat.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(16);
+    // 17 since the worker takes no terminal-agent record commands.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(17);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",

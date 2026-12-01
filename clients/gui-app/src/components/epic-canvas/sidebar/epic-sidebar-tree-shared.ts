@@ -161,10 +161,6 @@ export function computeArtifactNodeAddChildPending(args: {
   );
 }
 
-export function anyMutationPending(values: ReadonlyArray<boolean>): boolean {
-  return values.some(Boolean);
-}
-
 /**
  * Per-type icon color customization for a sidebar row's leading glyph, read
  * here rather than threaded from the tree root so the leading icon stays a

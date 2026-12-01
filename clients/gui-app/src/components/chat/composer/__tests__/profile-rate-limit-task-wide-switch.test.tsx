@@ -410,7 +410,6 @@ describe("rate-limit banner task-wide switch", () => {
         serviceTier: "",
       },
       onSettingsChange: null,
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       hostId: null,

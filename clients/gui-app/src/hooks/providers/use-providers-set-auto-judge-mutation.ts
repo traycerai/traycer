@@ -13,11 +13,11 @@ import {
 } from "@/lib/query-keys";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 
-// The choice lands in `provider-overrides.json` beside `terminalAgentArgs` and
+// The choice lands in `provider-overrides.json` and
 // is echoed back by `providers.list`, so that read is what needs refreshing -
 // and nothing else does. Picking a judge cannot change a provider's
 // availability, its credentials or its model catalog, so the harness selectors
-// stay put, exactly as for its neighbour `providers.setTerminalAgentArgs`.
+// stay put.
 const AUTO_JUDGE_INVALIDATIONS: ReadonlyArray<keyof HostRpcRegistry & string> =
   ["providers.list"];
 

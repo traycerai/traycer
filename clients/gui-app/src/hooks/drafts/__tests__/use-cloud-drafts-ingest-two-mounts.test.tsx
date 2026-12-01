@@ -148,7 +148,6 @@ function replicaMirror(id: string): LandingDraftTab {
     selection: null,
     lastTouchedAt: 1,
     settings: null,
-    composerMode: "chat",
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     ...freshLandingMirrorState(),
     adoption: { state: "adopted", hostId: OWNER_HOST_ID },

@@ -199,10 +199,10 @@ export function trackOpenedCanvasTile(
     });
     return;
   }
-  if (node.type === "terminal" || node.type === "terminal-agent") {
+  if (node.type === "terminal") {
     Analytics.getInstance().track(AnalyticsEvent.TerminalOpened, {
       source,
-      kind: node.type === "terminal" ? "shell" : "agent",
+      kind: "shell",
     });
     return;
   }
@@ -740,7 +740,6 @@ export interface EpicCanvasStore {
     epicId: string,
     agentId: string,
     hostId: string,
-    agentType: "chat" | "terminal-agent",
   ) => void;
   /**
    * Closes every open tile bound to one of these hosts, in every tab, and
@@ -2841,12 +2840,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           trackClosedCanvasTiles(beforeCanvas, get().canvasByTabId[tabId]);
         },
 
-        closeConfirmedDeletedAgentTiles: (
-          epicId,
-          agentId,
-          hostId,
-          agentType,
-        ) => {
+        closeConfirmedDeletedAgentTiles: (epicId, agentId, hostId) => {
           // Snapshot every matching instance before closing any of them: a
           // close can dissolve its pane and rewrite the surrounding tree.
           // The host is part of agent identity, so a same-id peer on another
@@ -2865,7 +2859,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               pane.tabInstanceIds.forEach((instanceId) => {
                 const tile = canvas.tilesByInstanceId[instanceId];
                 if (
-                  tile?.type === agentType &&
+                  tile?.type === "chat" &&
                   tile.id === agentId &&
                   tile.hostId === hostId
                 ) {
@@ -2878,7 +2872,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           pruneRecoveryTiles(
             (tile, ownerEpicId) =>
               ownerEpicId === epicId &&
-              tile.type === agentType &&
+              tile.type === "chat" &&
               tile.id === agentId &&
               tile.hostId === hostId,
           );
@@ -2894,7 +2888,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               afterClose.closedTilePayloadsByTabId[tabId] ?? {},
             )) {
               if (
-                payload?.node.type === agentType &&
+                payload?.node.type === "chat" &&
                 payload.node.id === agentId &&
                 payload.node.hostId === hostId
               ) {

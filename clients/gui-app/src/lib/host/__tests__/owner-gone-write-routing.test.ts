@@ -224,7 +224,7 @@ describe("recordWriteServingHostId", () => {
     expect(
       recordWriteServingHostId({
         ownerHostId: "owner",
-        method: "epic.deleteTuiAgent",
+        method: "epic.deleteChat",
         fleet: fleet(dead("owner"), ready("session")),
         preferredHostIds: () => ["session"],
       }),

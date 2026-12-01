@@ -31,12 +31,12 @@ const pendingChatRecord: ChatRecordSummaryV17 = {
   pendingMove: true,
 };
 
-function pendingNode(type: "chat" | "terminal-agent") {
+function chatNode(id: string) {
   return makeOpenableNodeRef({
-    id: CHAT_ID,
-    instanceId: `instance-${type}`,
-    type,
-    name: "Moving chat",
+    id,
+    instanceId: `instance-${id}`,
+    type: "chat",
+    name: "Chat",
     hostId: "host-test",
   });
 }
@@ -53,30 +53,60 @@ afterEach(() => {
 });
 
 describe("openTileWithNavigation while a chat is pending conversion", () => {
-  it.each(["chat", "terminal-agent"] as const)(
-    "refuses a %s ref for the pending chat before it can create or focus a tab",
-    (type) => {
-      const navigateCalls: string[] = [];
-      const navigateNested: NavigateNestedFocus = (epicId, _tabId, prepare) => {
-        navigateCalls.push(epicId);
-        return prepare();
-      };
-      const before = useEpicCanvasStore.getState().openTabOrder;
+  it("refuses a chat ref for the pending chat before it can create or focus a tab", () => {
+    const navigateCalls: string[] = [];
+    const navigateNested: NavigateNestedFocus = (epicId, _tabId, prepare) => {
+      navigateCalls.push(epicId);
+      return prepare();
+    };
+    const before = useEpicCanvasStore.getState().openTabOrder;
 
-      const target = openTileWithNavigation(
-        tileIntent(
-          pendingNode(type),
-          { epicId: EPIC_ID },
-          "explicit",
-          "direct_ui",
-        ),
-        navigateNested,
-        { ...MANUAL_TILE_OPEN, provenance: "user" },
+    const target = openTileWithNavigation(
+      tileIntent(
+        chatNode(CHAT_ID),
+        { epicId: EPIC_ID },
+        "explicit",
+        "direct_ui",
+      ),
+      navigateNested,
+      { ...MANUAL_TILE_OPEN, provenance: "user" },
+    );
+
+    expect(target).toBeNull();
+    expect(navigateCalls).toEqual([]);
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual(before);
+  });
+
+  it("opens a converted chat", () => {
+    const convertedId = "chat-converted";
+    const session = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (session === null) throw new Error("expected the open session");
+    session.store
+      .getState()
+      .applyChatRecords(
+        [{ ...pendingChatRecord, chatId: convertedId, pendingMove: false }],
+        null,
       );
+    const navigateCalls: string[] = [];
+    const navigateNested: NavigateNestedFocus = (epicId, _tabId, prepare) => {
+      navigateCalls.push(epicId);
+      return prepare();
+    };
+    const before = useEpicCanvasStore.getState().openTabOrder;
 
-      expect(target).toBeNull();
-      expect(navigateCalls).toEqual([]);
-      expect(useEpicCanvasStore.getState().openTabOrder).toEqual(before);
-    },
-  );
+    const target = openTileWithNavigation(
+      tileIntent(
+        chatNode(convertedId),
+        { epicId: EPIC_ID },
+        "explicit",
+        "direct_ui",
+      ),
+      navigateNested,
+      { ...MANUAL_TILE_OPEN, provenance: "user" },
+    );
+
+    expect(target).not.toBeNull();
+    expect(navigateCalls).toEqual([EPIC_ID]);
+    expect(useEpicCanvasStore.getState().openTabOrder).not.toEqual(before);
+  });
 });

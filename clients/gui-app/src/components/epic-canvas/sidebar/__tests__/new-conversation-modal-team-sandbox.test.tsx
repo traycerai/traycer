@@ -1,12 +1,11 @@
 import type { ModelOption } from "@/components/home/data/landing-options";
 /**
  * On a team's sandbox host only a harness whose credential stays a
- * placeholder may run. The in-task New conversation modal must hold both of
- * its creates to that rule: a Send with the selected chat harness blocked, and
- * a terminal launch whose `launch.harnessId` is blocked, create nothing, leave
- * the draft and the modal as the user left them, and say why in the
- * composer's refused notice. The gate is mocked as a per-test predicate, so
- * the suite decides which harness ids are blocked.
+ * placeholder may run. The in-task New conversation modal must hold its
+ * create to that rule: a Send with the selected chat harness blocked
+ * creates nothing, leaves the draft and the modal as the user left them, and
+ * says why in the composer's refused notice. The gate is mocked as a per-test
+ * predicate, so the suite decides which harness ids are blocked.
  */
 
 import { useRef, useState, type ReactNode } from "react";
@@ -17,7 +16,6 @@ import {
   fireEvent,
   render,
   screen,
-  within,
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
@@ -27,14 +25,11 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
 import type { ComposerHostNoticeState } from "@/components/home/composer/composer-host-notice";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
-import type { TerminalAgentLaunch } from "@/components/home/hooks/use-landing-composer-actions";
 import type {
-  StagedResubmit,
   useStagedSandboxHandoff,
   useStagedSandboxSend,
 } from "@/components/composer/use-staged-sandbox-send";
 import type { SandboxStagingSurface } from "@/components/composer/use-sandbox-staging";
-import type { TuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -246,16 +241,12 @@ const testState = vi.hoisted(() => ({
     method === "epic.attachEnvironment"
       ? testState.attachEnvironment(payload)
       : Promise.reject(new Error(`unexpected ${method}`)),
-  createTerminalAgent: vi.fn(() => Promise.resolve(null)),
   onSubmitted: vi.fn(),
   /** The editor's @/slash menu dismissal. */
   dismissSuggestion: vi.fn(() => false),
   bodySubmit: null as (() => void) | null,
   /** Whether the surface shows the composer as submitting, on its latest render. */
   bodySubmitting: false,
-  bodyStartTerminal: null as
-    | ((launch: TerminalAgentLaunch, assembledFor: string | null) => void)
-    | null,
   installEditor: null as (() => void) | null,
   /** How many composer bodies mounted: one per editor instance. */
   bodyMounts: 0,
@@ -280,16 +271,6 @@ const testState = vi.hoisted(() => ({
   }))(),
 }));
 
-function terminalLaunch(harnessId: TuiHarnessId): TerminalAgentLaunch {
-  return {
-    harnessId,
-    model: null,
-    reasoningEffort: null,
-    terminalAgentArgs: null,
-    profileId: null,
-  };
-}
-
 vi.mock("@/components/home/composer/composer-body", async () => {
   const React = await import("react");
   const { Popover, PopoverAnchor, PopoverContent } =
@@ -298,7 +279,6 @@ vi.mock("@/components/home/composer/composer-body", async () => {
     ComposerBody: (props: ComposerBodyProps) => {
       testState.bodySubmit = props.onSubmit;
       testState.bodySubmitting = props.isSubmitting;
-      testState.bodyStartTerminal = props.onStartTerminal;
       testState.installEditor = () => {
         props.editorRef.current = editorHandle();
       };
@@ -411,13 +391,6 @@ vi.mock(
     };
   },
 );
-
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgentForClient: () => ({
-    isPending: false,
-    create: testState.createTerminalAgent,
-  }),
-}));
 
 vi.mock("@/lib/composer/repointed-staging-toast", () => ({
   toastRepointedStagingReset: () => undefined,
@@ -620,7 +593,6 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicPermissionRole: () => "owner",
   useEpicConnectionStatus: () => "open",
   useEpicNodeOwnerKind: () => "chat",
-  useEpicNodeWorkspaceFolders: () => [],
   useEpicTitle: () => "Epic",
 }));
 
@@ -631,9 +603,8 @@ const stubHostClient = {
   getRequestContext: () => null,
   getRequestContextUserId: () => null,
 };
-// The staged send itself has its own suite: here it takes a send or a Start
-// only while `testState.staged` says a sandbox is staged, and keeps a Start's
-// launch on the stage as the real one does.
+// The staged send itself has its own suite: here it takes a send only while
+// `testState.staged` says a sandbox is staged.
 vi.mock(
   "@/components/composer/use-staged-sandbox-send",
   async (importOriginal) => {
@@ -648,10 +619,7 @@ vi.mock(
       useStagedSandboxSend: (input: StagedSendInput) => {
         testState.stagedSendInput = input;
         return {
-          intercept: (
-            _messageText: string,
-            terminalLaunch: TerminalAgentLaunch | null,
-          ): boolean => {
+          intercept: (): boolean => {
             testState.intercepts += 1;
             if (!testState.staged || input.surfaceKey === null) return false;
             const store = useStagedSandboxStore.getState();
@@ -661,7 +629,6 @@ vi.mock(
             }
             store.report(input.surfaceKey, {
               ownerId: input.ownerId,
-              terminalLaunch,
               sendTaken: true,
             });
             store.begin(input.surfaceKey, false, Date.now(), false);
@@ -700,7 +667,6 @@ vi.mock("@/hooks/worktree/use-owner-workspace-inheritance-seed", () => ({
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: () => ({
     chats: { byId: {}, allIds: [] },
-    tuiAgents: { byId: {}, allIds: [] },
   }),
 }));
 vi.mock("@/providers/use-runner-host", () => ({
@@ -1064,7 +1030,6 @@ beforeEach(() => {
   );
   useNewConversationModalStore.getState().resetForTests();
   useNewConversationModalStore.getState().setContent("epic-1", DIRTY_CONTENT);
-  useNewConversationModalStore.getState().setComposerMode("epic-1", "chat");
   testState.placement.current = usablePlacement();
   gateState.blockedIds.clear();
 });
@@ -1078,11 +1043,9 @@ afterEach(() => {
   testState.createChat.mockClear();
   testState.attachEnvironment.mockReset();
   testState.attachEnvironment.mockResolvedValue({ attached: true });
-  testState.createTerminalAgent.mockClear();
   testState.onSubmitted.mockClear();
   testState.dismissSuggestion.mockClear();
   testState.bodySubmit = null;
-  testState.bodyStartTerminal = null;
   testState.staged = false;
   testState.intercepts = 0;
   testState.workspaceReady = true;
@@ -1144,37 +1107,6 @@ describe("new-conversation modal holds its creates to the team-sandbox harness r
     });
 
     expect(testState.createChat).not.toHaveBeenCalled();
-    expectUnavailableNotice();
-    expect(draftSurvived()).toBe(true);
-    expect(testState.onSubmitted).not.toHaveBeenCalled();
-  });
-
-  it("starts a terminal agent once when the launch harness is not blocked (control)", () => {
-    useNewConversationModalStore
-      .getState()
-      .setComposerMode("epic-1", "terminal");
-    renderModal(null);
-    act(() => {
-      testState.bodyStartTerminal?.(terminalLaunch("claude"), "host-a");
-    });
-
-    expect(testState.createTerminalAgent).toHaveBeenCalledTimes(1);
-    expect(screen.queryByTestId("composer-host-notice")).toBeNull();
-  });
-
-  it("creates no terminal agent, shows the refused notice and keeps the draft when launch.harnessId is blocked", () => {
-    useNewConversationModalStore
-      .getState()
-      .setComposerMode("epic-1", "terminal");
-    // The toolbar's own selection ("claude") is NOT blocked: the launch's
-    // harness is the one the rule has to read.
-    gateState.blockedIds.add("codex");
-    renderModal(null);
-    act(() => {
-      testState.bodyStartTerminal?.(terminalLaunch("codex"), "host-a");
-    });
-
-    expect(testState.createTerminalAgent).not.toHaveBeenCalled();
     expectUnavailableNotice();
     expect(draftSurvived()).toBe(true);
     expect(testState.onSubmitted).not.toHaveBeenCalled();
@@ -1896,92 +1828,7 @@ describe("new-conversation modal's send on a staged sandbox", () => {
   });
 });
 
-describe("new-conversation modal's terminal Start on a staged sandbox", () => {
-  it("creates no terminal agent here, then launches it on the new host as the person put it together, across a close and reopen", () => {
-    useNewConversationModalStore
-      .getState()
-      .setComposerMode("epic-1", "terminal");
-    testState.staged = true;
-    const view = renderModal(null);
-    const surfaceKey = testState.stagedSendInput?.surfaceKey ?? null;
-    if (surfaceKey === null) throw new Error("expected a staging surface");
-    useStagedSandboxStore.getState().stage(surfaceKey, {
-      kind: "new",
-      configuration: { kind: "personal" },
-      shape: {
-        os: "linux",
-        cpus: 2,
-        memoryMb: 4096,
-        diskMb: null,
-        region: "us-east",
-        idleMinutes: 30,
-        destroyAfterRestingMinutes: null,
-      },
-      name: "",
-      wakeString: null,
-    });
-    act(() => {
-      testState.bodyStartTerminal?.(
-        {
-          harnessId: "claude",
-          model: "old-host-model",
-          reasoningEffort: "high",
-          terminalAgentArgs: "--resume",
-          profileId: "old-host-profile",
-        },
-        "host-a",
-      );
-    });
-    expect(testState.createTerminalAgent).not.toHaveBeenCalled();
-
-    // The modal closes while the sandbox boots, and opens again.
-    view.unmount();
-    renderModal(null);
-    const staged = () => {
-      const input = testState.stagedHandoffInput;
-      if (input === null) throw new Error("expected the staged handoff");
-      return input;
-    };
-    // The new host's catalog has not answered: no launch yet.
-    expect(staged().canSubmit).toBe(false);
-
-    // It answers, and its providers hold no managed profile for the harness.
-    act(() => {
-      testState.catalogHostId = "host-a";
-      testState.providers = [{ providerId: "claude-code", profiles: [] }];
-      testState.toolbarStore?.setState({
-        catalog: {
-          hostId: "host-a",
-          harnesses: [{ id: "claude", available: true, modes: ["gui", "tui"] }],
-          modelsHarnessId: "claude",
-          modelsProfileId: null,
-          models: [],
-          modelsLoaded: true,
-          modelsFailed: false,
-        },
-      });
-    });
-    expect(staged().canSubmit).toBe(true);
-    let launched: StagedResubmit = false;
-    act(() => {
-      launched = staged().submit();
-    });
-
-    expect(launched).toBe(true);
-    expect(testState.createTerminalAgent).toHaveBeenCalledTimes(1);
-    expect(testState.createTerminalAgent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        harnessId: "claude",
-        model: "old-host-model",
-        reasoningEffort: "high",
-        terminalAgentArgs: "--resume",
-        profileId: null,
-      }),
-    );
-  });
-});
-
-describe("new-conversation modal host while a staged sandbox boots a terminal agent", () => {
+describe("new-conversation modal host while a staged sandbox boots", () => {
   const SURFACE = newConversationSurfaceKey("epic-1");
 
   function host(active: boolean) {
@@ -2016,11 +1863,8 @@ describe("new-conversation modal host while a staged sandbox boots a terminal ag
     });
   }
 
-  /** Opens the modal, stages a sandbox and starts a terminal agent: the boot begins. */
+  /** Opens the modal, stages a sandbox and sends the chat: the boot begins. */
   function sendOnStagedSandbox(): void {
-    useNewConversationModalStore
-      .getState()
-      .setComposerMode("epic-1", "terminal");
     setOpen(true, null);
     act(() => {
       testState.installEditor?.();
@@ -2039,78 +1883,10 @@ describe("new-conversation modal host while a staged sandbox boots a terminal ag
       });
     });
     act(() => {
-      testState.bodyStartTerminal?.(terminalLaunch("claude"), "host-a");
+      testState.bodySubmit?.();
     });
-    expect(testState.createTerminalAgent).not.toHaveBeenCalled();
+    expect(testState.createChat).not.toHaveBeenCalled();
   }
-
-  function bodies(): HTMLElement[] {
-    return screen.queryAllByTestId("composer-body-mock");
-  }
-
-  it("launches from the closed modal once the sandbox is ready, then lets the body go", () => {
-    renderHost();
-    sendOnStagedSandbox();
-
-    setOpen(false, null);
-    expect(
-      screen.queryByTestId("epic-sidebar-new-conversation-modal"),
-    ).toBeNull();
-    // Kept, detached: one editor, owning nothing on screen.
-    expect(testState.bodyMounts).toBe(1);
-    expect(bodies()).toHaveLength(0);
-
-    // The new host answers: the hidden body's launch runs.
-    handOff(true);
-
-    expect(testState.createTerminalAgent).toHaveBeenCalledTimes(1);
-    expect(useStagedSandboxStore.getState().bySurface[SURFACE]).toBeUndefined();
-    // Reopening now is a fresh body: the old one was released with the stage.
-    setOpen(true, null);
-    expect(testState.bodyMounts).toBe(2);
-  });
-
-  it("shows the same body again when reopened while the sandbox boots, and owns no shortcut while hidden", () => {
-    renderHost();
-    sendOnStagedSandbox();
-    setOpen(false, null);
-
-    // Cmd+Enter while hidden reaches no send.
-    fireEvent.keyDown(window, { key: "Enter", metaKey: true });
-    expect(testState.intercepts).toBe(1);
-
-    setOpen(true, null);
-    expect(testState.bodyMounts).toBe(1);
-    const shown = bodies();
-    expect(shown).toHaveLength(1);
-    expect(
-      within(
-        screen.getByTestId("epic-sidebar-new-conversation-modal-body"),
-      ).getByTestId("composer-body-mock"),
-    ).toBe(shown[0]);
-  });
-
-  it("keeps the Start through a tab switch, and releases the body when the stage is cleared", () => {
-    const view = renderHost();
-    sendOnStagedSandbox();
-
-    // The tab goes to the background: its modal closes, its send does not.
-    view.rerender(host(false));
-    expect(useNewConversationModalOpenStore.getState().request).toBeNull();
-    expect(testState.bodyMounts).toBe(1);
-    view.rerender(host(true));
-    setOpen(true, null);
-    expect(testState.bodyMounts).toBe(1);
-
-    // An account switch clears every stage: nothing is left to send.
-    setOpen(false, null);
-    act(() => {
-      useStagedSandboxStore.getState().clearAll();
-    });
-    setOpen(true, null);
-    expect(testState.bodyMounts).toBe(2);
-    expect(testState.createTerminalAgent).not.toHaveBeenCalled();
-  });
 
   /** The stage hands off; the new host's catalog answers when `answer`. */
   function handOff(answer: boolean): void {
@@ -2143,16 +1919,6 @@ describe("new-conversation modal host while a staged sandbox boots a terminal ag
       });
     });
   }
-
-  it("closes its @/slash menu when it hides with the Start still booting", () => {
-    renderHost();
-    sendOnStagedSandbox();
-    expect(testState.dismissSuggestion).not.toHaveBeenCalled();
-
-    setOpen(false, null);
-
-    expect(testState.dismissSuggestion).toHaveBeenCalledTimes(1);
-  });
 
   it("un-presents a toolbar popover left open when the modal hides without input, and shows it again on reopen", () => {
     testState.toolbarPopoverOpen = true;
@@ -2216,7 +1982,6 @@ describe("new-conversation modal host while a staged sandbox boots a terminal ag
 
     handOff(true);
 
-    expect(testState.createTerminalAgent).toHaveBeenCalledTimes(1);
     expect(useNewConversationModalOpenStore.getState().request).toBe(filed);
     expect(
       screen.getByTestId("epic-sidebar-new-conversation-modal"),
@@ -2229,25 +1994,6 @@ describe("new-conversation modal host while a staged sandbox boots a terminal ag
       screen.getByTestId("epic-sidebar-new-conversation-modal-body"),
       ["-m-1", "p-1"],
     );
-  });
-
-  it("drops the automatic launch when its tab closes before the resubmit, keeping the draft", async () => {
-    const view = renderHost();
-    sendOnStagedSandbox();
-    setOpen(false, null);
-    handOff(false);
-    expect(useStagedSandboxStore.getState().bySurface[SURFACE]?.phase).toBe(
-      "handoff",
-    );
-
-    view.unmount();
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    expect(useStagedSandboxStore.getState().bySurface[SURFACE]).toBeUndefined();
-    expect(testState.createTerminalAgent).not.toHaveBeenCalled();
-    expect(draftSurvived()).toBe(true);
   });
 
   it("shows a request filed for a background tab once the tab comes to the front", () => {

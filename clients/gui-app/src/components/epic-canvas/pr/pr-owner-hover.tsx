@@ -2,14 +2,14 @@ import { useState, type ReactElement, type ReactNode } from "react";
 import type { PrOwnerRef } from "@traycer/protocol/host/pr-schemas";
 import { HoverCard } from "@/components/ui/hover-card";
 import { PrOwnerTreeList } from "@/components/epic-canvas/pr/pr-owner-label";
-import { prOwnerCollectionNouns } from "@/components/epic-canvas/pr/pr-owner-tree";
+import { PR_OWNER_COLLECTION_NOUNS } from "@/components/epic-canvas/pr/pr-owner-tree";
 import { PrRowHoverCardContext } from "@/components/epic-canvas/pr/pr-owner-hover-context";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { usePresentPrOwners } from "@/hooks/pr/use-present-pr-owners";
 
 /**
- * Hovering anywhere on a PR row reveals every chat/terminal agent the PR came
- * from, each a link that opens its tile.
+ * Hovering anywhere on a PR row reveals every chat the PR came from, each a
+ * link that opens its tile.
  *
  * The row already ends in a band of owner badges, but that band is capped at
  * four and truncates each title to a pill, so on the rows where the question
@@ -84,7 +84,7 @@ function ResolvedPrRowOwnerHover(props: {
   // Every owner's node is gone. `usePresentPrOwners` explains why that outlives
   // the PR; here it means the same as no owners at all.
   if (owners.length === 0) return props.children;
-  const nouns = prOwnerCollectionNouns(owners);
+  const nouns = PR_OWNER_COLLECTION_NOUNS;
   const label = `${nouns.capitalized} this PR came from`;
   return (
     // OUTSIDE the card, not around `children`: the card's trigger slot

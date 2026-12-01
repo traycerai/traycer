@@ -1,10 +1,23 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { routeNotificationForHost } from "@/lib/notifications/payload";
+import type { TerminalNotificationPayload } from "@/lib/notifications/payload";
+import { queryClient } from "@/lib/query-client";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
   __resetTabSyncCoordinatorForTesting,
   installTabSyncCoordinator,
 } from "@/lib/tab-sync/tab-sync-coordinator";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import type {
@@ -151,95 +164,92 @@ describe("open-chat notification routing, same-id tile in the same canvas", () =
  * targets it - not just navigated past while A stays on screen.
  */
 describe("open-chat notification routing, an active tile A + a CLOSED same-id tile B in the same canvas", () => {
-  it.each(["chat", "terminal-agent"] as const)(
-    "reopens and focuses the closed %s tile B, leaving tile A intact",
-    (tileType) => {
-      const store = useEpicCanvasStore.getState();
-      const tabId = store.openEpicTab("epic-1", "Epic 1");
-      const openTile = makeOpenableNodeRef({
-        id: "chat-1",
-        instanceId: "inst-open-a",
-        type: tileType,
-        name: "A (open host)",
-        hostId: "host-open",
-      });
-      const closedTile = makeOpenableNodeRef({
-        id: "chat-1",
-        instanceId: "inst-closed-b",
-        type: tileType,
-        name: "B (closed host)",
-        hostId: "host-closed",
-      });
-      store.openTileInTab(tabId, openTile);
-      store.openTileInTab(tabId, closedTile);
-      const paneId = requirePane(tabId).id;
-      store.closeCanvasTab(tabId, paneId, closedTile.instanceId);
-      // Pin the precondition explicitly, regardless of what close defaults
-      // the active tab to.
-      store.setActiveTileTab(tabId, paneId, openTile.instanceId);
+  it("reopens and focuses the closed chat tile B, leaving tile A intact", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("epic-1", "Epic 1");
+    const openTile = makeOpenableNodeRef({
+      id: "chat-1",
+      instanceId: "inst-open-a",
+      type: "chat",
+      name: "A (open host)",
+      hostId: "host-open",
+    });
+    const closedTile = makeOpenableNodeRef({
+      id: "chat-1",
+      instanceId: "inst-closed-b",
+      type: "chat",
+      name: "B (closed host)",
+      hostId: "host-closed",
+    });
+    store.openTileInTab(tabId, openTile);
+    store.openTileInTab(tabId, closedTile);
+    const paneId = requirePane(tabId).id;
+    store.closeCanvasTab(tabId, paneId, closedTile.instanceId);
+    // Pin the precondition explicitly, regardless of what close defaults
+    // the active tab to.
+    store.setActiveTileTab(tabId, paneId, openTile.instanceId);
 
-      const before = useEpicCanvasStore.getState();
-      expect(
-        before.canvasByTabId[tabId]?.tilesByInstanceId[closedTile.instanceId],
-      ).toBeUndefined();
-      expect(
-        before.closedTilePayloadsByTabId[tabId]?.[closedTile.instanceId]?.node,
-      ).toEqual(closedTile);
-      expect(requirePane(tabId).activeTabId).toBe(openTile.instanceId);
+    const before = useEpicCanvasStore.getState();
+    expect(
+      before.canvasByTabId[tabId]?.tilesByInstanceId[closedTile.instanceId],
+    ).toBeUndefined();
+    expect(
+      before.closedTilePayloadsByTabId[tabId]?.[closedTile.instanceId]?.node,
+    ).toEqual(closedTile);
+    expect(requirePane(tabId).activeTabId).toBe(openTile.instanceId);
 
-      const navigate = vi.fn();
-      const routed = routeNotificationForHost(
-        navigate,
-        { kind: "chat", epicId: "epic-1", chatId: "chat-1" },
-        1_000,
-        { originHostId: "host-closed", effectiveHostId: "host-open" },
-      );
+    const navigate = vi.fn();
+    const routed = routeNotificationForHost(
+      navigate,
+      { kind: "chat", epicId: "epic-1", chatId: "chat-1" },
+      1_000,
+      { originHostId: "host-closed", effectiveHostId: "host-open" },
+    );
 
-      expect(routed).toBe(true);
+    expect(routed).toBe(true);
 
-      const after = useEpicCanvasStore.getState();
-      const canvas = after.canvasByTabId[tabId];
-      if (canvas === undefined) throw new Error("expected canvas after route");
-      const reopenedB = Object.values(canvas.tilesByInstanceId).find(
-        (tile) =>
-          tile !== undefined &&
-          tile.id === closedTile.id &&
-          tile.hostId === closedTile.hostId,
-      );
-      if (reopenedB === undefined) {
-        throw new Error("expected the closed tile to have been reopened");
-      }
-      // The reopen must consume the closed-payload entry, not leave a
-      // now-live tile still occupying the tab's FIFO budget.
-      expect(
-        after.closedTilePayloadsByTabId[tabId]?.[closedTile.instanceId],
-      ).toBeUndefined();
-      expect(canvas.tilesByInstanceId[openTile.instanceId]).toEqual(openTile);
-      // Re-read the pane fresh rather than reusing the pre-route `paneId`:
-      // the reopen may not keep the same pane object/id.
-      const finalPaneId = requirePane(tabId).id;
-      expect(requirePane(tabId).activeTabId).toBe(reopenedB.instanceId);
+    const after = useEpicCanvasStore.getState();
+    const canvas = after.canvasByTabId[tabId];
+    if (canvas === undefined) throw new Error("expected canvas after route");
+    const reopenedB = Object.values(canvas.tilesByInstanceId).find(
+      (tile) =>
+        tile !== undefined &&
+        tile.id === closedTile.id &&
+        tile.hostId === closedTile.hostId,
+    );
+    if (reopenedB === undefined) {
+      throw new Error("expected the closed tile to have been reopened");
+    }
+    // The reopen must consume the closed-payload entry, not leave a
+    // now-live tile still occupying the tab's FIFO budget.
+    expect(
+      after.closedTilePayloadsByTabId[tabId]?.[closedTile.instanceId],
+    ).toBeUndefined();
+    expect(canvas.tilesByInstanceId[openTile.instanceId]).toEqual(openTile);
+    // Re-read the pane fresh rather than reusing the pre-route `paneId`:
+    // the reopen may not keep the same pane object/id.
+    const finalPaneId = requirePane(tabId).id;
+    expect(requirePane(tabId).activeTabId).toBe(reopenedB.instanceId);
 
-      const intent: unknown = navigate.mock.calls.at(-1)?.[0];
-      expect(intent).toMatchObject({
-        params: { epicId: "epic-1", tabId },
-        search: {
-          focusArtifactId: "chat-1",
-          focusPaneId: finalPaneId,
-          focusTileInstanceId: reopenedB.instanceId,
-        },
-      });
-    },
-  );
+    const intent: unknown = navigate.mock.calls.at(-1)?.[0];
+    expect(intent).toMatchObject({
+      params: { epicId: "epic-1", tabId },
+      search: {
+        focusArtifactId: "chat-1",
+        focusPaneId: finalPaneId,
+        focusTileInstanceId: reopenedB.instanceId,
+      },
+    });
+  });
 
-  it("reopens a closed pending-create agent at its original instance and revives pending-create liveness", () => {
+  it("reopens a closed pending-create chat at its original instance and revives pending-create liveness", () => {
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab("epic-1", "Epic 1");
     const agent = makeOpenableNodeRef({
       id: "agent-1",
       instanceId: "inst-agent-1",
-      type: "terminal-agent",
-      name: "Pending agent",
+      type: "chat",
+      name: "Pending chat",
       hostId: "host-closed",
     });
     store.markArtifactPendingCreate(agent.id);
@@ -313,12 +323,7 @@ describe("open-chat notification routing, an active tile A + a CLOSED same-id ti
       before.canvasByTabId[tabId]?.tilesByInstanceId[liveB.instanceId],
     ).toEqual(liveB);
 
-    store.closeConfirmedDeletedAgentTiles(
-      "epic-1",
-      "chat-1",
-      "host-closed",
-      "chat",
-    );
+    store.closeConfirmedDeletedAgentTiles("epic-1", "chat-1", "host-closed");
 
     const after = useEpicCanvasStore.getState();
     expect(
@@ -349,9 +354,10 @@ describe("open-chat notification routing, an active tile A + a CLOSED same-id ti
 describe("open-chat notification routing, a closed tile with no record in the session", () => {
   afterEach(() => {
     __getOpenEpicRegistryForTests().disposeAll();
+    queryClient.clear();
+    useAuthStore.setState({ contextMetadata: null });
   });
 
-  /** Opens and closes a terminal-agent tile, leaving its preserved payload. */
   function closeAgentTile(): {
     readonly tabId: string;
     readonly closedAgent: EpicCanvasTileRef;
@@ -361,8 +367,8 @@ describe("open-chat notification routing, a closed tile with no record in the se
     const closedAgent = makeOpenableNodeRef({
       id: "agent-1",
       instanceId: "inst-agent-1",
-      type: "terminal-agent",
-      name: "Deleted agent",
+      type: "chat",
+      name: "Deleted chat",
       hostId: "host-open",
     });
     store.openTileInTab(tabId, closedAgent);
@@ -384,14 +390,22 @@ describe("open-chat notification routing, a closed tile with no record in the se
     );
   }
 
-  it("does not reopen a proven-dead closed agent tile, and discards the stale payload", () => {
+  it("does not reopen a proven-dead closed chat tile, and discards the stale payload", () => {
     const { tabId, closedAgent } = closeAgentTile();
 
-    // A remote deletion has since synced: the session's own loaded tree no
-    // longer carries this agent, and the answered `epic.listTuiAgents` is what
-    // proves the row is missing rather than not here yet.
     const session = newEmptyEpicSession("epic-1", "host-open");
-    session.store.getState().markTuiAgentRecordListAuthoritative();
+    session.store.getState().markChatRecordListAuthoritative();
+    useAuthStore.setState({
+      contextMetadata: { userId: "viewer-a", username: "viewer-a" },
+    });
+    queryClient.setQueryData(
+      cloudChatListQueryKey({
+        hostId: "host-open",
+        viewerUserId: "viewer-a",
+        taskId: "epic-1",
+      }),
+      { chats: [] },
+    );
 
     const routed = routeAgentNotification();
 
@@ -405,12 +419,279 @@ describe("open-chat notification routing, a closed tile with no record in the se
     ).toBeUndefined();
   });
 
-  /** A missing row proves nothing until the list that would carry it answers. */
-  it("reopens a closed agent tile while its record list has not answered", () => {
+  it("reopens a closed chat tile while its record list has not answered", () => {
     const { tabId, closedAgent } = closeAgentTile();
     newEmptyEpicSession("epic-1", "host-open");
 
     expect(routeAgentNotification()).toBe(true);
     expect(requirePane(tabId).previewTabId).toBe(closedAgent.instanceId);
+  });
+});
+
+const CONVERTED_CHAT_RECORD: ChatRecordSummaryV17 = {
+  chatId: "chat-1",
+  ownerUserId: "user-test",
+  originHostId: "host-1",
+  title: "Converted chat",
+  isTitleEditedByUser: false,
+  parentChatId: null,
+  createdAt: 1,
+  updatedAt: 2,
+  archived: false,
+  archivedAt: null,
+  runSettingsSummary: null,
+  revision: 1,
+  visibility: "private",
+  origin: "own",
+  docResident: false,
+  evicted: false,
+  pendingMove: false,
+};
+
+function terminalRow(
+  tabId: string,
+  paneId: string,
+  tileInstanceId: string,
+): TerminalNotificationPayload {
+  return {
+    kind: "terminal",
+    epicId: "epic-1",
+    terminalId: "chat-1",
+    tabId,
+    paneId,
+    tileInstanceId,
+  };
+}
+
+function routeTerminalRow(
+  navigate: Mock,
+  payload: TerminalNotificationPayload,
+): boolean {
+  return routeNotificationForHost(navigate, payload, 1_000, {
+    originHostId: "host-1",
+    effectiveHostId: "host-1",
+  });
+}
+
+function lastNavigation(navigate: Mock): unknown {
+  return navigate.mock.calls.at(-1)?.[0];
+}
+
+function focusArtifactIdOf(navigate: Mock): unknown {
+  const intent = lastNavigation(navigate);
+  if (intent === null || typeof intent !== "object" || !("search" in intent)) {
+    throw new Error("expected a navigation with search");
+  }
+  const search = intent.search;
+  if (search === null || typeof search !== "object") {
+    throw new Error("expected search");
+  }
+  return "focusArtifactId" in search ? search.focusArtifactId : undefined;
+}
+
+describe("a terminal notification whose id is a converted chat", () => {
+  afterEach(() => {
+    __getOpenEpicRegistryForTests().disposeAll();
+    queryClient.clear();
+  });
+
+  it("focuses the open chat when that chat's tile is a different instance", () => {
+    const openChat = makeOpenableNodeRef({
+      id: "chat-1",
+      instanceId: "inst-open",
+      type: "chat",
+      name: "Converted chat",
+      hostId: "host-1",
+    });
+    seedCanvasWithTiles([openChat]);
+    const navigate = vi.fn();
+
+    expect(
+      routeTerminalRow(
+        navigate,
+        terminalRow("view-tab-1", "pane-1", "inst-named-other"),
+      ),
+    ).toBe(true);
+    expect(lastNavigation(navigate)).toMatchObject({
+      params: { epicId: "epic-1", tabId: "view-tab-1" },
+      search: {
+        focusArtifactId: "chat-1",
+        focusPaneId: "pane-1",
+        focusTileInstanceId: "inst-open",
+      },
+    });
+  });
+
+  it("reopens the closed chat when its payload is preserved", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("epic-1", "Epic 1");
+    const closedChat = makeOpenableNodeRef({
+      id: "chat-1",
+      instanceId: "inst-closed",
+      type: "chat",
+      name: "Converted chat",
+      hostId: "host-1",
+    });
+    store.openTileInTab(tabId, closedChat);
+    const paneId = requirePane(tabId).id;
+    store.closeCanvasTab(tabId, paneId, closedChat.instanceId);
+    const navigate = vi.fn();
+
+    expect(
+      routeTerminalRow(
+        navigate,
+        terminalRow(tabId, paneId, "inst-named-other"),
+      ),
+    ).toBe(true);
+
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (canvas === undefined) throw new Error("expected canvas after route");
+    const reopened = Object.values(canvas.tilesByInstanceId).find(
+      (tile) =>
+        tile !== undefined && tile.id === "chat-1" && tile.type === "chat",
+    );
+    if (reopened === undefined) {
+      throw new Error("expected the closed chat to have been reopened");
+    }
+    expect(requirePane(tabId).activeTabId).toBe(reopened.instanceId);
+    expect(lastNavigation(navigate)).toMatchObject({
+      params: { epicId: "epic-1", tabId },
+      search: {
+        focusArtifactId: "chat-1",
+        focusTileInstanceId: reopened.instanceId,
+      },
+    });
+  });
+
+  it("asks the named tab to focus the chat when the session holds that id and no tile does", () => {
+    const filler = makeOpenableNodeRef({
+      id: "other-chat",
+      instanceId: "inst-filler",
+      type: "chat",
+      name: "Other",
+      hostId: "host-1",
+    });
+    seedCanvasWithTiles([filler]);
+    const session = newEmptyEpicSession("epic-1", "host-1");
+    session.store.getState().applyChatRecords([CONVERTED_CHAT_RECORD], null);
+    const navigate = vi.fn();
+
+    expect(
+      routeTerminalRow(
+        navigate,
+        terminalRow("view-tab-1", "pane-1", "inst-named-absent"),
+      ),
+    ).toBe(true);
+    expect(lastNavigation(navigate)).toMatchObject({
+      params: { epicId: "epic-1", tabId: "view-tab-1" },
+      search: { focusArtifactId: "chat-1" },
+    });
+  });
+
+  it("asks the named tab to focus the chat when the epic has no open session", () => {
+    const filler = makeOpenableNodeRef({
+      id: "other-chat",
+      instanceId: "inst-filler",
+      type: "chat",
+      name: "Other",
+      hostId: "host-1",
+    });
+    seedCanvasWithTiles([filler]);
+    const navigate = vi.fn();
+
+    expect(
+      routeTerminalRow(
+        navigate,
+        terminalRow("view-tab-1", "pane-1", "inst-named-absent"),
+      ),
+    ).toBe(true);
+    expect(lastNavigation(navigate)).toMatchObject({
+      params: { epicId: "epic-1", tabId: "view-tab-1" },
+      search: { focusArtifactId: "chat-1" },
+    });
+  });
+
+  it("keeps the chat focus while the session's chat list has not answered", () => {
+    const filler = makeOpenableNodeRef({
+      id: "other-chat",
+      instanceId: "inst-filler",
+      type: "chat",
+      name: "Other",
+      hostId: "host-1",
+    });
+    seedCanvasWithTiles([filler]);
+    const session = newEmptyEpicSession("epic-1", "host-1");
+    expect(session.store.getState().chatRecordListAuthoritative).toBe(false);
+    const navigate = vi.fn();
+
+    expect(
+      routeTerminalRow(
+        navigate,
+        terminalRow("view-tab-1", "pane-1", "inst-named-absent"),
+      ),
+    ).toBe(true);
+    expect(lastNavigation(navigate)).toMatchObject({
+      params: { epicId: "epic-1", tabId: "view-tab-1" },
+      search: { focusArtifactId: "chat-1" },
+    });
+  });
+
+  it("lands on the named tab without a chat focus when the session has no such chat", () => {
+    const filler = makeOpenableNodeRef({
+      id: "other-chat",
+      instanceId: "inst-filler",
+      type: "chat",
+      name: "Other",
+      hostId: "host-1",
+    });
+    seedCanvasWithTiles([filler]);
+    const session = newEmptyEpicSession("epic-1", "host-1");
+    session.store.getState().markChatRecordListAuthoritative();
+    const navigate = vi.fn();
+
+    expect(
+      routeTerminalRow(
+        navigate,
+        terminalRow("view-tab-1", "pane-1", "inst-named-absent"),
+      ),
+    ).toBe(true);
+    expect(lastNavigation(navigate)).toMatchObject({
+      params: { epicId: "epic-1", tabId: "view-tab-1" },
+    });
+    expect(focusArtifactIdOf(navigate)).toBeUndefined();
+  });
+
+  it("focuses the exact plain terminal instance and does not ask for a chat", () => {
+    seedCanvasWithTiles([
+      {
+        id: "chat-1",
+        instanceId: "inst-terminal",
+        type: "terminal",
+        name: "Shell",
+        titleSource: "default",
+        hostId: "host-1",
+        cwd: "/repo",
+      },
+    ]);
+    const navigate = vi.fn();
+
+    expect(
+      routeTerminalRow(
+        navigate,
+        terminalRow("view-tab-1", "pane-1", "inst-terminal"),
+      ),
+    ).toBe(true);
+    expect(lastNavigation(navigate)).toMatchObject({
+      params: { epicId: "epic-1", tabId: "view-tab-1" },
+      search: {
+        focusPaneId: "pane-1",
+        focusTileInstanceId: "inst-terminal",
+      },
+    });
+    expect(focusArtifactIdOf(navigate)).toBeUndefined();
+    expect(
+      useEpicCanvasStore.getState().canvasByTabId["view-tab-1"]
+        ?.tilesByInstanceId["inst-terminal"]?.type,
+    ).toBe("terminal");
   });
 });

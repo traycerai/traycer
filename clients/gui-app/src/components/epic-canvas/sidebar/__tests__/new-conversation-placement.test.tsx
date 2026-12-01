@@ -13,7 +13,6 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
-import type { TerminalAgentLaunch } from "@/components/home/hooks/use-landing-composer-actions";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import {
@@ -139,12 +138,8 @@ const testState = vi.hoisted(() => ({
       readonly initialTurnStarted: boolean;
     }>
   >(() => Promise.resolve({ initialTurnStarted: false })),
-  createTerminalAgent: vi.fn(() => Promise.resolve(null)),
   onSubmitted: vi.fn(),
   bodySubmit: null as (() => void) | null,
-  bodyStartTerminal: null as
-    | ((launch: TerminalAgentLaunch, assembledFor: string | null) => void)
-    | null,
   installEditor: null as (() => void) | null,
   /** Drives what the modal's placement resolves to, per test. */
   placement: placementHolder(),
@@ -184,7 +179,6 @@ vi.mock("@/components/home/composer/composer-body", async () => {
   return {
     ComposerBody: (props: ComposerBodyProps) => {
       testState.bodySubmit = props.onSubmit;
-      testState.bodyStartTerminal = props.onStartTerminal;
       testState.workspaceControlsElements.push(props.workspaceControls);
       testState.installEditor = () => {
         props.editorRef.current = editorHandle();
@@ -272,13 +266,6 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
     // completion handling rides a promise chain rather than the per-call
     // callbacks TanStack drops with the observer.
     mutateAsync: testState.createChat,
-  }),
-}));
-
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgentForClient: () => ({
-    isPending: false,
-    create: testState.createTerminalAgent,
   }),
 }));
 
@@ -430,7 +417,6 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicPermissionRole: () => "owner",
   useEpicConnectionStatus: () => "open",
   useEpicNodeOwnerKind: () => "chat",
-  useEpicNodeWorkspaceFolders: () => [],
   useEpicTitle: () => "Epic",
 }));
 
@@ -464,7 +450,6 @@ vi.mock("@/hooks/worktree/use-owner-workspace-inheritance-seed", () => ({
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: () => ({
     chats: { byId: {}, allIds: [] },
-    tuiAgents: { byId: {}, allIds: [] },
   }),
 }));
 vi.mock("@/providers/use-runner-host", () => ({
@@ -628,7 +613,6 @@ function draftSurvived(): boolean {
 beforeEach(() => {
   useNewConversationModalStore.getState().resetForTests();
   useNewConversationModalStore.getState().setContent("epic-1", DIRTY_CONTENT);
-  useNewConversationModalStore.getState().setComposerMode("epic-1", "chat");
   useWorktreeIntentStagingStore.getState().clear(STAGING_KEY);
   testState.placement.current = {
     resolvedHostId: "host-a",
@@ -651,10 +635,8 @@ afterEach(() => {
   cleanup();
   testState.createChat.mockClear();
   testState.createChat.mockResolvedValue({ initialTurnStarted: false });
-  testState.createTerminalAgent.mockClear();
   testState.onSubmitted.mockClear();
   testState.bodySubmit = null;
-  testState.bodyStartTerminal = null;
   useNewConversationModalStore.getState().resetForTests();
   toastMocks.toastRepointedStagingReset.mockReset();
 });
@@ -813,36 +795,6 @@ describe("new-conversation modal shares the composer's placement semantics", () 
       view.rerender(<Harness />);
     });
     expect(screen.queryByTestId("composer-host-notice")).toBeNull();
-  });
-
-  it("refuses the TERMINAL path on the same verdict, creating nothing", () => {
-    useNewConversationModalStore
-      .getState()
-      .setComposerMode("epic-1", "terminal");
-    testState.placement.current = {
-      resolvedHostId: "host-b",
-      client: null,
-      hostLabel: "Build Box",
-      isPinned: false,
-      namedHostDead: false,
-    };
-    renderModal();
-    act(() => {
-      testState.bodyStartTerminal?.(
-        {
-          harnessId: "claude",
-          model: null,
-          reasoningEffort: null,
-          terminalAgentArgs: null,
-          profileId: null,
-        },
-        "host-b",
-      );
-    });
-
-    expect(testState.createTerminalAgent).not.toHaveBeenCalled();
-    expect(draftSurvived()).toBe(true);
-    expect(testState.onSubmitted).not.toHaveBeenCalled();
   });
 
   it("G4: a FOLLOWING modal clears its staged intent and toasts when something was staged", () => {

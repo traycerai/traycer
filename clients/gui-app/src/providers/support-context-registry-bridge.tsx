@@ -45,8 +45,8 @@ function isProviderId(value: string): value is ProviderId {
 }
 
 /**
- * Maps a chat/terminal-agent's harness id to the `providers.list` id it runs
- * on. TUI harness ids (`claude`, `codex`, ...) differ from their provider id
+ * Maps a chat's harness id to the `providers.list` id it runs on. TUI harness
+ * ids (`claude`, `codex`, ...) differ from their provider id
  * (`claude-code`, ...); GUI ACP harness ids already equal their provider id.
  */
 function resolveProviderId(harnessId: string): ProviderId | null {
@@ -82,7 +82,6 @@ function useRouteTemplate(router: AppRouter): string | null {
 
 interface ActiveHarnessContext {
   readonly chatId: string | null;
-  readonly agentId: string | null;
   readonly harnessId: string | null;
   readonly model: string | null;
   readonly profileId: string | null;
@@ -90,7 +89,6 @@ interface ActiveHarnessContext {
 
 const EMPTY_ACTIVE_HARNESS_CONTEXT: ActiveHarnessContext = {
   chatId: null,
-  agentId: null,
   harnessId: null,
   model: null,
   profileId: null,
@@ -102,7 +100,6 @@ function harnessContextsEqual(
 ): boolean {
   return (
     left.chatId === right.chatId &&
-    left.agentId === right.agentId &&
     left.harnessId === right.harnessId &&
     left.model === right.model &&
     left.profileId === right.profileId
@@ -131,23 +128,9 @@ function resolveActiveHarnessContext(
     }
     return {
       chatId: artifactRef.id,
-      agentId: null,
       harnessId: chat.settings.harnessId,
       model: chat.settings.model,
       profileId: chat.settings.profileId,
-    };
-  }
-  if (artifactRef.type === "terminal-agent") {
-    if (!Object.hasOwn(state.tuiAgents.byId, artifactRef.id)) {
-      return { ...EMPTY_ACTIVE_HARNESS_CONTEXT, agentId: artifactRef.id };
-    }
-    const agent = state.tuiAgents.byId[artifactRef.id];
-    return {
-      chatId: null,
-      agentId: artifactRef.id,
-      harnessId: agent.harnessId,
-      model: agent.model,
-      profileId: agent.profileId,
     };
   }
   return EMPTY_ACTIVE_HARNESS_CONTEXT;
@@ -259,7 +242,6 @@ export function SupportContextRegistryBridge(
   useEffect(() => {
     setSupportContextSnapshot({
       chatId: toKnown(activeHarnessContext.chatId),
-      agentId: toKnown(activeHarnessContext.agentId),
       harnessId: toKnown(activeHarnessContext.harnessId),
       model: toKnown(activeHarnessContext.model),
       profileId:

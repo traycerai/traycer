@@ -68,7 +68,7 @@ describe("plain terminal presentation invalidation", () => {
     vi.restoreAllMocks();
   });
 
-  it("sweeps both scopes by host and terminal without touching future authority, another host, another terminal, or terminal-agent", () => {
+  it("sweeps both scopes by host and terminal without touching future authority, another host, another terminal, or a chat", () => {
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     seedCanvas("one", [
       {
@@ -87,7 +87,7 @@ describe("plain terminal presentation invalidation", () => {
       {
         id: TARGET_TERMINAL_ID,
         instanceId: "epic-agent-ref",
-        type: "terminal-agent",
+        type: "chat",
         name: "Agent",
         hostId: TARGET_HOST_ID,
       },
@@ -224,7 +224,7 @@ describe("plain terminal presentation invalidation", () => {
             node: {
               id: TARGET_TERMINAL_ID,
               instanceId: "closed-agent-ref",
-              type: "terminal-agent",
+              type: "chat",
               name: "Closed agent",
               hostId: TARGET_HOST_ID,
             },
@@ -498,7 +498,7 @@ describe("plain terminal presentation invalidation", () => {
       {
         id: TARGET_TERMINAL_ID,
         instanceId: "late-epic-agent",
-        type: "terminal-agent",
+        type: "chat",
         name: "Agent",
         hostId: TARGET_HOST_ID,
       },
@@ -864,7 +864,7 @@ describe("plain terminal presentation invalidation", () => {
       {
         id: TARGET_TERMINAL_ID,
         instanceId: "late-epic-agent",
-        type: "terminal-agent",
+        type: "chat",
         name: "Agent",
         hostId: TARGET_HOST_ID,
       },

@@ -1,10 +1,7 @@
 import { useMemo } from "react";
 import type { PrOwnerRef } from "@traycer/protocol/host/pr-schemas";
 import type { PrQuoteTarget } from "@/lib/pr/pr-quote";
-import {
-  useEpicChatRecords,
-  useEpicTerminalAgentRecords,
-} from "@/lib/epic-selectors";
+import { useEpicChatRecords } from "@/lib/epic-selectors";
 import { displayTitle } from "@/lib/display-title";
 import {
   usePrDetailTargetId,
@@ -18,8 +15,8 @@ export interface PrQuoteTargetSelection {
 }
 
 /**
- * Every chat and terminal agent in the epic, most recently active first, plus
- * the one this PR currently sends to.
+ * Every chat in the epic, most recently active first, plus the one this PR
+ * currently sends to.
  *
  * The default pick is the PR's own OWNER when it resolves - the chat whose
  * worktree binding produced this branch is overwhelmingly the right place to
@@ -35,27 +32,17 @@ export function usePrQuoteTargets(args: {
   readonly owners: readonly PrOwnerRef[];
 }): PrQuoteTargetSelection {
   const chats = useEpicChatRecords();
-  const agents = useEpicTerminalAgentRecords();
   const storedTargetId = usePrDetailTargetId(args.viewKey);
   const setTargetId = usePrDetailViewStore((state) => state.setTargetId);
 
   const targets = useMemo<readonly PrQuoteTarget[]>(() => {
-    const entries: PrQuoteTarget[] = [
-      ...chats.map((chat) => ({
-        id: chat.id,
-        kind: "chat" as const,
-        title: displayTitle(chat.title, "chat"),
-        updatedAt: chat.updatedAt,
-      })),
-      ...agents.map((agent) => ({
-        id: agent.id,
-        kind: "terminal-agent" as const,
-        title: displayTitle(agent.title, "terminal-agent"),
-        updatedAt: agent.updatedAt,
-      })),
-    ];
+    const entries: PrQuoteTarget[] = chats.map((chat) => ({
+      id: chat.id,
+      title: displayTitle(chat.title, "chat"),
+      updatedAt: chat.updatedAt,
+    }));
     return entries.sort((left, right) => right.updatedAt - left.updatedAt);
-  }, [chats, agents]);
+  }, [chats]);
 
   const target = useMemo<PrQuoteTarget | null>(() => {
     if (storedTargetId !== null) {

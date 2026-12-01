@@ -1,5 +1,5 @@
 import { type ReactNode } from "react";
-import { ChevronDown, MessagesSquare, Terminal } from "lucide-react";
+import { ChevronDown, MessagesSquare } from "lucide-react";
 import type { PrQuoteTarget } from "@/lib/pr/pr-quote";
 import {
   DropdownMenu,
@@ -7,7 +7,6 @@ import {
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
@@ -15,7 +14,7 @@ import { useRelativeTimestamp } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 
 /**
- * Picks which chat or terminal agent this tile's `⌁` affordances send to.
+ * Picks which chat this tile's `⌁` affordances send to.
  *
  * Deliberately the same anatomy as `OpenInEditorButton`: a surface showing the
  * current pick, a chevron opening the list, and the choice becoming the new
@@ -33,11 +32,6 @@ export function PrQuoteTargetPicker(props: {
   readonly onSelectTarget: (target: PrQuoteTarget) => void;
   readonly variant: "card" | "compact";
 }): ReactNode {
-  const chats = props.targets.filter((entry) => entry.kind === "chat");
-  const agents = props.targets.filter(
-    (entry) => entry.kind === "terminal-agent",
-  );
-
   if (props.targets.length === 0) {
     return (
       <p className="text-ui-xs text-muted-foreground/70">
@@ -81,19 +75,8 @@ export function PrQuoteTargetPicker(props: {
             if (picked !== undefined) props.onSelectTarget(picked);
           }}
         >
-          {chats.length > 0 ? (
-            <DropdownMenuLabel>Chats in this epic</DropdownMenuLabel>
-          ) : null}
-          {chats.map((entry) => (
-            <PrQuoteTargetItem key={entry.id} entry={entry} />
-          ))}
-          {agents.length > 0 ? (
-            <>
-              {chats.length > 0 ? <DropdownMenuSeparator /> : null}
-              <DropdownMenuLabel>Terminal agents</DropdownMenuLabel>
-            </>
-          ) : null}
-          {agents.map((entry) => (
+          <DropdownMenuLabel>Chats in this epic</DropdownMenuLabel>
+          {props.targets.map((entry) => (
             <PrQuoteTargetItem key={entry.id} entry={entry} />
           ))}
         </DropdownMenuRadioGroup>
@@ -106,13 +89,15 @@ function PrQuoteTargetItem(props: {
   readonly entry: PrQuoteTarget;
 }): ReactNode {
   const relative = useRelativeTimestamp(props.entry.updatedAt);
-  const Icon = props.entry.kind === "chat" ? MessagesSquare : Terminal;
   return (
     <DropdownMenuRadioItem
       data-testid="pr-quote-target-item"
       value={props.entry.id}
     >
-      <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+      <MessagesSquare
+        className="size-3.5 shrink-0 text-muted-foreground"
+        aria-hidden
+      />
       <span className="min-w-0 flex-1 truncate">{props.entry.title}</span>
       <span className="shrink-0 text-ui-xs text-muted-foreground/70">
         {relative}

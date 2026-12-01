@@ -83,15 +83,12 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   useEpicArtifact: (id: string) => ({ id }),
   useEpicTitle: () => "Epic 1",
   useEpicChatRecordListAuthoritative: () => true,
-  useEpicTuiAgentRecordListAuthoritative: () => true,
   useEpicChatRetraction: () => null,
-  useEpicTuiAgentRetraction: () => null,
   useEpicTabDisplayTitle: (node: { readonly name: string }) => node.name,
   useEpicLiveArtifactTitleGenerating: () => false,
   useEpicPermissionRole: () => "owner",
   useEpicSnapshotLoaded: () => epicSession.value.snapshotLoaded,
   useEpicHostTransportStatus: () => epicSession.value.transportStatus,
-  useMaybeEpicTuiAgentHarnessId: () => null,
 }));
 
 // The real tile bodies pull the full chat/host machinery; the single-tile view

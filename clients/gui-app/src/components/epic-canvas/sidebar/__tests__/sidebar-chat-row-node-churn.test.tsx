@@ -223,7 +223,6 @@ function seedDoc(updatedAtById: ReadonlyMap<string, number>): Uint8Array {
   }
   epic.set("title", "Chat row node churn");
   epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("tuiAgents", new Y.Map<unknown>());
   epic.set("chats", chats);
   return Y.encodeStateAsUpdate(donor);
 }

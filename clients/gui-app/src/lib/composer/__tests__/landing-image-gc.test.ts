@@ -126,7 +126,6 @@ function makeDraft(
     selection: null,
     lastTouchedAt: input.lastTouchedAt,
     settings: null,
-    composerMode: "chat",
     workspace: m.draft.emptyLandingDraftWorkspaceSnapshot(),
     ...m.draft.freshLandingMirrorState(),
   };

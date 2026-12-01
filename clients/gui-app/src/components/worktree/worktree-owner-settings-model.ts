@@ -4,7 +4,6 @@ import {
 } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
-import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-schemas";
 import {
   advertisedServiceTierOption,
   findReasoningLabel,
@@ -21,12 +20,9 @@ import {
 import type { GuiHarnessCatalogEntry } from "@/hooks/harnesses/use-gui-harness-catalog";
 
 /**
- * The resolved run-settings header shown atop the chat/terminal-agent hover
- * card. Every field is already display-ready: labels are resolved against the
- * live GUI harness catalog with a raw-slug fallback, so the view never needs
- * the catalog again. Chat-only permission/service-tier fields remain absent
- * for terminal agents; their persisted reasoning, profile, and agent mode fill
- * the equivalent identity slots instead.
+ * The resolved run-settings header shown atop the chat hover card. Every field
+ * is already display-ready: labels are resolved against the live GUI harness
+ * catalog with a raw-slug fallback, so the view never needs the catalog again.
  */
 export interface OwnerSettingsHeaderView {
   readonly harnessId: ProviderId;
@@ -46,22 +42,12 @@ export interface OwnerSettingsHeaderView {
    *  truth for that pair (`landing-options`). Resolving only the label here is
    *  what let this surface drift into hardcoding one padlock for all three
    *  modes. */
-  readonly permissionMode: PermissionMode | null;
+  readonly permissionMode: PermissionMode;
 }
 
 export interface OwnerSettingsHeaderInput {
-  readonly ownerKind: WorktreeBindingOwnerKind;
-  /** GUI chat's persisted run settings (`null` for terminal agents and for
-   *  legacy chats that predate the settings field). */
-  readonly chatSettings: ChatRunSettings | null;
-  /** Terminal agent's harness id (`null` for GUI chats). */
-  readonly tuiHarnessId: ProviderId | null;
-  /** Terminal agent's selected model slug, if any (`null` for GUI chats). */
-  readonly tuiModel: string | null;
-  /** Terminal agent's persisted reasoning effort (`null` for GUI chats). */
-  readonly tuiReasoningEffort: string | null;
-  /** Terminal agent's persisted provider profile (`null` means ambient). */
-  readonly tuiProfileId: string | null;
+  /** The chat's persisted run settings. */
+  readonly settings: ChatRunSettings;
   /** Live GUI harness catalog entries - the dynamic label source. Empty while
    *  the catalog is cold or the host is unreachable, which drives the
    *  raw-slug fallback. */
@@ -75,24 +61,12 @@ export interface OwnerSettingsHeaderInput {
 
 /**
  * Resolves the hover-card settings header from already-local data: the chat's
- * persisted `settings` (or the terminal agent's flat fields) plus the dynamic
- * harness catalog. Returns `null` when there is nothing to show (a chat with no
- * persisted settings, or a terminal agent with no harness).
+ * persisted `settings` plus the dynamic harness catalog.
  */
 export function deriveOwnerSettingsHeader(
   input: OwnerSettingsHeaderInput,
-): OwnerSettingsHeaderView | null {
-  if (input.ownerKind === "terminal-agent") {
-    return deriveTerminalAgentHeader(input);
-  }
-  return deriveChatHeader(input);
-}
-
-function deriveChatHeader(
-  input: OwnerSettingsHeaderInput,
-): OwnerSettingsHeaderView | null {
-  const settings = input.chatSettings;
-  if (settings === null) return null;
+): OwnerSettingsHeaderView {
+  const { settings } = input;
   const harnessId = settings.harnessId;
   const entry = findHarnessEntry(input.harnesses, harnessId);
   const model = findModel(entry, settings.model);
@@ -111,30 +85,6 @@ function deriveChatHeader(
       input.profiles,
     ),
     permissionMode: settings.permissionMode,
-  };
-}
-
-function deriveTerminalAgentHeader(
-  input: OwnerSettingsHeaderInput,
-): OwnerSettingsHeaderView | null {
-  const harnessId = input.tuiHarnessId;
-  if (harnessId === null) return null;
-  const entry = findHarnessEntry(input.harnesses, harnessId);
-  const model =
-    input.tuiModel === null ? null : findModel(entry, input.tuiModel);
-  return {
-    harnessId,
-    harnessName: entry?.label ?? harnessId,
-    modelLabel: model === null ? input.tuiModel : modelDisplayLabel(model),
-    reasoningLabel: resolveReasoningLabel(input.tuiReasoningEffort, model),
-    serviceTierLabel: null,
-    // Terminal `null` is the unbadged ambient identity. A tombstoned managed
-    // id also resolves to null below rather than leaking an opaque id.
-    profileAccentDot:
-      input.tuiProfileId === null
-        ? null
-        : resolveProfileAccentDot(input.tuiProfileId, input.profiles),
-    permissionMode: null,
   };
 }
 

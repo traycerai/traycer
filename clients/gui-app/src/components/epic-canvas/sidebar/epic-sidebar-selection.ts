@@ -249,16 +249,8 @@ export function useMaybeSidebarBulkSelection(): SidebarBulkSelectionValue | null
   return use(SidebarBulkSelectionContext);
 }
 
-/**
- * The node types the chats panel's tree is BUILT from. Terminal agents belong
- * to it even for a caller that only wants chats: a chat can be nested under
- * one, so dropping the agent from the walk takes its children with it.
- */
-export const CHATS_TREE_FILTER: SidebarTreeFilterFn = (type) =>
-  type === "chat" || type === "terminal-agent";
-
-/** Chats alone - the rows a message can actually be sent to. */
-const CHAT_NODE_FILTER: SidebarTreeFilterFn = (type) => type === "chat";
+/** The node types the chats panel's tree is BUILT from. */
+export const CHATS_TREE_FILTER: SidebarTreeFilterFn = (type) => type === "chat";
 
 /**
  * The top-level rows of one sidebar tree, in the panel's sort order.
@@ -430,7 +422,7 @@ export function revealArchiveHiddenIds(
 }
 
 /**
- * Intersects the origin filter's visible-id set with archive hiding, for the
+ * Intersects the panel filter's visible-id set with archive hiding, for the
  * consumers that walk tree DATA rather than the rendered tree (the collapsed
  * parent's status rollup, the bulk-selection id sweep, the send-to-chat
  * picker). Those must not surface a row the user cannot reach by expanding.
@@ -438,16 +430,16 @@ export function revealArchiveHiddenIds(
  * Deliberately NOT fed to `mergeForcedExpanded`: that force-expands every id in
  * a non-null set, so publishing an archive-derived set there would expand the
  * entire tree the moment anything was archived. Forced expansion stays keyed
- * off the origin filter alone.
+ * off the panel filter alone.
  */
 export function combineSidebarVisibleIds(
-  originVisibleIds: ReadonlySet<string> | null,
+  filterVisibleIds: ReadonlySet<string> | null,
   archiveHiddenIds: ReadonlySet<string>,
   tree: EpicTreeIndex,
 ): ReadonlySet<string> | null {
-  if (archiveHiddenIds.size === 0) return originVisibleIds;
+  if (archiveHiddenIds.size === 0) return filterVisibleIds;
   const source =
-    originVisibleIds === null ? Object.keys(tree.nodeById) : originVisibleIds;
+    filterVisibleIds === null ? Object.keys(tree.nodeById) : filterVisibleIds;
   const combined = new Set<string>();
   for (const id of source) {
     if (!archiveHiddenIds.has(id)) combined.add(id);
@@ -461,13 +453,6 @@ export function collectVisibleSidebarTreeIds(args: {
   readonly tree: EpicTreeIndex;
   /** Node types this tree is made of. Anything else prunes its whole subtree. */
   readonly treeFilter: SidebarTreeFilterFn;
-  /**
-   * Node types to EMIT. Narrower than `treeFilter` for a caller that needs a
-   * node's descendants but not the node itself - the send-to-chat picker walks
-   * THROUGH a terminal agent to reach the chats under it while offering only
-   * chats. Pass the same predicate as `treeFilter` to emit every row walked.
-   */
-  readonly emitFilter: SidebarTreeFilterFn;
   readonly visibleIds: ReadonlySet<string> | null;
   readonly comparator: NodeComparator | null;
   /**
@@ -484,7 +469,7 @@ export function collectVisibleSidebarTreeIds(args: {
     const node = args.tree.nodeById[nodeId];
     if (!args.treeFilter(node.type)) return;
     if (args.visibleIds !== null && !args.visibleIds.has(nodeId)) return;
-    if (args.emitFilter(node.type)) results.push(nodeId);
+    results.push(nodeId);
     if (!args.expandedIds.has(nodeId)) return;
     const childIds = args.tree.childrenByParent[nodeId] ?? EMPTY_TREE_IDS;
     const visibleChildIds = childIds.reduce<string[]>((ids, childId) => {
@@ -522,14 +507,9 @@ export function collectVisibleSidebarTreeIds(args: {
  *   - Expansion is a tree affordance and a flat list has nothing to expand, so
  *     the walk runs as if every parent were open and a nested chat keeps its
  *     place directly under its parent.
- *   - The panel's origin filter (GUI chats vs TUI agents) is a view the user
- *     put on that panel, not a statement about which chats exist. Narrowing
- *     the picker by it would hide send targets the user never meant to rule
- *     out.
- *
- * Terminal agents are walked through but never emitted: they have no composer,
- * so an agent is not somewhere a message can be sent - while the chats nested
- * UNDER one are, and are exactly what a chat-rooted walk would have missed.
+ *   - The panel's ownership filter is a view the user put on that panel, not a
+ *     statement about which chats exist. Narrowing the picker by it would hide
+ *     send targets the user never meant to rule out.
  *
  * Reads the tree through the PROVIDER-OPTIONAL selectors, so this resolves to
  * an empty order outside an open-epic session instead of throwing. The picker
@@ -563,7 +543,6 @@ export function useSidebarChatOrder(epicId: string): readonly string[] {
       expandedIds: new Set(Object.keys(tree.nodeById)),
       tree,
       treeFilter: CHATS_TREE_FILTER,
-      emitFilter: CHAT_NODE_FILTER,
       visibleIds: combineSidebarVisibleIds(null, archiveHiddenIds, tree),
       comparator,
       clock,

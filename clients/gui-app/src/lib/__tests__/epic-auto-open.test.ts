@@ -19,18 +19,6 @@ function record(over: Partial<AutoOpenRecord>): AutoOpenRecord {
 }
 
 describe("resolveAutoOpenTarget", () => {
-  it("focuses a terminal-agent (TUI agent) rather than an arbitrary chat", () => {
-    const records = [
-      record({ id: "chat-1", name: "Chat One", type: "chat" }),
-      record({ id: "tui-1", name: "Claude", type: "terminal-agent" }),
-    ];
-
-    const target = resolveAutoOpenTarget(records, "tui-1", null, NO_RECENCY);
-
-    expect(target?.id).toBe("tui-1");
-    expect(target?.type).toBe("terminal-agent");
-  });
-
   it("does not substitute another chat when an explicit focus target is gone", () => {
     const records = [record({ id: "chat-1", name: "Chat One", type: "chat" })];
 

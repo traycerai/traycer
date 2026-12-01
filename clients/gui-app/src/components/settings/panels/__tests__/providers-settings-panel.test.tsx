@@ -305,7 +305,6 @@ const providerMocks = vi.hoisted(() => {
     refreshProfileStatusMutate: vi.fn(() => Promise.resolve()),
     setApiKeyMutate: vi.fn(),
     clearApiKeyMutate: vi.fn(),
-    setTerminalAgentArgsMutate: vi.fn(),
     setEnvOverrideMutate: vi.fn(),
     setEnvOverrideVariables:
       vi.fn<(variables: SetEnvOverrideVariables) => void>(),
@@ -641,16 +640,6 @@ vi.mock("@/hooks/providers/use-providers-clear-api-key-mutation", () => ({
     isPending: false,
   }),
 }));
-
-vi.mock(
-  "@/hooks/providers/use-providers-set-terminal-agent-args-mutation",
-  () => ({
-    useProvidersSetTerminalAgentArgs: () => ({
-      mutate: providerMocks.setTerminalAgentArgsMutate,
-      isPending: false,
-    }),
-  }),
-);
 
 vi.mock("@/hooks/providers/use-providers-set-env-override-mutation", () => ({
   useProvidersSetEnvOverride: (
@@ -6255,93 +6244,6 @@ describe("<ProvidersSettingsPanel />", () => {
     ).toBeDefined();
 
     expect(screen.queryByRole("textbox", { name: "Search skills" })).toBeNull();
-  });
-
-  it("does not flush terminal-agent args on keystroke alone", () => {
-    providerMocks.listResult.data = {
-      providers: [
-        providerState({
-          providerId: "claude-code",
-          selected: { kind: "bundled" },
-          candidates: [],
-          envOverrides: [],
-          nativeCapabilities: FULL_TABS,
-        }),
-      ],
-    };
-    providerMocks.setTerminalAgentArgsMutate.mockClear();
-
-    render(
-      <TooltipProvider>
-        <ProvidersSettingsPanel />
-      </TooltipProvider>,
-    );
-
-    selectTab("CLI & Args");
-    const input = screen.getByPlaceholderText("--dangerously-skip-permissions");
-    fireEvent.change(input, { target: { value: "--foo" } });
-
-    expect(providerMocks.setTerminalAgentArgsMutate).not.toHaveBeenCalled();
-  });
-
-  it("saves terminal-agent args once across the post-save remount", () => {
-    // `TerminalAgentArgsSection` is keyed on `state.terminalAgentArgs`, so a
-    // successful save remounts it. That remount is the dangerous moment: any
-    // commit-on-unmount or commit-on-mount path would re-fire the mutation
-    // with the value it just saved. The `next === saved` guard in `commit()`
-    // plus having no unmount cleanup is what keeps it at exactly one call.
-    const args = "--foo";
-    providerMocks.listResult.data = {
-      providers: [
-        providerState({
-          providerId: "claude-code",
-          selected: { kind: "bundled" },
-          candidates: [],
-          envOverrides: [],
-          nativeCapabilities: FULL_TABS,
-        }),
-      ],
-    };
-    providerMocks.setTerminalAgentArgsMutate.mockClear();
-
-    const view = render(
-      <TooltipProvider>
-        <ProvidersSettingsPanel />
-      </TooltipProvider>,
-    );
-
-    selectTab("CLI & Args");
-    const input = screen.getByPlaceholderText("--dangerously-skip-permissions");
-    fireEvent.change(input, { target: { value: args } });
-    fireEvent.blur(input);
-
-    expect(providerMocks.setTerminalAgentArgsMutate).toHaveBeenCalledTimes(1);
-    expect(providerMocks.setTerminalAgentArgsMutate).toHaveBeenCalledWith({
-      providerId: "claude-code",
-      terminalAgentArgs: args,
-    });
-
-    // The host now reports the saved value: the key changes and the section
-    // remounts with `saved === draft`.
-    providerMocks.listResult.data = {
-      providers: [
-        providerState({
-          providerId: "claude-code",
-          selected: { kind: "bundled" },
-          candidates: [],
-          envOverrides: [],
-          nativeCapabilities: FULL_TABS,
-          terminalAgentArgs: args,
-        }),
-      ],
-    };
-    view.rerender(
-      <TooltipProvider>
-        <ProvidersSettingsPanel />
-      </TooltipProvider>,
-    );
-
-    expect(providerMocks.setTerminalAgentArgsMutate).toHaveBeenCalledTimes(1);
   });
 
   it("does not render profile management when the host reports no profiles", () => {

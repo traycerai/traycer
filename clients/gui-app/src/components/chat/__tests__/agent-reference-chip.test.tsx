@@ -19,7 +19,17 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
 }));
 
 vi.mock("@/hooks/epic/use-epic-agent-open-ref", () => ({
-  useEpicAgentOpenRef: () => () => openRef.value,
+  useEpicAgentOpenRef:
+    (input: { readonly nodeId: string; readonly name: string }) => () =>
+      input.nodeId === openRef.value.id
+        ? openRef.value
+        : {
+            id: input.nodeId,
+            instanceId: "inst-legacy",
+            type: "chat",
+            name: input.name,
+            hostId: "host-1",
+          },
 }));
 
 vi.mock("@/components/ui/tooltip-wrapper", () => ({
@@ -29,15 +39,17 @@ vi.mock("@/components/ui/tooltip-wrapper", () => ({
 vi.mock("@/lib/epic-selectors", () => ({
   useEpicArtifactRecords: () => [
     { id: "agent-1", type: "chat", name: "Planner" },
+    { id: "tui-9", type: "chat", name: "Reviewer" },
   ],
   useEpicAgentRoleClaimsByAgentId: () => ({}),
   useOpenEpicId: () => "epic-1",
   useEpicChatHarnessId: () => null,
-  useMaybeEpicTuiAgentHarnessId: () => null,
 }));
 
 import { AgentReferenceChip } from "@/components/chat/agent-reference-chip";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import { createLegacyMentionAttachment } from "@/lib/composer/mentions/legacy";
+import { mentionAttachmentFromAttrs } from "@/lib/composer/tiptap-json-content";
 
 afterEach(() => {
   cleanup();
@@ -98,6 +110,54 @@ describe("agent reference chip", () => {
     );
 
     expect(navigation.openTile.mock.calls[0]?.[0].modifiers?.middle).toBe(true);
+  });
+
+  it("opens the chat a terminal-agent token resolves to", () => {
+    const attachment = createLegacyMentionAttachment(
+      "terminal-agent:epic-1/tui-9",
+    );
+    if (!("chatId" in attachment) || attachment.chatId === null) {
+      throw new Error("expected a chat id");
+    }
+    renderChip({ agentId: attachment.chatId, display: "text" });
+
+    fireEvent.click(screen.getByRole("button"));
+
+    expect(navigation.openTile.mock.calls).toMatchObject([
+      [
+        {
+          node: { id: "tui-9", type: "chat" },
+          target: { epicId: "epic-1" },
+          gesture: "explicit",
+        },
+        "user",
+      ],
+    ]);
+  });
+
+  it("opens the chat a JSON terminal-agent mention resolves to", () => {
+    const attachment = mentionAttachmentFromAttrs({
+      contextType: "terminal-agent",
+      epicId: "epic-1",
+      id: "tui-9",
+    });
+    if (
+      attachment === null ||
+      !("chatId" in attachment) ||
+      attachment.chatId === null
+    ) {
+      throw new Error("expected a chat mention");
+    }
+    renderChip({ agentId: attachment.chatId, display: "text" });
+
+    fireEvent.click(screen.getByRole("button"));
+
+    expect(navigation.openTile.mock.calls).toMatchObject([
+      [
+        { node: { id: "tui-9", type: "chat" }, target: { epicId: "epic-1" } },
+        "user",
+      ],
+    ]);
   });
 
   it("leaves a right-click to the context menu", () => {

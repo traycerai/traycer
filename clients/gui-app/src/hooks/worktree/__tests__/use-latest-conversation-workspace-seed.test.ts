@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type {
-  ChatProjection,
-  TuiAgentProjection,
-} from "@/stores/epics/open-epic/types";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { latestCreatedConversationOwner } from "@/hooks/worktree/use-latest-conversation-workspace-seed";
 
 function chat(
@@ -29,86 +26,27 @@ function chat(
   };
 }
 
-function terminalAgent(
-  id: string,
-  createdAt: number,
-  updatedAt: number,
-): TuiAgentProjection {
-  return {
-    id,
-    // An ordinary registry-backed agent - this suite exercises workspace-seed
-    // ordering, not doc residency.
-    docResident: false,
-    origin: "registry",
-    harnessId: "claude",
-    title: id,
-    parentId: null,
-    createdAt,
-    updatedAt,
-    userId: null,
-    hostId: "host-1",
-    workspaceFolders: [],
-    workspaceMode: undefined,
-    model: null,
-    reasoningEffort: null,
-    agentMode: "regular",
-    profileId: null,
-    archivedAt: null,
-    harnessSessionId: null,
-    terminalAgentArgs: null,
-    terminalShellCommand: null,
-    terminalShellArgs: null,
-    sessionState: null,
-    lastExit: null,
-  };
-}
-
 describe("latestCreatedConversationOwner", () => {
-  it("returns null when the epic has no chats or terminal agents", () => {
+  it("returns null when the epic has no chats", () => {
     expect(
       latestCreatedConversationOwner({
         chats: { allIds: [], byId: {} },
-        tuiAgents: { allIds: [], byId: {} },
       }),
     ).toBeNull();
   });
 
-  it("selects the most recently created owner across chats and terminal agents", () => {
+  it("selects the most recently created chat", () => {
     const olderUpdatedChat = chat("older-updated-chat", 1, 99);
-    const newerTerminalAgent = terminalAgent("newer-terminal-agent", 2, 2);
-
-    expect(
-      latestCreatedConversationOwner({
-        chats: {
-          allIds: [olderUpdatedChat.id],
-          byId: { [olderUpdatedChat.id]: olderUpdatedChat },
-        },
-        tuiAgents: {
-          allIds: [newerTerminalAgent.id],
-          byId: { [newerTerminalAgent.id]: newerTerminalAgent },
-        },
-      }),
-    ).toEqual({
-      id: newerTerminalAgent.id,
-      ownerKind: "terminal-agent",
-      createdAt: newerTerminalAgent.createdAt,
-      hostId: newerTerminalAgent.hostId,
-    });
-  });
-
-  it("selects a newer chat when it is newer than terminal agents", () => {
-    const olderTerminalAgent = terminalAgent("older-terminal-agent", 1, 99);
     const newerChat = chat("newer-chat", 2, 2);
 
     expect(
       latestCreatedConversationOwner({
         chats: {
-          allIds: [newerChat.id],
-          byId: { [newerChat.id]: newerChat },
-        },
-        tuiAgents: {
-          allIds: [olderTerminalAgent.id],
-          byId: { [olderTerminalAgent.id]: olderTerminalAgent },
+          allIds: [olderUpdatedChat.id, newerChat.id],
+          byId: {
+            [olderUpdatedChat.id]: olderUpdatedChat,
+            [newerChat.id]: newerChat,
+          },
         },
       }),
     ).toEqual({
@@ -119,26 +57,25 @@ describe("latestCreatedConversationOwner", () => {
     });
   });
 
-  it("breaks equal createdAt ties deterministically by owner kind and id", () => {
-    const chatOwner = chat("same-time", 1, 1);
-    const terminalAgentOwner = terminalAgent("same-time", 1, 1);
+  it("breaks equal createdAt ties by the greater id", () => {
+    const earlierId = chat("a-chat", 1, 1);
+    const laterId = chat("b-chat", 1, 1);
 
     expect(
       latestCreatedConversationOwner({
         chats: {
-          allIds: [chatOwner.id],
-          byId: { [chatOwner.id]: chatOwner },
-        },
-        tuiAgents: {
-          allIds: [terminalAgentOwner.id],
-          byId: { [terminalAgentOwner.id]: terminalAgentOwner },
+          allIds: [earlierId.id, laterId.id],
+          byId: {
+            [earlierId.id]: earlierId,
+            [laterId.id]: laterId,
+          },
         },
       }),
     ).toEqual({
-      id: terminalAgentOwner.id,
-      ownerKind: "terminal-agent",
-      createdAt: terminalAgentOwner.createdAt,
-      hostId: terminalAgentOwner.hostId,
+      id: laterId.id,
+      ownerKind: "chat",
+      createdAt: laterId.createdAt,
+      hostId: laterId.hostId,
     });
   });
 });

@@ -13,7 +13,7 @@
  *   hold.
  * - HTML and canvas tabs have a separate three-tab LRU which stays mounted
  *   while the pane is hidden, preserving script state across editor switches.
- * - Terminal surfaces (`terminal` / `terminal-agent`) are PINNED: they are
+ * - Terminal surfaces (`terminal`) are PINNED: they are
  *   always mounted while their tab is open and never count against - nor can
  *   they be evicted by - the LRU. A PTY's scrollback cannot be rebuilt from
  *   props, so eviction would destroy state (the pre-LRU policy mounted all
@@ -83,7 +83,7 @@ export const MOUNTED_PANE_HTML_CAP = 3;
  * terminal keeps its box dimensions while concealed).
  */
 export function isPersistentTerminalSurface(tab: EpicCanvasTileRef): boolean {
-  return tab.type === "terminal" || tab.type === "terminal-agent";
+  return tab.type === "terminal";
 }
 
 /**

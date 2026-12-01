@@ -53,7 +53,6 @@ function catalog(models: ReadonlyArray<ModelOption>): ComposerToolbarCatalog {
     models,
     modelsLoaded: true,
     modelsFailed: false,
-    tuiOnly: false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
     keepsUnavailablePick: false,
@@ -79,7 +78,6 @@ function createStore(
       onSettingsChange === null
         ? null
         : (settings) => onSettingsChange(settings.model),
-    tuiOnly: false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
     hostId: null,

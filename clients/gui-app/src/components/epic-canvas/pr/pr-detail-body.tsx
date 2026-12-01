@@ -271,7 +271,7 @@ function PrDetailLoaded(props: {
           makeOpenableNodeRef({
             id: next.id,
             instanceId: uuidv4(),
-            type: next.kind === "chat" ? "chat" : "terminal-agent",
+            type: "chat",
             name: next.title,
             hostId,
           }),

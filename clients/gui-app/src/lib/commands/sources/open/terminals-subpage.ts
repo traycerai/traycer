@@ -477,10 +477,8 @@ export function useTerminalsOpenerItems(
   const sessionsData = terminals.data;
 
   return useMemo<ReadonlyArray<CommandItem>>(() => {
-    // `terminal.list` also returns `terminal-agent` backing PTYs; those belong
-    // to the "TUI agents" category, so filter to raw terminals only (shared
-    // predicate with the sidebar) - otherwise an agent double-lists here as a
-    // plain terminal and, worse, opens as a raw terminal tile on its PTY.
+    // Raw terminals only, by the predicate the sidebar shares: a session that
+    // backs an agent must not list or open as a plain terminal tile.
     const sessions = (sessionsData?.sessions ?? []).filter((session) =>
       isVisibleEpicTerminalSession(session, scope.epicId),
     );
