@@ -877,6 +877,16 @@ export function desktopPreferencesBridged(): boolean {
   return desktopBridge !== null;
 }
 
+/** Copy legacy fields under the current installed admission and return the durable record. */
+export function importAccountPreferenceFields(
+  key: string,
+  edit: PreferenceEdit,
+): Promise<PreferenceRecord | null> {
+  return (
+    desktopPreferences?.importAccountFields(key, edit) ?? Promise.resolve(null)
+  );
+}
+
 /** Whether main owns the saved account records, including during memory fallback. */
 export function accountPreferencesServedByMainProcess(): boolean {
   return accountBackend.servedByMainProcess;
@@ -1071,7 +1081,7 @@ class DesktopPreferences implements PreferenceBackend {
       edit === undefined
         ? value
         : serialize(applyPreferenceEdit(asObject(parseCopy(copy)), edit));
-    this.send(key, copy, (requestId) =>
+    void this.send(key, copy, (requestId) =>
       this.bridge
         .setItem({
           requestId,
@@ -1097,7 +1107,7 @@ class DesktopPreferences implements PreferenceBackend {
     removeFromLocalStorage(key);
     const copy = this.copyOf(key);
     copy.value = null;
-    this.send(key, copy, (requestId) =>
+    void this.send(key, copy, (requestId) =>
       this.bridge
         .removeItem({ requestId, id: deviceId(key) })
         .then((result) => result.record),
@@ -1113,7 +1123,7 @@ class DesktopPreferences implements PreferenceBackend {
     const copy = this.copyOf(mark.key);
     const next = withSeenMark(parseCopy(copy), mark);
     if (next !== null) copy.value = serialize(next);
-    this.send(mark.key, copy, (requestId) =>
+    void this.send(mark.key, copy, (requestId) =>
       this.bridge
         .markSeen({
           requestId,
@@ -1137,7 +1147,7 @@ class DesktopPreferences implements PreferenceBackend {
     const next = withClearTime(parseCopy(copy), time);
     if (next === null) return;
     copy.value = serialize(next);
-    this.send(time.key, copy, (requestId) =>
+    void this.send(time.key, copy, (requestId) =>
       this.bridge
         .setClearTime({
           requestId,
@@ -1618,7 +1628,7 @@ class DesktopPreferences implements PreferenceBackend {
       this.holdAccountEdit(() => this.setAccountItem(name, value, edit));
       return;
     }
-    this.send(name.name, copy, (requestId) =>
+    void this.send(name.name, copy, (requestId) =>
       this.bridge
         .setItem({
           requestId,
@@ -1626,6 +1636,29 @@ class DesktopPreferences implements PreferenceBackend {
           admissionId,
           value: parsed,
           ...(edit === undefined ? {} : { edit }),
+          clearRevision: this.writeClearRevision(),
+        })
+        .then((result) => result.record),
+    );
+  }
+
+  importAccountFields(
+    key: string,
+    edit: PreferenceEdit,
+  ): Promise<PreferenceRecord | null> {
+    const accountId = this.installedAccount();
+    if (accountId === null) return Promise.resolve(null);
+    const name = accountNameOf(key, accountId);
+    const admissionId = this.writableUnder(name);
+    if (admissionId === null) return Promise.resolve(null);
+    return this.send(name.name, this.copyOf(name.name), (requestId) =>
+      this.bridge
+        .setItem({
+          requestId,
+          id: accountIdOf(name),
+          admissionId,
+          value: { version: edit.version, state: {} },
+          edit,
           clearRevision: this.writeClearRevision(),
         })
         .then((result) => result.record),
@@ -1648,7 +1681,7 @@ class DesktopPreferences implements PreferenceBackend {
     } else {
       copy = newCopy(null, 0);
     }
-    this.send(name.name, copy, (requestId) =>
+    void this.send(name.name, copy, (requestId) =>
       this.bridge
         .removeItem({
           requestId,
@@ -1673,7 +1706,7 @@ class DesktopPreferences implements PreferenceBackend {
       this.holdAccountEdit(() => this.setAccountPins(name, pins));
       return;
     }
-    this.send(name.name, copy, (requestId) =>
+    void this.send(name.name, copy, (requestId) =>
       this.bridge
         .setPins({
           requestId,
@@ -1712,12 +1745,13 @@ class DesktopPreferences implements PreferenceBackend {
     key: string,
     copy: PreferenceCopy,
     call: (requestId: string) => Promise<PreferenceRecord>,
-  ): void {
+  ): Promise<PreferenceRecord | null> {
     const requestId = newRequestId();
     copy.inFlight.add(requestId);
-    call(requestId).then(
+    return call(requestId).then(
       (record) => {
         this.settle(key, copy, requestId, record);
+        return record;
       },
       (error: unknown) => {
         // Account IPC errors can include the record's full identity.
@@ -1726,6 +1760,7 @@ class DesktopPreferences implements PreferenceBackend {
           DEVICE_KEYS.has(key) ? { key, error } : { key: storeLabel(key) },
         );
         this.settle(key, copy, requestId, null);
+        return null;
       },
     );
   }

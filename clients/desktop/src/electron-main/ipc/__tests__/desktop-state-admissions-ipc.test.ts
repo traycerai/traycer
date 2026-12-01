@@ -660,6 +660,27 @@ describe("desktop state admissions", () => {
 });
 
 describe("desktop state account ipc", () => {
+  it("confirms imported fields on disk and preserves an existing field on replay", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      const { bridge, session, accounts, directory } = harness;
+      session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "import-draft-pick");
+      for (const label of ["legacy", "replayed"]) {
+        await invoke(bridge, RunnerHostInvoke.desktopStateSetItem, CONTENTS_1, {
+          requestId: label,
+          admissionId: accounts.current().admissionId,
+          id: { key: RUN_KEY, accountId: ACCOUNT_A },
+          value: { version: 1, state: {} },
+          edit: {
+            version: 1,
+            fields: [{ kind: "set-if-missing", path: ["label"], value: label }],
+          },
+        });
+        expect(await reopenedLabel(directory, ACCOUNT_A)).toBe("legacy");
+      }
+    });
+  });
+
   it.each(["canonical", "email", "departed"] as const)(
     "checks admission when replaying a held account scan (%s)",
     async (source) => {

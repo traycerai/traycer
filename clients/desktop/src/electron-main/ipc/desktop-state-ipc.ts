@@ -110,7 +110,7 @@ const writeSchema = z.strictObject({
             path: z.array(z.string()).min(1).max(32),
           }),
           z.strictObject({
-            kind: z.literal("set"),
+            kind: z.enum(["set", "set-if-missing"]),
             path: z.array(z.string()).min(1).max(32),
             value: z.unknown(),
           }),

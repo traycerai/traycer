@@ -196,15 +196,20 @@ export function resetLandingDraftRetirementsForTests(): void {
   volatileRetirements.clear();
 }
 
-// The logical key survives a physical fork or Undo, so only a permanent
-// deletion expires its settings. Leave a receipt for accounts that are
-// currently unbound; their records can be pruned when they next load.
+// A host delete can lead or follow a replacement from another session.
+// Keep unresolved host deletes for one day. A known successor protects the
+// logical key even after that window, until its own row is deleted.
+const DRAFT_RETENTION_MS = 24 * 60 * 60 * 1000;
 const runSettingsPrefix = `${persistKey(STORE_KEYS.landingDraftRunSettingsRetirement)}:`;
-const volatileRunSettingsRetirements = new Map<string, number>();
-// Fallback if the renderer exits while it still owns an Undo toast.
-const ABANDONED_UNDO_MS = 24 * 60 * 60 * 1000;
+const runSettingsLifetimeSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("live"), draftIds: z.array(z.string()) }),
+  z.object({ kind: z.literal("host-delete"), expiresAt: z.number() }),
+  z.object({ kind: z.literal("local-delete"), expiresAt: z.number() }),
+]);
+type RunSettingsLifetime = z.infer<typeof runSettingsLifetimeSchema>;
+const volatileRunSettingsLifetimes = new Map<string, RunSettingsLifetime>();
 
-function runSettingsRetirementKey(key: string): string {
+function runSettingsStorageKey(key: string): string {
   return `${runSettingsPrefix}${encodeURIComponent(key)}`;
 }
 
@@ -214,52 +219,108 @@ export function isLandingDraftRunSettingsRetirementKey(
   return key?.startsWith(runSettingsPrefix) === true;
 }
 
-function runSettingsRetireAt(key: string): number | null {
-  const fallback = volatileRunSettingsRetirements.get(key);
+function readRunSettingsLifetime(key: string): RunSettingsLifetime | undefined {
+  const fallback = volatileRunSettingsLifetimes.get(key);
   if (fallback !== undefined) return fallback;
   try {
-    const value = window.localStorage.getItem(runSettingsRetirementKey(key));
-    if (value === null) return null;
-    const timestamp = Number(value);
-    return Number.isFinite(timestamp) ? timestamp : null;
+    const value = window.localStorage.getItem(runSettingsStorageKey(key));
+    if (value === null) return undefined;
+    const parsed: unknown = JSON.parse(value);
+    if (typeof parsed === "number" && Number.isFinite(parsed))
+      return { kind: "local-delete", expiresAt: parsed };
+    const result = runSettingsLifetimeSchema.safeParse(parsed);
+    return result.success ? result.data : undefined;
   } catch {
-    return null;
+    return undefined;
   }
 }
 
-function writeRunSettingsRetirement(
+function writeRunSettingsLifetime(
   key: string,
-  timestamp: number | null,
+  lifetime: RunSettingsLifetime | undefined,
 ): void {
   try {
-    const storageKey = runSettingsRetirementKey(key);
-    if (timestamp === null) window.localStorage.removeItem(storageKey);
-    else window.localStorage.setItem(storageKey, String(timestamp));
-    volatileRunSettingsRetirements.delete(key);
+    const storageKey = runSettingsStorageKey(key);
+    if (lifetime === undefined) window.localStorage.removeItem(storageKey);
+    else window.localStorage.setItem(storageKey, JSON.stringify(lifetime));
+    volatileRunSettingsLifetimes.delete(key);
   } catch {
-    if (timestamp === null) volatileRunSettingsRetirements.delete(key);
-    else volatileRunSettingsRetirements.set(key, timestamp);
+    if (lifetime === undefined) volatileRunSettingsLifetimes.delete(key);
+    else volatileRunSettingsLifetimes.set(key, lifetime);
   }
 }
 
 export function landingDraftRunSettingsAreRetired(key: string): boolean {
-  const retireAt = runSettingsRetireAt(key);
-  return retireAt !== null && retireAt <= Date.now();
+  const lifetime = readRunSettingsLifetime(key);
+  return (
+    lifetime !== undefined &&
+    lifetime.kind !== "live" &&
+    lifetime.expiresAt <= Date.now()
+  );
 }
 
-export function retireLandingDraftRunSettings(key: string): void {
-  if (runSettingsRetireAt(key) === null) writeRunSettingsRetirement(key, 0);
+export function rememberLandingDraftRunSettingsSuccessor(
+  key: string,
+  previousId: string,
+  nextId: string,
+): void {
+  const lifetime = readRunSettingsLifetime(key);
+  if (lifetime?.kind === "local-delete") return;
+  const others = lifetime?.kind === "live" ? lifetime.draftIds : [];
+  if (others.includes(nextId) && !others.includes(previousId)) return;
+  const draftIds = Array.from(
+    new Set([...others.filter((id) => id !== previousId), nextId]),
+  );
+  writeRunSettingsLifetime(key, { kind: "live", draftIds });
 }
 
-export function deferLandingDraftRunSettingsRetirement(key: string): {
-  readonly restore: () => void;
+export function retireLandingDraftRunSettings(
+  key: string,
+  draftId: string,
+  cause: "local-delete" | "host-delete",
+): void {
+  const lifetime = readRunSettingsLifetime(key);
+  if (lifetime?.kind === "local-delete") return;
+  if (lifetime?.kind === "host-delete" && cause === "host-delete") return;
+  if (lifetime?.kind === "live") {
+    if (!lifetime.draftIds.includes(draftId)) return;
+    const draftIds = lifetime.draftIds.filter((id) => id !== draftId);
+    if (draftIds.length > 0) {
+      writeRunSettingsLifetime(key, { kind: "live", draftIds });
+      return;
+    }
+  }
+  const expiresAt =
+    cause === "host-delete" ? Date.now() + DRAFT_RETENTION_MS : 0;
+  writeRunSettingsLifetime(key, { kind: cause, expiresAt });
+}
+
+export function deferLandingDraftRunSettingsRetirement(
+  key: string,
+  draftId: string,
+): {
+  readonly cancel: () => void;
+  readonly restore: (nextId: string) => void;
   readonly finish: () => void;
 } {
-  const retireAt = Date.now() + ABANDONED_UNDO_MS;
-  writeRunSettingsRetirement(key, retireAt);
-  const settle = (timestamp: number | null): void => {
-    if (runSettingsRetireAt(key) === retireAt)
-      writeRunSettingsRetirement(key, timestamp);
+  const previous = readRunSettingsLifetime(key);
+  const otherRows =
+    previous?.kind === "live" && previous.draftIds.some((id) => id !== draftId);
+  const expiresAt = Date.now() + DRAFT_RETENTION_MS;
+  if (!otherRows)
+    writeRunSettingsLifetime(key, { kind: "local-delete", expiresAt });
+  const settle = (latest: RunSettingsLifetime | undefined): void => {
+    const lifetime = readRunSettingsLifetime(key);
+    if (lifetime?.kind === "local-delete" && lifetime.expiresAt === expiresAt)
+      writeRunSettingsLifetime(key, latest);
   };
-  return { restore: () => settle(null), finish: () => settle(0) };
+  return {
+    cancel: () => settle(previous),
+    restore: (nextId) => {
+      if (otherRows)
+        rememberLandingDraftRunSettingsSuccessor(key, draftId, nextId);
+      else settle({ kind: "live", draftIds: [nextId] });
+    },
+    finish: () => settle({ kind: "local-delete", expiresAt: 0 }),
+  };
 }

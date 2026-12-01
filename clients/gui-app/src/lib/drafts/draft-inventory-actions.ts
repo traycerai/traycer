@@ -246,20 +246,24 @@ function deleteLandingDraftWithUndo(
     ? (draft.runSettingsKey ?? draft.id)
     : undefined;
   const retirement =
-    key === undefined ? undefined : deferLandingDraftRunSettingsRetirement(key);
+    key === undefined
+      ? undefined
+      : deferLandingDraftRunSettingsRetirement(key, draft.id);
   try {
     remove();
   } catch (error) {
-    retirement?.restore();
+    retirement?.cancel();
     throw error;
   }
   let undoAvailable = true;
   return {
     deleted: true,
     undo: () => {
-      if (!undoAvailable || !restoreLandingDraft(draft, key)) return false;
+      if (!undoAvailable) return false;
+      const restoredId = restoreLandingDraft(draft, key);
+      if (restoredId === null) return false;
       undoAvailable = false;
-      retirement?.restore();
+      retirement?.restore(restoredId);
       return true;
     },
     ...(retirement === undefined
@@ -283,10 +287,16 @@ function deleteLandingDraftWithUndo(
 function restoreLandingDraft(
   draft: LandingDraftTab,
   runSettingsKey: string | undefined,
-): boolean {
+): string | null {
   const id = mintDraftId();
-  return useLandingDraftStore.getState().installLandingDraft({
+  const restored = useLandingDraftStore.getState().installLandingDraft({
     ...(runSettingsKey === undefined ? {} : { runSettingsKey }),
+    ...(draft.legacyRunSelection === undefined
+      ? {}
+      : { legacyRunSelection: draft.legacyRunSelection }),
+    ...(draft.workspaceSeedPending === undefined
+      ? {}
+      : { workspaceSeedPending: draft.workspaceSeedPending }),
     id,
     content: draft.content,
     selection: draft.selection,
@@ -302,6 +312,7 @@ function restoreLandingDraft(
     // The deleted row is gone: memory is the last copy of it.
     durability: "in-memory",
   });
+  return restored ? id : null;
 }
 
 /**

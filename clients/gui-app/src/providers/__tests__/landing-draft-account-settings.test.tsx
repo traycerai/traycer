@@ -1,13 +1,28 @@
+import { join } from "node:path";
+import { DesktopStateStore } from "../../../../desktop/src/electron-main/windows/desktop-state-store";
+import { PerWindowState } from "../../../../desktop/src/electron-main/windows/per-window-state";
+import { createDebouncedDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import {
   type DraftRowDeleteOutcome,
   deleteLandingDraftRow,
 } from "@/lib/drafts/draft-inventory-actions";
+import {
+  acquireDraftMirrorSession,
+  releaseDraftMirrorSession,
+} from "@/lib/drafts/draft-mirror-coordinator";
+import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
+import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
+import type { DraftDocument } from "@traycer/protocol/host";
+import type { DraftsListResponse } from "@traycer/protocol/host/drafts/schemas";
 import { forkLandingDraftInPlace } from "@/lib/drafts/landing-draft-fork";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { landingComposerSettingsSeedForDraft } from "@/components/home/composer/landing-composer-settings-seed";
-import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import {
+  DesktopStateTestMain,
+  freshAccountRecords,
+} from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import {
   bindAccountPreferences,
   installedAccountPreferences,
@@ -17,6 +32,8 @@ import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
+  applyLandingDraftDesktopProjection,
+  setLandingDraftDesktopProjectionBridge,
   type LandingDraftTab,
   useLandingDraftRunSelection,
   useLandingDraftShell,
@@ -110,7 +127,65 @@ function withText(): string {
   return draftId;
 }
 
+function hostDraft(draftId: string, supersedes: string | null): DraftDocument {
+  return {
+    kind: "landing",
+    draftId,
+    supersedes,
+    ownerHostId: HOST,
+    origin: "replica",
+    adoption: { state: "adopted", hostId: HOST },
+    target: { epicId: null, chatId: null, blockId: null },
+    revision: 1,
+    lastTouchedAt: 1,
+    workspace: null,
+    publication: {
+      status: "unpublished",
+      lastPublishedAt: null,
+      publishedRevision: null,
+      halted: null,
+    },
+    portable: {
+      content: {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "mirrored" }] },
+        ],
+      },
+      selection: null,
+      runSettings: null,
+      composerMode: "chat",
+      blobHashes: [],
+      closed: false,
+    },
+  };
+}
+
+function mirrorHostListing(drafts: DraftDocument[], removed: string[]): void {
+  releaseDraftMirrorSession(HOST);
+  const listing: DraftsListResponse = {
+    drafts,
+    tombstones: removed.map((draftId) => ({ draftId, revision: 2 })),
+    snapshotSeq: 2,
+    scopeId: null,
+  };
+  acquireDraftMirrorSession({
+    hostId: HOST,
+    client: withDraftTestRequestMethods({
+      request: (method: string) => {
+        if (method === "drafts.list") return Promise.resolve(listing);
+        throw new Error(`Unexpected request ${method}`);
+      },
+    }) as never,
+    streamClient: fakeDraftStreamClient(),
+    timing: undefined,
+  });
+}
+
 afterEach(() => {
+  releaseDraftMirrorSession(HOST);
+  setLandingDraftDesktopProjectionBridge(null);
+  vi.restoreAllMocks();
   cleanup();
   bindAccountPreferences(null);
   useAuthStore.setState({
@@ -277,6 +352,189 @@ describe("landing draft settings", () => {
       await switchAccount(main, ALICE);
       expect(screen.getByText("alice-draft-model medium")).toBeTruthy();
     } finally {
+      cleanup();
+      bindAccountPreferences(null);
+      await main.close();
+    }
+  });
+
+  it("keeps the upgraded old desktop draft pick visible after reopening the saved window", async () => {
+    const main = await DesktopStateTestMain.create();
+    const filePath = join(main.directory, "desktop-windows.json");
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const draftId = "old-draft";
+    const previouslyImported = "already-imported";
+    const disk = new DesktopStateStore({ filePath, logger });
+    await disk.load();
+    const windows = new PerWindowState(disk);
+    const projection = createDebouncedDesktopPerWindowProjectionBridge(
+      { update: (patch) => windows.update("window-1", patch) },
+      100,
+    );
+    try {
+      await main.writeRecord(BOB, "traycer-gui-app:composer-run-settings", {
+        version: 2,
+        state: {
+          landingRunSettingsByDraftId: {
+            [previouslyImported]: {
+              settings: { ...ALICE_DRAFT },
+              followsDefault: false,
+            },
+          },
+        },
+      });
+      await windows.update("window-1", {
+        activeLandingDraftId: draftId,
+        landingDrafts: [draftId, previouslyImported].map((id) => ({
+          id,
+          content: {
+            type: "doc",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "my prompt" }],
+              },
+            ],
+          },
+          settings: { ...TERRA },
+          selection: null,
+          workspace: null,
+          composerMode: "chat",
+          lastTouchedAt: 1,
+          closed: false,
+        })),
+      });
+      await openDesktopPreferences(main.bridge);
+      setLandingDraftDesktopProjectionBridge(projection);
+      act(() => applyLandingDraftDesktopProjection(windows.get("window-1")));
+      useLandingDraftStore
+        .getState()
+        .setDraftSelection(draftId, { from: 1, to: 1 });
+      await projection.flush();
+      expect(windows.get("window-1").landingDrafts[0].settings).toMatchObject({
+        model: TERRA.model,
+      });
+      render(
+        <AccountPreferencesGate>
+          <LandingRunSelection draftId={draftId} />
+          <LandingRunSelection draftId={previouslyImported} />
+        </AccountPreferencesGate>,
+      );
+      await switchAccount(main, BOB);
+      expect(await screen.findByText("terra low")).toBeTruthy();
+      await waitFor(async () => {
+        await projection.flush();
+        expect(
+          windows.get("window-1").landingDrafts.map((row) => row.settings),
+        ).toEqual([null, null]);
+      });
+      const durable = await freshAccountRecords(main, BOB);
+      expect(
+        durable?.records["traycer-gui-app:composer-run-settings"]?.value,
+      ).toMatchObject({
+        state: {
+          landingRunSettingsByDraftId: {
+            [draftId]: { settings: TERRA },
+            [previouslyImported]: { settings: ALICE_DRAFT },
+          },
+        },
+      });
+      setLandingDraftDesktopProjectionBridge(null);
+      cleanup();
+      bindAccountPreferences(null);
+      useLandingDraftStore.setState(useLandingDraftStore.getInitialState());
+      useComposerRunSettingsStore.getState().resetForTests();
+      const restarted = new DesktopStateStore({ filePath, logger });
+      await restarted.load();
+      applyLandingDraftDesktopProjection(
+        new PerWindowState(restarted).get("window-1"),
+      );
+      render(
+        <AccountPreferencesGate>
+          <LandingRunSelection draftId={draftId} />
+          <LandingRunSelection draftId={previouslyImported} />
+        </AccountPreferencesGate>,
+      );
+      await switchAccount(main, BOB);
+      expect(await screen.findByText("terra low")).toBeTruthy();
+      expect(screen.getByText("terra low").dataset.followsDefault).toBe(
+        "false",
+      );
+      expect(screen.getByText("alice-draft-model medium")).toBeTruthy();
+    } finally {
+      setLandingDraftDesktopProjectionBridge(null);
+      projection.dispose();
+      cleanup();
+      bindAccountPreferences(null);
+      await main.close();
+    }
+  });
+
+  it("prunes a host deletion after the successor window while keeping both successor orderings", async () => {
+    const main = await DesktopStateTestMain.create();
+    try {
+      await openDesktopPreferences(main.bridge);
+      const originals = ["removed", "late-replacement", "early-replacement"];
+      const late = hostDraft("late-successor", originals[1]);
+      const early = hostDraft("early-successor", originals[2]);
+      render(
+        <AccountPreferencesGate>
+          <LandingRunSelection draftId={early.draftId} />
+          <LandingRunSelection draftId={late.draftId} />
+        </AccountPreferencesGate>,
+      );
+      await switchAccount(main, ALICE);
+      const first = originals.map((id) => hostDraft(id, null));
+      act(() => mirrorHostListing(first, []));
+      await waitFor(() =>
+        expect(useLandingDraftStore.getState().drafts).toHaveLength(3),
+      );
+      act(() => {
+        const store = useLandingDraftStore.getState();
+        store.setDraftSettings(originals[0], SETTINGS);
+        store.setDraftSettings(originals[1], ALICE_DRAFT);
+        store.setDraftSettings(originals[2], TERRA);
+      });
+      await main.service.flush();
+      act(() => mirrorHostListing([early], originals));
+      await waitFor(() =>
+        expect(
+          useLandingDraftStore.getState().drafts.map(({ id }) => id),
+        ).toEqual([early.draftId]),
+      );
+      act(() => mirrorHostListing([early, late], originals));
+      await waitFor(() =>
+        expect(screen.getByText("alice-draft-model medium")).toBeTruthy(),
+      );
+      expect(screen.getByText("terra low")).toBeTruthy();
+
+      const now = Date.now();
+      vi.spyOn(Date, "now").mockReturnValue(now + 30 * 24 * 60 * 60 * 1000);
+      await switchAccount(main, BOB);
+      await switchAccount(main, ALICE);
+      expect(screen.getByText("alice-draft-model medium")).toBeTruthy();
+      expect(screen.getByText("terra low")).toBeTruthy();
+      await main.flush();
+      const records = await freshAccountRecords(main, ALICE);
+      expect(
+        records?.records["traycer-gui-app:composer-run-settings"]?.value,
+      ).toMatchObject({
+        state: {
+          landingRunSettingsByDraftId: {
+            [originals[1]]: { settings: ALICE_DRAFT },
+            [originals[2]]: { settings: TERRA },
+          },
+        },
+      });
+      expect(
+        records?.records["traycer-gui-app:composer-run-settings"]?.value,
+      ).not.toHaveProperty([
+        "state",
+        "landingRunSettingsByDraftId",
+        originals[0],
+      ]);
+    } finally {
+      releaseDraftMirrorSession(HOST);
       cleanup();
       bindAccountPreferences(null);
       await main.close();

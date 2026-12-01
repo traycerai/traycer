@@ -273,6 +273,7 @@ vi.mock(
   }),
 );
 
+import { deleteLandingDraftRow } from "@/lib/drafts/draft-inventory-actions";
 import { LandingComposer } from "../landing-composer";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
@@ -311,10 +312,11 @@ const FOLDER = {
 
 /** What the Start Page does: the composer's seed is the draft row's settings. */
 function ComposerOnStartPage() {
-  const { settings } = useLandingDraftShell(DRAFT_ID);
+  const draftId = useLandingDraftStore((state) => state.activeDraftId);
+  const { settings } = useLandingDraftShell(draftId);
   return (
     <LandingComposer
-      draftId={DRAFT_ID}
+      draftId={draftId}
       pendingCreateId={null}
       initialSettings={settings}
       workspaceControls={() => null}
@@ -469,9 +471,14 @@ describe("a landing composer over a draft minted before its host resolved", () =
     },
   );
 
-  it.each([false, true])(
-    "uses a late saved folder only while the draft follows folder memory (edited: %s)",
-    async (edited) => {
+  it.each([
+    { edited: false, undo: false },
+    { edited: true, undo: false },
+    { edited: false, undo: true },
+    { edited: true, undo: true },
+  ])(
+    "uses a late saved folder only while the draft follows folder memory (edited: $edited, undo: $undo)",
+    async ({ edited, undo }) => {
       const resolveHost = mountComposer();
       resolveHost(BLANK_HOST);
       act(() =>
@@ -508,16 +515,41 @@ describe("a landing composer over a draft minted before its host resolved", () =
           },
         }),
       );
-      expect(draftRow(DRAFT_ID).workspace.folders).toEqual([]);
+      if (undo) {
+        act(() => {
+          draft.setDraftContent(
+            DRAFT_ID,
+            {
+              type: "doc",
+              content: [
+                {
+                  type: "paragraph",
+                  content: [{ type: "text", text: "draft text" }],
+                },
+              ],
+            },
+            null,
+          );
+          const deleted = deleteLandingDraftRow(draftRow(DRAFT_ID), null, null);
+          if (!deleted.deleted || deleted.undo === null || !deleted.undo())
+            throw new Error("Undo did not restore the draft");
+          const restored = useLandingDraftStore.getState().drafts[0];
+          expect(restored.id).not.toBe(DRAFT_ID);
+          draft.openDraft(restored.id);
+        });
+      }
+      const draftId = useLandingDraftStore.getState().activeDraftId;
+      if (draftId === null) throw new Error("The restored draft is not open");
+      expect(draftRow(draftId).workspace.folders).toEqual([]);
       await act(async () => {
         loadHeld.resolve();
         await loaded;
       });
 
-      expect(draftRow(DRAFT_ID).workspace.folders).toEqual(
+      expect(draftRow(draftId).workspace.folders).toEqual(
         edited ? [] : [FOLDER.path],
       );
-      expect(draftRow(DRAFT_ID).settings).toEqual(MANAGED_RUN);
+      expect(draftRow(draftId).settings).toEqual(MANAGED_RUN);
     },
   );
 

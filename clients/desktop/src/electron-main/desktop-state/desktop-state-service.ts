@@ -649,13 +649,18 @@ export class DesktopStateService {
       admit(request.id, "write");
       const unit = this.writableRecord(request.id);
       requireRouteRecord(unit.route, request.value);
+      const { edit } = request;
+      const importsFields =
+        edit?.fields.some((field) => field.kind === "set-if-missing") === true;
       if (
         request.clearRevision !== undefined &&
         request.clearRevision < this.clearRevision
       ) {
-        return { requestId: request.requestId, record: unit.current };
+        return {
+          requestId: request.requestId,
+          record: importsFields ? unit.durable : unit.current,
+        };
       }
-      const { edit } = request;
       this.editRecord(
         unit,
         (record) =>
@@ -665,6 +670,11 @@ export class DesktopStateService {
         request.requestId,
         () => admit(request.id, "write"),
       );
+      // An import replaces an older source only after the destination is durable.
+      if (importsFields) {
+        await this.writeRecord(unit);
+        return { requestId: request.requestId, record: unit.durable };
+      }
       return { requestId: request.requestId, record: unit.current };
     });
   }
