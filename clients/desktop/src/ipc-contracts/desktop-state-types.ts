@@ -210,7 +210,8 @@ export interface DesktopStateSetItemRequest {
 export interface DesktopStateRemoveItemRequest {
   readonly requestId: string;
   readonly id: DesktopStateRecordId;
-  readonly admissionId?: number;
+  /** The clear this delete was made after; a delete from before a later clear deletes nothing. */
+  readonly clearRevision: number;
 }
 
 /**
@@ -235,13 +236,16 @@ export interface DesktopStatePinChange {
 
 /**
  * Member operations. `version` is the store's persist version, used only
- * when no record exists yet and the operation creates one.
+ * when no record exists yet and the operation creates one. `clearRevision` is
+ * the clear the operation began after: one from before a later clear is
+ * refused.
  */
 export interface DesktopStateSetPinsRequest {
   readonly requestId: string;
   readonly id: DesktopStateRecordId;
   readonly version: number;
   readonly changes: readonly DesktopStatePinChange[];
+  readonly clearRevision: number;
 }
 
 export interface DesktopStateSetClearTimeRequest {
@@ -251,6 +255,7 @@ export interface DesktopStateSetClearTimeRequest {
   /** The store's own per-account-and-host scope key. */
   readonly scopeKey: string;
   readonly clearedAt: number;
+  readonly clearRevision: number;
 }
 
 export interface DesktopStateMarkSeenRequest {
@@ -259,6 +264,7 @@ export interface DesktopStateMarkSeenRequest {
   readonly version: number;
   readonly markKey: string;
   readonly seenAt: number;
+  readonly clearRevision: number;
 }
 
 export interface DesktopStateClearRequest {
@@ -266,26 +272,73 @@ export interface DesktopStateClearRequest {
 }
 
 /**
- * The answer to `setItem` and to each member operation. `outcome` says what
- * an edit did to the live record when it was decided in the answer's turn.
+ * What the main process made of one edit, in the turn it decided it:
+ * applied to the live record, a no-op on it, or refused. `refusal` names why;
+ * `"lifetime"` is an edit whose clear, admission or record ended first.
+ */
+export type DesktopStateEditOutcome =
+  | { readonly outcome: "applied" }
+  | { readonly outcome: "unchanged" }
+  | { readonly outcome: "refused"; readonly refusal: string };
+
+/**
+ * The answer to `setItem` and to each member operation, in the operation's
+ * own turn. `held`: the main process holds the edit until it can judge it,
+ * and the requesting window hears its outcome on the record notice that
+ * carries its `requestId`. An applied or held edit is the main process's to
+ * finish: it is never to be sent again. Whether it is on disk is
+ * `awaitDurable`'s answer; a rejected request was never applied.
  */
 export interface DesktopStateWriteResult {
   readonly requestId: string;
   readonly record: DesktopStateRecord;
-  readonly outcome?: "applied" | "unchanged" | "refused";
+  readonly outcome: "applied" | "unchanged" | "refused" | "held";
   readonly refusal?: string;
 }
+
+export interface DesktopStateAwaitDurableRequest {
+  readonly requestId: string;
+}
+
+/**
+ * How an accepted edit ended: `durable` once it is on disk (`record` is then
+ * the record on disk), `refused` when it never applied or a delete or clear
+ * ended it first.
+ */
+export interface DesktopStateDurableResult {
+  readonly requestId: string;
+  readonly outcome: "durable" | "refused";
+  readonly record: DesktopStateRecord;
+}
+
+/**
+ * The answer to `awaitDurable`, which waits for a held or unsaved edit to end.
+ * `owed`: its write is failing; the main process keeps the edit and retries,
+ * so it is never sent again, and the caller may ask again. `unknown`: the main
+ * process has no answer for the request (it was never accepted, or its
+ * answer was dropped long ago).
+ */
+export type DesktopStateAwaitDurableResult =
+  | DesktopStateDurableResult
+  | {
+      readonly requestId: string;
+      readonly outcome: "owed";
+      readonly record: DesktopStateRecord;
+    }
+  | { readonly requestId: string; readonly outcome: "unknown" };
 
 /**
  * The answer to `removeItem`, once the delete is on disk; a delete not on
  * disk yet rejects and is retried until it is. The caller deletes its Local
  * Storage copy when it asks, whatever the answer; `removeLocalStorage` is
- * always `true`.
+ * always `true`. `refused: "lifetime"`: the delete was made before a later
+ * clear, which already removed what it named, and it deleted nothing.
  */
 export interface DesktopStateRemoveResult {
   readonly requestId: string;
   readonly record: DesktopStateRecord;
   readonly removeLocalStorage: true;
+  readonly refused?: "lifetime";
 }
 
 /**
@@ -328,6 +381,12 @@ export type DesktopStateChange =
       readonly requestId: string | null;
       readonly id: DesktopStateRecordId;
       readonly record: DesktopStateRecord;
+      /**
+       * With a `requestId`: what became of that request's edit. Sent in the
+       * turn the edit applies or is refused, held edits included, and also
+       * when the record did not change.
+       */
+      readonly applied?: DesktopStateEditOutcome;
     }
   | {
       readonly kind: "cleared";

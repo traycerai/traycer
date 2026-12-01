@@ -1,32 +1,51 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PerWindowSnapshot } from "../../../ipc-contracts/window-types";
+import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import type {
+  PerWindowLandingDraft,
+  PerWindowSnapshot,
+} from "../../../ipc-contracts/window-types";
+import { PerWindowState } from "../per-window-state";
 import { DesktopStateStore } from "../desktop-state-store";
 
-// Injects persist failures at the fs boundary. Everything not overridden
-// (mkdtemp/readFile/rm used by the test itself, mkdir/rename used by the
-// store) passes through to the real filesystem.
-const persistFaults = vi.hoisted(() => ({ writeFailuresRemaining: 0 }));
+// Faults at the fs boundary. Everything not overridden passes through to the
+// real filesystem; the store's durable temp write opens its file with `open`.
+const faults = vi.hoisted(() => ({
+  tempOpenFailures: 0,
+  readFailures: 0,
+  tempOpens: 0,
+}));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  const writeFile = (
-    path: string,
-    data: string,
-    options: { encoding: "utf8"; mode: number },
-  ): Promise<void> => {
-    if (persistFaults.writeFailuresRemaining > 0) {
-      persistFaults.writeFailuresRemaining -= 1;
-      return Promise.reject(new Error("injected writeFile failure"));
+  const open: typeof actual.open = (path, ...rest) => {
+    if (String(path).endsWith(".tmp")) {
+      faults.tempOpens += 1;
+      if (faults.tempOpenFailures > 0) {
+        faults.tempOpenFailures -= 1;
+        return Promise.reject(new Error("injected write failure"));
+      }
     }
-    return actual.writeFile(path, data, options);
+    return actual.open(path, ...rest);
   };
+  const readFileWithFaults = ((path: string, options: "utf8") => {
+    if (
+      String(path).endsWith("desktop-windows.json") &&
+      faults.readFailures > 0
+    ) {
+      faults.readFailures -= 1;
+      const error: NodeJS.ErrnoException = new Error("injected EIO");
+      error.code = "EIO";
+      return Promise.reject(error);
+    }
+    return actual.readFile(path, options);
+  }) as typeof actual.readFile;
   // Mirror the stubs onto `default` too - vite/esbuild CJS interop can read
-  // `default.writeFile`, and a spread of the real namespace would otherwise
-  // leave the un-mocked implementation reachable there.
-  const mocked = { ...actual, writeFile };
+  // `default.open`, and a spread of the real namespace would otherwise leave
+  // the un-mocked implementation reachable there.
+  const mocked = { ...actual, open, readFile: readFileWithFaults };
   return { ...mocked, default: mocked };
 });
 
@@ -45,85 +64,262 @@ function snapshotWithTab(tabId: string, name: string): PerWindowSnapshot {
   };
 }
 
+function draft(id: string): PerWindowLandingDraft {
+  return {
+    id,
+    content: { type: "doc" },
+    selection: null,
+    lastTouchedAt: 0,
+    settings: null,
+    composerMode: null,
+    workspace: null,
+    closed: null,
+  };
+}
+
+/** The store's write batch, as main runs it. */
+const WRITE_BATCH_MS = 100;
+
+/** Lets the store's write batch end, then answers with the write. */
+async function afterBatch<T>(pending: Promise<T>): Promise<T> {
+  pending.catch(() => undefined);
+  await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS);
+  return pending;
+}
+
+async function reopenedNames(path: string): Promise<Record<string, string>> {
+  const reopened = new DesktopStateStore({ filePath: path, logger });
+  await reopened.load();
+  return Object.fromEntries(
+    Object.entries(reopened.getWindowSnapshots()).map(
+      ([windowId, snapshot]) => [windowId, snapshot.epicTabs[0]?.name ?? ""],
+    ),
+  );
+}
+
 let tempDir: string;
 let filePath: string;
 
 beforeEach(async () => {
-  persistFaults.writeFailuresRemaining = 0;
+  faults.tempOpenFailures = 0;
+  faults.readFailures = 0;
+  faults.tempOpens = 0;
   tempDir = await mkdtemp(join(tmpdir(), "traycer-desktop-state-store-"));
   filePath = join(tempDir, "desktop-windows.json");
   logger.warn.mockClear();
   logger.error.mockClear();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await rm(tempDir, { recursive: true, force: true });
 });
 
-// Persist-failure policy: one immediate retry, then surface the terminal
-// failure to the caller. A renderer revision may only acknowledge after a
-// durable write; `flush()` reports the same failure while a later write still
-// starts from a healthy recovery chain. The tmp+rename swap keeps the previous
-// on-disk payload intact through any failure.
-describe("DesktopStateStore persist-failure policy", () => {
-  it("retries a failed persist once and succeeds without escalating", async () => {
+describe("DesktopStateStore writes", () => {
+  it("rejects a write that fails, keeps the change owed, and lands it on the next retry", async () => {
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();
-
-    persistFaults.writeFailuresRemaining = 1;
-    await store.setWindowSnapshot(
-      "window-a",
-      snapshotWithTab("tab-a", "Alpha"),
-    );
-    await store.flush();
-
-    expect(logger.warn).toHaveBeenCalledTimes(1);
-    expect(logger.error).not.toHaveBeenCalled();
-    const persisted = JSON.parse(await readFile(filePath, "utf8"));
-    expect(persisted.windows["window-a"].epicTabs[0].name).toBe("Alpha");
-  });
-
-  it("rejects after the retry fails, logs the error, and preserves the prior payload", async () => {
-    const store = new DesktopStateStore({ filePath, logger });
-    await store.load();
-    await store.setWindowSnapshot(
-      "window-a",
-      snapshotWithTab("tab-a", "Alpha"),
-    );
-    await store.flush();
-
-    persistFaults.writeFailuresRemaining = 2;
-    await expect(
-      store.setWindowSnapshot("window-a", snapshotWithTab("tab-a", "Beta")),
-    ).rejects.toThrow("injected writeFile failure");
-    await expect(store.flush()).rejects.toThrow("injected writeFile failure");
-
-    expect(logger.warn).toHaveBeenCalledTimes(1);
-    expect(logger.error).toHaveBeenCalledTimes(1);
-    expect(logger.error.mock.calls[0]?.[1]).toMatchObject({ filePath });
-    // The atomic tmp+rename swap left the previous good payload untouched.
-    const persisted = JSON.parse(await readFile(filePath, "utf8"));
-    expect(persisted.windows["window-a"].epicTabs[0].name).toBe("Alpha");
-  });
-
-  it("recovers on the next write after a surrendered persist (chain is not poisoned)", async () => {
-    const store = new DesktopStateStore({ filePath, logger });
-    await store.load();
-
-    persistFaults.writeFailuresRemaining = 2;
-    await expect(
+    await afterBatch(
       store.setWindowSnapshot("window-a", snapshotWithTab("tab-a", "Alpha")),
-    ).rejects.toThrow("injected writeFile failure");
-    await expect(store.flush()).rejects.toThrow("injected writeFile failure");
-    expect(logger.error).toHaveBeenCalledTimes(1);
+    );
 
-    await store.setWindowSnapshot(
-      "window-a",
-      snapshotWithTab("tab-a", "Gamma"),
+    faults.tempOpenFailures = 1;
+    await expect(
+      afterBatch(
+        store.setWindowSnapshot("window-a", snapshotWithTab("tab-a", "Beta")),
+      ),
+    ).rejects.toThrow("injected write failure");
+    expect(logger.error).toHaveBeenCalledTimes(1);
+    expect(await reopenedNames(filePath)).toEqual({ "window-a": "Alpha" });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await store.flush();
+    expect(await reopenedNames(filePath)).toEqual({ "window-a": "Beta" });
+  });
+
+  it("flush rejects while the owed change still cannot be written", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    faults.tempOpenFailures = 2;
+    await expect(
+      afterBatch(
+        store.setWindowSnapshot("window-a", snapshotWithTab("tab-a", "Alpha")),
+      ),
+    ).rejects.toThrow("injected write failure");
+    await expect(store.flush()).rejects.toThrow("injected write failure");
+
+    await store.flush();
+    expect(await reopenedNames(filePath)).toEqual({ "window-a": "Alpha" });
+  });
+
+  it("writes the changes of one batch together and at most once a batch, and flush writes at once", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    await afterBatch(
+      Promise.all([
+        store.setWindowSnapshot("window-a", snapshotWithTab("tab-a", "Alpha")),
+        store.setWindowSnapshot("window-b", snapshotWithTab("tab-b", "Bravo")),
+        store.setWindowSnapshot(
+          "window-c",
+          snapshotWithTab("tab-c", "Charlie"),
+        ),
+      ]),
+    );
+    expect(faults.tempOpens).toBe(1);
+
+    const fourth = store.setWindowSnapshot(
+      "window-d",
+      snapshotWithTab("tab-d", "Delta"),
+    );
+    await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS - 1);
+    expect(faults.tempOpens).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await fourth;
+    expect(faults.tempOpens).toBe(2);
+
+    const fifth = store.setWindowSnapshot(
+      "window-e",
+      snapshotWithTab("tab-e", "Echo"),
     );
     await store.flush();
+    await fifth;
+    expect(faults.tempOpens).toBe(3);
+    expect(await reopenedNames(filePath)).toEqual({
+      "window-a": "Alpha",
+      "window-b": "Bravo",
+      "window-c": "Charlie",
+      "window-d": "Delta",
+      "window-e": "Echo",
+    });
+  });
+});
 
-    const persisted = JSON.parse(await readFile(filePath, "utf8"));
-    expect(persisted.windows["window-a"].epicTabs[0].name).toBe("Gamma");
+describe("a window's projection through main to disk", () => {
+  it("does not put back a draft main moved out after a projection whose write failed", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const perWindowState = new PerWindowState(store);
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: (patch) => perWindowState.update("window-a", patch),
+    });
+
+    faults.tempOpenFailures = 1;
+    await expect(
+      afterBatch(
+        projection.update({
+          landingDrafts: [draft("draft-a"), draft("draft-b")],
+        }),
+      ),
+    ).rejects.toThrow("injected write failure");
+    // Main moves draft-b into a new window and prunes it from the source, as
+    // `openDraftInNewWindow` does, before this window hears of the prune.
+    await afterBatch(
+      perWindowState.update("window-b", {
+        landingDrafts: [draft("draft-b")],
+        activeLandingDraftId: "draft-b",
+      }),
+    );
+    await afterBatch(
+      perWindowState.update("window-a", {
+        landingDrafts: perWindowState
+          .get("window-a")
+          .landingDrafts.filter((entry) => entry.id !== "draft-b"),
+      }),
+    );
+    await afterBatch(
+      projection.update({ canvasByTabId: { "tab-a": { split: "left" } } }),
+    );
+    await afterBatch(projection.flush());
+
+    const reopened = new DesktopStateStore({ filePath, logger });
+    await reopened.load();
+    const draftIds = Object.fromEntries(
+      Object.entries(reopened.getWindowSnapshots()).map(([id, snapshot]) => [
+        id,
+        snapshot.landingDrafts.map((entry) => entry.id),
+      ]),
+    );
+    expect(draftIds).toEqual({
+      "window-a": ["draft-a"],
+      "window-b": ["draft-b"],
+    });
+    projection.dispose();
+  });
+});
+
+describe("DesktopStateStore with a file it could not read", () => {
+  it("keeps the windows of a file whose first read failed, under the startup probe and a new window's write", async () => {
+    const seeded = new DesktopStateStore({ filePath, logger });
+    await seeded.load();
+    await afterBatch(
+      Promise.all([
+        seeded.setWindowSnapshot("window-a", snapshotWithTab("tab-a", "Alpha")),
+        seeded.setWindowSnapshot("window-b", snapshotWithTab("tab-b", "Bravo")),
+      ]),
+    );
+
+    faults.readFailures = 1;
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    expect(store.getRestorableWindowEntries()).toEqual([]);
+    expect(store.loadedAuthoritatively()).toBe(false);
+    const perWindowState = new PerWindowState(store);
+    await afterBatch(perWindowState.update("window-c", {}));
+    expect(store.loadedAuthoritatively()).toBe(true);
+    await afterBatch(
+      perWindowState.update("window-c", {
+        epicTabs: [{ id: "tab-c", epicId: "epic-a", name: "Charlie" }],
+      }),
+    );
+
+    expect(await reopenedNames(filePath)).toEqual({
+      "window-a": "Alpha",
+      "window-b": "Bravo",
+      "window-c": "Charlie",
+    });
+  });
+
+  it("refuses a write while the file still cannot be read, and leaves it as it was", async () => {
+    const seeded = new DesktopStateStore({ filePath, logger });
+    await seeded.load();
+    await afterBatch(
+      seeded.setWindowSnapshot("window-a", snapshotWithTab("tab-a", "Alpha")),
+    );
+    const before = await readFile(filePath, "utf8");
+
+    faults.readFailures = 2;
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    await expect(
+      afterBatch(
+        store.setWindowSnapshot("window-b", snapshotWithTab("tab-b", "Bravo")),
+      ),
+    ).rejects.toThrow("injected EIO");
+    expect(await readFile(filePath, "utf8")).toBe(before);
+    store.deleteWindowSnapshot("window-a");
+
+    await store.flush();
+    expect(await reopenedNames(filePath)).toEqual({ "window-b": "Bravo" });
+  });
+
+  it("sets an unparsable file aside and starts from no windows", async () => {
+    await writeFile(filePath, "{ not json");
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    // No windows are served in place of the set-aside file's.
+    expect(store.loadedAuthoritatively()).toBe(false);
+    await afterBatch(
+      store.setWindowSnapshot("window-a", snapshotWithTab("tab-a", "Alpha")),
+    );
+
+    const aside = (await readdir(tempDir)).filter((name) =>
+      name.startsWith("desktop-windows.unreadable-"),
+    );
+    expect(aside).toHaveLength(1);
+    expect(await readFile(join(tempDir, aside[0] ?? ""), "utf8")).toBe(
+      "{ not json",
+    );
+    expect(await reopenedNames(filePath)).toEqual({ "window-a": "Alpha" });
   });
 });

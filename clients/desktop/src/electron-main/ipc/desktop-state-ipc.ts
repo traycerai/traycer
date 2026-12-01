@@ -128,7 +128,8 @@ const writeSchema = z.strictObject({
 const removeSchema = z.strictObject({
   requestId: requestIdSchema,
   id: recordIdSchema,
-  admissionId: z.number().int().positive().optional(),
+  admissionId: writeAdmissionSchema,
+  clearRevision: revisionSchema,
 });
 const saveConfirmedSchema = z.strictObject({
   requestId: requestIdSchema,
@@ -143,6 +144,7 @@ const setPinsSchema = z.strictObject({
   id: recordIdSchema,
   admissionId: writeAdmissionSchema,
   version: revisionSchema,
+  clearRevision: revisionSchema,
   changes: z.array(
     z.strictObject({
       surfaceKey: z.string().min(1).max(MAX_ID_LENGTH),
@@ -157,6 +159,7 @@ const setClearTimeSchema = z.strictObject({
   version: revisionSchema,
   scopeKey: z.string().min(1).max(MAX_ID_LENGTH),
   clearedAt: timeSchema,
+  clearRevision: revisionSchema,
 });
 const markSeenSchema = z.strictObject({
   requestId: requestIdSchema,
@@ -165,7 +168,9 @@ const markSeenSchema = z.strictObject({
   version: revisionSchema,
   markKey: z.string().min(1).max(MAX_ID_LENGTH),
   seenAt: timeSchema,
+  clearRevision: revisionSchema,
 });
+const awaitDurableSchema = z.strictObject({ requestId: requestIdSchema });
 const clearSchema = z.strictObject({ requestId: requestIdSchema });
 const rendererReceiptsSchema = z.array(
   z.strictObject({
@@ -187,16 +192,16 @@ export function registerDesktopStateIpc(
     null;
 
   // Judged in the operation's own turn, so a write that waited behind a
-  // sign-out, a switch or a clear is refused even though it arrived first. A
-  // delete needs no binding: it can only remove data, and a sign-out's delete
-  // may come from a window whose load never bound it.
+  // sign-out, a switch or a clear is refused even though it arrived first.
+  // An account record's delete needs the binding too: a sign-out's files go
+  // with the main process's own retirement, and a delete without one could
+  // come from before an outside switch, which keeps the old account's picks.
   const writes = (
     event: IpcMainInvokeEvent,
     admission: { readonly admissionId: number | null },
   ): DesktopStateWrites => {
     const windowId = windowOf(event);
-    return service.admitting((id, operation) => {
-      if (operation === "remove" && admission.admissionId === null) return;
+    return service.admitting((id) => {
       if (service.routeOf(id.key)?.scope !== "account") return;
       if (
         id.accountId === null ||
@@ -310,11 +315,10 @@ export function registerDesktopStateIpc(
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateRemoveItem, (event, raw) => {
     const request = removeSchema.parse(raw);
-    return writes(event, {
-      admissionId: request.admissionId ?? null,
-    }).removeItem({
+    return writes(event, request).removeItem({
       requestId: request.requestId,
       id: request.id,
+      clearRevision: request.clearRevision,
     });
   });
 
@@ -349,6 +353,11 @@ export function registerDesktopStateIpc(
     const request = markSeenSchema.parse(raw);
     return writes(event, request).markSeen(request);
   });
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.desktopStateAwaitDurable,
+    (_event, raw) => service.awaitDurable(awaitDurableSchema.parse(raw)),
+  );
 
   bridge.handleInvoke(
     RunnerHostInvoke.desktopStateClear,

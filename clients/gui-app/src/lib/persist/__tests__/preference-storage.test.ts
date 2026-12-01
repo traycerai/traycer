@@ -393,6 +393,7 @@ describe("preference storage ordering", () => {
       version: 1,
       scopeKey: "user::host",
       clearedAt: 10,
+      clearRevision: 0,
     });
     preferenceStorage.removeItem(LAYOUT_KEY);
     expect(saved).toEqual({ saved: true });

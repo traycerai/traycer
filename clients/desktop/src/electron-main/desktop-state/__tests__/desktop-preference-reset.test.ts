@@ -439,6 +439,7 @@ class ServiceBridge implements DesktopPreferenceBridge {
   removeItem: DesktopPreferenceBridge["removeItem"] = async (request) => {
     const result = await this.service.removeItem({
       requestId: request.requestId,
+      clearRevision: request.clearRevision,
       id: { key: request.id.key, accountId: request.id.accountId },
     });
     return {
@@ -470,6 +471,7 @@ class ServiceBridge implements DesktopPreferenceBridge {
     const result = await Promise.resolve(
       this.service.setClearTime({
         requestId: request.requestId,
+        clearRevision: request.clearRevision,
         id: { key: request.id.key, accountId: request.id.accountId },
         version: request.version,
         scopeKey: request.scopeKey,
@@ -486,6 +488,7 @@ class ServiceBridge implements DesktopPreferenceBridge {
     const result = await Promise.resolve(
       this.service.markSeen({
         requestId: request.requestId,
+        clearRevision: request.clearRevision,
         id: { key: request.id.key, accountId: request.id.accountId },
         version: request.version,
         markKey: request.markKey,
@@ -506,6 +509,7 @@ class ServiceBridge implements DesktopPreferenceBridge {
   setPins: DesktopPreferenceBridge["setPins"] = async (request) => {
     const result = await this.service.setPins({
       requestId: request.requestId,
+      clearRevision: request.clearRevision,
       id: { key: request.id.key, accountId: request.id.accountId },
       version: request.version,
       changes: request.changes,

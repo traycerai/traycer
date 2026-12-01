@@ -1245,7 +1245,17 @@ export class AuthService
       return;
     }
     if (snapshot.status === "unverified") {
-      if (holdsDiscardedToken) this.clearUiSession();
+      // Main restores an unverified session only after reading that exact
+      // pair from the credentials file, so one naming another account means
+      // the stored account changed outside this window. The window follows it
+      // and keeps the departed account's data, as for any outside switch.
+      const followsStoredSwitch =
+        this.activeAttempt === null &&
+        this.pendingSignIn === null &&
+        this.currentBearer !== null &&
+        this.currentProfile !== null &&
+        this.currentProfile.userId !== snapshot.profile.userId;
+      if (holdsDiscardedToken || followsStoredSwitch) this.clearUiSession();
       if (
         this.activeAttempt === null &&
         (this.currentBearer === null ||

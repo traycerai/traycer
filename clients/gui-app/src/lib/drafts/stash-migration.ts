@@ -354,15 +354,15 @@ async function runStashConversion(
       durability: "saved",
     });
     // `installLandingDraft` only reaches the store. On desktop the row is
-    // persisted by the per-window projection, which debounces 100ms and is
-    // the ONLY writer there (localStorage persistence is off while the
-    // bridge is installed), so recording the receipt before that write lands
-    // would let a renderer exit leave the map saying "done" with nothing on
-    // disk. Browser mode has no bridge and resolves immediately.
+    // persisted by the per-window projection, which main writes in a batch of
+    // up to 100ms and is the ONLY writer there (localStorage persistence is
+    // off while the bridge is installed), so recording the receipt before that
+    // write lands would let a renderer exit leave the map saying "done" with
+    // nothing on disk. Browser mode has no bridge and resolves immediately.
     //
     // A rejected flush throws out of here with the map unwritten and the
-    // source untouched: the in-memory row still rides the next projection,
-    // and the worst case is one duplicate on the next launch, never a loss.
+    // source untouched: main keeps the row and retries its write, and the
+    // worst case is one duplicate on the next launch, never a loss.
     await flushActiveDesktopPerWindowProjection();
     rememberConverted(input.stashId, draftId);
     return { status: "converted", draftId };

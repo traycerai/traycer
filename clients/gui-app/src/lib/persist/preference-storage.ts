@@ -353,7 +353,10 @@ export interface DesktopPreferenceBridge {
   removeItem(request: {
     readonly requestId: string;
     readonly id: PreferenceRecordId;
-    readonly admissionId?: number;
+    /** The admission an account copy was installed under; `null` for a device record. */
+    readonly admissionId: number | null;
+    /** The clear this delete follows; one from before a later clear deletes nothing. */
+    readonly clearRevision: number;
   }): Promise<PreferenceWriteResult & { readonly removeLocalStorage: true }>;
   saveConfirmed(request: {
     readonly requestId: string;
@@ -378,6 +381,7 @@ export interface DesktopPreferenceBridge {
     readonly version: number;
     readonly scopeKey: string;
     readonly clearedAt: number;
+    readonly clearRevision: number;
   }): Promise<PreferenceWriteResult>;
   markSeen(request: {
     readonly requestId: string;
@@ -387,6 +391,7 @@ export interface DesktopPreferenceBridge {
     readonly version: number;
     readonly markKey: string;
     readonly seenAt: number;
+    readonly clearRevision: number;
   }): Promise<PreferenceWriteResult>;
   setPins(request: {
     readonly requestId: string;
@@ -395,6 +400,7 @@ export interface DesktopPreferenceBridge {
     readonly admissionId: number | null;
     readonly version: number;
     readonly changes: readonly PreferencePinChange[];
+    readonly clearRevision: number;
   }): Promise<PreferenceWriteResult>;
   admission(): Promise<PreferenceAdmission>;
   loadAccount(request: {
@@ -433,6 +439,11 @@ export interface PreferenceClearTime {
   readonly version: number;
   readonly scopeKey: string;
   readonly clearedAt: number;
+  /**
+   * `writeClearRevision()` when the action that minted the time began. A time
+   * from before a later clear is dropped.
+   */
+  readonly clearRevision: number;
 }
 
 /**
@@ -454,6 +465,11 @@ export interface PreferenceStorage {
   markSeen(mark: PreferenceSeenMark): void;
   /** Set one time in `state.clearedAtByScope`, without rewriting the others. */
   setClearTime(time: PreferenceClearTime): void;
+  /**
+   * The clear this window's writes follow. An action that writes when it
+   * finishes captures it when it starts, so a clear in between drops the write.
+   */
+  writeClearRevision(): number;
   /**
    * Apply `operation` to the live record and answer once the result is
    * saved, or why it does not apply. The copy is unchanged until the answer.
@@ -515,6 +531,7 @@ interface PreferenceBackend {
   readonly removeItem: (key: string) => void;
   readonly markSeen: (mark: PreferenceSeenMark) => void;
   readonly setClearTime: (time: PreferenceClearTime) => void;
+  readonly writeClearRevision: () => number;
   readonly saveOperation: (
     key: string,
     version: number,
@@ -556,6 +573,8 @@ const localStorageBackend: PreferenceBackend = {
   setClearTime: (time) => {
     editLocalStorageRecord(time.key, (record) => withClearTime(record, time));
   },
+  // Local Storage is cleared in place, with no revision to follow.
+  writeClearRevision: () => 0,
   saveOperation: (key, version, operation) =>
     Promise.resolve(saveLocalOperation(key, version, operation)),
   sendEdit: (key, edit) => Promise.resolve(sendLocalEdit(key, edit)),
@@ -750,6 +769,7 @@ export const preferenceStorage: PreferenceStorage = {
     requireRouted(time.key);
     backend.setClearTime(time);
   },
+  writeClearRevision: () => backend.writeClearRevision(),
   saveOperation: (key, version, operation) => {
     requireRouted(key);
     return backend.saveOperation(key, version, operation);
@@ -1212,16 +1232,13 @@ interface PreferenceCopy {
    * Own edits main answered `held`, by request id: shown over every newer
    * record until the notice naming their request says what main did.
    */
-  readonly heldEdits: Map<string, PreferenceEdit>;
-  /** Own edits sent and not yet answered, by request id, in send order. */
-  readonly sentEdits: Map<string, SentEdit>;
+  readonly heldEdits: Map<string, LocalWrite>;
+  /** Own writes sent and not yet answered, by request id, in send order. */
+  readonly sentEdits: Map<string, LocalWrite>;
 }
 
-/** An edit as this window applied it to its copy, to apply again on a rebase. */
-interface SentEdit {
-  readonly edit: PreferenceEdit | undefined;
-  readonly whole: PreferenceRecordValue | null;
-}
+/** A write as this window applied it to its copy, to apply again over a newer record. */
+type LocalWrite = (value: string | null) => string | null;
 
 /** What a write's caller hears once main decides it. */
 type OutcomeListener = (result: PreferenceSendResult) => void;
@@ -1231,8 +1248,8 @@ interface OutcomeWaiter {
   readonly key: string;
   readonly copy: PreferenceCopy;
   readonly edit: PreferenceEdit | undefined;
-  /** The whole record a write without an edit sends. */
-  readonly whole: PreferenceRecordValue | null;
+  /** The write as applied to this window's copy. */
+  readonly local: LocalWrite;
   readonly listener: OutcomeListener | null;
 }
 
@@ -1560,7 +1577,8 @@ class DesktopPreferences implements PreferenceBackend {
       return;
     }
     const clearRevision = this.clearRevision;
-    this.sendWrite({ key, copy, edit, whole: value, listener }, (requestId) =>
+    const local: LocalWrite = (current) => withEdit(current, edit, value);
+    this.sendWrite({ key, copy, edit, local, listener }, (requestId) =>
       this.bridge.setItem({
         requestId,
         id: deviceId(key),
@@ -1593,10 +1611,15 @@ class DesktopPreferences implements PreferenceBackend {
       );
       return;
     }
-    this.send(key, copy, (requestId) =>
-      this.bridge
-        .removeItem({ requestId, id: deviceId(key) })
-        .then((result) => result.record),
+    this.sendWrite(
+      { key, copy, edit: undefined, local: () => null, listener: null },
+      (requestId) =>
+        this.bridge.removeItem({
+          requestId,
+          id: deviceId(key),
+          admissionId: null,
+          clearRevision: this.writeClearRevision(),
+        }),
     );
   };
 
@@ -1607,8 +1630,9 @@ class DesktopPreferences implements PreferenceBackend {
       return;
     }
     const copy = this.copyOf(mark.key);
-    const next = withSeenMark(parseCopy(copy), mark);
-    if (next !== null) copy.value = serialize(next);
+    const local: LocalWrite = (current) =>
+      withMember(current, (record) => withSeenMark(record, mark));
+    copy.value = local(copy.value);
     if (!this.attached) {
       this.holdDeviceWrite(
         () => {
@@ -1618,17 +1642,18 @@ class DesktopPreferences implements PreferenceBackend {
       );
       return;
     }
-    this.send(mark.key, copy, (requestId) =>
-      this.bridge
-        .markSeen({
+    this.sendWrite(
+      { key: mark.key, copy, edit: undefined, local, listener: null },
+      (requestId) =>
+        this.bridge.markSeen({
           requestId,
           id: deviceId(mark.key),
           admissionId: null,
           version: mark.version,
           markKey: mark.markKey,
           seenAt: mark.seenAt,
-        })
-        .then((result) => result.record),
+          clearRevision: this.writeClearRevision(),
+        }),
     );
   };
 
@@ -1638,10 +1663,14 @@ class DesktopPreferences implements PreferenceBackend {
       localStorageBackend.setClearTime(time);
       return;
     }
+    // The clear this time's action began before already removed what it
+    // cleared, and the record it would join was written after.
+    if (time.clearRevision < this.writeClearRevision()) return;
     const copy = this.copyOf(time.key);
-    const next = withClearTime(parseCopy(copy), time);
-    if (next === null) return;
-    copy.value = serialize(next);
+    if (withClearTime(parseCopy(copy), time) === null) return;
+    const local: LocalWrite = (current) =>
+      withMember(current, (record) => withClearTime(record, time));
+    copy.value = local(copy.value);
     if (!this.attached) {
       this.holdDeviceWrite(
         () => {
@@ -1651,17 +1680,18 @@ class DesktopPreferences implements PreferenceBackend {
       );
       return;
     }
-    this.send(time.key, copy, (requestId) =>
-      this.bridge
-        .setClearTime({
+    this.sendWrite(
+      { key: time.key, copy, edit: undefined, local, listener: null },
+      (requestId) =>
+        this.bridge.setClearTime({
           requestId,
           id: deviceId(time.key),
           admissionId: null,
           version: time.version,
           scopeKey: time.scopeKey,
           clearedAt: time.clearedAt,
-        })
-        .then((result) => result.record),
+          clearRevision: time.clearRevision,
+        }),
     );
   };
 
@@ -2207,7 +2237,8 @@ class DesktopPreferences implements PreferenceBackend {
       : null;
   }
 
-  private writeClearRevision(): number {
+  /** The latest clear this window knows of, from its notice or its admission. */
+  writeClearRevision(): number {
     return Math.max(this.clearRevision, this.admission?.clearRevision ?? 0);
   }
 
@@ -2261,7 +2292,13 @@ class DesktopPreferences implements PreferenceBackend {
     }
     const clearRevision = this.writeClearRevision();
     this.sendWrite(
-      { key: name.name, copy, edit, whole: parsed, listener },
+      {
+        key: name.name,
+        copy,
+        edit,
+        local: (current) => withEdit(current, edit, parsed),
+        listener,
+      },
       (requestId) =>
         this.bridge.setItem({
           requestId,
@@ -2276,9 +2313,15 @@ class DesktopPreferences implements PreferenceBackend {
   removeAccountItem(name: AccountName): void {
     // Gone from Local Storage before anything is sent, whatever main answers.
     removeFromLocalStorage(name.name);
-    if (name.bucket === ANONYMOUS_BUCKET) return;
+    // Another account's file is only ever deleted by its retirement, which
+    // the main process owns: an outside switch keeps the old account's picks.
+    if (
+      name.bucket === ANONYMOUS_BUCKET ||
+      this.owner.accountId !== name.bucket
+    )
+      return;
     const admissionId = this.writableUnder(name);
-    if (this.owner.accountId === name.bucket && admissionId === null) {
+    if (admissionId === null) {
       this.holdAccountEdit(
         () => {
           this.removeAccountItem(name);
@@ -2287,21 +2330,23 @@ class DesktopPreferences implements PreferenceBackend {
       );
       return;
     }
-    let copy: PreferenceCopy;
-    if (this.owner.accountId === name.bucket) {
-      copy = this.copyOf(name.name);
-      copy.value = null;
-    } else {
-      copy = newCopy(null, 0);
-    }
-    this.send(name.name, copy, (requestId) =>
-      this.bridge
-        .removeItem({
+    const copy = this.copyOf(name.name);
+    copy.value = null;
+    this.sendWrite(
+      {
+        key: name.name,
+        copy,
+        edit: undefined,
+        local: () => null,
+        listener: null,
+      },
+      (requestId) =>
+        this.bridge.removeItem({
           requestId,
           id: accountIdOf(name),
-          ...(admissionId === null ? {} : { admissionId }),
-        })
-        .then((result) => result.record),
+          admissionId,
+          clearRevision: this.writeClearRevision(),
+        }),
     );
   }
 
@@ -2312,8 +2357,9 @@ class DesktopPreferences implements PreferenceBackend {
     }
     if (this.owner.accountId !== name.bucket) return;
     const copy = this.copyOf(name.name);
-    const next = withPins(parseCopy(copy), pins);
-    if (next !== null) copy.value = serialize(next);
+    const local: LocalWrite = (current) =>
+      withMember(current, (record) => withPins(record, pins));
+    copy.value = local(copy.value);
     const admissionId = this.writableUnder(name);
     if (admissionId === null) {
       this.holdAccountEdit(
@@ -2324,16 +2370,17 @@ class DesktopPreferences implements PreferenceBackend {
       );
       return;
     }
-    this.send(name.name, copy, (requestId) =>
-      this.bridge
-        .setPins({
+    this.sendWrite(
+      { key: name.name, copy, edit: undefined, local, listener: null },
+      (requestId) =>
+        this.bridge.setPins({
           requestId,
           id: accountIdOf(name),
           admissionId,
           version: pins.version,
           changes: pins.changes,
-        })
-        .then((result) => result.record),
+          clearRevision: this.writeClearRevision(),
+        }),
     );
   }
 
@@ -2368,14 +2415,14 @@ class DesktopPreferences implements PreferenceBackend {
     write: OutcomeWaiter,
     call: (requestId: string) => Promise<PreferenceWriteResult>,
   ): void {
-    const { key, copy, edit, whole, listener } = write;
+    const { key, copy, edit, local, listener } = write;
     this.send(key, copy, (requestId) => {
-      copy.sentEdits.set(requestId, { edit, whole });
+      copy.sentEdits.set(requestId, local);
       return call(requestId).then(
         (result) => {
           copy.sentEdits.delete(requestId);
           if (result.outcome === "held") {
-            if (edit !== undefined) copy.heldEdits.set(requestId, edit);
+            copy.heldEdits.set(requestId, local);
             this.outcomeWaiters.set(requestId, write);
           } else {
             this.reportOutcome(
@@ -2406,12 +2453,8 @@ class DesktopPreferences implements PreferenceBackend {
 
   private rebase(key: string, copy: PreferenceCopy): void {
     let value = copy.served;
-    for (const edit of copy.heldEdits.values()) {
-      value = withEdit(value, edit, null);
-    }
-    for (const sent of copy.sentEdits.values()) {
-      value = withEdit(value, sent.edit, sent.whole);
-    }
+    for (const write of copy.heldEdits.values()) value = write(value);
+    for (const write of copy.sentEdits.values()) value = write(value);
     if (value === copy.value || !DEVICE_KEYS.has(key)) {
       this.show(key, copy, value);
       return;
@@ -2503,9 +2546,7 @@ class DesktopPreferences implements PreferenceBackend {
     copy.revision = record.revision;
     copy.served = serialize(record.value);
     let value = copy.served;
-    for (const edit of copy.heldEdits.values()) {
-      value = withEdit(value, edit, null);
-    }
+    for (const write of copy.heldEdits.values()) value = write(value);
     this.show(key, copy, value);
   }
 
@@ -2574,6 +2615,16 @@ function newRequestId(): string {
 
 function serialize(value: PreferenceJson | null): string | null {
   return value === null ? null : JSON.stringify(value);
+}
+
+/** `value` with one member change applied, or `value` when it changes nothing. */
+function withMember(
+  value: string | null,
+  change: (record: PreferenceJson | null) => PreferenceJson | null,
+): string | null {
+  const current = value === null ? null : (parsePreferenceJson(value) ?? null);
+  const next = change(current);
+  return next === null ? value : serialize(next);
 }
 
 function parseCopy(copy: PreferenceCopy): PreferenceJson | null {
