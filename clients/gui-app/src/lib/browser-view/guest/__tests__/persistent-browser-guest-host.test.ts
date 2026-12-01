@@ -456,6 +456,11 @@ describe("a guest whose input is held", () => {
       init: { key: "k", code: "KeyK", ...MOD },
       outcome: { prevented: false, heard: true },
     },
+    {
+      name: "that chord held down",
+      init: { key: "k", code: "KeyK", repeat: true, ...MOD },
+      outcome: { prevented: true, heard: false },
+    },
   ])("reports $name, and gives the app only what a guest forwards", (typed) => {
     const { bridge, webview } = mountedGuest();
     registerReservedBrowserChords(
@@ -478,6 +483,7 @@ describe("a guest whose input is held", () => {
           control: typed.init.ctrlKey === true,
           meta: typed.init.metaKey === true,
           shift: typed.init.shiftKey === true,
+          isAutoRepeat: typed.init.repeat === true,
         },
       },
     ]);

@@ -563,10 +563,13 @@ function handleCaughtKey(event: KeyboardEvent): void {
   const chord = isTextHistoryShortcut(event, isMac())
     ? null
     : resolveMatchingChord(event);
-  if (chord !== null && isAppForwardedChord(chord)) return;
+  const forwarded = chord !== null && isAppForwardedChord(chord);
+  // One-shot, as main replays it: held down, the rest is claimed.
+  if (forwarded && !event.repeat) return;
   event.stopImmediatePropagation();
   // Other shortcuts stay the menus'.
   if (
+    forwarded ||
     !(event.metaKey || event.ctrlKey || event.altKey) ||
     browserZoomStepForKey(event.key) !== null ||
     (chord !== null && browserScopedCommandForChord(chord) !== null)
