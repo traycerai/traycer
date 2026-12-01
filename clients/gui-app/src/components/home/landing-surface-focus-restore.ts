@@ -6,6 +6,21 @@ import {
 } from "@/stores/home/landing-panel-store";
 import { focusTerminalInstance } from "@/lib/terminals/terminal-focus-registry";
 import { focusRegisteredActiveComposer } from "@/lib/composer/composer-focus-registry";
+import { browserGuestTileOf } from "@/lib/browser-view/guest/persistent-browser-guest-host";
+
+/**
+ * Whether focus on `target` is focus in this surface: an element inside it,
+ * or the page of a browser tile it shows. That page is a `<webview>` in the
+ * window-level guest host, outside the surface's DOM.
+ */
+export function landingSurfaceOwnsFocus(
+  surface: HTMLElement,
+  target: Element,
+): boolean {
+  if (surface.contains(target)) return true;
+  const tile = browserGuestTileOf(target);
+  return tile !== null && surface.contains(tile);
+}
 
 /**
  * Puts the caret back where this surface last had it, in the order the surface
@@ -45,7 +60,7 @@ export function restoreLandingSurfaceFocus(
     surface !== null &&
     previous !== null &&
     previous.isConnected &&
-    surface.contains(previous)
+    landingSurfaceOwnsFocus(surface, previous)
   ) {
     previous.focus({ preventScroll: true });
     if (

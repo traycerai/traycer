@@ -1318,9 +1318,9 @@ describe("createElectronTabs", () => {
     expect(earlierCapture()).toBe(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
     expect(unaimed()).toBeNull();
     expect(aimedAtView()).toBeNull();
-    const [staleKey, staleText, keyUp, currentText] = inputs.slice(4).map(
-      (input) => input.refusal,
-    );
+    const [staleKey, staleText, keyUp, currentText] = inputs
+      .slice(4)
+      .map((input) => input.refusal);
     expect(staleKey?.()).toBe(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
     expect(staleText?.()).toBe(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
     expect(keyUp?.()).toBeNull();

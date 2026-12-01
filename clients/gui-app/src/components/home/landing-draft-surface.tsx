@@ -19,7 +19,10 @@ import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-c
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import "./home-touch-targets.css";
 import { isMobileApp } from "@/lib/mobile-app";
-import { restoreLandingSurfaceFocus } from "@/components/home/landing-surface-focus-restore";
+import {
+  landingSurfaceOwnsFocus,
+  restoreLandingSurfaceFocus,
+} from "@/components/home/landing-surface-focus-restore";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
 import { LandingAppearanceWallpaper } from "@/components/home/landing-appearance-wallpaper";
 import { Palette } from "lucide-react";
@@ -89,7 +92,7 @@ export function LandingDraftSurface() {
     const rememberFocusedElement = (event: globalThis.FocusEvent): void => {
       if (
         event.target instanceof HTMLElement &&
-        surface.contains(event.target)
+        landingSurfaceOwnsFocus(surface, event.target)
       ) {
         lastFocusedElementRef.current = event.target;
       }
