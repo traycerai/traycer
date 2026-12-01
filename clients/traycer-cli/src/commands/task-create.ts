@@ -258,7 +258,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           : "A rerun with this --idempotency-key";
         if (existing.kind === "damaged") {
           const advice = opts.sandbox
-            ? sandboxRecoveryAdvice(true, implicitKey)
+            ? sandboxRecoveryAdvice(true)
             : "Check your Task list before deleting the record to retry.";
           throw cliError({
             code: CLI_ERROR_CODES.UNEXPECTED,
@@ -274,7 +274,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           const advice =
             sandboxPurchase === undefined
               ? `Check your Task list before starting it again; delete ${recordPath} to use the key again.`
-              : sandboxRecoveryAdvice(sandboxPurchase, implicitKey);
+              : sandboxRecoveryAdvice(sandboxPurchase);
           throw cliError({
             code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
             message: `traycer: an earlier run with this ${keyDescription} sent Task ${existing.record.taskId} (first agent ${existing.record.agentId}) and never learned whether it was created. ${advice}`,
@@ -333,7 +333,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           ) {
             throw cliError({
               code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
-              message: `traycer: an earlier run may have created ${existing.record.plan.name}. Check your sandbox list. To reuse it, ${sandboxReuseCommand(true, implicitKey)} If it was never created, delete ${recordPath} to start a new attempt.`,
+              message: `traycer: an earlier run may have created ${existing.record.plan.name}. Check your sandbox list. To reuse it, ${sandboxReuseCommand(true)} If it was never created, delete ${recordPath} to start a new attempt.`,
               details: null,
               exitCode: 1,
             });
@@ -455,7 +455,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
             const advice =
               sandboxPurchase === undefined
                 ? `${retryDescription} refuses until you check your Task list and delete ${recordPath}.`
-                : sandboxRecoveryAdvice(sandboxPurchase, implicitKey);
+                : sandboxRecoveryAdvice(sandboxPurchase);
             throw failureFor(outcome, ids, ` ${advice}`);
           }
           const sandboxName = sandboxRecord?.plan.name ?? namedSandbox;
@@ -606,23 +606,16 @@ function mintIds(): TaskIds {
   return { taskId: randomUUID(), agentId: randomUUID() };
 }
 
-function sandboxRecoveryAdvice(
-  purchase: TaskSandboxPurchase | true,
-  implicitKey: boolean,
-): string {
-  return `Check your Task list. If the Task is absent, ${sandboxReuseCommand(purchase, implicitKey)} Keep this recovery record.`;
+function sandboxRecoveryAdvice(purchase: TaskSandboxPurchase | true): string {
+  return `Check your Task list. If the Task is absent, ${sandboxReuseCommand(purchase)} Keep this recovery record.`;
 }
 
-function sandboxReuseCommand(
-  purchase: TaskSandboxPurchase | true,
-  implicitKey: boolean,
-): string {
+function sandboxReuseCommand(purchase: TaskSandboxPurchase | true): string {
   const existing =
     purchase === true
       ? "`--host` followed by the sandbox ID from your sandbox list"
       : `\`--host ${purchase.hostId}\` to reuse ${purchase.plan.name}`;
-  const key = implicitKey ? "" : " Use a fresh `--idempotency-key`.";
-  return `omit \`--team\` and replace \`--sandbox\` with ${existing}.${key}`;
+  return `omit \`--team\` and replace \`--sandbox\` with ${existing}. Use a fresh \`--idempotency-key\` and reuse that key for any retry.`;
 }
 
 // Of what the person asked for, so a rerun of the same schedule slot matches

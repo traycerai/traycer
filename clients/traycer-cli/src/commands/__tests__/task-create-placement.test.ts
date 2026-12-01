@@ -5,7 +5,7 @@
  * Placement and sandbox cloud calls are faked; no live IAP or control plane.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createEpicRequestSchemaV13 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -854,52 +854,64 @@ describe("task create --sandbox", () => {
     },
   );
 
-  it("keeps a structured sandbox-purchase intent after a lost create, and the same --sandbox retry refuses without buying", async () => {
-    openMock.mockResolvedValue(
-      placementFor({
+  it.each([
+    {
+      label: "an explicit --idempotency-key",
+      idempotencyKey: "lost-1",
+    },
+    {
+      label: "no explicit key",
+      idempotencyKey: null,
+    },
+  ] satisfies readonly {
+    readonly label: string;
+    readonly idempotencyKey: string | null;
+  }[])(
+    "keeps a structured sandbox-purchase intent after a lost create with $label, and the same --sandbox retry refuses without buying",
+    async ({ idempotencyKey }) => {
+      openMock.mockResolvedValue(
+        placementFor({
+          hostId: "host-sbx-1",
+          teamId: null,
+          createdBy: TASK_CLOUD_EMAIL,
+        }),
+      );
+      failEpicCreate();
+      const error = await rejection(run({ sandbox: true, idempotencyKey }));
+      expect(error.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
+      expect(error.message).toContain("Check your Task list");
+      expect(error.message).toContain("`--host host-sbx-1`");
+      expect(error.message).toContain("fresh `--idempotency-key`");
+      const files = (await readdir(keysDir.current)).filter((name) =>
+        name.endsWith(".json"),
+      );
+      expect(files).toHaveLength(1);
+      const recordPath = join(keysDir.current, files[0]);
+      const first = await readTaskCreateKey(recordPath, Date.now());
+      expect(first.kind).toBe("intent");
+      if (first.kind !== "intent") throw new Error("expected intent record");
+      expect(first.record.fingerprintVersion).toBe(2);
+      expect(first.record.sandboxPurchase).toEqual({
         hostId: "host-sbx-1",
-        teamId: null,
-        createdBy: TASK_CLOUD_EMAIL,
-      }),
-    );
-    failEpicCreate();
-    const error = await rejection(
-      run({ sandbox: true, idempotencyKey: "lost-1" }),
-    );
-    expect(error.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
-    expect(error.message).toContain("Check your Task list");
-    expect(error.message).toContain("`--host host-sbx-1`");
-    expect(error.message).toContain("fresh `--idempotency-key`");
-    const recordPath = taskCreateKeyRecordPath(
-      keysDir.current,
-      AUTH.userId,
-      "lost-1",
-    );
-    const first = await readTaskCreateKey(recordPath, Date.now());
-    expect(first.kind).toBe("intent");
-    if (first.kind !== "intent") throw new Error("expected intent record");
-    expect(first.record.fingerprintVersion).toBe(2);
-    expect(first.record.sandboxPurchase).toEqual({
-      hostId: "host-sbx-1",
-      plan: PLAN,
-    });
-    expect(createSandboxMock).toHaveBeenCalledTimes(1);
-    expect(epicCreateCalls()).toHaveLength(1);
+        plan: PLAN,
+      });
+      expect(createSandboxMock).toHaveBeenCalledTimes(1);
+      expect(epicCreateCalls()).toHaveLength(1);
 
-    await writeTaskCreateKey(recordPath, {
-      ...first.record,
-      writtenAt: Date.now() - TASK_CREATE_KEY_TTL_MS - 1,
-    });
-    const retry = await rejection(
-      run({ sandbox: true, idempotencyKey: "lost-1" }),
-    );
-    expect(retry.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
-    expect(retry.message).toContain("host-sbx-1");
-    expect(createSandboxMock).toHaveBeenCalledTimes(1);
-    expect(epicCreateCalls()).toHaveLength(1);
-    expect(planMock).toHaveBeenCalledTimes(1);
-    expect(cloudMock).toHaveBeenCalledTimes(1);
-  });
+      await writeTaskCreateKey(recordPath, {
+        ...first.record,
+        writtenAt: Date.now() - TASK_CREATE_KEY_TTL_MS - 1,
+      });
+      const retry = await rejection(run({ sandbox: true, idempotencyKey }));
+      expect(retry.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
+      expect(retry.message).toContain("`--host host-sbx-1`");
+      expect(retry.message).toContain("fresh `--idempotency-key`");
+      expect(createSandboxMock).toHaveBeenCalledTimes(1);
+      expect(epicCreateCalls()).toHaveLength(1);
+      expect(planMock).toHaveBeenCalledTimes(1);
+      expect(cloudMock).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("recovers the purchased sandbox with --host and a fresh key, leaving the structured intent", async () => {
     openMock.mockResolvedValue(
