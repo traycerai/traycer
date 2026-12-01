@@ -359,6 +359,12 @@ const SESSION_RECOVERY_MAX_DELAY_MS = 30_000;
  */
 const SESSION_RECOVERY_ADMITTED_MAX_DELAY_MS = 300_000;
 
+interface UnverifiedSessionInput {
+  readonly token: string;
+  readonly user: StoredCredentials["user"];
+  readonly desktopAvatar?: DesktopProvisionalAvatar | null;
+}
+
 export interface AuthServiceOptions {
   readonly runnerHost: IRunnerHost;
 }
@@ -843,9 +849,22 @@ export class AuthService
     readonly token: string;
     readonly user: StoredCredentials["user"];
   } | null = null;
-  /** Reads main's session on the desktop; `null` elsewhere. */
-  private readMainSession: (() => Promise<DesktopAuthProjection>) | null = null;
-  private mainSessionRead: Promise<void> | null = null;
+  /**
+   * What this window knows of main's session. `absent` off the desktop;
+   * `unknown` until main has answered, a failed read included; `known` once
+   * any answer or projection arrived.
+   */
+  private mainAuthority: "absent" | "unknown" | "known" = "absent";
+  /** Counts main's observed sessions, so a late startup answer loses to a newer one. */
+  private mainObservations = 0;
+  /**
+   * The latest unverified session this window was asked to show while main's
+   * authority was unknown, shown once main answers if nothing moved since.
+   */
+  private heldUnverified: {
+    readonly session: UnverifiedSessionInput;
+    readonly generation: number;
+  } | null = null;
   /**
    * The signed-in account's subscription tier, as of the last session commit
    * or revalidation — the SAME value projected into the auth store beside every
@@ -1178,6 +1197,8 @@ export class AuthService
    * sends, before the bridge decides whether to ingest it.
    */
   observeMainSession(snapshot: DesktopAuthProjection): void {
+    this.mainObservations += 1;
+    this.mainAuthority = "known";
     this.mainVerifiedSession =
       snapshot.status === "signed-in" &&
       snapshot.verified === true &&
@@ -1192,6 +1213,10 @@ export class AuthService
             },
           }
         : null;
+    const held = this.heldUnverified;
+    this.heldUnverified = null;
+    if (held !== null && held.generation === this.identityGeneration)
+      this.applyUnverifiedSession(held.session);
   }
 
   /**
@@ -1302,6 +1327,16 @@ export class AuthService
     if (inboundToken === this.currentBearer) {
       return;
     }
+    // A signed-in session main has not verified (its verification was
+    // withdrawn) moves no window that shows another account, even when this
+    // window's own access check of it would pass.
+    if (
+      this.mainAuthority === "known" &&
+      this.mainVerifiedSession?.token !== inboundToken &&
+      this.currentProfile !== null &&
+      this.currentProfile.userId !== snapshot.profile.userId
+    )
+      return;
     // Capture the live bearer before the validate await. A file-watcher
     // reconcile (or local rotate) that adopts a newer token during the await
     // bumps reconcileGeneration / currentBearer, not identityGeneration — so
@@ -1423,33 +1458,31 @@ export class AuthService
   }
 
   /**
-   * {@link start} on the desktop. Before startup shows an identity it has not
-   * verified (a cached paint, or an unverified session), it reads main's
-   * session once, so a window opened while main holds another account
-   * verified never shows the credentials file's account first.
+   * {@link start} on the desktop. Main's session is read alongside it, and
+   * until main has answered, no identity this window has not verified is
+   * shown: so a window opened while main holds another account verified
+   * never shows the credentials file's account first. Validation does not
+   * wait for main.
    */
   async startWithMainSession(
     readMainSession: (() => Promise<DesktopAuthProjection>) | null,
   ): Promise<void> {
-    this.readMainSession = readMainSession;
+    if (readMainSession !== null) {
+      this.mainAuthority = "unknown";
+      const observed = this.mainObservations;
+      void readMainSession().then(
+        (projection) => {
+          if (this.mainObservations === observed)
+            this.observeMainSession(projection);
+        },
+        (error: unknown) => {
+          appLogger.warn("[auth] could not read main's session at startup", {
+            error: describeLogError(error),
+          });
+        },
+      );
+    }
     await this.start();
-  }
-
-  /** Main's session, read once before startup shows an unverified identity. */
-  private awaitMainSession(): Promise<void> {
-    const read = this.readMainSession;
-    if (read === null) return Promise.resolve();
-    this.mainSessionRead ??= read().then(
-      (projection) => {
-        this.observeMainSession(projection);
-      },
-      (error: unknown) => {
-        appLogger.warn("[auth] could not read main's session at startup", {
-          error: describeLogError(error),
-        });
-      },
-    );
-    return this.mainSessionRead;
   }
 
   async start(): Promise<void> {
@@ -1575,8 +1608,6 @@ export class AuthService
         // the app around that local plane instead of parking the user on the
         // sign-in page in front of their own data. Recovery stays armed and
         // upgrades this to a real signed-in session when authn returns.
-        await this.awaitMainSession();
-        if (this.shouldStopStartFlow(startGeneration)) return;
         this.applyUnverifiedSession(stored);
         this.scheduleSessionRecovery("startup:validate-network");
         return;
@@ -1630,12 +1661,6 @@ export class AuthService
     if (expiresAtMs !== null && expiresAtMs <= Date.now()) {
       return null;
     }
-    // Main holds another account verified: the file's account is not painted
-    // before this window verifies it.
-    await this.awaitMainSession();
-    if (this.shouldStopStartFlow(startGeneration)) return null;
-    const main = this.mainVerifiedSession;
-    if (main !== null && main.user.id !== stored.user.id) return null;
     const snapshot = await readProvisionalSessionSnapshot(
       this.runnerHost.secureStorage,
       stored.user.id,
@@ -1643,6 +1668,12 @@ export class AuthService
     if (snapshot === null || this.shouldStopStartFlow(startGeneration)) {
       return null;
     }
+    // The file's account is painted only when main has already answered and
+    // holds no other account verified; otherwise this window verifies it
+    // first. Startup never waits on main.
+    if (this.mainAuthority === "unknown") return null;
+    const main = this.mainVerifiedSession;
+    if (main !== null && main.user.id !== stored.user.id) return null;
     this.applySessionProjection(stored.token, snapshot, undefined, "defer");
     return snapshot;
   }
@@ -6586,11 +6617,7 @@ export class AuthService
    * Returns whether the projection was made, so callers can log the branch
    * they actually took.
    */
-  private applyUnverifiedSession(session: {
-    readonly token: string;
-    readonly user: StoredCredentials["user"];
-    readonly desktopAvatar?: DesktopProvisionalAvatar | null;
-  }): boolean {
+  private applyUnverifiedSession(session: UnverifiedSessionInput): boolean {
     // Never downgrade a live session. A network blip while signed in leaves
     // the signed-in projection alone (`applyReconciledOutcome` documents the
     // same rule); this state is for sessions that have no verdict at all.
@@ -6605,6 +6632,12 @@ export class AuthService
       this.currentBearer === session.token &&
       this.currentProfile?.displayCachedAvatar === true;
     if (this.hasVerifiedSession() && !withdrawsProvisionalAvatar) {
+      return false;
+    }
+    // Until main has answered, nothing this window has not verified is shown;
+    // the latest request is shown once it does.
+    if (this.mainAuthority === "unknown") {
+      this.heldUnverified = { session, generation: this.identityGeneration };
       return false;
     }
     // Main holds another account verified: the file's account waits for

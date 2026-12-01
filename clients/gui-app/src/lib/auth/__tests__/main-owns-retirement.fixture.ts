@@ -2298,7 +2298,8 @@ export async function lateHeldBridgeGetCannotOverwriteNewerSession(): Promise<Pa
     return staleGet.promise;
   };
   const first = await openWindow(host, main.bridge, firstAuth);
-  expect(getCalls).toBe(1);
+  // Startup and the bridge each read main; both reads are held.
+  expect(getCalls).toBe(2);
   const second = await openWindow(host, main.openWindow("window-2"), bus.api());
   const pair: Pair = {
     host,

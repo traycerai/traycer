@@ -201,7 +201,8 @@ describe("main owns retirement: desktop local restore", () => {
     let mainReads = 0;
     const restored: string[] = [];
     const sets = pair.bus.sets.length;
-    const opening = shared.openWindow(
+    const refused = authn.refused();
+    const joiner = await shared.openWindow(
       pair.host,
       pair.main.openWindow("window-3"),
       {
@@ -217,15 +218,18 @@ describe("main owns retirement: desktop local restore", () => {
         },
       },
     );
-    await vi.waitFor(() => {
-      expect(mainReads).toBe(1);
-    });
-    // Startup waits for main's answer: nothing of B left the new window.
-    expect(restored).toEqual([]);
-    expect(pair.bus.sets.slice(sets)).toEqual([]);
-    mainRead.resolve();
-    const joiner = await opening;
     try {
+      // Startup and the bridge both wait on main, and the window's own check
+      // of B could not reach authn.
+      await vi.waitFor(() => {
+        expect(mainReads).toBe(2);
+        expect(authn.refused()).toBeGreaterThan(refused);
+      });
+      // Nothing of B shows in the new window or leaves it.
+      expect(shared.windowFace(joiner).userId).toBeNull();
+      expect(restored).toEqual([]);
+      expect(pair.bus.sets.slice(sets)).toEqual([]);
+      mainRead.resolve();
       await vi.waitFor(() => {
         expect(shared.windowFace(joiner)).toEqual({
           status: "unverified",
@@ -338,6 +342,248 @@ describe("main owns retirement: desktop local restore", () => {
       },
       { timeout: 20_000 },
     );
+  });
+
+  it("a window validates its stored account while main's answer is still pending", async () => {
+    const pair = await verifiedOnA();
+    const cache = await import("@/lib/auth/provisional-session-snapshot");
+    await cache.clearProvisionalSessionSnapshot(pair.host.secureStorage);
+    const validate = vi.spyOn(pair.host, "validateAuthTokenIdentity");
+    const mainRead = Promise.withResolvers<void>();
+    let mainReads = 0;
+    const opening = shared.openWindow(
+      pair.host,
+      pair.main.openWindow("window-3"),
+      {
+        ...pair.bus.api(),
+        get: async () => {
+          mainReads += 1;
+          await mainRead.promise;
+          return pair.session.getProjection();
+        },
+      },
+    );
+    await vi.waitFor(() => {
+      expect(mainReads).toBeGreaterThan(0);
+      expect(validate).toHaveBeenCalled();
+    });
+    mainRead.resolve();
+    const joiner = await opening;
+    try {
+      expect(shared.windowFace(joiner)).toEqual({
+        status: "signed-in",
+        userId: "user-1",
+      });
+    } finally {
+      joiner.unmount();
+    }
+  });
+
+  it("a window whose first read of main failed shows no unverified account until main answers", async () => {
+    const pair = await verifiedOnA();
+    const authn = blockValidationOf(pair, null);
+    await pair.file.store.signIn(
+      { token: "account-b-token", refreshToken: "account-b-refresh" },
+      shared.ACCOUNT_B,
+    );
+    await vi.waitFor(() => {
+      expect(authn.refused()).toBeGreaterThanOrEqual(2);
+    });
+    const mainRead = Promise.withResolvers<void>();
+    const restored: string[] = [];
+    const restoreLocal = mainLocalRestore(pair);
+    let mainReads = 0;
+    const joiner = await shared.openWindow(
+      pair.host,
+      pair.main.openWindow("window-3"),
+      {
+        ...pair.bus.api(),
+        get: async () => {
+          mainReads += 1;
+          if (mainReads === 1) throw new Error("main's session read failed");
+          await mainRead.promise;
+          return pair.session.getProjection();
+        },
+        restoreLocal: (input: DesktopLocalAuthSessionExpected) => {
+          restored.push(input.userId);
+          return restoreLocal(input);
+        },
+      },
+    );
+    try {
+      expect(shared.windowFace(joiner).userId).toBeNull();
+      mainRead.resolve();
+      await vi.waitFor(() => {
+        expect(shared.windowFace(joiner)).toEqual({
+          status: "unverified",
+          userId: "user-1",
+        });
+      });
+      expect(restored).not.toContain("user-2");
+    } finally {
+      mainRead.resolve();
+      joiner.unmount();
+    }
+  });
+
+  it("a credentials change before main answers shows no other account in the new window", async () => {
+    const pair = await verifiedOnA();
+    const authn = blockValidationOf(pair, null);
+    await pair.file.store.signIn(
+      { token: "account-b-token", refreshToken: "account-b-refresh" },
+      shared.ACCOUNT_B,
+    );
+    await vi.waitFor(() => {
+      expect(authn.refused()).toBeGreaterThanOrEqual(2);
+    });
+    const requested = Promise.withResolvers<void>();
+    const mainRead = Promise.withResolvers<void>();
+    const opening = shared.openWindow(
+      pair.host,
+      pair.main.openWindow("window-3"),
+      {
+        ...pair.bus.api(),
+        get: async () => {
+          requested.resolve();
+          await mainRead.promise;
+          return pair.session.getProjection();
+        },
+      },
+    );
+    await requested.promise;
+    const { useAuthStore } = await import("@/stores/auth/auth-store");
+    const shown: (string | null)[] = [];
+    const stop = useAuthStore.subscribe((state) => {
+      shown.push(state.profile?.userId ?? null);
+    });
+    const refusedBefore = authn.refused();
+    await pair.file.store.signIn(
+      { token: "account-c-token", refreshToken: "account-c-refresh" },
+      shared.ACCOUNT_C,
+    );
+    // The new window's reconcile tried C and could not verify it.
+    await vi.waitFor(() => {
+      expect(authn.refused()).toBeGreaterThan(refusedBefore + 2);
+    });
+    mainRead.resolve();
+    const joiner = await opening;
+    try {
+      await vi.waitFor(() => {
+        expect(shared.windowFace(joiner)).toEqual({
+          status: "unverified",
+          userId: "user-1",
+        });
+      });
+      expect(shown).not.toContain("user-2");
+      expect(shown).not.toContain("user-3");
+    } finally {
+      stop();
+      joiner.unmount();
+    }
+  });
+
+  it("a signed-in session main no longer verifies does not move a window off the file's account", async () => {
+    const pair = await verifiedOnA();
+    pair.session.revokeVerification("account-a-token");
+    expect(pair.session.get()).toMatchObject({
+      status: "signed-in",
+      verified: false,
+    });
+    blockValidationOf(pair, "account-b-token");
+    const checks: Promise<unknown>[] = [];
+    const check = pair.host.validateAuthTokenIdentity.bind(pair.host);
+    pair.host.validateAuthTokenIdentity = (token) => {
+      const answer = check(token);
+      checks.push(answer);
+      return answer;
+    };
+    await pair.file.store.signIn(
+      { token: "account-b-token", refreshToken: "account-b-refresh" },
+      shared.ACCOUNT_B,
+    );
+    const restoring = Promise.withResolvers<void>();
+    const restoreLocal = mainLocalRestore(pair);
+    const restoreAsked = Promise.withResolvers<void>();
+    const joiner = await shared.openWindow(
+      pair.host,
+      pair.main.openWindow("window-3"),
+      {
+        ...pair.bus.api(),
+        restoreLocal: async (input: DesktopLocalAuthSessionExpected) => {
+          restoreAsked.resolve();
+          await restoring.promise;
+          return restoreLocal(input);
+        },
+      },
+    );
+    try {
+      await restoreAsked.promise;
+      // Whatever checks the window started, A's included, have answered.
+      await act(async () => {
+        await Promise.all(checks);
+      });
+      expect(shared.windowFace(joiner)).toEqual({
+        status: "unverified",
+        userId: "user-2",
+      });
+    } finally {
+      restoring.resolve();
+      joiner.unmount();
+    }
+  });
+
+  it("a late startup answer from main does not undo a newer session main published", async () => {
+    const pair = await verifiedOnA();
+    const stale = pair.session.getProjection();
+    const authn = blockValidationOf(pair, null);
+    const startupRead = Promise.withResolvers<void>();
+    let mainReads = 0;
+    const joiner = await shared.openWindow(
+      pair.host,
+      pair.main.openWindow("window-3"),
+      {
+        ...pair.bus.api(),
+        get: async () => {
+          mainReads += 1;
+          if (mainReads === 1) {
+            await startupRead.promise;
+            return stale;
+          }
+          return pair.session.getProjection();
+        },
+      },
+    );
+    try {
+      await pair.file.store.signIn(
+        { token: "account-b-token", refreshToken: "account-b-refresh" },
+        shared.ACCOUNT_B,
+      );
+      const b = shared.signedInSnapshot("account-b-token", shared.PROFILE_B);
+      await expect(pair.bus.api().set(b)).resolves.toMatchObject({
+        outcome: "accepted",
+      });
+      await vi.waitFor(() => {
+        expect(shared.windowFace(joiner).userId).toBe("user-2");
+      });
+
+      // Main's answer from before B arrives last.
+      startupRead.resolve();
+      await act(async () => {
+        await startupRead.promise;
+      });
+      const refused = authn.refused();
+      await pair.file.store.signIn(
+        { token: "account-b2-token", refreshToken: "account-b2-refresh" },
+        shared.ACCOUNT_B,
+      );
+      await vi.waitFor(() => {
+        expect(authn.refused()).toBeGreaterThan(refused + 2);
+      });
+      expect(shared.windowFace(joiner).userId).toBe("user-2");
+    } finally {
+      startupRead.resolve();
+      joiner.unmount();
+    }
   });
 
   it("with no verified session in main, an outside switch moves every window to the file's account, then to it verified", async () => {
