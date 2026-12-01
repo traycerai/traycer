@@ -18,7 +18,7 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
   // edit clobbers it - e.g. it resurrects a landing draft the window closed a
   // moment earlier, leaving a phantom "New" tab. While we apply a window's own
   // update we suppress the "change" push back to that window; MAIN-initiated
-  // changes (initial restore, move-tab) carry no origin and still push normally.
+  // changes carry their own origin and still push normally.
   //
   // `PerWindowState.update` emits only after its disk write succeeds. Keep the
   // suppression entry through that await so the durable acknowledgement cannot
@@ -51,7 +51,7 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
     const windowId = bridge.resolveSenderWindowId(event);
     return windowId === null
       ? createEmptyPerWindowSnapshot()
-      : bridge.perWindowState.get(windowId);
+      : bridge.perWindowState.landingProjection(windowId);
   });
 
   bridge.handleInvoke(RunnerHostInvoke.perWindowStateCapabilities, () =>
@@ -100,7 +100,8 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
 
   const onPerWindowStateChange = (change: PerWindowStateChange): void => {
     // Don't bounce a window's own update back to it (see suppress note above).
-    if (echoSuppressionDepth.has(change.windowId)) return;
+    if (change.origin === "update" && echoSuppressionDepth.has(change.windowId))
+      return;
     // A `clear` is a window-teardown wipe. Never push its empty snapshot to a
     // renderer: for a genuinely-closed window the send would no-op anyway, but a
     // window that dropped from the registry snapshot while its BrowserWindow is

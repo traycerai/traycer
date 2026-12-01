@@ -130,7 +130,7 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
   {
     key: "traycer-gui-app:composer-mirror-line-seen",
     scope: "device",
-    members: null,
+    members: "seen",
   },
   {
     key: "traycer-gui-app:session-import-unseen",
@@ -156,6 +156,28 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
     key: "traycer-gui-app:local-snapshot-clears",
     scope: "device",
     members: "local-snapshot-clears",
+  },
+
+  // Unsent drafts
+  {
+    key: "traycer-gui-app:composer-drafts-by-task",
+    scope: "device",
+    members: null,
+  },
+  {
+    key: "traycer-gui-app:bot-box-drafts-by-account",
+    scope: "device",
+    members: null,
+  },
+  {
+    key: "traycer-gui-app:new-conversation-drafts",
+    scope: "device",
+    members: null,
+  },
+  {
+    key: "traycer-gui-app:interview-drafts-by-task",
+    scope: "device",
+    members: null,
   },
 
   // Per-account memory

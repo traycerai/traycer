@@ -1,3 +1,5 @@
+import { LegacyLandingPickMigration } from "../../../../../desktop/src/electron-main/windows/legacy-landing-picks";
+import type { PerWindowState } from "../../../../../desktop/src/electron-main/windows/per-window-state";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -106,6 +108,8 @@ interface ConfirmedSaveAnswer {
   readonly requestId: string;
   readonly saved: boolean;
   readonly record: PreferenceRecord;
+  readonly held?: true;
+  readonly refusal?: string;
 }
 
 type PreferenceAccountLoad =
@@ -133,6 +137,7 @@ export class DesktopStateTestMain {
   private readonly session: DesktopStateTestableAuthSession;
   private readonly clock: ManualClock;
   private readonly stopChanges: () => void;
+  private stopLandingLineage: (() => void) | null = null;
   private readonly windows = new Set<DesktopStateTestBridge>();
   private readonly retirementFanOut = new Set<(accountId: string) => void>();
 
@@ -153,6 +158,21 @@ export class DesktopStateTestMain {
       for (const window of this.windows) window.receive(change);
     });
     this.bridge = this.openWindow("window-1");
+  }
+
+  attachSavedLandingWindows(windows: PerWindowState): void {
+    this.bridge.landingMigration?.dispose();
+    this.stopLandingLineage?.();
+    this.stopLandingLineage = windows.onDurableLandingLineage(() =>
+      this.service.pruneRetiredLandingPicks(() =>
+        windows.retiredLandingPickKeys(),
+      ),
+    );
+    this.bridge.savedLandingWindows = windows;
+    this.bridge.landingMigration = new LegacyLandingPickMigration(
+      windows,
+      this.service,
+    );
   }
 
   onAccountRetired(handler: (accountId: string) => void): () => void {
@@ -188,6 +208,15 @@ export class DesktopStateTestMain {
     const directory = await mkdtemp(
       join(tmpdir(), "traycer-desktop-state-test-"),
     );
+    return DesktopStateTestMain.createIn(directory, session, fs);
+  }
+
+  /** A main process over `directory` as an earlier one left it: the next launch. */
+  static async createIn(
+    directory: string,
+    session: DesktopStateTestableAuthSession,
+    fs: DesktopStateFs,
+  ): Promise<DesktopStateTestMain> {
     const admissions = new DesktopStateAdmissions(session);
     const clock = new ManualClock();
     const service = new DesktopStateService({
@@ -284,15 +313,24 @@ export class DesktopStateTestMain {
     return service;
   }
 
-  async close(): Promise<void> {
+  /** Quits: what it owes is written, and its folder is left for the next launch. */
+  async quit(): Promise<void> {
+    this.bridge.landingMigration?.dispose();
+    this.stopLandingLineage?.();
     this.stopChanges();
     this.admissions.dispose();
     await this.service.flush();
+  }
+
+  async close(): Promise<void> {
+    await this.quit();
     await rm(this.directory, { recursive: true, force: true });
   }
 }
 
 export class DesktopStateTestBridge implements DesktopPreferenceBridge {
+  landingMigration: LegacyLandingPickMigration | null = null;
+  savedLandingWindows: PerWindowState | null = null;
   holdNextLoad = false;
   holdNextAdmission = false;
   holdReplies = false;
@@ -350,7 +388,9 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
         .setItem({
           requestId: request.requestId,
           id: request.id,
-          value: preferenceToRecord(request.value),
+          ...(request.value === undefined
+            ? {}
+            : { value: preferenceToRecord(request.value) }),
           ...(request.edit === undefined ? {} : { edit: request.edit }),
           ...(request.clearRevision === undefined
             ? {}
@@ -359,6 +399,8 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
         .then((result) => ({
           requestId: result.requestId,
           record: toPreferenceRecord(result.record),
+          outcome: result.outcome,
+          ...(result.refusal === undefined ? {} : { refusal: result.refusal }),
         })),
     );
   };
@@ -390,17 +432,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
     );
   }
 
-  saveConfirmed(request: {
-    readonly requestId: string;
-    readonly id: { readonly key: string; readonly accountId: string | null };
-    readonly value: PreferenceRecordValue;
-    readonly admissionId: number | null;
-    readonly baseRevision: number;
-  }): Promise<{
-    readonly requestId: string;
-    readonly record: PreferenceRecord;
-    readonly saved: boolean;
-  }> {
+  saveConfirmed: DesktopPreferenceBridge["saveConfirmed"] = (request) => {
     if (!this.canWrite(request.id.accountId, request.admissionId)) {
       return Promise.reject(new Error("window cannot write this admission"));
     }
@@ -408,19 +440,22 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
       .saveConfirmed({
         requestId: request.requestId,
         id: request.id,
-        value: preferenceToRecord(request.value),
-        baseRevision: request.baseRevision,
+        operation: request.operation,
+        version: request.version,
+        clearRevision: request.clearRevision,
       })
       .then((result) => {
         const answer: ConfirmedSaveAnswer = {
           requestId: result.requestId,
           record: toPreferenceRecord(result.record),
           saved: result.saved,
+          ...(result.held === undefined ? {} : { held: result.held }),
+          ...(result.refusal === undefined ? {} : { refusal: result.refusal }),
         };
         this.confirmedSaves.push(answer);
         return this.deliver(Promise.resolve(answer));
       });
-  }
+  };
 
   setClearTime(request: {
     readonly requestId: string;
@@ -549,6 +584,13 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
   }): Promise<PreferenceAccountLoad> {
     const result = await this.service.loadAccount({
       ...request,
+      ...(this.savedLandingWindows === null
+        ? {}
+        : {
+            landingDraftKeysToPrune: () =>
+              this.savedLandingWindows?.retiredLandingPickKeys() ??
+              new Set<string>(),
+          }),
       admit: () =>
         this.enforceAdmissions
           ? this.admissions.bind(
@@ -561,6 +603,15 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
         !this.enforceAdmissions ||
         this.admissions.isCurrent(request.admissionId, request.accountId),
     });
+    if (result !== null) {
+      this.landingMigration?.accountBound(request.accountId, () =>
+        this.admissions.canWrite(
+          this.windowId,
+          request.accountId,
+          request.admissionId,
+        ),
+      );
+    }
     const answer: PreferenceAccountLoad =
       result === null
         ? {

@@ -453,12 +453,11 @@ describe("main owns retirement: store ownership", () => {
     async () => {
       const built = await shared.openHeldLane();
       try {
-        const blocking = built.bridge.saveConfirmed({
+        const blocking = built.bridge.setItem({
           requestId: "hold-before-pending-b",
           id: { key: shared.SURFACE, accountId: "user-1" },
           value: shared.surfacePick("held-a1-write"),
           admissionId: built.admissions.current().admissionId,
-          baseRevision: built.revision,
         });
         await vi.waitFor(() => {
           expect(built.hold.held).toBe(1);

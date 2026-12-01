@@ -1,3 +1,5 @@
+import { fleetMembershipMatchesAccount } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCallback, useEffect, useMemo } from "react";
 import { useEpicNodeHostIds } from "@/hooks/epic/use-epic-node-host-ids";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -7,7 +9,7 @@ import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-author
 import {
   gitDiffPanelSurfaceKey,
   isSurfacePinDeposed,
-  isSurfacePinFleetKnown,
+  surfacePinFleetMissing,
   isTaskPanelSurfaceKey,
   resolvedSurfaceHostId,
   tabSurfaceKey,
@@ -149,9 +151,19 @@ function useSurfaceHostPinResolved(
   const effectiveHostId = useEffectiveHostId();
   const leases = useHostLeases();
   const authorityAttached = useSelectionAuthorityAttached();
+  const membership = useSelectionAuthorityStore(
+    (state) => state.fleetMembership,
+  );
+  const accountId = useAuthStore((state) => state.profile?.userId ?? null);
   const fleet = useMemo<SurfacePinFleetView>(
-    () => ({ authorityAttached, leases }),
-    [authorityAttached, leases],
+    () => ({
+      authorityAttached:
+        authorityAttached &&
+        fleetMembershipMatchesAccount(membership, accountId),
+      leases,
+      membership,
+    }),
+    [authorityAttached, leases, membership, accountId],
   );
   const honoredSelection: SurfaceHostSelection =
     selection !== null && isSurfacePinDeposed(selection, fleet)
@@ -184,19 +196,28 @@ function useSurfaceHostPinResolved(
   useEffect(() => {
     if (selection === null || !accountWriteLifetimeCurrent(accountLifetime))
       return;
-    if (!isSurfacePinFleetKnown(fleet)) return;
-    if (fleet.leases.some((lease) => lease.hostId === selection)) return;
+    if (!surfacePinFleetMissing(fleet, selection)) return;
     if (
       useSurfaceHostSelectionStore.getState().selections[surfaceKey] !==
       selection
     )
       return;
-    const { attached, leases: liveLeases } =
-      useSelectionAuthorityStore.getState();
-    const live = { authorityAttached: attached, leases: liveLeases };
+    const {
+      attached,
+      leases: liveLeases,
+      fleetMembership,
+    } = useSelectionAuthorityStore.getState();
+    const live = {
+      authorityAttached: attached,
+      leases: liveLeases,
+      membership: fleetMembership,
+    };
     if (
-      !isSurfacePinFleetKnown(live) ||
-      live.leases.some((lease) => lease.hostId === selection)
+      !fleetMembershipMatchesAccount(
+        fleetMembership,
+        useAuthStore.getState().profile?.userId ?? null,
+      ) ||
+      !surfacePinFleetMissing(live, selection)
     )
       return;
     clearPinsForHost(selection);

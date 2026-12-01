@@ -1,4 +1,9 @@
+import {
+  LegacyLandingPickMigration,
+  type LandingPreferenceWindows,
+} from "../windows/legacy-landing-picks";
 import { accountPreferenceOperationSchema } from "@traycer-clients/shared/account-preference-operations";
+import { devicePreferenceOperationSchema } from "@traycer-clients/shared/device-preference-operations";
 import { randomUUID } from "node:crypto";
 import type { IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
@@ -28,6 +33,8 @@ import type { FileTokenStore } from "../auth/file-token-store";
 
 /** The main-process services used by the desktop state invokes. */
 export interface DesktopStateIpcBridge {
+  readonly perWindowState?: LandingPreferenceWindows;
+  pinHostAbsentFromCompleteFleet?(hostId: string): boolean;
   readonly authSession: Pick<
     DesktopAuthSession,
     "get" | "getProjection" | "fenceRemovedToken" | "recordCredentialEnd"
@@ -96,13 +103,18 @@ const writeSchema = z.strictObject({
   requestId: requestIdSchema,
   id: recordIdSchema,
   admissionId: writeAdmissionSchema,
-  value: z.unknown(),
+  value: z.unknown().optional(),
   clearRevision: revisionSchema.optional(),
   edit: z
     .strictObject({
       version: revisionSchema,
       initialize: z.unknown().optional(),
-      operation: accountPreferenceOperationSchema.optional(),
+      operation: z
+        .union([
+          accountPreferenceOperationSchema,
+          devicePreferenceOperationSchema,
+        ])
+        .optional(),
       fields: z.array(
         z.discriminatedUnion("kind", [
           z.strictObject({
@@ -129,8 +141,9 @@ const saveConfirmedSchema = z.strictObject({
   requestId: requestIdSchema,
   id: recordIdSchema,
   admissionId: writeAdmissionSchema,
-  value: z.unknown(),
-  baseRevision: revisionSchema,
+  operation: devicePreferenceOperationSchema,
+  version: revisionSchema,
+  clearRevision: revisionSchema,
 });
 const setPinsSchema = z.strictObject({
   requestId: requestIdSchema,
@@ -176,6 +189,20 @@ export function registerDesktopStateIpc(
   service: DesktopStateService,
   accounts: DesktopStateAdmissions,
 ): void {
+  const windows = bridge.perWindowState;
+  const landingMigration =
+    windows === undefined
+      ? null
+      : new LegacyLandingPickMigration(windows, service);
+  if (landingMigration !== null && windows !== undefined)
+    bridge.disposeFns.push(
+      () => landingMigration.dispose(),
+      windows.onDurableLandingLineage(() =>
+        service.pruneRetiredLandingPicks(() =>
+          windows.retiredLandingPickKeys(),
+        ),
+      ),
+    );
   accounts.trackRetirementReceipts(
     (accountId) => service.accountRetirementReceipt(accountId),
     () => service.stagingCutoffs(),
@@ -194,19 +221,22 @@ export function registerDesktopStateIpc(
     admission: { readonly admissionId: number | null },
   ): DesktopStateWrites => {
     const windowId = windowOf(event);
-    return service.admitting((id) => {
-      if (service.routeOf(id.key)?.scope !== "account") return;
-      if (
-        id.accountId === null ||
-        windowId === null ||
-        admission.admissionId === null ||
-        !accounts.canWrite(windowId, id.accountId, admission.admissionId)
-      ) {
-        throw new Error(
-          `window is not bound under this admission for ${id.key}`,
-        );
-      }
-    });
+    return service.admitting(
+      (id) => {
+        if (service.routeOf(id.key)?.scope !== "account") return;
+        if (
+          id.accountId === null ||
+          windowId === null ||
+          admission.admissionId === null ||
+          !accounts.canWrite(windowId, id.accountId, admission.admissionId)
+        ) {
+          throw new Error(
+            `window is not bound under this admission for ${id.key}`,
+          );
+        }
+      },
+      (hostId) => bridge.pinHostAbsentFromCompleteFleet?.(hostId) === true,
+    );
   };
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateAdmission, () =>
@@ -236,6 +266,12 @@ export function registerDesktopStateIpc(
               accountId: request.accountId,
               legacyEmail:
                 profile?.userId === request.accountId ? profile.email : null,
+              ...(windows === undefined
+                ? {}
+                : {
+                    landingDraftKeysToPrune: () =>
+                      windows.retiredLandingPickKeys(),
+                  }),
               importReport,
               emailImport: request.emailImport,
               // A window that closed while the load was queued is not bound again.
@@ -255,6 +291,14 @@ export function registerDesktopStateIpc(
           requestId: request.requestId,
           admission: accounts.current(),
         };
+      }
+      if (windowId !== null) {
+        landingMigration?.accountBound(
+          request.accountId,
+          () =>
+            bridge.windowRegistry.getRecordById(windowId) !== null &&
+            accounts.canWrite(windowId, request.accountId, request.admissionId),
+        );
       }
       return {
         kind: "loaded",
@@ -277,7 +321,9 @@ export function registerDesktopStateIpc(
     return writes(event, request).setItem({
       requestId: request.requestId,
       id: request.id,
-      value: parseRecordValue(request.value),
+      ...(request.value === undefined
+        ? {}
+        : { value: parseRecordValue(request.value) }),
       ...(request.clearRevision === undefined
         ? {}
         : { clearRevision: request.clearRevision }),
@@ -320,8 +366,9 @@ export function registerDesktopStateIpc(
       return writes(event, request).saveConfirmed({
         requestId: request.requestId,
         id: request.id,
-        value: parseRecordValue(request.value),
-        baseRevision: request.baseRevision,
+        operation: request.operation,
+        version: request.version,
+        clearRevision: request.clearRevision,
       });
     },
   );

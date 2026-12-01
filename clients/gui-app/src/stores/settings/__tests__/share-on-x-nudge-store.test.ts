@@ -113,33 +113,33 @@ describe("useShareOnXNudgeStore", () => {
   });
 
   describe("claimShowing", () => {
-    it("succeeds once, then refuses until the short cooldown ends", () => {
+    it("succeeds once, then refuses until the short cooldown ends", async () => {
       seedEligibleInstall();
 
-      expect(useShareOnXNudgeStore.getState().claimShowing(Date.now())).toBe(
-        true,
-      );
+      expect(
+        await useShareOnXNudgeStore.getState().claimShowing(Date.now()),
+      ).toBe(true);
       expect(useShareOnXNudgeStore.getState().nextEligibleAt).toBe(
         START + 3 * DAY_MS,
       );
-      expect(useShareOnXNudgeStore.getState().claimShowing(Date.now())).toBe(
-        false,
-      );
+      expect(
+        await useShareOnXNudgeStore.getState().claimShowing(Date.now()),
+      ).toBe(false);
 
       vi.setSystemTime(START + 3 * DAY_MS);
-      expect(useShareOnXNudgeStore.getState().claimShowing(Date.now())).toBe(
-        true,
-      );
+      expect(
+        await useShareOnXNudgeStore.getState().claimShowing(Date.now()),
+      ).toBe(true);
     });
 
-    it("refuses an install that is not eligible", () => {
-      expect(useShareOnXNudgeStore.getState().claimShowing(Date.now())).toBe(
-        false,
-      );
+    it("refuses an install that is not eligible", async () => {
+      expect(
+        await useShareOnXNudgeStore.getState().claimShowing(Date.now()),
+      ).toBe(false);
       expect(useShareOnXNudgeStore.getState().nextEligibleAt).toBe(0);
     });
 
-    it("is refused when another window already claimed the showing", () => {
+    it("is refused when another window already claimed the showing", async () => {
       seedEligibleInstall();
       const otherWindowClaim = {
         state: {
@@ -156,9 +156,9 @@ describe("useShareOnXNudgeStore", () => {
         JSON.stringify(otherWindowClaim),
       );
 
-      expect(useShareOnXNudgeStore.getState().claimShowing(Date.now())).toBe(
-        false,
-      );
+      expect(
+        await useShareOnXNudgeStore.getState().claimShowing(Date.now()),
+      ).toBe(false);
     });
   });
 

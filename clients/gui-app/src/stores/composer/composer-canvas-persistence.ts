@@ -14,9 +14,10 @@ import {
   retiredComposerCanvasAnnotationsKey,
   retiredComposerCanvasAnnotationsKeyPrefix,
 } from "@/lib/persist";
+import { deserializedEntries } from "@/lib/persist/serialized-entries";
 
 /** Keyed by `chatDraftKey`, like the drafts they belong to. */
-type CanvasAnnotationsByDraft = Partial<
+export type CanvasAnnotationsByDraft = Partial<
   Record<string, ReadonlyArray<CanvasAnnotationRecord>>
 >;
 
@@ -33,6 +34,69 @@ function canvasAnnotations(
   );
 }
 
+/** The native window's id; `null` on the web, where a tab has none. */
+export function nativeWindowId(): string | null {
+  if (typeof window === "undefined") return null;
+  const runnerHost: unknown = Reflect.get(globalThis, "runnerHost");
+  const windows: unknown = isRecord(runnerHost) ? runnerHost.windows : null;
+  return isRecord(windows) &&
+    typeof windows.windowId === "string" &&
+    windows.windowId.length > 0
+    ? windows.windowId
+    : null;
+}
+
+/**
+ * This window's canvas annotations as the desktop's composer record keeps
+ * them, under `canvasByWindow` by window id: only this window's, so a write
+ * of them never names another window's.
+ */
+export function windowCanvasAnnotationsProjection(
+  drafts: Partial<
+    Record<
+      string,
+      { readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord> }
+    >
+  >,
+  windowId: string,
+): Record<string, Record<string, string>> {
+  const entries: Record<string, string> = {};
+  for (const [key, draft] of Object.entries(drafts)) {
+    const records =
+      draft === undefined ? [] : canvasAnnotations(draft.browserAnnotations);
+    if (records.length > 0) entries[key] = JSON.stringify(records);
+  }
+  return { [windowId]: entries };
+}
+
+/** One window's annotations from the desktop composer record's `canvasByWindow`. */
+export function windowCanvasAnnotationsOf(
+  canvasByWindow: unknown,
+  windowId: string,
+): CanvasAnnotationsByDraft {
+  if (!isRecord(canvasByWindow)) return {};
+  return canvasAnnotationsOf(deserializedEntries(canvasByWindow[windowId]));
+}
+
+/**
+ * The image hashes every window's canvas annotations in the desktop composer
+ * record name, `record` being that record as served.
+ */
+export function desktopCanvasAnnotationImageHashes(
+  record: unknown,
+): ReadonlyArray<string> {
+  const state = isRecord(record) ? record.state : null;
+  const canvasByWindow = isRecord(state) ? state.canvasByWindow : null;
+  if (!isRecord(canvasByWindow)) return [];
+  return collectAnnotationImageHashes(
+    Object.values(canvasByWindow).flatMap((annotations) =>
+      Object.values(
+        canvasAnnotationsOf(deserializedEntries(annotations)),
+      ).flatMap((records) => records ?? []),
+    ),
+  );
+}
+
 function windowStorage(): {
   readonly storage: Storage;
   readonly key: string;
@@ -40,17 +104,12 @@ function windowStorage(): {
 } | null {
   if (typeof window === "undefined") return null;
   try {
-    const runnerHost: unknown = Reflect.get(globalThis, "runnerHost");
-    const windows: unknown = isRecord(runnerHost) ? runnerHost.windows : null;
-    if (
-      isRecord(windows) &&
-      typeof windows.windowId === "string" &&
-      windows.windowId.length > 0
-    ) {
+    const windowId = nativeWindowId();
+    if (windowId !== null) {
       return {
         storage: window.localStorage,
-        key: composerCanvasAnnotationsKey(windows.windowId),
-        retiredKey: retiredComposerCanvasAnnotationsKey(windows.windowId),
+        key: composerCanvasAnnotationsKey(windowId),
+        retiredKey: retiredComposerCanvasAnnotationsKey(windowId),
       };
     }
     // A web tab has no shell window identity. Its session storage survives a
@@ -68,17 +127,20 @@ function windowStorage(): {
 function parseCanvasAnnotations(raw: string | null): CanvasAnnotationsByDraft {
   if (raw === null) return {};
   try {
-    const value: unknown = JSON.parse(raw);
-    if (!isRecord(value)) return {};
-    return Object.fromEntries(
-      Object.entries(value).map(([key, records]) => [
-        key,
-        canvasAnnotations(parseBrowserAnnotationRecords(records)),
-      ]),
-    );
+    return canvasAnnotationsOf(JSON.parse(raw));
   } catch {
     return {};
   }
+}
+
+function canvasAnnotationsOf(value: unknown): CanvasAnnotationsByDraft {
+  if (!isRecord(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).map(([key, records]) => [
+      key,
+      canvasAnnotations(parseBrowserAnnotationRecords(records)),
+    ]),
+  );
 }
 
 /** Complete sidecars stay local to their native window, including across reload. */

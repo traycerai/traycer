@@ -1,3 +1,4 @@
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import { profileBindingsEqual } from "@traycer/protocol/host/provider-profile-inheritance";
 import {
   type ComposerRunSettingsEntry,
@@ -7,6 +8,8 @@ import {
   type ComposerRunSettingsStore,
   RUN_SETTINGS_MIGRATION,
   adoptLegacyInto,
+  parseLandingRunSelections,
+  type LandingDraftRunSelection,
 } from "./composer-run-settings-persisted";
 export {
   COMPOSER_RUN_SETTINGS_EPIC_CAP,
@@ -18,7 +21,7 @@ import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
 import {
   accountPreferenceStorage,
-  withAccountPreferenceOperation,
+  withPreferenceOperation,
 } from "@/lib/persist/preference-storage";
 import { migrateOnRead } from "@/lib/persist/migrate-on-read";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -93,6 +96,16 @@ export function selectEpicRunSettingsEntry(
     : null;
 }
 
+export function selectLandingDraftRunSelection(
+  state: Pick<ComposerRunSettingsStore, "landingRunSettingsByDraftId">,
+  draftId: string | null,
+): LandingDraftRunSelection | null {
+  return draftId !== null &&
+    Object.hasOwn(state.landingRunSettingsByDraftId, draftId)
+    ? state.landingRunSettingsByDraftId[draftId]
+    : null;
+}
+
 export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
   persistRouted(
     (set, get) => ({
@@ -100,33 +113,61 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
       epicRunSettingsByEpicHost: {},
       legacyGlobalLastRunSettings: null,
       legacyEpicRunSettingsByEpicId: {},
+      landingRunSettingsByDraftId: {},
+      setLandingDraftRunSelection: (draftId, selection) => {
+        withPreferenceOperation(
+          {
+            kind: "run-draft",
+            draftKey: draftId,
+            settings: selection.settings,
+            followsDefault: selection.followsDefault,
+          },
+          () =>
+            set((state) => {
+              const current = selectLandingDraftRunSelection(state, draftId);
+              if (
+                current !== null &&
+                current.followsDefault === selection.followsDefault &&
+                sameChatRunSettings(current.settings, selection.settings)
+              )
+                return state;
+              return {
+                landingRunSettingsByDraftId: {
+                  ...state.landingRunSettingsByDraftId,
+                  [draftId]: {
+                    ...selection,
+                    settings: { ...selection.settings },
+                  },
+                },
+              };
+            }),
+        );
+      },
       setGlobalRunSettings: (hostId, settings, _updatedAt) => {
         if (hostId === null) return;
         if (!chatRunSettingsModelResolved(settings)) return;
         const remembered = { ...settings, ultracode: false };
-        withAccountPreferenceOperation(
-          { kind: "run-global", hostId, settings },
-          () =>
-            set((state) => {
-              const existing = Object.hasOwn(
-                state.globalLastRunSettingsByHostId,
-                hostId,
-              )
-                ? state.globalLastRunSettingsByHostId[hostId]
-                : null;
-              if (
-                existing !== null &&
-                sameChatRunSettings(existing, remembered)
-              ) {
-                return state;
-              }
-              return {
-                globalLastRunSettingsByHostId: {
-                  ...state.globalLastRunSettingsByHostId,
-                  [hostId]: remembered,
-                },
-              };
-            }),
+        withPreferenceOperation({ kind: "run-global", hostId, settings }, () =>
+          set((state) => {
+            const existing = Object.hasOwn(
+              state.globalLastRunSettingsByHostId,
+              hostId,
+            )
+              ? state.globalLastRunSettingsByHostId[hostId]
+              : null;
+            if (
+              existing !== null &&
+              sameChatRunSettings(existing, remembered)
+            ) {
+              return state;
+            }
+            return {
+              globalLastRunSettingsByHostId: {
+                ...state.globalLastRunSettingsByHostId,
+                [hostId]: remembered,
+              },
+            };
+          }),
         );
       },
       setEpicRunSettings: (epicId, hostId, settings, updatedAt) => {
@@ -135,7 +176,7 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
         // Always write - no value dedup. `updatedAt` is the recency key the cap
         // sorts on, so even re-selecting the same settings must refresh it; a
         // just-touched epic must not be evicted as "least recently used".
-        withAccountPreferenceOperation(
+        withPreferenceOperation(
           { kind: "run-epic", hostId, epicId, settings, updatedAt },
           () =>
             set((state) => ({
@@ -163,7 +204,7 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
       clearEpicRunSettings: (epicIds) => {
         if (epicIds.length === 0) return;
         const epicIdSet = new Set(epicIds);
-        withAccountPreferenceOperation(
+        withPreferenceOperation(
           { kind: "run-clear", epicIds, hostId: null },
           () =>
             set((state) => {
@@ -192,38 +233,36 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
       clearEpicRunSettingsForHost: (epicIds, hostId) => {
         if (epicIds.length === 0) return;
         const epicIdSet = new Set(epicIds);
-        withAccountPreferenceOperation(
-          { kind: "run-clear", epicIds, hostId },
-          () =>
-            set((state) => {
-              // This sweep is the host acting, so it adopts the transitional
-              // legacy tier first (gui-app AGENTS.md): otherwise the cleared
-              // bucket falls back to the legacy entry it had superseded.
-              const adopted = adoptLegacyInto(state, hostId);
-              let changed = adopted.changed;
-              const nextByEpicHost = { ...adopted.epicRunSettingsByEpicHost };
-              for (const key of Object.keys(nextByEpicHost)) {
-                if (!epicIdSet.has(epicIdOfKey(key))) continue;
-                if (hostIdOfKey(key) !== hostId) continue;
-                delete nextByEpicHost[key];
-                changed = true;
-              }
-              // The cap runs once, on the final set: capping the adopted set
-              // before these deletions would evict a survivor for an entry that
-              // is about to go anyway.
-              return changed
-                ? {
-                    globalLastRunSettingsByHostId:
-                      adopted.globalLastRunSettingsByHostId,
-                    epicRunSettingsByEpicHost: cappedForHost(
-                      nextByEpicHost,
-                      hostId,
-                    ),
-                    legacyGlobalLastRunSettings: null,
-                    legacyEpicRunSettingsByEpicId: {},
-                  }
-                : state;
-            }),
+        withPreferenceOperation({ kind: "run-clear", epicIds, hostId }, () =>
+          set((state) => {
+            // This sweep is the host acting, so it adopts the transitional
+            // legacy tier first (gui-app AGENTS.md): otherwise the cleared
+            // bucket falls back to the legacy entry it had superseded.
+            const adopted = adoptLegacyInto(state, hostId);
+            let changed = adopted.changed;
+            const nextByEpicHost = { ...adopted.epicRunSettingsByEpicHost };
+            for (const key of Object.keys(nextByEpicHost)) {
+              if (!epicIdSet.has(epicIdOfKey(key))) continue;
+              if (hostIdOfKey(key) !== hostId) continue;
+              delete nextByEpicHost[key];
+              changed = true;
+            }
+            // The cap runs once, on the final set: capping the adopted set
+            // before these deletions would evict a survivor for an entry that
+            // is about to go anyway.
+            return changed
+              ? {
+                  globalLastRunSettingsByHostId:
+                    adopted.globalLastRunSettingsByHostId,
+                  epicRunSettingsByEpicHost: cappedForHost(
+                    nextByEpicHost,
+                    hostId,
+                  ),
+                  legacyGlobalLastRunSettings: null,
+                  legacyEpicRunSettingsByEpicId: {},
+                }
+              : state;
+          }),
         );
       },
       resetForTests: () => {
@@ -232,6 +271,7 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
           epicRunSettingsByEpicHost: {},
           legacyGlobalLastRunSettings: null,
           legacyEpicRunSettingsByEpicId: {},
+          landingRunSettingsByDraftId: {},
         });
       },
     }),
@@ -246,7 +286,18 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
         epicRunSettingsByEpicHost: state.epicRunSettingsByEpicHost,
         legacyGlobalLastRunSettings: state.legacyGlobalLastRunSettings,
         legacyEpicRunSettingsByEpicId: state.legacyEpicRunSettingsByEpicId,
+        landingRunSettingsByDraftId: state.landingRunSettingsByDraftId,
       }),
+      merge: (persisted, current) => {
+        const record = isRecord(persisted) ? persisted : {};
+        return {
+          ...current,
+          ...record,
+          landingRunSettingsByDraftId: parseLandingRunSelections(
+            record.landingRunSettingsByDraftId,
+          ),
+        };
+      },
     },
   ),
 );

@@ -1,0 +1,633 @@
+/**
+ * Two windows on one main process edit the same record from the same base,
+ * each before hearing the other. Main applies each window's named operation
+ * to the live record, so both edits land and every cap holds at apply.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DesktopStateRecordValue } from "../../../../../desktop/src/ipc-contracts/desktop-state-types";
+import {
+  DesktopStateTestMain,
+  type DesktopStateTestBridge,
+} from "./desktop-state-test-bridge";
+
+const MIRROR_KEY = "traycer-gui-app:composer-mirror-line-seen";
+const FOLDERS_KEY = "traycer-gui-app:workspace-folders";
+const NUDGE_KEY = "traycer-gui-app:share-on-x-nudge";
+const ANNOUNCEMENTS_KEY = "traycer-gui-app:feature-announcements";
+const THEME_KEY = "traycer-gui-app:theme-library";
+const FILE_TREE_KEY = "traycer-gui-app:file-tree";
+const PALETTE_KEY = "traycer-gui-app:command-palette";
+const SETTINGS_KEY = "traycer-gui-app:settings";
+const HOST_ID = "host-1";
+const DAY_MS = 24 * 60 * 60 * 1_000;
+
+const mains: DesktopStateTestMain[] = [];
+
+async function createMain(): Promise<DesktopStateTestMain> {
+  const main = await DesktopStateTestMain.create();
+  mains.push(main);
+  return main;
+}
+
+/** A window: its own module graph, opened on its own bridge to `main`. */
+async function openWindow(
+  main: DesktopStateTestMain,
+  windowId: string,
+): Promise<void> {
+  vi.resetModules();
+  const storage = await import("@/lib/persist/preference-storage");
+  await storage.openDesktopPreferences(
+    windowId === "window-1" ? main.bridge : main.openWindow(windowId),
+  );
+}
+
+async function seed(
+  main: DesktopStateTestMain,
+  key: string,
+  value: DesktopStateRecordValue,
+): Promise<void> {
+  await main.service.open({
+    requestId: "seed-open",
+    importReport: { kind: "complete", values: {} },
+  });
+  await main.service.setItem({
+    requestId: `seed-${key}`,
+    id: { key, accountId: null },
+    value,
+  });
+  await main.flush();
+}
+
+/**
+ * A second window whose first open is refused once: it serves defaults and
+ * holds its writes until the open it asks again after 250ms answers.
+ */
+async function openRefusedWindow(
+  main: DesktopStateTestMain,
+): Promise<DesktopStateTestBridge> {
+  vi.resetModules();
+  const storage = await import("@/lib/persist/preference-storage");
+  const bridge = main.openWindow("window-2");
+  vi.spyOn(bridge, "open").mockRejectedValueOnce(
+    new Error("main did not answer the open"),
+  );
+  await storage.openDesktopPreferences(bridge);
+  return bridge;
+}
+
+/** What a fresh main process reads from disk for `key`. */
+async function reopenedState(
+  main: DesktopStateTestMain,
+  key: string,
+): Promise<Record<string, unknown>> {
+  await main.flush();
+  const fresh = await main.reopen();
+  const snapshot = await fresh.open({
+    requestId: "reopen",
+    importReport: { kind: "complete", values: {} },
+  });
+  const value = snapshot.records[key]?.value ?? null;
+  if (value === null) throw new Error(`no record for ${key}`);
+  const state = key === THEME_KEY ? value : value.state;
+  if (typeof state !== "object" || state === null || Array.isArray(state)) {
+    throw new Error(`record for ${key} has no state`);
+  }
+  return { ...state };
+}
+
+async function settle(): Promise<void> {
+  for (let step = 0; step < 30; step += 1) await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function lightTheme(id: string) {
+  return {
+    version: 1 as const,
+    id,
+    name: id,
+    appearance: "light" as const,
+    base: "neutral" as const,
+    colors: { primary: "#123456ff" },
+    syntax: null,
+  };
+}
+
+describe("named preference operations across windows", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    for (const main of mains.splice(0)) await main.close();
+  });
+
+  it("two windows each marking a mirror task at the cap keep the cap and both marks", async () => {
+    const main = await createMain();
+    const seen: Record<string, number> = {};
+    for (let index = 0; index < 500; index += 1)
+      seen[`old\u0000${index}`] = index;
+    await seed(main, MIRROR_KEY, { version: 1, state: { seen } });
+
+    await openWindow(main, "window-1");
+    const first =
+      await import("@/stores/epics/composer-mirror-line-seen-store");
+    await openWindow(main, "window-2");
+    const second =
+      await import("@/stores/epics/composer-mirror-line-seen-store");
+    vi.spyOn(Date, "now").mockReturnValueOnce(10_000).mockReturnValue(10_001);
+
+    first.useComposerMirrorLineSeenStore.getState().markSeen("viewer", "a");
+    second.useComposerMirrorLineSeenStore.getState().markSeen("viewer", "b");
+    await settle();
+
+    const state = await reopenedState(main, MIRROR_KEY);
+    const marks = Object.keys(state.seen ?? {});
+    expect(marks).toHaveLength(500);
+    expect(marks).toContain("viewer\u0000a");
+    expect(marks).toContain("viewer\u0000b");
+  });
+
+  it("two windows each adding a folder to the same bucket keep both folders and their metadata", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    const first = await import("@/stores/workspace/workspace-folders-store");
+    first.useWorkspaceFoldersStore
+      .getState()
+      .addResolvedFolders(HOST_ID, [
+        { path: "/base", name: "base", repoIdentifier: null, hostId: HOST_ID },
+      ]);
+    await settle();
+    await main.flush();
+    await openWindow(main, "window-2");
+    const second = await import("@/stores/workspace/workspace-folders-store");
+
+    first.useWorkspaceFoldersStore
+      .getState()
+      .addResolvedFolders(HOST_ID, [
+        { path: "/a", name: "a", repoIdentifier: null, hostId: HOST_ID },
+      ]);
+    second.useWorkspaceFoldersStore
+      .getState()
+      .addResolvedFolders(HOST_ID, [
+        { path: "/b", name: "b", repoIdentifier: null, hostId: HOST_ID },
+      ]);
+    await settle();
+
+    const state = await reopenedState(main, FOLDERS_KEY);
+    expect(state.byHost).toEqual({
+      [HOST_ID]: {
+        folders: ["/base", "/a", "/b"],
+        folderInfoByPath: {
+          "/base": {
+            path: "/base",
+            name: "base",
+            repoIdentifier: null,
+            hostId: HOST_ID,
+          },
+          "/a": {
+            path: "/a",
+            name: "a",
+            repoIdentifier: null,
+            hostId: HOST_ID,
+          },
+          "/b": {
+            path: "/b",
+            name: "b",
+            repoIdentifier: null,
+            hostId: HOST_ID,
+          },
+        },
+        primaryPath: "/base",
+      },
+    });
+  });
+
+  it("two windows closing the same nudge count both showings", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    const first = await import("@/stores/settings/share-on-x-nudge-store");
+    first.useShareOnXNudgeStore.getState().noteSeen(0);
+    await settle();
+    await main.flush();
+    await openWindow(main, "window-2");
+    const second = await import("@/stores/settings/share-on-x-nudge-store");
+
+    first.useShareOnXNudgeStore.getState().recordClose(5 * DAY_MS);
+    second.useShareOnXNudgeStore.getState().recordClose(5 * DAY_MS);
+    await settle();
+
+    const state = await reopenedState(main, NUDGE_KEY);
+    expect(state.countedShowings).toBe(2);
+    expect(state.nextEligibleAt).toBe(19 * DAY_MS);
+  });
+
+  it("two windows claiming the same announcement before either hears the other show it once", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    const first = await import("@/stores/settings/feature-announcements-store");
+    await openWindow(main, "window-2");
+    const second =
+      await import("@/stores/settings/feature-announcements-store");
+
+    const claims = await Promise.all([
+      first.useFeatureAnnouncementsStore.getState().claim("login-import"),
+      second.useFeatureAnnouncementsStore.getState().claim("login-import"),
+    ]);
+    await settle();
+
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    const state = await reopenedState(main, ANNOUNCEMENTS_KEY);
+    expect(Object.keys(state.consumed ?? {})).toEqual(["login-import"]);
+  });
+
+  it("a dark selection and a light theme added from the same base both save", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    const first = await import("@/stores/settings/theme-library-store");
+    await openWindow(main, "window-2");
+    const second = await import("@/stores/settings/theme-library-store");
+    const { THEME_PRESETS } = await import("@/lib/theme-presets");
+    const preset = THEME_PRESETS[0].id;
+
+    const saved = await Promise.all([
+      first.useThemeLibraryStore.getState().selectTheme("dark", preset),
+      second.useThemeLibraryStore
+        .getState()
+        .saveTheme(lightTheme("light-from-b")),
+    ]);
+
+    expect(saved).toEqual([true, true]);
+    const library = await reopenedState(main, THEME_KEY);
+    expect(library.selected).toEqual({ light: "light-from-b", dark: preset });
+    expect(library.themes).toEqual([lightTheme("light-from-b")]);
+  });
+
+  it("a claim whose answer was lost is asked again and still wins", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    const first = await import("@/stores/settings/feature-announcements-store");
+    const bridge = main.bridge;
+    const answered = bridge.saveConfirmed;
+    let sends = 0;
+    vi.spyOn(bridge, "saveConfirmed").mockImplementation(async (request) => {
+      sends += 1;
+      const answer = await answered(request);
+      // Main applied the claim; the answer never reached the window.
+      if (sends === 1) throw new Error("the answer was lost");
+      return answer;
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    const claimed = first.useFeatureAnnouncementsStore
+      .getState()
+      .claim("login-import");
+    await vi.waitFor(() => {
+      expect(sends).toBe(1);
+    });
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(await claimed).toBe(true);
+    expect(sends).toBe(2);
+    vi.useRealTimers();
+    await openWindow(main, "window-2");
+    const second =
+      await import("@/stores/settings/feature-announcements-store");
+    expect(
+      await second.useFeatureAnnouncementsStore
+        .getState()
+        .claim("login-import"),
+    ).toBe(false);
+  });
+
+  it("a theme save main holds is asked again with no notice and saves", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    const themes = await import("@/stores/settings/theme-library-store");
+    const bridge = main.bridge;
+    const answered = bridge.saveConfirmed;
+    let sends = 0;
+    vi.spyOn(bridge, "saveConfirmed").mockImplementation((request) => {
+      sends += 1;
+      if (sends > 1) return answered(request);
+      // The record could not take the write yet; nothing was applied.
+      return Promise.resolve({
+        requestId: request.requestId,
+        saved: false,
+        held: true,
+        record: { value: null, revision: 0 },
+      });
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    const saved = themes.useThemeLibraryStore
+      .getState()
+      .saveTheme(lightTheme("held-then-saved"));
+    await vi.waitFor(() => {
+      expect(sends).toBe(1);
+    });
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(await saved).toBe(true);
+    vi.useRealTimers();
+    const library = await reopenedState(main, THEME_KEY);
+    expect(library.themes).toEqual([lightTheme("held-then-saved")]);
+  });
+
+  it("a directory one window prunes stays pruned while another window expands a sibling", async () => {
+    const main = await createMain();
+    const scope = ["epic-1", HOST_ID, "/repo"].join("\u0000");
+    await seed(main, FILE_TREE_KEY, {
+      version: 1,
+      state: {
+        selectedWorkspaceByEpicAndHost: {},
+        expandedPathsByScope: { [scope]: ["d/", "d/x/"] },
+      },
+    });
+    await openWindow(main, "window-1");
+    const first = await import("@/stores/file-tree/file-tree-store");
+    await openWindow(main, "window-2");
+    const second = await import("@/stores/file-tree/file-tree-store");
+    expect(
+      second.useFileTreeStore.getState().expandedPathsByScope[scope],
+    ).toEqual(["d/", "d/x/"]);
+
+    first.useFileTreeStore
+      .getState()
+      .pruneExpandedPaths("epic-1", HOST_ID, "/repo", ["d/"]);
+    second.useFileTreeStore
+      .getState()
+      .setExpandedPaths("epic-1", HOST_ID, "/repo", ["d/", "d/x/", "e/"]);
+    await settle();
+
+    const state = await reopenedState(main, FILE_TREE_KEY);
+    expect(state.expandedPathsByScope).toEqual({ [scope]: ["e/"] });
+  });
+
+  it("of two windows pinning into the last slot, one is refused and shows the other's pins", async () => {
+    const main = await createMain();
+    await seed(main, PALETTE_KEY, {
+      version: 1,
+      state: { recentIds: [], pinnedIds: ["p1", "p2", "p3", "p4"] },
+    });
+    await openWindow(main, "window-1");
+    const first =
+      await import("@/stores/command-palette/command-palette-store");
+    await openWindow(main, "window-2");
+    const storage = await import("@/lib/persist/preference-storage");
+    const second =
+      await import("@/stores/command-palette/command-palette-store");
+    const refusals: string[] = [];
+    storage.preferenceStorage.subscribeRefusals(PALETTE_KEY, (_op, reason) => {
+      refusals.push(reason);
+    });
+
+    expect(first.useCommandPaletteStore.getState().togglePin("p5")).toBe(true);
+    expect(second.useCommandPaletteStore.getState().togglePin("p6")).toBe(true);
+
+    await vi.waitFor(() => {
+      expect(refusals).toEqual(["list-full"]);
+      expect(second.useCommandPaletteStore.getState().pinnedIds).toEqual([
+        "p1",
+        "p2",
+        "p3",
+        "p4",
+        "p5",
+      ]);
+    });
+    const state = await reopenedState(main, PALETTE_KEY);
+    expect(state.pinnedIds).toEqual(["p1", "p2", "p3", "p4", "p5"]);
+  });
+});
+
+describe("a window whose first open is refused", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    for (const main of mains.splice(0)) await main.close();
+  });
+
+  it("serves defaults, answers no save until it opens, then lands its edits for every window", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    const settingsA = await import("@/stores/settings/settings-store");
+    // A copy an older build left, which this window must never serve.
+    window.localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({ version: 1, state: { theme: "dark" } }),
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await openRefusedWindow(main);
+    const settingsB = await import("@/stores/settings/settings-store");
+    const themesB = await import("@/stores/settings/theme-library-store");
+    expect(settingsB.useSettingsStore.getState().theme).toBe("system");
+
+    settingsB.useSettingsStore.getState().setShowGreeting(false);
+    let answered = false;
+    const saving = themesB.useThemeLibraryStore
+      .getState()
+      .saveTheme(lightTheme("from-b"))
+      .then((saved) => {
+        answered = true;
+        return saved;
+      });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(answered).toBe(false);
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(await saving).toBe(true);
+    await vi.waitFor(() => {
+      expect(settingsA.useSettingsStore.getState().showGreeting).toBe(false);
+    });
+    vi.useRealTimers();
+    expect((await reopenedState(main, SETTINGS_KEY)).showGreeting).toBe(false);
+    expect((await reopenedState(main, THEME_KEY)).themes).toEqual([
+      lightTheme("from-b"),
+    ]);
+  });
+
+  it("keeps an edit made after a clear it heard while the open was out", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await openRefusedWindow(main);
+    const settingsB = await import("@/stores/settings/settings-store");
+    await main.bridge.clear({ requestId: "clear-before-edit" });
+
+    settingsB.useSettingsStore.getState().setShowGreeting(false);
+    await vi.advanceTimersByTimeAsync(250);
+    await main.flush();
+
+    vi.useRealTimers();
+    expect((await reopenedState(main, SETTINGS_KEY)).showGreeting).toBe(false);
+  });
+
+  it("drops an edit made before a clear whose notice arrives after the open", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const bridge = await openRefusedWindow(main);
+    bridge.holdCleared = true;
+    const settingsB = await import("@/stores/settings/settings-store");
+    // The window has read main's clear revision before it edits.
+    await vi.advanceTimersByTimeAsync(0);
+
+    settingsB.useSettingsStore.getState().setShowGreeting(false);
+    await main.bridge.clear({ requestId: "clear-after-edit" });
+    await vi.advanceTimersByTimeAsync(250);
+    bridge.releaseCleared();
+    await main.flush();
+
+    expect(settingsB.useSettingsStore.getState().showGreeting).toBe(true);
+    vi.useRealTimers();
+    const fresh = await main.reopen();
+    const snapshot = await fresh.open({
+      requestId: "reopen",
+      importReport: { kind: "complete", values: {} },
+    });
+    expect(snapshot.records[SETTINGS_KEY]?.value ?? null).toBeNull();
+  });
+
+  it("shows the saved theme library and seen marks once the open answers", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    const themesA = await import("@/stores/settings/theme-library-store");
+    const seenA =
+      await import("@/stores/hosts/team-host-disclosure-seen-store");
+    expect(
+      await themesA.useThemeLibraryStore
+        .getState()
+        .saveTheme(lightTheme("saved")),
+    ).toBe(true);
+    seenA.useTeamHostDisclosureSeenStore.getState().markSeen("user-1", HOST_ID);
+    await main.flush();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await openRefusedWindow(main);
+    const themesB = await import("@/stores/settings/theme-library-store");
+    const seenB =
+      await import("@/stores/hosts/team-host-disclosure-seen-store");
+    expect(themesB.useThemeLibraryStore.getState().themes).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(250);
+
+    const library = themesB.useThemeLibraryStore.getState();
+    expect(library.themes).toEqual([lightTheme("saved")]);
+    expect(library.selected.light).toBe("saved");
+    expect(
+      seenB.teamHostDisclosureSeen(
+        seenB.useTeamHostDisclosureSeenStore.getState().seen,
+        "user-1",
+        HOST_ID,
+      ),
+    ).toBe(true);
+  });
+
+  it("lands edits held for a key the open leaves in Local Storage there", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    window.localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({ version: 1, state: { theme: "dark" } }),
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.resetModules();
+    const storage = await import("@/lib/persist/preference-storage");
+    const bridge = main.openWindow("window-2");
+    const open = bridge.open.bind(bridge);
+    vi.spyOn(bridge, "open")
+      .mockRejectedValueOnce(new Error("main did not answer the open"))
+      .mockImplementationOnce(async (request) => ({
+        ...(await open(request)),
+        localStorageKeys: [SETTINGS_KEY, THEME_KEY],
+      }));
+    await storage.openDesktopPreferences(bridge);
+    const settingsB = await import("@/stores/settings/settings-store");
+    const themesB = await import("@/stores/settings/theme-library-store");
+    const setItem = vi.spyOn(bridge, "setItem");
+    const saveConfirmed = vi.spyOn(bridge, "saveConfirmed");
+
+    settingsB.useSettingsStore.getState().setShowGreeting(false);
+    const saving = themesB.useThemeLibraryStore
+      .getState()
+      .saveTheme(lightTheme("from-b"));
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(await saving).toBe(true);
+    expect(setItem).not.toHaveBeenCalled();
+    expect(saveConfirmed).not.toHaveBeenCalled();
+    expect(settingsB.useSettingsStore.getState()).toMatchObject({
+      theme: "dark",
+      showGreeting: false,
+    });
+    expect(themesB.useThemeLibraryStore.getState().themes).toEqual([
+      lightTheme("from-b"),
+    ]);
+    expect(
+      JSON.parse(window.localStorage.getItem(SETTINGS_KEY) ?? "null"),
+    ).toMatchObject({ state: { theme: "dark", showGreeting: false } });
+  });
+});
+
+describe("a window that keeps its state through a clear", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    for (const main of mains.splice(0)) await main.close();
+  });
+
+  it("puts back what it holds, collections included, on its next field write", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    await openWindow(main, "window-2");
+    const second = await import("@/stores/file-tree/file-tree-store");
+    const scope = ["epic-1", HOST_ID, "/repo"].join("\u0000");
+    second.useFileTreeStore
+      .getState()
+      .setExpandedPaths("epic-1", HOST_ID, "/repo", ["d/"]);
+    await settle();
+    await main.bridge.clear({ requestId: "clear-in-window-1" });
+    await settle();
+    expect(
+      second.useFileTreeStore.getState().expandedPathsByScope[scope],
+    ).toEqual(["d/"]);
+
+    second.useFileTreeStore
+      .getState()
+      .setSelectedWorkspace("epic-1", HOST_ID, "/repo");
+    await settle();
+
+    const state = await reopenedState(main, FILE_TREE_KEY);
+    expect(state.selectedWorkspaceByEpicAndHost).toEqual({
+      "epic-1": { [HOST_ID]: "/repo" },
+    });
+    expect(state.expandedPathsByScope).toEqual({ [scope]: ["d/"] });
+  });
+
+  it("puts back every pin it holds when its next write is a pin", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    await openWindow(main, "window-2");
+    const second =
+      await import("@/stores/command-palette/command-palette-store");
+    expect(second.useCommandPaletteStore.getState().togglePin("p1")).toBe(true);
+    expect(second.useCommandPaletteStore.getState().togglePin("p2")).toBe(true);
+    await settle();
+    await main.bridge.clear({ requestId: "clear-in-window-1" });
+    await settle();
+
+    expect(second.useCommandPaletteStore.getState().togglePin("p3")).toBe(true);
+    await settle();
+
+    const state = await reopenedState(main, PALETTE_KEY);
+    const pinned = second.useCommandPaletteStore.getState().pinnedIds;
+    expect([...pinned].sort()).toEqual(["p1", "p2", "p3"]);
+    expect(state.pinnedIds).toEqual(pinned);
+  });
+});

@@ -225,6 +225,19 @@ describe("parseLandingDraft", () => {
     expect(parseLandingDraft(base)?.namedHostId).toBeUndefined();
   });
 
+  it.each([true, false])(
+    "restores an explicit folder seed state of %s",
+    (workspaceSeedPending) => {
+      const draft = parseLandingDraft({
+        id: "draft-folder",
+        content: { type: "doc", content: [{ type: "paragraph" }] },
+        lastTouchedAt: 1,
+        workspaceSeedPending,
+      });
+      expect(draft?.workspaceSeedPending).toBe(workspaceSeedPending);
+    },
+  );
+
   it("keeps the source for rebuilding a setup log attachment after reopening the window", () => {
     const sandboxSetupFixFile = {
       environmentId: "environment",

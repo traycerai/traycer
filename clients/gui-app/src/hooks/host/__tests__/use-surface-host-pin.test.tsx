@@ -384,6 +384,49 @@ describe("pin precedence over the task default and effective", () => {
 });
 
 describe("recovery and deregistration", () => {
+  it("follows a live host during partial discovery and returns to the saved Files pin when its lease arrives", () => {
+    const surfaceKey = panelKey("file-tree");
+    useSurfaceHostSelectionStore
+      .getState()
+      .setSelection(surfaceKey, "pinned-host");
+    boundary.leases = [ready("effective-host")];
+    boundary.authorityAttached = true;
+    useSelectionAuthorityStore.setState({
+      attached: true,
+      leases: boundary.leases,
+      fleetMembership: { complete: false, hostIds: ["effective-host"] },
+    });
+
+    const { result, rerender } = renderHook(() =>
+      useSurfaceHostPin(surfaceKey),
+    );
+    expect(result.current).toMatchObject({
+      resolvedHostId: "effective-host",
+      honoredSelection: null,
+    });
+
+    act(() => {
+      useSelectionAuthorityStore.setState({
+        fleetMembership: {
+          complete: true,
+          hostIds: ["effective-host", "pinned-host"],
+        },
+      });
+    });
+    expect(result.current.resolvedHostId).toBe("effective-host");
+
+    boundary.leases = [...boundary.leases, ready("pinned-host")];
+    useSelectionAuthorityStore.setState({ leases: boundary.leases });
+    rerender();
+    expect(result.current).toMatchObject({
+      resolvedHostId: "pinned-host",
+      honoredSelection: "pinned-host",
+    });
+    expect(useSurfaceHostSelectionStore.getState().selections[surfaceKey]).toBe(
+      "pinned-host",
+    );
+  });
+
   it("returns to a dead-then-revived pin with no user action, and never cleared it by death", () => {
     const surfaceKey = panelKey("file-tree");
     act(() => {

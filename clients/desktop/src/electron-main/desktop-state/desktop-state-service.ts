@@ -7,13 +7,18 @@ import type {
   RendererAccountRetirementStatus,
 } from "@traycer-clients/shared/auth/account-retirement";
 import {
-  applyPreferenceEdit,
   type PreferenceEdit,
+  isFieldRecord,
   type StagingCutoffs,
 } from "@traycer-clients/shared/preference-field-edits";
 import { migratePreferenceState } from "@/lib/persist/preference-migrations";
-import { accountPreferenceOperationRoute } from "@traycer-clients/shared/account-preference-operations";
-import { applyAccountPreferenceOperation } from "@/lib/persist/apply-account-preference-operation";
+import {
+  accountPreferenceOperationRoute,
+  isAccountPreferenceOperation,
+} from "@traycer-clients/shared/account-preference-operations";
+import { devicePreferenceOperationKey } from "@traycer-clients/shared/device-preference-operations";
+import type { PreferenceOperationOutcome } from "@traycer-clients/shared/preference-field-edits";
+import { preferenceEditOutcome } from "@/lib/persist/apply-preference-operation";
 import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type {
@@ -49,7 +54,11 @@ import { UNDELIVERED_SENDS_CLEARED_BY_STORE } from "./undelivered-sends-store";
 
 export const DESKTOP_STATE_DIRECTORY_NAME = "desktop-state";
 
+/** A confirmed operation begun before the current clear. */
+const CONFIRMED_CLEARED = "cleared";
+
 const IMPORT_FILE_NAME = "import.json";
+const ACCOUNT_RETIREMENT_CUTOFF_PREFIX = "staging-account.";
 const IMPORT_STEM = "import";
 const FORMAT_VERSION = 1;
 const BATCH_MS = 100;
@@ -93,10 +102,21 @@ export interface DesktopStateWrites {
   ): Promise<DesktopStateRemoveResult>;
 }
 
+function landingDraftPickExists(
+  value: DesktopStateRecordValue | null,
+  draftKey: string,
+): boolean {
+  const state = value?.state;
+  if (!isFieldRecord(state)) return false;
+  const settings = state.landingRunSettingsByDraftId;
+  return isFieldRecord(settings) && Object.hasOwn(settings, draftKey);
+}
+
 /** A window's request for one account's records. */
 export interface DesktopStateAccountLoad {
   readonly requestId: string;
   readonly accountId: string;
+  readonly landingDraftKeysToPrune?: () => ReadonlySet<string>;
   readonly legacyEmail?: string | null | undefined;
   readonly importReport: DesktopStateImportReport;
   /** As the request's: the old email-named buckets, left in place. */
@@ -336,6 +356,7 @@ interface Cutoffs {
   readonly clearGeneration: number;
   readonly clearCutoff: number;
   readonly recordCutoffs: ReadonlyMap<string, number>;
+  readonly accountChoiceCutoffs: ReadonlyMap<string, number>;
   readonly accountRetirements: ReadonlyMap<string, string>;
   /** Names captured by clear so even set-aside and unopened files are swept. */
   readonly clearFiles: readonly string[];
@@ -376,6 +397,7 @@ const EMPTY_CUTOFFS: Cutoffs = {
   clearGeneration: 0,
   clearCutoff: 0,
   recordCutoffs: new Map(),
+  accountChoiceCutoffs: new Map(),
   accountRetirements: new Map(),
   clearFiles: [],
 };
@@ -460,6 +482,7 @@ export class DesktopStateService {
   private heldAccountScans: DesktopStateAccountLoad[] = [];
   private readonly accountFences = new Map<string, string>();
   private readonly rendererReceipts = new Map<string, string>();
+  private readonly retirementLifetimeListeners = new Set<() => void>();
   private accountEvidenceRead = false;
   private accountEvidenceUnavailable = false;
   private accountObservation = 0;
@@ -580,6 +603,34 @@ export class DesktopStateService {
     return this.openAnswer(request.requestId);
   }
 
+  /**
+   * The values main serves for the device records under `keys`, accepted
+   * edits included, for a reader that must never take an unknown record for
+   * an empty one. Throws until the files have loaded, while the import ledger
+   * or one of the records is blocked, while an import into one is in flight,
+   * and while a window serves one from its Local Storage.
+   */
+  deviceRecordValues(
+    keys: readonly string[],
+  ): readonly (DesktopStateRecordValue | null)[] {
+    if (!this.loadDone) throw new Error("desktop state has not loaded");
+    if (this.ledger.blocked) throw new Error("the import ledger is blocked");
+    return keys.map((key) => {
+      const route = this.routesByKey.get(key);
+      const unit =
+        route?.scope === "device" ? this.records.get(route.file) : undefined;
+      if (unit === undefined) throw new Error(`not a device record: ${key}`);
+      if (unit.blocked) throw new Error(`${key} is blocked`);
+      if (unit.importPending !== null) {
+        throw new Error(`${key} is importing`);
+      }
+      if (this.servedFromLocalStorage(unit)) {
+        throw new Error(`${key} is served from Local Storage`);
+      }
+      return unit.current.value;
+    });
+  }
+
   /** The snapshot an open answers with, freezing the import if it leaves a key in Local Storage. */
   private openAnswer(requestId: string): DesktopStateSnapshot {
     if (this.ledger.blocked) this.openedWhileLedgerBlocked = true;
@@ -594,9 +645,12 @@ export class DesktopStateService {
   }
 
   /** The write operations, each refused in its own turn unless `admit` accepts it. */
-  admitting(admit: DesktopStateAdmit): DesktopStateWrites {
+  admitting(
+    admit: DesktopStateAdmit,
+    pinHostAbsent: (hostId: string) => boolean,
+  ): DesktopStateWrites {
     return {
-      setItem: (request) => this.setItemIn(request, admit),
+      setItem: (request) => this.setItemIn(request, admit, pinHostAbsent),
       setPins: (request) => this.setPinsIn(request, admit),
       setClearTime: (request) => this.setClearTimeIn(request, admit),
       markSeen: (request) => this.markSeenIn(request, admit),
@@ -642,6 +696,7 @@ export class DesktopStateService {
       // The ledger and the scan stay inside the open import budget.
       if (retiredByName || this.ledgerOwed()) await this.flushLedger();
       await this.applyAccountScan(request, false);
+      await this.pruneLandingDraftPicks(request);
     });
     applied.catch((error: unknown) => {
       decided.reject(error);
@@ -667,6 +722,57 @@ export class DesktopStateService {
     return this.accountSnapshot(request.accountId, request.emailImport);
   }
 
+  pruneRetiredLandingPicks(readKeys: () => ReadonlySet<string>): void {
+    this.runTurn(async () => {
+      if (!this.loadDone || readKeys().size === 0) return;
+      for (const unit of this.records.values()) {
+        if (unit.route.file === "composer-run-settings")
+          await this.pruneLandingRecord(unit, readKeys, () => undefined);
+      }
+    });
+  }
+
+  private async pruneLandingDraftPicks(
+    request: DesktopStateAccountLoad,
+  ): Promise<void> {
+    const keys = request.landingDraftKeysToPrune;
+    if (keys === undefined || keys().size === 0 || !request.stillAdmitted())
+      return;
+    const unit = this.writableRecord({
+      key: "traycer-gui-app:composer-run-settings",
+      accountId: request.accountId,
+    });
+    await this.pruneLandingRecord(unit, keys, () => {
+      if (!request.stillAdmitted())
+        throw new Error("landing prune admission ended");
+    });
+  }
+
+  private async pruneLandingRecord(
+    unit: RecordUnit,
+    keys: () => ReadonlySet<string>,
+    admit: () => void,
+  ): Promise<void> {
+    if (unit.blocked || this.holdsEdits(unit)) return;
+    const fields = [...keys()]
+      .filter((key) => landingDraftPickExists(unit.current.value, key))
+      .map((key) => ({
+        kind: "delete" as const,
+        path: ["landingRunSettingsByDraftId", key],
+      }));
+    if (fields.length === 0) return;
+    this.editRecord(
+      unit,
+      (record) =>
+        recordEditResult(
+          this.editOutcome(unit, record, { version: 2, fields }),
+        ),
+      crypto.randomUUID(),
+      admit,
+    );
+    await this.writeRecord(unit);
+  }
+
   /**
    * A snapshot serves a file the app wrote without an import before a scan
    * decided its key. A scan applied after that answer could replace what the
@@ -686,30 +792,107 @@ export class DesktopStateService {
   setItem(
     request: DesktopStateSetItemRequest,
   ): Promise<DesktopStateWriteResult> {
-    return this.setItemIn(request, ADMIT_ALL);
+    return this.setItemIn(request, ADMIT_ALL, undefined);
+  }
+
+  async legacyLandingEligibility(
+    accountId: string,
+  ): Promise<"pending" | "retired" | "eligible"> {
+    await this.load();
+    await this.refreshAccountRetirements("join");
+    return this.turn(() =>
+      Promise.resolve(this.legacyLandingCutoff(accountId)),
+    );
+  }
+
+  private legacyLandingCutoff(
+    accountId: string,
+  ): "pending" | "retired" | "eligible" {
+    const cutoff = this.accountChoiceRetirementCutoff(accountId);
+    if (cutoff === null) return "pending";
+    return Math.max(this.ledger.cutoffs.clearCutoff, cutoff) > 0
+      ? "retired"
+      : "eligible";
+  }
+
+  async importLegacyLandingPicks(
+    accountId: string,
+    edit: PreferenceEdit,
+    admitted: () => boolean,
+  ): Promise<"durable" | "pending" | "stale" | "retired"> {
+    await this.load();
+    await this.refreshAccountRetirements("join");
+    const attempt = await this.turn(async () => {
+      if (!admitted()) return { kind: "stale" } as const;
+      const eligibility = this.legacyLandingCutoff(accountId);
+      if (eligibility !== "eligible") return { kind: eligibility } as const;
+      const unit = this.writableRecord({
+        key: "traycer-gui-app:composer-run-settings",
+        accountId,
+      });
+      if (this.holdsEdits(unit) || unit.blocked)
+        return { kind: "pending" } as const;
+      const requestId = crypto.randomUUID();
+      this.editRecord(
+        unit,
+        (record) => recordEditResult(this.editOutcome(unit, record, edit)),
+        requestId,
+        () => {
+          if (!admitted() || this.legacyLandingCutoff(accountId) !== "eligible")
+            throw new Error("legacy landing admission ended");
+        },
+      );
+      await this.writeRecord(unit);
+      return { kind: "applied", requestId } as const;
+    });
+    if (attempt.kind !== "applied") return attempt.kind;
+    const result = await this.awaitDurable({ requestId: attempt.requestId });
+    if (!admitted()) return "stale";
+    return result.outcome === "durable" &&
+      edit.fields.every(
+        (field) =>
+          field.kind === "set-if-missing" &&
+          landingDraftPickExists(result.record.value, field.path[1]),
+      )
+      ? "durable"
+      : "pending";
   }
 
   private setItemIn(
     request: DesktopStateSetItemRequest,
     admit: DesktopStateAdmit,
+    pinHostAbsent: ((hostId: string) => boolean) | undefined,
   ): Promise<DesktopStateWriteResult> {
     return this.turn(async () => {
       admit(request.id);
       const unit = this.writableRecord(request.id);
-      requireRouteRecord(unit.route, request.value);
+      const { edit, value } = request;
+      if (edit === undefined) {
+        if (value === undefined) throw new Error("a write needs an edit");
+        requireRouteRecord(unit.route, value);
+      }
       if (
         request.clearRevision !== undefined &&
         request.clearRevision < this.clearRevision
       ) {
         return this.refuseStale(unit, request.requestId);
       }
-      const { edit } = request;
       return this.editRecord(
         unit,
-        (record) =>
-          edit === undefined
-            ? { kind: "set", value: request.value }
-            : editResult(this.patchPersistRecord(unit, record, edit)),
+        (record) => {
+          if (edit !== undefined) {
+            if (
+              edit.operation?.kind === "pin-prune" &&
+              pinHostAbsent?.(edit.operation.hostId) !== true
+            ) {
+              return { kind: "unchanged" };
+            }
+            return recordEditResult(this.editOutcome(unit, record, edit));
+          }
+          return value === undefined
+            ? { kind: "unchanged" }
+            : { kind: "set", value };
+        },
         request.requestId,
         () => admit(request.id),
       );
@@ -735,39 +918,66 @@ export class DesktopStateService {
     };
   }
 
-  private patchPersistRecord(
+  /**
+   * What `edit` does to the live record, after migrating a record of an older
+   * version. An operation for another route is refused, and so is a result
+   * that is not the route's record.
+   */
+  private editOutcome(
     unit: RecordUnit,
     record: DesktopStateRecordValue | null,
     edit: PreferenceEdit,
-  ): DesktopStateRecordValue | null {
-    if (unit.route.record !== "persist") return null;
-    if (edit.operation !== undefined) {
-      if (accountPreferenceOperationRoute(edit.operation) !== unit.route.file)
-        return null;
-      return applyAccountPreferenceOperation(record, edit);
+  ): PreferenceOperationOutcome {
+    const { operation } = edit;
+    if (operation !== undefined) {
+      const ownRoute = isAccountPreferenceOperation(operation)
+        ? accountPreferenceOperationRoute(operation) === unit.route.file
+        : devicePreferenceOperationKey(operation) === unit.route.key;
+      if (!ownRoute) return { kind: "refused", reason: "wrong-route" };
+    } else if (unit.route.record !== "persist") {
+      return { kind: "refused", reason: "wrong-route" };
     }
-    let live = record;
+    // An account operation migrates the record itself.
+    const live =
+      operation !== undefined && isAccountPreferenceOperation(operation)
+        ? record
+        : this.migrated(unit, record, edit.version);
+    const outcome = preferenceEditOutcome(live, edit);
     if (
-      record !== null &&
-      typeof record.version === "number" &&
-      record.version < edit.version
+      outcome.kind === "applied" &&
+      asRouteRecord(unit.route, outcome.record) === null
     ) {
-      const settings = asRecordValue(
-        this.records.get("settings")?.current.value?.state ?? null,
-      );
-      const leftPanel = asRecordValue(
-        this.records.get("left-panel")?.current.value?.state ?? null,
-      );
-      const migrated = migratePreferenceState(
-        unit.route.file,
-        record.state,
-        { from: record.version, to: edit.version },
-        { settings, leftPanel },
-      );
-      const state = asRecordValue(parseJsonValue(migrated) ?? null);
-      if (state !== null) live = { ...record, state };
+      return { kind: "refused", reason: "invalid-record" };
     }
-    return applyPreferenceEdit(live, edit);
+    return outcome;
+  }
+
+  private migrated(
+    unit: RecordUnit,
+    record: DesktopStateRecordValue | null,
+    version: number,
+  ): DesktopStateRecordValue | null {
+    if (
+      unit.route.record !== "persist" ||
+      record === null ||
+      typeof record.version !== "number" ||
+      record.version >= version
+    )
+      return record;
+    const settings = asRecordValue(
+      this.records.get("settings")?.current.value?.state ?? null,
+    );
+    const leftPanel = asRecordValue(
+      this.records.get("left-panel")?.current.value?.state ?? null,
+    );
+    const migrated = migratePreferenceState(
+      unit.route.file,
+      record.state,
+      { from: record.version, to: version },
+      { settings, leftPanel },
+    );
+    const state = asRecordValue(parseJsonValue(migrated) ?? null);
+    return state === null ? record : { ...record, state };
   }
 
   setPins(
@@ -907,23 +1117,50 @@ export class DesktopStateService {
     return this.turn(async () => {
       admit(request.id);
       const unit = this.writableRecord(request.id);
-      requireRouteRecord(unit.route, request.value);
-      if (this.recordHeld(unit) || unit.blocked) {
+      if (this.holdsEdits(unit) || unit.blocked) {
         return {
           requestId: request.requestId,
           saved: false,
+          held: true,
           record: unit.current,
         };
       }
-      if (unit.current.revision !== request.baseRevision) {
+      // Begun under an earlier clear: the record it was meant for is gone.
+      if (request.clearRevision < this.clearRevision) {
         return {
           requestId: request.requestId,
           saved: false,
           record: unit.current,
-          ...(request.baseRevision >= this.clearRevision &&
-          request.baseRevision < unit.current.revision
-            ? { revisionConflict: true }
-            : {}),
+          refusal: CONFIRMED_CLEARED,
+        };
+      }
+      const applied = this.editOutcome(unit, unit.current.value, {
+        version: request.version,
+        fields: [],
+        operation: request.operation,
+      });
+      if (applied.kind === "refused") {
+        return {
+          requestId: request.requestId,
+          saved: false,
+          record: unit.current,
+          refusal: applied.reason,
+        };
+      }
+      if (applied.kind === "unchanged" && unit.current === unit.durable) {
+        return {
+          requestId: request.requestId,
+          saved: true,
+          record: unit.current,
+        };
+      }
+      const value =
+        applied.kind === "applied" ? applied.record : unit.current.value;
+      if (value === null) {
+        return {
+          requestId: request.requestId,
+          saved: true,
+          record: unit.current,
         };
       }
       const path = this.pathOf(unit.stem);
@@ -943,7 +1180,7 @@ export class DesktopStateService {
       }
       const marked = this.marks(unit);
       const text = envelopeText(
-        request.value,
+        value,
         marked,
         unit.emailSource,
         this.ledger.cutoffs.clearGeneration,
@@ -1008,7 +1245,7 @@ export class DesktopStateService {
           },
         );
       }
-      unit.current = { value: request.value, revision: this.nextRevision() };
+      unit.current = { value: value, revision: this.nextRevision() };
       unit.durable = unit.current;
       unit.dirty = false;
       unit.unlinkOwed = false;
@@ -1106,12 +1343,15 @@ export class DesktopStateService {
         for (const unit of deletion.units) keys.push(unit.retireKey);
       }
       const previous = recovered?.cutoffs ?? this.ledger.cutoffs;
+      const generation = previous.clearGeneration + 1;
       const accountRetirements = new Map(previous.accountRetirements);
+      const accountChoiceCutoffs = new Map(previous.accountChoiceCutoffs);
       for (const { account } of this.scopedDeletes) {
-        if (account?.receipt !== undefined)
+        if (account === null) continue;
+        accountChoiceCutoffs.set(account.hash, generation);
+        if (account.receipt !== undefined)
           accountRetirements.set(account.hash, account.receipt);
       }
-      const generation = previous.clearGeneration + 1;
       let revision = 0;
       const outcome = await this.commitCutoff(
         [...keys, ...(recovered?.keys ?? [])],
@@ -1119,6 +1359,7 @@ export class DesktopStateService {
           clearGeneration: generation,
           clearCutoff: generation,
           recordCutoffs: new Map(),
+          accountChoiceCutoffs,
           accountRetirements,
           clearFiles: files,
         },
@@ -1206,10 +1447,41 @@ export class DesktopStateService {
     );
   }
 
+  /** A per-account retirement cutoff that survives a global clear. */
+  accountChoiceRetirementCutoff(accountId: string): number | null {
+    const hash = accountHash(accountId);
+    if (
+      !this.loadDone ||
+      this.ledger.blocked ||
+      this.accountEvidenceUnavailable ||
+      this.accountFences.has(hash) ||
+      (!this.accountEvidenceRead &&
+        this.options.readAccountRetirements !== undefined)
+    ) {
+      return null;
+    }
+    const { accountChoiceCutoffs, accountRetirements } = this.ledger.cutoffs;
+    // Older builds compacted the scoped cutoffs on Clear but kept receipts.
+    return (
+      accountChoiceCutoffs.get(hash) ?? (accountRetirements.has(hash) ? 1 : 0)
+    );
+  }
+
+  onRetirementLifetimeChanged(listener: () => void): () => void {
+    this.retirementLifetimeListeners.add(listener);
+    return () => {
+      this.retirementLifetimeListeners.delete(listener);
+    };
+  }
+
+  private announceRetirementLifetime(): void {
+    for (const listener of this.retirementLifetimeListeners) listener();
+  }
+
   stagingCutoffs(): StagingCutoffs | null {
     if (this.ledger.blocked || !this.loadDone) return null;
     const { clearCutoff, recordCutoffs } = this.ledger.cutoffs;
-    const prefix = "staging-account.";
+    const prefix = ACCOUNT_RETIREMENT_CUTOFF_PREFIX;
     const accounts = Object.fromEntries(
       [...recordCutoffs].flatMap(([key, cutoff]) =>
         key.startsWith(prefix) ? [[key.slice(prefix.length), cutoff]] : [],
@@ -1297,6 +1569,7 @@ export class DesktopStateService {
   private holdAccountEvidence(): void {
     if (!this.accountEvidenceUnavailable) {
       this.accountEvidenceUnavailable = true;
+      this.announceRetirementLifetime();
       for (const listener of this.accountFenceListeners)
         listener({ kind: "evidence-changed" });
       this.options.logger.warn(
@@ -1322,6 +1595,7 @@ export class DesktopStateService {
     receipts: readonly CredentialAccountRetirement[],
   ): Promise<void> {
     const observation = this.accountObservation;
+    const firstRead = !this.accountEvidenceRead;
     this.accountEvidenceRead = true;
     this.accountReadRetry?.cancel();
     this.accountReadRetry = null;
@@ -1336,6 +1610,7 @@ export class DesktopStateService {
       }
       return true;
     });
+    if (firstRead || pending.length > 0) this.announceRetirementLifetime();
     if (pending.length === 0 && !this.accountEvidenceUnavailable) return;
     const loaded = this.load();
     await this.turn(async () => {
@@ -1368,6 +1643,7 @@ export class DesktopStateService {
       )
         return;
       this.accountEvidenceUnavailable = false;
+      this.announceRetirementLifetime();
       if (!this.ledger.blocked) {
         await this.publishRecoveredAccounts();
       }
@@ -1421,6 +1697,7 @@ export class DesktopStateService {
     if (request.retirementId !== undefined)
       this.rendererReceipts.set(hash, request.retirementId);
     this.accountFences.set(hash, request.requestId);
+    this.announceRetirementLifetime();
     const loaded = this.load();
     const retired = this.turn(async () => {
       await loaded;
@@ -1452,6 +1729,7 @@ export class DesktopStateService {
       this.accountFences.get(hash) === deletion.requestId
     ) {
       this.accountFences.delete(hash);
+      this.announceRetirementLifetime();
     }
   }
 
@@ -1486,6 +1764,7 @@ export class DesktopStateService {
       const previous = this.ledger.cutoffs;
       const generation = previous.clearGeneration + 1;
       const recordCutoffs = new Map(previous.recordCutoffs);
+      const accountChoiceCutoffs = new Map(previous.accountChoiceCutoffs);
       const accountRetirements = new Map(previous.accountRetirements);
       const keys: string[] = [];
       if (deletion.account?.receipt !== undefined) {
@@ -1496,8 +1775,9 @@ export class DesktopStateService {
         keys.push(unit.retireKey, ...emailSourceKeys(unit));
       }
       if (deletion.account !== null) {
+        accountChoiceCutoffs.set(deletion.account.hash, generation);
         recordCutoffs.set(
-          `staging-account.${deletion.account.hash}`,
+          ACCOUNT_RETIREMENT_CUTOFF_PREFIX + deletion.account.hash,
           generation,
         );
         for (const hash of this.accountEmailHashes(deletion.account.hash)) {
@@ -1511,6 +1791,7 @@ export class DesktopStateService {
           ...previous,
           clearGeneration: generation,
           recordCutoffs,
+          accountChoiceCutoffs,
           accountRetirements,
         },
         () => {
@@ -2463,6 +2744,9 @@ export class DesktopStateService {
           clearGeneration: cutoffs.clearGeneration,
           clearCutoff: cutoffs.clearCutoff,
           recordCutoffs: Object.fromEntries(cutoffs.recordCutoffs),
+          accountChoiceCutoffs: Object.fromEntries(
+            cutoffs.accountChoiceCutoffs,
+          ),
           accountRetirements: Object.fromEntries(cutoffs.accountRetirements),
           clearFiles: cutoffs.clearFiles,
         },
@@ -3238,6 +3522,20 @@ function editResult(value: DesktopStateRecordValue | null): RecordEditResult {
   return value === null ? { kind: "unchanged" } : { kind: "set", value };
 }
 
+/** What an edit's outcome does to the record, as the write path takes it. */
+function recordEditResult(
+  outcome: PreferenceOperationOutcome,
+): RecordEditResult {
+  switch (outcome.kind) {
+    case "applied":
+      return { kind: "set", value: outcome.record };
+    case "unchanged":
+      return { kind: "unchanged" };
+    case "refused":
+      return { kind: "refused", refusal: outcome.reason };
+  }
+}
+
 function settlePending(pending: PendingImport): void {
   const waiters = [...pending.waiters];
   pending.waiters.clear();
@@ -3379,6 +3677,35 @@ function requireRouteRecord(
   }
 }
 
+function parseAccountChoiceCutoffs(
+  value: JsonValue | undefined,
+  recordCutoffs: ReadonlyMap<string, number>,
+  generation: number,
+): ReadonlyMap<string, number> | null {
+  const cutoffs = new Map<string, number>();
+  if (value === undefined) {
+    for (const [key, cutoff] of recordCutoffs) {
+      if (key.startsWith(ACCOUNT_RETIREMENT_CUTOFF_PREFIX))
+        cutoffs.set(key.slice(ACCOUNT_RETIREMENT_CUTOFF_PREFIX.length), cutoff);
+    }
+    return cutoffs;
+  }
+  const parsed = asRecordValue(value);
+  if (parsed === null) return null;
+  for (const [hash, cutoff] of Object.entries(parsed)) {
+    if (
+      !ACCOUNT_HASH_PATTERN.test(hash) ||
+      typeof cutoff !== "number" ||
+      !Number.isSafeInteger(cutoff) ||
+      cutoff <= 0 ||
+      cutoff > generation
+    )
+      return null;
+    cutoffs.set(hash, cutoff);
+  }
+  return cutoffs;
+}
+
 function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
   const generation = fields.clearGeneration;
   const clear = fields.clearCutoff;
@@ -3419,6 +3746,12 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     }
     recordCutoffs.set(key, cutoff);
   }
+  const accountChoiceCutoffs = parseAccountChoiceCutoffs(
+    fields.accountChoiceCutoffs,
+    recordCutoffs,
+    generation,
+  );
+  if (accountChoiceCutoffs === null) return null;
   const accountRetirements = new Map<string, string>();
   if (receipts !== undefined) {
     const map = asRecordValue(receipts);
@@ -3447,6 +3780,7 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     clearGeneration: generation,
     clearCutoff: clear,
     recordCutoffs,
+    accountChoiceCutoffs,
     accountRetirements,
     clearFiles,
   };

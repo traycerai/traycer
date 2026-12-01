@@ -19,6 +19,7 @@ import {
   DesktopStateTestMain,
   type DesktopStateTestBridge,
 } from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import { preferenceEditOutcome } from "@/lib/persist/apply-preference-operation";
 import type {
   DesktopPreferenceBridge,
   PreferenceAdmission,
@@ -450,12 +451,7 @@ class FakeMain implements DesktopPreferenceBridge {
     held.deferred.resolve(held.result);
   }
 
-  setItem(request: {
-    readonly requestId: string;
-    readonly id: { readonly key: string; readonly accountId: string | null };
-    readonly value: PreferenceRecordValue;
-    readonly admissionId: number | null;
-  }): Promise<{
+  setItem(request: Parameters<DesktopPreferenceBridge["setItem"]>[0]): Promise<{
     readonly requestId: string;
     readonly record: PreferenceRecord;
   }> {
@@ -471,11 +467,9 @@ class FakeMain implements DesktopPreferenceBridge {
       this.failNextSetItem = false;
       return Promise.reject(new Error(`the write failed for ${accountId}`));
     }
+    const value = this.written(slot(accountId, request.id.key), request);
     this.revision += 1;
-    const record = {
-      value: request.value,
-      revision: this.revision,
-    };
+    const record = { value, revision: this.revision };
     this.records.set(slot(accountId, request.id.key), record);
     const deferred = defer<{
       readonly requestId: string;
@@ -484,12 +478,28 @@ class FakeMain implements DesktopPreferenceBridge {
     this.writes.push({
       accountId,
       key: request.id.key,
-      value: request.value,
+      value,
       result: { requestId: request.requestId, record },
       released: false,
       deferred,
     });
     return deferred.promise;
+  }
+
+  /** The record a write leaves, with its edit applied as main applies it. */
+  private written(
+    at: string,
+    request: Parameters<DesktopPreferenceBridge["setItem"]>[0],
+  ): PreferenceRecordValue {
+    if (request.edit === undefined) {
+      if (request.value === undefined) throw new Error("the write is empty");
+      return request.value;
+    }
+    const current = this.records.get(at)?.value ?? null;
+    const outcome = preferenceEditOutcome(current, request.edit);
+    if (outcome.kind === "applied") return outcome.record;
+    if (current === null) throw new Error("the edit left no record");
+    return current;
   }
 
   releaseWrite(index: number): void {
@@ -880,6 +890,14 @@ function runRecord(model: string): PreferenceRecordValue {
       legacyGlobalLastRunSettings: null,
       legacyEpicRunSettingsByEpicId: {},
     },
+  };
+}
+
+/** The part of a run-settings record an edit of the global pick writes. */
+function writtenRun(model: string): PreferenceRecordValue {
+  return {
+    version: 2,
+    state: { globalLastRunSettingsByHostId: { [HOST_ID]: { model } } },
   };
 }
 
@@ -2082,7 +2100,7 @@ describe("account preferences on the desktop", () => {
         { ...SETTINGS, model: "model-inflight" },
         1,
       );
-    expect(session.main.writes[0]?.value).toBeDefined();
+    expect(session.main.writes[0]?.accountId).toBe(ALICE_ID);
 
     session.main.emit({
       kind: "cleared",
@@ -2370,45 +2388,6 @@ describe("account preferences on the desktop", () => {
     ).toBeNull();
   });
 
-  it("a slow install replaces an edit with main's value, and a reopen shows that value", async () => {
-    vi.useFakeTimers();
-    const session = await startAtLaunch(ALICE_ID, ALICE_EMAIL);
-    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-saved"));
-    session.main.admit(ALICE_ID);
-    await flush();
-    expect(session.main.loads).toHaveLength(1);
-
-    await advance(FALLBACK_WAIT_MS);
-    expect(markerShown()).toBe(true);
-    expect(modelOf(session)).toBeNull();
-
-    session.composer.useComposerRunSettingsStore
-      .getState()
-      .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-typed" }, 1);
-    expect(modelOf(session)).toBe("model-typed");
-    expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toEqual([]);
-    expect(
-      window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
-    ).toBeNull();
-
-    await act(async () => {
-      session.main.releaseLoad(0);
-      await microtasks();
-    });
-    expect(modelOf(session)).toBe("model-saved");
-
-    const again = await reopen(session.main, ALICE_ID, ALICE_EMAIL);
-    await act(async () => {
-      again.main.releaseLoad(1);
-      await microtasks();
-    });
-    expect(modelOf(again)).toBe("model-saved");
-    expect(callsFor(again.main.setItemCalls, ALICE_ID)).toEqual([]);
-    expect(
-      window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
-    ).toBeNull();
-  });
-
   it("a real sign-out removes the account's email-named buckets, and a later launch does not adopt them", async () => {
     vi.useFakeTimers();
     seedLocal(composerRunSettingsKey(ALICE_EMAIL), runRecord("model-email"));
@@ -2527,8 +2506,9 @@ describe("account preferences on the desktop", () => {
     session.main.releaseClearBroadcast();
 
     expect(modelOf(session)).toBe("model-after-clear");
-    expect(session.main.storedValue(ALICE_ID, RUN_KEY)).toEqual(
-      runRecord("model-after-clear"),
+    // After the clear the record holds what the edit named; the rest reads as defaults.
+    expect(session.main.storedValue(ALICE_ID, RUN_KEY)).toMatchObject(
+      writtenRun("model-after-clear"),
     );
     const reopened = await reopen(session.main, ALICE_ID, ALICE_EMAIL);
     await act(async () => {
@@ -2650,7 +2630,7 @@ describe("account preferences on the desktop", () => {
     expect(session.storage.installedAccountPreferences()).toBe(BOB_ID);
   });
 
-  it("A to B to A reinstalls the same A admission after dropping its first load", async () => {
+  it("A to B to A reinstalls the same A admission after dropping its first load, and keeps an edit made meanwhile", async () => {
     vi.useFakeTimers();
     const session = await start();
     session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-alice-saved"));
@@ -2686,7 +2666,8 @@ describe("account preferences on the desktop", () => {
       await microtasks();
     });
 
-    expect(modelOf(session)).toBe("model-alice-saved");
+    // The edit made while the load was out is replayed over main's record.
+    expect(modelOf(session)).toBe("model-too-early");
     expect(session.storage.installedAccountPreferences()).toBe(ALICE_ID);
     session.composer.useComposerRunSettingsStore
       .getState()
@@ -2995,6 +2976,112 @@ describe("account preferences on the desktop", () => {
     expect(modelOf(session)).toBe("model-after-admission");
     expect(callsFor(main.setItemCalls, ALICE_ID)).toEqual([]);
   });
+  it("an edit made while the first account load is out survives a healthy answer and a reopen", async () => {
+    vi.useFakeTimers();
+    const main = await DesktopStateTestMain.create();
+    durableMains.push(main);
+    await seedDurableAccount(main, ALICE_ID, "model-on-disk");
+    main.setSignedIn(ALICE_ID, ALICE_EMAIL);
+    main.bridge.holdNextLoad = true;
+    const session = await bootReal(
+      main,
+      { userId: ALICE_ID, email: ALICE_EMAIL },
+      false,
+    );
+    await main.bridge.waitForHeldLoadCount(1);
+    await advance(FALLBACK_WAIT_MS);
+    expect(markerShown()).toBe(true);
+
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-typed" }, 1);
+    const held = main.bridge.heldLoads.at(0);
+    if (held === undefined) throw new Error("no held load");
+    await act(async () => {
+      main.bridge.releaseLoad(held.requestId);
+      await microtasks();
+    });
+    await waitForInstalled(session, ALICE_ID);
+    await flush();
+
+    expect(modelOf(session)).toBe("model-typed");
+    await main.flush();
+    const reopened = await reopenedAccount(main, ALICE_ID);
+    expect(JSON.stringify(reopened?.records[RUN_KEY]?.value)).toContain(
+      "model-typed",
+    );
+  });
+
+  it("keeps a pick made while the open and the admission read are refused, after a Clear in an earlier launch", async () => {
+    vi.useFakeTimers();
+    const main = await DesktopStateTestMain.create();
+    durableMains.push(main);
+    await main.bridge.clear({ requestId: "clear-in-an-earlier-launch" });
+    await seedDurableAccount(main, ALICE_ID, "model-on-disk");
+    main.setSignedIn(ALICE_ID, ALICE_EMAIL);
+    const open = vi
+      .spyOn(main.bridge, "open")
+      .mockRejectedValue(new Error("main did not answer the open"));
+    const admission = vi
+      .spyOn(main.bridge, "admission")
+      .mockRejectedValue(new Error("main did not answer the admission read"));
+    const session = await bootReal(
+      main,
+      { userId: ALICE_ID, email: ALICE_EMAIL },
+      false,
+    );
+    await advance(FALLBACK_WAIT_MS);
+
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-typed" }, 1);
+    open.mockRestore();
+    admission.mockRestore();
+    await advance(1_000);
+    await waitForInstalled(session, ALICE_ID);
+    await flush();
+
+    expect(modelOf(session)).toBe("model-typed");
+    await main.flush();
+    const reopened = await reopenedAccount(main, ALICE_ID);
+    expect(JSON.stringify(reopened?.records[RUN_KEY]?.value)).toContain(
+      "model-typed",
+    );
+  });
+
+  it("an edit held through a view refresh that keeps the write admission replays on the next install", async () => {
+    vi.useFakeTimers();
+    const main = await DesktopStateTestMain.create();
+    durableMains.push(main);
+    await seedDurableAccount(main, ALICE_ID, "model-on-disk");
+    main.setSignedIn(ALICE_ID, ALICE_EMAIL);
+    main.bridge.holdNextLoad = true;
+    const session = await bootReal(
+      main,
+      { userId: ALICE_ID, email: ALICE_EMAIL },
+      false,
+    );
+    await main.bridge.waitForHeldLoadCount(1);
+    await advance(FALLBACK_WAIT_MS);
+
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-typed" }, 1);
+    await act(async () => {
+      main.admissions.renewAccountView();
+      await microtasks();
+    });
+    await waitForInstalled(session, ALICE_ID);
+    await flush();
+
+    expect(modelOf(session)).toBe("model-typed");
+    await main.flush();
+    const reopened = await reopenedAccount(main, ALICE_ID);
+    expect(JSON.stringify(reopened?.records[RUN_KEY]?.value)).toContain(
+      "model-typed",
+    );
+  });
+
   it("retires a cold-start account after the gate timeout and a fresh sign-in sees defaults", async () => {
     vi.useFakeTimers();
     const main = await DesktopStateTestMain.create();

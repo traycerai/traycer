@@ -26,6 +26,7 @@ import { DropdownMenuLabel } from "@/components/ui/dropdown-menu";
 import { HostSection, WorkspaceHostSwitcher } from "./host-section";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import {
+  connectingHostOption,
   findHostOption,
   unavailableHostOption,
 } from "@/components/settings/host-scope/host-scope-model";
@@ -527,9 +528,7 @@ type HostWorkspaceControlsLayout = "inline" | "stacked";
 export function ActiveHostWorkspaceControls(
   props: ActiveHostWorkspaceControlsProps,
 ) {
-  const directoryList = useHostDirectoryList();
   const disabled = props.disabled;
-  const directoryEntries = directoryList.data ?? [];
   // The composer is PLACEMENT, and placement is a per-surface pin
   // rather than the app-wide selection, which is
   // Settings ▸ Activate's alone now. A scope that NAMES a host (`fixed`, or
@@ -539,14 +538,6 @@ export function ActiveHostWorkspaceControls(
   const composerPin = useComposerSurfaceHostPin();
   const scopeHostId = hostWorkspaceControlsScopeHostId(props.hostScope);
   const activeHostId = scopeHostId ?? composerPin.resolvedHostId;
-  const activeEntry =
-    directoryEntries.find((entry) => entry.hostId === activeHostId) ?? null;
-  // "Local" is the neutral pre-directory default, and it is only honest while
-  // this surface is FOLLOWING: a pin naming a host the directory does not
-  // carry is a real unavailable state, not a slow first paint.
-  const hostLabel =
-    activeEntry?.label ??
-    (scopeHostId === null && !composerPin.isPinned ? "Local" : "Unavailable");
   // `pin.selection`, NOT `pin.resolvedHostId`: a FOLLOWING surface must keep
   // using the app-wide bound client (which the authority bridge holds on the
   // effective host) rather than a transient requester, so nothing about the
@@ -564,20 +555,21 @@ export function ActiveHostWorkspaceControls(
     props.hostScope.kind === "active"
       ? pinResolvedHostClient
       : props.hostScope.hostClient;
-  // The picker's rows come from the merged host list, not from the directory
-  // this component reads for the chip label: a host the account owns but this
-  // client cannot dial belongs in the list (named, with its reason, inert),
-  // where before it was simply absent here and present in Settings.
-  //
-  // A FIXED scope is pinned to one machine — the source agent's — so the list
-  // is that host alone. It resolves out of the same merged list, and only falls
-  // back to a stand-in row when the list has never heard of it.
+  // The merged list supplies both the picker row and the workspace label.
+  // A fixed scope keeps its own row even when the list cannot name its host.
   const hostOptions = useHostOptions();
   const listedHostOption = findHostOption(hostOptions.hosts, activeHostId);
+  const following =
+    scopeHostId === null && composerPin.honoredSelection === null;
+  const hostLabel =
+    listedHostOption?.name ?? (following ? "Local" : "Unavailable");
   const selectedHostOption =
     activeHostId === null
       ? null
-      : (listedHostOption ?? unavailableHostOption(activeHostId, hostLabel));
+      : (listedHostOption ??
+        (following
+          ? connectingHostOption(activeHostId, null)
+          : unavailableHostOption(activeHostId, hostLabel)));
   const staging = useSandboxStaging({
     surface: props.sandboxStaging,
     memoryHostId: activeHostId,

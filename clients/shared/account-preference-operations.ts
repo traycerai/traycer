@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { PreferenceOperation } from "./preference-field-edits";
 import { chatRunSettingsSchema } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   worktreeFolderIntentSchema,
@@ -10,6 +11,23 @@ const updatedAt = z.number();
 
 export const accountPreferenceOperationSchema = z.discriminatedUnion("kind", [
   z.strictObject({
+    kind: z.literal("pin-set"),
+    surfaceKey: z.string(),
+    hostId: hostId.nullable(),
+  }),
+  z.strictObject({
+    kind: z.literal("pin-latch"),
+    surfaceKey: z.string(),
+    hostId,
+  }),
+  z.strictObject({
+    kind: z.literal("pin-move"),
+    fromKey: z.string(),
+    toKey: z.string(),
+    hostId,
+  }),
+  z.strictObject({ kind: z.literal("pin-prune"), hostId }),
+  z.strictObject({
     kind: z.literal("run-global"),
     hostId,
     settings: chatRunSettingsSchema,
@@ -20,6 +38,12 @@ export const accountPreferenceOperationSchema = z.discriminatedUnion("kind", [
     epicId: z.string(),
     settings: chatRunSettingsSchema,
     updatedAt,
+  }),
+  z.strictObject({
+    kind: z.literal("run-draft"),
+    draftKey: z.string().min(1),
+    settings: chatRunSettingsSchema,
+    followsDefault: z.boolean(),
   }),
   z.strictObject({
     kind: z.literal("run-clear"),
@@ -79,7 +103,20 @@ export type AccountPreferenceOperation = z.infer<
 export function accountPreferenceOperationRoute(
   operation: AccountPreferenceOperation,
 ): string {
+  if (operation.kind.startsWith("pin-")) return "surface-host-selection";
   if (operation.kind.startsWith("run-")) return "composer-run-settings";
   if (operation.kind.startsWith("harness-")) return "composer-harness-memory";
   return "worktree-intent-memory";
+}
+
+const ACCOUNT_OPERATION_KINDS: ReadonlySet<string> = new Set(
+  accountPreferenceOperationSchema.options.map(
+    (option) => option.shape.kind.value,
+  ),
+);
+
+export function isAccountPreferenceOperation(
+  operation: PreferenceOperation,
+): operation is AccountPreferenceOperation {
+  return ACCOUNT_OPERATION_KINDS.has(operation.kind);
 }

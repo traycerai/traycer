@@ -1,4 +1,19 @@
 import type { AccountPreferenceOperation } from "./account-preference-operations";
+import type { DevicePreferenceOperation } from "./device-preference-operations";
+
+export type PreferenceOperation =
+  | AccountPreferenceOperation
+  | DevicePreferenceOperation;
+
+/**
+ * What applying an operation to the live record did. `unchanged` and
+ * `applied` both answer the operation; `refused` names why it did not apply
+ * (a full list, a claim another window holds, an invalid library).
+ */
+export type PreferenceOperationOutcome =
+  | { readonly kind: "applied"; readonly record: PreferenceFieldRecord }
+  | { readonly kind: "unchanged" }
+  | { readonly kind: "refused"; readonly reason: string };
 
 export type PreferenceFieldValue =
   | string
@@ -14,7 +29,7 @@ export interface PreferenceFieldRecord {
 
 export type PreferenceFieldEdit =
   | {
-      readonly kind: "set";
+      readonly kind: "set" | "set-if-missing";
       readonly path: readonly string[];
       readonly value: PreferenceFieldValue;
     }
@@ -24,7 +39,7 @@ export interface PreferenceEdit {
   readonly version: number;
   readonly fields: readonly PreferenceFieldEdit[];
   readonly initialize?: PreferenceFieldRecord;
-  readonly operation?: AccountPreferenceOperation;
+  readonly operation?: PreferenceOperation;
 }
 
 export interface StagingCutoffs {
@@ -102,6 +117,7 @@ export function applyPreferenceFieldEdits(
         delete next[key];
         return next;
       }
+      if (edit.kind === "set-if-missing" && value !== undefined) return current;
       return value === edit.value ? current : { ...current, [key]: edit.value };
     }
     if (!isFieldRecord(value) && edit.kind === "delete") return current;

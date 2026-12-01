@@ -1,5 +1,6 @@
 import {
   accountPreferenceOperationRoute,
+  isAccountPreferenceOperation,
   type AccountPreferenceOperation,
 } from "@traycer-clients/shared/account-preference-operations";
 import {
@@ -8,6 +9,7 @@ import {
   type PreferenceEdit,
   type PreferenceFieldRecord,
   type PreferenceFieldValue,
+  type PreferenceOperationOutcome,
 } from "@traycer-clients/shared/preference-field-edits";
 import {
   COMPOSER_HARNESS_MEMORY_CAP,
@@ -333,11 +335,84 @@ function applyWorktreeOperation(
   };
 }
 
+type SurfacePinOperation = Extract<
+  AccountPreferenceOperation,
+  { kind: `pin-${string}` }
+>;
+
+function applySurfacePinOperation(
+  state: PreferenceFieldRecord,
+  operation: SurfacePinOperation,
+): PreferenceFieldRecord {
+  const selections = isFieldRecord(state.selections) ? state.selections : {};
+  switch (operation.kind) {
+    case "pin-set": {
+      if (
+        Object.hasOwn(selections, operation.surfaceKey)
+          ? selections[operation.surfaceKey] === operation.hostId
+          : operation.hostId === null
+      )
+        return state;
+      if (operation.hostId !== null)
+        return {
+          ...state,
+          selections: {
+            ...selections,
+            [operation.surfaceKey]: operation.hostId,
+          },
+        };
+      const next = { ...selections };
+      delete next[operation.surfaceKey];
+      return { ...state, selections: next };
+    }
+    case "pin-latch":
+      if (Object.hasOwn(selections, operation.surfaceKey)) return state;
+      return {
+        ...state,
+        selections: { ...selections, [operation.surfaceKey]: operation.hostId },
+      };
+    case "pin-move": {
+      if (
+        !Object.hasOwn(selections, operation.fromKey) ||
+        selections[operation.fromKey] !== operation.hostId ||
+        Object.hasOwn(selections, operation.toKey)
+      )
+        return state;
+      const next = { ...selections, [operation.toKey]: operation.hostId };
+      delete next[operation.fromKey];
+      return { ...state, selections: next };
+    }
+    case "pin-prune": {
+      const kept = Object.entries(selections).filter(
+        ([, hostId]) => hostId !== operation.hostId,
+      );
+      if (kept.length === Object.keys(selections).length) return state;
+      return { ...state, selections: Object.fromEntries(kept) };
+    }
+  }
+}
+
 function applyOperation(
   state: PreferenceFieldRecord,
   operation: AccountPreferenceOperation,
 ): PreferenceFieldRecord {
   switch (operation.kind) {
+    case "pin-set":
+    case "pin-latch":
+    case "pin-move":
+    case "pin-prune":
+      return applySurfacePinOperation(state, operation);
+    case "run-draft":
+      return {
+        ...state,
+        landingRunSettingsByDraftId: {
+          ...objectField(state.landingRunSettingsByDraftId),
+          [operation.draftKey]: {
+            settings: { ...operation.settings },
+            followsDefault: operation.followsDefault,
+          },
+        },
+      };
     case "run-global":
     case "run-epic":
     case "run-clear":
@@ -353,24 +428,49 @@ function applyOperation(
   }
 }
 
-export function applyAccountPreferenceOperation(
+/**
+ * What an account operation does to the live record. An operation for a
+ * record of a newer version leaves it alone.
+ */
+export function applyAccountPreferenceOperationOutcome(
   record: PreferenceFieldRecord | null,
   edit: PreferenceEdit,
-): PreferenceFieldRecord | null {
+): PreferenceOperationOutcome {
   const { operation } = edit;
-  if (operation === undefined) return applyPreferenceEdit(record, edit);
+  if (operation === undefined || !isAccountPreferenceOperation(operation)) {
+    const next = applyPreferenceEdit(record, edit);
+    return next === null
+      ? { kind: "unchanged" }
+      : { kind: "applied", record: next };
+  }
   const version =
     typeof record?.version === "number" ? record.version : edit.version;
-  if (version > edit.version) return record;
+  if (version > edit.version) return { kind: "unchanged" };
   const state = migratePreferenceState(
     accountPreferenceOperationRoute(operation),
     record?.state,
     { from: version, to: edit.version },
     { settings: null, leftPanel: null },
   );
+  const live = isFieldRecord(state) ? state : {};
+  const next = applyOperation(live, operation);
+  if (next === live && operation.kind.startsWith("pin-"))
+    return { kind: "unchanged" };
   return {
-    ...record,
-    version: edit.version,
-    state: applyOperation(isFieldRecord(state) ? state : {}, operation),
+    kind: "applied",
+    record: {
+      ...record,
+      version: edit.version,
+      state: next,
+    },
   };
+}
+
+export function applyAccountPreferenceOperation(
+  record: PreferenceFieldRecord | null,
+  edit: PreferenceEdit,
+): PreferenceFieldRecord | null {
+  const outcome = applyAccountPreferenceOperationOutcome(record, edit);
+  if (outcome.kind === "applied") return outcome.record;
+  return edit.operation === undefined ? null : record;
 }

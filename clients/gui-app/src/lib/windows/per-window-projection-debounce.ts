@@ -19,6 +19,10 @@ let activeProjectionBridge: DesktopPerWindowProjectionBridge | null = null;
 type ProjectedValue =
   | { readonly key: ScalarPatchKey; readonly value: unknown }
   | {
+      readonly key: DraftEditKey;
+      readonly patch: DesktopPerWindowStatePatch;
+    }
+  | {
       readonly key: "canvasByTabId";
       readonly tabId: string;
       readonly value: unknown;
@@ -50,13 +54,13 @@ export function createDesktopPerWindowProjectionBridge(
    * covers it; resending the value could undo what main changed since.
    */
   let unwrittenSend: number | null = null;
-  let lastSend: Promise<void> = Promise.resolve();
+  const inFlight = new Set<Promise<void>>();
 
   const send = (patch: DesktopPerWindowStatePatch): Promise<void> => {
     sendCount += 1;
     const sent = sendCount;
     for (const value of projectedValues(patch)) {
-      owed.set(projectedId(value), { value, send: sent });
+      owed.set(projectedId(value, sent), { value, send: sent });
     }
     const settle = (): void => {
       for (const [id, entry] of owed) {
@@ -80,7 +84,9 @@ export function createDesktopPerWindowProjectionBridge(
         throw error;
       },
     );
-    lastSend = attempt.catch(() => undefined);
+    const finished = attempt.catch(() => undefined);
+    inFlight.add(finished);
+    void finished.then(() => inFlight.delete(finished));
     return attempt;
   };
 
@@ -95,9 +101,11 @@ export function createDesktopPerWindowProjectionBridge(
 
   const flush = async (): Promise<void> => {
     sendPending();
-    await lastSend;
+    await Promise.all(inFlight);
     if (owed.size > 0) {
-      await send(patchOf([...owed.values()].map((entry) => entry.value)));
+      const unsent = [...owed.values()].map((entry) => entry.value);
+      owed.clear();
+      await send(patchOf(unsent));
     } else if (unwrittenSend !== null) {
       await send({});
     }
@@ -126,8 +134,16 @@ export function createDesktopPerWindowProjectionBridge(
   };
 }
 
-function projectedId(value: ProjectedValue): string {
-  return value.key === "canvasByTabId" ? `canvas:${value.tabId}` : value.key;
+function projectedId(value: ProjectedValue, send: number): string {
+  switch (value.key) {
+    case "canvasByTabId":
+      return `canvas:${value.tabId}`;
+    case "landingDraftEdits":
+    case "landingLineageEdits":
+      return `${value.key}:${send}`;
+    default:
+      return value.key;
+  }
 }
 
 function projectedValues(
@@ -138,6 +154,9 @@ function projectedValues(
   );
   for (const [tabId, canvas] of Object.entries(patch.canvasByTabId ?? {})) {
     values.push({ key: "canvasByTabId", tabId, value: canvas });
+  }
+  for (const key of DRAFT_EDIT_KEYS) {
+    if (key in patch) values.push({ key, patch: { [key]: patch[key] } });
   }
   return values;
 }
@@ -150,6 +169,8 @@ function patchOf(
   for (const value of values) {
     if (value.key === "canvasByTabId") {
       canvasByTabId[value.tabId] = value.value;
+    } else if ("patch" in value) {
+      appendDraftEdits(patch, value.patch, value.key);
     } else {
       Object.assign(patch, { [value.key]: value.value });
     }
@@ -178,6 +199,19 @@ const SCALAR_PATCH_KEYS = [
 ] as const satisfies ReadonlyArray<keyof DesktopPerWindowStatePatch>;
 
 type ScalarPatchKey = (typeof SCALAR_PATCH_KEYS)[number];
+const DRAFT_EDIT_KEYS = ["landingDraftEdits", "landingLineageEdits"] as const;
+type DraftEditKey = (typeof DRAFT_EDIT_KEYS)[number];
+
+function appendDraftEdits(
+  merged: DesktopPerWindowStatePatch,
+  next: DesktopPerWindowStatePatch,
+  key: DraftEditKey,
+): void {
+  const edits = next[key];
+  if (edits !== undefined) {
+    Object.assign(merged, { [key]: [...(merged[key] ?? []), ...edits] });
+  }
+}
 
 function mergeScalarKey<K extends keyof DesktopPerWindowStatePatch>(
   merged: DesktopPerWindowStatePatch,
@@ -206,6 +240,10 @@ function mergePerWindowPatches(
         ...("canvasByTabId" in next ? next.canvasByTabId : {}),
       },
     });
+  }
+  for (const key of DRAFT_EDIT_KEYS) {
+    appendDraftEdits(merged, current, key);
+    appendDraftEdits(merged, next, key);
   }
   return merged;
 }

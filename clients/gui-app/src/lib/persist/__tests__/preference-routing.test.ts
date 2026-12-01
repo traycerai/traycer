@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { BOT_BOX_DRAFTS_ROUTE_KEY } from "@traycer-clients/shared/bot-box-draft-operations";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import {
   DEVICE_PREFERENCE_KEYS,
@@ -11,8 +12,15 @@ import {
   type PreferenceRecordValue,
   type PreferenceSnapshot,
 } from "@/lib/persist/preference-storage";
+import { ScriptedPreferenceRecords } from "./scripted-preference-records";
 
 const THEME_KEY = "traycer-gui-app:theme-library";
+/** Routed records a module writes itself, through no zustand persist store. */
+const OWN_WRITER_KEYS: ReadonlySet<string> = new Set([
+  THEME_KEY,
+  BOT_BOX_DRAFTS_ROUTE_KEY,
+  "traycer-gui-app:interview-drafts-by-task",
+]);
 const PR_PANEL_KEY = "traycer-gui-app:pr-panel";
 const THEME_ID = "routed-theme";
 
@@ -27,6 +35,8 @@ interface ProbeValue {
 
 interface PersistHandle {
   readonly name: string;
+  /** The state the store persists now, as its own writes project it. */
+  readonly persisted: () => Record<string, unknown>;
   readonly getItem: (name: string) => unknown;
   readonly setItem: (name: string, value: ProbeValue) => unknown;
 }
@@ -98,17 +108,21 @@ function routingSnapshot(): PreferenceSnapshot {
 class RecordingBridge implements DesktopPreferenceBridge {
   readonly writes: BridgeWrite[] = [];
   opened: PreferenceSnapshot = routingSnapshot();
+  private held: ScriptedPreferenceRecords | null = null;
+
+  private records(): ScriptedPreferenceRecords {
+    this.held ??= new ScriptedPreferenceRecords(this.opened);
+    return this.held;
+  }
 
   open: DesktopPreferenceBridge["open"] = () => Promise.resolve(this.opened);
 
   setItem: DesktopPreferenceBridge["setItem"] = (request) => {
-    this.writes.push({
-      key: request.id.key,
-      probe: probeName(request.value),
-    });
+    const value = this.records().write(request);
+    this.writes.push({ key: request.id.key, probe: probeName(value) });
     return Promise.resolve({
       requestId: request.requestId,
-      record: { value: request.value, revision: 2 },
+      record: { value, revision: 2 },
     });
   };
 
@@ -123,7 +137,7 @@ class RecordingBridge implements DesktopPreferenceBridge {
     Promise.resolve({
       requestId: request.requestId,
       saved: true,
-      record: { value: request.value, revision: 2 },
+      record: { value: this.records().confirm(request), revision: 2 },
     });
 
   setClearTime: DesktopPreferenceBridge["setClearTime"] = (request) =>
@@ -165,8 +179,8 @@ class RecordingBridge implements DesktopPreferenceBridge {
   });
 }
 
-function probeName(value: PreferenceRecordValue): string | null {
-  if (!isRecord(value.state)) return null;
+function probeName(value: PreferenceRecordValue | null): string | null {
+  if (value === null || !isRecord(value.state)) return null;
   const name = value.state.preferenceRouteProbe;
   return typeof name === "string" ? name : null;
 }
@@ -203,8 +217,23 @@ function persistHandle(value: unknown): PersistHandle | null {
   if (!isRecord(options) || typeof options.name !== "string") return null;
   if (!isRecord(options.storage) || !isStorageApi(options.storage)) return null;
   const storage = options.storage;
+  const store = value;
   return {
     name: options.name,
+    persisted: () => {
+      const getState: unknown = Reflect.get(store, "getState");
+      const state: unknown =
+        typeof getState === "function"
+          ? Reflect.apply(getState, store, [])
+          : null;
+      const partialize: unknown = options.partialize;
+      const projected: unknown =
+        typeof partialize === "function"
+          ? Reflect.apply(partialize, options, [state])
+          : state;
+      const plain: unknown = JSON.parse(JSON.stringify(projected));
+      return isRecord(plain) ? plain : {};
+    },
     getItem: (name) => storage.getItem(name),
     setItem: (name, probe) => storage.setItem(name, probe),
   };
@@ -235,9 +264,11 @@ async function loadPersistStores(): Promise<{
 async function probeStore(handle: PersistHandle): Promise<ProbeResult> {
   let error: string | null = null;
   try {
+    // The probe adds one field and keeps the others: a write that removed
+    // a field main changes by named operation would be refused.
     await Promise.resolve(
       handle.setItem(handle.name, {
-        state: { preferenceRouteProbe: handle.name },
+        state: { ...handle.persisted(), preferenceRouteProbe: handle.name },
         version: 1,
       }),
     );
@@ -265,7 +296,7 @@ function containsSentinel(value: unknown): boolean {
 function missingDeviceKeys(handles: readonly PersistHandle[]): string[] {
   const names = new Set(handles.map((handle) => handle.name));
   return DEVICE_PREFERENCE_KEYS.filter(
-    (key) => key !== THEME_KEY && !names.has(key),
+    (key) => !OWN_WRITER_KEYS.has(key) && !names.has(key),
   );
 }
 
@@ -294,7 +325,9 @@ function unprobedDeviceKeys(counts: ReadonlyMap<string, number>): string[] {
   const members = memberKeys();
   return DEVICE_PREFERENCE_KEYS.filter(
     (key) =>
-      key !== THEME_KEY && !members.has(key) && (counts.get(key) ?? 0) < 1,
+      !OWN_WRITER_KEYS.has(key) &&
+      !members.has(key) &&
+      (counts.get(key) ?? 0) < 1,
   );
 }
 

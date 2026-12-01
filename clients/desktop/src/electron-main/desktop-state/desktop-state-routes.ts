@@ -33,6 +33,40 @@ function account(
 }
 
 /**
+ * Unsent drafts. Device-wide: sign-out keeps them, and Clear removes them.
+ * Each names the images it holds by hash, so draft-image collection keeps
+ * what they name (`draft-record-image-roots.ts`).
+ */
+const DRAFT_ROUTES: readonly DesktopStateRoute[] = [
+  device(
+    "traycer-gui-app:composer-drafts-by-task",
+    "composer-drafts-by-task",
+    null,
+  ),
+  // Every account's bot box drafts in one record, each under its account id.
+  device(
+    "traycer-gui-app:bot-box-drafts-by-account",
+    "bot-box-drafts-by-account",
+    null,
+  ),
+  device(
+    "traycer-gui-app:new-conversation-drafts",
+    "new-conversation-drafts",
+    null,
+  ),
+  device(
+    "traycer-gui-app:interview-drafts-by-task",
+    "interview-drafts-by-task",
+    null,
+  ),
+];
+
+/** The keys of the unsent-draft records. */
+export const DRAFT_ROUTE_KEYS: readonly string[] = DRAFT_ROUTES.map(
+  (route) => route.key,
+);
+
+/**
  * The stores whose records the main process keeps in files. A store not
  * listed here keeps its Local Storage. The keys are the renderer's routed keys
  * (`gui-app/src/lib/persist/routed-preference-keys.ts`); an account-scoped
@@ -110,7 +144,7 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
   device(
     "traycer-gui-app:composer-mirror-line-seen",
     "composer-mirror-line-seen",
-    null,
+    { kind: "seen", cap: SEEN_CAP },
   ),
   device(
     "traycer-gui-app:session-import-unseen",
@@ -127,7 +161,7 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
   device("traycer-gui-app:local-snapshot-clears", "local-snapshot-clears", {
     kind: "local-snapshot-clears",
   }),
-
+  ...DRAFT_ROUTES,
   account(
     "traycer-gui-app:composer-run-settings",
     "composer-run-settings",

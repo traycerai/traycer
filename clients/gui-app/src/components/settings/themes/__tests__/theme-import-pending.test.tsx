@@ -9,6 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ScriptedPreferenceRecords } from "@/lib/persist/__tests__/scripted-preference-records";
 import { DEVICE_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
 import type {
   DesktopPreferenceBridge,
@@ -64,6 +65,9 @@ function answered(
 
 class HeldBridge implements DesktopPreferenceBridge {
   readonly savedValues: string[] = [];
+  private readonly records = new ScriptedPreferenceRecords(themeSnapshot());
+  /** Main's revision counter: each saved answer is newer than the last. */
+  private revision = 1;
   private readonly waiting: Array<(saved: boolean) => void> = [];
   private readonly arrived: Array<() => void> = [];
 
@@ -71,7 +75,9 @@ class HeldBridge implements DesktopPreferenceBridge {
     Promise.resolve(themeSnapshot());
 
   setItem: DesktopPreferenceBridge["setItem"] = (request) =>
-    Promise.resolve(answered(request.requestId, request.value, 2));
+    Promise.resolve(
+      answered(request.requestId, this.records.write(request), 2),
+    );
 
   removeItem: DesktopPreferenceBridge["removeItem"] = (request) =>
     Promise.resolve({
@@ -81,17 +87,21 @@ class HeldBridge implements DesktopPreferenceBridge {
 
   saveConfirmed: DesktopPreferenceBridge["saveConfirmed"] = (request) =>
     new Promise((resolve) => {
-      this.savedValues.push(JSON.stringify(request.value));
+      this.savedValues.push(JSON.stringify(request.operation));
       const arrived = this.arrived.splice(0);
       for (const wake of arrived) wake();
       this.waiting.push((saved) => {
         resolve({
           requestId: request.requestId,
           saved,
-          record: {
-            value: request.value,
-            revision: saved ? request.baseRevision + 1 : request.baseRevision,
-          },
+          // A save main does not apply names why; one with no reason is retried.
+          ...(saved ? {} : { refusal: "theme-invalid" }),
+          record: saved
+            ? {
+                value: this.records.confirm(request),
+                revision: (this.revision += 1),
+              }
+            : { value: null, revision: 1 },
         });
       });
     });

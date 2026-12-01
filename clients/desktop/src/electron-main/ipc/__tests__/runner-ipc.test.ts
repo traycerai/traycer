@@ -30,7 +30,6 @@ import type { UnsyncedEditsSnapshotEntry } from "../../../ipc-contracts/app-life
 import type {
   IpcHostLifecycle,
   IpcManagedWindow,
-  IpcPerWindowState,
   IpcWindowRecord,
   IpcWindowRegistry,
 } from "../runner-ipc-bridge";
@@ -42,14 +41,11 @@ import {
 import { EpicWindowOwnership } from "../../windows/epic-window-ownership";
 import {
   createEmptyPerWindowSnapshot,
-  PER_WINDOW_STATE_CAPABILITIES,
   PerWindowState,
   type PerWindowStateChange,
 } from "../../windows/per-window-state";
 import type {
   DesktopAuthSessionSnapshot,
-  PerWindowSnapshot,
-  PerWindowStateCapabilities,
   PerWindowStateUpdateAcknowledgement,
   WindowSummary,
 } from "../../../ipc-contracts/window-types";
@@ -7739,22 +7735,20 @@ describe("RunnerIpcBridge", () => {
  * before resolving, mirroring the real store: the durable write lands, the
  * change is announced, then the acknowledgement returns.
  */
-class DeferredPerWindowState implements IpcPerWindowState {
-  private readonly events = new EventEmitter();
+class DeferredPerWindowState extends PerWindowState {
+  private readonly signals = new EventEmitter();
   private readonly pending: Array<{
     readonly settle: () => void;
     readonly fail: (error: Error) => void;
   }> = [];
 
-  get(): PerWindowSnapshot {
-    return createEmptyPerWindowSnapshot();
+  constructor() {
+    super(null);
   }
 
-  capabilities(): PerWindowStateCapabilities {
-    return PER_WINDOW_STATE_CAPABILITIES;
-  }
-
-  update(windowId: string): Promise<PerWindowStateUpdateAcknowledgement> {
+  override update(
+    windowId: string,
+  ): Promise<PerWindowStateUpdateAcknowledgement> {
     return new Promise((resolve, reject) => {
       this.pending.push({
         settle: () => {
@@ -7790,7 +7784,7 @@ class DeferredPerWindowState implements IpcPerWindowState {
    * an ordinary update here, so a future test asserting "a clear is never
    * forwarded" would pass against a double that cannot express a clear.
    */
-  clear(windowId: string): void {
+  override clear(windowId: string): void {
     this.announce(windowId, "clear");
   }
 
@@ -7803,15 +7797,21 @@ class DeferredPerWindowState implements IpcPerWindowState {
       snapshot: createEmptyPerWindowSnapshot(),
       origin,
     };
-    this.events.emit("change", change);
+    this.signals.emit("change", change);
   }
 
-  on(event: "change", listener: (change: PerWindowStateChange) => void): void {
-    this.events.on(event, listener);
+  override on(
+    event: "change",
+    listener: (change: PerWindowStateChange) => void,
+  ): void {
+    this.signals.on(event, listener);
   }
 
-  off(event: "change", listener: (change: PerWindowStateChange) => void): void {
-    this.events.off(event, listener);
+  override off(
+    event: "change",
+    listener: (change: PerWindowStateChange) => void,
+  ): void {
+    this.signals.off(event, listener);
   }
 }
 
