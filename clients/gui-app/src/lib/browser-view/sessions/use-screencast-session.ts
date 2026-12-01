@@ -1002,15 +1002,23 @@ export function useScreencastSession(
     const onKeyUp = (event: KeyboardEvent): void => {
       controller.handleTileKeyUp(event);
     };
+    const onDocumentKeyUp = (event: KeyboardEvent): void => {
+      controller.handleDocumentKeyUp(event);
+    };
     const onWindowBlur = (): void => {
       controller.clearClaimedLocalCodes();
+      // No key-up reaches this window once it loses focus, so a key the page
+      // was told is down would stay down there until the arm ends.
+      controller.releaseForwardedPageKeys();
     };
     tile.addEventListener("keydown", onKeyDown, true);
     tile.addEventListener("keyup", onKeyUp, true);
+    document.addEventListener("keyup", onDocumentKeyUp, true);
     window.addEventListener("blur", onWindowBlur);
     return () => {
       tile.removeEventListener("keydown", onKeyDown, true);
       tile.removeEventListener("keyup", onKeyUp, true);
+      document.removeEventListener("keyup", onDocumentKeyUp, true);
       window.removeEventListener("blur", onWindowBlur);
     };
   }, [armedEpoch, controller]);

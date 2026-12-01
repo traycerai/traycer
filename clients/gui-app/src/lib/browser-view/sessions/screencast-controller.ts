@@ -237,6 +237,12 @@ export interface ScreencastController {
   ) => void;
   readonly handleTileKeyDown: (event: KeyboardEvent) => void;
   readonly handleTileKeyUp: (event: KeyboardEvent) => void;
+  /**
+   * A key-up anywhere in the document: the release of a forwarded key whose
+   * up lands outside the tab's input, because focus moved (a dialog, the
+   * address bar), is still the page's.
+   */
+  readonly handleDocumentKeyUp: (event: KeyboardEvent) => void;
   /** The native `beforeinput`, which React's `onBeforeInput` never sees. */
   readonly handleBeforeInput: (event: InputEvent) => void;
   /** The host's report of the tab's page, from every `navState` frame. */
@@ -1163,10 +1169,11 @@ export function createScreencastController(options: {
       releaseCapturedPointer();
       return;
     }
-    if (
-      activeArmEpoch !== null &&
-      acceptedPointerDowns.has(pointerButton(event.button))
-    ) {
+    const accepted =
+      activeArmEpoch === null
+        ? undefined
+        : acceptedPointerDowns.get(pointerButton(event.button));
+    if (accepted !== undefined) {
       const frame = buildPointerFrame({
         event,
         type: "up",
@@ -1174,7 +1181,12 @@ export function createScreencastController(options: {
         deltaX: 0,
         deltaY: 0,
       });
-      if (frame !== null) sendDiscretePointer(frame);
+      // The release of a press the page took is owed even with nothing on
+      // screen to aim it at: it goes against the press's own frame, and the
+      // host lets go where the press went.
+      sendDiscretePointer(
+        frame ?? { ...accepted, type: "up", buttons: event.buttons },
+      );
     }
     releaseCapturedPointer();
   };
@@ -1499,19 +1511,22 @@ export function createScreencastController(options: {
     };
   };
 
-  const onImeKeyUp = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
-    if (activeDialog !== null) return;
-    if (event.nativeEvent.isComposing || composing) return;
-    if (claimedLocalCodes.delete(event.code)) {
-      event.preventDefault();
-      return;
-    }
-    if (activeArmEpoch === null) return;
+  /**
+   * Releases are owed, presses can be refused: a key the page was told is
+   * down gets its up whatever came since - a page dialog (the host holds the
+   * up behind it), a composition that began after it, or focus that left the
+   * tab's input. `false` when the key was never forwarded.
+   */
+  const sendOwedKeyUp = (
+    event: Pick<
+      KeyboardEvent,
+      "code" | "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "repeat"
+    >,
+  ): boolean => {
+    if (activeArmEpoch === null) return false;
     const code = screencastKeyCode(event);
-    if (pendingKey?.code === code) flushPendingKey();
     const held = forwardedKeyDowns.get(code);
-    if (held === undefined) return;
-    event.preventDefault();
+    if (held === undefined) return false;
     sendInput({
       kind: "keyboard",
       type: "keyUp",
@@ -1521,6 +1536,24 @@ export function createScreencastController(options: {
       ...screencastHistoryKey(event, isMac(), held.hostIsMac),
       autoRepeat: event.repeat,
     });
+    return true;
+  };
+
+  const onImeKeyUp = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+    const claimed = claimedLocalCodes.delete(event.code);
+    const pressesRefused =
+      claimed ||
+      activeDialog !== null ||
+      event.nativeEvent.isComposing ||
+      composing;
+    if (
+      !pressesRefused &&
+      activeArmEpoch !== null &&
+      pendingKey?.code === screencastKeyCode(event)
+    ) {
+      flushPendingKey();
+    }
+    if (sendOwedKeyUp(event) || claimed) event.preventDefault();
   };
 
   return {
@@ -1535,8 +1568,9 @@ export function createScreencastController(options: {
       frameSize = next;
     },
     setActiveDialog: (dialog) => {
-      // A page dialog takes the keys from here on, so the page it blocks is
-      // not owed a key held before it opened, nor a composition under way.
+      // A page dialog refuses presses from here on: a key not yet forwarded
+      // and a composition under way are dropped. A key already forwarded is
+      // still owed its up, which the host holds until the dialog closes.
       if (dialog !== null) {
         pendingKey = null;
         if (composing) compositionVoided = true;
@@ -1718,6 +1752,14 @@ export function createScreencastController(options: {
       if (!claimedLocalCodes.delete(event.code)) return;
       event.preventDefault();
       event.stopPropagation();
+      // A paste chord can be claimed on the autorepeat of a key the page was
+      // already told is down; that key's up is still the page's.
+      sendOwedKeyUp(event);
+    },
+    handleDocumentKeyUp: (event) => {
+      // The tab's own input forwards its key-ups itself.
+      if (event.target === refs.imeInputRef.current) return;
+      sendOwedKeyUp(event);
     },
     handleBeforeInput: (event) => {
       // The held key is about to become composed text, which reaches the page
