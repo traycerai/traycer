@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  type RenderResult,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { buildNotificationActivationEnvelope } from "@/lib/notifications/notification-activation-envelope";
 import type { NotificationActivationInput } from "@/hooks/notifications/use-notification-activation";
@@ -18,6 +23,7 @@ const directoryRef = vi.hoisted(() => ({
     findById: (hostId: string) => typeof mockLocalHostEntry | null;
   } | null,
 }));
+const discoveryRef = vi.hoisted(() => ({ value: false }));
 const notificationFeedModeRef = vi.hoisted(() => ({
   value: "local",
 }));
@@ -28,7 +34,10 @@ vi.mock("@tanstack/react-router", () => ({
 
 vi.mock("@/hooks/notifications/use-notification-activation", () => ({
   notificationPayloadRequiresOriginHost: (payload: { readonly kind: string }) =>
-    payload.kind === "approval" || payload.kind === "interview",
+    payload.kind === "approval" ||
+    payload.kind === "interview" ||
+    payload.kind === "feedbackDraft" ||
+    payload.kind === "browserSession",
   useNotificationActivation: () => ({
     activate,
     pendingFeedId: null,
@@ -87,6 +96,10 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   },
 }));
 
+vi.mock("@/hooks/host/use-host-discovery-concluded", () => ({
+  useHostDiscoveryConcluded: () => discoveryRef.value,
+}));
+
 vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => {
   // Spread the real module: production reads the PARTITIONED_* floor constants
   // from here, and a factory that returns only the two hooks makes every one of
@@ -113,7 +126,9 @@ import { useNotificationEventsStore } from "@/stores/notifications/notification-
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { HostNotificationEntry } from "@traycer/protocol/host/notifications/contracts";
+import type { NotificationPayload } from "@/lib/notifications/payload";
 
 function createTestQueryClient(): QueryClient {
   return new QueryClient({
@@ -124,8 +139,8 @@ function createTestQueryClient(): QueryClient {
   });
 }
 
-function renderBridge(): void {
-  render(
+function renderBridge(): RenderResult {
+  return render(
     <QueryClientProvider client={createTestQueryClient()}>
       <NotificationFocusBridge />
     </QueryClientProvider>,
@@ -162,15 +177,48 @@ function seedHostRow(id: string): void {
   });
 }
 
+function includeDirectoryEntry(entry: typeof mockLocalHostEntry): void {
+  const current = directoryRef.value;
+  if (current === null) throw new Error("expected a host directory fixture");
+  directoryRef.value = {
+    findById: (hostId) =>
+      hostId === entry.hostId ? entry : current.findById(hostId),
+  };
+}
+
+function setSignedInUser(userId: string): void {
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId, userName: userId, email: `${userId}@example.test` },
+      { userId, username: userId },
+      [],
+    );
+}
+
+function exactEnvelope(
+  route: NotificationPayload,
+  originHostId: string,
+): unknown {
+  return buildNotificationActivationEnvelope({
+    route,
+    feed: { source: "cloud", id: `exact-${route.kind}` },
+    chimeEventType: "needs_action",
+    originHostId,
+  });
+}
+
 describe("NotificationFocusBridge", () => {
   beforeEach(() => {
     __resetTabNavigationControllerForTesting();
+    useAuthStore.getState().setSignedOut();
     vi.useFakeTimers();
     vi.setSystemTime(1_777_768_800_000);
     navigateSpy.mockReset();
     activate.mockReset();
     markAsRead.mockReset();
     notificationFeedModeRef.value = "local";
+    discoveryRef.value = false;
     activeHostIdRef.value = mockLocalHostEntry.hostId;
     directoryRef.value = {
       findById: (hostId) => {
@@ -206,6 +254,9 @@ describe("NotificationFocusBridge", () => {
     useNotificationsPopoverStore.getState().setOpen(false);
     __resetHostNotificationsStoreForTests();
     useCloudNotificationsStore.getState().reset();
+    useAuthStore.getState().setSignedOut();
+    directoryRef.value = null;
+    discoveryRef.value = false;
   });
 
   it("opens the center for unknown payloads without routing or acknowledging", () => {
@@ -243,6 +294,160 @@ describe("NotificationFocusBridge", () => {
     }
     input.onResult?.("success");
     expect(markAsRead).not.toHaveBeenCalled();
+  });
+
+  it("holds an exact browser route until discovery lists its origin", () => {
+    const route = {
+      kind: "browserSession" as const,
+      epicId: "epic-1",
+      sessionId: "session-9",
+      tabId: "browser-tab-3",
+    };
+    const view = renderBridge();
+
+    act(() => {
+      useNotificationEventsStore
+        .getState()
+        .recordClick(exactEnvelope(route, "host-h"));
+    });
+
+    expect(activate).not.toHaveBeenCalled();
+    expect(useNotificationsPopoverStore.getState().open).toBe(false);
+
+    includeDirectoryEntry({
+      ...mockLocalHostEntry,
+      hostId: "host-h",
+      label: "Browser Host",
+    });
+    act(() => {
+      view.rerender(
+        <QueryClientProvider client={createTestQueryClient()}>
+          <NotificationFocusBridge />
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(activate).toHaveBeenCalledTimes(1);
+    expect(activate.mock.calls[0][0]).toMatchObject({
+      payload: route,
+      originHostId: "host-h",
+    });
+    expect(useNotificationsPopoverStore.getState().open).toBe(false);
+  });
+
+  it("opens the origin-unavailable center when discovery concludes without the origin", () => {
+    const route = {
+      kind: "approval" as const,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      approvalId: "approval-9",
+      sessionId: undefined,
+      artifactId: undefined,
+    };
+    const view = renderBridge();
+
+    act(() => {
+      useNotificationEventsStore
+        .getState()
+        .recordClick(exactEnvelope(route, "host-h"));
+    });
+
+    expect(activate).not.toHaveBeenCalled();
+    expect(useNotificationsPopoverStore.getState().open).toBe(false);
+
+    discoveryRef.value = true;
+    act(() => {
+      view.rerender(
+        <QueryClientProvider client={createTestQueryClient()}>
+          <NotificationFocusBridge />
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(activate).not.toHaveBeenCalled();
+    expect(navigateSpy).not.toHaveBeenCalled();
+    expect(useNotificationsPopoverStore.getState()).toMatchObject({
+      open: true,
+      originUnavailable: true,
+    });
+  });
+
+  it("drops a held click after the signed-in account changes", () => {
+    setSignedInUser("user-a");
+    const view = renderBridge();
+    const route = {
+      kind: "browserSession" as const,
+      epicId: "epic-1",
+      sessionId: "session-9",
+      tabId: "browser-tab-3",
+    };
+
+    act(() => {
+      useNotificationEventsStore
+        .getState()
+        .recordClick(exactEnvelope(route, "host-h"));
+    });
+    expect(activate).not.toHaveBeenCalled();
+
+    act(() => {
+      setSignedInUser("user-b");
+    });
+    expect(useNotificationEventsStore.getState().notificationEvent).toBeNull();
+    expect(activate).not.toHaveBeenCalled();
+    expect(useNotificationsPopoverStore.getState().open).toBe(false);
+
+    discoveryRef.value = true;
+    act(() => {
+      view.rerender(
+        <QueryClientProvider client={createTestQueryClient()}>
+          <NotificationFocusBridge />
+        </QueryClientProvider>,
+      );
+    });
+    expect(activate).not.toHaveBeenCalled();
+    expect(useNotificationsPopoverStore.getState().open).toBe(false);
+  });
+
+  it("consumes a dispatched click so remounting the bridge cannot dispatch it again", () => {
+    const view = renderBridge();
+
+    act(() => {
+      useNotificationEventsStore.getState().recordClick(
+        buildNotificationActivationEnvelope({
+          route: { kind: "epic", epicId: "epic-1" },
+          feed: { source: "cloud", id: "remount-exact-click" },
+          chimeEventType: "done",
+          originHostId: null,
+        }),
+      );
+    });
+
+    expect(activate).toHaveBeenCalledTimes(1);
+    view.unmount();
+    renderBridge();
+    expect(activate).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a listed-but-offline browser origin immediately", () => {
+    const route = {
+      kind: "browserSession" as const,
+      epicId: "epic-1",
+      sessionId: "session-9",
+      tabId: "browser-tab-3",
+    };
+    renderBridge();
+
+    act(() => {
+      useNotificationEventsStore
+        .getState()
+        .recordClick(exactEnvelope(route, "other-host"));
+    });
+
+    expect(activate).not.toHaveBeenCalled();
+    expect(useNotificationsPopoverStore.getState()).toMatchObject({
+      open: true,
+      originUnavailable: true,
+    });
   });
 
   it("routes a legacy known payload without opening the center or acknowledging", () => {

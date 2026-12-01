@@ -14,6 +14,7 @@ import {
   useNotificationActivation,
 } from "@/hooks/notifications/use-notification-activation";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { useHostDiscoveryConcluded } from "@/hooks/host/use-host-discovery-concluded";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import {
@@ -26,6 +27,7 @@ import {
 } from "@/stores/notifications/notification-events-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { activationResultHandler } from "@/lib/notifications/notification-activation-result";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
  * Mounted consumer of `useNotificationEventsStore.notificationEvent` - the
@@ -48,6 +50,12 @@ import { activationResultHandler } from "@/lib/notifications/notification-activa
  *   identity to acknowledge.
  * - Anything left (unknown payload, or a known payload with nowhere to
  *   route) opens the center so the user can inspect it there instead.
+ *
+ * A host-bound route whose origin this window's directory has not listed yet
+ * waits for the directory's first read to conclude rather than refusing: a
+ * push tap can start the app before it has heard of any host. A read that
+ * concludes without the origin refuses as above. A click held for one account
+ * is dropped once another is signed in.
  */
 export function NotificationFocusBridge(): null {
   const notificationEvent = useNotificationEventsStore(
@@ -75,21 +83,41 @@ export function NotificationFocusBridge(): null {
   const candidateFeedId =
     parsed?.kind === "v1" ? feedIdFromEnvelopeFeed(parsed.envelope.feed) : null;
   const candidateRow = useMergedNotificationRow(candidateFeedId ?? "");
+  const discoveryConcluded = useHostDiscoveryConcluded();
+  const signedInUserId = useAuthStore(
+    (state) => state.contextMetadata?.userId ?? null,
+  );
+  const awaitingOrigin =
+    parsed?.kind === "v1" &&
+    candidateOriginHostId !== null &&
+    originHostEntry === null &&
+    !discoveryConcluded &&
+    notificationPayloadRequiresOriginHost(parsed.envelope.route);
 
   // `activate`'s identity is not guaranteed stable across renders (it closes
-  // over the host client/navigate function), and `notificationEvent` stays
-  // resident in the store rather than being cleared after dispatch - so this
-  // effect legitimately reruns on a dependency change alone, with the SAME
-  // stored click still present. Track
-  // which event object this bridge has already dispatched so a rerun can
-  // never redispatch it; only a genuinely new `recordClick()` produces a new
-  // `notificationEvent` reference and clears this guard.
+  // over the host client/navigate function), so this effect legitimately
+  // reruns on a dependency change alone while the store still holds the click
+  // it has just consumed. Track which event object this bridge has already
+  // dispatched so such a rerun can never redispatch it.
   const processedEventRef = useRef<NotificationClickEvent | null>(null);
 
   useEffect(() => {
     if (notificationEvent === null || parsed === null) return;
     if (processedEventRef.current === notificationEvent) return;
+    const { consume } = useNotificationEventsStore.getState();
+    if (awaitingOrigin) {
+      if (
+        notificationEvent.userId !== null &&
+        signedInUserId !== null &&
+        notificationEvent.userId !== signedInUserId
+      ) {
+        processedEventRef.current = notificationEvent;
+        consume(notificationEvent);
+      }
+      return;
+    }
     processedEventRef.current = notificationEvent;
+    consume(notificationEvent);
 
     if (parsed.kind === "unknown") {
       useNotificationsPopoverStore.getState().setOpen(true);
@@ -155,6 +183,8 @@ export function NotificationFocusBridge(): null {
   }, [
     notificationEvent,
     parsed,
+    awaitingOrigin,
+    signedInUserId,
     effectiveHostId,
     originHostEntry,
     candidateRow,
