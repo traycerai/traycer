@@ -9,12 +9,7 @@ import {
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import { panelVisibilityOverridesFromValues } from "@/lib/layout/rail";
 import { effectiveLayoutValues } from "@/lib/layout/layout-presets";
-// Imported for its module-load side effect, and for that reason only: the
-// shipped-key carry (L-49, L-61) reads this store's record RAW, and zustand's
-// `persist` rewrites that record through the current `partialize` the moment
-// `create()` runs below. Capturing it first has to be strictly earlier than
-// this module's body, which an import is and a bootstrap call is not.
-import "@/lib/layout/legacy-layout-records";
+import { retainLegacyLayoutFields } from "@/lib/layout/legacy-layout-records";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import {
   currentMaxRailNaturalWidthPx,
@@ -1152,6 +1147,7 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
         migrateOnRead(preferenceStorage, LEFT_PANEL_MIGRATION),
       ),
       partialize: (state) => ({
+        ...retainLegacyLayoutFields("leftPanel"),
         activePanelIdByTabId: getPersistedActivePanelIds(
           state.activePanelIdByTabId,
         ),

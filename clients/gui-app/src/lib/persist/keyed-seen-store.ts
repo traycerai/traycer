@@ -74,18 +74,25 @@ function unionSeen(
 export function createKeyedSeenStore(storageKey: string, cap: number) {
   const store = create<KeyedSeenState>()(
     persist(
-      (_set, get, api) => ({
+      (set, get, api) => ({
         seen: {},
         markSeen: (viewerUserId, subject) => {
           const markKey = seenKey(viewerUserId, subject);
           if (Object.hasOwn(get().seen, markKey)) return;
-          preferenceStorage.markSeen({
-            key: storageKey,
-            version: CURRENT_PERSIST_VERSION,
-            markKey,
-            seenAt: Date.now(),
-            cap,
-          });
+          const seenAt = Date.now();
+          try {
+            preferenceStorage.markSeen({
+              key: storageKey,
+              version: CURRENT_PERSIST_VERSION,
+              markKey,
+              seenAt,
+              cap,
+            });
+          } catch {
+            // A blocked Local Storage write must still dismiss in this window.
+            set({ seen: unionSeen({ [markKey]: seenAt }, get().seen, cap) });
+            return;
+          }
           // A synchronous storage rehydrates inline, joining the new mark with
           // whatever another window marked since this one hydrated.
           void api.persist.rehydrate();

@@ -3,14 +3,7 @@ import {
   type BrowserSearchEngine,
 } from "@/lib/browser-view/browser-search";
 import { create } from "zustand";
-// Imported for its module-load side effect, and for that reason only: the
-// layout store's shipped-key carry (L-49, L-61) reads THIS store's record raw,
-// and zustand's `persist` rewrites that record through the current
-// `partialize` - which no longer carries the minimap side, the pinned
-// breakdown or the resource-monitor switch - the moment `create()` runs below.
-// Capturing it first has to be strictly earlier than this module's body, which
-// an import is and a bootstrap call is not.
-import "@/lib/layout/legacy-layout-records";
+import { retainLegacyLayoutFields } from "@/lib/layout/legacy-layout-records";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
@@ -569,6 +562,7 @@ function clampSoundtrackVolume(value: number): number {
 
 function partializeSettingsState(state: SettingsState): PersistedSettingsState {
   return {
+    ...retainLegacyLayoutFields("settings"),
     startPageWallpaper: state.startPageWallpaper,
     showGreeting: state.showGreeting,
     showRecentHistory: state.showRecentHistory,

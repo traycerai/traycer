@@ -69,6 +69,35 @@ describe("createKeyedSeenStore", () => {
     window.localStorage.clear();
   });
 
+  it("dismisses a notice in this window when storage is over quota", () => {
+    const store = createKeyedSeenStore(STORAGE_KEY, 1);
+    store.getState().markSeen("v", "older");
+    const saved = window.localStorage.getItem(STORAGE_KEY);
+    const write = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new DOMException("quota", "QuotaExceededError");
+      });
+    try {
+      store.getState().markSeen("v", "newer");
+      expect(keyedSeen(store.getState().seen, "v", "newer")).toBe(true);
+      expect(keyedSeen(store.getState().seen, "v", "older")).toBe(false);
+      expect(window.localStorage.getItem(STORAGE_KEY)).toBe(saved);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it("keeps the newest persisted mark when the clock moves backward", () => {
+    const store = createKeyedSeenStore(STORAGE_KEY, 1);
+    store.getState().markSeen("v", "newest");
+    clock = 10;
+    store.getState().markSeen("v", "older");
+    const reopened = createKeyedSeenStore(STORAGE_KEY, 1);
+    expect(keyedSeen(reopened.getState().seen, "v", "newest")).toBe(true);
+    expect(keyedSeen(reopened.getState().seen, "v", "older")).toBe(false);
+  });
+
   it("keeps this window's memory when storage has been emptied under it", () => {
     const storageKey = STORAGE_KEY;
     const store = createKeyedSeenStore(storageKey, 10);

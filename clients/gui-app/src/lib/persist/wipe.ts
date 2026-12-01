@@ -255,19 +255,6 @@ export async function clearAllPersistedStores(args: {
   await resetTabRecoveryHistory();
   await retireCanvasBrowserStorage();
 
-  // Stop edit timers before deleting their journal (step 3 below). Deferred
-  // until after the failure-prone host clear above: if `hostClear` rejects,
-  // this function aborts before ever reaching here, so the still-mounted
-  // file-editor hooks keep pointing at live (not disposed) runtimes and
-  // in-place editing keeps working without a manual reload. The retired
-  // runtimes still cannot recreate a recovery entry from the reload's
-  // pagehide handler, since this remains ordered before the journal delete.
-  await fileEditRuntimeRegistry.teardown();
-
-  // The bot boxes write their drafts after a pause in typing, and on the
-  // reload's pagehide: neither may land after the sweep.
-  stopBotBoxDraftWrites();
-
   // 2. Preference files. Every step above that can fail comes first, so a
   //    reset that fails before this step keeps the person's choices. So does
   //    a clear the main process refuses before accepting it (its ledger
@@ -284,6 +271,12 @@ export async function clearAllPersistedStores(args: {
     // that local app state was not cleared.
     throw new Error("", { cause: error });
   }
+
+  // Stop writes only after the authoritative clears succeed. A failed
+  // clear leaves the mounted editors and draft writers usable. The sweep
+  // below can now remove their journal without a pagehide write recreating it.
+  await fileEditRuntimeRegistry.teardown();
+  stopBotBoxDraftWrites();
 
   // 3. Blanket-prefix sweep across BOTH storages.
   const localStorageCount = sweepStorage(window.localStorage);

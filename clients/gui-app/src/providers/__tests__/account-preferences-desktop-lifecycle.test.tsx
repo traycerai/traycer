@@ -15,7 +15,10 @@ import {
   surfaceHostSelectionKey,
   worktreeIntentMemoryKey,
 } from "@/lib/persist/keys";
-import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import {
+  DesktopStateTestMain,
+  type DesktopStateTestBridge,
+} from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import type {
   DesktopPreferenceBridge,
   PreferenceAdmission,
@@ -110,6 +113,10 @@ interface HeldWrite {
   readonly accountId: string | null;
   readonly key: string;
   readonly value: PreferenceRecordValue;
+  readonly result: {
+    readonly requestId: string;
+    readonly record: PreferenceRecord;
+  };
   released: boolean;
   readonly deferred: Deferred<{
     readonly requestId: string;
@@ -134,6 +141,10 @@ interface HeldRemove {
 interface HeldPins {
   readonly accountId: string;
   readonly changes: readonly PreferencePinChange[];
+  readonly result: {
+    readonly requestId: string;
+    readonly record: PreferenceRecord;
+  };
   released: boolean;
   readonly deferred: Deferred<{
     readonly requestId: string;
@@ -458,13 +469,14 @@ class FakeMain implements DesktopPreferenceBridge {
     }
     if (this.failNextSetItem) {
       this.failNextSetItem = false;
-      return Promise.reject(new Error("the write failed"));
+      return Promise.reject(new Error(`the write failed for ${accountId}`));
     }
     this.revision += 1;
-    this.records.set(slot(accountId, request.id.key), {
+    const record = {
       value: request.value,
       revision: this.revision,
-    });
+    };
+    this.records.set(slot(accountId, request.id.key), record);
     const deferred = defer<{
       readonly requestId: string;
       readonly record: PreferenceRecord;
@@ -473,6 +485,7 @@ class FakeMain implements DesktopPreferenceBridge {
       accountId,
       key: request.id.key,
       value: request.value,
+      result: { requestId: request.requestId, record },
       released: false,
       deferred,
     });
@@ -485,13 +498,7 @@ class FakeMain implements DesktopPreferenceBridge {
       throw new Error(`no write reply is waiting at ${index}`);
     }
     held.released = true;
-    const record = this.records.get(
-      held.accountId === null ? "" : slot(held.accountId, held.key),
-    );
-    held.deferred.resolve({
-      requestId: `write-${index}`,
-      record: record ?? { value: held.value, revision: this.revision },
-    });
+    held.deferred.resolve(held.result);
   }
 
   removeItem(request: {
@@ -567,10 +574,11 @@ class FakeMain implements DesktopPreferenceBridge {
       version: request.version,
       state: { selections },
     };
-    this.records.set(slot(accountId, request.id.key), {
+    const record = {
       value,
       revision: this.revision,
-    });
+    };
+    this.records.set(slot(accountId, request.id.key), record);
     const deferred = defer<{
       readonly requestId: string;
       readonly record: PreferenceRecord;
@@ -578,6 +586,7 @@ class FakeMain implements DesktopPreferenceBridge {
     this.pins.push({
       accountId,
       changes: [...request.changes],
+      result: { requestId: request.requestId, record },
       released: false,
       deferred,
     });
@@ -590,11 +599,7 @@ class FakeMain implements DesktopPreferenceBridge {
       throw new Error(`no pin reply is waiting at ${index}`);
     }
     held.released = true;
-    const stored = this.records.get(slot(this.accountId ?? "", PINS_KEY));
-    held.deferred.resolve({
-      requestId: `pins-${index}`,
-      record: stored ?? { value: null, revision: this.revision },
-    });
+    held.deferred.resolve(held.result);
   }
 
   saveConfirmed(): Promise<never> {
@@ -724,6 +729,13 @@ class FakeMain implements DesktopPreferenceBridge {
   }): PreferenceRecord {
     const { accountId, key, own, emailValue, email } = input;
     const existing = this.records.get(slot(accountId, key));
+    if (
+      own !== null &&
+      existing === undefined &&
+      this.isRetired(accountId, key)
+    ) {
+      return { value: null, revision: this.revision };
+    }
     if (own !== null) {
       if (existing !== undefined) {
         this.retired.add(`${key}@${accountId}`);
@@ -974,10 +986,19 @@ async function bootReal(
   signedIn: { readonly userId: string; readonly email: string },
   holdAdmission: boolean,
 ): Promise<RealSession> {
+  return bootRealWithBridge(main, signedIn, holdAdmission, main.bridge);
+}
+
+async function bootRealWithBridge(
+  main: DesktopStateTestMain,
+  signedIn: { readonly userId: string; readonly email: string },
+  holdAdmission: boolean,
+  bridge: DesktopStateTestBridge,
+): Promise<RealSession> {
   const storage = await import("@/lib/persist/preference-storage");
-  if (holdAdmission) main.bridge.holdNextAdmission = true;
-  const opening = storage.openDesktopPreferences(main.bridge);
-  if (holdAdmission) await main.bridge.waitForHeldAdmission();
+  if (holdAdmission) bridge.holdNextAdmission = true;
+  const opening = storage.openDesktopPreferences(bridge);
+  if (holdAdmission) await bridge.waitForHeldAdmission();
   await opening;
   const [auth, composer, harness, worktree, surface, github, bridges] =
     await Promise.all([
@@ -1493,6 +1514,130 @@ describe("account preferences on the desktop", () => {
     commitViews.splice(0);
     vi.restoreAllMocks();
     for (const main of durableMains.splice(0)) await main.close();
+  });
+
+  it("waits for the requested number of held account loads", async () => {
+    const main = await DesktopStateTestMain.create();
+    durableMains.push(main);
+    main.setSignedIn(ALICE_ID, ALICE_EMAIL);
+    const admissionId = main.admissions.current().admissionId;
+    const twoLoads = main.bridge.waitForHeldLoadCount(2);
+    main.bridge.holdNextLoad = true;
+    const firstLoad = main.bridge.loadAccount({
+      requestId: "first-held-load",
+      admissionId,
+      accountId: ALICE_ID,
+      importReport: { kind: "failed" },
+      emailImport: null,
+    });
+    await main.bridge.waitForHeldLoad("first-held-load");
+
+    const resolvedAfterFirst = await Promise.race([
+      twoLoads.then(() => true),
+      new Promise<boolean>((resolve) => queueMicrotask(() => resolve(false))),
+    ]);
+    expect(resolvedAfterFirst).toBe(false);
+
+    main.bridge.holdNextLoad = true;
+    const secondLoad = main.bridge.loadAccount({
+      requestId: "second-held-load",
+      admissionId,
+      accountId: ALICE_ID,
+      importReport: { kind: "failed" },
+      emailImport: null,
+    });
+    await twoLoads;
+    expect(main.bridge.heldLoads).toHaveLength(2);
+    main.bridge.releaseLoad("first-held-load");
+    main.bridge.releaseLoad("second-held-load");
+    await Promise.all([firstLoad, secondLoad]);
+  });
+
+  it("releases each fake write with the result captured for that request", async () => {
+    const main = new FakeMain();
+    main.admit(ALICE_ID);
+    const admissionId = main.current().admissionId;
+    const bind = main.loadAccount({
+      requestId: "bind-alice",
+      admissionId,
+      accountId: ALICE_ID,
+      importReport: { kind: "failed" },
+      emailImport: null,
+    });
+    main.releaseLoad(0);
+    await bind;
+
+    const firstValue = runRecord("model-first-write");
+    const secondValue = runRecord("model-second-write");
+    const firstWrite = main.setItem({
+      requestId: "first-write",
+      id: { key: RUN_KEY, accountId: ALICE_ID },
+      value: firstValue,
+      admissionId,
+    });
+    const secondWrite = main.setItem({
+      requestId: "second-write",
+      id: { key: RUN_KEY, accountId: ALICE_ID },
+      value: secondValue,
+      admissionId,
+    });
+    main.releaseWrite(0);
+    await expect(firstWrite).resolves.toEqual({
+      requestId: "first-write",
+      record: { value: firstValue, revision: 1 },
+    });
+    main.releaseWrite(1);
+    await expect(secondWrite).resolves.toEqual({
+      requestId: "second-write",
+      record: { value: secondValue, revision: 2 },
+    });
+  });
+
+  it("releases each fake pin write with the merged result for its request", async () => {
+    const main = new FakeMain();
+    main.admit(ALICE_ID);
+    const admissionId = main.current().admissionId;
+    const bind = main.loadAccount({
+      requestId: "bind-alice",
+      admissionId,
+      accountId: ALICE_ID,
+      importReport: { kind: "failed" },
+      emailImport: null,
+    });
+    main.releaseLoad(0);
+    await bind;
+
+    const firstPins = main.setPins({
+      requestId: "first-pins",
+      id: { key: PINS_KEY, accountId: ALICE_ID },
+      version: 1,
+      changes: [{ surfaceKey: "first", hostId: "host-first" }],
+    });
+    const secondPins = main.setPins({
+      requestId: "second-pins",
+      id: { key: PINS_KEY, accountId: ALICE_ID },
+      version: 1,
+      changes: [{ surfaceKey: "second", hostId: "host-second" }],
+    });
+    main.releasePins(0);
+    await expect(firstPins).resolves.toEqual({
+      requestId: "first-pins",
+      record: {
+        value: { version: 1, state: { selections: { first: "host-first" } } },
+        revision: 1,
+      },
+    });
+    main.releasePins(1);
+    await expect(secondPins).resolves.toEqual({
+      requestId: "second-pins",
+      record: {
+        value: {
+          version: 1,
+          state: { selections: { first: "host-first", second: "host-second" } },
+        },
+        revision: 2,
+      },
+    });
   });
 
   it("the first account imports its email source, and the second gets defaults", async () => {
@@ -2012,6 +2157,26 @@ describe("account preferences on the desktop", () => {
     }
   });
 
+  it("does not import a stale canonical local copy after main retires its key", async () => {
+    const session = await start();
+    window.localStorage.setItem(
+      composerRunSettingsKey(ALICE_ID),
+      JSON.stringify(runRecord("model-stale")),
+    );
+    session.main.clearAll(CLEAR_EVENT_REVISION);
+
+    await admit(session, ALICE_ID, ALICE_EMAIL);
+    await releaseInstalledLoad(session);
+
+    expect(modelOf(session)).toBeNull();
+    expect(session.main.storedValue(ALICE_ID, RUN_KEY)).toBeNull();
+    expect(
+      session.main.loads[0]?.result.kind === "loaded"
+        ? session.main.loads[0].result.records[RUN_KEY]?.value
+        : undefined,
+    ).toBeNull();
+  });
+
   it("a migrated account read is discarded after main accepts a clear", async () => {
     const session = await start();
     session.main.seed(ALICE_ID, RUN_KEY, runRecordV1("model-before-clear"));
@@ -2271,23 +2436,17 @@ describe("account preferences on the desktop", () => {
     }
   });
 
-  it("an edit made after a clear stays when that same clear is delivered again", async () => {
-    const session = await startAtLaunch(ALICE_ID, ALICE_EMAIL);
-    window.localStorage.setItem(
-      composerRunSettingsKey(ALICE_ID),
-      JSON.stringify(runRecord("model-stored")),
-    );
-    session.composer.useComposerRunSettingsStore
-      .getState()
-      .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-before" }, 1);
-    expect(modelOf(session)).toBe("model-before");
+  it("a duplicate account clear leaves an edit made after the real clear", async () => {
+    const session = await start();
+    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-stored"));
+    await admit(session, ALICE_ID, ALICE_EMAIL);
+    await releaseInstalledLoad(session);
+    expect(modelOf(session)).toBe("model-stored");
 
-    emitCleared(session, CLEAR_EVENT_REVISION);
+    session.main.clearAll(CLEAR_EVENT_REVISION);
 
-    expect(modelOf(session)).toBe("model-before");
-    expect(
-      window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
-    ).toContain("model-stored");
+    expect(modelOf(session)).toBeNull();
+    expect(session.main.storedValue(ALICE_ID, RUN_KEY)).toBeNull();
 
     session.composer.useComposerRunSettingsStore
       .getState()
@@ -2302,12 +2461,6 @@ describe("account preferences on the desktop", () => {
         composerRunSettingsKey(ALICE_ID),
       ),
     ).toContain("model-kept");
-    expect(
-      window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
-    ).toContain("model-stored");
-    expect(
-      window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
-    ).not.toContain("model-kept");
   });
 
   it("installs B only after its early main admission agrees with the projection", async () => {
@@ -2925,35 +3078,64 @@ describe("account preferences on the desktop", () => {
     );
   });
 
-  it("deletes A on W1 sign-out when W2 edits before its own sign-out arrives", async () => {
+  it("keeps the retired records absent while W2 still displays A", async () => {
     const main = await DesktopStateTestMain.create();
     durableMains.push(main);
     await seedDurableAccount(main, ALICE_ID, "model-a-on-disk");
     main.setSignedIn(ALICE_ID, ALICE_EMAIL);
-    const session = await bootReal(
+    const first = await bootReal(
       main,
       { userId: ALICE_ID, email: ALICE_EMAIL },
       false,
     );
-    await waitForInstalled(session, ALICE_ID);
-    main.setSignedOut();
-    session.composer.useComposerRunSettingsStore
+    await waitForInstalled(first, ALICE_ID);
+
+    cleanup();
+    vi.resetModules();
+    const secondBridge = main.openWindow("window-2");
+    const second = await bootRealWithBridge(
+      main,
+      { userId: ALICE_ID, email: ALICE_EMAIL },
+      false,
+      secondBridge,
+    );
+    await waitForInstalled(second, ALICE_ID);
+
+    expect(
+      second.surface.useSurfaceHostSelectionStore.getState().selections[
+        "surface-a"
+      ],
+    ).toBe("host-a");
+
+    act(() => {
+      main.setSignedOut();
+      retireSignedOutAccount(first);
+    });
+    await flush();
+    await main.flush();
+    expect(first.auth.useAuthStore.getState().status).toBe("signed-out");
+    expect(second.auth.useAuthStore.getState().status).toBe("signed-in");
+    expect(second.auth.useAuthStore.getState().profile?.userId).toBe(ALICE_ID);
+
+    second.composer.useComposerRunSettingsStore
       .getState()
       .setGlobalRunSettings(
         HOST_ID,
         { ...SETTINGS, model: "model-w2-before-sign-out" },
         1,
       );
-    expect(modelOf(session)).toBe("model-w2-before-sign-out");
-    expect(session.storage.installedAccountPreferences()).toBeNull();
-
-    act(() => retireSignedOutAccount(session));
+    expect(modelOf(second)).toBe("model-w2-before-sign-out");
     await flush();
     await main.flush();
-    expect(session.auth.useAuthStore.getState().status).toBe("signed-out");
-    expectStoresInitial(session);
-    const fresh = await reopenedAccount(main, ALICE_ID);
-    expectFiveRecordsAbsent(fresh?.records ?? null);
+    expect(second.auth.useAuthStore.getState().profile?.userId).toBe(ALICE_ID);
+    const beforeSecondSignOut = await reopenedAccount(main, ALICE_ID);
+    expectFiveRecordsAbsent(beforeSecondSignOut?.records ?? null);
+
+    act(() => retireSignedOutAccount(second));
+    await flush();
+    await main.flush();
+    expect(second.auth.useAuthStore.getState().status).toBe("signed-out");
+    expectStoresInitial(second);
   });
 
   it("does not retire on failed attempts, demotion, or A to B, and a late A retirement leaves B writable", async () => {

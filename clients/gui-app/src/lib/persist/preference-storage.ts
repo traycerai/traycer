@@ -523,6 +523,16 @@ export const accountPreferenceStorage: AccountPreferenceStorage = {
 };
 
 const accountResetListeners = new Set<() => void>();
+const accountRecordListeners = new Set<(name: string) => void>();
+
+export function subscribeAccountPreferenceRecord(
+  listener: (name: string) => void,
+): () => void {
+  accountRecordListeners.add(listener);
+  return () => {
+    accountRecordListeners.delete(listener);
+  };
+}
 
 function notifyAccountReset(): void {
   for (const listener of [...accountResetListeners]) listener();
@@ -620,6 +630,8 @@ export function accountPreferencesServedByMainProcess(): boolean {
   return accountBackend.servedByMainProcess;
 }
 
+const ACCOUNT_LOAD_RETRY_DELAYS_MS = [250, 500, 1_000];
+
 /** The account load whose records are installed in this window. */
 interface InstalledAccount {
   readonly admissionId: number;
@@ -687,8 +699,14 @@ class DesktopPreferences implements PreferenceBackend {
   private installed: InstalledAccount | null = null;
   /** Always under the owner's admission and account, or `null`. */
   private loading: AccountLoad | null = null;
+  private accountRetryTimer: number | null = null;
+  private accountLoadRetries = 0;
 
-  constructor(bridge: DesktopPreferenceBridge, snapshot: PreferenceSnapshot) {
+  constructor(
+    bridge: DesktopPreferenceBridge,
+    snapshot: PreferenceSnapshot,
+    private readonly startupScan: PreferenceImportReport,
+  ) {
     this.bridge = bridge;
     this.snapshotRevision = snapshot.revision;
     for (const key of snapshot.localStorageKeys) {
@@ -843,8 +861,12 @@ class DesktopPreferences implements PreferenceBackend {
       case "retired":
         // A key this window serves from Local Storage keeps its copy there.
         for (const key of change.keys) {
-          if (DEVICE_KEYS.has(key) && !this.localKeys.has(key)) {
-            removeFromLocalStorage(key);
+          if (
+            this.startupScan.kind === "complete" &&
+            DEVICE_KEYS.has(key) &&
+            !this.localKeys.has(key)
+          ) {
+            removeIfUnchanged(key, this.startupScan.values, key);
           }
         }
         return;
@@ -972,6 +994,11 @@ class DesktopPreferences implements PreferenceBackend {
         }
       }
       this.owner = { accountId, admissionId };
+      if (this.accountRetryTimer !== null) {
+        window.clearTimeout(this.accountRetryTimer);
+        this.accountRetryTimer = null;
+      }
+      this.accountLoadRetries = 0;
       this.installed = null;
       this.loading = null;
       notifyAccountReset();
@@ -984,7 +1011,12 @@ class DesktopPreferences implements PreferenceBackend {
     const target = this.target;
     const { accountId, admissionId } = this.owner;
     if (target === null || accountId === null || admissionId === null) return;
-    if (this.installed !== null || this.loading !== null) return;
+    if (
+      this.installed !== null ||
+      this.loading !== null ||
+      this.accountRetryTimer !== null
+    )
+      return;
     // The old email-named buckets are reported as themselves and stay where
     // they are until the main process's decision is on disk, so a window that
     // stops first leaves a later one the same report.
@@ -1010,11 +1042,19 @@ class DesktopPreferences implements PreferenceBackend {
           }
           this.install(load, result);
         },
-        (error: unknown) => {
-          if (this.loading === load) this.loading = null;
-          console.error("[preferences] could not load the account's records", {
-            error,
-          });
+        () => {
+          if (this.loading !== load) return;
+          this.loading = null;
+          console.error("[preferences] could not load the account's records");
+          const delay = ACCOUNT_LOAD_RETRY_DELAYS_MS.at(
+            this.accountLoadRetries,
+          );
+          if (delay === undefined) return;
+          this.accountLoadRetries += 1;
+          this.accountRetryTimer = window.setTimeout(() => {
+            this.accountRetryTimer = null;
+            this.loadIfDue();
+          }, delay);
         },
       );
   }
@@ -1195,10 +1235,11 @@ class DesktopPreferences implements PreferenceBackend {
         this.settle(key, copy, requestId, record);
       },
       (error: unknown) => {
-        console.warn("[preferences] a write failed", {
-          key: storeLabel(key),
-          error,
-        });
+        // Account IPC errors can include the record's full identity.
+        console.warn(
+          "[preferences] a write failed",
+          DEVICE_KEYS.has(key) ? { key, error } : { key: storeLabel(key) },
+        );
         this.settle(key, copy, requestId, null);
       },
     );
@@ -1242,7 +1283,9 @@ class DesktopPreferences implements PreferenceBackend {
     copy.value = value;
     // A copy dropped since (an account switch or sign-out) shows nothing.
     if (this.copies.get(key) !== copy) return;
-    if (value === null) {
+    if (!DEVICE_KEYS.has(key)) {
+      for (const listener of [...accountRecordListeners]) listener(key);
+    } else if (value === null) {
       this.heardReset([key]);
     } else {
       notify(key, "changed");
@@ -1368,16 +1411,14 @@ export async function openDesktopPreferences(
     );
     return;
   }
-  const opened = new DesktopPreferences(bridge, snapshot);
+  const opened = new DesktopPreferences(bridge, snapshot, importReport);
   for (const change of early) opened.receive(change);
   early.length = 0;
   opening = false;
   preferences = opened;
   backend = opened;
   accountBackend = desktopAccountBackend(opened);
-  for (const key of snapshot.retiredKeys) {
-    if (DEVICE_KEYS.has(key)) removeFromLocalStorage(key);
-  }
+  opened.receive({ kind: "retired", keys: snapshot.retiredKeys });
   hearAdmissions(bridge, opened);
 }
 
@@ -1399,10 +1440,8 @@ function hearAdmissions(
     (admission) => {
       listener.hearAdmission(admission);
     },
-    (error: unknown) => {
-      console.error("[preferences] could not read the account admission", {
-        error,
-      });
+    () => {
+      console.error("[preferences] could not read the account admission");
     },
   );
 }
@@ -1487,11 +1526,8 @@ function memoryAccountPreferences(
       values.delete(name.name);
       bridge
         .removeItem({ requestId: newRequestId(), id: accountIdOf(name) })
-        .catch((error: unknown) => {
-          console.warn("[preferences] a write failed", {
-            key: name.key,
-            error,
-          });
+        .catch(() => {
+          console.warn("[preferences] a write failed", { key: name.key });
         });
     },
     setPins: (name, pins) => {
@@ -1601,10 +1637,11 @@ export async function clearDesktopPreferences(): Promise<void> {
   if (desktopBridge === null) return;
   const requestId = newRequestId();
   const result = await desktopBridge.clear({ requestId });
+  // A confirmed wipe clears routed local copies, including edits made after startup.
+  for (const key of DEVICE_PREFERENCE_KEYS) removeFromLocalStorage(key);
   // The broadcasts say the same, but this window's copy must not wait on
-  // them: the steps after this one run before they need arrive. A window
-  // whose open failed has no device copy, only Local Storage, which the sweep
-  // empties. The clear's admission ends the account records either way.
+  // them: the steps after this one run before they need arrive.
+  // The clear's admission ends the account records either way.
   if (backend instanceof DesktopPreferences) {
     backend.receive({ kind: "cleared", requestId, revision: result.revision });
     backend.hearAdmission(result.admission);
@@ -1646,18 +1683,15 @@ function withSeenMark(
 ): PreferenceJson | null {
   return updateStateMap(record, mark.version, "seen", (map) => {
     if (Object.hasOwn(map, mark.markKey)) return;
-    const entries = Object.entries(map).filter(
-      (entry): entry is [string, number] => typeof entry[1] === "number",
-    );
-    const kept =
-      entries.length < mark.cap
-        ? entries
-        : entries
-            .toSorted((a, b) => a[1] - b[1])
-            .slice(entries.length - mark.cap + 1);
+    const entries: [string, number][] = [[mark.markKey, mark.seenAt]];
+    for (const [key, at] of Object.entries(map)) {
+      if (typeof at === "number") entries.push([key, at]);
+    }
+    const kept = entries
+      .toSorted((a, b) => a[1] - b[1])
+      .slice(Math.max(0, entries.length - mark.cap));
     for (const markKey of Object.keys(map)) delete map[markKey];
     for (const [markKey, at] of kept) map[markKey] = at;
-    map[mark.markKey] = mark.seenAt;
   });
 }
 
@@ -1703,6 +1737,7 @@ function updateStateMap(
   const state = asObject(record.state ?? null) ?? {};
   const before = asObject(state[field] ?? null) ?? {};
   const map: Record<string, PreferenceJson> = { ...before };
+  Object.setPrototypeOf(map, null);
   edit(map);
   if (JSON.stringify(map) === JSON.stringify(before)) return null;
   return { ...record, state: { ...state, [field]: map } };
@@ -1761,13 +1796,13 @@ function toPreferenceJson(value: unknown): PreferenceJson | undefined {
     return items;
   }
   if (typeof value === "object") {
-    const entries: Record<string, PreferenceJson> = {};
+    const entries: [string, PreferenceJson][] = [];
     for (const [key, item] of Object.entries(value)) {
       const parsed = toPreferenceJson(item);
       if (parsed === undefined) return undefined;
-      entries[key] = parsed;
+      entries.push([key, parsed]);
     }
-    return entries;
+    return Object.fromEntries(entries);
   }
   return undefined;
 }

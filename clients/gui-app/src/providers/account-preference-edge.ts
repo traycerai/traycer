@@ -16,6 +16,7 @@ import {
   removeLegacyAccountBuckets,
   resetAccountPreferenceStores,
   type AccountPreferenceTarget,
+  subscribeAccountPreferenceRecord,
   subscribeAccountPreferences,
   subscribeAccountPreferencesReset,
 } from "@/lib/persist/preference-storage";
@@ -37,6 +38,7 @@ import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selecti
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 
 interface AccountStore {
+  readonly nameOf: (bucket: string | null) => string;
   /** Point the store at the account's record, or at the signed-out bucket. */
   readonly retarget: (target: AccountPreferenceTarget | null) => void;
   /** Delete the record the store is on, and go back to the signed-out bucket (the web and the phone). */
@@ -53,6 +55,7 @@ function accountStore<State>(input: {
 }): AccountStore {
   const { store, nameOf } = input;
   return {
+    nameOf,
     retarget: (target) => {
       const email = input.emailNamed ? (target?.legacyEmail ?? null) : null;
       retargetAccountPreferenceStore({
@@ -221,6 +224,16 @@ export function startAccountPreferenceEdge(input: {
     resetStores();
     for (const store of ACCOUNT_STORES) store.rehydrate();
   });
+  const stopRecord = subscribeAccountPreferenceRecord((name) => {
+    const accountId = installedAccountPreferences();
+    if (accountId === null) return;
+    const store = ACCOUNT_STORES.find(
+      (entry) => entry.nameOf(accountId) === name,
+    );
+    if (store === undefined) return;
+    resetAccountPreferenceStores(store.reset);
+    store.rehydrate();
+  });
   const stopReset = subscribeAccountPreferencesReset(resetStores);
   const stopAuth = useAuthStore.subscribe(hear);
   hear(useAuthStore.getState());
@@ -229,6 +242,7 @@ export function startAccountPreferenceEdge(input: {
     stopAuth();
     stopReset();
     stopInstall();
+    stopRecord();
   };
 }
 

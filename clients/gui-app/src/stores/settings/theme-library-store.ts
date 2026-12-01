@@ -262,19 +262,22 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
     ...initial,
     draft: null,
     error: initialError,
-    resetLibrary: () =>
-      update(
+    resetLibrary: () => {
+      const draft = get().draft;
+      return update(
         () => emptyLibrary,
         "The theme library could not be reset. Storage is unavailable.",
         false,
       ).then((saved) => {
-        if (saved) set({ draft: null });
+        if (saved && get().draft === draft) set({ draft: null });
         return saved;
-      }),
+      });
+    },
     setDraft: (draft) => set({ draft }),
     cancelDraft: () => set({ draft: null }),
     saveTheme: (theme) => get().saveThemes([theme]),
     saveThemes: async (themes) => {
+      const draft = get().draft;
       const saved = await update(
         (library) => {
           const selected = { ...library.selected };
@@ -293,7 +296,7 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
         SAVE_FAILED,
         true,
       );
-      if (saved) set({ draft: null });
+      if (saved && get().draft === draft) set({ draft: null });
       return saved;
     },
     installThemes: (themes, replaceCollectionIds, expectedBaseline) =>

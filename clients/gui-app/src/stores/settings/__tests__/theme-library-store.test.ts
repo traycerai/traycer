@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { wcagContrast } from "culori";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 import { createThemeFromPreset } from "@/lib/themes/theme-library";
 import type {
@@ -57,6 +58,35 @@ describe("useThemeLibraryStore", () => {
     useThemeLibraryStore.getState().cancelDraft();
     expect(useThemeLibraryStore.getState().draft).toBeNull();
   });
+
+  it.each(["save", "reset"] as const)(
+    "preserves a newer draft when a queued %s completes",
+    async (operation) => {
+      const first = theme("original", "light");
+      const latest = { ...first, name: "Unsaved name" };
+      const persisted = Promise.withResolvers<boolean>();
+      const save = vi
+        .spyOn(preferenceStorage, "saveConfirmed")
+        .mockReturnValue(persisted.promise);
+      const state = useThemeLibraryStore.getState();
+      try {
+        state.setDraft(first);
+        const pending =
+          operation === "save" ? state.saveTheme(first) : state.resetLibrary();
+        expect(save).toHaveBeenCalledOnce();
+        state.setDraft(latest);
+        persisted.resolve(true);
+        expect(await pending).toBe(true);
+        expect(useThemeLibraryStore.getState().draft).toBe(latest);
+        expect(useThemeLibraryStore.getState().themes).toEqual(
+          operation === "save" ? [first] : [],
+        );
+      } finally {
+        persisted.resolve(false);
+        save.mockRestore();
+      }
+    },
+  );
 
   it("keeps state unchanged when durable storage reports quota failure", async () => {
     const originalWindowStorage = window.localStorage;

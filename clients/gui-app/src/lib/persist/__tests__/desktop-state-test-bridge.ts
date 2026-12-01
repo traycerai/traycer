@@ -590,7 +590,13 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
 
   waitForHeldLoadCount(count: number): Promise<void> {
     if (this.heldLoads.length >= count) return Promise.resolve();
-    return new Promise((resolve) => this.loadCountWaiters.push(resolve));
+    return new Promise((resolve) => {
+      const check = (): void => {
+        if (this.heldLoads.length >= count) resolve();
+        else this.loadCountWaiters.push(check);
+      };
+      this.loadCountWaiters.push(check);
+    });
   }
 
   waitForHeldLoad(requestId: string): Promise<void> {

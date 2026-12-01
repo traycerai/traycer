@@ -1,0 +1,188 @@
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import {
+  bindAccountPreferences,
+  installedAccountPreferences,
+  openDesktopPreferences,
+  subscribeAccountPreferences,
+  type DesktopPreferenceBridge,
+} from "@/lib/persist/preference-storage";
+import {
+  AccountPreferencesGate,
+  ACCOUNT_LAUNCH_WAIT_MS,
+} from "@/providers/account-preferences-gate";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  composerSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
+import { LandingDraftMirrorMount } from "@/hooks/drafts/use-landing-draft-mirror";
+
+const { mirror } = vi.hoisted(() => ({
+  mirror: vi.fn<(hostId: string | null) => void>(),
+}));
+vi.mock("@/hooks/drafts/use-draft-mirror-for-host", () => ({
+  useDraftMirrorForHost: mirror,
+}));
+vi.mock("@/hooks/drafts/use-cloud-drafts-ingest", () => ({
+  useCloudDraftsIngest: () => undefined,
+}));
+vi.mock("@/hooks/drafts/use-draft-mirror-flush", () => ({
+  useDraftMirrorFlush: () => undefined,
+}));
+vi.mock("@/lib/drafts/stash-migration", () => ({
+  startLocalStashMigration: () => undefined,
+}));
+vi.mock("@/hooks/host/use-composer-placement", async () => {
+  const { useSurfaceHostSelectionStore, composerSurfaceKey } =
+    await import("@/stores/host/surface-host-selection-store");
+  return {
+    useComposerPlacement: () => ({
+      target: {
+        resolvedHostId:
+          useSurfaceHostSelectionStore(
+            (state) => state.selections[composerSurfaceKey(null)],
+          ) ?? "effective-host",
+        client: {},
+        namedHostDead: false,
+      },
+    }),
+  };
+});
+
+const ACCOUNT = "alice";
+const PIN_KEY = "traycer-gui-app:surface-host-selection";
+const LANDING = composerSurfaceKey(null);
+
+function nextInstalled(): Promise<void> {
+  if (installedAccountPreferences() === ACCOUNT) return Promise.resolve();
+  return new Promise((resolve) => {
+    const stop = subscribeAccountPreferences(() => {
+      if (installedAccountPreferences() === ACCOUNT) {
+        stop();
+        resolve();
+      }
+    });
+  });
+}
+
+function holdLoads(bridge: DesktopPreferenceBridge): () => void {
+  const gate = Promise.withResolvers<void>();
+  const load = bridge.loadAccount.bind(bridge);
+  bridge.loadAccount = (request) => gate.promise.then(() => load(request));
+  return () => gate.resolve();
+}
+
+describe("installed desktop account consumers", () => {
+  let main: DesktopStateTestMain;
+
+  beforeEach(async () => {
+    main = await DesktopStateTestMain.create();
+    const profile = {
+      userId: ACCOUNT,
+      userName: "Alice",
+      email: "alice@example.com",
+    };
+    main.setSignedIn(profile.userId, profile.email);
+    useAuthStore.setState({ status: "signed-in", profile });
+    await openDesktopPreferences(main.bridge);
+    await main.service.setItem({
+      requestId: "seed-pin",
+      id: { key: PIN_KEY, accountId: ACCOUNT },
+      value: { version: 1, state: { selections: { [LANDING]: "saved-host" } } },
+    });
+    mirror.mockClear();
+  });
+
+  afterEach(async () => {
+    cleanup();
+    bindAccountPreferences(null);
+    useAuthStore.setState({ status: "signed-out", profile: null });
+    vi.useRealTimers();
+    await main.close();
+  });
+
+  it("keeps the same runtime mounted when admission renews after the first successful load", async () => {
+    render(
+      <AccountPreferencesGate>
+        <input aria-label="runtime" />
+      </AccountPreferencesGate>,
+    );
+    await act(nextInstalled);
+    const runtime = screen.getByRole("textbox", { name: "runtime" });
+    const release = holdLoads(main.bridge);
+    try {
+      await act(async () => {
+        await main.bridge.clear({ requestId: "renew-admission" });
+      });
+      expect(installedAccountPreferences()).toBeNull();
+      expect(screen.queryByRole("textbox", { name: "runtime" })).toBe(runtime);
+    } finally {
+      await act(async () => {
+        release();
+        await nextInstalled();
+      });
+    }
+  });
+
+  it("rehydrates the mounted pin when main receives a change in another window", async () => {
+    render(
+      <AccountPreferencesGate>
+        <div />
+      </AccountPreferencesGate>,
+    );
+    await act(nextInstalled);
+    expect(useSurfaceHostSelectionStore.getState().selections[LANDING]).toBe(
+      "saved-host",
+    );
+    const second = main.openWindow("window-2");
+    const admission = await second.admission();
+    await second.loadAccount({
+      requestId: "load-second",
+      accountId: ACCOUNT,
+      admissionId: admission.admissionId,
+      importReport: { kind: "complete", values: {} },
+      emailImport: null,
+    });
+    await act(async () => {
+      await second.setPins({
+        requestId: "sibling-pin",
+        id: { accountId: ACCOUNT, key: PIN_KEY },
+        admissionId: admission.admissionId,
+        version: 1,
+        changes: [{ surfaceKey: LANDING, hostId: "sibling-host" }],
+      });
+    });
+    expect(useSurfaceHostSelectionStore.getState().selections[LANDING]).toBe(
+      "sibling-host",
+    );
+  });
+
+  it("keeps draft adoption idle past the launch timeout until the restored pin installs", async () => {
+    const release = holdLoads(main.bridge);
+    vi.useFakeTimers();
+    try {
+      render(
+        <>
+          <LandingDraftMirrorMount />
+          <AccountPreferencesGate>
+            <div>runtime</div>
+          </AccountPreferencesGate>
+        </>,
+      );
+      await act(async () =>
+        vi.advanceTimersByTimeAsync(ACCOUNT_LAUNCH_WAIT_MS),
+      );
+      expect(screen.getByText("runtime")).toBeTruthy();
+      expect(installedAccountPreferences()).toBeNull();
+      expect(mirror).not.toHaveBeenCalledWith("effective-host");
+    } finally {
+      await act(async () => {
+        release();
+        await nextInstalled();
+      });
+    }
+    expect(mirror).toHaveBeenLastCalledWith("saved-host");
+  });
+});
