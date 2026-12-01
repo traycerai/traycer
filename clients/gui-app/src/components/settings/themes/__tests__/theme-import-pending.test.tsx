@@ -66,6 +66,8 @@ function answered(
 class HeldBridge implements DesktopPreferenceBridge {
   readonly savedValues: string[] = [];
   private readonly records = new ScriptedPreferenceRecords(themeSnapshot());
+  /** Main's revision counter: each saved answer is newer than the last. */
+  private revision = 1;
   private readonly waiting: Array<(saved: boolean) => void> = [];
   private readonly arrived: Array<() => void> = [];
 
@@ -92,8 +94,13 @@ class HeldBridge implements DesktopPreferenceBridge {
         resolve({
           requestId: request.requestId,
           saved,
+          // A save main does not apply names why; one with no reason is retried.
+          ...(saved ? {} : { refusal: "theme-invalid" }),
           record: saved
-            ? { value: this.records.confirm(request), revision: 2 }
+            ? {
+                value: this.records.confirm(request),
+                revision: (this.revision += 1),
+              }
             : { value: null, revision: 1 },
         });
       });

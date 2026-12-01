@@ -678,7 +678,7 @@ describe("installed desktop account consumers", () => {
     });
   });
 
-  it("installs the saved pick when a slow first load succeeds normally", async () => {
+  it("keeps a pick made while a slow first load is out when the load succeeds", async () => {
     await openWithSavedPin(main);
     const release = holdLoads(main.bridge);
     vi.useFakeTimers();
@@ -698,8 +698,9 @@ describe("installed desktop account consumers", () => {
       release();
       await nextInstalled();
     });
+    // The pick is replayed over the saved record, not replaced by it.
     expect(useSurfaceHostSelectionStore.getState().selections[LANDING]).toBe(
-      "saved-host",
+      "speculative-pick",
     );
     await main.flush();
     const reopened = await main.reopen();
@@ -712,7 +713,7 @@ describe("installed desktop account consumers", () => {
       stillAdmitted: () => true,
     });
     expect(result?.records[PIN_KEY]?.value).toMatchObject({
-      state: { selections: { [LANDING]: "saved-host" } },
+      state: { selections: { [LANDING]: "speculative-pick" } },
     });
   });
 
