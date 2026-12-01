@@ -514,7 +514,9 @@ export function useScreencastSession(
         return;
       }
       patchStreamState((base) =>
-        base.heldPresentation?.jpegAtHold === image ? {} : withLivePixels(base),
+        base.heldPresentation?.jpegAtHold === image
+          ? {}
+          : withLivePixels(base, "jpeg"),
       );
     },
     [controller, patchStreamState],
@@ -728,7 +730,7 @@ export function useScreencastSession(
         heldVideo.current = null;
         patchStreamState((base) => ({
           captureMode: mode,
-          ...withLivePixels(base),
+          ...withLivePixels(base, "video"),
         }));
         return;
       }
@@ -975,7 +977,7 @@ export function useScreencastSession(
         return;
       }
       heldVideo.current = null;
-      patchStreamState(withLivePixels);
+      patchStreamState((base) => withLivePixels(base, "video"));
     };
     const noteFrame = (): void => {
       acceptDecodedFrame(null);
@@ -1251,6 +1253,7 @@ function handleStreamStatus(
 
 function withLivePixels(
   base: ScreencastRenderState,
+  mode: BrowserScreencastCaptureMode,
 ): Partial<ScreencastRenderState> {
   if (
     base.lifecycle === "failed" ||
@@ -1259,7 +1262,12 @@ function withLivePixels(
   ) {
     return {};
   }
-  const presentation = { lifecycle: "live" as const, details: null };
+  // Video is Live only while the active peer is painting. If that peer
+  // fails, deriveScreencastPlaneView immediately falls back to Waiting.
+  const presentation: Pick<ScreencastRenderState, "lifecycle" | "details"> = {
+    lifecycle: mode === "video" ? "waiting" : "live",
+    details: null,
+  };
   return {
     ...presentation,
     heldPresentation:

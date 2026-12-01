@@ -1130,6 +1130,11 @@ describe("BrowserPeekTile video plane", () => {
       stream.emitContinuityStatus("open", "continued");
     });
     expect(screen.getByText("Live")).toBeTruthy();
+
+    act(() => {
+      peers[0].handlers.onFailure("track-ended");
+    });
+    expect(screen.queryByText("Live")).toBeNull();
   });
 
   it("clears a held reconnect marker when a fresh JPEG finishes loading", () => {
