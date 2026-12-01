@@ -42,7 +42,10 @@ import {
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostOptions } from "@/components/settings/host-scope/use-host-options";
-import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import {
+  buildHostScopeOptions,
+  type HostScopeOption,
+} from "@/components/settings/host-scope/host-scope-model";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   remoteEntry,
@@ -378,6 +381,38 @@ describe("<UserMenu /> host section", () => {
     const nameAndStatus = offlineName.parentElement;
     expect(nameAndStatus?.classList.contains("items-center")).toBe(true);
     expect(nameAndStatus?.contains(screen.getByText("offline"))).toBe(true);
+  });
+
+  it("checks the connecting selection while only the local host is listed", async () => {
+    const activeHostId = "preferred-remote";
+    const localHostId = "local-host";
+    const hosts = buildHostScopeOptions({
+      directory: [{ ...remoteEntry(localHostId, null), label: "This Mac" }],
+      registry: [],
+      localHostId,
+      activeHostId,
+      localService: undefined,
+      localPlatform: null,
+      hasLiveSession: () => false,
+      leases: [],
+      authorityAttached: true,
+      localHostSettingUp: false,
+      localHostTerminalRunNote: null,
+      sandboxes: null,
+      nowMs: 0,
+    });
+    hostOptionsRef.value = hostOptionsFixture({ hosts, activeHostId });
+
+    await openMenu();
+
+    const pending = screen.getByRole("menuitemradio", {
+      name: /Connecting/,
+      checked: true,
+    });
+    expect(pending.getAttribute("aria-disabled")).toBe("true");
+    expect(
+      screen.getByRole("menuitemradio", { name: /This Mac/, checked: false }),
+    ).toBeTruthy();
   });
 
   it("bounds the host list while keeping account actions after it", async () => {

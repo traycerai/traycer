@@ -1792,8 +1792,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * stale id. A remote team host is cleared the same way; this machine's
    * physical team host is permitted by the same rule `activate` uses.
    *
-   * Only complete membership can establish absence. A local-only snapshot
-   * can make a host usable while registry membership is still loading.
+   * Only complete membership can establish absence. Keep the preference
+   * while registry membership is still loading.
    * Sources that do not report completeness still use an empty fleet as
    * their placeholder before the first registry answer.
    */
@@ -2384,7 +2384,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
   }
 
-  /** A host is usable only if the fleet holds it AND its lease says so. */
+  /** A selection candidate needs a usable lease. */
   private isUsable(
     hostId: string,
     leases: readonly HostLeaseSnapshot[],
@@ -2528,9 +2528,20 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   }
 
   private deriveLeases(now: number): readonly HostLeaseSnapshot[] {
-    return this.fleet.hosts.map((entry) =>
+    const leases = this.fleet.hosts.map((entry) =>
       this.deriveLease(entry.hostId, entry.kind === "local", now),
     );
+    const preferred = this.preferredHostId;
+    // A partial fleet cannot tell whether the saved host is gone. Keep it
+    // selected as connecting until the registry supplies its membership.
+    if (
+      this.fleet.registryComplete === false &&
+      preferred !== null &&
+      !leases.some((lease) => lease.hostId === preferred)
+    ) {
+      leases.push({ hostId: preferred, status: "connecting", dead: null });
+    }
+    return leases;
   }
 
   /**

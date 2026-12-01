@@ -936,7 +936,7 @@ describe("local auth-session restore", () => {
     }
   });
 
-  it("keeps the active remote computer across a cached-session restart", async () => {
+  it("selects the saved computer throughout a cached-session restart", async () => {
     const { host, directory } = await runningLocalHost();
     const remote = "preferred-remote";
     const stored = buildStoredCredentials("user-a", "stored-token");
@@ -953,20 +953,29 @@ describe("local auth-session restore", () => {
     const second = buildBridge({ authTokenStore: tokenStore, host });
     const windowBefore = buildWindow();
     const windowAfter = buildWindow();
+    const newWindow = buildWindow();
     first.registry.add("before", 101, windowBefore);
     second.registry.add("after", 202, windowAfter);
-    const attachWindow = (contentsId: number) =>
+    const attachWindow = (
+      contentsId: number,
+      liveSessions: readonly unknown[],
+    ) =>
       attachOk(
         attachHandler(),
         contentsId,
         invokeSyncWithSender(RunnerHostSync.selectionAttachSeq, contentsId),
-        [],
+        liveSessions,
       );
+    const selectedRemote = {
+      preferredHostId: remote,
+      targetHostId: remote,
+      effectiveHostId: remote,
+    };
     try {
       first.bridge.install();
       try {
         await awaitFleetMembership(windowBefore, remote);
-        const attached = await attachWindow(101);
+        const attached = await attachWindow(101, []);
         await expect(
           activateHandler()(sender(101), attached.incarnationId, remote),
         ).resolves.toEqual({ ok: true });
@@ -983,9 +992,19 @@ describe("local auth-session restore", () => {
         }),
       ).resolves.toBe("restored");
       await awaitFleetMembership(windowAfter, "local-host");
-      expect((await attachWindow(202)).snapshot.effectiveHostId).toBe(
-        "local-host",
+      second.registry.add("new-window", 303, newWindow);
+      for (const contentsId of [202, 303]) {
+        expect((await attachWindow(contentsId, [])).snapshot).toMatchObject({
+          ...selectedRemote,
+          leases: expect.arrayContaining([
+            { hostId: remote, status: "connecting", dead: null },
+          ]),
+        });
+      }
+      const firstSelection = windowAfter.sentMessages.find(
+        (message) => message.channel === RunnerHostEvent.selectionChanged,
       );
+      expect(firstSelection?.payload).toMatchObject({ change: selectedRemote });
 
       setVerifiedSession(
         second.authSession,
@@ -994,21 +1013,33 @@ describe("local auth-session restore", () => {
       await expect(refreshFleetHandler()(sender(202))).resolves.toEqual({
         kind: "published",
       });
-      const resumed = await attachWindow(202);
+      const resumed = await attachWindow(202, [
+        {
+          hostId: remote,
+          sessionId: "remote-session",
+          transportKind: "remote-relay",
+        },
+      ]);
       expect(resumed.snapshot).toMatchObject({
-        preferredHostId: remote,
-        targetHostId: remote,
+        ...selectedRemote,
+        leases: expect.arrayContaining([
+          { hostId: remote, status: "ready", dead: null },
+        ]),
       });
+      expect((await attachWindow(303, [])).snapshot).toMatchObject(
+        selectedRemote,
+      );
 
       fetchRegisteredHostsMock.mockResolvedValue({
         kind: "ok",
         response: { hosts: [] },
       });
       await refreshFleetHandler()(sender(202));
-      const afterRemoval = await attachWindow(202);
+      const afterRemoval = await attachWindow(202, []);
       expect(afterRemoval.snapshot).toMatchObject({
         preferredHostId: null,
         targetHostId: "local-host",
+        effectiveHostId: "local-host",
       });
     } finally {
       second.bridge.dispose();
