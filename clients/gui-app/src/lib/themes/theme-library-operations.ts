@@ -138,7 +138,7 @@ function migrateLibraryToV2(value: unknown): unknown {
 
 /** The stored library, the empty one when there is none; throws when unreadable. */
 export function parseThemeLibrary(value: unknown): ThemeLibrary {
-  if (value === null || value === undefined) return EMPTY_THEME_LIBRARY;
+  if (value === null) return EMPTY_THEME_LIBRARY;
   const parsed = librarySchema.safeParse(migrateLibraryToV2(value));
   if (!parsed.success) throw new ThemeRefused("theme-unreadable");
   return parsed.data;

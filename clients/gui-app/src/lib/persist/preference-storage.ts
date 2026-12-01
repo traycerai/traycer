@@ -570,6 +570,16 @@ function localEditOutcome(
 ): PreferenceOperationOutcome {
   const raw = window.localStorage.getItem(key);
   const current = raw === null ? null : parseRecordValue(raw);
+  if (raw !== null && current === null) {
+    // A record that cannot be read takes only a change that replaces it.
+    const kind = edit.operation?.kind;
+    if (kind === "theme-reset") return preferenceEditOutcome(null, edit);
+    return {
+      kind: "refused",
+      reason:
+        kind?.startsWith("theme-") === true ? "theme-unreadable" : "unreadable",
+    };
+  }
   return preferenceEditOutcome(current, edit);
 }
 
