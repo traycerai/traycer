@@ -52,7 +52,12 @@ export function activateHostedTopLevelSurface(
   context.activate(tab);
 }
 
+/**
+ * `owner` names the tile whose tab activates; `target` is what the person
+ * pressed or focused, which keeps its focus through the activation.
+ */
 type HostedTopLevelActivationClaim = (
+  owner: EventTarget | null,
   target: EventTarget | null,
   defaultPrevented: boolean,
 ) => void;
@@ -77,15 +82,21 @@ export function registerHostedTopLevelActivationClaims(
 }
 
 export function claimHostedTopLevelActivationFocus(
+  owner: EventTarget | null,
   target: EventTarget | null,
   defaultPrevented: boolean,
 ): void {
-  hostedTopLevelActivationClaims?.claimFocus(target, defaultPrevented);
+  hostedTopLevelActivationClaims?.claimFocus(owner, target, defaultPrevented);
 }
 
 export function claimHostedTopLevelActivationPointerDown(
+  owner: EventTarget | null,
   target: EventTarget | null,
   defaultPrevented: boolean,
 ): void {
-  hostedTopLevelActivationClaims?.claimPointerDown(target, defaultPrevented);
+  hostedTopLevelActivationClaims?.claimPointerDown(
+    owner,
+    target,
+    defaultPrevented,
+  );
 }

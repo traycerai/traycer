@@ -36,6 +36,11 @@ export interface BrowserGuestActivateEvent {
   readonly defaultPrevented: boolean;
   readonly scope: EventTarget | null;
   readonly target: EventTarget | null;
+  /**
+   * The guest's element that names its tile's owners. What the app draws over
+   * the page names none, so nothing else activates a tile from it.
+   */
+  readonly owner: Element;
 }
 
 type BrowserGuestActivateHandler = (
@@ -805,6 +810,7 @@ function handleGuestPointerDown(
     defaultPrevented: event.defaultPrevented,
     scope,
     target: event.target,
+    owner: guest.wrapper,
   });
 }
 
@@ -819,6 +825,7 @@ function handleGuestFocus(
     defaultPrevented: event.defaultPrevented,
     scope,
     target: event.target,
+    owner: guest.wrapper,
   });
 }
 
