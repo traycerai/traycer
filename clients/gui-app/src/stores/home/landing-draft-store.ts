@@ -105,6 +105,8 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import { isWindowComposerSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
+import { applyWorktreeStagingWrite } from "@/stores/worktree/worktree-intent-staging-store";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
 import {
@@ -503,13 +505,9 @@ export function applyLandingDraftDesktopProjection(
     // Main names a clear only once every landing draft from before it is
     // gone from its copy, so this window empties its own drafts here, as the
     // clear's notice would, and that notice finds the clear applied.
-    landingClearFence = clearRevision;
     applyingDesktopProjection = true;
     try {
-      useLandingDraftStore.setState(
-        useLandingDraftStore.getInitialState(),
-        true,
-      );
+      emptyForClear(clearRevision);
     } finally {
       applyingDesktopProjection = false;
     }
@@ -1864,10 +1862,30 @@ useLandingDraftStore.subscribe((state, previous) => {
 // before it is not taken. A clear a projection already applied empties
 // nothing typed since.
 subscribeDraftsClear((revision) => {
-  if (revision <= landingClearFence) return;
-  landingClearFence = revision;
-  useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+  if (revision > landingClearFence) emptyForClear(revision);
 });
+
+/** A fresh window's drafts and clear fence, for a test that shares this module. */
+export function resetLandingDraftsForTests(): void {
+  landingClearFence = 0;
+  useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+}
+
+/**
+ * Empty this window's drafts for the clear `revision`, and each one's staging
+ * slot with it: a pick made for one after the clear's admission and before
+ * this window applied the clear would otherwise outlive its draft.
+ */
+function emptyForClear(revision: number): void {
+  landingClearFence = revision;
+  const emptied = useLandingDraftStore.getState().drafts.map(({ id }) => id);
+  useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+  if (emptied.length === 0) return;
+  applyWorktreeStagingWrite(captureAccountWriteLifetime(), (staging) => {
+    for (const draftId of emptied)
+      staging.clearForAllHosts({ surface: "landing", hostId: null, draftId });
+  });
+}
 
 function projectLandingDraftForDesktop(
   draft: LandingDraftTab,

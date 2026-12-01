@@ -1482,8 +1482,7 @@ class DesktopPreferences implements PreferenceBackend {
     // come: it is applied here, once, and that notice changes nothing.
     const missedClear =
       this.clearRevision > this.knownClear ? this.clearRevision : null;
-    const advanced =
-      missedClear === null ? [] : this.retireBeforeClear(missedClear);
+    if (missedClear !== null) this.retireBeforeClear(missedClear);
     // Each replays through its public entry, so a key the snapshot left in
     // Local Storage takes it there.
     for (const write of this.heldDeviceWrites.splice(0)) {
@@ -1494,9 +1493,12 @@ class DesktopPreferences implements PreferenceBackend {
       kind: "retired",
       keys: [...this.earlyRetired.splice(0), ...snapshot.retiredKeys],
     });
+    // After a missed clear every store resets, a key with a newer record
+    // too: what the store holds was built before the clear, and it then
+    // reads the newer record afresh.
     const emptied = DEVICE_PREFERENCE_KEYS.filter(
       (key) =>
-        advanced.includes(key) ||
+        missedClear !== null ||
         (shown.get(key) !== null && this.getItem(key) === null),
     );
     this.heardReset(emptied);

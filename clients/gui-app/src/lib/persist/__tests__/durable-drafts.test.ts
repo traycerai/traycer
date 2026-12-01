@@ -1007,6 +1007,30 @@ describe("Clear local app state", () => {
     );
   }
 
+  it("resets what a window chose before a clear its retry snapshot tells it of, where a sibling has written the same record since", async () => {
+    const main = await launchMain();
+    const late = await openDraftWindowLateAttach(main, "w2", (bridge) => {
+      bridge.holdCleared = true;
+    });
+    const { useSettingsStore } =
+      await import("@/stores/settings/settings-store");
+    useSettingsStore.getState().setTheme("dark");
+    const { revision } = await main.service.clear({ requestId: "clear" });
+    await main.service.setItem({
+      requestId: "sibling-after-the-clear",
+      id: { key: "traycer-gui-app:settings", accountId: null },
+      clearRevision: revision,
+      edit: {
+        version: 1,
+        fields: [{ kind: "set", path: ["showGreeting"], value: false }],
+      },
+    });
+
+    await late.attach();
+    expect(useSettingsStore.getState().showGreeting).toBe(false);
+    expect(useSettingsStore.getState().theme).toBe("system");
+  });
+
   it("drops what a window held through a clear its retry snapshot tells it of first, and applies that clear once", async () => {
     await typeThroughClearBeforeAttach("snapshot first");
   });
