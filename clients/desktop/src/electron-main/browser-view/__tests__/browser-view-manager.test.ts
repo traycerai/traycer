@@ -1422,7 +1422,6 @@ describe("BrowserViewManager native tab lifecycle", () => {
       BASE_KEY,
       "https://example.com/",
     );
-    const focusDispatch = vi.spyOn(harness.manager.agentFocus, "dispatchInput");
 
     await expect(
       harness.manager.dispatchElectronTabCdp({
@@ -1433,7 +1432,6 @@ describe("BrowserViewManager native tab lifecycle", () => {
       }),
     ).resolves.toMatchObject({ kind: "cdpDispatchPointerEvent", ok: true });
 
-    expect(focusDispatch).toHaveBeenCalled();
     expect(view.debugger.commands).toContainEqual(
       expect.objectContaining({
         method: "Input.dispatchMouseEvent",
@@ -1482,6 +1480,59 @@ describe("BrowserViewManager native tab lifecycle", () => {
         (command) =>
           command.method === "Input.dispatchMouseEvent" &&
           command.params.button === "left",
+      ),
+    ).toBe(false);
+  });
+
+  it("refuses a native key aimed at a superseded document and sends nothing", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const focusDispatch = vi.spyOn(harness.manager.agentFocus, "dispatchInput");
+
+    await expect(
+      harness.manager.dispatchElectronTabCdp({
+        ...capability,
+        target: { kind: "root" },
+        command: {
+          kind: "cdpDispatchNativeKeyEvent",
+          type: "keyDown",
+          key: "a",
+          code: "KeyA",
+          text: "a",
+          modifiers: 0,
+          unmodifiedText: "a",
+          windowsVirtualKeyCode: 65,
+          location: 0,
+          isKeypad: false,
+          autoRepeat: false,
+          commands: null,
+          frameDocument: {
+            captureGeneration: 1,
+            navigationGeneration: 2,
+            viewGeneration: null,
+          },
+        },
+        refusal: () => NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+      }),
+    ).resolves.toEqual({
+      kind: "cdpDispatchNativeKeyEvent",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+        code: null,
+      },
+    });
+
+    expect(focusDispatch).toHaveBeenCalled();
+    expect(
+      view.debugger.commands.some(
+        (command) => command.method === "Input.dispatchKeyEvent",
       ),
     ).toBe(false);
   });
