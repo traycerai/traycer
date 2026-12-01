@@ -9,7 +9,10 @@ import {
 } from "@traycer/protocol/persistence/chat-sync/shard";
 import { CHAT_SYNC_SCHEMA_VERSION } from "@traycer/protocol/persistence/chat-sync/version";
 import { toolCallBlockSchemaPreSandboxSetupProposal } from "@traycer/protocol/persistence/epic/content-blocks";
-import { projectChatServerFrameForVersion, type ProjectedChatSubscribeServerFrame } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
+import {
+  projectChatServerFrameForVersion,
+  type ProjectedChatSubscribeServerFrame,
+} from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import { chatSubscribeSnapshotServerFrameShallowSchemaV16 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { getRecordSchema } from "@traycer/protocol/framework/index";
 import { persistenceRecordRegistry } from "@traycer/protocol/persistence/registry";
@@ -26,7 +29,9 @@ const registeredChatShardSchema = getRecordSchema(
   "latest",
 );
 
-function asProjectedServerFrame(value: unknown): ProjectedChatSubscribeServerFrame {
+function asProjectedServerFrame(
+  value: unknown,
+): ProjectedChatSubscribeServerFrame {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new Error("expected a snapshot frame");
   }
