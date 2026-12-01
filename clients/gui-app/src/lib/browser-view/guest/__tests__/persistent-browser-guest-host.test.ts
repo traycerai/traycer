@@ -15,12 +15,14 @@ import { startAgentFocusGuard } from "@/lib/browser-view/guest/agent-focus-guard
 import {
   browserGuestCssAnchorName,
   browserGuestCssSheetAnchorName,
+  browserGuestOverlay,
   clearBrowserGuestTilePlacement,
   confirmBrowserGuestViewport,
   focusBrowserGuest,
   readBrowserGuestViewport,
   setBrowserGuestTilePlacement,
   startPersistentBrowserGuestHost,
+  subscribeBrowserGuestOverlays,
 } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import { registerReservedBrowserChords } from "@/lib/browser-view/reserved-chords-registration";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
@@ -1543,6 +1545,49 @@ describe("persistent browser guest host", () => {
       expectParkedPosture(wrapper);
       expect(wrapper.inert).toBe(true);
       expect(wrapper.getAttribute("aria-hidden")).toBe("true");
+    });
+
+    it("keeps an overlay over the page while it is presented, and none otherwise", () => {
+      const bridge = new FakeBrowserViewBridge({});
+      startHost(bridge, NOOP_ACTIVATE);
+      const changes = vi.fn();
+      const unsubscribe = subscribeBrowserGuestOverlays(changes);
+      bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+      const { wrapper } = guestNodes(REGISTRATION_A);
+      const overlay = browserGuestOverlay(REGISTRATION_A);
+      if (overlay === null) throw new Error("no overlay");
+      expect(changes).toHaveBeenCalledTimes(1);
+      // A later sibling of the page in its clip paints over the page.
+      expect(overlay.parentElement).toBe(wrapper.parentElement);
+      expect(
+        wrapper.compareDocumentPosition(overlay) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).not.toBe(0);
+      expect(overlay.style.display).toBe("none");
+
+      const owner = Symbol("tile");
+      const placement: BrowserGuestTilePlacement = {
+        registrationId: REGISTRATION_A,
+        instanceId: INSTANCE_A,
+        viewTabId: "view-1",
+        paneId: "pane-1",
+        presented: true,
+        viewport: null,
+      };
+      setOwnedPlacement(owner, placement);
+      expect(overlay.style.position).toBe("fixed");
+      expect(overlay.style.getPropertyValue("position-anchor")).toBe(ANCHOR_A);
+      expect(overlay.style.pointerEvents).toBe("none");
+      expect(overlay.style.display).toBe("");
+
+      setOwnedPlacement(owner, { ...placement, presented: false });
+      expect(overlay.style.display).toBe("none");
+
+      bridge.emitGuestReleaseRequested({ registrationId: REGISTRATION_A });
+      expect(browserGuestOverlay(REGISTRATION_A)).toBeNull();
+      expect(overlay.isConnected).toBe(false);
+      expect(changes).toHaveBeenCalledTimes(2);
+      unsubscribe();
     });
 
     it("blurs an active guest through presentation-loss before leaving presented", () => {

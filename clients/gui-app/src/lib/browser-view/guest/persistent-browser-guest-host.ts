@@ -84,6 +84,30 @@ export function focusBrowserGuest(registrationId: string): void {
   guests.get(registrationId)?.webview.focus();
 }
 
+/**
+ * The layer over a guest's page, for what the app shows on the page itself.
+ * The guests sit above the whole app, so an element in a tile is under its
+ * guest whatever its z-index; one in this layer is over the page and clipped
+ * with it. Null while the guest is not mounted.
+ */
+export function browserGuestOverlay(
+  registrationId: string,
+): HTMLElement | null {
+  return guests.get(registrationId)?.overlay ?? null;
+}
+
+/** Called when a guest's overlay comes or goes. */
+export function subscribeBrowserGuestOverlays(
+  listener: () => void,
+): () => void {
+  overlayListeners.add(listener);
+  return () => overlayListeners.delete(listener);
+}
+
+function notifyOverlayListeners(): void {
+  for (const listener of overlayListeners) listener();
+}
+
 /** Whether keyboard focus is in a guest, or held for it. */
 export function isBrowserGuestFocused(registrationId: string): boolean {
   return (
@@ -166,6 +190,8 @@ interface GuestRecord {
   readonly clipper: HTMLElement;
   readonly wrapper: HTMLElement;
   readonly webview: HTMLElement;
+  /** Where the app draws over the page; it covers the page while it is shown. */
+  readonly overlay: HTMLElement;
   viewportRequest: BrowserGuestViewportPresentation | null;
   viewportAcknowledged: boolean;
   pendingViewport: {
@@ -193,6 +219,7 @@ interface RunningHost {
 const guests = new Map<string, GuestRecord>();
 const placements = new Map<string, PlacementRecord>();
 const viewportListeners = new Set<() => void>();
+const overlayListeners = new Set<() => void>();
 let running: RunningHost | null = null;
 let onActivate: BrowserGuestActivate | null = null;
 
@@ -387,6 +414,9 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
   wrapper.appendChild(webview);
   const clipper = createGuestClipper(request.registrationId);
   clipper.appendChild(wrapper);
+  // After the page, so it paints over it.
+  const overlay = document.createElement("div");
+  clipper.appendChild(overlay);
   const sheetClipper = document.createElement("div");
   sheetClipper.appendChild(clipper);
   running.hostElement.appendChild(sheetClipper);
@@ -396,6 +426,7 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     clipper,
     wrapper,
     webview,
+    overlay,
     viewportRequest: null,
     viewportAcknowledged: false,
     pendingViewport: null,
@@ -448,6 +479,7 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     guest,
     placements.get(request.registrationId)?.placement ?? null,
   );
+  notifyOverlayListeners();
 }
 
 function handleInputHeld(change: BrowserViewGuestInputHeld): void {
@@ -716,6 +748,7 @@ function removeGuest(registrationId: string): void {
   notifyViewportListeners();
   relinquishGuestFocus(guest);
   guest.sheetClipper.remove();
+  notifyOverlayListeners();
 }
 
 function handleGuestPointerDown(guest: GuestRecord, event: Event): void {
@@ -811,6 +844,9 @@ function applyGuestPresentation(
   }
   // A parked or draw-held guest sits outside any stage: no stage clip applies.
   guest.clipper.style.clipPath = nextPresented ? "inset(0)" : "none";
+  guest.overlay.style.cssText = nextPresented
+    ? overlayCssText(guest.registrationId)
+    : "display: none";
   if (
     guest.wrapper.getAttribute(BROWSER_GUEST_STATE_ATTRIBUTE) === "presented" &&
     !nextPresented
@@ -891,6 +927,20 @@ function presentedCssText(registrationId: string): string {
     "pointer-events: auto",
     "display: block",
     "overflow: hidden",
+  ].join(";");
+}
+
+/** Over the presented page; only what is drawn in it takes the pointer. */
+function overlayCssText(registrationId: string): string {
+  const anchorName = browserGuestCssAnchorName(registrationId);
+  return [
+    "position: fixed",
+    `position-anchor: ${anchorName}`,
+    `top: anchor(${anchorName} top)`,
+    `left: anchor(${anchorName} left)`,
+    `width: anchor-size(${anchorName} width)`,
+    `height: anchor-size(${anchorName} height)`,
+    "pointer-events: none",
   ].join(";");
 }
 
