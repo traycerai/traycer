@@ -1130,37 +1130,44 @@ describe("desktop state account ipc", () => {
     });
   });
 
-  it("accepts removeItem for the departed account after sign-out and refuses a write", async () => {
+  it("refuses an account remove without an admission, so an outside switch keeps the old account's file", async () => {
     await withHarness(new FsControl(), async (harness) => {
       harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
       const admissionId = harness.accounts.current().admissionId;
       await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-a-for-remove");
-      endSession(harness.session);
-
-      const removed = await invoke(
+      await invoke(
         harness.bridge,
-        RunnerHostInvoke.desktopStateRemoveItem,
+        RunnerHostInvoke.desktopStateSetItem,
         CONTENTS_1,
         {
-          requestId: "remove-after-sign-out",
+          requestId: "seed-a-before-switch",
+          admissionId,
           id: { key: RUN_KEY, accountId: ACCOUNT_A },
+          value: record("kept-across-switch"),
         },
       );
-      expect(isRemoveResult(removed)).toBe(true);
+      harness.clock.advance(BATCH_MS);
+      await harness.fs.settled();
+      harness.session.set(signedIn(ACCOUNT_B, EMAIL_B));
 
       await expect(
         invoke(
           harness.bridge,
-          RunnerHostInvoke.desktopStateSetItem,
+          RunnerHostInvoke.desktopStateRemoveItem,
           CONTENTS_1,
           {
-            requestId: "write-after-sign-out",
-            admissionId,
+            requestId: "remove-a-after-switch",
+            admissionId: null,
+            clearRevision: 0,
             id: { key: RUN_KEY, accountId: ACCOUNT_A },
-            value: record("after-sign-out"),
           },
         ),
       ).rejects.toThrow(/not bound/);
+      await harness.fs.settled();
+
+      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
+        "kept-across-switch",
+      );
     });
   });
 
@@ -1308,6 +1315,8 @@ describe("desktop state account ipc", () => {
           CONTENTS_1,
           {
             requestId: "remove-across-close",
+            admissionId,
+            clearRevision: 0,
             id: { key: RUN_KEY, accountId: ACCOUNT_A },
           },
         );
@@ -1337,6 +1346,8 @@ describe("desktop state account ipc", () => {
           CONTENTS_1,
           {
             requestId: "remove-from-closed-window",
+            admissionId,
+            clearRevision: 0,
             id: { key: RUN_KEY, accountId: ACCOUNT_A },
           },
         );
@@ -1366,7 +1377,7 @@ describe("desktop state account ipc", () => {
     });
   });
 
-  it("deletes an account file from a window that signed out before it bound, and a reopen finds it gone", async () => {
+  it("refuses an account remove from a window that never bound, and the file stays for the account's retirement to delete", async () => {
     await withHarness(new FsControl(), async (harness) => {
       harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
       await harness.service.setItem({
@@ -1377,27 +1388,25 @@ describe("desktop state account ipc", () => {
       harness.clock.advance(BATCH_MS);
       await harness.fs.settled();
       endSession(harness.session);
+
+      await expect(
+        invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateRemoveItem,
+          CONTENTS_1,
+          {
+            requestId: "remove-before-bind",
+            admissionId: null,
+            clearRevision: 0,
+            id: { key: RUN_KEY, accountId: ACCOUNT_A },
+          },
+        ),
+      ).rejects.toThrow(/not bound/);
+      await harness.fs.settled();
+
       expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
         "before-bind",
       );
-
-      const removed = await invoke(
-        harness.bridge,
-        RunnerHostInvoke.desktopStateRemoveItem,
-        CONTENTS_1,
-        {
-          requestId: "remove-before-bind",
-          id: { key: RUN_KEY, accountId: ACCOUNT_A },
-        },
-      ).then(
-        (value) => value,
-        () => null,
-      );
-      harness.clock.advance(BATCH_MS);
-      await harness.fs.settled();
-
-      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
-      expect(isRemoveResult(removed)).toBe(true);
     });
   });
 

@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import {
   LOCAL_SNAPSHOT_CLEAR_PERSIST_KEY,
   localSnapshotClearScopeKey,
@@ -18,7 +19,7 @@ describe("useLocalSnapshotClearStore", () => {
   it("scopes clear markers by user and host", () => {
     useLocalSnapshotClearStore
       .getState()
-      .markCleared("owner-1", "host-1", 1200);
+      .markCleared("owner-1", "host-1", 1200, 0);
 
     const clearedAtByScope =
       useLocalSnapshotClearStore.getState().clearedAtByScope;
@@ -38,7 +39,7 @@ describe("useLocalSnapshotClearStore", () => {
     const scopeKey = localSnapshotClearScopeKey("owner-1", "host-1");
     useLocalSnapshotClearStore
       .getState()
-      .markCleared("owner-1", "host-1", 1300);
+      .markCleared("owner-1", "host-1", 1300, 0);
     const persisted = window.localStorage.getItem(
       LOCAL_SNAPSHOT_CLEAR_PERSIST_KEY,
     );
@@ -89,7 +90,7 @@ describe("useLocalSnapshotClearStore", () => {
       try {
         useLocalSnapshotClearStore
           .getState()
-          .markCleared("owner-1", "host-1", 1400);
+          .markCleared("owner-1", "host-1", 1400, 0);
       } catch (error) {
         if (!(error instanceof Error) || error.message !== "quota") throw error;
       }
@@ -110,4 +111,35 @@ describe("useLocalSnapshotClearStore", () => {
       });
     }
   });
+});
+
+it("drops a snapshot clear time that finishes after a preference clear, in the window and after a reopen", async () => {
+  const main = await DesktopStateTestMain.create();
+  try {
+    vi.resetModules();
+    const storage = await import("@/lib/persist/preference-storage");
+    await storage.openDesktopPreferences(main.openWindow("snapshot-clear"));
+    const store = await import("@/stores/settings/local-snapshot-clear-store");
+    const startedUnder = storage.preferenceStorage.writeClearRevision();
+
+    await main.service.clear({ requestId: "clear-during-snapshot-rpc" });
+    store.useLocalSnapshotClearStore
+      .getState()
+      .markCleared("owner-1", "host-1", 1500, startedUnder);
+    await main.flush();
+
+    expect(
+      store.useLocalSnapshotClearStore.getState().clearedAtByScope,
+    ).toEqual({});
+    const reopened = await main.reopen();
+    const snapshot = await reopened.open({
+      requestId: "reopen-snapshot-clears",
+      importReport: { kind: "failed" },
+    });
+    expect(
+      snapshot.records[store.LOCAL_SNAPSHOT_CLEAR_PERSIST_KEY]?.value ?? null,
+    ).toBeNull();
+  } finally {
+    await main.close();
+  }
 });

@@ -1,6 +1,8 @@
 import { ipcRenderer } from "electron";
 import type {
   DesktopStateAdmission,
+  DesktopStateAwaitDurableRequest,
+  DesktopStateAwaitDurableResult,
   DesktopStateChange,
   DesktopStateClearRequest,
   DesktopStateClearResult,
@@ -32,7 +34,7 @@ export interface DesktopStateBridge {
     request: DesktopStateSetItemRequest & DesktopStateWriteAdmission,
   ): Promise<DesktopStateWriteResult>;
   removeItem(
-    request: DesktopStateRemoveItemRequest,
+    request: DesktopStateRemoveItemRequest & DesktopStateWriteAdmission,
   ): Promise<DesktopStateRemoveResult>;
   saveConfirmed(
     request: DesktopStateSaveConfirmedRequest & DesktopStateWriteAdmission,
@@ -46,6 +48,9 @@ export interface DesktopStateBridge {
   markSeen(
     request: DesktopStateMarkSeenRequest & DesktopStateWriteAdmission,
   ): Promise<DesktopStateWriteResult>;
+  awaitDurable(
+    request: DesktopStateAwaitDurableRequest,
+  ): Promise<DesktopStateAwaitDurableResult>;
   clear(request: DesktopStateClearRequest): Promise<DesktopStateClearResult>;
   admission(): Promise<DesktopStateAdmission>;
   loadAccount(
@@ -92,6 +97,11 @@ export function buildDesktopStateBridge(): DesktopStateBridge {
         RunnerHostInvoke.desktopStateMarkSeen,
         request,
       ) as Promise<DesktopStateWriteResult>,
+    awaitDurable: (request) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.desktopStateAwaitDurable,
+        request,
+      ) as Promise<DesktopStateAwaitDurableResult>,
     clear: (request) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.desktopStateClear,

@@ -331,6 +331,7 @@ export const RunnerHostInvoke = {
   desktopStateSetPins: "runnerHost:desktopState:setPins",
   desktopStateSetClearTime: "runnerHost:desktopState:setClearTime",
   desktopStateMarkSeen: "runnerHost:desktopState:markSeen",
+  desktopStateAwaitDurable: "runnerHost:desktopState:awaitDurable",
   desktopStateClear: "runnerHost:desktopState:clear",
   desktopStateAdmission: "runnerHost:desktopState:admission",
   desktopStateLoadAccount: "runnerHost:desktopState:loadAccount",
