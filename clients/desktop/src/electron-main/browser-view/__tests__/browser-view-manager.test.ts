@@ -8526,6 +8526,18 @@ describe("BrowserViewManager orphan release", () => {
     await birth;
   });
 
+  it("starts an exact release's close before returning, so an ensure behind it births a fresh guest", async () => {
+    const { harness, capability } = await ensureOn("connection-1");
+    const released = harness.manager.releaseTab(capability);
+    const fresh = await harness.manager.ensureTab(
+      "window-1",
+      ensureInput("connection-1"),
+    );
+
+    await expect(released).resolves.toBe(true);
+    expect(fresh.registrationId).not.toBe(capability.registrationId);
+  });
+
   it("leaves another window's guest alone", async () => {
     const { harness, key } = await ensureOn("connection-1");
 

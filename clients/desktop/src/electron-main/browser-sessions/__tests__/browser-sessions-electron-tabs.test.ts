@@ -1692,6 +1692,45 @@ describe("releasing a guest the stream holds no birth for", () => {
     expect(recorder.released).toEqual([]);
   });
 
+  it("starts the close of a released accepted birth before a create for the key right behind it", async () => {
+    const recorder = createTabRecorder();
+    const order: string[] = [];
+    const port: BrowserSessionsTabPort = {
+      ...recorder.port,
+      releaseTab: (input) => {
+        order.push("releaseTab");
+        return recorder.port.releaseTab(input);
+      },
+      ensureTab: (windowId, input) => {
+        order.push("ensureTab");
+        return recorder.port.ensureTab(windowId, input);
+      },
+    };
+    const { sent, electronTabs } = setup(port, () => "connection-1");
+    electronTabs.handleFrame(CREATE);
+    await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
+    electronTabs.handleFrame(acceptedFrame("registration-1"));
+    await vi.waitFor(() => expect(recorder.accepted).toHaveLength(1));
+    order.length = 0;
+
+    electronTabs.handleFrame({ ...release, registrationId: "registration-1" });
+    electronTabs.handleFrame({
+      ...CREATE,
+      requestId: "request-2",
+      reason: "restore",
+    });
+
+    expect(order).toEqual(["releaseTab", "ensureTab"]);
+    await vi.waitFor(() =>
+      expect(
+        sent.filter((frame) => frame.kind === "electronTabProvisioned"),
+      ).toHaveLength(2),
+    );
+    expect(
+      sent.filter((frame) => frame.kind === "electronTabCreateFailed"),
+    ).toEqual([]);
+  });
+
   it("retires a birth from before a reconnect, announcing it once, so a later create for the key is accepted", async () => {
     const recorder = createTabRecorder();
     const { sent, released, electronTabs } = setup(

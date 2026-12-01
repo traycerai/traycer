@@ -692,7 +692,13 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     return birth.settled;
   };
 
-  const release = async (frame: ReleaseElectronTabFrame): Promise<void> => {
+  /**
+   * The host's release of one registration. A birth already provisioned is
+   * retired and its close started before this returns, as is a guest with no
+   * birth: a create for the key right behind the release then waits for the
+   * close and births fresh, rather than restoring the guest being released.
+   */
+  const release = (frame: ReleaseElectronTabFrame): Promise<void> => {
     const tabKey = browserViewNativeTabKeyId({
       hostId: options.hostId,
       sessionId: frame.sessionId,
@@ -704,12 +710,22 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
         ? undefined
         : birthByRequestId.get(createRequestId);
     if (birth === undefined) {
-      await releaseOrphan(frame.sessionId, frame.tabId, frame.registrationId);
-      return;
+      return releaseOrphan(
+        frame.sessionId,
+        frame.tabId,
+        frame.registrationId,
+      ).then(() => undefined);
     }
-    await birth.settled;
-    if (birth.provisioned?.registrationId !== frame.registrationId) return;
-    return releaseBirth(birth);
+    const releaseProvisioned = (): Promise<void> => {
+      if (birth.provisioned?.registrationId !== frame.registrationId) {
+        return Promise.resolve();
+      }
+      retireBirth(birth, false);
+      return releaseBirth(birth);
+    };
+    return birth.provisioned === null
+      ? birth.settled.then(releaseProvisioned)
+      : releaseProvisioned();
   };
 
   /**
