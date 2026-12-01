@@ -32,8 +32,6 @@ import {
 let routeBaseline: {
   readonly name: string;
   readonly before: string | undefined;
-  /** The first write since a heard clear: it seeds a record the clear removed. */
-  readonly reput: boolean;
 } | null = null;
 let currentOperation: PreferenceOperation | undefined;
 let currentOutcome: ((result: PreferenceSendResult) => void) | null = null;
@@ -78,11 +76,10 @@ export function withPreferenceOperationOutcome(
 export function withPreferenceBaseline<T>(
   name: string,
   before: string | undefined,
-  reput: boolean,
   write: () => T,
 ): T {
   const previous = routeBaseline;
-  routeBaseline = { name, before, reput };
+  routeBaseline = { name, before };
   try {
     return write();
   } finally {
@@ -91,11 +88,8 @@ export function withPreferenceBaseline<T>(
 }
 
 interface RoutedBaseline {
-  /**
-   * The next write also carries the state the store holds, which a record
-   * the clear removed starts as, collections included.
-   */
-  readonly forget: () => void;
+  /** Back to the store's initial state, as a removed record starts. */
+  readonly reset: () => void;
   readonly rehydrate: () => void;
 }
 
@@ -107,10 +101,6 @@ export function registerRoutedBaseline(
   baseline: RoutedBaseline,
 ): void {
   routedBaselines.set(name, baseline);
-}
-
-function forgetRoutedBaselines(): void {
-  for (const baseline of routedBaselines.values()) baseline.forget();
 }
 
 function rehydrateRoutedStores(): void {
@@ -191,17 +181,11 @@ function projectedEdit(
   )
     return undefined;
   const before = preferenceBaseline(name);
-  // Seeds the record only while it is absent; a live record takes the change.
-  const held =
-    routeBaseline.reput && before !== null && isFieldRecord(before)
-      ? { initialize: before }
-      : {};
   if (currentOperation !== undefined && operationKey(name, currentOperation))
     return {
       version: value.version,
       fields: [],
       operation: currentOperation,
-      ...held,
     };
   const key = policyKey(name);
   const fields = preferenceFieldEdits(before ?? {}, value.state, (path) => {
@@ -219,7 +203,6 @@ function projectedEdit(
   return {
     version: value.version,
     fields: policedFields(name, fields, migrating),
-    ...held,
   };
 }
 
@@ -1942,7 +1925,6 @@ class DesktopPreferences implements PreferenceBackend {
       edit.drop();
       return false;
     });
-    forgetRoutedBaselines();
     const advanced: string[] = [];
     for (const key of DEVICE_PREFERENCE_KEYS) {
       // The clear retired every key: one this window served from Local
@@ -2000,7 +1982,10 @@ class DesktopPreferences implements PreferenceBackend {
     const outer = this.resetting;
     this.resetting = true;
     try {
-      for (const key of keys) notify(key, "reset");
+      for (const key of keys) {
+        notify(key, "reset");
+        routedBaselines.get(key)?.reset();
+      }
     } finally {
       this.resetting = outer;
     }

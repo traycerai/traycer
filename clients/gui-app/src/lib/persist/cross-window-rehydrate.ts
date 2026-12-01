@@ -39,15 +39,15 @@ export function installCrossWindowRehydrate<S>(
   if (installedKeys.has(key)) return;
   if (typeof window === "undefined") return;
   installedKeys.add(key);
+  if (desktopUndeliveredSends() && undeliveredSendStoreOf(key) === key) {
+    followUndeliveredSends(store, key);
+    return;
+  }
   // A routed preference hears other windows through its storage, which on
   // the desktop is the main process rather than Local Storage. A record that
   // is gone puts the store back on its defaults: a rehydrate would keep
   // whatever this window holds, and its next write would bring the record
   // back. The storage drops that reset's own write.
-  if (desktopUndeliveredSends() && undeliveredSendStoreOf(key) === key) {
-    followUndeliveredSends(store, key);
-    return;
-  }
   if (isRoutedPreferenceKey(key)) {
     preferenceStorage.subscribe(key, (notice) => {
       if (notice === "reset") {
@@ -59,33 +59,20 @@ export function installCrossWindowRehydrate<S>(
     return;
   }
   window.addEventListener("storage", (event) => {
-    // A `null` key is `localStorage.clear()`, which is every key at once -
-    // including this one. Ignoring it would leave the store holding values
-    // whose storage is gone (what "sign out in the other window" looks like).
+    // A `null` key is `localStorage.clear()`, which is every key at once,
+    // this one included. A removed key (another window's Clear or sign-out)
+    // puts the store back on its defaults: a rehydrate would keep what this
+    // window holds, and its next write would bring the key back.
+    if (event.key === null || (event.key === key && event.newValue === null)) {
+      store.setState(store.getInitialState());
+      return;
+    }
     if (
-      event.key === null ||
       event.key === key ||
       event.key.startsWith(recordMapStoragePrefix(key))
     ) {
       void store.persist.rehydrate();
     }
-  });
-}
-
-/**
- * Follow another window's writes to a routed store that keeps what it holds
- * through a clear: its next write puts that back, as the record the clear
- * removed starts as.
- */
-export function installCrossWindowFollow(
-  store: { readonly persist: { rehydrate: () => Promise<void> | void } },
-  key: string,
-): void {
-  if (installedKeys.has(key)) return;
-  if (typeof window === "undefined") return;
-  installedKeys.add(key);
-  preferenceStorage.subscribe(key, (notice) => {
-    if (notice === "changed") void store.persist.rehydrate();
   });
 }
 

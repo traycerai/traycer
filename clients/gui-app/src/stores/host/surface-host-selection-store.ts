@@ -403,7 +403,7 @@ function crossWindowSafeStorage(): PersistStorage<PersistedSurfaceSelections> {
           version: value.version,
         });
         base = { ...own };
-        return withPreferenceBaseline(name, before, false, () =>
+        return withPreferenceBaseline(name, before, () =>
           inner.setItem(name, value),
         );
       }

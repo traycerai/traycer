@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
-import { installCrossWindowFollow } from "@/lib/persist/cross-window-rehydrate";
+import { installCrossWindowRehydrate } from "@/lib/persist/cross-window-rehydrate";
 import {
   preferenceStorage,
   withPreferenceOperation,
@@ -126,7 +126,7 @@ export const useHostUpdateBannerStore = create<HostUpdateBannerState>()(
 );
 
 // A dismissal in another window reaches this one's list.
-installCrossWindowFollow(
+installCrossWindowRehydrate(
   useHostUpdateBannerStore,
   HOST_UPDATE_BANNER_PERSIST_KEY,
 );

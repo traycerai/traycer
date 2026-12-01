@@ -572,7 +572,8 @@ describe("a window whose first open is refused", () => {
   });
 });
 
-describe("a window that keeps its state through a clear", () => {
+// Owner ruling: "All windows show the clear".
+describe("a window that hears another window's Clear shows it", () => {
   beforeEach(() => {
     window.localStorage.clear();
   });
@@ -582,35 +583,30 @@ describe("a window that keeps its state through a clear", () => {
     for (const main of mains.splice(0)) await main.close();
   });
 
-  it("puts back what it holds, collections included, on its next field write", async () => {
+  it("puts a store that follows no other window back on its defaults, and its next write brings nothing back", async () => {
     const main = await createMain();
     await openWindow(main, "window-1");
     await openWindow(main, "window-2");
     const second = await import("@/stores/file-tree/file-tree-store");
-    const scope = ["epic-1", HOST_ID, "/repo"].join("\u0000");
     second.useFileTreeStore
       .getState()
       .setExpandedPaths("epic-1", HOST_ID, "/repo", ["d/"]);
     await settle();
     await main.bridge.clear({ requestId: "clear-in-window-1" });
     await settle();
-    expect(
-      second.useFileTreeStore.getState().expandedPathsByScope[scope],
-    ).toEqual(["d/"]);
+    expect(second.useFileTreeStore.getState().expandedPathsByScope).toEqual({});
 
     second.useFileTreeStore
       .getState()
       .setSelectedWorkspace("epic-1", HOST_ID, "/repo");
     await settle();
 
-    const state = await reopenedState(main, FILE_TREE_KEY);
-    expect(state.selectedWorkspaceByEpicAndHost).toEqual({
-      "epic-1": { [HOST_ID]: "/repo" },
+    expect(await reopenedState(main, FILE_TREE_KEY)).toEqual({
+      selectedWorkspaceByEpicAndHost: { "epic-1": { [HOST_ID]: "/repo" } },
     });
-    expect(state.expandedPathsByScope).toEqual({ [scope]: ["d/"] });
   });
 
-  it("puts back every pin it holds when its next write is a pin", async () => {
+  it("empties its pins, and its next pin is the only one", async () => {
     const main = await createMain();
     await openWindow(main, "window-1");
     await openWindow(main, "window-2");
@@ -621,13 +617,36 @@ describe("a window that keeps its state through a clear", () => {
     await settle();
     await main.bridge.clear({ requestId: "clear-in-window-1" });
     await settle();
+    expect(second.useCommandPaletteStore.getState().pinnedIds).toEqual([]);
 
     expect(second.useCommandPaletteStore.getState().togglePin("p3")).toBe(true);
     await settle();
 
     const state = await reopenedState(main, PALETTE_KEY);
-    const pinned = second.useCommandPaletteStore.getState().pinnedIds;
-    expect([...pinned].sort()).toEqual(["p1", "p2", "p3"]);
-    expect(state.pinnedIds).toEqual(pinned);
+    expect(second.useCommandPaletteStore.getState().pinnedIds).toEqual(["p3"]);
+    expect(state.pinnedIds).toEqual(["p3"]);
+  });
+
+  it("empties its seen marks, and its next mark is the only one", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    await openWindow(main, "window-2");
+    const second =
+      await import("@/stores/epics/composer-mirror-line-seen-store");
+    second.useComposerMirrorLineSeenStore
+      .getState()
+      .markSeen("viewer", "before");
+    await settle();
+    await main.bridge.clear({ requestId: "clear-in-window-1" });
+    await settle();
+    expect(second.useComposerMirrorLineSeenStore.getState().seen).toEqual({});
+
+    second.useComposerMirrorLineSeenStore
+      .getState()
+      .markSeen("viewer", "after");
+    await settle();
+
+    const state = await reopenedState(main, MIRROR_KEY);
+    expect(Object.keys(state.seen ?? {})).toEqual(["viewer\u0000after"]);
   });
 });
