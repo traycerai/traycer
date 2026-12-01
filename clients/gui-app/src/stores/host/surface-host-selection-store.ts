@@ -176,58 +176,27 @@ export interface SurfacePinFleetView {
 }
 
 /**
- * Whether a pin has been DEPOSED - the pinned host cannot serve this surface
- * right now, so resolution falls through to `effective` until it can again.
- *
- * This is the per-surface miniature of the app's preferred/effective pair, and
- * it derives from exactly the vocabulary the app-wide failover derives from:
- * the lease. Three rules, each load-bearing in a different direction.
- *
- * **Positive evidence only.** A `null` lease is not death - it is what every
- * host reads before the kernel attaches, and what a host outside the account's
- * fleet reads forever. Reading absence as death would re-point every pinned
- * surface to `effective` during every cold start, which is both the
- * false-Offline class this epic exists to delete and a silent discard of the
- * user's placement. Hence the `authorityAttached` and non-empty guards: they
- * are the same "absence of an answer is not an answer" rule the engine writes
- * as `clearPreferredOutsideFleet`'s empty-fleet guard.
- *
- * **`dead` only, never `!isUsableForSelection`.** That predicate is also false
- * for `restarting-expected`, and the difference is the whole point: the engine
- * HOLDS its effective host across an expected restart rather than dragging the
- * user onto a third machine for 15-30s. A pin is an incumbent, not a
- * candidate, so it holds too. "Auto switch just like the global host failover"
- * means the failover's behaviour, and the failover does not move here.
- *
- * **A host absent from a known fleet is gone, not merely quiet.** Leases are
- * enumerated from the fleet, and a deregistered host's lease VANISHES rather
- * than turning `dead("removed")` - that is the contract's design, with
- * `clearPreferredOutsideFleet` owning the selection consequence. Without this
- * arm a pin whose host was deregistered while its surface was unmounted would
- * be served on the next mount, addressing a machine that no longer exists,
- * until the prune effect caught up a render later.
- *
- * Known exposure, deliberately mirrored rather than fixed here: the fleet is
- * the ACCOUNT REGISTRY plus this machine's synthesized local id, so a host the
- * runtime directory can dial but the registry has not listed ("hasn't reported
- * to your account yet") reads as absent. `clearPreferredOutsideFleet` has the
- * same exposure for the preferred host and accepts it; diverging here would
- * give the two tiers different membership rules.
+ * A desktop pin needs a lease in the current account's fleet, even during
+ * discovery. The saved pin can outlive that lease. An expected restart keeps
+ * the incumbent pinned, and clients without membership retain their existing
+ * behavior before the authority first publishes leases.
  */
 export function isSurfacePinDeposed(
   pinnedHostId: string,
   fleet: SurfacePinFleetView,
 ): boolean {
-  if (!fleet.authorityAttached) return false;
-  if (surfacePinFleetMissing(fleet, pinnedHostId)) return true;
   if (
-    fleet.membership !== undefined &&
-    !fleet.membership.hostIds.includes(pinnedHostId)
+    fleet.membership === undefined &&
+    (!fleet.authorityAttached || fleet.leases.length === 0)
   )
     return false;
-  return fleet.leases.some(
-    (lease) => lease.hostId === pinnedHostId && lease.status === "dead",
-  );
+  if (
+    !fleet.authorityAttached ||
+    fleet.membership?.hostIds.includes(pinnedHostId) === false
+  )
+    return true;
+  const lease = fleet.leases.find((lease) => lease.hostId === pinnedHostId);
+  return lease === undefined || lease.status === "dead";
 }
 
 /**
@@ -248,11 +217,7 @@ export function resolvedSurfaceHostId(
   return selection;
 }
 
-/**
- * Whether the fleet is known well enough to conclude a host has LEFT it.
- * The prune below and {@link isSurfacePinDeposed}'s absence arm must agree on
- * this, or a pin could resolve away without ever being cleared.
- */
+/** Whether fleet membership can establish that a saved pin should be pruned. */
 export function isSurfacePinFleetKnown(fleet: SurfacePinFleetView): boolean {
   return (
     fleet.authorityAttached &&

@@ -44,7 +44,7 @@ describe("useSurfaceHostSelectionStore", () => {
   beforeEach(resetStore);
   afterEach(resetStore);
 
-  it("holds a missing pin during discovery and falls back after a complete empty fleet", () => {
+  it("resolves away from a missing pin during discovery and after a complete empty fleet", () => {
     const localLease = {
       hostId: "local-host",
       status: "ready",
@@ -56,7 +56,7 @@ describe("useSurfaceHostSelectionStore", () => {
       membership: { complete: false, hostIds: [localLease.hostId] },
     };
     expect(resolvedSurfaceHostId("saved-pin", "local-host", partial)).toBe(
-      "saved-pin",
+      "local-host",
     );
     const empty = {
       ...partial,

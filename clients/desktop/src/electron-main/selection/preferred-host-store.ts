@@ -62,9 +62,9 @@ export function resolvePreferredHostFilePath(): string {
  * on Activate or a deregister-clear, so the main thread pays a rare small
  * write, never a hot path.
  *
- * The retirement cutoff belongs to the desktop preferences ledger. A saved
- * entry from an older cutoff is ineligible even when its bytes survive an
- * interrupted sign-out. Switching accounts keeps both buckets.
+ * The desktop preferences ledger makes entries from older retirement cutoffs
+ * ineligible. Sign-out can leave those entries on disk until the account saves
+ * a new choice. Switching accounts keeps both buckets eligible.
  */
 export class DesktopPreferredHostStore implements PreferredHostStore {
   private readonly filePath: string;

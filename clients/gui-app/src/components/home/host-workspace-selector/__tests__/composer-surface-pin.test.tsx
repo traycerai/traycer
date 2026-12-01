@@ -56,6 +56,7 @@ const COMPOSER_KEY = composerSurfaceKey("tab-test");
 const mocks = vi.hoisted(() => ({
   selectById: vi.fn(),
   effectiveHostId: { current: "host-home" },
+  hostsLoading: false,
 }));
 
 const HOST_ENTRIES = [
@@ -157,14 +158,19 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   return {
     useHostOptions: () =>
       hostOptionsFixture({
-        hosts: [
-          hostScopeOptionFixture({ hostId: "host-home", name: "Home Mac" }),
-          hostScopeOptionFixture({
-            hostId: "host-build",
-            name: "Build Box",
-            isLocalMachine: false,
-          }),
-        ],
+        isLoading: mocks.hostsLoading,
+        listsResolved: !mocks.hostsLoading,
+        directoryResolved: !mocks.hostsLoading,
+        hosts: mocks.hostsLoading
+          ? []
+          : [
+              hostScopeOptionFixture({ hostId: "host-home", name: "Home Mac" }),
+              hostScopeOptionFixture({
+                hostId: "host-build",
+                name: "Build Box",
+                isLocalMachine: false,
+              }),
+            ],
         activeHostId: mocks.effectiveHostId.current,
       }),
   };
@@ -221,6 +227,7 @@ beforeEach(() => {
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   mocks.selectById.mockClear();
   mocks.effectiveHostId.current = "host-home";
+  mocks.hostsLoading = false;
 });
 
 afterEach(cleanup);
@@ -437,6 +444,15 @@ describe("composer host picker writes a surface pin", () => {
       screen.getByRole("button", { name: "Host: Build Box" }).textContent,
     ).toBe("Build Box");
     expect(pinnedHostId()).toBeUndefined();
+  });
+
+  it("shows a following host as connecting while its picker row loads", () => {
+    mocks.hostsLoading = true;
+    renderComposerPicker({ kind: "active" }, null);
+
+    expect(
+      screen.getByRole("button", { name: "Host: Connecting…" }),
+    ).toBeTruthy();
   });
 
   it("names a pinned host that left the directory rather than reading as Local", () => {

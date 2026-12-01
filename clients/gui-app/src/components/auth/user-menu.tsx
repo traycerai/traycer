@@ -15,8 +15,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { HostOptionRow } from "@/components/settings/host-scope/host-option-row";
 import {
+  connectingHostOption,
   findHostOption,
-  unavailableHostOption,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -328,25 +328,6 @@ function useHostMenuSelection(activeHostId: string | null): {
   return { selected: pending ?? activeHostId, pending };
 }
 
-function pendingHostRow(
-  hostId: string,
-  listed: HostScopeOption | null,
-): HostScopeOption {
-  return {
-    ...(listed ?? unavailableHostOption(hostId, "Connecting…")),
-    name: listed === null ? "Connecting…" : `${listed.name} · Connecting…`,
-    connectable: false,
-    isActive: true,
-    health: {
-      state: "unknown",
-      label: "Connecting…",
-      detail: null,
-      tone: "idle",
-      live: false,
-    },
-  };
-}
-
 /**
  * The account menu's Host section: every host, the check on the one this
  * window uses, and a click that switches to it. It is Settings' Activate in
@@ -380,7 +361,7 @@ function UserMenuHostSection(props: {
     pending === null
       ? options
       : [
-          pendingHostRow(pending, findHostOption(options, pending)),
+          connectingHostOption(pending, findHostOption(options, pending)),
           ...options.filter((host) => host.hostId !== pending),
         ];
   const { makeActive, activatingHostId } = useMakeActiveHost(hosts);

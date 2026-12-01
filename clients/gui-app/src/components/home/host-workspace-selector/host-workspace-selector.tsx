@@ -26,6 +26,7 @@ import { DropdownMenuLabel } from "@/components/ui/dropdown-menu";
 import { HostSection, WorkspaceHostSwitcher } from "./host-section";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import {
+  connectingHostOption,
   findHostOption,
   unavailableHostOption,
 } from "@/components/settings/host-scope/host-scope-model";
@@ -558,13 +559,17 @@ export function ActiveHostWorkspaceControls(
   // A fixed scope keeps its own row even when the list cannot name its host.
   const hostOptions = useHostOptions();
   const listedHostOption = findHostOption(hostOptions.hosts, activeHostId);
+  const following =
+    scopeHostId === null && composerPin.honoredSelection === null;
   const hostLabel =
-    listedHostOption?.name ??
-    (activeHostId === null && !composerPin.isPinned ? "Local" : "Unavailable");
+    listedHostOption?.name ?? (following ? "Local" : "Unavailable");
   const selectedHostOption =
     activeHostId === null
       ? null
-      : (listedHostOption ?? unavailableHostOption(activeHostId, hostLabel));
+      : (listedHostOption ??
+        (following
+          ? connectingHostOption(activeHostId, null)
+          : unavailableHostOption(activeHostId, hostLabel)));
   const staging = useSandboxStaging({
     surface: props.sandboxStaging,
     memoryHostId: activeHostId,
