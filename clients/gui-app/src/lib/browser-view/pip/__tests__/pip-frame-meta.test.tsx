@@ -5,6 +5,7 @@ import { usePipOwnedFrame } from "@/lib/browser-view/pip/pip-frame-capture";
 import {
   HIDDEN_PIP_SNAPSHOT,
   getPipSnapshot,
+  pipStore,
   type PipSnapshot,
   type PipTarget,
 } from "@/lib/browser-view/pip/pip-store";
@@ -166,6 +167,7 @@ function PipMetaProbe(props: { readonly snapshot: PipSnapshot }) {
 afterEach(() => {
   cleanup();
   openStream.onFrame = null;
+  pipStore.setState({ snapshotByEpicId: {} });
 });
 
 describe("usePipOwnedFrame meta", () => {
@@ -224,16 +226,25 @@ describe("usePipOwnedFrame meta", () => {
     expect(dataset.logicalViewport).toBe("");
   });
 
-  it("keeps PiP health live when a healthy JPEG capture reports an idle repaint", () => {
-    render(
-      <PipMetaProbe
-        snapshot={{ ...HIDDEN_PIP_SNAPSHOT, target: pipTarget("selection-a") }}
-      />,
-    );
+  it("updates seeded stale PiP health on JPEG and keeps it live through stalled", () => {
+    const target = pipTarget("selection-a");
+    pipStore.setState({
+      snapshotByEpicId: {
+        "epic-1": {
+          ...HIDDEN_PIP_SNAPSHOT,
+          target,
+          streamHealth: "stale",
+        },
+      },
+    });
+    render(<PipMetaProbe snapshot={{ ...HIDDEN_PIP_SNAPSHOT, target }} />);
+    expect(getPipSnapshot("epic-1").streamHealth).toBe("stale");
 
     act(() => {
       openStream.onFrame?.(PIP_JPEG_FRAME, new Uint8Array([1, 2, 3]));
     });
+    expect(getPipSnapshot("epic-1").streamHealth).toBe("live");
+
     emitPipFrame({ kind: "stalled", hasBinaryPayload: false });
 
     expect(getPipSnapshot("epic-1").streamHealth).toBe("live");

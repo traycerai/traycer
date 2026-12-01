@@ -5,7 +5,11 @@ import type {
   WebrtcSignalPort,
   WebrtcVideoStatsSample,
 } from "@/lib/browser-view/tiles/webrtc-media-registry";
-import { mapWebrtcVideoStats } from "@/lib/browser-view/sessions/webrtc-video-stats";
+import {
+  mapWebrtcVideoStats,
+  readVideoDecodeProgress,
+  type VideoDecodeProgress,
+} from "@/lib/browser-view/sessions/webrtc-video-stats";
 import { createVideoFrameLatencyWindow } from "@/lib/browser-view/sessions/video-frame-latency";
 import { deriveSpecDeadlineMs } from "@traycer/protocol/host-transport/rtt-deadlines";
 import { VIEWER_CONTROL_PLANE_DEADLINES } from "@/lib/browser-view/sessions/control-plane-deadlines";
@@ -75,6 +79,8 @@ export interface VideoPlaneSession {
   ) => boolean;
   /** Retires the peer and resets round numbering for the next attachment. */
   readonly resetAttachment: () => void;
+  /** Preserve pending signaling across a continued transport subscription. */
+  readonly setSignalingHeld: (held: boolean) => void;
   /** Drops the snapshot subscription and releases the registry entry. */
   readonly close: () => void;
 }
@@ -108,16 +114,17 @@ export function createVideoPlaneSession(options: {
 }): VideoPlaneSession {
   const { media, onChange, onVideoStats, port } = options;
   const { entry } = media;
-  /** The round whose first decoded frame has been reported. */
-  let liveRound: number | null = null;
+  /** Local playback identity. An on-wire ID can outlive its decoded stream. */
+  let liveRound: { readonly stream: MediaStream } | null = null;
   let deadlineRound: number | null = null;
   let waitingForFirstFrame = false;
   let cancelDeadline: (() => void) | null = null;
   let statsTimer: (() => void) | null = null;
   let closed = false;
-  /** The round the per-round measurements below belong to; see `sdpOffer`. */
-  let measuredRound: number | null = null;
+  let measuredStream: MediaStream | null = null;
   let latency = createVideoFrameLatencyWindow();
+  let decodeProgress: VideoDecodeProgress | null = null;
+  let decodeStalls = 0;
   /**
    * The DataChannel RTT probe. One `ping` in flight at a time:
    * the screencast `pong` frame carries no correlation id, so a second
@@ -130,9 +137,7 @@ export function createVideoPlaneSession(options: {
   let dataChannelRttMs: number | null = null;
 
   const isLive = (snapshot: BrowserMediaSnapshot): boolean =>
-    snapshot.phase === "streaming" &&
-    snapshot.negotiationId !== null &&
-    snapshot.negotiationId === liveRound;
+    snapshot.phase === "streaming" && liveRound?.stream === snapshot.stream;
 
   const clearDeadline = (): void => {
     cancelDeadline?.();
@@ -208,6 +213,7 @@ export function createVideoPlaneSession(options: {
     if (statsTimer === null) return;
     statsTimer();
     statsTimer = null;
+    onVideoStats(null);
   };
 
   /**
@@ -238,10 +244,25 @@ export function createVideoPlaneSession(options: {
     if (sent) pingSentAt = performance.now();
   };
 
+  const decoderStalled = (report: RTCStatsReport | null): boolean => {
+    const previous = decodeProgress;
+    decodeProgress = report === null ? null : readVideoDecodeProgress(report);
+    // A quiet source has no complete arriving frames. Require two consecutive
+    // samples of input advancing while the decoder produces nothing.
+    const stalled =
+      decodeProgress !== null &&
+      previous !== null &&
+      decodeProgress.received > previous.received &&
+      decodeProgress.decoded === previous.decoded;
+    decodeStalls = stalled ? decodeStalls + 1 : 0;
+    return decodeStalls >= 2;
+  };
+
   const sampleStats = (): void => {
     if (closed) return;
     const snapshot = entry.getSnapshot();
-    if (!isLive(snapshot) || snapshot.negotiationId === null) return;
+    const sampledRound = liveRound;
+    if (sampledRound === null || snapshot.negotiationId === null) return;
     const negotiationId = snapshot.negotiationId;
     // Before the stats read, not after it: the probe must fire on a tick whose
     // `getStats()` rejects (teardown overlap) too, or one such tick would
@@ -255,11 +276,9 @@ export function createVideoPlaneSession(options: {
         // A round superseded while the read was in flight: the report describes
         // a peer that is gone, and `latency` is already the NEW round's window,
         // so publishing here would date one round's stats to the other's.
-        const current = entry.getSnapshot();
-        if (
-          current.negotiationId !== negotiationId ||
-          current.stream !== snapshot.stream
-        ) {
+        if (liveRound !== sampledRound) return;
+        if (decoderStalled(report)) {
+          entry.reportFailure("frames-stopped");
           return;
         }
         const reportFields =
@@ -301,6 +320,17 @@ export function createVideoPlaneSession(options: {
   const publish = (): void => {
     if (closed) return;
     const snapshot = entry.getSnapshot();
+    // A restart keeps its decoded source. A replacement (even at the same
+    // signaling ID) gets its own first-frame gate and measurement window.
+    if (snapshot.stream !== measuredStream) {
+      measuredStream = snapshot.stream;
+      liveRound = null;
+      pingSentAt = null;
+      dataChannelRttMs = null;
+      latency = createVideoFrameLatencyWindow();
+      decodeProgress = null;
+      decodeStalls = 0;
+    }
     syncDeadline(snapshot);
     syncStatsTimer(snapshot);
     if (snapshot.phase === "streaming") {
@@ -329,17 +359,6 @@ export function createVideoPlaneSession(options: {
         return;
       }
       if (frame.kind === "sdpOffer") {
-        // A new round is a new path: the previous one's latency window and
-        // DataChannel round trip describe a connection that no longer exists,
-        // and an outstanding ping's reply can never be matched now that the
-        // channels it went out on are gone. A same-id ICE restart keeps them,
-        // which is the point - it is the same round, re-pathed.
-        if (frame.negotiationId !== measuredRound) {
-          measuredRound = frame.negotiationId;
-          pingSentAt = null;
-          dataChannelRttMs = null;
-          latency = createVideoFrameLatencyWindow();
-        }
         // Duplicate and superseded rounds are the registry's call: it owns the
         // round in flight, and this session is not necessarily its only viewer.
         entry.acceptOffer({
@@ -373,17 +392,16 @@ export function createVideoPlaneSession(options: {
       // registry's per-round latch, and only a fresh `live` report cancels the
       // host's restart deadline. The latch keeps this idempotent.
       entry.reportFirstDecodedFrame();
-      if (snapshot.negotiationId !== liveRound) {
-        liveRound = snapshot.negotiationId;
+      if (liveRound?.stream !== source) {
+        liveRound = { stream: source };
         publish();
       }
       return true;
     },
     resetAttachment: () => {
-      liveRound = null;
-      measuredRound = null;
       entry.retireRound(port, "attachment-lost");
     },
+    setSignalingHeld: (held) => entry.setSignalingHeld(port, held),
     close: () => {
       if (closed) return;
       closed = true;
