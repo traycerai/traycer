@@ -48,7 +48,15 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
@@ -2768,6 +2776,120 @@ describe("useLandingComposerActions", () => {
       useLandingDraftStore.getState().drafts.map(({ id }) => id),
     ).toContain(draftId);
     expect(toast.error).not.toHaveBeenCalled();
+    queryClient.clear();
+  });
+
+  it("lets the deadline settle a send whose lost-answer look is still out, and that look then decides nothing", async () => {
+    // One holder per name, the rest queued in order, as Web Locks run.
+    const tails = new Map<string, Promise<unknown>>();
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: {
+        request: (
+          name: string,
+          options: { readonly signal?: AbortSignal } | (() => Promise<unknown>),
+          task: (() => Promise<unknown>) | undefined,
+        ) => {
+          const run = typeof options === "function" ? options : task;
+          if (run === undefined) return Promise.reject(new Error("no task"));
+          const queued = (tails.get(name) ?? Promise.resolve()).then(() =>
+            run(),
+          );
+          tails.set(
+            name,
+            queued.catch(() => undefined),
+          );
+          return queued;
+        },
+      },
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(navigator, "locks");
+    });
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const lateLook = deferred<"exists">();
+    pollMocks.pollEpicExistence.mockReturnValue(lateLook.promise);
+    let deadlineLooks = 0;
+    const deadlineLook = (() => {
+      deadlineLooks += 1;
+      return Promise.resolve({ tasks: {} });
+    }) as HostRequester<HostRpcRegistry>["request"];
+    const { startHeldLandingSends } =
+      await import("@/lib/epics/held-landing-sends");
+    const stop = startHeldLandingSends({
+      clientFor: () => ({ request: deadlineLook }),
+    });
+    onTestFinished(stop);
+    const draftId = useLandingDraftStore
+      .getState()
+      .createDraftWithId("draft-late-look", null);
+    const draftRef = { kind: "draft" as const, id: draftId };
+    useTabsStore.setState({
+      items: [{ kind: "tab", id: tabItemId(draftRef), ref: draftRef }],
+      activeItemId: tabItemId(draftRef),
+      systemTabs: { history: null, settings: null },
+      stripOrder: [draftRef],
+    });
+    const createGate = deferred<unknown>();
+    landingMocks.request.mockImplementation((method) =>
+      method === "epic.create" ? createGate.promise : Promise.resolve({}),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    act(() => {
+      result.current.submit({
+        draftId,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        teamSandboxHarnessBlocked: false,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(89_000);
+    });
+    // The answer is lost at +89 s, and the composer's own look goes out.
+    createGate.reject(
+      new HostTransportFailureError({
+        code: "RPC_ERROR",
+        message: "WebSocket closed before next frame",
+        requestId: "lost",
+        method: "epic.create",
+        fatalDetails: null,
+      }),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(pollMocks.pollEpicExistence).toHaveBeenCalled();
+    expect(deadlineLooks).toBe(1);
+    const settled = Object.values(
+      useInitialChatHandoffStore.getState().handoffs,
+    )[0];
+    expect(settled).toMatchObject({ status: "failed" });
+
+    // The composer's look comes back late, after the deadline settled it.
+    await act(async () => {
+      lateLook.resolve("exists");
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(
+      Object.values(useInitialChatHandoffStore.getState().handoffs)[0],
+    ).toMatchObject({ status: "failed" });
+    expect(landingMocks.navigate).not.toHaveBeenCalled();
+    expect(
+      useLandingDraftStore.getState().drafts.map(({ id }) => id),
+    ).toContain(draftId);
     queryClient.clear();
   });
 

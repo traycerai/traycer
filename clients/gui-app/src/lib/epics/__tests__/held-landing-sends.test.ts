@@ -115,6 +115,8 @@ type Messenger =
  */
 class FakeHost {
   reachable = false;
+  /** While set, the host answers only once it settles. */
+  beforeReply: Promise<void> | null = null;
   readonly epics = new Set<string>();
   /** The epics it was asked about, in order. */
   readonly asked: string[] = [];
@@ -134,7 +136,8 @@ class FakeHost {
         );
       }
       this.asked.push(...params.taskIds);
-      return Promise.resolve({
+      const reply = this.beforeReply ?? Promise.resolve();
+      return reply.then(() => ({
         tasks: Object.fromEntries(
           params.taskIds.map((id) => [
             id,
@@ -143,7 +146,7 @@ class FakeHost {
               : { status: "confirmed-absent" },
           ]),
         ),
-      });
+      }));
     }) as HostRequester<HostRpcRegistry>["request"];
     return { request };
   }
@@ -360,7 +363,7 @@ afterEach(async () => {
 });
 
 describe("a landing Send held without an answer", () => {
-  it("is settled by its own account at the deadline set at Send, which a sign-in does not restart", async () => {
+  it("is settled by its own account at the deadline set at Send, which a sign-out and sign-in do not restart", async () => {
     const host = new FakeHost();
     const main = await start(null);
     const window = await openWindow(main, {
@@ -376,18 +379,46 @@ describe("a landing Send held without an answer", () => {
     host.reachable = true;
     await settle(5_000);
     signIn(window.auth, null);
-    signIn(window.auth, BOB);
-    await settle(115_000);
+    await settle(55_000);
+    signIn(window.auth, ALICE);
+    await settle(29_999);
     expect(host.asked).toEqual([]);
     expect(handoffOf(window, "epic-1", ALICE)?.landing?.landedAt).toBeNull();
 
-    signIn(window.auth, ALICE);
-    await settle(0);
+    await settle(1);
     expect(host.asked).toEqual(["epic-1"]);
     expect(
       handoffOf(window, "epic-1", ALICE)?.landing?.landedAt,
     ).not.toBeNull();
     expect(draftIds(window)).toEqual([]);
+  });
+
+  it("is retired at its deadline under another account, with no look at the host, and its draft handed back", async () => {
+    const host = new FakeHost();
+    host.reachable = true;
+    const main = await start(null);
+    const window = await openWindow(main, {
+      id: "w0",
+      userId: ALICE,
+      host,
+      draftIds: [DRAFT],
+    });
+    window.drive();
+    expect(pressSend(window, "epic-1", ALICE, DRAFT)).toBe(true);
+    await settle(5_000);
+    signIn(window.auth, null);
+    signIn(window.auth, BOB);
+    await settle(84_999);
+    expect(heldFor(window, DRAFT)?.userId).toBe(ALICE);
+
+    await settle(1);
+    expect(host.asked).toEqual([]);
+    expect(handoffOf(window, "epic-1", ALICE)).toMatchObject({
+      status: "failed",
+    });
+    expect(heldFor(window, DRAFT)).toBeNull();
+    expect(draftIds(window)).toEqual([DRAFT]);
+    expect(toasts.error).toHaveBeenCalledTimes(1);
   });
 
   it("after a relaunch, is settled at the deadline set at Send: delivered if the host has it, else handed back", async () => {
@@ -447,7 +478,7 @@ describe("a landing Send held without an answer", () => {
     expect(pressSend(window, "epic-1", ALICE, DRAFT)).toBe(true);
     expect(pressSend(window, "epic-2", ALICE, "draft-gone")).toBe(true);
     // The composer's own create, cancelled at the deadline.
-    const release = window.held.holdLandingSend("epic-1", sentAt);
+    const { release } = window.held.holdLandingSend("epic-1", sentAt);
     const create = window.held.landingSendDeadlineSignal("epic-1");
     // A draft that went while its Send was held still comes back as text.
     window.drafts.useLandingDraftStore.getState().deleteDraft("draft-gone");
@@ -597,14 +628,121 @@ describe("a landing Send held without an answer", () => {
         expect(pressSend(window, epicId, ALICE, DRAFT)).toBe(true);
         sends.push(epicId);
       });
-    await expect(send(first, "epic-first")).resolves.toBe(true);
+    await expect(send(first, "epic-first")).resolves.toBe("admitted");
     expect(heldFor(sibling, DRAFT)).toBeNull();
-    await expect(send(sibling, "epic-second")).resolves.toBe(false);
+    await expect(send(sibling, "epic-second")).resolves.toBe("held");
 
     expect(sends).toEqual(["epic-first"]);
     expect(main.read(recordKey(ALICE, "epic-first"))).not.toBeNull();
     expect(main.read(recordKey(ALICE, "epic-second"))).toBeNull();
     expect(heldFor(sibling, DRAFT)?.epicId).toBe("epic-first");
+  });
+
+  it("refuses a Send whose check against the other windows could not be read", async () => {
+    const host = new FakeHost();
+    const main = await start(null);
+    const first = await openWindow(main, {
+      id: "w0",
+      userId: ALICE,
+      host,
+      draftIds: [DRAFT],
+    });
+    const bridgeFor = main.bridgeFor.bind(main);
+    let failList = false;
+    vi.spyOn(main, "bridgeFor").mockImplementation((id) => {
+      const bridge = bridgeFor(id);
+      return {
+        ...bridge,
+        call: (request) => {
+          if (
+            failList &&
+            request.kind === "list" &&
+            request.name === HANDOFFS
+          ) {
+            failList = false;
+            return { kind: "unavailable", reason: "held for one read" };
+          }
+          return bridge.call(request);
+        },
+      };
+    });
+    const sibling = await openWindow(main, {
+      id: "w1",
+      userId: ALICE,
+      host,
+      draftIds: [DRAFT],
+    });
+    main.hold("w1");
+    expect(pressSend(first, "epic-first", ALICE, DRAFT)).toBe(true);
+    expect(heldFor(sibling, DRAFT)).toBeNull();
+    failList = true;
+    const admission = await sibling.held.admitLandingDraftSend(DRAFT, () => {
+      expect(pressSend(sibling, "epic-second", ALICE, DRAFT)).toBe(true);
+    });
+    expect(admission).toBe("unchecked");
+    expect(main.read(recordKey(ALICE, "epic-second"))).toBeNull();
+  });
+
+  it("takes a delivered draft out of a window whose drafts load after it landed", async () => {
+    const host = new FakeHost();
+    host.reachable = true;
+    const main = await start(null);
+    const first = await openWindow(main, {
+      id: "w0",
+      userId: ALICE,
+      host,
+      draftIds: [DRAFT],
+    });
+    const late = await openWindow(main, {
+      id: "w1",
+      userId: ALICE,
+      host,
+      draftIds: [],
+    });
+    first.drive();
+    late.drive();
+    expect(pressSend(first, "epic-1", ALICE, DRAFT)).toBe(true);
+    host.epics.add("epic-1");
+    await settle(90_000);
+    expect(draftIds(first)).toEqual([]);
+    expect(handoffOf(late, "epic-1", ALICE)?.landing?.landedAt).not.toBeNull();
+
+    showDrafts(late.drafts, [DRAFT]);
+    await settle(0);
+    expect(draftIds(late)).toEqual([]);
+    expect(late.removedInMain).toEqual([DRAFT]);
+  });
+
+  it("hands nothing back when an accepted Clear overtakes the deadline's look", async () => {
+    const host = new FakeHost();
+    host.reachable = true;
+    const answer = Promise.withResolvers<void>();
+    host.beforeReply = answer.promise;
+    const main = await start(null);
+    const window = await openWindow(main, {
+      id: "w0",
+      userId: ALICE,
+      host,
+      draftIds: [DRAFT],
+    });
+    window.drive();
+    expect(pressSend(window, "epic-1", ALICE, DRAFT)).toBe(true);
+    await settle(90_000);
+    expect(host.asked).toEqual(["epic-1"]);
+    // The Clear is heard through the preferences before the sends' notice.
+    main.hold("w0");
+    await window.preferences.openDesktopPreferences(
+      connectUndeliveredSendsPreferences(main),
+    );
+    await window.wipe.clearAllPersistedStores({ hostClear: null });
+    expect(main.read(recordKey(ALICE, "epic-1"))).toBeNull();
+    expect(draftIds(window)).toEqual([]);
+
+    answer.resolve();
+    await settle(1_000);
+    expect(draftIds(window)).toEqual([]);
+    expect(main.read(recordKey(ALICE, "epic-1"))).toBeNull();
+    expect(toasts.error).not.toHaveBeenCalled();
   });
 
   it("leaves nothing to hand back once an accepted Clear took it", async () => {

@@ -829,7 +829,8 @@ export function useLandingComposerActions(
       // a message with a sender is held. This window holds the send while
       // its own create is in flight, and the deadline cancels that create.
       const held = initialMessage !== null;
-      const releaseSendLock = holdLandingSend(epicId, now);
+      const sendHold = holdLandingSend(epicId, now);
+      const releaseSendLock = sendHold.release;
       const scope = { hostId: activeHostId, userId, epicId };
       // A message this device did not save is not sent; the draft stays, and
       // nothing is remembered for an epic that is never created.
@@ -850,16 +851,7 @@ export function useLandingComposerActions(
         })
       ) {
         releaseSendLock();
-        reportableErrorToast(
-          "Couldn't create epic.",
-          { description: "Your message couldn't be saved. Try again." },
-          {
-            title: "Could not create Epic",
-            message: "The initial message could not be saved.",
-            code: null,
-            source: "Epic creation",
-          },
-        );
+        reportMessageNotSaved();
         draftRuntimeRegistry.complete(attempt);
         return;
       }
@@ -1120,7 +1112,12 @@ export function useLandingComposerActions(
             hostId: activeHostId,
             epicId,
           }).then((verdict) => {
-            if (verdict !== "exists") {
+            // Past its deadline the send is the deadline's to settle: a
+            // late answer here decides nothing.
+            if (
+              verdict !== "exists" ||
+              (leftHeld && sendHold.deadline.aborted)
+            ) {
               notFound();
               return;
             }
@@ -1173,10 +1170,14 @@ export function useLandingComposerActions(
       void admitLandingDraftSend(attempt.draftId, () => {
         finalizePreparedSubmission(input);
       }).then(
-        (admitted) => {
-          if (!admitted) draftRuntimeRegistry.complete(attempt);
+        (admission) => {
+          if (admission === "admitted") return;
+          // Not known to be the only Send of this draft: not sent.
+          if (admission === "unchecked") reportMessageNotSaved();
+          draftRuntimeRegistry.complete(attempt);
         },
         () => {
+          reportMessageNotSaved();
           draftRuntimeRegistry.complete(attempt);
         },
       );
@@ -2279,6 +2280,20 @@ function landingSendHold(
       landedAt: null,
     },
   };
+}
+
+/** A message this device could not save, or not check, is not sent. */
+function reportMessageNotSaved(): void {
+  reportableErrorToast(
+    "Couldn't create epic.",
+    { description: "Your message couldn't be saved. Try again." },
+    {
+      title: "Could not create Epic",
+      message: "The initial message could not be saved.",
+      code: null,
+      source: "Epic creation",
+    },
+  );
 }
 
 function discardRetiredLandingEpic(input: {

@@ -13,10 +13,14 @@ import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-
 import { installDesktopUndeliveredSendsFollow } from "@/lib/persist/cross-window-rehydrate";
 import {
   desktopUndeliveredSends,
+  listUndeliveredSends,
   readUndeliveredSend,
   requireUndeliveredSendsLoaded,
 } from "@/lib/persist/undelivered-sends-port";
-import { recordMapStorageKey } from "@/lib/persist/keys";
+import {
+  recordMapStorageKey,
+  recordMapStoragePrefix,
+} from "@/lib/persist/keys";
 
 export type InitialChatHandoffStatus =
   | "pending"
@@ -520,6 +524,39 @@ function handoffSaved(input: RegisterInitialChatHandoffInput): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * The handoffs where they are kept, not this window's copy of them: on the
+ * desktop main, which another window or a Clear may have changed without
+ * this window hearing yet; elsewhere Local Storage, which every window
+ * reads. `null` when main cannot be read.
+ */
+export async function readLiveInitialChatHandoffs(): Promise<Readonly<
+  Record<string, InitialChatHandoff>
+> | null> {
+  if (!desktopUndeliveredSends()) {
+    await useInitialChatHandoffStore.persist.rehydrate();
+    return useInitialChatHandoffStore.getState().handoffs;
+  }
+  const name = persistKey(STORE_KEYS.initialChatHandoff);
+  let entries: Readonly<Record<string, string>>;
+  try {
+    entries = listUndeliveredSends(name).entries;
+  } catch {
+    return null;
+  }
+  const prefix = recordMapStoragePrefix(name);
+  const records: Record<string, unknown> = {};
+  for (const [key, text] of Object.entries(entries)) {
+    if (!key.startsWith(prefix)) continue;
+    try {
+      records[key] = JSON.parse(text);
+    } catch {
+      // Not a handoff the store could load either.
+    }
+  }
+  return migrateInitialChatHandoffState({ handoffs: records }).handoffs;
 }
 
 /** Memory only: main never saved it, and reloads the store from disk. */

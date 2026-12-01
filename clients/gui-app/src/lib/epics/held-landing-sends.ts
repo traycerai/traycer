@@ -6,15 +6,19 @@
  * desktop keeps in main (`undelivered-sends.json`), so every window and a
  * relaunch see the same one. The deadline is the handoff's `createdAt` plus
  * {@link HELD_LANDING_SEND_DEADLINE_MS}, so a reload or a sign-in never
- * restarts it. At the deadline the create in flight is cancelled, and the
- * host is asked whether the epic exists. If it does, the send is delivered:
- * its draft goes from every window. If it does not, or the host cannot say,
- * the send is failed for good and its draft is the person's again. Nothing
- * here sends the create a second time.
+ * restarts it. At the deadline the create in flight is cancelled. If the
+ * account that sent it is signed in, the host is asked whether the epic
+ * exists; if it does, the send is delivered and its draft goes from every
+ * window. Otherwise, or under any other account, or none, the send is failed
+ * for good and its draft is the person's again. Nothing here sends the
+ * create a second time.
  *
  * One window settles a send, under a Web Lock named for its epic. The window
- * that pressed Send holds it while its own create is in flight; the lock
- * passes on when that window lets go, closes or crashes.
+ * that pressed Send holds it while its own create is in flight, until the
+ * deadline at the latest; the lock passes on when that window lets go,
+ * closes or crashes. A settlement is decided on main's own copy of the send,
+ * read again once the host answered, and its effects follow only once main
+ * took it: a Clear or another window may have settled the send meanwhile.
  */
 import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
@@ -30,6 +34,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   heldLandingCreate,
   landingDraftFingerprint,
+  readLiveInitialChatHandoffs,
   selectHeldLandingSendForDraft,
   useInitialChatHandoffStore,
   type InitialChatHandoff,
@@ -41,6 +46,9 @@ import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 
 /** From Send to the look that settles a held send. */
 export const HELD_LANDING_SEND_DEADLINE_MS = 90_000;
+
+/** Between reads of main that it could not answer. */
+const UNREAD_RETRY_MS = 5_000;
 
 /** What settling a held send needs of its host: a look at the epic. */
 export interface HeldLandingSendClient {
@@ -72,25 +80,33 @@ export function landingSendDeadlineSignal(
   return deadlines.get(epicId)?.signal;
 }
 
+/** The pressing window's hold on its send. */
+export interface LandingSendHold {
+  /** Lets the hold go early; the deadline lets it go at the latest. */
+  readonly release: () => void;
+  /**
+   * Aborted at the deadline. The create is cancelled then, and from then on
+   * the send is the deadline's to settle, not this window's.
+   */
+  readonly deadline: AbortSignal;
+}
+
 /**
  * The window that pressed Send holds the send while its own create is in
  * flight: its lock, so no other window settles the send meanwhile, and the
- * deadline that cancels the create. The release lets them go.
+ * deadline that cancels the create and lets the lock go.
  */
-export function holdLandingSend(epicId: string, sentAt: number): () => void {
+export function holdLandingSend(
+  epicId: string,
+  sentAt: number,
+): LandingSendHold {
   const controller = new AbortController();
   deadlines.set(epicId, controller);
-  const timer = setTimeout(
-    () => {
-      controller.abort();
-    },
-    Math.max(0, sentAt + HELD_LANDING_SEND_DEADLINE_MS - Date.now()),
-  );
-  let release = (): void => undefined;
+  let unlock = (): void => undefined;
   const locks = webLocks();
   if (locks !== null) {
     const held = new Promise<void>((resolve) => {
-      release = resolve;
+      unlock = resolve;
     });
     void locks
       .request(landingSendLockName(epicId), () => held)
@@ -98,37 +114,59 @@ export function holdLandingSend(epicId: string, sentAt: number): () => void {
         // An unavailable lock service leaves the deadline to each window.
       });
   }
-  return () => {
-    clearTimeout(timer);
-    if (deadlines.get(epicId) === controller) deadlines.delete(epicId);
-    release();
+  const timer = setTimeout(
+    () => {
+      controller.abort();
+      unlock();
+    },
+    Math.max(0, sentAt + HELD_LANDING_SEND_DEADLINE_MS - Date.now()),
+  );
+  return {
+    release: () => {
+      clearTimeout(timer);
+      if (deadlines.get(epicId) === controller) deadlines.delete(epicId);
+      unlock();
+    },
+    deadline: controller.signal,
   };
 }
 
 /**
+ * Whether a Send of a landing draft may go: `held` while another Send of it
+ * is held, `unchecked` when that could not be read.
+ */
+export type LandingDraftAdmission = "admitted" | "held" | "unchecked";
+
+/**
  * Let one Send of a landing draft through, across windows: under the
- * draft's lock, read the handoffs back from where they are kept, and run
- * `send` only when no Send of this draft is held. `send` registers its hold
- * before it returns, so the next window to take the lock finds it, though
- * that window has not heard of it yet. Answers whether `send` ran.
+ * draft's lock, read the handoffs from main, and run `send` only when no
+ * Send of this draft is held there. `send` registers its hold before it
+ * returns, so the next window to take the lock finds it, though that window
+ * has not heard of it yet. A Send whose check could not be read is not let
+ * through.
  */
 export async function admitLandingDraftSend(
   draftId: string,
   send: () => void,
-): Promise<boolean> {
-  let admitted = false;
+): Promise<LandingDraftAdmission> {
+  let admission: LandingDraftAdmission = "unchecked";
   await withLock(
     landingDraftLockName(draftId),
     new AbortController().signal,
     async () => {
-      await useInitialChatHandoffStore.persist.rehydrate();
-      const state = useInitialChatHandoffStore.getState();
-      if (selectHeldLandingSendForDraft(state, draftId) !== null) return;
-      admitted = true;
+      const live = await readLiveInitialChatHandoffs();
+      if (live === null) return;
+      if (selectHeldLandingSendForDraft({ handoffs: live }, draftId) !== null) {
+        admission = "held";
+        // This window shows the Send it had not heard of.
+        void useInitialChatHandoffStore.persist.rehydrate();
+        return;
+      }
+      admission = "admitted";
       send();
     },
   );
-  return admitted;
+  return admission;
 }
 
 /** Handoffs this window placed itself; its own answer opened their tab. */
@@ -146,46 +184,32 @@ export function markLandingSendPlacedHere(
 
 /**
  * Settle this window's share of the held sends until the returned stop is
- * called: each one of the signed-in account at its deadline, and a landed
- * send's draft in this window.
+ * called: each one at its deadline, whichever account sent it, and a landed
+ * send's draft in this window whenever this window has it.
  */
 export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   const settling = new Map<string, AbortController>();
-  const settled = new Set<string>();
   let stopped = false;
 
   const reconcile = (): void => {
     if (stopped) return;
-    const userId = signedInUserId();
     const handoffs = useInitialChatHandoffStore.getState().handoffs;
     for (const [key, controller] of settling) {
       const handoff = Object.hasOwn(handoffs, key) ? handoffs[key] : null;
-      if (
-        handoff === null ||
-        heldLandingCreate(handoff) === null ||
-        handoff.userId !== userId
-      ) {
+      if (handoff === null || heldLandingCreate(handoff) === null) {
         controller.abort();
       }
     }
     for (const handoff of Object.values(handoffs)) {
-      const held = heldLandingCreate(handoff);
-      if (held === null) {
+      if (heldLandingCreate(handoff) === null) {
+        // Against the drafts this window has now, which may load after the
+        // send landed.
         const landing = handoff.landing;
-        const identity = handoffIdentity(handoff);
-        if (
-          landing !== undefined &&
-          landing.landedAt !== null &&
-          !settled.has(identity)
-        ) {
-          settled.add(identity);
+        if (landing !== undefined && landing.landedAt !== null) {
           settleLandedDraft(handoff, landing);
         }
         continue;
       }
-      // Another account's send waits for that account: its look at the
-      // host is that account's to make.
-      if (userId === null || handoff.userId !== userId) continue;
       if (settling.has(handoff.key)) continue;
       settleAtDeadline(handoff);
     }
@@ -197,40 +221,35 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
     const { signal } = controller;
     settling.set(key, controller);
     void (async () => {
-      await new Promise<void>((resolve) => {
-        const done = (): void => {
-          clearTimeout(timer);
-          signal.removeEventListener("abort", done);
-          resolve();
-        };
-        const timer = setTimeout(
-          done,
-          Math.max(
-            0,
-            handoff.createdAt + HELD_LANDING_SEND_DEADLINE_MS - Date.now(),
-          ),
+      let wait = Math.max(
+        0,
+        handoff.createdAt + HELD_LANDING_SEND_DEADLINE_MS - Date.now(),
+      );
+      for (;;) {
+        await new Promise<void>((resolve) => {
+          const done = (): void => {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", done);
+            resolve();
+          };
+          const timer = setTimeout(done, wait);
+          if (signal.aborted) done();
+          else signal.addEventListener("abort", done, { once: true });
+        });
+        if (signal.aborted) return;
+        const outcome = await withLock(
+          landingSendLockName(epicId),
+          signal,
+          () => settleHeldLandingSend(handoff, deps, signal),
         );
-        if (signal.aborted) done();
-        else signal.addEventListener("abort", done, { once: true });
-      });
-      if (signal.aborted) return;
-      await withLock(landingSendLockName(epicId), signal, async () => {
-        // The window ahead in the queue may have settled it.
-        await useInitialChatHandoffStore.persist.rehydrate();
-        const current = currentHandoff(key);
-        if (
-          current === null ||
-          heldLandingCreate(current) === null ||
-          current.userId !== signedInUserId()
-        ) {
-          return;
-        }
-        await settleHeldLandingSend(current, deps, signal);
-      });
+        if (outcome !== "unread") return;
+        // Main could not be read: look again shortly.
+        wait = UNREAD_RETRY_MS;
+      }
     })()
       .catch(() => {
-        // Aborted while waiting: the record or the account changed, and the
-        // reconcile that follows decides afresh.
+        // Aborted while waiting: the record changed, and the reconcile that
+        // follows decides afresh.
       })
       .finally(() => {
         if (settling.get(key) === controller) settling.delete(key);
@@ -249,71 +268,137 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
       reconcile();
     });
   };
-  const stopHandoffs = useInitialChatHandoffStore.subscribe(schedule);
-  const stopAuth = useAuthStore.subscribe(schedule);
+  const stops = [
+    useInitialChatHandoffStore.subscribe(schedule),
+    useLandingDraftStore.subscribe(schedule),
+  ];
   reconcile();
   return () => {
     stopped = true;
-    stopHandoffs();
-    stopAuth();
+    for (const stop of stops) stop();
     for (const controller of settling.values()) controller.abort();
     settling.clear();
   };
 }
 
+/** `unread`: main could not be read, and nothing was decided. */
+type SettleOutcome = "settled" | "not-held" | "unread";
+
 /**
- * The look at the deadline: an epic the host has is delivered; anything
- * else fails the send for good.
+ * The deadline's settlement. Only the account that sent it may ask the host
+ * about its epic; an epic the host has is delivered. Anything else, and
+ * every send of an account not signed in here, fails for good. Its effects
+ * follow only once main's copy shows it: a Clear or another window that
+ * settled the send while the host was asked leaves nothing to apply.
  */
 async function settleHeldLandingSend(
   handoff: InitialChatHandoff,
   deps: HeldLandingSendsDeps,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<SettleOutcome> {
+  const before = await liveHeld(handoff);
+  if (before !== "held") return before;
   const hostId = handoff.hostId;
-  const client = hostId === null ? null : deps.clientFor(hostId);
+  const ownAccount =
+    handoff.userId !== null && handoff.userId === signedInUserId();
+  const client = hostId === null || !ownAccount ? null : deps.clientFor(hostId);
   const reading =
     client === null
       ? "unknown"
       : await probeEpicExistence(client, handoff.epicId);
-  if (signal.aborted) return;
+  if (signal.aborted) return "not-held";
+  const store = useInitialChatHandoffStore.getState();
+  const scope = scopeOf(handoff);
   if (hostId !== null && reading === "exists") {
-    landHeldLandingSend(handoff, hostId);
-    return;
+    const landed = await accepted(
+      () => store.markLanded(scope, Date.now()),
+      handoff,
+      isLanded,
+    );
+    if (!landed) return "not-held";
+    markEpicCreatedThisSession(handoff.epicId, hostId);
+    openedHere.add(handoffIdentity(handoff));
+    return "settled";
   }
-  failHeldLandingSend(handoff);
+  const failed = await accepted(
+    () => store.markFailed(scope, CREATE_FAILED),
+    handoff,
+    isFailed,
+  );
+  if (!failed) return "not-held";
+  handBack(handoff, ownAccount);
+  return "settled";
 }
 
-function landHeldLandingSend(
+/** Whether main's copy is still this very Send, held. */
+async function liveHeld(
   handoff: InitialChatHandoff,
-  hostId: string,
-): void {
-  markEpicCreatedThisSession(handoff.epicId, hostId);
-  openedHere.add(handoffIdentity(handoff));
-  useInitialChatHandoffStore
-    .getState()
-    .markLanded(scopeOf(handoff), Date.now());
+): Promise<"held" | "not-held" | "unread"> {
+  const live = await readLiveInitialChatHandoffs();
+  if (live === null) return "unread";
+  const current = Object.hasOwn(live, handoff.key) ? live[handoff.key] : null;
+  return current !== null &&
+    sameSend(current, handoff) &&
+    heldLandingCreate(current) !== null
+    ? "held"
+    : "not-held";
+}
+
+/** Apply `write`, and answer whether main's copy now shows it. */
+async function accepted(
+  write: () => unknown,
+  handoff: InitialChatHandoff,
+  shows: (current: InitialChatHandoff) => boolean,
+): Promise<boolean> {
+  try {
+    write();
+  } catch {
+    return false;
+  }
+  const live = await readLiveInitialChatHandoffs();
+  const current =
+    live !== null && Object.hasOwn(live, handoff.key)
+      ? live[handoff.key]
+      : null;
+  return current !== null && sameSend(current, handoff) && shows(current);
+}
+
+function isLanded(handoff: InitialChatHandoff): boolean {
+  return (handoff.landing?.landedAt ?? null) !== null;
+}
+
+function isFailed(handoff: InitialChatHandoff): boolean {
+  return handoff.status === "failed";
+}
+
+/** The same registration: a key can be registered again. */
+function sameSend(
+  left: InitialChatHandoff,
+  right: InitialChatHandoff,
+): boolean {
+  return (
+    left.clientActionId === right.clientActionId &&
+    left.createdAt === right.createdAt
+  );
 }
 
 /** Landed sends this window found: it opens their epic if no tab can. */
 const openedHere = new Set<string>();
 
 /**
- * The send is over: nothing delivers it later, and its text is a draft to
- * send again, in its own draft where that is still there.
+ * The send is over: nothing delivers it later, and its draft can be sent
+ * again. Where its draft has gone, its text comes back as a new one, but
+ * only to the account that sent it.
  */
-function failHeldLandingSend(handoff: InitialChatHandoff): void {
+function handBack(handoff: InitialChatHandoff, ownAccount: boolean): void {
   const draftId = handoff.landing?.draftId ?? null;
   unmarkEpicCreatedThisSession(handoff.epicId);
   useEpicCanvasStore.getState().clearEpicTitlePending(handoff.epicId);
   if (handoff.chatId !== null) {
     useEpicCanvasStore.getState().clearChatTitlePending(handoff.chatId);
   }
-  useInitialChatHandoffStore
-    .getState()
-    .markFailed(scopeOf(handoff), CREATE_FAILED);
   const drafts = useLandingDraftStore.getState();
-  if (!drafts.drafts.some(({ id }) => id === draftId)) {
+  if (ownAccount && !drafts.drafts.some(({ id }) => id === draftId)) {
     const returned = drafts.createDraft(handoff.settings);
     useLandingDraftStore
       .getState()
@@ -372,11 +457,6 @@ function handoffIdentity(scope: InitialChatHandoffScope): string {
   return `${scope.userId ?? ""}\0${scope.epicId}`;
 }
 
-function currentHandoff(key: string): InitialChatHandoff | null {
-  const handoffs = useInitialChatHandoffStore.getState().handoffs;
-  return Object.hasOwn(handoffs, key) ? handoffs[key] : null;
-}
-
 function signedInUserId(): string | null {
   return useAuthStore.getState().profile?.userId ?? null;
 }
@@ -387,15 +467,12 @@ function webLocks(): LockManager | null {
 }
 
 /** Run `task` under `name`'s lock, or directly where there are no locks. */
-async function withLock(
+async function withLock<T>(
   name: string,
   signal: AbortSignal,
-  task: () => Promise<void>,
-): Promise<void> {
+  task: () => Promise<T>,
+): Promise<T> {
   const locks = webLocks();
-  if (locks === null) {
-    await task();
-    return;
-  }
-  await locks.request(name, { signal }, task);
+  if (locks === null) return task();
+  return locks.request(name, { signal }, task);
 }
