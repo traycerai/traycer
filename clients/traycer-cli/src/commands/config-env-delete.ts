@@ -1,10 +1,10 @@
-import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
 import type {
   CommandContext,
   CommandFn,
   CommandResult,
 } from "../runner/runner";
-import { deleteEnvOverride, getEnvOverride } from "../store/config-store";
+import { deleteEnvOverride } from "../store/config-store";
 import {
   deleteEnvironmentVariable,
   saveConfig,
@@ -42,17 +42,25 @@ export function buildConfigEnvDeleteCommand(
   return async (ctx): Promise<CommandResult> => {
     const removed = await saveConfig({
       inEnvironment: (target) => deleteEnvironmentVariable(target, args.key),
-      // A key the file does not have is not sent to a running host.
-      viaHost: async (signIn) =>
-        (await getEnvOverride(args.key)) === undefined
-          ? null
-          : ((
-              await writeConfigViaRunningHost(
-                "config.env.delete",
-                { key: args.key },
-                signIn,
-              )
-            )?.deleted ?? null),
+      viaHost: async (signIn) => {
+        try {
+          const answer = await writeConfigViaRunningHost(
+            "config.env.delete",
+            { key: args.key },
+            signIn,
+          );
+          return answer?.deleted ?? null;
+        } catch (error) {
+          if (
+            error instanceof CliError &&
+            error.code === CLI_ERROR_CODES.INVALID_ARGUMENT &&
+            error.message ===
+              `traycer: config env delete: no override for '${args.key}'`
+          )
+            return false;
+          throw error;
+        }
+      },
       toFile: () => deleteEnvOverride(args.key),
     });
     if (!removed) missingKey(args.key);
