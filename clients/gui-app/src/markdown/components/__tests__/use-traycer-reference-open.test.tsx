@@ -17,14 +17,16 @@ import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-reco
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 
-const testState = vi.hoisted(() => ({
+const testRefState = vi.hoisted<{ testRef: EpicNodeRef }>(() => ({
   testRef: {
     id: "spec-1",
     instanceId: "spec-instance-1",
     type: "spec",
     name: "Spec One",
     hostId: "host-1",
-  } satisfies EpicNodeRef,
+  },
+}));
+const testState = vi.hoisted(() => ({
   openTile: vi.fn(
     (
       _intent: TileOpenIntent,
@@ -58,7 +60,7 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
-  epicNodeRefForNodeId: () => testState.testRef,
+  epicNodeRefForNodeId: () => testRefState.testRef,
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -91,7 +93,7 @@ describe("useTraycerReferenceOpenHandler", () => {
   afterEach(() => {
     cleanup();
     __getOpenEpicRegistryForTests().disposeAll();
-    testState.testRef = {
+    testRefState.testRef = {
       id: "spec-1",
       instanceId: "spec-instance-1",
       type: "spec",
@@ -116,7 +118,7 @@ describe("useTraycerReferenceOpenHandler", () => {
     // resolver's call, not this hook's.
     expect(testState.openTile).toHaveBeenCalledWith(
       {
-        node: testState.testRef,
+        node: testRefState.testRef,
         target: { epicId: "epic-1" },
         gesture: "single",
         modifiers: { shift: false, alt: false, middle: false },
@@ -131,10 +133,10 @@ describe("useTraycerReferenceOpenHandler", () => {
     const activeTile =
       canvas.tilesByInstanceId[canvas.root.activeTabId ?? ""] ?? null;
     expect(activeTile).toMatchObject({
-      id: testState.testRef.id,
-      type: testState.testRef.type,
-      name: testState.testRef.name,
-      hostId: testState.testRef.hostId,
+      id: testRefState.testRef.id,
+      type: testRefState.testRef.type,
+      name: testRefState.testRef.name,
+      hostId: testRefState.testRef.hostId,
     } satisfies Partial<EpicNodeRef>);
   });
 
@@ -152,7 +154,7 @@ describe("useTraycerReferenceOpenHandler", () => {
 
   it("refuses a same-epic chat reference while its record is pending", () => {
     const chatId = "chat-pending-reference";
-    testState.testRef = makeOpenableNodeRef({
+    testRefState.testRef = makeOpenableNodeRef({
       id: chatId,
       instanceId: "pending-reference-instance",
       type: "chat",
@@ -211,7 +213,7 @@ describe("useTraycerReferenceOpenHandler", () => {
 function ReferenceButton(props: { readonly epicId: string }) {
   const { onOpen } = useTraycerReferenceOpenHandler({
     epicId: props.epicId,
-    nodeId: testState.testRef.id,
+    nodeId: testRefState.testRef.id,
     requiresNode: true,
   });
   const handleClick = useCallback(

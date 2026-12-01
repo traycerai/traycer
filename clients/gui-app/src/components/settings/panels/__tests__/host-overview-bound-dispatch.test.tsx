@@ -126,6 +126,11 @@ import {
   HostTransportFailureError,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  markMayHaveReachedHost,
+  markNeverSent,
+  mayHaveReachedHost,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import { hostQueryKeys } from "@/lib/query-keys";
 import type { BoundDispatchResponse } from "@/components/settings/panels/host-overview-rpc";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
@@ -2247,30 +2252,30 @@ describe("HostOverviewPanel — a manual activate open during the held gate spen
  * The error path of `host.update.install`, `host.update.activate` and
  * `host.update.continue`.
  *
- * A transport failure is not one class of outcome. The three verbs share one
- * mutation key and one settle, so each case is parameterized over the call.
+ * The three verbs share one mutation key and one settle, so each case is
+ * parameterized over the call. The latch, the `host.status` refresh and the
+ * toast follow `mayHaveReachedHost` on the error the mutation settled.
  *
- * - Unknown outcome (plain `HostTransportFailureError`, `fatalDetails: null`,
- *   what a response timeout raises): latch stays armed, `host.status` is
- *   re-read, watching info toast. Not "Couldn't start the update." and not
- *   the generic "No reply came back…" notice.
- * - Pre-send (`RetryableTransportError`, `replaySafetyFromKey: false`): latch
- *   released; "That didn't go through — the Traycer host never received it."
- * - Terminal verdict (plain `HostTransportFailureError`, non-null
- *   `fatalDetails`): latch released; today's reportable toast.
- * - Ordinary host error (not transport): latch released; "Couldn't start the
- *   update."
- * - `HostRequestAbortedError`: silent. `mayHaveDispatched: true` keeps the
- *   latch and re-reads `host.status`; `false` releases it. One call covers
- *   both.
+ * - The request may have reached the host: latch stays armed, `host.status`
+ *   is re-read, and the only toast is the watching info line. A plain
+ *   `HostTransportFailureError` with no verdict, a marked plain
+ *   `HostRpcError` (the session closed, or went fatal, with the request
+ *   pending — an unreadable answer is that same plain error), a keyed
+ *   `RetryableTransportError`, and an abort after the send.
+ * - The request did not reach the host: latch released, no refresh, and
+ *   today's toast. An unkeyed `RetryableTransportError`, a transport failure
+ *   carrying a verdict, an unmarked host error, an abort before the send,
+ *   which stays silent, and a session its caller closed before the request
+ *   left. That last one is the same class as an unattested drop, so today's
+ *   toast is still the "No reply came back…" notice, and not the watching line.
  *
  * THE BARRIER is the mutation cache. `onMutate` arms the latch before the
  * request goes out, so "still armed" is true until `onError` has run —
- * `status === "error"` is set after that. A toast is not the barrier: an
- * abort is silent, and the unknown-outcome path toasts info rather than
- * error.
+ * `status === "error"` is set after that. A toast is not the barrier: a
+ * pre-send abort is silent, and a request that may have reached the host
+ * toasts info rather than error.
  */
-describe("update dispatch onError — outcome class decides the latch and the toast", () => {
+describe("update dispatch onError — mayHaveReachedHost decides the latch and the toast", () => {
   const WATCHING_TOAST =
     "Couldn't confirm the update started on host-a. Watching for progress.";
   const UNKNOWN_OUTCOME_NOTICE =
@@ -2279,6 +2284,7 @@ describe("update dispatch onError — outcome class decides the latch and the to
     "That didn't go through — the Traycer host never received it.";
   const START_FAILED_TOAST = "Couldn't start the update.";
   const TERMINAL_VERDICT_TOAST = "Host access was revoked";
+  const SIGN_IN_AGAIN_TOAST = "Please sign in again.";
   const HOST_STATUS_KEY = hostQueryKeys.methodScope("host-a", "host.status");
 
   function latch(): number | null {
@@ -2322,7 +2328,9 @@ describe("update dispatch onError — outcome class decides the latch and the to
 
   type UpdateCall = {
     readonly method:
-      "host.update.install" | "host.update.activate" | "host.update.continue";
+      | "host.update.install"
+      | "host.update.activate"
+      | "host.update.continue";
     readonly negotiated: readonly string[];
     readonly hostVersion: string;
     readonly installation: HostGetInstallationInfoResponseV11 | undefined;
@@ -2470,6 +2478,86 @@ describe("update dispatch onError — outcome class decides the latch and the to
     });
   }
 
+  /** Caller `close()` with the request pending. Marked; `fatalDetails` null. */
+  function sessionClosedPending(method: string): HostRpcError {
+    const error = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "Remote session closed",
+      requestId: "session-close",
+      method,
+      fatalDetails: null,
+    });
+    markMayHaveReachedHost(error);
+    return error;
+  }
+
+  /**
+   * Session went fatal with the request pending. `code` is the fatal's own
+   * `UNAUTHORIZED`, so a failure toast would be the sign-in line.
+   */
+  function sessionFatalPending(method: string): HostRpcError {
+    const error = new HostRpcError({
+      code: "UNAUTHORIZED",
+      message: TERMINAL_VERDICT_TOAST,
+      requestId: "session-fatal",
+      method,
+      fatalDetails: {
+        code: "UNAUTHORIZED",
+        reason: TERMINAL_VERDICT_TOAST,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+    });
+    markMayHaveReachedHost(error);
+    return error;
+  }
+
+  /** A keyed request dropped after it was sent. */
+  function keyedSentError(method: string): RetryableTransportError {
+    return new RetryableTransportError({
+      code: "RPC_ERROR",
+      message: "Remote session dropped before the response arrived",
+      requestId: "req-1",
+      method,
+      fatalDetails: null,
+      replaySafetyFromKey: true,
+    });
+  }
+
+  function dispatchedAbort(method: string): HostRequestAbortedError {
+    return new HostRequestAbortedError({
+      message: "authority replaced after send",
+      requestId: "req-abort-dispatched",
+      method,
+      mayHaveDispatched: true,
+    });
+  }
+
+  /**
+   * Caller `close()` before the request left. Same class and fields as an
+   * unattested drop; the never-sent mark is what says it did not leave.
+   */
+  function closedBeforeSend(method: string): HostTransportFailureError {
+    const error = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "Remote session is closed",
+      requestId: "req-1",
+      method,
+      fatalDetails: null,
+    });
+    markNeverSent(error);
+    return error;
+  }
+
+  function preSendAbort(method: string): HostRequestAbortedError {
+    return new HostRequestAbortedError({
+      message: "authority replaced before send",
+      requestId: "req-abort-presend",
+      method,
+      mayHaveDispatched: false,
+    });
+  }
+
   function raisedToastMessages(): readonly string[] {
     const from = (calls: readonly unknown[][]): string[] =>
       calls
@@ -2587,11 +2675,14 @@ describe("update dispatch onError — outcome class decides the latch and the to
   function expectDeliveredClass(settled: unknown, thrown: HostRpcError): void {
     // The mock restamps `HostTransportFailureError` / `RetryableTransportError`
     // / `HostRpcError` into a new instance of the same class (fields kept).
-    // `HostRequestAbortedError` is thrown unchanged. Wrapping as a plain
-    // `HostRpcError` would drop the class the settle branches on.
+    // The reached-host mark is copied onto it. A cause that reads as not
+    // reached only because of the never-sent mark is marked never-sent again,
+    // since the new object would otherwise read as an unattested drop.
+    // `HostRequestAbortedError` is thrown unchanged.
     expect(settled).toBeInstanceOf(thrown.constructor);
     if (settled instanceof HostRpcError) {
       expect(settled.code).toBe(thrown.code);
+      expect(settled.message).toBe(thrown.message);
       expect(settled.fatalDetails).toEqual(thrown.fatalDetails);
     }
     if (thrown instanceof RetryableTransportError) {
@@ -2606,28 +2697,50 @@ describe("update dispatch onError — outcome class decides the latch and the to
     }
   }
 
+  async function expectUnknownDispatch(call: UpdateCall, thrown: HostRpcError) {
+    const result = await dispatchAndSettle(call, thrown);
+    expectDeliveredClass(result.settledError, thrown);
+    // The settled error, after the mock's restamp, still reads as reached.
+    expect(mayHaveReachedHost(result.settledError)).toBe(true);
+    expect(latch()).not.toBeNull();
+    expect(toast.info).toHaveBeenCalledWith(WATCHING_TOAST);
+    expect(raisedToastMessages()).not.toContain(START_FAILED_TOAST);
+    expect(raisedToastMessages()).not.toContain(UNKNOWN_OUTCOME_NOTICE);
+    expect(raisedToastMessages()).not.toContain(TERMINAL_VERDICT_TOAST);
+    expect(raisedToastMessages()).not.toContain(SIGN_IN_AGAIN_TOAST);
+    expect(raisedToastMessages()).not.toContain(PRE_SEND_TOAST);
+    expect(vi.mocked(reportableErrorToast).mock.calls).toEqual([]);
+    expect(vi.mocked(toast.error).mock.calls).toEqual([]);
+    expect(result.hostStatusInvalidatedAfterDispatch).toBe(true);
+    await waitFor(() => {
+      expect(result.statusCalls()).toBeGreaterThan(
+        result.statusCallsBeforeDispatch,
+      );
+    });
+  }
+
   for (const call of UPDATE_CALLS) {
     it(`${call.method} — unknown outcome: watching toast, latch armed, host.status re-read`, async () => {
-      const thrown = unknownOutcomeError(call.method);
-      const result = await dispatchAndSettle(call, thrown);
-      expectDeliveredClass(result.settledError, thrown);
-      expect(latch()).not.toBeNull();
-      expect(toast.info).toHaveBeenCalledWith(WATCHING_TOAST);
-      expect(raisedToastMessages()).not.toContain(START_FAILED_TOAST);
-      expect(raisedToastMessages()).not.toContain(UNKNOWN_OUTCOME_NOTICE);
-      expect(vi.mocked(reportableErrorToast).mock.calls).toEqual([]);
-      expect(result.hostStatusInvalidatedAfterDispatch).toBe(true);
-      await waitFor(() => {
-        expect(result.statusCalls()).toBeGreaterThan(
-          result.statusCallsBeforeDispatch,
-        );
-      });
+      await expectUnknownDispatch(call, unknownOutcomeError(call.method));
+    });
+
+    it(`${call.method} — session closed with the request pending: watching toast, latch armed, host.status re-read`, async () => {
+      await expectUnknownDispatch(call, sessionClosedPending(call.method));
+    });
+
+    it(`${call.method} — session fatal with the request pending: watching toast, latch armed, host.status re-read`, async () => {
+      await expectUnknownDispatch(call, sessionFatalPending(call.method));
+    });
+
+    it(`${call.method} — keyed retry after send: watching toast, latch armed, host.status re-read`, async () => {
+      await expectUnknownDispatch(call, keyedSentError(call.method));
     });
 
     it(`${call.method} — pre-send RetryableTransportError: latch released, never-received toast`, async () => {
       const thrown = preSendError(call.method);
       const result = await dispatchAndSettle(call, thrown);
       expectDeliveredClass(result.settledError, thrown);
+      expect(mayHaveReachedHost(result.settledError)).toBe(false);
       expect(latch()).toBeNull();
       expect(toast).toHaveBeenCalledWith(PRE_SEND_TOAST, {
         id: "host-transport-notice",
@@ -2641,6 +2754,7 @@ describe("update dispatch onError — outcome class decides the latch and the to
       const thrown = terminalVerdictError(call.method);
       const result = await dispatchAndSettle(call, thrown);
       expectDeliveredClass(result.settledError, thrown);
+      expect(mayHaveReachedHost(result.settledError)).toBe(false);
       expect(latch()).toBeNull();
       expect(vi.mocked(reportableErrorToast).mock.calls[0]?.[0]).toBe(
         TERMINAL_VERDICT_TOAST,
@@ -2654,6 +2768,7 @@ describe("update dispatch onError — outcome class decides the latch and the to
       const thrown = ordinaryHostError(call.method);
       const result = await dispatchAndSettle(call, thrown);
       expectDeliveredClass(result.settledError, thrown);
+      expect(mayHaveReachedHost(result.settledError)).toBe(false);
       expect(result.settledError).not.toBeInstanceOf(HostTransportFailureError);
       expect(latch()).toBeNull();
       const expected =
@@ -2664,46 +2779,36 @@ describe("update dispatch onError — outcome class decides the latch and the to
       expect(raisedToastMessages()).not.toContain(WATCHING_TOAST);
       expect(result.hostStatusInvalidatedAfterDispatch).toBe(false);
     });
+
+    it(`${call.method} — dispatched abort: watching toast, latch armed, host.status re-read`, async () => {
+      await expectUnknownDispatch(call, dispatchedAbort(call.method));
+    });
+
+    it(`${call.method} — session closed before the request left: latch released, no refresh, no-reply notice`, async () => {
+      const thrown = closedBeforeSend(call.method);
+      const result = await dispatchAndSettle(call, thrown);
+      expectDeliveredClass(result.settledError, thrown);
+      expect(mayHaveReachedHost(result.settledError)).toBe(false);
+      expect(latch()).toBeNull();
+      expect(toast).toHaveBeenCalledWith(UNKNOWN_OUTCOME_NOTICE, {
+        id: "host-transport-notice-unknown",
+        description: undefined,
+      });
+      expect(raisedToastMessages()).not.toContain(WATCHING_TOAST);
+      expect(result.hostStatusInvalidatedAfterDispatch).toBe(false);
+      expect(result.statusCalls()).toBe(result.statusCallsBeforeDispatch);
+    });
+
+    it(`${call.method} — pre-send abort: latch released, no refresh, silent`, async () => {
+      const thrown = preSendAbort(call.method);
+      const result = await dispatchAndSettle(call, thrown);
+      expectDeliveredClass(result.settledError, thrown);
+      expect(mayHaveReachedHost(result.settledError)).toBe(false);
+      expect(latch()).toBeNull();
+      expect(result.hostStatusInvalidatedAfterDispatch).toBe(false);
+      expect(raisedToastMessages()).toEqual([]);
+    });
   }
-
-  it("host.update.install — dispatched abort keeps the latch, re-reads host.status and stays silent; pre-send abort releases it", async () => {
-    const install = UPDATE_CALLS[0];
-    const dispatched = new HostRequestAbortedError({
-      message: "authority replaced after send",
-      requestId: "req-abort-dispatched",
-      method: install.method,
-      mayHaveDispatched: true,
-    });
-    const dispatchedResult = await dispatchAndSettle(install, dispatched);
-    expectDeliveredClass(dispatchedResult.settledError, dispatched);
-    expect(latch()).not.toBeNull();
-    expect(dispatchedResult.hostStatusInvalidatedAfterDispatch).toBe(true);
-    await waitFor(() => {
-      expect(dispatchedResult.statusCalls()).toBeGreaterThan(
-        dispatchedResult.statusCallsBeforeDispatch,
-      );
-    });
-    expect(raisedToastMessages()).toEqual([]);
-
-    cleanup();
-    resetHostServiceWriteLatchesForTest();
-    resetNegotiatedManifests();
-    scopeOverrides.current = {};
-    hostBindingMock.current = null;
-    vi.clearAllMocks();
-
-    const preSend = new HostRequestAbortedError({
-      message: "authority replaced before send",
-      requestId: "req-abort-presend",
-      method: install.method,
-      mayHaveDispatched: false,
-    });
-    const preSendResult = await dispatchAndSettle(install, preSend);
-    expectDeliveredClass(preSendResult.settledError, preSend);
-    expect(latch()).toBeNull();
-    expect(preSendResult.hostStatusInvalidatedAfterDispatch).toBe(false);
-    expect(raisedToastMessages()).toEqual([]);
-  });
 });
 
 /**

@@ -57,6 +57,7 @@ import {
   HostRpcError,
   HostTransportFailureError,
   markMayHaveReachedHost,
+  markNeverSent,
   markTargetAnswer,
   negotiatedVersionMeetsRequirement,
   selectUnaryPeerVersion,
@@ -2105,14 +2106,19 @@ export class RemoteSession<
       method,
       fatalDetails: this.isClosed() ? this.terminalFatalDetails : null,
     };
-    return this.isClosed()
-      ? new HostTransportFailureError(notReady)
-      : new RetryableTransportError({
-          ...notReady,
-          // "Not ready" is decided before anything is enqueued, so this
-          // retryability is the no-dispatch guarantee, not a key.
-          replaySafetyFromKey: false,
-        });
+    if (!this.isClosed()) {
+      return new RetryableTransportError({
+        ...notReady,
+        // "Not ready" is decided before anything is enqueued, so this
+        // retryability is the no-dispatch guarantee, not a key.
+        replaySafetyFromKey: false,
+      });
+    }
+    const closed = new HostTransportFailureError(notReady);
+    // Closed by its caller it carries no verdict, so only the mark tells it
+    // from a post-send drop.
+    markNeverSent(closed);
+    return closed;
   }
 
   /**

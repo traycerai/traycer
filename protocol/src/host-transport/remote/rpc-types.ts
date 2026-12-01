@@ -427,25 +427,37 @@ export function markMayHaveReachedHost(error: HostRpcError): void {
 }
 
 /**
+ * Failures of an attempt that ended before any frame of it was written, for
+ * the failure shape whose class and fields an unattested post-send drop also
+ * has. Keyed by identity, like `reachedHostFailures`.
+ */
+const neverSentFailures = new WeakSet<HostRpcError>();
+
+/**
+ * Records that the attempt `error` ended wrote nothing. It speaks for that
+ * attempt alone: a layer that ends an episode whose earlier attempt was sent
+ * hands on an error without the mark.
+ */
+export function markNeverSent(error: HostRpcError): void {
+  neverSentFailures.add(error);
+}
+
+/**
  * Whether the request this failure ended may have reached the host, so the
  * host may have run it: a caller reporting the outcome of a non-idempotent
  * request must not say it was not done.
  *
  * True for a failure marked by {@link markMayHaveReachedHost}, an abort after
  * dispatch, a keyed request dropped after it was sent, and a transport failure
- * the host did not attest (the ambiguous post-send drop, and every retry
- * episode whose earlier attempt was sent).
- *
- * It leans true wherever the transport cannot attest either way, and that
- * includes some requests that provably never left: a `sendUnary` on a session
- * already closed by its caller, or one closed while the call awaited
- * readiness, fails with a `HostTransportFailureError` without `fatalDetails`
- * before anything is enqueued, and reads true.
+ * nothing attested (the ambiguous post-send drop, and every retry episode
+ * whose earlier attempt was sent). It leans true wherever the transport cannot
+ * attest either way.
  *
  * False means one of two things, and the second is not "did not run": the
  * transport attests the request never reached the host (a pre-send abort, an
  * unkeyed retryable failure, a failure the host attested, a refusal from
- * {@link transportFailureBeforeSend}), or the host answered with its own
+ * {@link transportFailureBeforeSend}, a failure marked by
+ * {@link markNeverSent}), or the host answered with its own
  * error envelope. A host error can follow the method's run (a partial
  * failure, a result rejected after the resolver completed, a response too
  * large to send), and whether one did is the method's contract, judged by
@@ -455,6 +467,7 @@ export function markMayHaveReachedHost(error: HostRpcError): void {
 export function mayHaveReachedHost(error: unknown): boolean {
   if (!(error instanceof HostRpcError)) return false;
   if (reachedHostFailures.has(error)) return true;
+  if (neverSentFailures.has(error)) return false;
   if (error instanceof HostRequestAbortedError) return error.mayHaveDispatched;
   if (error instanceof RetryableTransportError) {
     return error.replaySafetyFromKey;

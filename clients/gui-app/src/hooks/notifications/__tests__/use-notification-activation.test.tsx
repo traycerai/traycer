@@ -25,6 +25,8 @@ type CapturedNavigate = {
     readonly focusedAt: number;
     readonly focusArtifactId: string | undefined;
     readonly focusThreadId: string | undefined;
+    readonly focusPaneId: string | undefined;
+    readonly focusTileInstanceId: string | undefined;
     readonly migrationSource: string | undefined;
   };
 };

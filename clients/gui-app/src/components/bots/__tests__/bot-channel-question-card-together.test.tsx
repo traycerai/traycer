@@ -43,6 +43,10 @@ import {
   HostRpcError,
   HostTransportFailureError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  markNeverSent,
+  mayHaveReachedHost,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -485,6 +489,19 @@ function hostRefusal(
     method: "bot.conversation.send",
     fatalDetails: null,
   });
+}
+
+/** The session was closed by its caller before this send's frame was written. */
+function closedBeforeSend(): HostTransportFailureError {
+  const error = new HostTransportFailureError({
+    code: "RPC_ERROR",
+    message: "Remote session is closed",
+    requestId: "request-closed",
+    method: "bot.conversation.send",
+    fatalDetails: null,
+  });
+  markNeverSent(error);
+  return error;
 }
 
 /** The connection dropped after the request was handed to it: the host may have run it. */
@@ -1438,6 +1455,54 @@ describe("<BotChannelView tiles={null} /> a card's set the host refused as alrea
       "Release Bot settled it first. Your answer is in your message box, not sent.",
     );
     expect(screen.queryByTestId("bot-channel-composer-send-failed")).toBeNull();
+  });
+});
+
+describe("<BotChannelView tiles={null} /> a card's answers whose send ended before it left", () => {
+  it("gives the answers back to edit with nothing kept as sent, sends nothing again, and a second Submit sends exactly one more", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    outcome = failing(closedBeforeSend());
+    session(CHANNEL_ID, [questionRow([deploy(null), hold(null)])]);
+    mountOnTabHost();
+    const card = channelCard();
+    await user.click(choice(cardQuestion(card, DEPLOY), "After the train"));
+    await user.type(
+      answerField(cardQuestion(card, HOLD)),
+      "Hold the migration",
+    );
+    await user.click(submitButton(card));
+    await settleRequests();
+
+    expect(sent).toHaveLength(1);
+    const settled = channelQueryClient
+      .getMutationCache()
+      .getAll()
+      .find((mutation) => mutation.state.status === "error");
+    expect(mayHaveReachedHost(settled?.state.error)).toBe(false);
+    const answers = useBotDraftsStore.getState().answers[BOT_ID];
+    expect(answers?.[answerDraftKey(QUESTION_ID, 0)]).toMatchObject({
+      sent: null,
+      unsureSince: null,
+    });
+    expect(answers?.[answerDraftKey(QUESTION_ID, 1)]).toMatchObject({
+      sent: null,
+      unsureSince: null,
+    });
+    expect(within(card).queryByTestId("question-card-sending")).toBeNull();
+    expect(
+      choice(cardQuestion(card, DEPLOY), "After the train").getAttribute(
+        "aria-pressed",
+      ),
+    ).toBe("true");
+    expect(answerField(cardQuestion(card, HOLD)).value).toBe(
+      "Hold the migration",
+    );
+    expect(answerField(cardQuestion(card, HOLD)).disabled).toBe(false);
+    expect(submitButton(card).disabled).toBe(false);
+
+    await user.click(submitButton(card));
+    await settleRequests();
+    expect(sent).toHaveLength(2);
   });
 });
 

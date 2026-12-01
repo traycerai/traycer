@@ -5,6 +5,7 @@ import {
   HostRpcError,
   HostTransportFailureError,
   RetryableTransportError,
+  mayHaveReachedHost,
   type HostRequestAuthority,
   type HostRequestOptions,
   type IHostMessenger,
@@ -294,7 +295,17 @@ export function withEpisodeDispatch(
     cause instanceof HostTransportFailureError &&
     cause.fatalDetails === null
   ) {
-    return cause;
+    if (mayHaveReachedHost(cause)) return cause;
+    // This attempt was never sent; the earlier one was. A copy drops the mark
+    // that says the former.
+    return new HostTransportFailureError({
+      code: cause.code,
+      message: cause.message,
+      requestId: cause.requestId,
+      method: cause.method,
+      fatalDetails: null,
+      doorRefusal: cause.doorRefusal,
+    });
   }
   return new RetryEpisodeOutcomeUnknownError(cause);
 }
