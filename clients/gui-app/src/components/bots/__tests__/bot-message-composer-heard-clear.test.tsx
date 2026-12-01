@@ -139,6 +139,15 @@ async function openBox(render: (owner: Owner) => ReactNode) {
     failureShown: () =>
       rtl.screen.queryByTestId("bot-channel-composer-send-failed") !== null,
     drafts: useBotDraftsStore,
+    /** An image the person picks, as the platform picker hands it to `input`. */
+    pick: (input: Element) => {
+      const bytes = Uint8Array.from(atob(IMAGE_B64), (char) =>
+        char.charCodeAt(0),
+      );
+      const image = new File([bytes], "picked.png", { type: "image/png" });
+      rtl.fireEvent.change(input, { target: { files: [image] } });
+      return rtl.act(() => vi.advanceTimersByTimeAsync(1_000));
+    },
     clearInAnotherWindow: () =>
       rtl.act(async () => {
         await clearing.service.clear({ requestId: "clear" });
@@ -336,4 +345,59 @@ it("lands no card answers moved, before another window's Clear, toward a box wit
   expect(box.text()).toBe("");
   expect(box.kept()).toBeUndefined();
   expect(box.drafts.getState().answers[BOT_ID]).toBeUndefined();
+});
+
+it("lands nothing the box's Attach picker opened before its window heard another window's Clear, and a picker opened after it still lands", async () => {
+  const box = await openBox(({ OwnerBoxTakingImages }) => (
+    <OwnerBoxTakingImages initial={CHANNEL} />
+  ));
+  const attach = box.rtl.screen.getByTestId("bot-channel-composer-attach");
+  const input = document.querySelector('input[type="file"]');
+  if (input === null) throw new Error("the box has no picker input");
+  box.rtl.fireEvent.click(attach);
+
+  await box.clearInAnotherWindow();
+  await box.pick(input);
+
+  expect(box.document()).not.toContain("imageAttachment");
+  expect(box.kept()).toBeUndefined();
+  box.rtl.fireEvent.click(attach);
+  await box.pick(input);
+  expect(box.document()).toContain("imageAttachment");
+});
+
+it("holds nothing a reading box's picker opened before its window heard another window's Clear, and a picker opened after it still lands", async () => {
+  const box = await openBox(({ OwnerBoxTakingImages }) => (
+    <OwnerBoxTakingImages initial={CHANNEL} />
+  ));
+  const { useKeptBoxDraft } = await import("@/hooks/bots/use-kept-box-draft");
+  const { useHeldDropPicker } = await import("@/components/bots/bot-box-drops");
+  // The channel's slot as `BotChannelView` draws it: the picker its reading
+  // view opens, kept beside the box so a pick outlives the read.
+  function SlotPicker(): ReactNode {
+    const picker = useHeldDropPicker(useKeptBoxDraft(BOT_ID, CHANNEL).hold);
+    return (
+      <>
+        <button type="button" data-testid="slot-attach" onClick={picker.open}>
+          Attach
+        </button>
+        <span data-testid="slot-picker">{picker.input}</span>
+      </>
+    );
+  }
+  box.rtl.render(<SlotPicker />);
+  const input = box.rtl.screen
+    .getByTestId("slot-picker")
+    .querySelector('input[type="file"]');
+  if (input === null) throw new Error("the slot has no picker input");
+  box.rtl.fireEvent.click(box.rtl.screen.getByTestId("slot-attach"));
+
+  await box.clearInAnotherWindow();
+  await box.pick(input);
+
+  expect(box.document()).not.toContain("imageAttachment");
+  expect(box.drafts.getState().boxDrops[BOT_ID]?.[CHANNEL]).toBeUndefined();
+  box.rtl.fireEvent.click(box.rtl.screen.getByTestId("slot-attach"));
+  await box.pick(input);
+  expect(box.document()).toContain("imageAttachment");
 });
