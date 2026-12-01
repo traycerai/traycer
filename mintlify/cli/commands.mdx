@@ -264,7 +264,7 @@ Provider credentials are not set here. Configure them in [Settings › Providers
 
 ## Provider Profile Commands
 
-A profile is an account a provider runs under. The provider's own CLI login is the Terminal account, which these commands call `ambient`. [Managed profiles](/settings/providers#managed-profiles) are extra accounts next to it, available for Claude Code, Codex, Grok, and Antigravity. These commands change the same profiles as **Profiles & Limits** in [Settings › Providers](/settings/providers), on the host running on this machine.
+A profile is an account a provider runs under. The provider's own CLI login is the Terminal account, which these commands call `ambient`. [Managed profiles](/settings/providers#managed-profiles) are extra accounts next to it, available for Claude Code, Codex, Grok, and Antigravity. These commands change the same profiles as [Settings › Providers](/settings/providers), on the host running on this machine.
 
 | Command | Purpose |
 | --- | --- |
@@ -321,11 +321,11 @@ These commands need [agent context](#agent-context).
 
 | Command | Purpose |
 | --- | --- |
-| `traycer task create --message <text> --harness <id> --model <id>` | Start a Task on this machine and send its first message. The first agent starts working at once and uses your provider plan. Prints the Task id and the first agent's id. See [Task Create Options](#task-create-options). |
+| `traycer task create --message <text> --harness <id> --model <id>` | Start a Task and send its first message. Prints the Task id and the first agent's id. See [Task Create Options](#task-create-options). |
 
-`task create` runs as the person signed in with `traycer login`, on this machine's host, so the host must be running (`traycer host ensure`). The Task is yours and appears in your Task list like one you started in the app. It needs no [agent context](#agent-context) and is refused inside an agent session.
+`task create` runs as the person signed in with `traycer login`. The default is a personal Task on this machine's running host (`traycer host ensure`). If you select a team computer or sandbox with `--host`, or create a team sandbox with `--sandbox --team`, the Task belongs to that team and its first message is billed to the team. Run this command from your own shell outside an [agent session](#agent-context).
 
-Exit code 0 means the Task and its first agent exist and the host accepted the message, not that the first turn has started. With `--json`, the result is `{ "taskId", "agentId", "alreadyCreated" }`.
+Exit code 0 means the Task and its first agent exist and the host accepted the message. With `--json`, the result includes `taskId`, `agentId`, and `alreadyCreated`. For a sandbox selected with `--host` or created with `--sandbox`, the result includes `sandboxName` when a name is available.
 
 ### Task Create Options
 
@@ -334,15 +334,18 @@ Exit code 0 means the Task and its first agent exist and the host accepted the m
 | `--message <text>` | The first agent's first message. Required. |
 | `--harness <id>` | Coding agent for the first agent. `traycer agent list-harnesses` lists the ids. Required. |
 | `--model <id>` | Model. `traycer agent list-harness-models <harness>` lists them. Required. |
+| `--host <name-or-id>` | Run on an existing computer or sandbox. Use its ID if more than one has the same name. A resting sandbox wakes before the Task starts. |
+| `--sandbox` | Run on a new sandbox at your saved default size. The command prints the size and hourly price before creating it. Choose either `--sandbox` or `--host`. |
+| `--team <slug>` | Use with `--sandbox` to create the sandbox for your team. The team pays for the sandbox. |
 | `--title <title>` | Task title. Without it, one is generated. |
-| `--workspace <path>` | Absolute path of a folder on this machine the Task works in. Repeatable. Without it, the first agent has no folder. |
+| `--workspace <path>` | Absolute path of a folder on the computer or sandbox running the Task. Repeatable. Without it, the first agent has no folder. |
 | `--repo <owner/repo>` | A repository the Task is about. Repeatable. |
 | `--reasoning-effort <effort>` | Reasoning effort, for models that support it. |
 | `--permission-mode <mode>` | `supervised`, `auto_accept_edits`, `auto`, or `full_access`. The default is `full_access`. With `supervised`, the first turn waits for an approval nobody may be there to give. |
 | `--profile <profile>` | Account: `ambient` for the coding agent's own CLI sign-in (the default), or a profile id from `traycer profile list`. |
 | `--idempotency-key <key>` | Start at most one Task for this key within 24 hours. A rerun with the same key and options prints the first run's ids with `alreadyCreated: true`; the same key with different options is refused. Build the key from the schedule slot, such as `nightly-$(date +%F)`. |
 
-If a run with a key sends the request and cannot tell whether the Task was created, it exits non-zero naming the Task id and the key's record file, and later runs with that key refuse instead of starting a second Task. A sign-in that expires while the request is in flight is one such case: the run does not refresh it and send again. A sign-in that had already expired when the run started is refreshed, and the run creates as usual. Check your Task list, then delete that file to use the key again.
+If a keyed run cannot confirm whether the Task was created, check your Task list for the reported Task id before retrying. For a run that purchased a sandbox, follow the command's recovery instructions to reuse that sandbox. For other keyed runs, delete the reported record file only after confirming the Task was never created.
 
 A run that finds a run with the same key still creating its Task waits for it, and exits `75` having created nothing if that run takes too long. Run it again to read that run's result.
 
@@ -372,7 +375,7 @@ Agent commands are for agents that Traycer launches. They read the Task and the 
 | `traycer agent list-harnesses` | List the coding agents enabled on this host, with the ids `--harness` accepts. |
 | `traycer agent list-harness-models <harness>` | List a coding agent's models and their options. |
 | `traycer agent list-profiles <harness>` | List the accounts available for a coding agent, with their cached usage status. |
-| `traycer agent profile-rate-limits <harness> --profile <profile>` | Read current usage limits for one account. |
+| `traycer agent profile-rate-limits <harness> --profile <profile>` | Read current usage limits for an account on a supported provider. |
 
 `agent stop` and `agent archive` need the full agent id. `agent fork` accepts an unambiguous id prefix.
 

@@ -18,6 +18,7 @@ import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-s
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import type { Attachment } from "@/lib/composer/types";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 /**
  * `/btw` interception inside `useChatComposerSubmit`, modeled on
@@ -70,6 +71,7 @@ function mountSubmit(args: {
   return renderHook(() =>
     useChatComposerSubmit({
       taskId: args.taskId,
+      draftAddress: epic1Chat(args.taskId),
       editorRef: args.editorRef,
       pickerStore,
       toolbarStore,

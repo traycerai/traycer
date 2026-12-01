@@ -19,8 +19,21 @@ import {
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  created,
+  deferredCreateHarness,
+  SANDBOX_ID,
+} from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
 
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
 import type { ComposerHostNoticeState } from "@/components/home/composer/composer-host-notice";
@@ -1970,6 +1983,81 @@ describe("new-conversation modal host while a staged sandbox boots", () => {
     if (overlay === null) throw new Error("expected the dialog overlay");
     await clickAt(overlay);
     expect(useNewConversationModalOpenStore.getState().request).toBeNull();
+  });
+
+  it("returns the staged shape with a fresh key when an overlay click dismisses its request", async () => {
+    renderHost();
+    setOpen(true, null);
+    const pending = deferredCreateHarness(Date.now(), "awake");
+    const settingsRequested = Promise.withResolvers<void>();
+    const settingsAnswer = Promise.withResolvers<"unsupported">();
+    const stop = vi.spyOn(pending.auth, "runSandboxVerb").mockResolvedValue({
+      kind: "ok",
+      settled: false,
+      state: "stopped",
+    });
+    act(() => {
+      const store = useStagedSandboxStore.getState();
+      store.stage(SURFACE, NEW_SANDBOX);
+      store.report(SURFACE, { ownerId: "tab-1" });
+    });
+    const { runStagedSandbox: runActual } = await vi.importActual<
+      typeof import("@/lib/sandboxes/staged-sandbox-run")
+    >("@/lib/sandboxes/staged-sandbox-run");
+    const deps = {
+      ...pending.deps,
+      readSettings: () => {
+        settingsRequested.resolve();
+        return settingsAnswer.promise;
+      },
+    };
+    const running = runActual(
+      SURFACE,
+      false,
+      { taskId: null, resume: false },
+      deps,
+    );
+    await pending.createDispatched;
+    pending.resolveCreate(created);
+    await settingsRequested.promise;
+    expect(readStagedSandbox(SURFACE)?.createdSandboxId).toBe(SANDBOX_ID);
+    onTestFinished(() => settingsAnswer.resolve("unsupported"));
+    const retainedTarget = readStagedSandbox(SURFACE)?.target;
+    if (retainedTarget === undefined)
+      throw new Error("expected the running stage");
+    const overlay = document.querySelector('[data-slot="dialog-overlay"]');
+    if (overlay === null) throw new Error("expected the dialog overlay");
+
+    const flushTimers = () =>
+      act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    await flushTimers();
+    fireEvent.pointerDown(overlay, {
+      pointerType: "mouse",
+      button: 0,
+      bubbles: true,
+    });
+    fireEvent.click(overlay, { bubbles: true });
+    await flushTimers();
+
+    await vi.waitFor(() => {
+      expect(stop).toHaveBeenCalledExactlyOnceWith(
+        SANDBOX_ID,
+        "stop",
+        null,
+        expect.any(Number),
+      );
+    });
+    settingsAnswer.resolve("unsupported");
+    await running;
+
+    expect(useNewConversationModalOpenStore.getState().request).toBeNull();
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.returnedSandbox,
+    ).toMatchObject({ target: retainedTarget, clientRequestId: null });
   });
 
   it("holds a request filed while the Start is handed off, and keeps it open after the launch", () => {

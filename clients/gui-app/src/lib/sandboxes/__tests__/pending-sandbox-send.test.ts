@@ -63,6 +63,8 @@ import {
   pendingSend,
   providerRow,
 } from "./pending-send-fixtures";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 const SURFACE = "landing:window-1";
 
@@ -1000,7 +1002,7 @@ describe("returnPendingSandboxSend", () => {
         landing: useLandingDraftStore.getState().drafts,
         composer: {},
         newChat: {},
-        openChatIds: new Set(),
+        openChatDraftKeys: new Set(),
         liveSessionHostIds: new Set(),
       });
       expect(rows).toEqual(
@@ -1063,7 +1065,9 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
     // Sibling suites leave a replacement draft in the modal store: this one
     // asserts the return touches none, so it starts from a clean one.
     useNewConversationModalStore.getState().resetForTests();
-    useComposerDraftStore.getState().replaceDraft(CHAT_ID, EMPTY_DOC, null);
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(epic1Chat(CHAT_ID), EMPTY_DOC, null);
     Object.defineProperty(navigator, "locks", {
       configurable: true,
       value: {
@@ -1092,9 +1096,10 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
     const returned = await returnPendingSandboxMessage("send-1", false, true);
 
     expect(returned).toMatchObject({ kind: "chat", chatId: CHAT_ID });
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
-      MESSAGE_CONTENT,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(CHAT_ID))]
+        ?.content,
+    ).toEqual(MESSAGE_CONTENT);
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
     expect(
@@ -1113,15 +1118,18 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
         },
       ],
     };
-    useComposerDraftStore.getState().replaceDraft(CHAT_ID, newer, null);
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(epic1Chat(CHAT_ID), newer, null);
     const release = await ownedMessageSend();
 
     const returned = await returnPendingSandboxMessage("send-1", false, true);
 
     expect(returned.kind).toBe("landing-draft");
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
-      newer,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(CHAT_ID))]
+        ?.content,
+    ).toEqual(newer);
     const saved = useLandingDraftStore.getState().drafts;
     expect(saved).toHaveLength(1);
     expect(saved[0]).toMatchObject({
@@ -1147,7 +1155,7 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
 
     beforeEach(() => {
       useComposerDraftStore.getState().replaceDraft(
-        CHAT_ID,
+        epic1Chat(CHAT_ID),
         {
           type: "doc",
           content: [

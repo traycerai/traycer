@@ -27,6 +27,8 @@ import {
   drainImages,
   installIdbWorking,
 } from "./browser-annotation-idb-fixtures";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 const imageStoreMocks = vi.hoisted(() => ({
   sessionImageBytes: vi.fn<(hash: string) => Uint8Array | null>(() => null),
@@ -120,6 +122,7 @@ function mountSubmit(args: {
   return renderHook(() =>
     useChatComposerSubmit({
       taskId: args.taskId,
+      draftAddress: epic1Chat(args.taskId),
       editorRef: { current: args.editor },
       pickerStore: createComposerPickerStore(),
       toolbarStore,
@@ -173,13 +176,14 @@ describe("browser annotation attach to send", () => {
     });
 
     const attached = await attachBrowserAnnotation({
-      chatId: CHAT_ID,
+      address: epic1Chat(CHAT_ID),
       payload: stub.payload,
       png: stub.png,
     });
     expect(attached.status).toBe("attached");
 
-    const draft = useComposerDraftStore.getState().drafts[CHAT_ID];
+    const draft =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(CHAT_ID))];
     expect(draft).toBeDefined();
     if (draft === undefined) {
       throw new Error(`missing draft ${CHAT_ID}`);

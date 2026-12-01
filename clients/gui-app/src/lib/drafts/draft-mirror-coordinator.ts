@@ -48,6 +48,7 @@ import {
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 
 import { interviewDraftBindingKey } from "./draft-ids";
+import { chatDraftKey, type ChatDraftAddress } from "./chat-draft-address";
 import { EMPTY_LANDING_DRAFT_CONTENT } from "@/stores/home/landing-draft-content";
 import {
   adoptLandingDraft,
@@ -75,7 +76,7 @@ import {
   composerDraftRowIsForeign,
   composerSubmittedDraftDeleteIsPending,
   dropComposerAbsentFromList,
-  findComposerChatIdByDraftId,
+  findComposerDraftAddressByDraftId,
   pendingSubmittedDraftDelete,
   pendingSubmittedDraftDeleteHostId,
   pendingSubmittedDraftDeletesForHost,
@@ -202,10 +203,11 @@ export function subscribeDraftsCloudScope(listener: () => void): () => void {
   };
 }
 
-const composerHostByChatId = new Map<string, string>();
+/** Keyed by `chatDraftKey`: a chat's draft in one task. */
+const composerHostByDraftKey = new Map<string, string>();
 const interviewHostByKey = new Map<string, string>();
 /**
- * Live binds per `(chat, block, host)`. Two duplicate views of the same
+ * Live binds per `(task, chat, block, host)`. Two duplicate views of the same
  * interview mount the same binding, and unmounting either one used to delete
  * the single map entry - leaving the surviving view unsynchronized until it
  * remounted. Counted, so the entry outlives every view but the last.
@@ -513,8 +515,11 @@ async function retireStashSourceRow(document: DraftDocument): Promise<void> {
   }
 }
 
-export function bindComposerDraftHost(chatId: string, hostId: string): void {
-  composerHostByChatId.set(chatId, hostId);
+export function bindComposerDraftHost(
+  address: ChatDraftAddress,
+  hostId: string,
+): void {
+  composerHostByDraftKey.set(chatDraftKey(address), hostId);
 }
 
 /**
@@ -525,33 +530,37 @@ export function bindComposerDraftHost(chatId: string, hostId: string): void {
  * through this map alone, so an unbound chat's restored row needs an explicit
  * upsert rather than a notice nothing acts on.
  */
-export function composerBoundHostId(chatId: string): string | null {
-  return composerHostByChatId.get(chatId) ?? null;
+export function composerBoundHostId(address: ChatDraftAddress): string | null {
+  return composerHostByDraftKey.get(chatDraftKey(address)) ?? null;
 }
 
-export function unbindComposerDraftHost(chatId: string, hostId: string): void {
-  if (composerHostByChatId.get(chatId) === hostId) {
-    composerHostByChatId.delete(chatId);
+export function unbindComposerDraftHost(
+  address: ChatDraftAddress,
+  hostId: string,
+): void {
+  const key = chatDraftKey(address);
+  if (composerHostByDraftKey.get(key) === hostId) {
+    composerHostByDraftKey.delete(key);
   }
 }
 
 export function bindInterviewDraftHost(
-  chatId: string,
+  address: ChatDraftAddress,
   blockId: string,
   hostId: string,
 ): void {
-  const key = interviewDraftBindingKey(chatId, blockId);
+  const key = interviewDraftBindingKey(address, blockId);
   const refKey = interviewBindingRefKey(key, hostId);
   interviewBindingRefs.set(refKey, (interviewBindingRefs.get(refKey) ?? 0) + 1);
   interviewHostByKey.set(key, hostId);
 }
 
 export function unbindInterviewDraftHost(
-  chatId: string,
+  address: ChatDraftAddress,
   blockId: string,
   hostId: string,
 ): void {
-  const key = interviewDraftBindingKey(chatId, blockId);
+  const key = interviewDraftBindingKey(address, blockId);
   const refKey = interviewBindingRefKey(key, hostId);
   const remaining = (interviewBindingRefs.get(refKey) ?? 0) - 1;
   if (remaining > 0) {
@@ -665,7 +674,7 @@ const sink: DraftMirrorSink = {
   },
   dropAbsentFromList(hostId, listedIds) {
     dropLandingAbsentFromList(hostId, listedIds);
-    dropComposerAbsentFromList(hostId, listedIds, composerHostByChatId);
+    dropComposerAbsentFromList(hostId, listedIds, composerHostByDraftKey);
     dropInterviewAbsentFromList(hostId, listedIds, interviewHostByKey);
     dropNewChatAbsentFromList(hostId, listedIds, newChatHostByEpicId);
   },
@@ -999,15 +1008,18 @@ function landingComposerWrite(draft: LandingDraftTab) {
 }
 
 function chatComposerWrite(
-  chatId: string,
+  address: ChatDraftAddress,
   draftId: string,
-  epicId: string,
   draft: DraftState,
 ) {
   return composerDraftWrite({
     draftId,
     kind: "chat-composer",
-    target: requiredChatTarget({ epicId, chatId, blockId: null }),
+    target: requiredChatTarget({
+      epicId: address.epicId,
+      chatId: address.chatId,
+      blockId: null,
+    }),
     revision: draft.hostRevision,
     lastTouchedAt: draft.lastTouchedAt,
     content: draft.content,
@@ -1118,17 +1130,12 @@ function readLocalOrdinaryDraft(draftId: string): LocalOrdinaryDraft | null {
         };
   }
 
-  const chatId = findComposerChatIdByDraftId(draftId);
-  if (chatId !== null) {
-    const draft = readComposerDraftSnapshot(chatId);
-    if (
-      draft.targetEpicId === null ||
-      composerSubmittedDraftDeleteIsPending(draftId)
-    ) {
-      return null;
-    }
+  const composerAddress = findComposerDraftAddressByDraftId(draftId);
+  if (composerAddress !== null) {
+    const draft = readComposerDraftSnapshot(composerAddress);
+    if (composerSubmittedDraftDeleteIsPending(draftId)) return null;
     const write = ordinaryComposerDraftWrite(
-      chatComposerWrite(chatId, draftId, draft.targetEpicId, draft),
+      chatComposerWrite(composerAddress, draftId, draft),
       draft.browserAnnotations,
       null,
     );
@@ -1168,32 +1175,19 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       write: landingComposerWrite(draft),
     });
   }
-  for (const { chatId, draft } of collectComposerDirtyWrites()) {
-    if (composerHostByChatId.get(chatId) !== hostId) continue;
+  for (const { address, draft } of collectComposerDirtyWrites()) {
+    if (composerHostByDraftKey.get(chatDraftKey(address)) !== hostId) continue;
     if (draft.draftId === null) continue;
-    if (draft.targetEpicId === null) {
-      warnUnboundComposerTarget(chatId, draft.draftId);
-      continue;
-    }
     out.push({
       generation: draft.generation,
-      write: chatComposerWrite(
-        chatId,
-        draft.draftId,
-        draft.targetEpicId,
-        draft,
-      ),
+      write: chatComposerWrite(address, draft.draftId, draft),
     });
   }
-  for (const { chatId, blockId, draft } of collectInterviewDirtyWrites()) {
+  for (const { address, blockId, draft } of collectInterviewDirtyWrites()) {
     if (
-      interviewHostByKey.get(interviewDraftBindingKey(chatId, blockId)) !==
+      interviewHostByKey.get(interviewDraftBindingKey(address, blockId)) !==
       hostId
     ) {
-      continue;
-    }
-    if (draft.targetEpicId === null) {
-      warnUnboundInterviewTarget(chatId, blockId, draft.draftId);
       continue;
     }
     out.push({
@@ -1201,8 +1195,8 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       write: interviewDraftWrite({
         draftId: draft.draftId,
         target: requiredChatTarget({
-          epicId: draft.targetEpicId,
-          chatId,
+          epicId: address.epicId,
+          chatId: address.chatId,
           blockId,
         }),
         revision: draft.hostRevision,
@@ -1230,34 +1224,6 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
   return out;
 }
 
-const warnedUnboundComposer = new Set<string>();
-const warnedUnboundInterview = new Set<string>();
-
-function warnUnboundComposerTarget(chatId: string, draftId: string): void {
-  if (!import.meta.env.DEV) return;
-  if (warnedUnboundComposer.has(chatId)) return;
-  warnedUnboundComposer.add(chatId);
-  appLogger.warn(
-    "[draft-mirror] withholding chat-composer upsert until targetEpicId is bound",
-    { chatId, draftId },
-  );
-}
-
-function warnUnboundInterviewTarget(
-  chatId: string,
-  blockId: string,
-  draftId: string,
-): void {
-  if (!import.meta.env.DEV) return;
-  const key = interviewDraftBindingKey(chatId, blockId);
-  if (warnedUnboundInterview.has(key)) return;
-  warnedUnboundInterview.add(key);
-  appLogger.warn(
-    "[draft-mirror] withholding interview upsert until targetEpicId is bound",
-    { chatId, blockId, draftId },
-  );
-}
-
 function hostIdForDraft(draftId: string): string | null {
   const landingDeleteHostId = pendingLandingDraftDeleteHostId(draftId);
   if (landingDeleteHostId !== null) return landingDeleteHostId;
@@ -1271,15 +1237,15 @@ function hostIdForDraft(draftId: string): string | null {
       ? landing.adoption.hostId
       : null;
   }
-  const composerChatId = findComposerChatIdByDraftId(draftId);
-  if (composerChatId !== null) {
-    return composerHostByChatId.get(composerChatId) ?? null;
+  const composerAddress = findComposerDraftAddressByDraftId(draftId);
+  if (composerAddress !== null) {
+    return composerHostByDraftKey.get(chatDraftKey(composerAddress)) ?? null;
   }
   const interview = findInterviewByDraftId(draftId);
   if (interview !== null) {
     return (
       interviewHostByKey.get(
-        interviewDraftBindingKey(interview.chatId, interview.blockId),
+        interviewDraftBindingKey(interview.address, interview.blockId),
       ) ?? null
     );
   }
@@ -1599,7 +1565,7 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   sessionClients.clear();
   knownLandingDraftIds.clear();
   cloudScopeIdByHost.clear();
-  composerHostByChatId.clear();
+  composerHostByDraftKey.clear();
   interviewHostByKey.clear();
   interviewBindingRefs.clear();
   newChatHostByEpicId.clear();
@@ -1613,8 +1579,6 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   cloudDraftHeadAbandonListeners.clear();
   inheritableLandingTabs.clear();
   retiredStashIdsThisSession.clear();
-  warnedUnboundComposer.clear();
-  warnedUnboundInterview.clear();
   resetDraftBlobTransportForTests();
   resetCloudDraftImageRecoveryForTests();
   notifyCloudScopeListeners();
@@ -1631,12 +1595,14 @@ export function draftMirrorSessionCountForTests(): number {
   return sessions.size;
 }
 
-export async function submitComposerDraft(chatId: string): Promise<void> {
-  const before = readComposerDraftSnapshot(chatId);
+export async function submitComposerDraft(
+  address: ChatDraftAddress,
+): Promise<void> {
+  const before = readComposerDraftSnapshot(address);
   const hostId =
     before.draftId === null ? null : hostIdForDraft(before.draftId);
   const store = useComposerDraftStore.getState();
-  store.clearDraft(chatId);
+  store.clearDraft(address);
   if (before.draftId === null || hostId === null) return;
   // A row the tab host does not own (a replica, or another host's row),
   // submitted without an edit that would have forked it: `drafts.delete`
@@ -1651,7 +1617,7 @@ export async function submitComposerDraft(chatId: string): Promise<void> {
   // follows would remove that content and mark it synced. Fenced first,
   // the next edit mints a fresh id and a fresh host row.
   store.fenceAndDetachSubmittedDraft(
-    chatId,
+    address,
     before.draftId,
     foreign ? null : hostId,
   );
@@ -1721,7 +1687,8 @@ export async function ingestCloudDraftSummary(input: {
 }): Promise<void> {
   if (input.summary.ownerHostId === input.hostId) return;
   // A host-bound surface is never a replica here. `applyComposerHostDocument`
-  // keys on `target.chatId`, so ingesting another host's chat-composer draft
+  // keys on the target's task and chat, so ingesting another host's
+  // chat-composer draft
   // overwrites the row for a chat that lives on THAT host - flipping the
   // owning host's own live draft to `origin: "replica"`, which would make
   // the chat composer fork it on the next keystroke. Every tile mount

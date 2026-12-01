@@ -1,14 +1,14 @@
 ---
 title: "Usage limits and model routing"
-description: "See how much of each provider's usage limit is left, switch accounts when one runs low, check what your agents cost, and let Traycer route a blocked chat to another account or model."
+description: "See remaining usage for supported providers, switch accounts when one runs low, check what your agents cost, and let Traycer route a blocked chat to another account or model."
 keywords: ['usage limits', 'rate limits', 'quota', 'status bar', 'switch profile', 'codex manual reset', 'usage', 'cost', 'tokens', 'model routing', 'fallback', 'switch back']
 ---
 
-Most coding agents run on a subscription or an account with usage limits. Traycer reads those limits from each provider, shows them in the app, warns you in the composer when a chat's account is running low, and can move a blocked chat to another account or model for you.
+Traycer shows usage limits for supported providers and can warn you in the composer when an account is running low. Traycer can also route a blocked chat to another account or model.
 
 ## Which Providers Report Usage Limits
 
-Traycer shows usage for the providers that report it. Each provider reports its own kind of limit.
+Traycer shows usage for the providers listed here.
 
 | Provider | What Traycer shows |
 | --- | --- |
@@ -21,9 +21,8 @@ Traycer shows usage for the providers that report it. Each provider reports its 
 | **Hugging Face** | Included credit and spend |
 | **Kilo Code** | Credit balance |
 | **Kimi** | 5-hour, weekly and monthly limits |
-| **Antigravity** | Limits for each group of Google models, each with its own windows |
 
-Time-based limits are named by their length: **Current session** is a 5-hour window, and longer ones read **Daily**, **Weekly** or **Monthly**. Other providers don't report limits, so Traycer shows no usage for them.
+Time-based limits are named by their length: **Current session** is a 5-hour window, and longer ones read **Daily**, **Weekly** or **Monthly**.
 
 Usage is read on the host that runs the provider, for each account you are signed in to there. While a host is offline, its usage limits can't be read.
 
@@ -51,7 +50,7 @@ Press **⌘⇧U / Ctrl+Shift+U** to open **Usage limits**, or click the usage re
 
 If you use more than one host, pick the host at the top of the popover. You can resize the popover by dragging its edges.
 
-The same limits appear in Settings on each provider's **Profiles & Limits** tab (Claude Code, Codex, Grok and Antigravity) or **Usage limits** tab (other providers). See [Providers](/settings/providers).
+The same limits appear in [Settings › Providers](/settings/providers) for the providers listed above.
 
 ## When an Account Runs Low
 

@@ -23,6 +23,7 @@ import {
   createHostTokenSource,
   hostSignInKey,
   type HostTokenAsk,
+  type HostTokenSource,
   type HostTokenMintOutcome,
   type IdentifiedMintOutcome,
   type IdentifyingHostTokenSource,
@@ -439,6 +440,7 @@ export interface LocalStreamCredential {
  * process, reached through a handle (see {@link acquireCliSignIn}).
  */
 export interface CliHostTokens {
+  readonly remoteSource: HostTokenSource;
   /** Settles once the tokens on disk are read; nothing is minted. Await it before the first dial. */
   whenLoaded(): Promise<void>;
   /** A fresh token whatever is on disk: `traycer login`'s. */
@@ -1609,6 +1611,7 @@ function createPersonTokens(
       const sessionWanted = (): boolean => !handle.stop.aborted;
 
       return {
+        remoteSource: { ...stored, obtain: source.obtain },
         whenLoaded: () => stored.whenLoaded(),
         lease: leaseOf,
         mintFresh: (hostId, signal) =>

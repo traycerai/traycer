@@ -1,3 +1,4 @@
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { v4 as uuidv4 } from "uuid";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -57,7 +58,7 @@ import {
  * Undo.
  *
  * Every host-reaching branch routes EXPLICITLY through the row's owner host
- * client, never through the mirror's implicit routing (`composerHostByChatId`,
+ * client, never through the mirror's implicit routing (`composerHostByDraftKey`,
  * `newChatHostByEpicId`). Those maps are written only by a MOUNTED composer or
  * modal, and this list exists precisely to act on rows whose surface is not
  * mounted - so the implicit route resolves nothing and the delete stops at the
@@ -269,6 +270,7 @@ function restoreLandingDraft(draft: LandingDraftTab): void {
  */
 export function deleteComposerDraftRow(
   row: {
+    readonly epicId: string;
     readonly chatId: string;
     readonly draftId: string;
     readonly ownerHostId: string | null;
@@ -276,25 +278,26 @@ export function deleteComposerDraftRow(
   },
   client: DraftClient,
 ): DraftRowDeleteOutcome {
-  const before = readComposerDraftSnapshot(row.chatId);
+  const address = { epicId: row.epicId, chatId: row.chatId };
+  const before = readComposerDraftSnapshot(address);
   const store = useComposerDraftStore.getState();
-  store.clearDraft(row.chatId);
+  store.clearDraft(address);
   // Retire the id before any host round trip: `clearDraft` keeps it, so an
   // edit typed in that chat meanwhile would re-dirty the very id about to be
   // tombstoned. Fenced first, the next edit mints a fresh id and host row.
   // A foreign row records no pending DELETE - it is retracted, not deleted.
   store.fenceAndDetachSubmittedDraft(
-    row.chatId,
+    address,
     row.draftId,
     row.foreign ? null : row.ownerHostId,
   );
   // Undo may restore only this cleared buffer, never a later edit.
-  const cleared = readComposerDraftSnapshot(row.chatId);
+  const cleared = readComposerDraftSnapshot(address);
   const undo = row.foreign
     ? null
     : (): boolean => {
-        if (readComposerDraftSnapshot(row.chatId) !== cleared) return false;
-        restoreComposerDraft(row.chatId, before, row.ownerHostId, client);
+        if (readComposerDraftSnapshot(address) !== cleared) return false;
+        restoreComposerDraft(address, before, row.ownerHostId, client);
         return true;
       };
   if (row.ownerHostId === null) return { deleted: true, undo };
@@ -339,37 +342,35 @@ export function deleteComposerDraftRow(
  * `replaceDraft` alone is not enough for an unmounted chat. The fence dropped
  * the row's identity, so the restore mints a fresh `draftId` with no owner,
  * and nothing routes it: `routeLocalEdit` and the dirty-write collector both
- * resolve a chat draft through `composerHostByChatId`, which only a mounted
+ * resolve a chat draft through `composerHostByDraftKey`, which only a mounted
  * composer writes. The row would then be invisible to the drafts list (it
  * requires an owner host) and would never reach the host at all. So the
  * replacement write goes out here, and the host's answer is what restores
  * `ownerHostId` / `origin` / `hostRevision`.
  */
 function restoreComposerDraft(
-  chatId: string,
+  address: ChatDraftAddress,
   before: DraftState,
   ownerHostId: string | null,
   client: DraftClient,
 ): void {
   useComposerDraftStore
     .getState()
-    .replaceDraft(chatId, before.content, before.selection);
+    .replaceDraft(address, before.content, before.selection);
   if (ownerHostId === null || client === null) return;
   // A mounted composer's own session already took the restore through
   // `notifyDraftLocalEdit`; a second upsert here would race its flush.
-  if (composerBoundHostId(chatId) !== null) return;
-  const after = readComposerDraftSnapshot(chatId);
-  // Without a target epic there is no chat target to write - the same
-  // withholding the collector applies.
-  if (after.draftId === null || after.targetEpicId === null) return;
+  if (composerBoundHostId(address) !== null) return;
+  const after = readComposerDraftSnapshot(address);
+  if (after.draftId === null) return;
   void publishRestoredDraft(
     { hostId: ownerHostId, client },
     composerDraftWrite({
       draftId: after.draftId,
       kind: "chat-composer",
       target: requiredChatTarget({
-        epicId: after.targetEpicId,
-        chatId,
+        epicId: address.epicId,
+        chatId: address.chatId,
         blockId: null,
       }),
       // A fresh id the host has never seen: revision 0, like any first write.
@@ -383,7 +384,7 @@ function restoreComposerDraft(
       supersedes: after.supersedes,
     }),
     applyComposerHostDocument,
-    () => composerBoundHostId(chatId) === null,
+    () => composerBoundHostId(address) === null,
   );
 }
 

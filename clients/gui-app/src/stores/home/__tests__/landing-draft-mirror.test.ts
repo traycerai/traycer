@@ -1417,6 +1417,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     const hostId = "host-composer-order";
     const draftId = "draft-composer-order";
     const chatId = "chat-composer-order";
+    const address = { epicId: "epic-order", chatId };
     const stream = controlledStream();
     const slowHash = "ab".repeat(32);
 
@@ -1499,13 +1500,13 @@ describe("landing draft host-mirror bookkeeping", () => {
     });
     // Revision 2 carries no image, so it installs immediately.
     await applyIncomingDraftDocument(composerDocument(2, "newer", []));
-    expect(readComposerDraftSnapshot(chatId).content).toEqual(typed("newer"));
+    expect(readComposerDraftSnapshot(address).content).toEqual(typed("newer"));
 
     // Now revision 1's read finishes. It must not land.
     openSlow?.();
     await applyingOld;
-    expect(readComposerDraftSnapshot(chatId).content).toEqual(typed("newer"));
-    expect(readComposerDraftSnapshot(chatId).hostRevision).toBe(2);
+    expect(readComposerDraftSnapshot(address).content).toEqual(typed("newer"));
+    expect(readComposerDraftSnapshot(address).hostRevision).toBe(2);
 
     // The new-conversation modal is the third store on this path and had the
     // same gap. Same schedule, same row.
@@ -1636,17 +1637,18 @@ describe("landing draft host-mirror bookkeeping", () => {
     // stale document straight through, on exactly the drafts users have.
     const hostId = "host-ack-owner";
     const chatId = "chat-ack-owner";
+    const address = { epicId: "epic-ack-owner", chatId };
     const typed = (text: string) => ({
       type: "doc" as const,
       content: [{ type: "paragraph", content: [{ type: "text", text }] }],
     });
-    useComposerDraftStore.getState().setSnapshot(chatId, typed("local"), null);
-    const draftId = readComposerDraftSnapshot(chatId).draftId;
+    useComposerDraftStore.getState().setSnapshot(address, typed("local"), null);
+    const draftId = readComposerDraftSnapshot(address).draftId;
     if (draftId === null) throw new Error("expected a minted draft id");
     // The ACK for the flush that published it. Nothing else touches the row,
     // so this is the only thing that has ever named a host.
     composerDraftRememberSynced(draftId, 3, Number.POSITIVE_INFINITY, hostId);
-    expect(readComposerDraftSnapshot(chatId).hostRevision).toBe(3);
+    expect(readComposerDraftSnapshot(address).hostRevision).toBe(3);
 
     await applyIncomingDraftDocument({
       draftId,
@@ -1675,8 +1677,8 @@ describe("landing draft host-mirror bookkeeping", () => {
       },
     });
 
-    expect(readComposerDraftSnapshot(chatId).content).toEqual(typed("local"));
-    expect(readComposerDraftSnapshot(chatId).hostRevision).toBe(3);
+    expect(readComposerDraftSnapshot(address).content).toEqual(typed("local"));
+    expect(readComposerDraftSnapshot(address).hostRevision).toBe(3);
   });
 
   it("does not let an older ACK lower the composer or new-chat frontier (DRIVE RED)", async () => {
@@ -1727,16 +1729,17 @@ describe("landing draft host-mirror bookkeeping", () => {
     });
 
     const chatId = "chat-late-ack";
+    const address = { epicId: "epic-late-ack", chatId };
     const draftId = "draft-late-ack";
     await applyIncomingDraftDocument(composerDoc(draftId, chatId, 3, "newest"));
-    expect(readComposerDraftSnapshot(chatId).hostRevision).toBe(3);
+    expect(readComposerDraftSnapshot(address).hostRevision).toBe(3);
     // The in-flight write's ACK finally lands, naming its own older commit.
     composerDraftRememberSynced(draftId, 1, Number.POSITIVE_INFINITY, hostId);
     await applyIncomingDraftDocument(
       composerDoc(draftId, chatId, 2, "remote older"),
     );
-    expect(readComposerDraftSnapshot(chatId).content).toEqual(typed("newest"));
-    expect(readComposerDraftSnapshot(chatId).hostRevision).toBe(3);
+    expect(readComposerDraftSnapshot(address).content).toEqual(typed("newest"));
+    expect(readComposerDraftSnapshot(address).hostRevision).toBe(3);
 
     // New-chat keeps its own copy of the same field, and the same ACK path
     // reaches it through the shared sink.

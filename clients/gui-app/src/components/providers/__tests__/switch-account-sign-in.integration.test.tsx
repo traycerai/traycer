@@ -240,6 +240,9 @@ function awaitBody(outcome: ProviderLoginProfileOutcome | null): AwaitResponse {
     refusal: null,
     installation: null,
     profileOutcome: outcome,
+    ...(outcome?.kind === "signed-in" || outcome?.kind === "already-signed-in"
+      ? { profileOutcomeEnvironmentId: "environment-profile-fixture" }
+      : {}),
   };
 }
 
@@ -349,9 +352,9 @@ function registerSwitchMethods(
     : {};
   if (offers !== "absent") {
     recordNegotiatedHostManifest(HOST_ID, {
-      "providers.list": { major: 1, minor: 12 },
+      "providers.list": { major: 10, minor: 14 },
       "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 4 },
+      "providers.awaitLogin": { major: 2, minor: 6 },
       ...environmentMethods,
     });
     return;
@@ -396,7 +399,11 @@ function renderSwitchHarnessWithOptions(
     handlers: {
       "providers.list": () => {
         calls.push("providers.list");
-        return listBody(input.offers, awaited ? input.after : input.before);
+        return {
+          ...listBody(input.offers, awaited ? input.after : input.before),
+          profileRecordsEnvironmentId:
+            input.offers === true ? "environment-profile-fixture" : undefined,
+        };
       },
       "providers.startLogin": (params) => {
         calls.push("providers.startLogin");
@@ -437,7 +444,7 @@ function renderSwitchHarnessWithOptions(
               return {
                 hostId: HOST_ID,
                 environment: {
-                  environmentId: "environment-profile-fixture",
+                  environmentId: "separate-host-binding",
                   ownerKind: "user",
                   ownerId: "test-owner",
                   roomId: "test-room",
@@ -542,7 +549,7 @@ describe("Switch account sign-in", () => {
     );
     const observe = () =>
       observeComposerDraft(
-        chatId,
+        { epicId: "epic-composer-draft", chatId },
         editorRef,
         screen.getByTestId("composer-editor"),
       );

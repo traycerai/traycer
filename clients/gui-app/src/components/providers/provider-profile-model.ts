@@ -1,3 +1,4 @@
+import { isSyncedProviderProfile as profileUsesRecord } from "@traycer-clients/shared/host-client/profile-record-actions";
 import type {
   ProviderProfile,
   ProvidersListResponse,
@@ -34,9 +35,7 @@ export function listOffersSignIns(
   return list?.offersSignIns === true;
 }
 
-export function profileUsesRecord(profile: ProviderProfile): boolean {
-  return profile.aliases !== undefined;
-}
+export { profileUsesRecord };
 
 export type RemovedProviderProfile = NonNullable<
   ProvidersListResponse["removedProfiles"]

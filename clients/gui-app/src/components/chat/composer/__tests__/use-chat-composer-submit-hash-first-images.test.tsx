@@ -11,6 +11,7 @@ import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 const imageStoreMocks = vi.hoisted(() => ({
   sessionImageBytes: vi.fn<(hash: string) => Uint8Array | null>(() => null),
@@ -184,6 +185,7 @@ function mountSubmit(args: {
   return renderHook(() =>
     useChatComposerSubmit({
       taskId: args.taskId,
+      draftAddress: epic1Chat(args.taskId),
       editorRef: { current: args.editor },
       pickerStore: createComposerPickerStore(),
       toolbarStore,
@@ -423,7 +425,9 @@ describe("useChatComposerSubmit: hash-first image inline-at-submit", () => {
     const typed = hashOnlyImageDocWithText("first and then more");
     act(() => {
       editor.setJSON(typed);
-      useComposerDraftStore.getState().setSnapshot(taskId, typed, null);
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(epic1Chat(taskId), typed, null);
     });
 
     act(() => {

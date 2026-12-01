@@ -932,6 +932,7 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
     path: "task create",
     options: [
       { flags: "--harness <id>", mandatory: true },
+      { flags: "--host <name-or-id>", mandatory: false },
       { flags: "--idempotency-key <key>", mandatory: false },
       { flags: "--json", mandatory: false },
       { flags: "--message <text>", mandatory: true },
@@ -942,6 +943,8 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
       { flags: "--quiet", mandatory: false },
       { flags: "--reasoning-effort <effort>", mandatory: false },
       { flags: "--repo <owner/repo>", mandatory: false },
+      { flags: "--sandbox", mandatory: false },
+      { flags: "--team <slug>", mandatory: false },
       { flags: "--title <title>", mandatory: false },
       { flags: "--workspace <path>", mandatory: false },
     ],

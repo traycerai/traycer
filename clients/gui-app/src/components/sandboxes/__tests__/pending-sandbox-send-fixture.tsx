@@ -81,6 +81,8 @@ import {
   providerRow,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 
+import type { StagedSandboxRunDeps } from "@/lib/sandboxes/staged-sandbox-run";
+
 import { handPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
 
 import { takeReturnedSandboxRestored } from "@/lib/sandboxes/returned-sandbox";
@@ -732,31 +734,50 @@ vi.mock("@/lib/commands/actions/new-chat", () => ({
   openCreatedChatWhenProjectedWithNavigation: vi.fn(),
 }));
 
+// The control plane's sandbox session: it advances whenever the signed-in
+// account changes, sign-out included, as `AuthService`'s does.
+const sandboxSession = vi.hoisted(() => ({ generation: 0 }));
+
 // The control plane and the account's host directory.
 // One binding for the whole run, as the app's is, so what is derived from it
 // keeps its identity between renders.
-const hostBinding = vi.hoisted(() => ({
-  auth: {
-    environmentCloud: () => ({ onOriginSignIn: () => true }),
-    readSandboxSetupBuildLog: (
-      environmentId: string,
-      buildId: string,
-      before: string | null,
-    ) => mocks.readSetupLog(environmentId, buildId, before),
-    createSandbox: (request: SandboxCreateRequest) =>
-      mocks.createSandbox(request),
-    listSandboxes: () => mocks.listSandboxes(),
+const hostBinding = vi.hoisted(() => {
+  const stagedAuth = {
+    createSandbox: mocks.createSandbox,
+    getSandboxCatalogue: () =>
+      Promise.resolve({ kind: "ok", catalogue: { providers: [] } }),
+    getSandboxSessionGeneration: () => sandboxSession.generation,
     getTeamEnvironment: () =>
       Promise.resolve<TeamEnvironmentFetchResult>({
         kind: "ok",
         environmentId: "env-acme",
       }),
-  },
-  directory: {
-    refresh: () => Promise.resolve(),
-    findById: (hostId: string) => mocks.findById(hostId),
-  },
-}));
+    listSandboxes: mocks.listSandboxes,
+    runSandboxVerb: () =>
+      Promise.reject(new Error("Unexpected sandbox lifecycle request")),
+  } satisfies StagedSandboxRunDeps["auth"];
+
+  return {
+    auth: {
+      ...stagedAuth,
+      environmentCloud: () => ({ onOriginSignIn: () => true }),
+      readSandboxSetupBuildLog: mocks.readSetupLog,
+    },
+    directory: {
+      refresh: () => Promise.resolve(),
+      findById: (hostId: string) => mocks.findById(hostId),
+    },
+  };
+});
+
+let sandboxSessionUserId: string | null =
+  useAuthStore.getState().contextMetadata?.userId ?? null;
+useAuthStore.subscribe((state) => {
+  const userId = state.contextMetadata?.userId ?? null;
+  if (userId === sandboxSessionUserId) return;
+  sandboxSessionUserId = userId;
+  sandboxSession.generation += 1;
+});
 
 // The hosts the "Use <host>" action names, as the host chips list them.
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {

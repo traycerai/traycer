@@ -597,8 +597,7 @@ export type ReasoningLevel = string;
 export type ReasoningLevelOption = AgentReasoningEffortOption;
 
 // Service / speed tier (e.g. Codex `"priority"` for Fast). The stored value is
-// the raw user preference - `""` means no tier requested. Codex sends it as
-// explicit Standard; other harnesses retain their own default behavior. The
+// the raw user preference - `""` means no tier requested. The
 // toolbar store clamps it to the selected model via
 // `normalizeServiceTierForModel` for both display and emit,
 // so a tier carried over from another model never shows or sends on a model
@@ -777,8 +776,12 @@ export function findReasoningLabel(
   return options.find((option) => option.id === level)?.label ?? level;
 }
 
-/** The selectable non-default tiers, in the model's advertised order. */
-export function nonDefaultServiceTiersForModel(
+function codexPriorityIsCatalogDefault(model: ModelOption): boolean {
+  return model.harnessId === "codex" && model.defaultServiceTier === "priority";
+}
+
+/** Selectable tiers in the model's advertised order. */
+export function selectableServiceTiersForModel(
   model: ModelOption | null,
 ): ReadonlyArray<ServiceTierOption> {
   if (model === null) return [];
@@ -786,7 +789,11 @@ export function nonDefaultServiceTiersForModel(
   const options = model.supportedServiceTiers.filter((option) => {
     if (seen.has(option.id)) return false;
     seen.add(option.id);
-    return option.id !== model.defaultServiceTier;
+    // Codex's catalog default alone doesn't request priority.
+    return (
+      option.id !== model.defaultServiceTier ||
+      codexPriorityIsCatalogDefault(model)
+    );
   });
   return options;
 }
@@ -794,7 +801,7 @@ export function nonDefaultServiceTiersForModel(
 export function serviceTierControlForModel(
   model: ModelOption | null,
 ): "none" | "toggle" | "menu" {
-  const count = nonDefaultServiceTiersForModel(model).length;
+  const count = selectableServiceTiersForModel(model).length;
   if (count === 0) return "none";
   return count === 1 ? "toggle" : "menu";
 }
@@ -805,7 +812,7 @@ export function selectedServiceTierOption(
 ): ServiceTierOption | null {
   const normalized = normalizeServiceTierForModel(value, model);
   return (
-    nonDefaultServiceTiersForModel(model).find(
+    selectableServiceTiersForModel(model).find(
       (option) => option.id === normalized,
     ) ?? null
   );
@@ -824,6 +831,7 @@ export function advertisedServiceTierOption(
 }
 
 export function standardServiceTierLabel(model: ModelOption | null): string {
+  if (model !== null && codexPriorityIsCatalogDefault(model)) return "Standard";
   return (
     model?.supportedServiceTiers.find(
       (option) => option.id === model.defaultServiceTier,
@@ -851,7 +859,7 @@ export function normalizeServiceTierForModel(
 ): ServiceTier {
   if (model === null) return value;
   const trimmed = value.trim();
-  return nonDefaultServiceTiersForModel(model).some(
+  return selectableServiceTiersForModel(model).some(
     (option) => option.id === trimmed,
   )
     ? trimmed

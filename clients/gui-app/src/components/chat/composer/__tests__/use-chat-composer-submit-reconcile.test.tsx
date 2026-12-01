@@ -25,6 +25,7 @@ import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { __resetHostHeldImageHashesForTests } from "@/lib/composer/host-held-image-hashes";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { STUB_ANNOTATION_ELEMENT } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 const resolveMocks = vi.hoisted(() => ({
   resolveDraftImageBytes: vi.fn<
@@ -146,6 +147,7 @@ function mountSubmit(
   return renderHook(() =>
     useChatComposerSubmit({
       taskId,
+      draftAddress: epic1Chat(taskId),
       editorRef: { current: editor },
       pickerStore: createComposerPickerStore(),
       toolbarStore,
@@ -281,7 +283,7 @@ describe("R2(a): the image reconcile must not run BESIDE a still-pending annotat
     const taskId = "chat-r2a-annotation-ordering";
     useComposerDraftStore
       .getState()
-      .addBrowserAnnotation(taskId, annotationRecord());
+      .addBrowserAnnotation(epic1Chat(taskId), annotationRecord());
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);
     let releaseCrop: (() => void) | null = null;
     imageStoreMocks.getImageBytes.mockImplementation((hash) => {

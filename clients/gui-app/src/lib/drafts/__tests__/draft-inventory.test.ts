@@ -19,6 +19,8 @@ import type {
   LandingDraftTab,
   LandingDraftWorkspaceSnapshot,
 } from "@/stores/home/landing-draft-store";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 const EMPTY_WORKSPACE: LandingDraftWorkspaceSnapshot = {
   folders: [],
@@ -84,7 +86,6 @@ function chatDraft(overrides: Partial<DraftState>): DraftState {
     revision: 1,
     draftId: "draft-chat",
     hostRevision: 1,
-    targetEpicId: "epic-1",
     lastTouchedAt: 2_000,
     generation: 1,
     syncedGeneration: 1,
@@ -131,7 +132,7 @@ function list(input: {
   readonly newChat?: Readonly<
     Record<string, NewConversationModalDraftPatch | undefined>
   >;
-  readonly openChatIds?: ReadonlySet<string>;
+  readonly openChatDraftKeys?: ReadonlySet<string>;
   readonly liveSessionHostIds?: ReadonlySet<string>;
 }): ReadonlyArray<DraftInventoryRow> {
   return listDraftInventory({
@@ -140,7 +141,7 @@ function list(input: {
     landing: input.landing ?? [],
     composer: input.composer ?? {},
     newChat: input.newChat ?? {},
-    openChatIds: input.openChatIds ?? new Set(),
+    openChatDraftKeys: input.openChatDraftKeys ?? new Set(),
     liveSessionHostIds: input.liveSessionHostIds ?? new Set(["host-a"]),
   });
 }
@@ -217,13 +218,15 @@ describe("chat rows", () => {
       scope: LANDING_SCOPE,
       filter: "all",
       composer: {
-        "chat-sibling": chatDraft({ draftId: "draft-sibling" }),
-        "chat-unsynced": chatDraft({ draftId: null }),
-        "chat-no-epic": chatDraft({
-          draftId: "draft-no-epic",
-          targetEpicId: null,
+        [chatDraftKey(epic1Chat("chat-sibling"))]: chatDraft({
+          draftId: "draft-sibling",
         }),
-        "chat-blank": chatDraft({
+        [chatDraftKey(epic1Chat("chat-unsynced"))]: chatDraft({
+          draftId: null,
+        }),
+        // A key that names no task.
+        "chat-no-epic": chatDraft({ draftId: "draft-no-epic" }),
+        [chatDraftKey(epic1Chat("chat-blank"))]: chatDraft({
           draftId: "draft-blank",
           content: EMPTY_DOC,
         }),
@@ -234,10 +237,11 @@ describe("chat rows", () => {
 
   it("never lists a chat row under `current`, whatever epic it belongs to", () => {
     const composer = {
-      "chat-here": chatDraft({ draftId: "draft-here" }),
-      "chat-there": chatDraft({
+      [chatDraftKey(epic1Chat("chat-here"))]: chatDraft({
+        draftId: "draft-here",
+      }),
+      [chatDraftKey({ epicId: "epic-2", chatId: "chat-there" })]: chatDraft({
         draftId: "draft-there",
-        targetEpicId: "epic-2",
       }),
     };
     expect(
@@ -256,9 +260,15 @@ describe("chat rows", () => {
 
   it("hides a row whose owner host has no draft mirror session", () => {
     const composer = {
-      "chat-live": chatDraft({ draftId: "draft-live", ownerHostId: "host-a" }),
-      "chat-gone": chatDraft({ draftId: "draft-gone", ownerHostId: "host-b" }),
-      "chat-unowned": chatDraft({
+      [chatDraftKey(epic1Chat("chat-live"))]: chatDraft({
+        draftId: "draft-live",
+        ownerHostId: "host-a",
+      }),
+      [chatDraftKey(epic1Chat("chat-gone"))]: chatDraft({
+        draftId: "draft-gone",
+        ownerHostId: "host-b",
+      }),
+      [chatDraftKey(epic1Chat("chat-unowned"))]: chatDraft({
         draftId: "draft-unowned",
         ownerHostId: null,
       }),
@@ -285,14 +295,18 @@ describe("chat rows", () => {
       scope: LANDING_SCOPE,
       filter: "all",
       composer: {
-        "chat-open": chatDraft({ draftId: "draft-open" }),
-        "chat-closed": chatDraft({ draftId: "draft-closed" }),
-        "chat-replica": chatDraft({
+        [chatDraftKey(epic1Chat("chat-open"))]: chatDraft({
+          draftId: "draft-open",
+        }),
+        [chatDraftKey(epic1Chat("chat-closed"))]: chatDraft({
+          draftId: "draft-closed",
+        }),
+        [chatDraftKey(epic1Chat("chat-replica"))]: chatDraft({
           draftId: "draft-replica",
           origin: "replica",
         }),
       },
-      openChatIds: new Set(["chat-open"]),
+      openChatDraftKeys: new Set([chatDraftKey(epic1Chat("chat-open"))]),
     });
     expect(
       Object.fromEntries(
@@ -310,7 +324,7 @@ describe("chat rows", () => {
       scope: LANDING_SCOPE,
       filter: "all",
       composer: {
-        "chat-remote": chatDraft({
+        [chatDraftKey(epic1Chat("chat-remote"))]: chatDraft({
           draftId: "draft-remote",
           chatTitle: null,
           epicTitle: null,
@@ -407,7 +421,11 @@ describe("filters and ordering", () => {
   it("lists landing rows only under `current` on the start page", () => {
     const input = {
       landing: [landingTab({ id: "landing-one" })],
-      composer: { "chat-one": chatDraft({ draftId: "draft-chat" }) },
+      composer: {
+        [chatDraftKey(epic1Chat("chat-one"))]: chatDraft({
+          draftId: "draft-chat",
+        }),
+      },
       newChat: { "epic-1": newChatPatch({ draftId: "draft-modal" }) },
     };
     expect(
@@ -434,7 +452,10 @@ describe("filters and ordering", () => {
         landingTab({ id: "newest", lastTouchedAt: 900 }),
       ],
       composer: {
-        "chat-one": chatDraft({ draftId: "mid-chat", lastTouchedAt: 700 }),
+        [chatDraftKey(epic1Chat("chat-one"))]: chatDraft({
+          draftId: "mid-chat",
+          lastTouchedAt: 700,
+        }),
       },
     });
     expect(rows.map((row) => row.id)).toEqual([
@@ -496,7 +517,7 @@ describe("row text", () => {
       scope: LANDING_SCOPE,
       filter: "all",
       composer: {
-        "chat-named": chatDraft({
+        [chatDraftKey(epic1Chat("chat-named"))]: chatDraft({
           draftId: "draft-named",
           content: IMAGE_ONLY_DOC,
           chatTitle: "Refactor the parser",
@@ -509,7 +530,7 @@ describe("row text", () => {
       scope: LANDING_SCOPE,
       filter: "all",
       composer: {
-        "chat-remote": chatDraft({
+        [chatDraftKey(epic1Chat("chat-remote"))]: chatDraft({
           draftId: "draft-remote",
           content: IMAGE_ONLY_DOC,
           chatTitle: null,
@@ -540,9 +561,15 @@ describe("draftInventoryOwnerHostIds", () => {
     try {
       const hostIds = draftInventoryOwnerHostIds(
         {
-          "chat-a": chatDraft({ ownerHostId: "host-a" }),
-          "chat-b": chatDraft({ ownerHostId: "host-b" }),
-          "chat-none": chatDraft({ ownerHostId: null }),
+          [chatDraftKey(epic1Chat("chat-a"))]: chatDraft({
+            ownerHostId: "host-a",
+          }),
+          [chatDraftKey(epic1Chat("chat-b"))]: chatDraft({
+            ownerHostId: "host-b",
+          }),
+          [chatDraftKey(epic1Chat("chat-none"))]: chatDraft({
+            ownerHostId: null,
+          }),
         },
         {
           "epic-9": newChatPatch({ ownerHostId: null }),

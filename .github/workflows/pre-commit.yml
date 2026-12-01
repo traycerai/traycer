@@ -8,8 +8,6 @@ on:
   pull_request:
   push:
     branches: [main]
-  # A manual trigger for a sparing branch run, when a check is actually
-  # needed before the merge (AGENTS.md, "When CI runs").
   workflow_dispatch:
     inputs:
       mirror_base_url:

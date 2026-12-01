@@ -213,6 +213,7 @@ import {
 } from "../../host-selection/selection-authority-engine";
 import {
   fetchRegisteredHostsViaHttp,
+  directoryFleetRoute,
   isRemoteHostDirectoryEntry,
   type HostListFetchResult,
 } from "../remote-fetcher";
@@ -1756,10 +1757,11 @@ export class MockRunnerHost implements IRunnerHost {
   /**
    * Republishes the authority's fleet from the mock's directory state.
    *
-   * Only identity and membership cross: the directory entries carry a
-   * dialability verdict, and projecting it here would hand the authority a
-   * cloud-shaped liveness signal that invariant 5 forbids it to hold. The
-   * `mock` kind counts as remote - it is not this machine's own host.
+   * Identity and membership cross, plus each host's `route`, which only
+   * shapes the authority's own automatic pick. The dialability verdict does
+   * not: it would hand the authority a cloud-shaped liveness signal that
+   * invariant 5 forbids it to hold. The `mock` kind counts as remote - it is
+   * not this machine's own host.
    *
    * The local host is always a member once known, even when it is absent
    * from `this.hosts` (the mock's separate multi-host directory list): on
@@ -1779,6 +1781,10 @@ export class MockRunnerHost implements IRunnerHost {
         isRemoteHostDirectoryEntry(entry) &&
         entry.sandbox !== null &&
         entry.sandbox.ownerTeamId !== null,
+      route:
+        entry.hostId === localHostId
+          ? ("direct" as const)
+          : directoryFleetRoute(entry),
     }));
     if (
       localHostId !== null &&
@@ -1788,6 +1794,7 @@ export class MockRunnerHost implements IRunnerHost {
         hostId: localHostId,
         kind: "local" as const,
         teamOwned: false,
+        route: "direct" as const,
       });
     }
     this.selectionFleet.publish(

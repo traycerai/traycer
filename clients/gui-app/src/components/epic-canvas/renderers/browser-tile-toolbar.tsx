@@ -264,6 +264,7 @@ function BrowserTileToolbarAddress(props: {
     onNavigate,
     onAddressChange,
     onAddressFocusChange,
+    onAddressRevert,
   } = props.controller;
   const canOpenExternally =
     useRunnerHostOrNull() !== null && isWebOriginUrl(url);
@@ -293,6 +294,15 @@ function BrowserTileToolbarAddress(props: {
               event.preventDefault();
               event.currentTarget.focus();
             }
+          }}
+          onKeyDown={(event) => {
+            // With no draft to discard, Escape is not the field's and is left
+            // to whatever else in the app listens for it.
+            if (event.key !== "Escape" || onAddressRevert === null) return;
+            if (event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            event.stopPropagation();
+            onAddressRevert();
           }}
           onFocus={() => onAddressFocusChange(true)}
           onBlur={() => onAddressFocusChange(false)}

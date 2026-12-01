@@ -1171,7 +1171,8 @@ coding agent can start." under the title. The Selection guide tab shows one
 caption, "The guide agents read when they pick a coding agent, model and effort
 for work they hand off.", and the editor heading "Agent selection guide". That
 caption is not repeated inside the editor. The room-backed and legacy editors
-share the heading and the full-height editor.
+share the heading and the full-height editor, which scrolls inside its own
+frame. The Definitions tab scrolls inside the panel.
 
 Secret rows name every address they are sent to: "Set · sent to api.stripe.com",
 or several addresses joined with commas, and the line wraps. Details holds
@@ -3292,15 +3293,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       released client decodes through one
       `.catch(DEFAULT_PROVIDER_NATIVE_CAPABILITIES)` over the WHOLE object - an
       id an older client cannot parse fails the enum and drops that entire
-      object, silently taking MCP/Plugins/Skills with it. So `general` displays
-      as **"CLI & Args"** and `usage` as **"Profiles & Limits"** while both ids
-      stay put. The old "General" named nothing about its contents, which is
-      what the rename fixes.
-      **`usage` reads "Profiles & Limits" on every provider**
-      (`PROVIDER_TAB_LABELS`), as the design names it, though managed profiles
-      exist for `claude-code`, `codex`, `grok` and `antigravity` only: on the
-      other providers the tab holds usage limits alone. The ID never varies;
-      this is presentation.
+      object, silently taking MCP/Plugins/Skills with it. `general` displays
+      as **"CLI & Args"**. `usage` displays as **"Profiles & Limits"**
+      (`PROVIDER_TAB_LABELS`). Antigravity uses the same `usage` ID with the
+      label **"Profiles"** because `isProviderUsageAllowed` excludes it.
     - **`account` is CLIENT-ONLY and deliberately not in the wire enum.** It is
       derived from `state.apiKey.supported` alone. The API key and the
       profile/limits surfaces answer different questions ("how does this
@@ -3432,6 +3428,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     `nativeMemoryUnenforceable`) that can only write `true`, which
     `providers.setNativeMemory` accepts at any version while refusing an
     unenforceable `false`. Choosing a supported executable is the other route.
+
     Deliberately NOT `providers.settingsFile.resetProvider`: that resets a
     malformed row and answers `readable` for a well-formed one, so it would
     leave a stored off exactly where it is. A change applies
@@ -3440,6 +3437,12 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     options signature, and Codex retires the session's app-server between
     turns so the next one relaunches with the new config. Holds a local echo
     of a flip until the host's read-back lands, like the switch above.
+
+  - **Chats started by agents** (Claude Code only). Use memories in chats
+    started by agents defaults off and applies when provider memories are on.
+    Use a shorter skill list defaults on and shows fewer skill descriptions
+    and turns off Slack and document skills. Both apply when the session
+    next starts. The controls are available on hosts that support them.
   - **Session name** (`claude-session-name-group.tsx`), Claude Code only: one
     "Name template" field (saved on blur/Enter) for the name the scoped host
     gives a Claude Code session it starts on the Terminal interface, passed as
@@ -7833,20 +7836,14 @@ set-state-in-effect` forbids the effect form, and an effect would also
     wrong one. Its confirmation is written against what the route actually does:
     `POST /api/v3/hosts/:id/deregister` stamps `deregisteredAt` and clears the
     presence lease, does NOT revoke, and keeps the `hostId` - so nothing is
-    uninstalled and no data is deleted. What it does NOT do was got wrong here
-    once, in the reassuring direction: a running host does NOT re-enrol itself.
-    Its next heartbeat 404s and it reads that as `not-registered`, but
-    `reconcile()` then finds the on-box device credential still present and
-    still matching, takes `adoptActiveCredential()` and RETURNS - before either
-    enrollment source, and `registerHost()` is the only caller that clears
-    `deregisteredAt`. So it loops instead of recovering, and signing in again on
-    that machine does not help either, because the interactive login path sits
-    below that same early return. The dialog states both negatives explicitly,
-    and the test pins the refuted claim as ABSENT - a dialog that quietly
-    promises self-recovery is worse than one that says nothing, since it is the
-    reason someone would leave a host removed and expect it back. The
-    deregistered-host re-enrollment gap itself is a recorded product follow-up,
-    not a client-side fix. A successful removal returns Settings to the active
+    uninstalled and no data is deleted. The computer then stays out of the
+    account, even while it runs and holds its sign-in, until someone signs in
+    on that computer after the removal; that sign-in brings back the same id
+    with its name and settings. The sign-in service decides this, not the
+    client. The dialog says it won't rejoin on its own and that signing in
+    again on that computer adds it back, and the test pins self-recovery as
+    ABSENT - a dialog that promises self-recovery is the reason someone would
+    leave a host removed and expect it back. A successful removal returns Settings to the active
     host (`scope.returnToActive`): left pinned to the removed id, the page fell
     to the `vanished` notice ("<uuid> is no longer registered") as soon as the
     lists refreshed. `vanished` stays the answer for a host that disappears

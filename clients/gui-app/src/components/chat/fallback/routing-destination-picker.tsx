@@ -744,10 +744,15 @@ function useRoutingVerbs(input: {
     hostId,
   });
   const reporting = { inlineMenuOpen: open, publishUnattended };
-  const chooseTarget = useFallbackChooseTarget(client, chatId, reporting);
+  const chooseTarget = useFallbackChooseTarget(
+    client,
+    epicId,
+    chatId,
+    reporting,
+  );
   const runManualRung = useFallbackRunManualRung(
     client,
-    chatId,
+    { epicId, chatId },
     publishConfirmed,
     reporting,
   );

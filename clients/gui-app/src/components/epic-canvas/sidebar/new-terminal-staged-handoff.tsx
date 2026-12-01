@@ -19,8 +19,8 @@ function noopPrepareHandoff(): void {}
 
 /**
  * Phase 2 of the new-terminal picker's staged sandbox, owned by the epic tab
- * rather than by the picker: the popover, or the phone's dialog, may close
- * while the sandbox boots, and the terminal still opens once it is ready. It
+ * rather than by the picker: the picker may unmount when the pane is
+ * backgrounded, and the terminal still opens once the sandbox is ready. It
  * opens in the sandbox's own folderless directory, whatever workspace rows
  * the task binds on other hosts. The launch closes the tab's picker, popover
  * or dialog, as its own Launch does, so a second Launch cannot open another.

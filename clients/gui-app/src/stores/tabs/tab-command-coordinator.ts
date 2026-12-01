@@ -1,3 +1,6 @@
+import { closeNewConversationSandboxStage } from "@/lib/sandboxes/staged-sandbox-close";
+import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { tabSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { recoverPendingSandboxSendsAfterTaskLoss } from "@/lib/sandboxes/pending-sandbox-send";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -853,7 +856,7 @@ export class TabCommandCoordinator {
           // roll back refs this call actually minted - a ref that already
           // existed before createSource() ran must not be closed here.
           if (!knownBeforeCreate.has(tabRefKey(createdRef))) {
-            this.removeSourceRef(createdRef);
+            this.removeSourceRef(createdRef, "detach");
           }
           createdRef = null;
           return layout;
@@ -1721,7 +1724,7 @@ export class TabCommandCoordinator {
       },
       applyRemovals: () => {
         if (replacement !== null)
-          withoutTabRecovery(() => this.removeSourceRef(replacement));
+          withoutTabRecovery(() => this.removeSourceRef(replacement, "detach"));
       },
     });
     // React renders the restored layout after this returns.
@@ -1738,6 +1741,20 @@ export class TabCommandCoordinator {
   }
 
   closeRefAfterConfirmed(ref: TabRef): boolean {
+    return this.removeRefAfterConfirmed(ref, "close");
+  }
+
+  removeMovedDraftAfterConfirmed(draftId: string): boolean {
+    return this.removeRefAfterConfirmed(
+      { kind: "draft", id: draftId },
+      "detach",
+    );
+  }
+
+  private removeRefAfterConfirmed(
+    ref: TabRef,
+    reason: "close" | "detach",
+  ): boolean {
     if (isTabCloseLocked(ref)) return false;
     const layout = currentLayout();
     if (findStripItemForRef(layout, ref) === null) return false;
@@ -1772,8 +1789,15 @@ export class TabCommandCoordinator {
         ref.kind === "history" || ref.kind === "settings" ? [] : [ref],
       projectSourceCompatibility: true,
       applySources: () => undefined,
-      applyRemovals: () => withoutTabRecovery(() => this.removeSourceRef(ref)),
+      applyRemovals: () =>
+        withoutTabRecovery(() => this.removeSourceRef(ref, reason)),
     });
+    if (recovery?.kind === "epic") {
+      closeNewConversationSandboxStage(recovery.tab.epicId, recovery.tab.tabId);
+      useStagedSandboxStore
+        .getState()
+        .close(tabSurfaceKey("new-terminal", recovery.tab.tabId), null);
+    }
     if (recovery !== null) recordClosedHeaderTab(recovery);
     return true;
   }
@@ -2064,7 +2088,7 @@ export class TabCommandCoordinator {
     mutate();
   }
 
-  private removeSourceRef(ref: TabRef): void {
+  private removeSourceRef(ref: TabRef, reason: "close" | "detach"): void {
     if (ref.kind === "epic") {
       this.applyExpectedSourceMutation(() => {
         useEpicCanvasStore.getState().closeTab(ref.id);
@@ -2077,7 +2101,11 @@ export class TabCommandCoordinator {
     }
     if (ref.kind === "draft") {
       this.applyExpectedSourceMutation(() => {
-        useLandingDraftStore.getState().closeDraft(ref.id);
+        useLandingDraftStore
+          .getState()
+          .closeDraft(
+            reason === "close" ? ref.id : { detachedDraftId: ref.id },
+          );
       });
       return;
     }

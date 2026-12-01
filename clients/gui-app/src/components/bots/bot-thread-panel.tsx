@@ -613,6 +613,7 @@ function ThreadPostScroll(props: {
     >
       {props.children}
       <QuoteArea
+        epicId={null}
         chatId={props.conversationId}
         containerRef={scrollRef}
         active

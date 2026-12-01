@@ -287,6 +287,40 @@ describe("useProfileUsagePresentation", () => {
     );
   });
 
+  it("does not present cached hard-limit semantics for a managed Antigravity profile", () => {
+    const queryClient = new QueryClient();
+    const { scope } = buildHostScope(
+      "default-host",
+      queryClient,
+      goodResponse,
+      true,
+    );
+    scopesRef.byHostId.set(null, scope);
+    providerStateRef.providers = [
+      {
+        ...rateLimitProviderState("claude-code", "authenticated"),
+        providerId: "antigravity",
+      },
+    ];
+    const cachedHardLimit = profile("legacy-google", "managed", "Google", {
+      rateLimitStatus: "hard_limit",
+      rateLimitLimitedScopes: null,
+      usageUpdatedAt: Date.now(),
+    });
+
+    const { result } = renderHook(
+      () =>
+        useProfileUsagePresentation({
+          runTargetHostId: null,
+          providerId: "antigravity",
+          profiles: [cachedHardLimit],
+        }),
+      { wrapper: wrapperFor(queryClient) },
+    );
+
+    expect(result.current.entries.size).toBe(0);
+  });
+
   it("scopes a refresh initiated on one profile to exactly that profile's entry, never a sibling's", async () => {
     // This is the presentation layer's OWN pending-tracking
     // (`pendingRefreshKeys` / `scopeProfileUsageRefreshStatus`), which is

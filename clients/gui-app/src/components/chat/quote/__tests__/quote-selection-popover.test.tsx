@@ -18,9 +18,10 @@ import { QuoteSelectionPopover } from "../quote-selection-popover";
 import { quoteSnapshotIntoDraft } from "../quote-snapshot-into-draft";
 import { firstLineRect, firstVisibleLineRect } from "../quote-anchor-rect";
 import type { QuoteSelectionSnapshot } from "../use-quote-selection";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 function quoteIntoTaskDraft(snapshot: QuoteSelectionSnapshot): void {
-  quoteSnapshotIntoDraft("task-1", snapshot);
+  quoteSnapshotIntoDraft(epic1Chat("task-1"), snapshot);
 }
 
 // No transcript viewport: the popover falls back to first-line anchoring and
@@ -139,7 +140,7 @@ describe("QuoteSelectionPopover - quote action", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Quote" }));
 
-    const draft = readComposerDraftSnapshot("task-1");
+    const draft = readComposerDraftSnapshot(epic1Chat("task-1"));
     expect(JSON.stringify(draft.content)).toContain("blockquote");
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
@@ -159,7 +160,7 @@ describe("QuoteSelectionPopover - quote action", () => {
           onQuoted={() => {
             calls.push("quoted");
             draftHadQuoteAtQuoted = JSON.stringify(
-              readComposerDraftSnapshot("task-1").content,
+              readComposerDraftSnapshot(epic1Chat("task-1")).content,
             ).includes("blockquote");
           }}
           boundaryRef={NO_BOUNDARY}

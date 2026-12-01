@@ -35,6 +35,7 @@ import {
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { SEND_NOT_RECORDED_NOTICE_CODE } from "@/stores/chats/chat-queue-reconciler";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), {
@@ -58,6 +59,7 @@ const SETTINGS: ChatRunSettings = {
 
 const EPIC_ID = "epic-v3-resend";
 const CHAT_ID = "chat-v3-resend";
+const ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ID };
 const HOST_ID = "host-v3-resend";
 const USER_ID = "user-1";
 
@@ -480,7 +482,9 @@ describe("initial-chat-handoff driver: a returned draft meets a queue edit", () 
     mountDriver(handle, () => false);
 
     expect(
-      JSON.stringify(useComposerDraftStore.getState().drafts[CHAT_ID]?.content),
+      JSON.stringify(
+        useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content,
+      ),
     ).toContain("the returned queue edit");
     expect(handle.store.getState().failedSendRestoration).toBeNull();
     expect(
@@ -496,7 +500,9 @@ describe("initial-chat-handoff driver: a returned draft meets a queue edit", () 
     mountDriver(handle, () => true);
 
     const state = handle.store.getState();
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]).toBeUndefined();
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)],
+    ).toBeUndefined();
     expect(state.failedSendRestoration).toBeNull();
     expect(state.lastCopyPrompts["returned-1"]?.content).toEqual(RETURNED);
     expect(state.errorNotices.map((notice) => notice.code)).toEqual([
@@ -550,7 +556,9 @@ describe("initial-chat-handoff driver: a returned draft meets a queue edit", () 
 
   function expectStatedNotAdopted(handle: ChatSessionStoreHandle): void {
     const state = handle.store.getState();
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]).toBeUndefined();
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)],
+    ).toBeUndefined();
     expect(state.failedSendRestoration).toBeNull();
     expect(state.lastCopyPrompts["returned-1"]?.content).toEqual(RETURNED);
   }

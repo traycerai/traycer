@@ -31,7 +31,7 @@ vi.mock("idb-keyval", async (importOriginal) => {
 
 const HOST_ID = "host-tombstones";
 const ACCOUNT_ID = "tombstone-account";
-const COMPOSER_KEY = persistKey(STORE_KEYS.composerDraft);
+const COMPOSER_KEY = persistKey(STORE_KEYS.composerDraftByTask);
 const TOMBSTONE_COUNT = 200;
 
 function writesTo(

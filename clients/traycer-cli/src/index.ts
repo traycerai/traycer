@@ -3161,10 +3161,16 @@ function registerTaskCommands(program: Command): void {
         "--model <id>",
         "Model for the first agent. Use 'traycer agent list-harness-models <harness>' to find one.",
       )
+      .option("--host <name-or-id>", "Run on an existing computer or sandbox.")
+      .option("--sandbox", "Create a sandbox and run the Task on it.")
+      .option(
+        "--team <slug>",
+        "Create the new sandbox for this team. Use with --sandbox.",
+      )
       .option("--title <title>", "Task title. Omit to have one generated.")
       .option(
         "--workspace <path>",
-        "Absolute path of a folder on this machine the Task works in. Repeatable.",
+        "Absolute path of a folder on the selected computer. Repeatable.",
         collectRepeatedOption,
         [],
       )
@@ -3194,6 +3200,9 @@ function registerTaskCommands(program: Command): void {
       buildTaskCreateCommand({
         title: typeof opts.title === "string" ? opts.title : null,
         message: typeof opts.message === "string" ? opts.message : "",
+        host: typeof opts.host === "string" ? opts.host : null,
+        sandbox: opts.sandbox === true,
+        team: typeof opts.team === "string" ? opts.team : null,
         workspaces: stringValues(opts.workspace),
         repos: stringValues(opts.repo),
         harness: typeof opts.harness === "string" ? opts.harness : null,

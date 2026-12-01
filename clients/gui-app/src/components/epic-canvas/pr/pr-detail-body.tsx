@@ -300,7 +300,11 @@ function PrDetailLoaded(props: {
             `check:${prCheckContextKey(entry, index)}` === item.key,
         );
         if (context !== undefined) {
-          sendPrQuoteToTarget(target, buildPrCheckQuote(core, context));
+          sendPrQuoteToTarget(
+            props.epicId,
+            target,
+            buildPrCheckQuote(core, context),
+          );
           revealTarget(target);
           return;
         }
@@ -309,6 +313,7 @@ function PrDetailLoaded(props: {
         (entry) => `review:${entry.id}` === item.key,
       );
       sendPrQuoteToTarget(
+        props.epicId,
         target,
         source === undefined
           ? buildPrOverviewQuote(core)
@@ -316,37 +321,45 @@ function PrDetailLoaded(props: {
       );
       revealTarget(target);
     },
-    [target, checks.contexts, activity.items, core, revealTarget],
+    [target, checks.contexts, activity.items, core, revealTarget, props.epicId],
   );
 
   const sendFile = useCallback(
     (file: PrChangedFile): void => {
       if (target === null) return;
-      sendPrQuoteToTarget(target, buildPrFileQuote(core, file));
+      sendPrQuoteToTarget(props.epicId, target, buildPrFileQuote(core, file));
     },
-    [target, core],
+    [target, core, props.epicId],
   );
 
   const sendActivity = useCallback(
     (item: PrActivityItem): void => {
       if (target === null) return;
-      sendPrQuoteToTarget(target, buildPrActivityQuote(core, item));
+      sendPrQuoteToTarget(
+        props.epicId,
+        target,
+        buildPrActivityQuote(core, item),
+      );
     },
-    [target, core],
+    [target, core, props.epicId],
   );
 
   const sendReviewThread = useCallback(
     (thread: PrReviewThread): void => {
       if (target === null) return;
-      sendPrQuoteToTarget(target, buildPrReviewThreadQuote(core, thread));
+      sendPrQuoteToTarget(
+        props.epicId,
+        target,
+        buildPrReviewThreadQuote(core, thread),
+      );
     },
-    [target, core],
+    [target, core, props.epicId],
   );
 
   const sendDescription = useCallback((): void => {
     if (target === null) return;
-    sendPrQuoteToTarget(target, buildPrDescriptionQuote(core));
-  }, [target, core]);
+    sendPrQuoteToTarget(props.epicId, target, buildPrDescriptionQuote(core));
+  }, [target, core, props.epicId]);
 
   return (
     // `shrink-0`, NOT `flex-1 min-h-0`: this row has to be as tall as the
