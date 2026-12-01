@@ -468,6 +468,20 @@ export function usePersonalHostScope(): HostScope {
   return useHostScopeFor(selection);
 }
 
+/** One named computer, for a surface nothing on it can re-point. */
+export function useNamedHostScope(hostId: string): HostScope {
+  const selection = useMemo(
+    (): HostScopeSelection => ({
+      scopedHostId: hostId,
+      setScopedHostId: noScopedHostWrite,
+      defaultsToFirstHost: false,
+      offlineReadsAway: false,
+    }),
+    [hostId],
+  );
+  return useHostScopeFor(selection);
+}
+
 /** The window's own host, for Account pages. */
 export function useAccountHostScope(): HostScope {
   return useHostScopeFor(WINDOW_HOST_SELECTION);

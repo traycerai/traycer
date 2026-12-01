@@ -16,6 +16,7 @@ import {
 } from "@/components/settings/move/move-progress-line";
 import {
   hostSettingsCardState,
+  type HostSettingsCardState,
   moveItemCounts,
   moveProgressText,
   moveStoppedText,
@@ -30,7 +31,17 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  HostReadFailure,
+  HostScopeGate,
+} from "@/components/settings/host-scope/host-scope-gate";
+import {
+  useNamedHostScope,
+  type HostScope,
+} from "@/components/settings/host-scope/use-host-scope";
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
+import { isHostTransportFailure } from "@/lib/host-error-toast";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostQueryEntryHash } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -78,6 +89,7 @@ function MoveProgressDialogBody(props: {
 }): ReactNode {
   const { target, onClose } = props;
   const client = useHostClientForHostId(target.hostId);
+  const scope = useNamedHostScope(target.hostId);
   const status = useEnvironmentStatusRead(client, target.hostId, true);
   const queryClient = useQueryClient();
   const statusHash = useHostQueryEntryHash<
@@ -165,28 +177,16 @@ function MoveProgressDialogBody(props: {
           hostName: target.hostName,
           status: data,
         };
-  let view: ReactNode;
-  if (moved) {
-    view = (
-      <MoveDoneView
-        hostName={target.hostName}
-        allApplied={allApplied}
-        onDone={onClose}
-      />
-    );
-  } else if (state?.kind === "move_stopped") {
-    view = (
-      <MoveStoppedView
-        hostId={target.hostId}
-        hostName={target.hostName}
-        text={moveStoppedText(state.reason, state.left)}
-        client={client}
-        lineProps={lineProps}
-      />
-    );
-  } else {
-    view = <MovingView hostName={target.hostName} lineProps={lineProps} />;
-  }
+  const readError = statusReadError(queryClient, statusHash, status.isError);
+  const view = moveDialogView({
+    target,
+    state,
+    allApplied,
+    away: cannotReach(scope, readError) ? { scope, error: readError } : null,
+    client,
+    lineProps,
+    onClose,
+  });
   return (
     <DialogContent
       className="sm:max-w-lg"
@@ -196,6 +196,76 @@ function MoveProgressDialogBody(props: {
       {view}
     </DialogContent>
   );
+}
+
+/** The finished move, then the away notice, the stopped move and, failing all three, the moving view. */
+function moveDialogView(input: {
+  readonly target: MoveSheetTarget;
+  readonly state: HostSettingsCardState | null;
+  readonly allApplied: number | null;
+  readonly away: {
+    readonly scope: HostScope;
+    readonly error: HostRpcError | null;
+  } | null;
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly lineProps: OverviewCardLineProps | null;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { target, state, away } = input;
+  if (state?.kind === "moved") {
+    return (
+      <MoveDoneView
+        hostName={target.hostName}
+        allApplied={input.allApplied}
+        onDone={input.onClose}
+      />
+    );
+  }
+  if (away !== null) {
+    return (
+      <MoveAwayView
+        hostName={target.hostName}
+        scope={away.scope}
+        error={away.error}
+      />
+    );
+  }
+  if (state?.kind === "move_stopped") {
+    return (
+      <MoveStoppedView
+        hostId={target.hostId}
+        hostName={target.hostName}
+        text={moveStoppedText(state.reason, state.left)}
+        client={input.client}
+        lineProps={input.lineProps}
+      />
+    );
+  }
+  return <MovingView hostName={target.hostName} lineProps={input.lineProps} />;
+}
+
+/**
+ * A computer the app cannot reach, or whose last read the connection lost, is
+ * not shown as moving: its last answer is no longer news.
+ */
+function cannotReach(
+  scope: HostScope,
+  readError: HostRpcError | null,
+): boolean {
+  if (scope.status === "unreachable" || scope.status === "vanished")
+    return true;
+  return readError !== null && isHostTransportFailure(readError);
+}
+
+/** The status read's failure while it stands, or null. */
+function statusReadError(
+  queryClient: QueryClient,
+  hash: string,
+  isError: boolean,
+): HostRpcError | null {
+  if (!isError) return null;
+  const error = queryClient.getQueryCache().get(hash)?.state.error ?? null;
+  return error instanceof HostRpcError ? error : null;
 }
 
 /** The answers a cache entry has taken; 0 for none. A refusal is not one: the entry keeps the data it held before it. */
@@ -244,6 +314,34 @@ function MovingView(props: {
         {props.lineProps === null ? null : (
           <OverviewCardDetailsLine {...props.lineProps} />
         )}
+        <MoveProgressDialogClose />
+      </DialogFooter>
+    </>
+  );
+}
+
+/** The scope's own away notice for this computer, in place of the move. */
+function MoveAwayView(props: {
+  readonly hostName: string;
+  readonly scope: HostScope;
+  readonly error: HostRpcError | null;
+}): ReactNode {
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>{`Moving ${props.hostName} to Personal`}</DialogTitle>
+      </DialogHeader>
+      <HostReadFailure
+        scope={props.scope}
+        error={props.error}
+        form="notice"
+        retry={null}
+      >
+        <HostScopeGate scope={props.scope} skeleton={null}>
+          {null}
+        </HostScopeGate>
+      </HostReadFailure>
+      <DialogFooter>
         <MoveProgressDialogClose />
       </DialogFooter>
     </>

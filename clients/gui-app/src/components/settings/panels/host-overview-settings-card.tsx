@@ -36,6 +36,7 @@ import {
   isStaleLocalPick,
   localPickerRow,
 } from "@/components/settings/environment/environment-picker-model";
+import { localRowCohort } from "@/components/settings/environment/local-row-cohort";
 import { MoveProgressLine } from "@/components/settings/move/move-progress-line";
 import { StopSharingSession } from "@/components/settings/move/stop-sharing-session";
 import {
@@ -191,7 +192,9 @@ export function HostOverviewSettingsCard(props: {
           control={
             <FixedSettingsSource
               value={
-                model.progress.kind === "moving" ? "Personal" : props.hostName
+                movingRunsPersonal(model.progress, props.status)
+                  ? "Personal"
+                  : props.hostName
               }
             />
           }
@@ -669,6 +672,18 @@ function selectableLocalPick(
   return stale ? null : pick;
 }
 
+/**
+ * A running move shows Personal as the source only once no plane is the
+ * computer's own any more: until then its own settings are the ones in use,
+ * and its Local row is the only place they can be reached.
+ */
+function movingRunsPersonal(
+  progress: Extract<HostSettingsRowModel, { kind: "progress" }>["progress"],
+  status: EnvironmentStatusResponseV11,
+): boolean {
+  return progress.kind === "moving" && localRowCohort(status).kind === "none";
+}
+
 function settingsRailPick(input: {
   readonly model: Exclude<HostSettingsRowModel, { kind: "loading" }>;
   readonly hostId: string;
@@ -681,7 +696,7 @@ function settingsRailPick(input: {
     return { kind: "team", environmentId: model.environmentId };
   }
   if (model.kind === "progress") {
-    return model.progress.kind === "moving"
+    return movingRunsPersonal(model.progress, status)
       ? PERSONAL_PICK
       : selectableLocalPick(hostId, hostName, status, version);
   }

@@ -29,6 +29,9 @@ import type {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import { fakeEnvironmentCloud } from "@/components/settings/host-scope/__tests__/host-access-test-support";
+import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { MoveProgressDialog } from "@/components/settings/move/move-progress-dialog";
 import {
   buildEnvironmentClient,
@@ -76,7 +79,62 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 }));
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
-  return { ...actual, useHostBinding: () => fixtureMock.binding };
+  return {
+    ...actual,
+    useHostBinding: () => fixtureMock.binding,
+    useHostClient: () => fixtureMock.client,
+  };
+});
+vi.mock("@/hooks/host/use-host-client-for", () => ({
+  useHostClientFor: (entry: unknown) =>
+    entry === null ? null : fixtureMock.client,
+}));
+// The account's computers as the host model lists them: the Move's computer,
+// the window's active one, reachable until a test says otherwise. A change
+// reaches the dialog the way a host-list change does, through a subscription.
+const hostsMock = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  const hosts = {
+    connectable: true,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    setConnectable: (connectable: boolean) => {
+      hosts.connectable = connectable;
+      for (const listener of listeners) listener();
+    },
+  };
+  return hosts;
+});
+vi.mock("@/components/settings/host-scope/use-host-options", async () => {
+  const { useMemo, useSyncExternalStore } = await import("react");
+  const { hostOptionsFixture, hostScopeOptionFixture } =
+    await import("@/components/settings/host-scope/host-scope-fixture");
+  return {
+    useHostOptions: () => {
+      const connectable = useSyncExternalStore(
+        hostsMock.subscribe,
+        () => hostsMock.connectable,
+      );
+      return useMemo(
+        () =>
+          hostOptionsFixture({
+            hosts: [
+              hostScopeOptionFixture({
+                hostId: HOST_ID,
+                name: "Old laptop",
+                connectable,
+              }),
+            ],
+            activeHostId: HOST_ID,
+          }),
+        [connectable],
+      );
+    },
+  };
 });
 // The Details drawer has its own suite; the dialog only needs its button and
 // the subject Export diagnostics opens it for, or none: a build with no pool
@@ -308,9 +366,11 @@ function mountOn(
     "environment.setup.attempts": { major: 1, minor: 0 },
   });
   render(
-    <QueryClientProvider client={queryClient}>
-      <MoveProgressDialog />
-    </QueryClientProvider>,
+    <RunnerHostProvider runnerHost={createFakeRunnerHost({})}>
+      <QueryClientProvider client={queryClient}>
+        <MoveProgressDialog />
+      </QueryClientProvider>
+    </RunnerHostProvider>,
   );
   return {
     feed,
@@ -428,6 +488,7 @@ beforeEach(() => {
   useMoveProgressDialogStore.setState({ target: null });
   detailsMock.subject = BOUND_SUBJECT;
   poolMock.readsPool = false;
+  hostsMock.connectable = true;
   saveMock.saveBlobToDisk.mockReset();
   saveMock.saveBlobToDisk.mockResolvedValue(null);
 });
@@ -932,6 +993,69 @@ describe("<MoveProgressDialog />", () => {
       expect(saved.text).not.toContain("OPENAI_API_KEY");
       expect(saved.text).not.toContain("hash-of-the-script");
       expect(JSON.parse(saved.text)).toEqual(EXPECTED_DIAGNOSTICS);
+    });
+  });
+
+  describe("when the computer stops answering", () => {
+    it("says it cannot reach the computer instead of moving, and shows the move again once it answers", async () => {
+      const harness = mount(movingStatus(1, 3));
+      openDialog();
+      await settle();
+      expect(screen.getByTestId("move-progress-dialog-progress")).toBeTruthy();
+
+      harness.feed.hold = new Promise<void>(() => undefined);
+      act(() => {
+        hostsMock.setConnectable(false);
+      });
+      await advance(10_000);
+
+      expect(
+        screen.getByTestId("host-scope-unreachable").textContent,
+      ).toContain("Can't reach Old laptop from here");
+      expect(screen.queryByTestId("move-progress-dialog-progress")).toBeNull();
+      expect(screen.queryByTestId("update-progress-indeterminate")).toBeNull();
+      expect(screen.getByTestId("move-progress-dialog-close")).toBeTruthy();
+
+      harness.feed.hold = null;
+      act(() => {
+        hostsMock.setConnectable(true);
+      });
+      await advance(10_000);
+
+      expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
+      expect(screen.getByTestId("move-progress-dialog-progress")).toBeTruthy();
+    });
+
+    it("says it cannot reach the computer after a read the connection lost, and the move again once it answers", async () => {
+      const harness = mount(movingStatus(1, 3));
+      openDialog();
+      await settle();
+      expect(screen.getByTestId("move-progress-dialog-progress")).toBeTruthy();
+
+      harness.feed.hold = Promise.reject(
+        new RetryableTransportError({
+          replaySafetyFromKey: false,
+          code: "RPC_ERROR",
+          message: "The relay did not answer.",
+          requestId: "req-away",
+          method: "environment.status",
+          fatalDetails: null,
+        }),
+      );
+      harness.feed.hold.catch(() => undefined);
+      await deliverNextStatusRead();
+      await settle();
+
+      expect(screen.getByTestId("host-scope-unreachable")).toBeTruthy();
+      expect(screen.queryByTestId("move-progress-dialog-progress")).toBeNull();
+
+      harness.feed.hold = null;
+      // A failed read is asked again on the status error lane, every 5 s.
+      await advance(5_000);
+      await settle();
+
+      expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
+      expect(screen.getByTestId("move-progress-dialog-progress")).toBeTruthy();
     });
   });
 
