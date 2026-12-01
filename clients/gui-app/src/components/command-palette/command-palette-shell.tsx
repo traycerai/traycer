@@ -17,6 +17,7 @@
  * a custom cmdk filter strips the prefix before substring matching.
  */
 import { toast } from "sonner";
+import { LIST_FULL } from "@/lib/persist/device-preference-lists";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
 import {
   useCallback,
@@ -128,8 +129,9 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
     () =>
       preferenceStorage.subscribeRefusals(
         COMMAND_PALETTE_PERSIST_KEY,
-        (operation) => {
+        (operation, reason) => {
           if (
+            reason === LIST_FULL &&
             operation.kind === "list-add" &&
             operation.list === "palette-pins"
           )

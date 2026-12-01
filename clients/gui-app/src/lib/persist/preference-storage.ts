@@ -1191,6 +1191,8 @@ interface AccountLoad {
 interface PreferenceCopy {
   /** The record as a Local Storage string, or `null` for none. */
   value: string | null;
+  /** The record main last served, before this window's own unanswered edits. */
+  served: string | null;
   revision: number;
   /** This window's own writes the main process has not answered. */
   readonly inFlight: Set<string>;
@@ -1201,6 +1203,14 @@ interface PreferenceCopy {
    * record until the notice naming their request says what main did.
    */
   readonly heldEdits: Map<string, PreferenceEdit>;
+  /** Own edits sent and not yet answered, by request id, in send order. */
+  readonly sentEdits: Map<string, SentEdit>;
+}
+
+/** An edit as this window applied it to its copy, to apply again on a rebase. */
+interface SentEdit {
+  readonly edit: PreferenceEdit | undefined;
+  readonly whole: PreferenceRecordValue | null;
 }
 
 /** What a write's caller hears once main decides it. */
@@ -1211,7 +1221,15 @@ interface OutcomeWaiter {
   readonly key: string;
   readonly copy: PreferenceCopy;
   readonly edit: PreferenceEdit | undefined;
+  /** The whole record a write without an edit sends. */
+  readonly whole: PreferenceRecordValue | null;
   readonly listener: OutcomeListener | null;
+}
+
+/** What a confirmed save was asked under: the clear notices and the key's resets heard. */
+interface ConfirmLifetime {
+  readonly notices: number;
+  readonly reset: number;
 }
 
 /**
@@ -1219,12 +1237,6 @@ interface OutcomeWaiter {
  * before the write, or, before any read answered, the number of clear
  * notices heard so far.
  */
-/** What a confirmed save was asked under: the clear notices and the key's resets heard. */
-interface ConfirmLifetime {
-  readonly notices: number;
-  readonly reset: number;
-}
-
 type ClearStamp =
   | { readonly kind: "known"; readonly revision: number }
   | { readonly kind: "unknown"; readonly notices: number };
@@ -1249,6 +1261,12 @@ interface HeldAccountEdit {
 const DROPPED: PreferenceSendResult = {
   outcome: "refused",
   refusal: "dropped",
+};
+
+/** The write's call to main rejected: main applied nothing. */
+const NOT_APPLIED: PreferenceSendResult = {
+  outcome: "refused",
+  refusal: "not-applied",
 };
 
 const OPEN_RETRY_DELAYS_MS = ACCOUNT_LOAD_RETRY_DELAYS_MS;
@@ -1532,7 +1550,7 @@ class DesktopPreferences implements PreferenceBackend {
       return;
     }
     const clearRevision = this.clearRevision;
-    this.sendWrite({ key, copy, edit, listener }, (requestId) =>
+    this.sendWrite({ key, copy, edit, whole: value, listener }, (requestId) =>
       this.bridge.setItem({
         requestId,
         id: deviceId(key),
@@ -1844,6 +1862,7 @@ class DesktopPreferences implements PreferenceBackend {
       if (revision > copy.revision) {
         copy.revision = revision;
         copy.value = null;
+        copy.served = null;
         advanced.push(key);
       }
     }
@@ -2231,14 +2250,16 @@ class DesktopPreferences implements PreferenceBackend {
       return;
     }
     const clearRevision = this.writeClearRevision();
-    this.sendWrite({ key: name.name, copy, edit, listener }, (requestId) =>
-      this.bridge.setItem({
-        requestId,
-        id: accountIdOf(name),
-        admissionId,
-        ...(edit === undefined ? { value: parsed } : { edit }),
-        clearRevision,
-      }),
+    this.sendWrite(
+      { key: name.name, copy, edit, whole: parsed, listener },
+      (requestId) =>
+        this.bridge.setItem({
+          requestId,
+          id: accountIdOf(name),
+          admissionId,
+          ...(edit === undefined ? { value: parsed } : { edit }),
+          clearRevision,
+        }),
     );
   }
 
@@ -2337,10 +2358,12 @@ class DesktopPreferences implements PreferenceBackend {
     write: OutcomeWaiter,
     call: (requestId: string) => Promise<PreferenceWriteResult>,
   ): void {
-    const { key, copy, edit, listener } = write;
-    this.send(key, copy, (requestId) =>
-      call(requestId).then(
+    const { key, copy, edit, whole, listener } = write;
+    this.send(key, copy, (requestId) => {
+      copy.sentEdits.set(requestId, { edit, whole });
+      return call(requestId).then(
         (result) => {
+          copy.sentEdits.delete(requestId);
           if (result.outcome === "held") {
             if (edit !== undefined) copy.heldEdits.set(requestId, edit);
             this.outcomeWaiters.set(requestId, write);
@@ -2360,12 +2383,41 @@ class DesktopPreferences implements PreferenceBackend {
           return result.record;
         },
         (error: unknown) => {
-          // Main keeps a write it accepted and names its outcome later.
-          this.outcomeWaiters.set(requestId, write);
+          // A rejected call applied nothing: the copy goes back to what
+          // main served, with this window's other unanswered edits on it.
+          copy.sentEdits.delete(requestId);
+          this.rebase(key, copy);
+          this.reportOutcome(key, edit, NOT_APPLIED, listener);
           throw error;
         },
-      ),
-    );
+      );
+    });
+  }
+
+  private rebase(key: string, copy: PreferenceCopy): void {
+    let value = copy.served;
+    for (const edit of copy.heldEdits.values()) {
+      value = withEdit(value, edit, null);
+    }
+    for (const sent of copy.sentEdits.values()) {
+      value = withEdit(value, sent.edit, sent.whole);
+    }
+    if (value === copy.value || !DEVICE_KEYS.has(key)) {
+      this.show(key, copy, value);
+      return;
+    }
+    copy.value = value;
+    if (this.copies.get(key) !== copy) return;
+    // A store merges what it reads over what it shows, so it starts again
+    // from its defaults: a field only the rejected edit set goes back too.
+    const outer = this.resetting;
+    this.resetting = true;
+    try {
+      notify(key, "reset");
+    } finally {
+      this.resetting = outer;
+    }
+    if (value !== null) notify(key, "changed");
   }
 
   private reportOutcome(
@@ -2439,10 +2491,16 @@ class DesktopPreferences implements PreferenceBackend {
     record: PreferenceRecord,
   ): void {
     copy.revision = record.revision;
-    let value = serialize(record.value);
+    copy.served = serialize(record.value);
+    let value = copy.served;
     for (const edit of copy.heldEdits.values()) {
       value = withEdit(value, edit, null);
     }
+    this.show(key, copy, value);
+  }
+
+  /** Show `value` for `key`, telling the stores that read it. */
+  private show(key: string, copy: PreferenceCopy, value: string | null): void {
     if (value === copy.value) return;
     copy.value = value;
     // A copy dropped since (an account switch or sign-out) shows nothing.
@@ -2481,10 +2539,12 @@ function withEdit(
 function newCopy(value: string | null, revision: number): PreferenceCopy {
   return {
     value,
+    served: value,
     revision,
     inFlight: new Set(),
     held: null,
     heldEdits: new Map(),
+    sentEdits: new Map(),
   };
 }
 
