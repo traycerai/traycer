@@ -1185,6 +1185,8 @@ export interface HostFleetSnapshot {
   identityGeneration: number;
   localHostId: string | null;
   hosts: readonly HostFleetEntry[];
+  /** False while a staged fleet read can still add registry membership. */
+  registryComplete?: boolean;
 }
 
 /**

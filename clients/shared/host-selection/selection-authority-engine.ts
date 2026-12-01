@@ -1798,12 +1798,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * answer - the same distinction the directory drew between "the registry
    * omitted the host" and "the registry was never reached". Holding a stale
    * preference costs nothing meanwhile: with no lease it is not usable, so
-   * derivation ignores it, and the next non-empty snapshot settles it.
+   * derivation ignores it, and the next complete, non-empty snapshot settles
+   * it. A local-only or partial registry snapshot has the same uncertainty:
+   * it can make a host usable, but cannot establish that another is absent.
    */
   private clearPreferredOutsideFleet(): boolean {
     const preferredHostId = this.preferredHostId;
     if (preferredHostId === null) return false;
-    if (this.fleet.hosts.length === 0) return false;
+    if (this.fleet.registryComplete === false || this.fleet.hosts.length === 0)
+      return false;
     if (
       this.fleet.hosts.some(
         (entry) =>
