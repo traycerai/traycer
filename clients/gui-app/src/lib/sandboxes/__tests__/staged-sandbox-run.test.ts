@@ -1,5 +1,15 @@
+import { createElement, type ReactElement } from "react";
+import { cleanup, render, screen } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
+import { HostRuntimeProvider, hostRpcRegistry } from "@/lib/host";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createPendingStageStorage } from "@/lib/sandboxes/pending-stage-storage";
 import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import { useStagedSandboxSend } from "@/components/composer/use-staged-sandbox-send";
+import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
+import { reopenClosedTab } from "@/lib/tab-recovery/reopen";
+import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import { budgetCatalogue } from "./sandbox-catalogue-fixture";
 import {
   afterEach,
@@ -3025,6 +3035,136 @@ describe("a setup draft's own stage once its draft is gone", () => {
     expect(
       mutations.findAll({ mutationKey: sandboxMutationKeys.verb(SANDBOX_ID) }),
     ).toEqual([]);
+  });
+
+  it("reopens a draft whose starting sandbox was stopped on close with no sandbox line, and the next send creates another sandbox", async () => {
+    const NEXT_ID = "sbx_reopened";
+    useTabRecoveryHistory.setState({ entries: [], ready: true });
+    onTestFinished(() => {
+      useTabRecoveryHistory.setState({ entries: [], ready: false });
+    });
+    const unmount = openSetupDraft(PERSONAL_NEW);
+    let creates = 0;
+    const { auth, deps, clock } = harness(
+      {
+        createSandbox: () => {
+          creates += 1;
+          if (creates === 1) {
+            closeDraftTab(unmount);
+            return created;
+          }
+          return {
+            kind: "ok",
+            accepted: {
+              sandboxId: NEXT_ID,
+              hostId: NEW_HOST_ID,
+              sandbox: row({ id: NEXT_ID, state: "creating" }),
+            },
+          };
+        },
+        verbs: [refusal(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT)],
+      },
+      true,
+    );
+    const comesUpAt = clock.now + STAGED_CREATE_BUDGET_MS + 30_000;
+    vi.spyOn(auth, "listSandboxes").mockImplementation(() =>
+      Promise.resolve(
+        listOf(
+          creates === 1 && clock.now < comesUpAt
+            ? row({ state: "creating" })
+            : row({
+                id: NEXT_ID,
+                state: "awake",
+                guestConfigured: false,
+              }),
+        ),
+      ),
+    );
+    const removed = stageRemoved();
+    await runOwnStage(deps);
+    await removed;
+    await releaseStopsSettled(deps);
+    expect(readStagedSandbox(OWN_KEY)).toBeNull();
+    expect(landingDraftOpen(DRAFT_ID)).toBe(false);
+
+    const router: KeybindingRouter = {
+      getPathname: () => "/",
+      navigateHome: () => undefined,
+      navigateSettings: () => undefined,
+      navigateToEpic: () => undefined,
+      navigateToEpicTab: () => undefined,
+      navigateToEpicList: () => undefined,
+      navigateSettingsSection: () => undefined,
+      navigateToTabIntent: () => undefined,
+      goBack: () => undefined,
+      goForward: () => undefined,
+      isHistoryNavAvailable: () => false,
+      canGoBack: () => false,
+      canGoForward: () => false,
+    };
+    await reopenClosedTab(router);
+    expect(landingDraftOpen(DRAFT_ID)).toBe(true);
+    function ReopenedLine(): ReactElement {
+      const line = useStagedSandboxSend({
+        surfaceKey: OWN_KEY,
+        terminal: null,
+        taskId: null,
+        ownerId: DRAFT_ID,
+        claimsSend: true,
+        chooseAnotherHostLabel: "Use This computer",
+      }).line;
+      return createElement(
+        "div",
+        null,
+        createElement("span", { "data-testid": "reopened-draft-send" }),
+        line,
+      );
+    }
+    render(
+      createElement(
+        QueryClientProvider,
+        { client: deps.queryClient },
+        createElement(
+          RunnerHostProvider,
+          { runnerHost: createFakeRunnerHost({}) },
+          createElement(
+            HostRuntimeProvider,
+            {
+              registry: hostRpcRegistry,
+              messengerFactory: null,
+              invalidator: null,
+              requestId: null,
+              remoteFetcher: null,
+              fallback: createElement("span", {
+                "data-testid": "reopened-draft-starting",
+              }),
+            },
+            createElement(ReopenedLine),
+          ),
+        ),
+      ),
+    );
+    await screen.findByTestId("reopened-draft-send", {}, { timeout: 5_000 });
+    expect(screen.queryByTestId("sandbox-setup-line")).toBeNull();
+    expect(screen.queryByTestId("sandbox-staged-readiness")).toBeNull();
+    expect(readStagedSandbox(OWN_KEY)).toBeNull();
+    cleanup();
+
+    useStagedSandboxStore.getState().stage(OWN_KEY, PERSONAL_NEW);
+    useStagedSandboxStore
+      .getState()
+      .report(OWN_KEY, { sendTaken: true, ownerId: DRAFT_ID });
+    await runOwnStage(deps);
+    expect(creates).toBe(2);
+    expect(ownStage().createdSandboxId).toBe(NEXT_ID);
+    expect(ownStage().createdSandboxId).not.toBe(SANDBOX_ID);
+    expect(
+      auth.verbs.some(
+        (verb) =>
+          verb.sandboxId === SANDBOX_ID &&
+          (verb.verb === "start" || verb.verb === "resume"),
+      ),
+    ).toBe(false);
   });
 
   it("never stops an existing sandbox the stage only woke: when the run stops short after the draft's tab closed, the stage is removed and no stop is sent", async () => {

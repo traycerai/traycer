@@ -795,6 +795,102 @@ describe("sandbox setup Settings boundary", () => {
     ]);
   });
 
+  it("keeps an 8 MiB log line bounded while Open log can still reach its start", async () => {
+    // The server page is two 256 KiB pieces. An 8,700,001-byte line is many
+    // of those pages. The view keeps four. jsdom does not lay the pane out, so
+    // the region reports the height a real overflow pane has for this line.
+    // Measured budget for painting these pages: 1 second (365 ms on this runner).
+    const pieceBytes = 256 * 1024;
+    const pageBytes = pieceBytes * 2;
+    const lineBytes = 8_700_001;
+    const startMark = "LINE-START-";
+    const endMark = "-LINE-END";
+    const line =
+      startMark +
+      "x".repeat(lineBytes - startMark.length - endMark.length) +
+      endMark;
+    expect(line.length).toBe(lineBytes);
+    expect(line.includes("\n")).toBe(false);
+    const chunks: string[] = [];
+    for (let offset = 0; offset < line.length; offset += pageBytes) {
+      chunks.push(line.slice(offset, offset + pageBytes));
+    }
+    const newest = chunks.length - 1;
+    const pages = chunks.map((text, index) => ({
+      text,
+      key: index === newest ? null : `log-page-${index}`,
+      before: index === 0 ? null : `log-page-${index - 1}`,
+    }));
+    for (const page of pages.toReversed()) {
+      state.logPages.set(page.key, {
+        text: page.text,
+        before: page.before,
+        detail: null,
+      });
+    }
+    const build = proposalBuild({
+      versionId,
+      os: "linux",
+      turnOnCount: 4,
+      state: "failed",
+      failureKind: "script",
+    });
+    state.builds = [build];
+    const scrollHeight = vi
+      .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.getAttribute("aria-label") === "Open log" ? 4_000 : 0;
+      });
+    try {
+      renderSettings(queryClient());
+
+      fireEvent.click(await screen.findByRole("button", { name: "Open log" }));
+      const scroll = await screen.findByRole("region", { name: "Open log" });
+      const bounded = (): void => {
+        expect(
+          scroll.querySelectorAll("[data-log-page]").length,
+        ).toBeLessThanOrEqual(4);
+        expect(scroll.textContent.length).toBeLessThan(lineBytes);
+      };
+      await waitFor(() => {
+        expect(scroll.textContent.includes(endMark)).toBe(true);
+      });
+      bounded();
+      expect(scroll.textContent.includes(startMark)).toBe(false);
+      // The pane opens at the end. Older text loads from the top, then PageUp.
+      expect(scroll.scrollTop).toBeGreaterThan(0);
+      scroll.focus();
+      const shownPages = (): string =>
+        Array.from(scroll.querySelectorAll("[data-log-page]"), (page) =>
+          page.getAttribute("data-log-page"),
+        ).join(",");
+      let steps = 0;
+      while (!scroll.textContent.includes(startMark)) {
+        steps += 1;
+        if (steps > chunks.length) {
+          throw new Error(
+            `Open log did not reach the start of the line (pages ${shownPages()})`,
+          );
+        }
+        const shown = shownPages();
+        if (scroll.scrollTop > 0) {
+          scroll.scrollTop = 0;
+          fireEvent.scroll(scroll);
+        } else {
+          fireEvent.keyDown(scroll, { key: "PageUp" });
+        }
+        await waitFor(() => {
+          expect(shownPages()).not.toBe(shown);
+        });
+        bounded();
+      }
+      expect(scroll.textContent.includes(startMark)).toBe(true);
+      bounded();
+    } finally {
+      scrollHeight.mockRestore();
+    }
+  });
+
   it("uses closed failure kinds for Fix and Replaced in mixed history", async () => {
     state.fixOpenerAvailable = true;
     const failures = ["script", "platform", "stopped", "replaced"] as const;
