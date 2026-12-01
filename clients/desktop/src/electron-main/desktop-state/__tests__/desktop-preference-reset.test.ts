@@ -52,8 +52,10 @@ class MemoryFs implements DesktopStateFs {
   private readonly dirs = new Set<string>([DIRECTORY]);
   private readonly waiters = new Map<string, Array<() => void>>();
 
-  async mkdir(path: string): Promise<void> {
+  async mkdir(path: string): Promise<string | undefined> {
+    if (this.dirs.has(path)) return undefined;
     this.dirs.add(path);
+    return path;
   }
 
   async readdir(path: string): Promise<readonly string[]> {
@@ -550,6 +552,13 @@ function libraryHasTheme(value: PreferenceRecordValue, id: string): boolean {
   return themeIds(value).includes(id);
 }
 
+function requireThemes(value: unknown): unknown[] {
+  if (!isRecord(value) || !Array.isArray(value.themes)) {
+    throw new Error("theme library record has no themes array");
+  }
+  return value.themes;
+}
+
 function themeIds(value: unknown): string[] {
   if (!isRecord(value) || !Array.isArray(value.themes)) return [];
   const ids: string[] = [];
@@ -804,16 +813,16 @@ describe("desktop preference reset", () => {
     const second = themes.useThemeLibraryStore
       .getState()
       .saveTheme(theme(LATER_THEME));
-    let secondSaved: boolean | null = null;
-    void second.then((saved) => {
-      secondSaved = saved;
-    });
     try {
       await service.clear({ requestId: "clear" });
       expect(fs.hasFile("theme-library.json")).toBe(false);
       queue.release();
       expect(await first).toBe(false);
-      expect(secondSaved).toBe(false);
+      const secondResult = await Promise.race([
+        second.then((saved) => ({ kind: "saved" as const, saved })),
+        queue.untilHeld().then(() => ({ kind: "sent" as const })),
+      ]);
+      expect(secondResult).toEqual({ kind: "saved", saved: false });
       expect(queue.bodies).toHaveLength(1);
       expect(themes.useThemeLibraryStore.getState().themes).toEqual([]);
       expect(fs.hasFile("theme-library.json")).toBe(false);
@@ -854,10 +863,10 @@ describe("desktop preference reset", () => {
       queue.release();
       expect(await imported).toBe(true);
       const resetBody = await queue.untilHeld();
-      expect(themeIds(resetBody)).toEqual([]);
+      expect(requireThemes(resetBody)).toEqual([]);
       queue.release();
       expect(await reset).toBe(true);
-      expect(themeIds(await fileBody(fs, "theme-library"))).toEqual([]);
+      expect(requireThemes(await fileBody(fs, "theme-library"))).toEqual([]);
 
       vi.resetModules();
       const restarted = createService(fs, clock);

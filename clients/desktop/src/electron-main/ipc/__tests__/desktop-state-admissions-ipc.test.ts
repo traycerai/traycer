@@ -301,6 +301,14 @@ function invoke(
   if (handler === undefined) {
     return Promise.reject(new Error(`no handler for ${channel}`));
   }
+  // Production `handleInvoke` rejects a sender the window registry no longer
+  // has before the desktop-state handler runs. These events have no
+  // `senderFrame`, so this is the registry half of that check.
+  if (bridge.windowRegistry.getRecordByWebContentsId(webContentsId) === null) {
+    return Promise.reject(
+      new Error(`IPC sender not trusted for channel ${channel}`),
+    );
+  }
   // A handler's refusal is thrown synchronously; surface it as a rejection.
   return Promise.resolve().then(() =>
     handler(eventFor(webContentsId), payload),
@@ -625,17 +633,22 @@ describe("desktop state account ipc", () => {
       new FsControl(),
       async ({ directory, session, accounts, bridge }) => {
         session.set(signedIn(ACCOUNT_A, EMAIL_A));
-        const result = loadResult(
-          await invoke(bridge, RunnerHostInvoke.desktopStateLoadAccount, 99, {
+        // The registry has no window 99, so production `handleInvoke` rejects
+        // the sender before the desktop-state handler runs.
+        const loading = invoke(
+          bridge,
+          RunnerHostInvoke.desktopStateLoadAccount,
+          99,
+          {
             requestId: "load-unknown-window",
             admissionId: accounts.current().admissionId,
             accountId: ACCOUNT_A,
             importReport: importing("unknown-window"),
             emailImport: null,
-          }),
+          },
         );
 
-        expect(result.kind).toBe("stale");
+        await expect(loading).rejects.toThrow(/IPC sender not trusted/);
         expect(await writtenNames(directory, RUN_FILE, ACCOUNT_A)).toEqual([]);
       },
     );
@@ -898,60 +911,98 @@ describe("desktop state account ipc", () => {
     });
   });
 
-  it("a closed window gets no account changes, its write is refused, and its removeItem deletes the file", async () => {
-    await withHarness(new FsControl(), async (harness) => {
-      harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
-      const admissionId = harness.accounts.current().admissionId;
-      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-window-1-close");
-      await bindWindow(harness, CONTENTS_2, ACCOUNT_A, "bind-window-2-close");
-      harness.bridge.closeWindow(CONTENTS_1);
-      harness.bridge.sent.splice(0);
+  it("a closed window gets no account changes, a remove started while it was open still deletes, and a later invoke is refused", async () => {
+    const control = new FsControl();
+    await withHarness(control, async (harness) => {
+      let held: HeldWrite | null = null;
+      try {
+        harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+        const admissionId = harness.accounts.current().admissionId;
+        await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-window-1-close");
+        await bindWindow(harness, CONTENTS_2, ACCOUNT_A, "bind-window-2-close");
+        await invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateSetItem,
+          CONTENTS_2,
+          {
+            requestId: "seed-before-close",
+            admissionId,
+            id: { key: RUN_KEY, accountId: ACCOUNT_A },
+            value: record("seeded"),
+          },
+        );
+        harness.clock.advance(BATCH_MS);
+        await harness.fs.settled();
+        expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
+          "seeded",
+        );
 
-      await invoke(
-        harness.bridge,
-        RunnerHostInvoke.desktopStateSetItem,
-        CONTENTS_2,
-        {
-          requestId: "write-after-close",
-          admissionId,
-          id: { key: RUN_KEY, accountId: ACCOUNT_A },
-          value: record("after-close"),
-        },
-      );
+        // The remove passes the sender check while the window is registered.
+        // The first write of that turn is held, the window closes, then the
+        // turn finishes and deletes the file.
+        const hold = holdFirstWrite(control, () => true);
+        harness.bridge.sent.splice(0);
+        const removing = invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateRemoveItem,
+          CONTENTS_1,
+          {
+            requestId: "remove-across-close",
+            id: { key: RUN_KEY, accountId: ACCOUNT_A },
+          },
+        );
+        held = await hold.wait();
+        harness.bridge.closeWindow(CONTENTS_1);
+        held.finish(null);
+        held = null;
+        expect(isRemoveResult(await removing)).toBe(true);
+        harness.clock.advance(BATCH_MS);
+        await harness.fs.settled();
+        expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
 
-      expect(sentWindows(harness.bridge, ACCOUNT_A)).toEqual([WINDOW_2]);
+        const writing = invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateSetItem,
+          CONTENTS_1,
+          {
+            requestId: "write-from-closed-window",
+            admissionId,
+            id: { key: RUN_KEY, accountId: ACCOUNT_A },
+            value: record("from-closed-window"),
+          },
+        );
+        const removingLate = invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateRemoveItem,
+          CONTENTS_1,
+          {
+            requestId: "remove-from-closed-window",
+            id: { key: RUN_KEY, accountId: ACCOUNT_A },
+          },
+        );
+        await Promise.allSettled([writing, removingLate]);
+        harness.clock.advance(BATCH_MS);
+        await harness.fs.settled();
+        await expect(writing).rejects.toThrow(/IPC sender not trusted/);
+        await expect(removingLate).rejects.toThrow(/IPC sender not trusted/);
+        expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
 
-      const writing = invoke(
-        harness.bridge,
-        RunnerHostInvoke.desktopStateSetItem,
-        CONTENTS_1,
-        {
-          requestId: "write-from-closed-window",
-          admissionId,
-          id: { key: RUN_KEY, accountId: ACCOUNT_A },
-          value: record("from-closed-window"),
-        },
-      );
-      const removing = invoke(
-        harness.bridge,
-        RunnerHostInvoke.desktopStateRemoveItem,
-        CONTENTS_1,
-        {
-          requestId: "remove-from-closed-window",
-          id: { key: RUN_KEY, accountId: ACCOUNT_A },
-        },
-      );
-      await Promise.allSettled([writing, removing]);
-      harness.clock.advance(BATCH_MS);
-      await harness.fs.settled();
-
-      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
-      await expect(writing).rejects.toThrow(/not bound/);
-      expect(isRemoveResult(await removing)).toBe(true);
-      expect(sentWindows(harness.bridge, ACCOUNT_A)).toEqual([
-        WINDOW_2,
-        WINDOW_2,
-      ]);
+        harness.bridge.sent.splice(0);
+        await invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateSetItem,
+          CONTENTS_2,
+          {
+            requestId: "write-after-close",
+            admissionId,
+            id: { key: RUN_KEY, accountId: ACCOUNT_A },
+            value: record("after-close"),
+          },
+        );
+        expect(sentWindows(harness.bridge, ACCOUNT_A)).toEqual([WINDOW_2]);
+      } finally {
+        held?.finish(null);
+      }
     });
   });
 

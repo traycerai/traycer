@@ -715,31 +715,39 @@ describe("account records", () => {
     expect(loaded.retiredEmailKeys).toContain(RUN_KEY);
   });
 
-  it("uses the account bucket ahead of its email bucket without deciding the email source", async () => {
+  it("declines the email bucket when the account's own bucket wins", async () => {
     const dir = requireDirectory();
     const { service } = start(dir, new FsControl());
     await service.load();
     const own = record("canonical-wins");
     const emailValue = record("email-loses");
+    const emailImport = {
+      email: EMAIL_E,
+      values: { [RUN_KEY]: JSON.stringify(emailValue) },
+    };
     const loaded = await loadWithEmail(
       service,
       "canonical-email-precedence",
       ACCOUNT_A,
       scan({ [RUN_KEY]: JSON.stringify(own) }),
-      {
-        email: EMAIL_E,
-        values: { [RUN_KEY]: JSON.stringify(emailValue) },
-      },
+      emailImport,
     );
 
     expect(valueOf(loaded, RUN_KEY)).toEqual(own);
-    expect(loaded.retiredEmailKeys).not.toContain(RUN_KEY);
+    expect(loaded.retiredEmailKeys).toContain(RUN_KEY);
     expect(await retiredList(dir)).toContain(
       `${RUN_KEY}@${accountHash(ACCOUNT_A)}`,
     );
-    expect(await retiredList(dir)).not.toContain(
-      emailRetireKey(RUN_KEY, EMAIL_E),
+    expect(await retiredList(dir)).toContain(emailRetireKey(RUN_KEY, EMAIL_E));
+
+    const other = await loadWithEmail(
+      service,
+      "email-declined-for-account-b",
+      ACCOUNT_B,
+      scan({}),
+      emailImport,
     );
+    expect(valueOf(other, RUN_KEY)).toBeNull();
   });
 
   it("reports an email decline only after its ledger write commits", async () => {
@@ -981,6 +989,7 @@ describe("account records", () => {
     ledgerWriteFailed = false;
     second.clock.advance(OPEN_IMPORT_WAIT_MS);
     await fs.settled();
+    expect(await retiredList(dir)).toContain(emailRetireKey(RUN_KEY, EMAIL_E));
     const third = start(dir, new FsControl());
     await third.service.load();
     const afterRetry = await loadWithEmail(

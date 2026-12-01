@@ -133,7 +133,17 @@ export interface TrackedFs extends DesktopStateFs {
   settled(): Promise<void>;
 }
 
-export function createTrackedFs(control: FsControl): TrackedFs {
+/**
+ * The depth counter and `settled()` wait shared by the desktop-state suites.
+ * A suite keeps its own fault hooks; this only decides when the filesystem
+ * is quiet.
+ */
+export interface FsActivity {
+  wrap<T>(run: () => Promise<T>): Promise<T>;
+  settled(): Promise<void>;
+}
+
+export function createFsActivity(): FsActivity {
   let depth = 0;
   const waiters: Array<() => void> = [];
 
@@ -144,31 +154,15 @@ export function createTrackedFs(control: FsControl): TrackedFs {
     for (const waiter of ready) waiter();
   }
 
-  async function wrap<T>(run: () => Promise<T>): Promise<T> {
-    depth += 1;
-    try {
-      return await run();
-    } finally {
-      leave();
-    }
-  }
-
   return {
-    mkdir: (path) => wrap(() => nodeDesktopStateFs.mkdir(path)),
-    readdir: (path) => wrap(() => nodeDesktopStateFs.readdir(path)),
-    readFile: (path) => wrap(() => nodeDesktopStateFs.readFile(path)),
-    writeFile: (path, data) =>
-      wrap(async () => {
-        const hold = control.hold;
-        if (hold !== null && control.holdWhen(path)) {
-          const heldError = await hold.capture(path);
-          if (heldError !== null) throw heldError;
-        }
-        await nodeDesktopStateFs.writeFile(path, data);
-      }),
-    rename: (from, to) => wrap(() => nodeDesktopStateFs.rename(from, to)),
-    syncDirectory: (path) => wrap(() => nodeDesktopStateFs.syncDirectory(path)),
-    unlink: (path) => wrap(() => nodeDesktopStateFs.unlink(path)),
+    async wrap<T>(run: () => Promise<T>): Promise<T> {
+      depth += 1;
+      try {
+        return await run();
+      } finally {
+        leave();
+      }
+    },
     async settled(): Promise<void> {
       let quiet = 0;
       while (quiet < 2) {
@@ -185,6 +179,31 @@ export function createTrackedFs(control: FsControl): TrackedFs {
         });
       }
     },
+  };
+}
+
+export function createTrackedFs(control: FsControl): TrackedFs {
+  const activity = createFsActivity();
+
+  return {
+    mkdir: (path) => activity.wrap(() => nodeDesktopStateFs.mkdir(path)),
+    readdir: (path) => activity.wrap(() => nodeDesktopStateFs.readdir(path)),
+    readFile: (path) => activity.wrap(() => nodeDesktopStateFs.readFile(path)),
+    writeFile: (path, data) =>
+      activity.wrap(async () => {
+        const hold = control.hold;
+        if (hold !== null && control.holdWhen(path)) {
+          const heldError = await hold.capture(path);
+          if (heldError !== null) throw heldError;
+        }
+        await nodeDesktopStateFs.writeFile(path, data);
+      }),
+    rename: (from, to) =>
+      activity.wrap(() => nodeDesktopStateFs.rename(from, to)),
+    syncDirectory: (path) =>
+      activity.wrap(() => nodeDesktopStateFs.syncDirectory(path)),
+    unlink: (path) => activity.wrap(() => nodeDesktopStateFs.unlink(path)),
+    settled: () => activity.settled(),
   };
 }
 

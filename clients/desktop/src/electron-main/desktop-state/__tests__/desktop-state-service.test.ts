@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type {
   DesktopStateChange,
@@ -18,6 +18,7 @@ import {
   type DesktopStateLogger,
   type DesktopStateTimer,
 } from "../desktop-state-service";
+import { createFsActivity } from "./desktop-state-test-support";
 
 const START_MS = 1_735_689_600_000;
 const LAYOUT_KEY = "layout";
@@ -249,71 +250,33 @@ interface TrackedFs extends DesktopStateFs {
   settled(): Promise<void>;
 }
 
-interface TrackedState {
-  depth: number;
-  layoutWrites: number;
-  layoutRenames: number;
-  readonly waiters: Array<() => void>;
-}
-
 function createTrackedFs(control: FsControl): TrackedFs {
-  const state: TrackedState = {
-    depth: 0,
-    layoutWrites: 0,
-    layoutRenames: 0,
-    waiters: [],
-  };
-
-  function enter(): void {
-    state.depth += 1;
-  }
-
-  function leave(): void {
-    state.depth -= 1;
-    if (state.depth !== 0) return;
-    const waiters = state.waiters.splice(0);
-    for (const waiter of waiters) waiter();
-  }
-
-  async function wrap<T>(run: () => Promise<T>): Promise<T> {
-    enter();
-    try {
-      return await run();
-    } finally {
-      leave();
-    }
-  }
-
-  function idle(): Promise<void> {
-    if (state.depth === 0) return Promise.resolve();
-    return new Promise((resolve) => {
-      state.waiters.push(resolve);
-    });
-  }
+  const activity = createFsActivity();
+  const counts = { layoutWrites: 0, layoutRenames: 0 };
 
   return {
     get layoutWrites(): number {
-      return state.layoutWrites;
+      return counts.layoutWrites;
     },
     get layoutRenames(): number {
-      return state.layoutRenames;
+      return counts.layoutRenames;
     },
-    mkdir: (path) => wrap(() => nodeDesktopStateFs.mkdir(path)),
+    mkdir: (path) => activity.wrap(() => nodeDesktopStateFs.mkdir(path)),
     readdir: (path) =>
-      wrap(async () => {
+      activity.wrap(async () => {
         const failure = control.readdirError(path);
         if (failure !== null) throw failure;
         return nodeDesktopStateFs.readdir(path);
       }),
     readFile: (path) =>
-      wrap(async () => {
+      activity.wrap(async () => {
         const failure = control.readFileError(path);
         if (failure !== null) throw failure;
         return nodeDesktopStateFs.readFile(path);
       }),
     writeFile: (path, data) =>
-      wrap(async () => {
-        if (isLayoutTemp(path)) state.layoutWrites += 1;
+      activity.wrap(async () => {
+        if (isLayoutTemp(path)) counts.layoutWrites += 1;
         const hold = control.hold;
         if (hold !== null && control.holdWhen(path)) {
           const heldError = await hold.capture(path, data);
@@ -324,20 +287,20 @@ function createTrackedFs(control: FsControl): TrackedFs {
         await nodeDesktopStateFs.writeFile(path, data);
       }),
     rename: (from, to) =>
-      wrap(async () => {
-        if (basename(to) === "layout.json") state.layoutRenames += 1;
+      activity.wrap(async () => {
+        if (basename(to) === "layout.json") counts.layoutRenames += 1;
         const failure = control.renameError(from, to);
         if (failure !== null) throw failure;
         await nodeDesktopStateFs.rename(from, to);
       }),
     syncDirectory: (path) =>
-      wrap(async () => {
+      activity.wrap(async () => {
         const failure = control.syncDirectoryError(path);
         if (failure !== null) throw failure;
         await nodeDesktopStateFs.syncDirectory(path);
       }),
     unlink: (path) =>
-      wrap(async () => {
+      activity.wrap(async () => {
         const hold = control.unlinkHold;
         if (hold !== null && control.unlinkHoldWhen(path)) {
           const heldError = await hold.capture(path, "");
@@ -347,20 +310,7 @@ function createTrackedFs(control: FsControl): TrackedFs {
         if (failure !== null) throw failure;
         await nodeDesktopStateFs.unlink(path);
       }),
-    async settled(): Promise<void> {
-      let quiet = 0;
-      while (quiet < 2) {
-        if (state.depth === 0) {
-          quiet += 1;
-        } else {
-          quiet = 0;
-          await idle();
-        }
-        await new Promise<void>((resolve) => {
-          setImmediate(resolve);
-        });
-      }
-    },
+    settled: () => activity.settled(),
   };
 }
 
@@ -433,6 +383,27 @@ async function shownPins(
     throw new Error("loadAccount left the pins out of the records");
   }
   return record.value;
+}
+
+/** Fail the Nth directory sync after `arm` (1-based). Earlier syncs commit. */
+function failArmedSync(control: FsControl, which: number): { arm(): void } {
+  let armed = false;
+  let seen = 0;
+  control.syncDirectoryError = () => {
+    if (!armed) return null;
+    seen += 1;
+    if (seen === which) {
+      armed = false;
+      return errno("EIO");
+    }
+    return null;
+  };
+  return {
+    arm(): void {
+      armed = true;
+      seen = 0;
+    },
+  };
 }
 
 function errno(code: string): NodeJS.ErrnoException {
@@ -1021,12 +992,7 @@ describe("DesktopStateService", () => {
     const previous = themeRecord("served-before");
     const confirmed = themeRecord("confirmed-never");
     const control = new FsControl();
-    let failSync = false;
-    control.syncDirectoryError = () => {
-      if (!failSync) return null;
-      failSync = false;
-      return errno("EIO");
-    };
+    const sync = failArmedSync(control, 2);
     const { clock, logger, fs, service } = start(dir, control);
     await service.load();
     await scanEmpty(service);
@@ -1040,7 +1006,7 @@ describe("DesktopStateService", () => {
       previous,
     );
     const changes = listen(service);
-    failSync = true;
+    sync.arm();
 
     const result = await service.saveConfirmed({
       requestId: "uncertain-confirm",
@@ -1715,6 +1681,174 @@ describe("DesktopStateService", () => {
     });
   });
 
+  it("keeps a new seen mark that ties the oldest timestamp at the cap", async () => {
+    const { service } = start(requireDirectory(), new FsControl());
+    await service.load();
+    await scanEmpty(service);
+    await service.markSeen({
+      requestId: "seen-tie-old",
+      id: seenId,
+      version: 1,
+      markKey: "old",
+      seenAt: 10,
+    });
+    await service.markSeen({
+      requestId: "seen-tie-mid",
+      id: seenId,
+      version: 1,
+      markKey: "mid",
+      seenAt: 20,
+    });
+    const tied = await service.markSeen({
+      requestId: "seen-tie-new",
+      id: seenId,
+      version: 1,
+      markKey: "tied",
+      seenAt: 10,
+    });
+    expect(tied.record.value).toEqual({
+      version: 1,
+      state: { seen: { mid: 20, tied: 10 } },
+    });
+  });
+
+  it("syncs the parent when it creates desktop-state, and not when the folder already exists", async () => {
+    const parent = requireDirectory();
+    const created = join(parent, "desktop-state");
+    const creating = new FsControl();
+    const createdParents: string[] = [];
+    creating.syncDirectoryError = (path) => {
+      if (path === parent) createdParents.push(path);
+      return null;
+    };
+    const createdService = start(created, creating);
+    await createdService.service.load();
+    expect(createdParents).toEqual([parent]);
+
+    const existing = new FsControl();
+    const existingParents: string[] = [];
+    existing.syncDirectoryError = (path) => {
+      if (path === dirname(parent)) existingParents.push(path);
+      return null;
+    };
+    const existingService = start(parent, existing);
+    await existingService.service.load();
+    await scanEmpty(existingService.service);
+    await existingService.service.setItem({
+      requestId: "existing-dir-write",
+      id: layoutId,
+      value: themeRecord("already-there"),
+    });
+    await advanceSettled(existingService.clock, existingService.fs, 100);
+    expect(existingParents).toEqual([]);
+    expect((await readEnvelope(join(parent, "layout.json"))).body).toEqual(
+      themeRecord("already-there"),
+    );
+  });
+
+  it("does not load a confirmed save whose folder sync failed", async () => {
+    const dir = requireDirectory();
+    const previous = themeRecord("kept-across-restart");
+    const confirmed = themeRecord("refused-across-restart");
+    const control = new FsControl();
+    const sync = failArmedSync(control, 2);
+    const first = start(dir, control);
+    await first.service.load();
+    await scanEmpty(first.service);
+    const written = await first.service.setItem({
+      requestId: "before-refused-restart",
+      id: layoutId,
+      value: previous,
+    });
+    await advanceSettled(first.clock, first.fs, 100);
+    sync.arm();
+    const result = await first.service.saveConfirmed({
+      requestId: "refused-restart",
+      id: layoutId,
+      value: confirmed,
+      baseRevision: written.record.revision,
+    });
+    expect(result.saved).toBe(false);
+    expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(
+      confirmed,
+    );
+
+    const second = start(dir, new FsControl());
+    await second.service.load();
+    const reopened = await second.service.open({
+      requestId: "reopen-refused-save",
+      importReport: { kind: "failed" },
+    });
+    expect(reopened.records[LAYOUT_KEY].value).toEqual(previous);
+    expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(
+      previous,
+    );
+    expect(await fileExists(join(dir, "refused.layout.json"))).toBe(false);
+  });
+
+  it("resumes an accepted clear after restart and keeps a later edit", async () => {
+    const dir = requireDirectory();
+    const layoutValue = themeRecord("clear-survivor-layout");
+    const seenValue = themeRecord("clear-survivor-seen");
+    await writeStore(dir, "layout", 1, layoutValue);
+    await writeStore(dir, SEEN_KEY, 1, seenValue);
+    const control = new FsControl();
+    control.unlinkError = (path) =>
+      basename(path) === `${SEEN_KEY}.json` ? errno("EIO") : null;
+    const first = start(dir, control);
+    await first.service.load();
+    await expect(
+      first.service.clear({ requestId: "clear-then-restart" }),
+    ).rejects.toThrow(/could not finish the clear/);
+    expect(await fileExists(join(dir, `${SEEN_KEY}.json`))).toBe(true);
+
+    const resumed = start(dir, new FsControl());
+    await resumed.service.load();
+    const cleared = await resumed.service.open({
+      requestId: "reopen-resumed-clear",
+      importReport: {
+        kind: "complete",
+        values: {
+          [LAYOUT_KEY]: JSON.stringify(layoutValue),
+          [SEEN_KEY]: JSON.stringify(seenValue),
+        },
+      },
+    });
+    expect(cleared.records[LAYOUT_KEY].value).toBeNull();
+    expect(cleared.records[SEEN_KEY].value).toBeNull();
+    expect(await fileExists(join(dir, `${SEEN_KEY}.json`))).toBe(false);
+    expect(await fileExists(join(dir, "clear-sweep.json"))).toBe(false);
+
+    await writeStore(dir, "layout", 1, layoutValue);
+    await writeStore(dir, SEEN_KEY, 1, seenValue);
+    const again = new FsControl();
+    again.unlinkError = (path) =>
+      basename(path) === `${SEEN_KEY}.json` ? errno("EIO") : null;
+    const partial = start(dir, again);
+    await partial.service.load();
+    await expect(
+      partial.service.clear({ requestId: "clear-then-later-edit" }),
+    ).rejects.toThrow(/could not finish the clear/);
+    const later = themeRecord("committed-after-clear");
+    await writeFile(
+      join(dir, `${SEEN_KEY}.json`),
+      `${JSON.stringify(
+        { formatVersion: 1, generation: 1, body: later },
+        null,
+        2,
+      )}\n`,
+    );
+    await rm(join(dir, `removed.${SEEN_KEY}.json`), { force: true });
+    const kept = start(dir, new FsControl());
+    await kept.service.load();
+    const reopened = await kept.service.open({
+      requestId: "reopen-later-edit",
+      importReport: { kind: "failed" },
+    });
+    expect(reopened.records[SEEN_KEY].value).toEqual(later);
+    expect(await fileExists(join(dir, `${SEEN_KEY}.json`))).toBe(true);
+  });
+
   it("flush writes a setItem queued behind clear with no clock advance", async () => {
     const dir = requireDirectory();
     await writeStore(dir, "layout", 1, themeRecord("before-flush"));
@@ -1987,11 +2121,14 @@ describe("DesktopStateService", () => {
     await writeStore(dir, "layout", 1, stored);
     await writeStore(dir, "import", 1, [LAYOUT_KEY]);
     const syncControl = new FsControl();
-    let failSync = true;
+    let syncs = 0;
+    let successfulSyncs = 0;
     syncControl.syncDirectoryError = () => {
-      if (!failSync) return null;
-      failSync = false;
-      return errno("EIO");
+      syncs += 1;
+      // The removal marker syncs first. The deletion's own sync is the next one.
+      if (syncs === 2) return errno("EIO");
+      successfulSyncs += 1;
+      return null;
     };
     const syncing = start(dir, syncControl);
     await syncing.service.load();
@@ -2024,7 +2161,9 @@ describe("DesktopStateService", () => {
     expect(stillServed.records[LAYOUT_KEY].revision).toBeGreaterThan(
       beforeRemove.records[LAYOUT_KEY].revision,
     );
+    const syncsBeforeRetry = successfulSyncs;
     await advanceSettled(syncing.clock, syncing.fs, 1_000);
+    expect(successfulSyncs).toBeGreaterThan(syncsBeforeRetry);
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
     expect(await directoryHasText(dir, "kept-blocked")).toBe(false);
     const afterRetry = await syncing.service.open({
@@ -2084,7 +2223,15 @@ describe("DesktopStateService", () => {
     const ordinary = themeRecord("ordinary-sync");
     const confirmed = themeRecord("confirmed-sync");
     const control = new FsControl();
-    control.syncDirectoryError = () => errno("EIO");
+    let phase: "streak" | "confirm" = "streak";
+    let confirmSyncs = 0;
+    control.syncDirectoryError = () => {
+      if (phase === "streak") return errno("EIO");
+      confirmSyncs += 1;
+      // The refused-save marker syncs first. Only the post-rename sync fails.
+      if (confirmSyncs === 2) return errno("EIO");
+      return null;
+    };
     const { clock, logger, fs, service } = start(dir, control);
     await service.load();
     await scanEmpty(service);
@@ -2108,6 +2255,7 @@ describe("DesktopStateService", () => {
     ).toHaveLength(1);
 
     const changes = listen(service);
+    phase = "confirm";
     const result = await service.saveConfirmed({
       requestId: "confirm-during-streak",
       id: layoutId,
@@ -2363,12 +2511,7 @@ describe("DesktopStateService", () => {
     const earlier = themeRecord("value-a");
     const confirmed = themeRecord("value-b");
     const control = new FsControl();
-    let failSync = false;
-    control.syncDirectoryError = () => {
-      if (!failSync) return null;
-      failSync = false;
-      return errno("EIO");
-    };
+    const sync = failArmedSync(control, 2);
     const { service } = start(dir, control);
     await service.load();
     await scanEmpty(service);
@@ -2378,7 +2521,7 @@ describe("DesktopStateService", () => {
       value: earlier,
     });
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
-    failSync = true;
+    sync.arm();
 
     const result = await service.saveConfirmed({
       requestId: "uncertain-b",
@@ -2541,16 +2684,12 @@ describe("DesktopStateService", () => {
     const dir = requireDirectory();
     const confirmed = themeRecord("null-current");
     const control = new FsControl();
-    let failSync = true;
-    control.syncDirectoryError = () => {
-      if (!failSync) return null;
-      failSync = false;
-      return errno("EIO");
-    };
+    const sync = failArmedSync(control, 2);
     const { clock, fs, service } = start(dir, control);
     await service.load();
     await scanEmpty(service);
     const changes = listen(service);
+    sync.arm();
 
     const result = await service.saveConfirmed({
       requestId: "uncertain-null",

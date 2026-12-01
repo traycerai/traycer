@@ -93,8 +93,10 @@ class MemoryFs implements DesktopStateFs {
   private readonly renameTargets: string[] = [];
   private readonly waiters = new Map<string, Array<() => void>>();
 
-  async mkdir(path: string): Promise<void> {
+  async mkdir(path: string): Promise<string | undefined> {
+    if (this.dirs.has(path)) return undefined;
     this.dirs.add(path);
+    return path;
   }
 
   async readdir(path: string): Promise<readonly string[]> {
@@ -494,8 +496,13 @@ function forwardChange(
     });
     return;
   }
-  // `retired` is ignored here: open() already lists those keys in retiredKeys.
+  if (change.kind === "retired") {
+    handler({ kind: "retired", keys: change.keys });
+  }
 }
+
+/** Set around one `openWindow` when a test must see the report reach `service.open`. */
+let nextOpenReport: ((report: { readonly kind: string }) => void) | null = null;
 
 class ServiceBridge implements DesktopPreferenceBridge {
   constructor(
@@ -505,6 +512,7 @@ class ServiceBridge implements DesktopPreferenceBridge {
   ) {}
 
   open: DesktopPreferenceBridge["open"] = async (request) => {
+    nextOpenReport?.(request.importReport);
     const snapshot = await this.service.open(request);
     const records: Record<string, PreferenceRecord> = {};
     for (const [key, record] of Object.entries(snapshot.records)) {
@@ -1099,7 +1107,16 @@ describe("desktop preference import", () => {
       await held.started;
       reads.blocked = true;
       vi.resetModules();
+      let markFailed: () => void = () => undefined;
+      const failedScan = new Promise<void>((resolve) => {
+        markFailed = resolve;
+      });
+      nextOpenReport = (report) => {
+        if (report.kind === "failed") markFailed();
+      };
       const openingA = openWindow(service, new SaveGate());
+      await failedScan;
+      nextOpenReport = null;
       held.release();
       await importing;
       await openingA;
@@ -1117,6 +1134,7 @@ describe("desktop preference import", () => {
       expect(await rehydratedTheme()).toBe("dark");
       expect(fs.hasFile("settings.json")).toBe(true);
     } finally {
+      nextOpenReport = null;
       held.release();
       reads.stop();
     }
@@ -1902,6 +1920,28 @@ describe("desktop preference import", () => {
     expect(await fileImported(fs, "layout")).toBe(true);
     expect(fs.renameCount("settings")).toBe(settingsRenames);
     expect(fs.renameCount("layout")).toBe(layoutRenames);
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
+  });
+
+  it("deletes an open window's legacy copy only after the ledger retirement commits", async () => {
+    await seedInstall();
+    vi.resetModules();
+    const fs = new MemoryFs();
+    const clock = new FakeClock();
+    fs.failImportWrites = true;
+    const service = createService(fs, clock);
+    const deadline = clock.whenScheduled(OPEN_IMPORT_WAIT_MS);
+    const opening = openWindow(service, new SaveGate());
+    await deadline;
+    clock.advance(OPEN_IMPORT_WAIT_MS);
+    await opening;
+    expect(window.localStorage.getItem(SETTINGS_KEY)).not.toBeNull();
+    expect(fs.hasFile("import.json")).toBe(false);
+
+    fs.failImportWrites = false;
+    clock.advance(1_000);
+    await service.flush();
+    expect(fs.hasFile("import.json")).toBe(true);
     expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
   });
 

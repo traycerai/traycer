@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type {
   DesktopStateChange,
   DesktopStateClearRequest,
@@ -30,6 +30,9 @@ export const DESKTOP_STATE_DIRECTORY_NAME = "desktop-state";
 
 const IMPORT_FILE_NAME = "import.json";
 const IMPORT_STEM = "import";
+/** Written before a clear accepts, so a restart can finish the sweep. */
+const CLEAR_SWEEP_FILE_NAME = "clear-sweep.json";
+const CLEAR_SWEEP_STEM = "clear-sweep";
 const FORMAT_VERSION = 1;
 const BATCH_MS = 100;
 /** The last delay repeats. */
@@ -112,7 +115,11 @@ export interface DesktopStateAccountRecords {
 
 /** The file operations the service performs; tests wrap it to fail one. */
 export interface DesktopStateFs {
-  mkdir(path: string): Promise<void>;
+  /**
+   * Create `path`. Resolves with the first created path when this call made
+   * the directory, and with `undefined` when it was already there.
+   */
+  mkdir(path: string): Promise<string | undefined>;
   readdir(path: string): Promise<readonly string[]>;
   readFile(path: string): Promise<string>;
   /** Write and fsync. */
@@ -123,9 +130,7 @@ export interface DesktopStateFs {
 }
 
 export const nodeDesktopStateFs: DesktopStateFs = {
-  mkdir: async (path) => {
-    await mkdir(path, { recursive: true, mode: 0o700 });
-  },
+  mkdir: (path) => mkdir(path, { recursive: true, mode: 0o700 }),
   readdir: (path) => readdir(path),
   readFile: (path) => readFile(path, "utf8"),
   writeFile: (path, data) => writeFileDurably(path, data, 0o600),
@@ -304,6 +309,11 @@ type ReadResult =
       readonly imported: boolean;
       /** The email hash the envelope says the import came from. */
       readonly importedFrom: string | null;
+      /**
+       * Writes after an accepted clear carry this. Missing or zero is a
+       * file from before that clear.
+       */
+      readonly generation: number;
     }
   | { readonly kind: "unreadable"; readonly reason: string }
   | { readonly kind: "newer"; readonly formatVersion: number }
@@ -358,13 +368,26 @@ export class DesktopStateService {
   private loaded: Promise<void> | null = null;
   private loadDone = false;
   private tmpCounter = 0;
+  /**
+   * Bumped when a clear's sweep marker commits, and restored from that
+   * marker on the next launch. Envelopes written after that carry it, so a
+   * resumed sweep can tell a later edit from a file the clear still owes.
+   */
+  private writeGeneration = 0;
+  /**
+   * Whether `desktop-state` already existed at the first look. A directory
+   * this process creates is durable only after its parent is synced, so the
+   * name survives power loss. An existing directory keeps the normal path.
+   */
+  private directoryEntryChecked = false;
+  private directoryEntryDurable = false;
   private readonly changeListeners = new Set<
     (change: DesktopStateChange) => void
   >();
 
   constructor(options: DesktopStateServiceOptions) {
     this.options = options;
-    const stems = new Set<string>([IMPORT_STEM]);
+    const stems = new Set<string>([IMPORT_STEM, CLEAR_SWEEP_STEM]);
     for (const route of options.routes) {
       if (!FILE_STEM_PATTERN.test(route.file) || stems.has(route.file)) {
         throw new Error(
@@ -638,8 +661,16 @@ export class DesktopStateService {
           for (const [key, at] of Object.entries(map)) {
             if (typeof at === "number") marks.push([key, at]);
           }
+          // Equal timestamps keep the new mark. A stable sort would leave it
+          // first, and the tail slice would drop it when the map is at cap.
+          const fresh = request.markKey;
           const kept = marks
-            .toSorted((a, b) => a[1] - b[1])
+            .toSorted((left, right) => {
+              if (left[1] !== right[1]) return left[1] - right[1];
+              if (left[0] === fresh) return 1;
+              if (right[0] === fresh) return -1;
+              return 0;
+            })
             .slice(Math.max(0, marks.length - members.cap));
           for (const key of Object.keys(map)) delete map[key];
           for (const [key, at] of kept) map[key] = at;
@@ -679,10 +710,13 @@ export class DesktopStateService {
         };
       }
       const marked = this.marks(unit);
-      const outcome = await this.writeStemFile(
-        unit.stem,
-        envelopeText(request.value, marked, unit.emailSource),
+      const text = envelopeText(
+        request.value,
+        marked,
+        unit.emailSource,
+        this.writeGeneration,
       );
+      const outcome = await this.writeRefusedSave(unit.stem, text);
       this.noteOutcome(unit, unit.route.key, outcome, "nothing");
       if (outcome.kind !== "committed") {
         if (outcome.kind === "uncertain") {
@@ -770,20 +804,33 @@ export class DesktopStateService {
         recovered = read;
       }
       const files = await this.listClearedFiles();
-      if (recovered !== null) this.publishLedger(recovered);
-      const revision = this.nextRevision();
       const keys: string[] = [];
       for (const route of this.options.routes) {
         keys.push(
           route.scope === "device" ? route.key : everyAccountRetireKey(route),
         );
       }
+      for (const unit of this.records.values()) keys.push(unit.retireKey);
+      // The marker commits before anything is served or unlinked. A restart
+      // resumes only this list, and only the files still older than it.
+      this.writeGeneration += 1;
+      const recorded = await this.writeStemFile(
+        CLEAR_SWEEP_STEM,
+        clearSweepText(this.writeGeneration, keys, files),
+      );
+      if (recorded.kind !== "committed") {
+        this.writeGeneration -= 1;
+        throw new Error("desktop state could not record the clear", {
+          cause: recorded.error,
+        });
+      }
+      if (recovered !== null) this.publishLedger(recovered);
+      const revision = this.nextRevision();
       for (const unit of this.records.values()) {
         // A file blocked for its own reasons is deleted by the clear and may
         // be written again; a bucket nobody could look for stays memory only.
         if (!unit.undiscovered) unit.blocked = false;
         this.acceptDelete(unit, revision);
-        keys.push(unit.retireKey);
       }
       this.retireInMemory(keys);
       this.clearWork.owed = true;
@@ -887,7 +934,7 @@ export class DesktopStateService {
   private async loadFiles(): Promise<void> {
     const directory = this.options.directory;
     try {
-      await this.options.fs.mkdir(directory);
+      await this.ensureDirectoryEntry();
     } catch (error) {
       this.options.logger.warn("[desktop-state] could not create the folder", {
         error,
@@ -917,6 +964,9 @@ export class DesktopStateService {
     }
 
     await this.loadLedger();
+    await this.recoverRefusedMarkers(names);
+    await this.recoverRemovedMarkers(names);
+    await this.noteClearSweep();
 
     for (const route of this.options.routes) {
       if (route.scope !== "account") continue;
@@ -933,6 +983,7 @@ export class DesktopStateService {
     for (const unit of this.records.values()) {
       await this.loadRecord(unit);
     }
+    await this.blankPreClearRecords();
     // A marked file's key is retired, including one whose import was cut off
     // before its retirement reached disk, and so is the email-named bucket
     // it was imported from.
@@ -942,6 +993,7 @@ export class DesktopStateService {
         .flatMap((unit) => [unit.retireKey, ...emailSourceKeys(unit)]),
     );
     await this.flushLedger();
+    if (this.clearWork.owed) await this.finishClear();
   }
 
   private async loadLedger(): Promise<void> {
@@ -1161,11 +1213,13 @@ export class DesktopStateService {
       const own = Object.hasOwn(report.values, unit.route.key)
         ? report.values[unit.route.key]
         : undefined;
-      const email =
-        own === undefined
-          ? this.emailCandidate(unit, request.emailImport)
-          : null;
-      if (email !== null) {
+      const email = this.emailCandidate(unit, request.emailImport);
+      if (own !== undefined && email !== null && !this.ledger.blocked) {
+        // The account's own bucket wins. Retire the email bucket in this
+        // load so a later account with the same email cannot import it.
+        declined.push(email.retireKey);
+      }
+      if (own === undefined && email !== null) {
         // An email-named bucket only ever filled a key that had nothing of
         // the account's own. A file, or a record written this launch, is the
         // account's own: it wins, and the bucket is decided so no later scan,
@@ -1206,7 +1260,7 @@ export class DesktopStateService {
       const value = raw === undefined ? null : parseRecordText(unit.route, raw);
       if (value === null) continue;
       unit.marked = true;
-      if (email !== null) unit.emailSource = email.hash;
+      if (own === undefined && email !== null) unit.emailSource = email.hash;
       unit.importPending = { waiters: new Set() };
       unit.current = { value, revision: this.nextRevision() };
       unit.dirty = true;
@@ -1246,8 +1300,199 @@ export class DesktopStateService {
   }
 
   /**
+   * A newly created `desktop-state` directory is durable only once its parent
+   * is synced. An existing directory is left on the normal write path.
+   */
+  private async ensureDirectoryEntry(): Promise<void> {
+    if (this.directoryEntryDurable) return;
+    const directory = this.options.directory;
+    // `mkdir`'s return says whether this call created the directory. A
+    // listing probe would consume the failure a caller uses to mean the
+    // folder cannot be listed, and would treat that as a missing directory.
+    if (!this.directoryEntryChecked) {
+      const created = await this.options.fs.mkdir(directory);
+      if (created === undefined) {
+        this.directoryEntryChecked = true;
+        this.directoryEntryDurable = true;
+        return;
+      }
+      this.directoryEntryChecked = true;
+    }
+    await this.options.fs.syncDirectory(dirname(directory));
+    this.directoryEntryDurable = true;
+  }
+
+  /**
+   * The refused bytes are renamed only after a marker that can restore the
+   * previous file has committed. `saved` stays false until that marker is
+   * gone, so a restart cannot load a save the caller was told failed.
+   */
+  private async writeRefusedSave(
+    stem: string,
+    text: string,
+  ): Promise<WriteOutcome> {
+    const existing = await this.readExistingText(this.pathOf(stem));
+    if (existing.kind === "error") {
+      return { kind: "failed", error: existing.error };
+    }
+    const markerStem = refusedStem(stem);
+    const marked = await this.writeStemFile(
+      markerStem,
+      refusedMarkerText(sha256(text), existing.text),
+    );
+    if (marked.kind !== "committed") {
+      await this.unlinkQuietly(this.pathOf(markerStem));
+      return marked;
+    }
+    const outcome = await this.writeStemFile(stem, text);
+    if (outcome.kind === "failed") {
+      await this.unlinkQuietly(this.pathOf(markerStem));
+      return outcome;
+    }
+    if (outcome.kind !== "committed") return outcome;
+    const dropped = await this.unlinkStemFile(this.pathOf(markerStem));
+    if (dropped.kind !== "committed") {
+      return dropped.kind === "failed"
+        ? { kind: "uncertain", error: dropped.error }
+        : dropped;
+    }
+    return outcome;
+  }
+
+  /** Remember a delete before the unlink, so a restart can finish it. */
+  private async unlinkRecordFile(unit: RecordUnit): Promise<WriteOutcome> {
+    const markerStem = removedStem(unit.stem);
+    const marked = await this.writeStemFile(
+      markerStem,
+      removalMarkerText(unit.stem),
+    );
+    if (marked.kind !== "committed") return marked;
+    const outcome = await this.unlinkStemFile(this.pathOf(unit.stem));
+    if (outcome.kind !== "committed") return outcome;
+    const dropped = await this.unlinkStemFile(this.pathOf(markerStem));
+    return dropped.kind === "committed" ? dropped : { kind: "committed" };
+  }
+
+  private async recoverRefusedMarkers(names: readonly string[]): Promise<void> {
+    for (const name of names) {
+      if (!name.startsWith("refused.") || !name.endsWith(".json")) continue;
+      const stem = name.slice("refused.".length, -".json".length);
+      if (stem.length === 0) continue;
+      await this.recoverRefusedMarker(stem);
+    }
+  }
+
+  private async recoverRefusedMarker(stem: string): Promise<void> {
+    const markerPath = this.pathOf(refusedStem(stem));
+    const read = await this.readEnvelope(markerPath);
+    if (read.kind !== "ok") {
+      if (read.kind !== "missing") await this.unlinkQuietly(markerPath);
+      return;
+    }
+    const marker = parseRefusedMarker(read.body);
+    if (marker === null) {
+      await this.unlinkQuietly(markerPath);
+      return;
+    }
+    const dest = this.pathOf(stem);
+    const existing = await this.readExistingText(dest);
+    if (existing.kind === "error") return;
+    const matches =
+      existing.text !== null && sha256(existing.text) === marker.refusedHash;
+    if (matches) {
+      const restored =
+        marker.previous === null
+          ? await this.unlinkStemFile(dest)
+          : await this.writeStemFile(stem, marker.previous);
+      if (restored.kind !== "committed") return;
+    }
+    await this.unlinkStemFile(markerPath);
+  }
+
+  private async recoverRemovedMarkers(names: readonly string[]): Promise<void> {
+    for (const name of names) {
+      if (!name.startsWith("removed.") || !name.endsWith(".json")) continue;
+      const stem = name.slice("removed.".length, -".json".length);
+      if (stem.length === 0) continue;
+      const data = await this.unlinkStemFile(this.pathOf(stem));
+      if (data.kind !== "committed") continue;
+      await this.unlinkStemFile(this.pathOf(removedStem(stem)));
+    }
+  }
+
+  /** Arm a clear sweep whose marker and retirements both survived. */
+  private async noteClearSweep(): Promise<void> {
+    const read = await this.readEnvelope(this.pathOf(CLEAR_SWEEP_STEM));
+    if (read.kind !== "ok") return;
+    const sweep = parseClearSweep(read.body);
+    if (sweep === null) return;
+    if (!sweep.keys.every((key) => this.ledger.retiredOnDisk.has(key))) {
+      return;
+    }
+    this.writeGeneration = Math.max(this.writeGeneration, sweep.generation);
+    this.clearWork.owed = true;
+    this.clearWork.keys = sweep.keys;
+    this.clearWork.files = sweep.files;
+  }
+
+  /** Serve nothing for a file the resumed clear still has to delete. */
+  private async blankPreClearRecords(): Promise<void> {
+    if (!this.clearWork.owed) return;
+    const names = new Set(this.clearWork.files);
+    for (const unit of this.records.values()) {
+      if (!names.has(`${unit.stem}.json`)) continue;
+      const decision = await this.clearFileDecision(this.pathOf(unit.stem));
+      if (decision !== "delete") continue;
+      const none: Revisioned = { value: null, revision: 0 };
+      unit.current = none;
+      unit.durable = none;
+      unit.dirty = false;
+      unit.marked = false;
+      unit.scanned = true;
+    }
+  }
+
+  /**
+   * `keep` is a later build's file or a write committed after the clear.
+   * `failed` is a read fault: the sweep stays owed rather than guessing.
+   */
+  private async clearFileDecision(
+    path: string,
+  ): Promise<"missing" | "keep" | "delete" | "failed"> {
+    const result = await this.readEnvelope(path);
+    switch (result.kind) {
+      case "missing":
+        return "missing";
+      case "newer":
+        return "keep";
+      case "error":
+        return "failed";
+      case "unreadable":
+        return "delete";
+      case "ok":
+        return result.generation >= this.writeGeneration ? "keep" : "delete";
+    }
+  }
+
+  private async readExistingText(
+    path: string,
+  ): Promise<
+    | { readonly kind: "text"; readonly text: string | null }
+    | { readonly kind: "error"; readonly error: unknown }
+  > {
+    try {
+      return { kind: "text", text: await this.options.fs.readFile(path) };
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") return { kind: "text", text: null };
+      return { kind: "error", error };
+    }
+  }
+
+  /**
    * Temp file and fsync, rename over the old file, fsync the folder. A
-   * failure before the rename leaves the old file as it was.
+   * failure before the rename leaves the old file as it was. Creating the
+   * folder syncs its parent first; that failure is `failed`, not uncertain,
+   * because the rename has not happened.
    */
   private async writeStemFile(
     stem: string,
@@ -1259,6 +1504,7 @@ export class DesktopStateService {
       `${stem}.${process.pid}.${this.tmpCounter}.tmp`,
     );
     try {
+      await this.ensureDirectoryEntry();
       await this.options.fs.mkdir(this.options.directory);
       await this.options.fs.writeFile(tmp, content);
       await this.options.fs.rename(tmp, this.pathOf(stem));
@@ -1312,11 +1558,16 @@ export class DesktopStateService {
         this.scheduleRetry(unit, () => this.writeRecord(unit));
         return;
       }
-      outcome = await this.unlinkStemFile(this.pathOf(unit.stem));
+      outcome = await this.unlinkRecordFile(unit);
     } else {
       outcome = await this.writeStemFile(
         unit.stem,
-        envelopeText(write.value, marked, unit.emailSource),
+        envelopeText(
+          write.value,
+          marked,
+          unit.emailSource,
+          this.writeGeneration,
+        ),
       );
     }
     this.noteOutcome(unit, unit.route.key, outcome, "retry");
@@ -1327,6 +1578,7 @@ export class DesktopStateService {
     cancelRetry(unit);
     unit.durable = write;
     unit.dirty = false;
+    await this.unlinkQuietly(this.pathOf(refusedStem(unit.stem)));
     if (write.value !== null) await this.retireAfterCommit(unit, marked);
   }
 
@@ -1342,7 +1594,7 @@ export class DesktopStateService {
       this.scheduleRetry(unit, () => this.writeRecord(unit));
       return;
     }
-    const outcome = await this.unlinkStemFile(this.pathOf(unit.stem));
+    const outcome = await this.unlinkRecordFile(unit);
     this.noteOutcome(unit, unit.route.key, outcome, "retry");
     if (outcome.kind !== "committed") {
       this.scheduleRetry(unit, () => this.writeRecord(unit));
@@ -1366,7 +1618,9 @@ export class DesktopStateService {
         cause: error,
       });
     }
-    return names.filter((name) => name !== IMPORT_FILE_NAME);
+    return names.filter(
+      (name) => name !== IMPORT_FILE_NAME && name !== CLEAR_SWEEP_FILE_NAME,
+    );
   }
 
   /**
@@ -1390,6 +1644,12 @@ export class DesktopStateService {
       this.scheduleRetry(work, () => this.finishClear());
       return;
     }
+    const marker = await this.unlinkStemFile(this.pathOf(CLEAR_SWEEP_STEM));
+    this.noteOutcome(work, CLEAR_STORE, marker, "retry");
+    if (marker.kind !== "committed") {
+      this.scheduleRetry(work, () => this.finishClear());
+      return;
+    }
     cancelRetry(work);
     work.owed = false;
     work.files = [];
@@ -1403,9 +1663,16 @@ export class DesktopStateService {
     );
     let failure: unknown = null;
     for (const name of files) {
-      if (owned.has(name)) continue;
+      if (owned.has(name) || name === CLEAR_SWEEP_FILE_NAME) continue;
+      const path = join(this.options.directory, name);
+      const decision = await this.clearFileDecision(path);
+      if (decision === "keep" || decision === "missing") continue;
+      if (decision === "failed") {
+        failure = new Error(`desktop state could not read ${name}`);
+        continue;
+      }
       try {
-        await this.unlinkIfPresent(join(this.options.directory, name));
+        await this.unlinkIfPresent(path);
       } catch (error) {
         failure = error;
       }
@@ -2013,6 +2280,7 @@ function parseEnvelope(raw: string): ReadResult {
       ACCOUNT_HASH_PATTERN.test(importedFrom)
         ? importedFrom
         : null,
+    generation: envelopeGeneration(envelope),
   };
 }
 
@@ -2024,20 +2292,106 @@ function envelopeText(
   value: DesktopStateRecordValue,
   imported: boolean,
   importedFrom: string | null,
+  generation: number,
 ): string {
-  if (!imported) {
-    return `${JSON.stringify({ formatVersion: FORMAT_VERSION, body: value }, null, 2)}\n`;
+  const envelope: Record<string, JsonValue> = {
+    formatVersion: FORMAT_VERSION,
+  };
+  if (generation > 0) envelope.generation = generation;
+  if (imported) {
+    envelope.imported = true;
+    if (importedFrom !== null) envelope.importedFrom = importedFrom;
   }
-  const envelope =
-    importedFrom === null
-      ? { formatVersion: FORMAT_VERSION, imported: true, body: value }
-      : {
-          formatVersion: FORMAT_VERSION,
-          imported: true,
-          importedFrom,
-          body: value,
-        };
+  envelope.body = value;
   return `${JSON.stringify(envelope, null, 2)}\n`;
+}
+
+function envelopeGeneration(envelope: DesktopStateRecordValue): number {
+  const generation = envelope.generation;
+  if (
+    typeof generation === "number" &&
+    Number.isInteger(generation) &&
+    generation > 0
+  ) {
+    return generation;
+  }
+  return 0;
+}
+
+function sha256(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+function refusedStem(stem: string): string {
+  return `refused.${stem}`;
+}
+
+function removedStem(stem: string): string {
+  return `removed.${stem}`;
+}
+
+function refusedMarkerText(
+  refusedHash: string,
+  previous: string | null,
+): string {
+  return `${JSON.stringify(
+    { formatVersion: FORMAT_VERSION, body: { refusedHash, previous } },
+    null,
+    2,
+  )}\n`;
+}
+
+function removalMarkerText(stem: string): string {
+  return `${JSON.stringify(
+    { formatVersion: FORMAT_VERSION, body: { stem } },
+    null,
+    2,
+  )}\n`;
+}
+
+function clearSweepText(
+  generation: number,
+  keys: readonly string[],
+  files: readonly string[],
+): string {
+  return `${JSON.stringify(
+    { formatVersion: FORMAT_VERSION, body: { generation, keys, files } },
+    null,
+    2,
+  )}\n`;
+}
+
+function parseRefusedMarker(
+  body: JsonValue,
+): { readonly refusedHash: string; readonly previous: string | null } | null {
+  const record = asRecordValue(body);
+  if (record === null) return null;
+  const refusedHash = record.refusedHash;
+  const previous = record.previous;
+  if (typeof refusedHash !== "string" || refusedHash.length === 0) return null;
+  if (previous !== null && typeof previous !== "string") return null;
+  return { refusedHash, previous };
+}
+
+function parseClearSweep(body: JsonValue): {
+  readonly generation: number;
+  readonly keys: readonly string[];
+  readonly files: readonly string[];
+} | null {
+  const record = asRecordValue(body);
+  if (record === null) return null;
+  const generation = record.generation;
+  if (
+    typeof generation !== "number" ||
+    !Number.isInteger(generation) ||
+    generation < 1
+  ) {
+    return null;
+  }
+  const keys = parseRetiredList(record.keys ?? null);
+  const files = parseRetiredList(record.files ?? null);
+  if (keys === null || files === null) return null;
+  return { generation, keys, files };
 }
 
 function parseJsonText(raw: string): JsonValue | null {
