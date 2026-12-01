@@ -215,6 +215,8 @@ export class UndeliveredSendsStore {
             UNDELIVERED_SENDS_IMPORT_KEY,
           ),
         };
+        // A clear's rewrite that never landed: the cleared bytes still leave.
+        if (parsed.cleared) this.rewriteCleared(fence.generation);
         break;
       case "newer":
         this.hold("a newer build wrote this file", false, null);
@@ -569,13 +571,17 @@ type ParsedFile =
       readonly kind: "ok";
       readonly entries: ReadonlyMap<string, string>;
       readonly imported: boolean;
+      /** Written before the clear cutoff: its entries are not served. */
+      readonly cleared: boolean;
     }
   | { readonly kind: "newer" }
   | { readonly kind: "unreadable"; readonly reason: string };
 
 /** A missing file is an empty, unimported store; one below the clear cutoff is cleared. */
 function parseFile(text: string | null, cutoff: number): ParsedFile {
-  if (text === null) return { kind: "ok", entries: new Map(), imported: false };
+  if (text === null) {
+    return { kind: "ok", entries: new Map(), imported: false, cleared: false };
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -601,7 +607,9 @@ function parseFile(text: string | null, cutoff: number): ParsedFile {
     parsed.generation > 0
       ? parsed.generation
       : 0;
-  if (generation < cutoff) return { kind: "ok", entries: new Map(), imported };
+  if (generation < cutoff) {
+    return { kind: "ok", entries: new Map(), imported, cleared: true };
+  }
   const entries = new Map<string, string>();
   for (const [key, value] of Object.entries(body.entries)) {
     if (typeof value !== "string" || undeliveredSendStoreOf(key) === null) {
@@ -609,7 +617,7 @@ function parseFile(text: string | null, cutoff: number): ParsedFile {
     }
     entries.set(key, value);
   }
-  return { kind: "ok", entries, imported };
+  return { kind: "ok", entries, imported, cleared: false };
 }
 
 function fileText(

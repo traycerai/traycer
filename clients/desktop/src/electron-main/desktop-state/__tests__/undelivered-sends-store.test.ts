@@ -380,6 +380,27 @@ describe("UndeliveredSendsStore", () => {
     expect(read(second, sendKey("s1"))).toBeNull();
   });
 
+  it("rewrites a cleared file on relaunch when main stopped before the clear's rewrite", async () => {
+    const sendsPath = join(directory, UNDELIVERED_SENDS_FILE_NAME);
+    const first = await launch();
+    put(first, sendKey("s1"), send("s1", { text: "cleared message" }), null);
+    fs.failWrites = 1;
+    await first.service.clear({ requestId: "clear-1" });
+    await first.service.flush();
+    // Main stops before the store's retry runs.
+    first.store.dispose();
+    expect(await readFile(sendsPath, "utf8")).toContain("cleared message");
+
+    // The relaunch's first rewrite fails too; its retry lands.
+    fs.failWrites = 1;
+    const second = await launch();
+    expect(read(second, sendKey("s1"))).toBeNull();
+    expect(await readFile(sendsPath, "utf8")).toContain("cleared message");
+    second.clock.advance(1_000);
+
+    expect(await readFile(sendsPath, "utf8")).not.toContain("cleared message");
+  });
+
   it("refuses a write that did not reach disk and keeps the old state", async () => {
     const first = await launch();
     const original = send("s1", {});
