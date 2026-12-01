@@ -34,6 +34,7 @@ import {
   type HostRpcRegistry,
 } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useTitleBarDragStore } from "@/stores/layout/title-bar-drag-store";
@@ -378,6 +379,75 @@ describe("<UserMenu /> host section", () => {
     const nameAndStatus = offlineName.parentElement;
     expect(nameAndStatus?.classList.contains("items-center")).toBe(true);
     expect(nameAndStatus?.contains(screen.getByText("offline"))).toBe(true);
+  });
+
+  it("checks the connecting selection while only the local host is listed", async () => {
+    const activeHostId = "preferred-remote";
+    const localHostId = "local-host";
+    hostOptionsRef.value = hostOptionsFixture({
+      hosts: [
+        hostScopeOptionFixture({
+          hostId: localHostId,
+          name: "This Mac",
+          isActive: true,
+        }),
+      ],
+      activeHostId: localHostId,
+    });
+    await openMenu();
+
+    act(() => {
+      useSelectionAuthorityStore.getState().applyKernelSnapshot({
+        attached: true,
+        preferredHostId: activeHostId,
+        targetHostId: activeHostId,
+        effectiveHostId: localHostId,
+        fleetMembership: {
+          accountId: "test-user",
+          complete: false,
+          hostIds: [localHostId],
+        },
+        leases: [{ hostId: localHostId, status: "ready", dead: null }],
+        selectionRevision: 10,
+      });
+    });
+    const pending = screen.getByRole("menuitemradio", {
+      name: /Connecting/,
+      checked: true,
+    });
+    expect(pending.getAttribute("aria-disabled")).toBe("true");
+    expect(
+      screen.getByRole("menuitemradio", { name: /This Mac/, checked: false }),
+    ).toBeTruthy();
+    // B's auth projection can reach this window before B's fleet does.
+    act(() => {
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: "account-b", userName: "B", email: "b@example.com" },
+          { userId: "account-b", username: "B" },
+          [],
+        );
+    });
+    expect(screen.queryByRole("menuitemradio", { checked: true })).toBeNull();
+
+    act(() => {
+      useSelectionAuthorityStore.getState().applyKernelSnapshot({
+        attached: true,
+        preferredHostId: null,
+        targetHostId: null,
+        effectiveHostId: null,
+        fleetMembership: {
+          accountId: "account-b",
+          complete: true,
+          hostIds: [],
+        },
+        leases: [],
+        selectionRevision: 11,
+      });
+      hostOptionsRef.value = hostOptionsFixture({ hosts: [] });
+    });
+    expect(screen.queryByRole("menuitemradio", { checked: true })).toBeNull();
   });
 
   it("bounds the host list while keeping account actions after it", async () => {

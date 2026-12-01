@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { BOT_BOX_DRAFTS_ROUTE_KEY } from "@traycer-clients/shared/bot-box-draft-operations";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import {
   DEVICE_PREFERENCE_KEYS,
@@ -14,6 +15,12 @@ import {
 import { ScriptedPreferenceRecords } from "./scripted-preference-records";
 
 const THEME_KEY = "traycer-gui-app:theme-library";
+/** Routed records a module writes itself, through no zustand persist store. */
+const OWN_WRITER_KEYS: ReadonlySet<string> = new Set([
+  THEME_KEY,
+  BOT_BOX_DRAFTS_ROUTE_KEY,
+  "traycer-gui-app:interview-drafts-by-task",
+]);
 const PR_PANEL_KEY = "traycer-gui-app:pr-panel";
 const THEME_ID = "routed-theme";
 
@@ -289,7 +296,7 @@ function containsSentinel(value: unknown): boolean {
 function missingDeviceKeys(handles: readonly PersistHandle[]): string[] {
   const names = new Set(handles.map((handle) => handle.name));
   return DEVICE_PREFERENCE_KEYS.filter(
-    (key) => key !== THEME_KEY && !names.has(key),
+    (key) => !OWN_WRITER_KEYS.has(key) && !names.has(key),
   );
 }
 
@@ -318,7 +325,9 @@ function unprobedDeviceKeys(counts: ReadonlyMap<string, number>): string[] {
   const members = memberKeys();
   return DEVICE_PREFERENCE_KEYS.filter(
     (key) =>
-      key !== THEME_KEY && !members.has(key) && (counts.get(key) ?? 0) < 1,
+      !OWN_WRITER_KEYS.has(key) &&
+      !members.has(key) &&
+      (counts.get(key) ?? 0) < 1,
   );
 }
 

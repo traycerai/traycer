@@ -57,6 +57,7 @@ import {
   type SelectionAuthorityEngine,
   type SelectionAuthoritySnapshot,
   type SelectionChange,
+  type SelectionFleetMembership,
   type SelectionChangeCause,
   type SelectionEvidenceReport,
   type SelectionIncompatibility,
@@ -428,6 +429,10 @@ export interface SelectionAuthorityEngineOptions {
   readonly localHostEnsure: LocalHostEnsurePort;
   readonly localOutage: LocalHostOutageSignal;
   readonly preferredStore: PreferredHostStore;
+  readonly preferenceRetiredByCredentials?: boolean;
+  readonly preferredHostRetirementCutoff?: (
+    identityKey: string,
+  ) => number | null;
   readonly clock: AuthorityClock;
   readonly newIncarnationId: () => string;
   readonly log: AuthorityLog;
@@ -445,6 +450,7 @@ interface LiveSessionRecord {
  * step (mechanism 3).
  */
 interface AttachmentRecord {
+  readonly preferredHostCutoff: number | null;
   readonly incarnationId: string;
   readonly attachSeq: number;
   readonly sessions: Map<string, LiveSessionRecord>;
@@ -590,6 +596,7 @@ interface LocalEnsureToken {
 
 /** The selection tuple the engine currently holds. */
 interface SelectionState {
+  readonly fleetMembership?: SelectionFleetMembership;
   readonly preferredHostId: string | null;
   /**
    * The fleet-wide selection target: preferred, or the local host when preferred
@@ -645,9 +652,23 @@ function attemptKey(incarnationId: string, attemptId: string): string {
 
 function selectionEquals(a: SelectionState, b: SelectionState): boolean {
   return (
+    fleetMembershipEquals(a.fleetMembership, b.fleetMembership) &&
     a.preferredHostId === b.preferredHostId &&
     a.targetHostId === b.targetHostId &&
     a.effectiveHostId === b.effectiveHostId
+  );
+}
+
+function fleetMembershipEquals(
+  a: SelectionFleetMembership | undefined,
+  b: SelectionFleetMembership | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return (
+    a.accountId === b.accountId &&
+    a.complete === b.complete &&
+    a.hostIds.length === b.hostIds.length &&
+    a.hostIds.every((hostId, index) => hostId === b.hostIds[index])
   );
 }
 
@@ -719,6 +740,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * deregister-clear below (the single sanctioned system write).
    */
   private preferredHostId: string | null = null;
+  private preferredHostCutoff: number | null = 0;
   /**
    * Hosts that have BEEN effective, most recent first - the "most-recently
    * -effective usable remote" the derivation's third arm names (registry §4).
@@ -906,6 +928,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     this.applyIdentity(options.identity.current());
     // AFTER the identity seed: the preference is scoped to whoever is signed
     // in, so it cannot be read before that is known.
+    this.preferredHostCutoff = this.readPreferredHostCutoff();
     this.preferredHostId = options.preferredStore.load(this.identityKey);
 
     this.portSubscriptions.push(
@@ -972,6 +995,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     const incarnationId = this.options.newIncarnationId();
     const attachment: AttachmentRecord = {
+      preferredHostCutoff: this.readPreferredHostCutoff(),
       incarnationId,
       attachSeq: request.attachSeq,
       sessions: new Map<string, LiveSessionRecord>(),
@@ -1061,6 +1085,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const attachment = this.reporters.get(reporterId)?.attachment ?? null;
     if (attachment === null || attachment.incarnationId !== incarnationId) {
       return Promise.resolve({ ok: false, reason: "not-attached" });
+    }
+    const cutoff = this.readPreferredHostCutoff();
+    if (cutoff === null || cutoff !== attachment.preferredHostCutoff) {
+      return Promise.resolve({ ok: false, reason: "persist-failed" });
     }
     // F14: the write is DIRECTORY-VALIDATED. Refusing an id the fleet does not
     // hold is what stops any path - a stale picker row, a replayed gesture -
@@ -1181,9 +1209,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     return {
       contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
       revision: this.revision,
-      preferredHostId: this.selection.preferredHostId,
-      targetHostId: this.selection.targetHostId,
-      effectiveHostId: this.selection.effectiveHostId,
+      ...this.selection,
       leases: this.leases,
     };
   }
@@ -1792,14 +1818,16 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * stale id. A remote team host is cleared the same way; this machine's
    * physical team host is permitted by the same rule `activate` uses.
    *
-   * Only complete membership can establish absence. A local-only snapshot
-   * can make a host usable while registry membership is still loading.
+   * Only complete membership can establish absence. Keep the preference
+   * while registry membership is still loading.
    * Sources that do not report completeness still use an empty fleet as
    * their placeholder before the first registry answer.
    */
   private clearPreferredOutsideFleet(): boolean {
     const preferredHostId = this.preferredHostId;
     if (preferredHostId === null) return false;
+    const cutoff = this.readPreferredHostCutoff();
+    if (cutoff === null || cutoff !== this.preferredHostCutoff) return false;
     const complete = this.fleet.registryComplete ?? this.fleet.hosts.length > 0;
     if (!complete) return false;
     if (
@@ -1924,11 +1952,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * `reattachRequired` at its OWN fresh unique revision.
    */
   private runIdentityTransition(outgoingIdentityKey: string | null): void {
-    // G1: sign-out WIPES the preference rather than merely scoping it, so a
-    // shared machine cannot show the previous user's host choice back to
-    // them, and the incoming account inherits nothing. Persistence exists to
-    // survive a restart, not a user switch.
-    this.options.preferredStore.save(outgoingIdentityKey, null);
+    // Desktop credential retirement owns deletion. The in-process shells
+    // still retire the outgoing preference on their identity edge.
+    if (!this.options.preferenceRetiredByCredentials)
+      this.options.preferredStore.save(outgoingIdentityKey, null);
+    this.preferredHostCutoff = this.readPreferredHostCutoff();
     this.preferredHostId = this.options.preferredStore.load(this.identityKey);
     this.mruEffectiveHostIds.length = 0;
     // The cold-start hold's window belongs to the identity that armed it; the
@@ -2023,6 +2051,26 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     this.drain();
   }
 
+  private readPreferredHostCutoff(): number | null {
+    const cutoff = this.options.preferredHostRetirementCutoff;
+    return cutoff === undefined || this.identityKey === null
+      ? 0
+      : cutoff(this.identityKey);
+  }
+
+  reloadPreferredHost(): void {
+    const cutoff = this.readPreferredHostCutoff();
+    const lifetimeChanged = cutoff !== this.preferredHostCutoff;
+    this.preferredHostCutoff = cutoff;
+    const preferred = this.options.preferredStore.load(this.identityKey);
+    if (!lifetimeChanged && preferred === this.preferredHostId) return;
+    this.preferredHostId = preferred;
+    this.clearPreferredOutsideFleet();
+    this.stage("deregister-clear");
+    if (lifetimeChanged) this.stageReattachRequired();
+    this.drain();
+  }
+
   private applyLocalOutage(inExpectedOutage: boolean): void {
     const startedAt = this.localOutageStartedAt;
     if (inExpectedOutage) {
@@ -2067,6 +2115,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       now,
     );
     return {
+      ...this.selectionFleetMembership(),
       preferredHostId,
       targetHostId,
       effectiveHostId: this.applyDamping(
@@ -2250,7 +2299,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.pendingDampingDeadline = null;
       return desired;
     }
+    const previousFleet = this.selection.fleetMembership;
+    const startupPreferenceResolved =
+      desired !== null &&
+      desired === targetHostId &&
+      desired === this.selection.preferredHostId &&
+      previousFleet?.complete === false &&
+      !previousFleet.hostIds.includes(desired);
     if (
+      startupPreferenceResolved ||
       cause === "activate" ||
       cause === "deregister-clear" ||
       effectiveHostId === null ||
@@ -2384,7 +2441,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
   }
 
-  /** A host is usable only if the fleet holds it AND its lease says so. */
+  /** A selection candidate needs a usable lease. */
   private isUsable(
     hostId: string,
     leases: readonly HostLeaseSnapshot[],
@@ -2525,6 +2582,21 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (evidence === null || evidence.effectiveSessionLostAt === null) return;
     if (this.hasLiveSession(effectiveHostId)) return;
     evidence.effectiveSessionLostAt = now;
+  }
+
+  private selectionFleetMembership(): {
+    fleetMembership?: SelectionFleetMembership;
+  } {
+    const { registryComplete, hosts } = this.fleet;
+    return registryComplete === undefined
+      ? {}
+      : {
+          fleetMembership: {
+            accountId: this.identityKey,
+            complete: registryComplete,
+            hostIds: hosts.map(({ hostId }) => hostId).sort(),
+          },
+        };
   }
 
   private deriveLeases(now: number): readonly HostLeaseSnapshot[] {
@@ -3142,9 +3214,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         event: {
           revision: this.nextRevision(),
           change: {
-            preferredHostId: selection.preferredHostId,
-            targetHostId: selection.targetHostId,
-            effectiveHostId: selection.effectiveHostId,
+            ...selection,
             previousEffectiveHostId,
             cause: resolveCause(cause, selection),
           },

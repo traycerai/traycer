@@ -1,3 +1,11 @@
+import {
+  applyBotBoxDraftOperation,
+  type BotBoxDraftOperation,
+} from "@traycer-clients/shared/bot-box-draft-operations";
+import {
+  applyDraftEntryOperation,
+  type DraftEntryOperation,
+} from "@traycer-clients/shared/draft-entry-operations";
 import type {
   DevicePreferenceListItem,
   DevicePreferenceOperation,
@@ -125,7 +133,7 @@ function foldersOf(state: PreferenceFieldRecord): WorkspaceFoldersByHost {
 
 type StateOperation = Exclude<
   DevicePreferenceOperation,
-  { kind: `theme-${string}` }
+  { kind: `theme-${string}` } | BotBoxDraftOperation | DraftEntryOperation
 >;
 type ListOperation = Extract<StateOperation, { kind: `list-${string}` }>;
 type ThemeOperation = Extract<
@@ -270,6 +278,28 @@ function applyRecordOperation(
   }
 }
 
+/** `record` with a draft operation applied, or `null` where it changes nothing. */
+function appliedDraftOperation(
+  record: PreferenceFieldRecord | null,
+  operation: BotBoxDraftOperation | DraftEntryOperation,
+): PreferenceFieldRecord | null {
+  return operation.kind === "bot-box-write" ||
+    operation.kind === "bot-box-reply"
+    ? applyBotBoxDraftOperation(record, operation)
+    : applyDraftEntryOperation(record, operation);
+}
+
+function isDraftOperation(
+  operation: DevicePreferenceOperation,
+): operation is BotBoxDraftOperation | DraftEntryOperation {
+  return (
+    operation.kind === "bot-box-write" ||
+    operation.kind === "bot-box-reply" ||
+    operation.kind === "draft-entries-adopt" ||
+    operation.kind === "draft-fences-move"
+  );
+}
+
 function isListOperation(
   operation: StateOperation,
 ): operation is ListOperation {
@@ -311,6 +341,12 @@ export function applyDevicePreferenceOperation(
   const current =
     typeof record?.version === "number" ? record.version : version;
   if (current > version) return { kind: "refused", reason: "newer-record" };
+  if (isDraftOperation(operation)) {
+    const next = appliedDraftOperation(record, operation);
+    return next === null
+      ? { kind: "unchanged" }
+      : { kind: "applied", record: { ...next, version } };
+  }
   const state = isFieldRecord(record?.state) ? record.state : {};
   const result = applyToState(state, operation);
   if (result.kind === "refused") return result;

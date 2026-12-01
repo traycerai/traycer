@@ -58,6 +58,7 @@ export const DESKTOP_STATE_DIRECTORY_NAME = "desktop-state";
 const CONFIRMED_CLEARED = "cleared";
 
 const IMPORT_FILE_NAME = "import.json";
+const ACCOUNT_RETIREMENT_CUTOFF_PREFIX = "staging-account.";
 const IMPORT_STEM = "import";
 const FORMAT_VERSION = 1;
 const BATCH_MS = 100;
@@ -355,6 +356,7 @@ interface Cutoffs {
   readonly clearGeneration: number;
   readonly clearCutoff: number;
   readonly recordCutoffs: ReadonlyMap<string, number>;
+  readonly accountChoiceCutoffs: ReadonlyMap<string, number>;
   readonly accountRetirements: ReadonlyMap<string, string>;
   /** Names captured by clear so even set-aside and unopened files are swept. */
   readonly clearFiles: readonly string[];
@@ -395,6 +397,7 @@ const EMPTY_CUTOFFS: Cutoffs = {
   clearGeneration: 0,
   clearCutoff: 0,
   recordCutoffs: new Map(),
+  accountChoiceCutoffs: new Map(),
   accountRetirements: new Map(),
   clearFiles: [],
 };
@@ -479,6 +482,7 @@ export class DesktopStateService {
   private heldAccountScans: DesktopStateAccountLoad[] = [];
   private readonly accountFences = new Map<string, string>();
   private readonly rendererReceipts = new Map<string, string>();
+  private readonly retirementLifetimeListeners = new Set<() => void>();
   private accountEvidenceRead = false;
   private accountEvidenceUnavailable = false;
   private accountObservation = 0;
@@ -599,6 +603,34 @@ export class DesktopStateService {
     return this.openAnswer(request.requestId);
   }
 
+  /**
+   * The values main serves for the device records under `keys`, accepted
+   * edits included, for a reader that must never take an unknown record for
+   * an empty one. Throws until the files have loaded, while the import ledger
+   * or one of the records is blocked, while an import into one is in flight,
+   * and while a window serves one from its Local Storage.
+   */
+  deviceRecordValues(
+    keys: readonly string[],
+  ): readonly (DesktopStateRecordValue | null)[] {
+    if (!this.loadDone) throw new Error("desktop state has not loaded");
+    if (this.ledger.blocked) throw new Error("the import ledger is blocked");
+    return keys.map((key) => {
+      const route = this.routesByKey.get(key);
+      const unit =
+        route?.scope === "device" ? this.records.get(route.file) : undefined;
+      if (unit === undefined) throw new Error(`not a device record: ${key}`);
+      if (unit.blocked) throw new Error(`${key} is blocked`);
+      if (unit.importPending !== null) {
+        throw new Error(`${key} is importing`);
+      }
+      if (this.servedFromLocalStorage(unit)) {
+        throw new Error(`${key} is served from Local Storage`);
+      }
+      return unit.current.value;
+    });
+  }
+
   /** The snapshot an open answers with, freezing the import if it leaves a key in Local Storage. */
   private openAnswer(requestId: string): DesktopStateSnapshot {
     if (this.ledger.blocked) this.openedWhileLedgerBlocked = true;
@@ -613,9 +645,12 @@ export class DesktopStateService {
   }
 
   /** The write operations, each refused in its own turn unless `admit` accepts it. */
-  admitting(admit: DesktopStateAdmit): DesktopStateWrites {
+  admitting(
+    admit: DesktopStateAdmit,
+    pinHostAbsent: (hostId: string) => boolean,
+  ): DesktopStateWrites {
     return {
-      setItem: (request) => this.setItemIn(request, admit),
+      setItem: (request) => this.setItemIn(request, admit, pinHostAbsent),
       setPins: (request) => this.setPinsIn(request, admit),
       setClearTime: (request) => this.setClearTimeIn(request, admit),
       markSeen: (request) => this.markSeenIn(request, admit),
@@ -757,7 +792,7 @@ export class DesktopStateService {
   setItem(
     request: DesktopStateSetItemRequest,
   ): Promise<DesktopStateWriteResult> {
-    return this.setItemIn(request, ADMIT_ALL);
+    return this.setItemIn(request, ADMIT_ALL, undefined);
   }
 
   async legacyLandingEligibility(
@@ -773,15 +808,9 @@ export class DesktopStateService {
   private legacyLandingCutoff(
     accountId: string,
   ): "pending" | "retired" | "eligible" {
-    const hash = accountHash(accountId);
-    const cutoffs = this.stagingCutoffs();
-    if (
-      cutoffs === null ||
-      this.accountEvidenceUnavailable ||
-      cutoffs.pendingAccounts?.includes(hash) === true
-    )
-      return "pending";
-    return Math.max(cutoffs.global, cutoffs.accounts[hash] ?? 0) > 0
+    const cutoff = this.accountChoiceRetirementCutoff(accountId);
+    if (cutoff === null) return "pending";
+    return Math.max(this.ledger.cutoffs.clearCutoff, cutoff) > 0
       ? "retired"
       : "eligible";
   }
@@ -832,6 +861,7 @@ export class DesktopStateService {
   private setItemIn(
     request: DesktopStateSetItemRequest,
     admit: DesktopStateAdmit,
+    pinHostAbsent: ((hostId: string) => boolean) | undefined,
   ): Promise<DesktopStateWriteResult> {
     return this.turn(async () => {
       admit(request.id);
@@ -851,6 +881,12 @@ export class DesktopStateService {
         unit,
         (record) => {
           if (edit !== undefined) {
+            if (
+              edit.operation?.kind === "pin-prune" &&
+              pinHostAbsent?.(edit.operation.hostId) !== true
+            ) {
+              return { kind: "unchanged" };
+            }
             return recordEditResult(this.editOutcome(unit, record, edit));
           }
           return value === undefined
@@ -1307,12 +1343,15 @@ export class DesktopStateService {
         for (const unit of deletion.units) keys.push(unit.retireKey);
       }
       const previous = recovered?.cutoffs ?? this.ledger.cutoffs;
+      const generation = previous.clearGeneration + 1;
       const accountRetirements = new Map(previous.accountRetirements);
+      const accountChoiceCutoffs = new Map(previous.accountChoiceCutoffs);
       for (const { account } of this.scopedDeletes) {
-        if (account?.receipt !== undefined)
+        if (account === null) continue;
+        accountChoiceCutoffs.set(account.hash, generation);
+        if (account.receipt !== undefined)
           accountRetirements.set(account.hash, account.receipt);
       }
-      const generation = previous.clearGeneration + 1;
       let revision = 0;
       const outcome = await this.commitCutoff(
         [...keys, ...(recovered?.keys ?? [])],
@@ -1320,6 +1359,7 @@ export class DesktopStateService {
           clearGeneration: generation,
           clearCutoff: generation,
           recordCutoffs: new Map(),
+          accountChoiceCutoffs,
           accountRetirements,
           clearFiles: files,
         },
@@ -1407,10 +1447,41 @@ export class DesktopStateService {
     );
   }
 
+  /** A per-account retirement cutoff that survives a global clear. */
+  accountChoiceRetirementCutoff(accountId: string): number | null {
+    const hash = accountHash(accountId);
+    if (
+      !this.loadDone ||
+      this.ledger.blocked ||
+      this.accountEvidenceUnavailable ||
+      this.accountFences.has(hash) ||
+      (!this.accountEvidenceRead &&
+        this.options.readAccountRetirements !== undefined)
+    ) {
+      return null;
+    }
+    const { accountChoiceCutoffs, accountRetirements } = this.ledger.cutoffs;
+    // Older builds compacted the scoped cutoffs on Clear but kept receipts.
+    return (
+      accountChoiceCutoffs.get(hash) ?? (accountRetirements.has(hash) ? 1 : 0)
+    );
+  }
+
+  onRetirementLifetimeChanged(listener: () => void): () => void {
+    this.retirementLifetimeListeners.add(listener);
+    return () => {
+      this.retirementLifetimeListeners.delete(listener);
+    };
+  }
+
+  private announceRetirementLifetime(): void {
+    for (const listener of this.retirementLifetimeListeners) listener();
+  }
+
   stagingCutoffs(): StagingCutoffs | null {
     if (this.ledger.blocked || !this.loadDone) return null;
     const { clearCutoff, recordCutoffs } = this.ledger.cutoffs;
-    const prefix = "staging-account.";
+    const prefix = ACCOUNT_RETIREMENT_CUTOFF_PREFIX;
     const accounts = Object.fromEntries(
       [...recordCutoffs].flatMap(([key, cutoff]) =>
         key.startsWith(prefix) ? [[key.slice(prefix.length), cutoff]] : [],
@@ -1498,6 +1569,7 @@ export class DesktopStateService {
   private holdAccountEvidence(): void {
     if (!this.accountEvidenceUnavailable) {
       this.accountEvidenceUnavailable = true;
+      this.announceRetirementLifetime();
       for (const listener of this.accountFenceListeners)
         listener({ kind: "evidence-changed" });
       this.options.logger.warn(
@@ -1523,6 +1595,7 @@ export class DesktopStateService {
     receipts: readonly CredentialAccountRetirement[],
   ): Promise<void> {
     const observation = this.accountObservation;
+    const firstRead = !this.accountEvidenceRead;
     this.accountEvidenceRead = true;
     this.accountReadRetry?.cancel();
     this.accountReadRetry = null;
@@ -1537,6 +1610,7 @@ export class DesktopStateService {
       }
       return true;
     });
+    if (firstRead || pending.length > 0) this.announceRetirementLifetime();
     if (pending.length === 0 && !this.accountEvidenceUnavailable) return;
     const loaded = this.load();
     await this.turn(async () => {
@@ -1569,6 +1643,7 @@ export class DesktopStateService {
       )
         return;
       this.accountEvidenceUnavailable = false;
+      this.announceRetirementLifetime();
       if (!this.ledger.blocked) {
         await this.publishRecoveredAccounts();
       }
@@ -1622,6 +1697,7 @@ export class DesktopStateService {
     if (request.retirementId !== undefined)
       this.rendererReceipts.set(hash, request.retirementId);
     this.accountFences.set(hash, request.requestId);
+    this.announceRetirementLifetime();
     const loaded = this.load();
     const retired = this.turn(async () => {
       await loaded;
@@ -1653,6 +1729,7 @@ export class DesktopStateService {
       this.accountFences.get(hash) === deletion.requestId
     ) {
       this.accountFences.delete(hash);
+      this.announceRetirementLifetime();
     }
   }
 
@@ -1687,6 +1764,7 @@ export class DesktopStateService {
       const previous = this.ledger.cutoffs;
       const generation = previous.clearGeneration + 1;
       const recordCutoffs = new Map(previous.recordCutoffs);
+      const accountChoiceCutoffs = new Map(previous.accountChoiceCutoffs);
       const accountRetirements = new Map(previous.accountRetirements);
       const keys: string[] = [];
       if (deletion.account?.receipt !== undefined) {
@@ -1697,8 +1775,9 @@ export class DesktopStateService {
         keys.push(unit.retireKey, ...emailSourceKeys(unit));
       }
       if (deletion.account !== null) {
+        accountChoiceCutoffs.set(deletion.account.hash, generation);
         recordCutoffs.set(
-          `staging-account.${deletion.account.hash}`,
+          ACCOUNT_RETIREMENT_CUTOFF_PREFIX + deletion.account.hash,
           generation,
         );
         for (const hash of this.accountEmailHashes(deletion.account.hash)) {
@@ -1712,6 +1791,7 @@ export class DesktopStateService {
           ...previous,
           clearGeneration: generation,
           recordCutoffs,
+          accountChoiceCutoffs,
           accountRetirements,
         },
         () => {
@@ -2664,6 +2744,9 @@ export class DesktopStateService {
           clearGeneration: cutoffs.clearGeneration,
           clearCutoff: cutoffs.clearCutoff,
           recordCutoffs: Object.fromEntries(cutoffs.recordCutoffs),
+          accountChoiceCutoffs: Object.fromEntries(
+            cutoffs.accountChoiceCutoffs,
+          ),
           accountRetirements: Object.fromEntries(cutoffs.accountRetirements),
           clearFiles: cutoffs.clearFiles,
         },
@@ -3594,6 +3677,35 @@ function requireRouteRecord(
   }
 }
 
+function parseAccountChoiceCutoffs(
+  value: JsonValue | undefined,
+  recordCutoffs: ReadonlyMap<string, number>,
+  generation: number,
+): ReadonlyMap<string, number> | null {
+  const cutoffs = new Map<string, number>();
+  if (value === undefined) {
+    for (const [key, cutoff] of recordCutoffs) {
+      if (key.startsWith(ACCOUNT_RETIREMENT_CUTOFF_PREFIX))
+        cutoffs.set(key.slice(ACCOUNT_RETIREMENT_CUTOFF_PREFIX.length), cutoff);
+    }
+    return cutoffs;
+  }
+  const parsed = asRecordValue(value);
+  if (parsed === null) return null;
+  for (const [hash, cutoff] of Object.entries(parsed)) {
+    if (
+      !ACCOUNT_HASH_PATTERN.test(hash) ||
+      typeof cutoff !== "number" ||
+      !Number.isSafeInteger(cutoff) ||
+      cutoff <= 0 ||
+      cutoff > generation
+    )
+      return null;
+    cutoffs.set(hash, cutoff);
+  }
+  return cutoffs;
+}
+
 function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
   const generation = fields.clearGeneration;
   const clear = fields.clearCutoff;
@@ -3634,6 +3746,12 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     }
     recordCutoffs.set(key, cutoff);
   }
+  const accountChoiceCutoffs = parseAccountChoiceCutoffs(
+    fields.accountChoiceCutoffs,
+    recordCutoffs,
+    generation,
+  );
+  if (accountChoiceCutoffs === null) return null;
   const accountRetirements = new Map<string, string>();
   if (receipts !== undefined) {
     const map = asRecordValue(receipts);
@@ -3662,6 +3780,7 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     clearGeneration: generation,
     clearCutoff: clear,
     recordCutoffs,
+    accountChoiceCutoffs,
     accountRetirements,
     clearFiles,
   };

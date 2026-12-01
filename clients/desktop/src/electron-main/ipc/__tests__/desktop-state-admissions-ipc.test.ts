@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
@@ -113,6 +113,10 @@ class RecordingBridge {
   readonly fanOuts: FanOutCall[] = [];
   readonly sent: SentCall[] = [];
   readonly disposeFns: Array<() => void> = [];
+  departedPinHost: string | null = null;
+  pinHostAbsentFromCompleteFleet(hostId: string): boolean {
+    return hostId === this.departedPinHost;
+  }
   private readonly windows = new Map<number, string>();
 
   readonly authSession: DesktopAuthSession;
@@ -238,7 +242,10 @@ async function withHarnessUsingRoutes(
     readonly readAccountRetirements?: () => Promise<
       readonly CredentialAccountRetirement[]
     >;
-    readonly savedWindows?: (store: DesktopStateStore) => Promise<void>;
+    readonly savedWindows?: (
+      store: DesktopStateStore,
+      directory: string,
+    ) => Promise<void>;
   },
 ): Promise<void> {
   const directory = await mkdtemp(
@@ -267,7 +274,7 @@ async function withHarnessUsingRoutes(
         });
   if (disk !== null) {
     await disk.load();
-    await options.savedWindows?.(disk);
+    await options.savedWindows?.(disk, directory);
   }
   const bridge = new RecordingBridge(
     session,
@@ -685,6 +692,177 @@ describe("desktop state admissions", () => {
   });
 });
 
+describe("surface pin IPC", () => {
+  it.each([
+    {
+      cause: "prune after a sibling repins",
+      live: { slot: "replacement" },
+      departed: "removed",
+      operation: { kind: "pin-prune", hostId: "removed" },
+      expected: { slot: "replacement" },
+    },
+    {
+      cause: "prune after membership returns",
+      live: { slot: "removed" },
+      departed: null,
+      operation: { kind: "pin-prune", hostId: "removed" },
+      expected: { slot: "removed" },
+    },
+    {
+      cause: "prune after complete removal",
+      live: { slot: "removed" },
+      departed: "removed",
+      operation: { kind: "pin-prune", hostId: "removed" },
+      expected: {},
+    },
+    {
+      cause: "latch after a sibling fills the slot",
+      live: { slot: "replacement" },
+      departed: null,
+      operation: { kind: "pin-latch", surfaceKey: "slot", hostId: "removed" },
+      expected: { slot: "replacement" },
+    },
+    {
+      cause: "move after a sibling fills the destination",
+      live: { slot: "removed", destination: "replacement" },
+      departed: null,
+      operation: {
+        kind: "pin-move",
+        fromKey: "slot",
+        toKey: "destination",
+        hostId: "removed",
+      },
+      expected: { slot: "removed", destination: "replacement" },
+    },
+    {
+      cause: "move after a sibling changes the source",
+      live: { slot: "replacement" },
+      departed: null,
+      operation: {
+        kind: "pin-move",
+        fromKey: "slot",
+        toKey: "destination",
+        hostId: "removed",
+      },
+      expected: { slot: "replacement" },
+    },
+  ])(
+    "decides $cause against the live records",
+    async ({ live, departed, operation, expected }) => {
+      await withHarness(new FsControl(), async (harness) => {
+        const { bridge, session, accounts, service, directory } = harness;
+        session.set(signedIn(ACCOUNT_A, EMAIL_A));
+        await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-pruning-window");
+        await bindWindow(harness, CONTENTS_2, ACCOUNT_A, "bind-pinning-window");
+        const id = { key: PINS_KEY, accountId: ACCOUNT_A };
+        const admissionId = accounts.current().admissionId;
+        await invoke(bridge, RunnerHostInvoke.desktopStateSetItem, CONTENTS_1, {
+          requestId: "seed-pin",
+          admissionId,
+          id,
+          value: { version: 1, state: { selections: { slot: "removed" } } },
+        });
+        bridge.departedPinHost = "removed";
+        const queuedEdit = {
+          requestId: "late-pin-edit",
+          admissionId,
+          id,
+          clearRevision: 0,
+          value: { version: 1, state: { selections: {} } },
+          edit: {
+            version: 1,
+            fields: [],
+            operation,
+          },
+        };
+        await invoke(bridge, RunnerHostInvoke.desktopStateSetItem, CONTENTS_2, {
+          requestId: "sibling-pin",
+          admissionId,
+          id,
+          value: { version: 1, state: { selections: live } },
+        });
+        bridge.departedPinHost = departed;
+        await invoke(
+          bridge,
+          RunnerHostInvoke.desktopStateSetItem,
+          CONTENTS_1,
+          queuedEdit,
+        );
+        await service.flush();
+        const reopened = new DesktopStateService({
+          directory,
+          routes,
+          fs: createTrackedFs(new FsControl()),
+          clock: new FakeClock(START_MS),
+          logger: new RecordingLogger(),
+        });
+        const loaded = await reopened.loadAccount({
+          requestId: "reopen",
+          accountId: ACCOUNT_A,
+          importReport: EMPTY_SCAN,
+          emailImport: null,
+          admit: () => true,
+          stillAdmitted: () => true,
+        });
+        expect(loaded?.records[PINS_KEY]?.value?.state).toEqual({
+          selections: expected,
+        });
+      });
+    },
+  );
+  it("rechecks membership when a held prune finally applies", async () => {
+    await withHeldLedger(async (harness, recover) => {
+      const { bridge, session, accounts, service, directory } = harness;
+      session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-held-pin");
+      const id = { key: PINS_KEY, accountId: ACCOUNT_A };
+      const admissionId = accounts.current().admissionId;
+      const selections = { slot: "remote" };
+      await invoke(bridge, RunnerHostInvoke.desktopStateSetItem, CONTENTS_1, {
+        requestId: "held-pin",
+        admissionId,
+        id,
+        value: { version: 1, state: { selections } },
+      });
+      bridge.departedPinHost = "remote";
+      await expect(
+        invoke(bridge, RunnerHostInvoke.desktopStateSetItem, CONTENTS_1, {
+          requestId: "held-prune",
+          admissionId,
+          id,
+          clearRevision: 0,
+          value: { version: 1, state: { selections: {} } },
+          edit: {
+            version: 1,
+            fields: [],
+            operation: { kind: "pin-prune", hostId: "remote" },
+          },
+        }),
+      ).resolves.toMatchObject({ outcome: "held" });
+      bridge.departedPinHost = null;
+      recover();
+      await service.flush();
+
+      const reopened = new DesktopStateService({
+        directory,
+        routes,
+        fs: createTrackedFs(new FsControl()),
+        clock: new FakeClock(START_MS),
+        logger: new RecordingLogger(),
+      });
+      const loaded = await reopened.loadAccount({
+        requestId: "reopen-after-held-prune",
+        accountId: ACCOUNT_A,
+        importReport: EMPTY_SCAN,
+        emailImport: null,
+        admit: () => true,
+        stillAdmitted: () => true,
+      });
+      expect(loaded?.records[PINS_KEY]?.value?.state).toEqual({ selections });
+    });
+  });
+});
+
 describe("desktop state account ipc", () => {
   it("does not admit legacy landing import through the renderer write endpoint", async () => {
     await withHarness(new FsControl(), async (harness) => {
@@ -710,72 +888,94 @@ describe("desktop state account ipc", () => {
     });
   });
 
-  it("reconciles a cold account receipt before importing a saved landing choice", async () => {
-    const removedWhileClosed = {
-      accountHash: accountHash(ACCOUNT_A),
-      id: randomUUID(),
-      epoch: 1,
-    };
-    const draftId = "upgrade-source";
-    await withHarnessUsingRoutes(
-      new FsControl(),
-      DESKTOP_STATE_ROUTES,
-      async (harness) => {
-        const { bridge, session } = harness;
-        session.set(signedIn(ACCOUNT_A, EMAIL_A));
-        await bindWindow(
-          harness,
-          CONTENTS_1,
-          ACCOUNT_A,
-          "upgrade-closed-logout",
-        );
-        const windows = bridge.perWindowState;
-        if (windows === undefined)
-          throw new Error("Saved window state unavailable");
-        await vi.waitFor(() =>
-          expect(windows.get(WINDOW_1).landingDrafts).toMatchObject([
-            { id: draftId, settings: null, content: { type: "doc" } },
-          ]),
-        );
-        const reopened = new DesktopStateService({
-          directory: harness.directory,
-          routes: DESKTOP_STATE_ROUTES,
-          fs: createTrackedFs(new FsControl()),
-          clock: new FakeClock(START_MS),
-          logger: new RecordingLogger(),
-        });
-        const account = await reopened.loadAccount({
-          requestId: "reopen-upgraded-account",
-          accountId: ACCOUNT_A,
-          importReport: EMPTY_SCAN,
-          emailImport: null,
-          admit: () => true,
-          stillAdmitted: () => true,
-        });
-        expect(account).not.toBeNull();
-        expect(account?.records[RUN_KEY].value).toBeNull();
-      },
-      {
-        readAccountRetirements: () => Promise.resolve([removedWhileClosed]),
-        savedWindows: async (store) => {
-          await new PerWindowState(store).update(WINDOW_1, {
-            landingDrafts: [
-              {
-                id: draftId,
-                content: { type: "doc" },
-                selection: null,
-                lastTouchedAt: 1,
-                settings: { model: "legacy" },
-                composerMode: "chat",
-                workspace: null,
-                closed: false,
-              },
-            ],
+  it.each(["cold credential receipt", "saved account-choice cutoff"] as const)(
+    "checks the %s before importing a saved landing choice",
+    async (evidence) => {
+      const removedWhileClosed = {
+        accountHash: accountHash(ACCOUNT_A),
+        id: randomUUID(),
+        epoch: 1,
+      };
+      const draftId = "upgrade-source";
+      await withHarnessUsingRoutes(
+        new FsControl(),
+        DESKTOP_STATE_ROUTES,
+        async (harness) => {
+          const { bridge, session } = harness;
+          session.set(signedIn(ACCOUNT_A, EMAIL_A));
+          await bindWindow(
+            harness,
+            CONTENTS_1,
+            ACCOUNT_A,
+            "upgrade-closed-logout",
+          );
+          const windows = bridge.perWindowState;
+          if (windows === undefined)
+            throw new Error("Saved window state unavailable");
+          await vi.waitFor(() =>
+            expect(windows.get(WINDOW_1).landingDrafts).toMatchObject([
+              { id: draftId, settings: null, content: { type: "doc" } },
+            ]),
+          );
+          const reopened = new DesktopStateService({
+            directory: harness.directory,
+            routes: DESKTOP_STATE_ROUTES,
+            fs: createTrackedFs(new FsControl()),
+            clock: new FakeClock(START_MS),
+            logger: new RecordingLogger(),
           });
+          const account = await reopened.loadAccount({
+            requestId: "reopen-upgraded-account",
+            accountId: ACCOUNT_A,
+            importReport: EMPTY_SCAN,
+            emailImport: null,
+            admit: () => true,
+            stillAdmitted: () => true,
+          });
+          expect(account).not.toBeNull();
+          expect(account?.records[RUN_KEY].value).toBeNull();
         },
-      },
-    );
-  });
+        {
+          readAccountRetirements: () =>
+            Promise.resolve(
+              evidence === "cold credential receipt"
+                ? [removedWhileClosed]
+                : [],
+            ),
+          savedWindows: async (store, directory) => {
+            if (evidence === "saved account-choice cutoff") {
+              await writeFile(
+                join(directory, "import.json"),
+                JSON.stringify({
+                  formatVersion: 1,
+                  body: [],
+                  clearGeneration: 1,
+                  clearCutoff: 0,
+                  recordCutoffs: {},
+                  accountChoiceCutoffs: { [removedWhileClosed.accountHash]: 1 },
+                  clearFiles: [],
+                }),
+              );
+            }
+            await new PerWindowState(store).update(WINDOW_1, {
+              landingDrafts: [
+                {
+                  id: draftId,
+                  content: { type: "doc" },
+                  selection: null,
+                  lastTouchedAt: 1,
+                  settings: { model: "legacy" },
+                  composerMode: "chat",
+                  workspace: null,
+                  closed: false,
+                },
+              ],
+            });
+          },
+        },
+      );
+    },
+  );
 
   it.each(["canonical", "email", "departed"] as const)(
     "checks admission when replaying a held account scan (%s)",

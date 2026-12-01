@@ -1,9 +1,20 @@
-import { chatRunSettingsSchemaPreUltracode } from "@traycer/protocol/persistence/epic/foundation";
+import {
+  chatRunSettingsSchemaPreUltracode,
+  type ChatRunSettingsPreUltracode,
+} from "@traycer/protocol/persistence/epic/foundation";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { DraftDocument } from "@traycer/protocol/host";
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  draftsServedByMainProcess,
+  hydrateWhenDraftRecordServed,
+  sendDraftFieldEdits,
+} from "@/lib/persist/desktop-drafts";
+import { deserializedEntries } from "@/lib/persist/serialized-entries";
 
 import {
   isComposerMode,
@@ -267,8 +278,31 @@ const mergePatch = (
   };
 };
 
+/** The drafts' record: in Local Storage, and on the desktop routed to the main process. */
+const NEW_CONVERSATION_DRAFTS_KEY = persistKey(STORE_KEYS.newConversationDraft);
+
+/**
+ * On the desktop the main process keeps the drafts, each epic's patch
+ * serialized on its own so a draft is kept whatever its document's depth.
+ * Decided once, before any store loads; the web and the phone keep Local
+ * Storage.
+ */
+const draftsOnDesktop = draftsServedByMainProcess();
+
+/**
+ * Removes an epic's draft from the desktop record by name: a persist
+ * write's diff never removes one, so a draft another read dropped from
+ * memory stays saved.
+ */
+function sendDraftRemoval(epicId: string): void {
+  if (!draftsOnDesktop) return;
+  sendDraftFieldEdits(NEW_CONVERSATION_DRAFTS_KEY, [
+    { kind: "delete", path: ["draftPatchesByEpicId", epicId] },
+  ]);
+}
+
 export const useNewConversationModalStore = create<NewConversationModalStore>()(
-  persist(
+  persistRouted(
     (set, get) => ({
       draftPatchesByEpicId: {},
       setContent: (epicId, content) => {
@@ -427,6 +461,7 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
             state.draftPatchesByEpicId;
           return { draftPatchesByEpicId };
         });
+        sendDraftRemoval(epicId);
       },
       setReturnedSandbox: (epicId, given) =>
         set((state) => {
@@ -454,7 +489,10 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
       },
     }),
     {
-      ...basePersistOptions(persistKey(STORE_KEYS.newConversationDraft)),
+      ...basePersistOptions(NEW_CONVERSATION_DRAFTS_KEY),
+      storage: createJSONStorage(() =>
+        draftsOnDesktop ? preferenceStorage : window.localStorage,
+      ),
       // Same serialization boundary as the landing store's: a paste's
       // still-pending base64 node never reaches localStorage, while a
       // hash-only node (whose bytes are durably stored) always survives.
@@ -464,30 +502,7 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
             ([epicId, patch]) =>
               patch === undefined
                 ? []
-                : [
-                    [
-                      epicId,
-                      {
-                        ...patch,
-                        settings:
-                          patch.settings === null
-                            ? null
-                            : chatRunSettingsSchemaPreUltracode.parse(
-                                patch.settings,
-                              ),
-                        // Fourth seam of the same class: the caret travels with
-                        // the strip. `selection` is persisted here so a focus
-                        // round-trip can restore it, and a removed pending image
-                        // node shifts every position after it.
-                        ...(patch.content === null
-                          ? {}
-                          : stripBase64ImageNodesWithSelection(
-                              patch.content,
-                              patch.selection,
-                            )),
-                      },
-                    ],
-                  ],
+                : [[epicId, serializedOnDesktop(persistedPatch(patch))]],
           ),
         ),
       }),
@@ -500,7 +515,9 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
       // every clean row dirty would re-publish rows the host already holds.
       merge: (persistedState, currentState) => {
         if (!isRecord(persistedState)) return currentState;
-        const rawPatches = persistedState.draftPatchesByEpicId;
+        const rawPatches = draftsOnDesktop
+          ? deserializedEntries(persistedState.draftPatchesByEpicId)
+          : persistedState.draftPatchesByEpicId;
         if (!isRecord(rawPatches)) return currentState;
         const draftPatchesByEpicId: Record<
           string,
@@ -534,11 +551,81 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
               ? { ...withSandbox, accountFollowsDefault: true }
               : withSandbox;
         }
-        return { ...currentState, draftPatchesByEpicId };
+        return {
+          ...currentState,
+          draftPatchesByEpicId: {
+            ...draftPatchesByEpicId,
+            ...patchesServedAsHeld(
+              persistedState,
+              currentState.draftPatchesByEpicId,
+            ),
+          },
+        };
       },
     },
   ),
 );
+
+/** A patch as the record keeps it: its settings in their stored shape. */
+type PersistedDraftPatch = Omit<NewConversationModalDraftPatch, "settings"> & {
+  readonly settings: ChatRunSettingsPreUltracode | null;
+};
+
+/**
+ * A patch as the record keeps it. Same serialization boundary as the landing
+ * store's: a paste's still-pending base64 node never reaches storage, while a
+ * hash-only node (whose bytes are durably stored) always survives.
+ */
+function persistedPatch(
+  patch: NewConversationModalDraftPatch,
+): PersistedDraftPatch {
+  return {
+    ...patch,
+    settings:
+      patch.settings === null
+        ? null
+        : chatRunSettingsSchemaPreUltracode.parse(patch.settings),
+    // Fourth seam of the same class: the caret travels with the strip.
+    // `selection` is persisted here so a focus round-trip can restore it, and
+    // a removed pending image node shifts every position after it.
+    ...(patch.content === null
+      ? {}
+      : stripBase64ImageNodesWithSelection(patch.content, patch.selection)),
+  };
+}
+
+/**
+ * The patches this window holds whose saved copy is its own write of them, on
+ * the desktop. A read that comes after this window started writing (the
+ * record became known late) keeps those as held, since only memory has a
+ * pasted image still pending and the caret around it.
+ */
+function patchesServedAsHeld(
+  persistedState: Record<string, unknown>,
+  held: Partial<Record<string, NewConversationModalDraftPatch>>,
+): Partial<Record<string, NewConversationModalDraftPatch>> {
+  const kept: Partial<Record<string, NewConversationModalDraftPatch>> = {};
+  const saved = persistedState.draftPatchesByEpicId;
+  if (!draftsOnDesktop || !isRecord(saved)) return kept;
+  for (const [epicId, patch] of Object.entries(held)) {
+    if (patch === undefined) continue;
+    if (saved[epicId] === JSON.stringify(persistedPatch(patch))) {
+      kept[epicId] = patch;
+    }
+  }
+  return kept;
+}
+
+/** A patch as the record keeps it: serialized on the desktop (`draftsOnDesktop`). */
+function serializedOnDesktop<T>(patch: T): T | string {
+  return draftsOnDesktop ? JSON.stringify(patch) : patch;
+}
+
+if (draftsOnDesktop) {
+  hydrateWhenDraftRecordServed(NEW_CONVERSATION_DRAFTS_KEY, () => {
+    void useNewConversationModalStore.persist.rehydrate();
+  });
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -789,6 +876,7 @@ export function applyNewChatHostDelete(draftId: string): void {
       state.draftPatchesByEpicId;
     return { draftPatchesByEpicId };
   });
+  sendDraftRemoval(found.epicId);
 }
 
 export function collectNewChatDirtyWrites(): ReadonlyArray<{
