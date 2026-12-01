@@ -214,6 +214,19 @@ function clickTile(button: HTMLElement): void {
   fireEvent.pointerUp(button, { ...init, button: 0, buttons: 0 });
 }
 
+function openInputChannels(index: number): void {
+  const { handlers } = peers[index];
+  for (const label of ["input-reliable", "input-lossy"] as const) {
+    handlers.onDataChannel({
+      label,
+      isOpen: () => true,
+      send: () => {},
+      close: () => {},
+      onStateChange: null,
+    });
+  }
+}
+
 function pointerFrames(): Array<Record<string, unknown>> {
   return liveStream().sentFrames.filter((frame) => frame.kind === "pointer");
 }
@@ -396,6 +409,29 @@ describe("BrowserPeekTile video plane", () => {
     expect(screen.getByText("Live")).toBeTruthy();
   });
 
+  it("uses loadeddata as first decoded-frame evidence when presentation callbacks are paused", async () => {
+    renderTile();
+    const stream = liveStream();
+    await offer(1);
+    const video = attachTrack(0);
+
+    setVisibility("hidden");
+    act(() => {
+      fireEvent.loadedData(video);
+    });
+
+    expect(planeStates(stream)).toEqual([
+      {
+        kind: "videoPlaneState",
+        hasBinaryPayload: false,
+        negotiationId: 1,
+        state: "live",
+        reason: null,
+        detail: null,
+      },
+    ]);
+  });
+
   it("drops the JPEG frame for the loader when a renegotiation stops the cast, then paints video", async () => {
     renderTile();
     paintJpeg(7, [1, 2, 3]);
@@ -497,7 +533,7 @@ describe("BrowserPeekTile video plane", () => {
     expect(getLastBrowserPeekFrame(key)?.src).not.toBe(beforeFallback);
   });
 
-  it("keeps a video tile live past the JPEG stale window", async () => {
+  it("keeps a static decoded video frame live indefinitely", async () => {
     // Installed BEFORE the tile mounts: the 8s stale interval is created at
     // mount, and a real one would never fire under `advanceTimersByTime`.
     vi.useFakeTimers();
@@ -506,20 +542,18 @@ describe("BrowserPeekTile video plane", () => {
     const video = attachTrack(0);
     decodeFrame(video);
 
-    // No JPEG frame can arrive - the host turned the pump off - so the 8s
-    // stale timer would condemn a perfectly healthy tile.
-    for (let elapsed = 0; elapsed < 12_000; elapsed += 1_000) {
-      act(() => {
-        vi.advanceTimersByTime(1_000);
-      });
-      decodeFrame(video);
-    }
+    // A healthy static page may not produce another frame callback after its
+    // first picture. The capture remains live even while those pixels hold.
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
 
     expect(screen.getByText("Live")).toBeTruthy();
     expect(screen.queryByText("Stale")).toBeNull();
+    expect(planeStates(liveStream())).toHaveLength(1);
   });
 
-  it("reports failed and goes stale when the video track freezes", async () => {
+  it("falls back when a connected video track ends after presenting its picture", async () => {
     // Installed BEFORE the tile mounts: the 8s stale interval is created at
     // mount, and a real one would never fire under `advanceTimersByTime`.
     vi.useFakeTimers();
@@ -530,21 +564,20 @@ describe("BrowserPeekTile video plane", () => {
     decodeFrame(video);
 
     act(() => {
-      vi.advanceTimersByTime(12_000);
+      peers[0]?.handlers.onFailure("track-ended");
     });
 
-    expect(screen.getByText("Stale")).toBeTruthy();
-    // The frozen track is the one failure no deadline covers; without the
-    // report the host's JPEG pump stays off and the tile has no plane at all.
+    // A definitive media failure restores JPEG; mere frame silence does not.
     expect(planeStates(stream).at(-1)).toEqual({
       kind: "videoPlaneState",
       hasBinaryPayload: false,
       negotiationId: 1,
       state: "failed",
-      reason: "frames-stopped",
+      reason: "track-ended",
       detail: null,
     });
     expect(screen.queryByTestId("browser-screencast-video")).toBeNull();
+    expect(screen.queryByText("Stale")).toBeNull();
   });
 
   it("stays on JPEG when the host advertises video but never offers", () => {
@@ -670,42 +703,108 @@ describe("BrowserPeekTile video plane", () => {
     expect(screen.queryByText("Stale")).toBeNull();
     expect(screen.getByText("Live")).toBeTruthy();
 
-    // Back on screen, still frozen: the clock restarts from the return, so a
-    // round that really is dead is caught one window later - never on the
-    // strength of the hidden stretch alone.
+    // Once observable again, a real track failure is still reported through
+    // the peer's terminal event rather than inferred from a quiet picture.
     setVisibility("visible");
-    act(() => {
-      vi.advanceTimersByTime(4_000);
-    });
     expect(planeStates(stream)).toHaveLength(1);
 
     act(() => {
-      vi.advanceTimersByTime(12_000);
+      peers[0]?.handlers.onFailure("track-ended");
     });
     expect(planeStates(stream).at(-1)).toEqual({
       kind: "videoPlaneState",
       hasBinaryPayload: false,
       negotiationId: 1,
       state: "failed",
-      reason: "frames-stopped",
+      reason: "track-ended",
       detail: null,
     });
   });
 
-  it("still calls a JPEG tile stale while the window is hidden", () => {
+  it("keeps an idle but healthy JPEG capture live without the idle or stale overlay", () => {
     vi.useFakeTimers();
     renderTile();
     paintJpeg(1, [1, 2, 3]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected JPEG image");
+    markImageComplete(image);
+    fireEvent.load(image);
 
-    // JPEG liveness is stamped when a frame ARRIVES, not when it paints, so
-    // it carries the same meaning to a hidden window: frames that stopped
-    // coming stopped for a reason nobody is looking away from.
-    setVisibility("hidden");
     act(() => {
-      vi.advanceTimersByTime(12_000);
+      vi.advanceTimersByTime(6_000);
+      liveStream().emit({ kind: "stalled", hasBinaryPayload: false }, null);
+      vi.advanceTimersByTime(60_000);
     });
 
-    expect(screen.getByText("Stale")).toBeTruthy();
+    expect(screencastImage()).not.toBeNull();
+    expect(screen.getByText("Live")).toBeTruthy();
+    expect(screen.queryByText("Live idle")).toBeNull();
+    expect(
+      screen.queryByText("Page is live but idle between repaints."),
+    ).toBeNull();
+    expect(screen.queryByText("Stale")).toBeNull();
+  });
+
+  it("paints JPEG when capture returns to JPEG before the peer reports closed", async () => {
+    renderTile();
+    await offer(1);
+    attachTrack(0);
+
+    // A host first-frame deadline can switch capture back to JPEG before a
+    // peer close notification reaches the browser.
+    emitCaptureMode("jpeg");
+    paintJpeg(2, [4, 5, 6]);
+
+    expect(screen.queryByTestId("browser-screencast-video")).toBeNull();
+    expect(screencastImage()).not.toBeNull();
+  });
+
+  it("reattaches a parked video viewer after a network online edge", async () => {
+    vi.useFakeTimers();
+    renderTile();
+    await offer(1);
+    const video = attachTrack(0);
+    decodeFrame(video);
+    const client = hookState.streamClient;
+    if (client === null) throw new Error("expected a stream client");
+    const subscriptionsBeforeWake = client.sessions.length;
+
+    emitCaptureMode("jpeg");
+    paintJpeg(2, [4, 5, 6]);
+    const image = screencastImage();
+    if (image === null)
+      throw new Error("expected JPEG after the video fallback");
+    markImageComplete(image);
+    fireEvent.load(image);
+
+    act(() => {
+      fireEvent(window, new Event("online"));
+      vi.advanceTimersByTime(250);
+    });
+
+    expect(client.sessions.length).toBeGreaterThan(subscriptionsBeforeWake);
+    expect(client.sessions[subscriptionsBeforeWake - 1]?.closed).toBe(true);
+  });
+
+  it("keeps an idle JPEG tile healthy across a hidden interval", () => {
+    vi.useFakeTimers();
+    renderTile();
+    paintJpeg(1, [1, 2, 3]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected JPEG image");
+    markImageComplete(image);
+    fireEvent.load(image);
+
+    // A resting page does not repaint while the tile is hidden. Its retained
+    // picture stays healthy when it becomes visible again.
+    setVisibility("hidden");
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    setVisibility("visible");
+
+    expect(screen.getByText("Live")).toBeTruthy();
+    expect(screen.queryByText("Stale")).toBeNull();
   });
 
   it("gives a round a full window of observable time after the window returns", async () => {
@@ -714,8 +813,10 @@ describe("BrowserPeekTile video plane", () => {
     const stream = liveStream();
     await offer(1);
     // A round whose channels opened but whose media never flows: only the
-    // first-frame deadline bounds it, and it is fed by frame presentation.
+    // first-frame deadline bounds it once both input channels prove a
+    // connected path, and it is fed by frame presentation.
     attachTrack(0);
+    openInputChannels(0);
 
     setVisibility("hidden");
     act(() => {
@@ -757,12 +858,11 @@ describe("BrowserPeekTile video plane", () => {
     const button = armTile();
     giveSurfaceABox(button);
 
-    // The round dies and the host turns its JPEG pump back on. By the time the
-    // frame that follows arrives the window is occluded, so it decodes with no
-    // `<img>` load event reaching the tile - and a resting page sends no second
-    // frame to try again with.
+    // A definitive track loss turns the host's JPEG pump back on. The JPEG
+    // frame then arrives while the window is occluded, so no `<img>` load
+    // event reaches the tile and a resting page sends no second frame.
     act(() => {
-      vi.advanceTimersByTime(12_000);
+      peers[0]?.handlers.onFailure("track-ended");
     });
     expect(screen.queryByTestId("browser-screencast-video")).toBeNull();
     setVisibility("hidden");

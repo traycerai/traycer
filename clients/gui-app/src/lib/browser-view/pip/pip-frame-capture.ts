@@ -380,10 +380,6 @@ function applyCaptureFrame(input: {
     });
     return;
   }
-  if (input.frame.kind === "stalled") {
-    applyPipStreamHealth(input.epicId, input.selectionId, "stale");
-    return;
-  }
   if (input.frame.kind === "failed") {
     failPipConversion(input.epicId, input.selectionId, input.frame.reason);
     applyPipStreamHealth(input.epicId, input.selectionId, "disconnected");

@@ -24,12 +24,6 @@ const SPECS = [
     floor: 15_000,
     roundTrips: 6,
   },
-  {
-    name: "staleWithoutFrame",
-    spec: VIEWER_CONTROL_PLANE_DEADLINES.staleWithoutFrame,
-    floor: 8_000,
-    roundTrips: 4,
-  },
 ] as const;
 
 describe("deriveSpecDeadlineMs", () => {
@@ -43,7 +37,6 @@ describe("deriveSpecDeadlineMs", () => {
   it.each([
     { ...SPECS[0], rtt: 2_000 },
     { ...SPECS[1], rtt: 2_600 },
-    { ...SPECS[2], rtt: 2_500 },
   ])(
     "scales $name past the floor by its own roundTrips multiplier",
     ({ spec, roundTrips, rtt }) => {

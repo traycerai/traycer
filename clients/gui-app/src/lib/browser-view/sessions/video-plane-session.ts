@@ -1,7 +1,4 @@
-import type {
-  BrowserScreencastServerFrame,
-  BrowserVideoPlaneFailureReason,
-} from "@traycer/protocol/host/browser/contracts";
+import type { BrowserScreencastServerFrame } from "@traycer/protocol/host/browser/contracts";
 import type {
   BrowserMediaEntry,
   BrowserMediaSnapshot,
@@ -82,10 +79,6 @@ export interface VideoPlaneSession {
   readonly noteVideoFrame: (
     metadata: VideoFrameCallbackMetadata | null,
   ) => void;
-  /** When the video plane owns liveness, the last decoded frame's time. */
-  readonly lastVideoFrameAt: () => number | null;
-  /** A sink-level failure the registry cannot see (frames stopped arriving). */
-  readonly fail: (reason: BrowserVideoPlaneFailureReason) => void;
   /** Drops the snapshot subscription and releases the registry entry. */
   readonly close: () => void;
 }
@@ -121,8 +114,8 @@ export function createVideoPlaneSession(options: {
   const { entry } = media;
   /** The round whose first decoded frame has been reported. */
   let liveRound: number | null = null;
-  let lastFrameAt: number | null = null;
   let deadlineRound: number | null = null;
+  let waitingForFirstFrame = false;
   let cancelDeadline: (() => void) | null = null;
   let statsTimer: (() => void) | null = null;
   let closed = false;
@@ -149,24 +142,14 @@ export function createVideoPlaneSession(options: {
     cancelDeadline?.();
     cancelDeadline = null;
     deadlineRound = null;
+    waitingForFirstFrame = false;
   };
 
   /**
-   * How long a round may hold a peer connection without producing a decoded
-   * frame. The host's own negotiation deadline stops at "answered" - a
-   * connection that never carries pixels (ICE settles, media does not flow)
-   * is only visible from this end. Derived from the host's reported
-   * control-plane RTT, with the old 15s literal as its floor.
-   *
-   * "Decoded frame" is observed through `requestVideoFrameCallback`, which a
-   * hidden window never fires: an occluded viewer would otherwise fail every
-   * round it negotiates in the background and retry forever. Expiring while
-   * hidden therefore parks the window on the return instead of restarting it
-   * blind - a re-armed timer would let a viewer that comes back a moment
-   * later wait out most of a second window on a bare loader (a first-attempt
-   * round has the JPEG cast stopped, so there is no plane underneath), and
-   * nothing else bounds a round whose DataChannels opened but whose media
-   * never flowed.
+   * Bound both connection setup and the first frame. Once the path opens,
+   * give playback its own window so slow ICE cannot spend its decode budget.
+   * Hidden documents can defer decode and presentation callbacks. A deadline
+   * that expires while hidden starts a fresh window when the document returns.
    */
   const armDeadline = (): void => {
     const onVisible = (): void => {
@@ -188,7 +171,11 @@ export function createVideoPlaneSession(options: {
           return;
         }
         deadlineRound = null;
-        entry.reportFailure("no-first-frame");
+        // Only a connected media path can establish a playback failure.
+        // Before the input channels open, let the broker try the relay.
+        entry.reportFailure(
+          waitingForFirstFrame ? "no-first-frame" : "connection-failed",
+        );
       },
       deriveSpecDeadlineMs(
         VIEWER_CONTROL_PLANE_DEADLINES.firstFrame,
@@ -209,9 +196,15 @@ export function createVideoPlaneSession(options: {
       clearDeadline();
       return;
     }
-    if (deadlineRound === snapshot.negotiationId) return;
+    if (
+      deadlineRound === snapshot.negotiationId &&
+      (waitingForFirstFrame || !snapshot.mediaPathReady)
+    ) {
+      return;
+    }
     clearDeadline();
     deadlineRound = snapshot.negotiationId;
+    waitingForFirstFrame = snapshot.mediaPathReady;
     armDeadline();
   };
 
@@ -320,6 +313,10 @@ export function createVideoPlaneSession(options: {
 
   return {
     handleServerFrame: (frame) => {
+      if (frame.kind === "captureMode" && frame.mode === "jpeg") {
+        entry.retireRound(port);
+        return;
+      }
       if (frame.kind === "inputPong") {
         // Nothing else on this stream sends `ping`, so an unmatched reply is
         // impossible in practice; guarding anyway keeps a stray one from
@@ -365,7 +362,6 @@ export function createVideoPlaneSession(options: {
       if (snapshot.phase !== "streaming" || snapshot.negotiationId === null) {
         return;
       }
-      lastFrameAt = Date.now();
       // Before the `liveRound` gate: a same-id ICE restart reopens the
       // registry's per-round latch, and only a fresh `live` report cancels the
       // host's restart deadline. The latch keeps this idempotent.
@@ -373,10 +369,6 @@ export function createVideoPlaneSession(options: {
       if (snapshot.negotiationId === liveRound) return;
       liveRound = snapshot.negotiationId;
       publish();
-    },
-    lastVideoFrameAt: () => (isLive(entry.getSnapshot()) ? lastFrameAt : null),
-    fail: (reason) => {
-      entry.reportFailure(reason);
     },
     close: () => {
       if (closed) return;

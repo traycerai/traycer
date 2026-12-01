@@ -195,6 +195,8 @@ export interface BrowserMediaSnapshot {
   /** Stable while a round streams - hand it straight to `video.srcObject`. */
   readonly stream: MediaStream | null;
   readonly failureReason: BrowserVideoPlaneFailureReason | null;
+  /** An input channel opened on the current peer, proving its path works. */
+  readonly mediaPathReady: boolean;
   /**
    * Both input channels of the CURRENT round are open, so
    * {@link BrowserMediaEntry.sendInput} can carry human input. Never true for
@@ -225,6 +227,8 @@ export interface BrowserMediaEntry {
   reportFirstDecodedFrame(): void;
   /** A sink-level failure the registry cannot observe (deadlines, decode). */
   reportFailure(reason: BrowserVideoPlaneFailureReason): void;
+  /** The host returned to JPEG on the stream that owns this round. */
+  retireRound(port: WebrtcSignalPort): void;
   /**
    * The subscription that supplied a round's reply channel is gone. The round
    * itself survives (the media is refcounted, and another viewer may still be
@@ -328,6 +332,7 @@ interface ActiveRound {
   readonly channels: Map<BrowserInputChannelLabel, MediaDataChannel>;
   remoteReady: boolean;
   reportedLive: boolean;
+  firstFrameDecoded: boolean;
   reportedFailed: boolean;
   /**
    * Local candidates gathered before the answer ships (A12), batched onto
@@ -435,6 +440,7 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
     negotiationId: null,
     stream: null,
     failureReason: null,
+    mediaPathReady: false,
     inputReady: false,
   };
 
@@ -460,9 +466,8 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
     if (round === null) return;
     if (state === "live") {
       // The host only accepts `live` on an ANSWERED round, and both ride one
-      // FIFO stream: a frame decoded between a restart re-offer and its
-      // answer flush would arrive first and be rejected. Defer rather than
-      // consume the latch - the next frame after the flush reports.
+      // FIFO stream. The answer flush publishes any frame already decoded,
+      // since a static tab may send only one.
       if (!round.answerSent) return;
       if (round.reportedLive) return;
       round.reportedLive = true;
@@ -488,13 +493,17 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
 
   const syncInputReady = (): void => {
     const channels = round?.channels;
-    const ready =
-      channels !== undefined &&
-      INPUT_CHANNEL_LABELS.every(
-        (label) => channels.get(label)?.isOpen() === true,
-      );
-    if (ready === snapshot.inputReady) return;
-    publish({ inputReady: ready });
+    const openChannels = INPUT_CHANNEL_LABELS.filter(
+      (label) => channels?.get(label)?.isOpen() === true,
+    ).length;
+    const mediaPathReady = openChannels > 0;
+    const inputReady = openChannels === INPUT_CHANNEL_LABELS.length;
+    if (
+      mediaPathReady !== snapshot.mediaPathReady ||
+      inputReady !== snapshot.inputReady
+    ) {
+      publish({ mediaPathReady, inputReady });
+    }
   };
 
   const clearFlushTimer = (active: ActiveRound): void => {
@@ -503,20 +512,26 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
     active.flushTimer = null;
   };
 
+  const closeRound = (active: ActiveRound): void => {
+    closeChannels();
+    clearFlushTimer(active);
+    round = null;
+    active.peer.close();
+  };
+
   const fail = (
     reason: BrowserVideoPlaneFailureReason,
     detail: string | null,
   ): void => {
     if (round === null) return;
+    const active = round;
     report("failed", reason, detail);
-    closeChannels();
-    clearFlushTimer(round);
-    round.peer.close();
-    round = null;
+    closeRound(active);
     publish({
       phase: "failed",
       stream: null,
       failureReason: reason,
+      mediaPathReady: false,
       inputReady: false,
     });
   };
@@ -559,6 +574,7 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
               ICE_ANSWER_CANDIDATE_BATCH_MAX,
             ),
           });
+          if (started.firstFrameDecoded) report("live", null, null);
           // Whatever the cap left behind rides the trickle path the answer has
           // just opened, rather than inflating one frame without bound.
           for (const candidate of started.localCandidateBatch.splice(0)) {
@@ -609,6 +625,7 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
         // The host's restart deadline is cancelled only by a fresh `live`
         // report, so the latch must reopen for the restarted round.
         existing.reportedLive = false;
+        existing.firstFrameDecoded = false;
         existing.answerSent = false;
         existing.gatheringComplete = false;
         existing.flushAnswer = null;
@@ -685,6 +702,7 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
         channels: new Map<BrowserInputChannelLabel, MediaDataChannel>(),
         remoteReady: false,
         reportedLive: false,
+        firstFrameDecoded: false,
         reportedFailed: false,
         localCandidateBatch: [],
         answerSent: false,
@@ -698,6 +716,7 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
         negotiationId,
         stream: null,
         failureReason: null,
+        mediaPathReady: false,
         inputReady: false,
       });
       negotiateRound(started, sdp);
@@ -713,11 +732,25 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
     },
 
     reportFirstDecodedFrame: () => {
+      if (round === null) return;
+      round.firstFrameDecoded = true;
       report("live", null, null);
     },
 
     reportFailure: (reason) => {
       fail(reason, null);
+    },
+
+    retireRound: (port) => {
+      if (round?.port !== port) return;
+      closeRound(round);
+      publish({
+        phase: "idle",
+        stream: null,
+        failureReason: null,
+        mediaPathReady: false,
+        inputReady: false,
+      });
     },
 
     detachPort: (port) => {

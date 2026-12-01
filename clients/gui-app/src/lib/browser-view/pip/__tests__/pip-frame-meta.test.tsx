@@ -4,6 +4,7 @@ import type { BrowserScreencastServerFrame } from "@traycer/protocol/host/browse
 import { usePipOwnedFrame } from "@/lib/browser-view/pip/pip-frame-capture";
 import {
   HIDDEN_PIP_SNAPSHOT,
+  getPipSnapshot,
   type PipSnapshot,
   type PipTarget,
 } from "@/lib/browser-view/pip/pip-store";
@@ -87,6 +88,21 @@ const PIP_STARTED_FRAME: BrowserScreencastServerFrame = {
   frameWidth: 800,
   frameHeight: 600,
   deviceScaleFactor: 1,
+};
+
+const PIP_JPEG_FRAME: BrowserScreencastServerFrame = {
+  kind: "frame",
+  hasBinaryPayload: true,
+  sequence: 1,
+  metadata: {
+    offsetTop: 0,
+    pageScaleFactor: 1,
+    deviceWidth: 800,
+    deviceHeight: 600,
+    scrollOffsetX: 0,
+    scrollOffsetY: 0,
+    timestamp: 1,
+  },
 };
 
 const PIP_CURSOR_FRAME: BrowserScreencastServerFrame = {
@@ -206,5 +222,20 @@ describe("usePipOwnedFrame meta", () => {
     const dataset = pipTestDataset("pip-meta-probe");
     expect(dataset.frameSize).toBe("800x600");
     expect(dataset.logicalViewport).toBe("");
+  });
+
+  it("keeps PiP health live when a healthy JPEG capture reports an idle repaint", () => {
+    render(
+      <PipMetaProbe
+        snapshot={{ ...HIDDEN_PIP_SNAPSHOT, target: pipTarget("selection-a") }}
+      />,
+    );
+
+    act(() => {
+      openStream.onFrame?.(PIP_JPEG_FRAME, new Uint8Array([1, 2, 3]));
+    });
+    emitPipFrame({ kind: "stalled", hasBinaryPayload: false });
+
+    expect(getPipSnapshot("epic-1").streamHealth).toBe("live");
   });
 });

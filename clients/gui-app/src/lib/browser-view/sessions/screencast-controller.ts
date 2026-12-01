@@ -147,7 +147,6 @@ export type ScreencastInputTransport = (
 export interface ScreencastController {
   readonly activeArmEpoch: () => number | null;
   readonly desiredArmEpoch: () => number | null;
-  readonly lastFrameAt: () => number | null;
   readonly activeDialog: () => ScreencastDialog | null;
   readonly setVisible: (visible: boolean) => void;
   readonly setFrameSize: (frameSize: ScreencastFrameSize | null) => void;
@@ -459,7 +458,6 @@ export function createScreencastController(options: {
    * the cost of being wrong (the owner released meanwhile) is one click.
    */
   let preArmDenied = false;
-  let lastFrameAt: number | null = null;
   let activeDialog: ScreencastDialog | null = null;
   let composing = false;
   /**
@@ -1571,7 +1569,6 @@ export function createScreencastController(options: {
   return {
     activeArmEpoch: () => activeArmEpoch,
     desiredArmEpoch: () => desiredArmEpoch,
-    lastFrameAt: () => lastFrameAt,
     activeDialog: () => activeDialog,
     setVisible: (next) => {
       visible = next;
@@ -1641,7 +1638,6 @@ export function createScreencastController(options: {
       else adoptPendingTransport();
     },
     noteFrameArrived: (sequence, metadata) => {
-      lastFrameAt = Date.now();
       sendFrame({ kind: "ack", hasBinaryPayload: false, sequence });
       if (receivedView === null || !sameFrameView(receivedView, metadata)) {
         receivedRun += 1;

@@ -8,7 +8,6 @@ import {
   type VideoPlaneSession,
   type VideoPlaneView,
 } from "@/lib/browser-view/sessions/video-plane-session";
-import { isVideoPlaneStale } from "@/lib/browser-view/sessions/use-screencast-session";
 import {
   acquireBrowserMediaEntry,
   activeBrowserMediaKeyIds,
@@ -135,6 +134,15 @@ function setup(): PlaneState {
 }
 
 function setupWithRtt(readControlPlaneRttMs: () => number | null): PlaneState {
+  return setupWithAnswer(readControlPlaneRttMs, (sdp) =>
+    Promise.resolve(`answer-for:${sdp}`),
+  );
+}
+
+function setupWithAnswer(
+  readControlPlaneRttMs: () => number | null,
+  answerOffer: (sdp: string) => Promise<string>,
+): PlaneState {
   const peers: FakePeer[] = [];
   const answers: PlaneState["answers"] = [];
   const states: PlaneState["states"] = [];
@@ -168,7 +176,7 @@ function setupWithRtt(readControlPlaneRttMs: () => number | null): PlaneState {
           // `webrtc-media-registry.test.ts`'s default harness - the A12
           // batching mechanics are that module's own to pin.
           handlers.onIceGatheringComplete();
-          return Promise.resolve(`answer-for:${sdp}`);
+          return answerOffer(sdp);
         },
         addRemoteCandidate: (candidate) => {
           peer.remoteCandidates.push(candidate);
@@ -277,6 +285,12 @@ async function goLive(
   return { reliable, lossy };
 }
 
+function openInputChannels(plane: PlaneState): void {
+  const peer = plane.peers[0];
+  peer.handlers.onDataChannel(fakeChannel("input-reliable"));
+  peer.handlers.onDataChannel(fakeChannel("input-lossy"));
+}
+
 describe("video plane session", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -309,7 +323,6 @@ describe("video plane session", () => {
       active: false,
     });
     expect(plane.states).toEqual([]);
-    expect(plane.session.lastVideoFrameAt()).toBeNull();
 
     plane.session.noteVideoFrame(null);
 
@@ -320,11 +333,34 @@ describe("video plane session", () => {
       media: fakeStream("track"),
       active: true,
     });
-    expect(plane.session.lastVideoFrameAt()).not.toBeNull();
 
     plane.session.noteVideoFrame(null);
     plane.session.noteVideoFrame(null);
     expect(plane.states).toHaveLength(1);
+  });
+
+  it("reports the first decoded frame after its answer flush without waiting for another frame", async () => {
+    const answer = Promise.withResolvers<string>();
+    const plane = setupWithAnswer(
+      () => null,
+      () => answer.promise,
+    );
+    plane.session.handleServerFrame(offerFrame(3, "offer-sdp"));
+    await settle();
+    plane.peers[0]?.handlers.onStream(fakeStream("track"));
+
+    plane.session.noteVideoFrame(null);
+    expect(plane.states).toEqual([]);
+
+    answer.resolve("answer-for:offer-sdp");
+    await settle();
+
+    expect(plane.answers).toEqual([
+      { negotiationId: 3, sdp: "answer-for:offer-sdp", candidates: [] },
+    ]);
+    expect(plane.states).toEqual([
+      { negotiationId: 3, state: "live", reason: null, detail: null },
+    ]);
   });
 
   it("delegates duplicate and stale rounds to the registry", async () => {
@@ -383,7 +419,6 @@ describe("video plane session", () => {
     });
     expect(plane.views.at(-1)).toEqual({ media: null, active: false });
     // Liveness goes back to the JPEG pump's clock the moment video stops.
-    expect(plane.session.lastVideoFrameAt()).toBeNull();
   });
 
   it("fails the round when no frame is decoded before the deadline", async () => {
@@ -391,6 +426,7 @@ describe("video plane session", () => {
     plane.session.handleServerFrame(offerFrame(1, "offer-sdp"));
     await settle();
     plane.peers[0]?.handlers.onStream(fakeStream("track"));
+    openInputChannels(plane);
 
     vi.advanceTimersByTime(15_000);
 
@@ -403,6 +439,24 @@ describe("video plane session", () => {
       },
     ]);
     expect(plane.views.at(-1)).toEqual({ media: null, active: false });
+  });
+
+  it("reports connectivity failure when no input channel opens before the frame deadline", async () => {
+    const plane = setup();
+    plane.session.handleServerFrame(offerFrame(1, "offer-sdp"));
+    await settle();
+    plane.peers[0]?.handlers.onStream(fakeStream("track"));
+
+    vi.advanceTimersByTime(15_000);
+
+    expect(plane.states).toEqual([
+      {
+        negotiationId: 1,
+        state: "failed",
+        reason: "connection-failed",
+        detail: null,
+      },
+    ]);
   });
 
   it("keeps a live round past the deadline window", async () => {
@@ -434,7 +488,7 @@ describe("video plane session", () => {
       {
         negotiationId: 2,
         state: "failed",
-        reason: "no-first-frame",
+        reason: "connection-failed",
         detail: null,
       },
     ]);
@@ -559,6 +613,7 @@ describe("video plane session", () => {
     plane.session.handleServerFrame(offerFrame(1, "offer-sdp"));
     await settle();
     plane.peers[0]?.handlers.onStream(fakeStream("track"));
+    openInputChannels(plane);
 
     vi.advanceTimersByTime(15_000);
     expect(plane.states).toEqual([]);
@@ -582,6 +637,7 @@ describe("video plane session", () => {
     plane.session.handleServerFrame(offerFrame(1, "offer-sdp"));
     await settle();
     plane.peers[0]?.handlers.onStream(fakeStream("track"));
+    openInputChannels(plane);
 
     vi.advanceTimersByTime(14_999);
     expect(plane.states).toEqual([]);
@@ -732,75 +788,5 @@ describe("video plane session", () => {
 
       expect(plane.statsSamples.at(-1)?.dataChannelRttMs).toBeNull();
     });
-  });
-});
-
-/** `VIEWER_CONTROL_PLANE_DEADLINES.staleWithoutFrame`'s floor. */
-const STALE_AFTER_MS = 8_000;
-
-/**
- * The post-occlusion window: the tile was hidden for minutes, came back at
- * `visibleSince`, and the last PRESENTED frame predates the whole stretch.
- */
-const RETURN = {
-  visibleSince: 100_000,
-  videoFrameAt: 20_000,
-  now: 100_000 + STALE_AFTER_MS,
-} as const;
-
-describe("isVideoPlaneStale", () => {
-  it("does not declare a decoding stream dead when compositing has not resumed", () => {
-    // `requestVideoFrameCallback` is exactly what is fragile across the
-    // visible edge, so decode progress - not presentation - is the evidence.
-    expect(
-      isVideoPlaneStale({
-        ...RETURN,
-        decodeAdvancedAt: RETURN.now - 1_000,
-        staleAfterMs: STALE_AFTER_MS,
-      }),
-    ).toBe(false);
-  });
-
-  it("still declares a stream dead when decoding actually stopped", () => {
-    expect(
-      isVideoPlaneStale({
-        ...RETURN,
-        decodeAdvancedAt: RETURN.visibleSince - 40_000,
-        staleAfterMs: STALE_AFTER_MS,
-      }),
-    ).toBe(true);
-    // No stats sample at all is no evidence, not evidence of life.
-    expect(
-      isVideoPlaneStale({
-        ...RETURN,
-        decodeAdvancedAt: null,
-        staleAfterMs: STALE_AFTER_MS,
-      }),
-    ).toBe(true);
-  });
-
-  it("never judges a round over the window it was hidden for", () => {
-    // Decode and presentation both predate the return, but the tile has only
-    // been observable for a moment: the clock runs from `visibleSince`.
-    expect(
-      isVideoPlaneStale({
-        ...RETURN,
-        now: RETURN.visibleSince + 1_000,
-        decodeAdvancedAt: 20_000,
-        staleAfterMs: STALE_AFTER_MS,
-      }),
-    ).toBe(false);
-  });
-
-  it("counts presentation too, once it is the fresher signal", () => {
-    expect(
-      isVideoPlaneStale({
-        visibleSince: RETURN.visibleSince,
-        videoFrameAt: RETURN.now - 500,
-        decodeAdvancedAt: 20_000,
-        now: RETURN.now,
-        staleAfterMs: STALE_AFTER_MS,
-      }),
-    ).toBe(false);
   });
 });

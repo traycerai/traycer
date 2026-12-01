@@ -663,14 +663,6 @@ function browserPeekStatus(args: {
   if (lifecycle === "live") {
     return { label: "Live", overlay: null, tone: "live", Icon: Radio };
   }
-  if (lifecycle === "idle") {
-    return {
-      label: "Live idle",
-      overlay: details,
-      tone: "muted",
-      Icon: Radio,
-    };
-  }
   if (lifecycle === "failed" || lifecycle === "disconnected") {
     return {
       label: "Disconnected",
