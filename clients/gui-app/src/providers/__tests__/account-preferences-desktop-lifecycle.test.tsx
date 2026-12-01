@@ -2058,9 +2058,8 @@ describe("account preferences on the desktop", () => {
       },
     ]);
 
-    await act(async () => {
+    act(() => {
       session.main.releaseWrite(freshAt);
-      await microtasks();
     });
     await vi.waitFor(() =>
       expect(
@@ -2093,9 +2092,8 @@ describe("account preferences on the desktop", () => {
       },
     ]);
 
-    await act(async () => {
+    act(() => {
       session.main.releaseWrite(unpinAt);
-      await microtasks();
     });
     await vi.waitFor(() =>
       expect(

@@ -113,7 +113,12 @@ const launches: Launch[] = [];
 
 /** One process start on `directory`: the real service, then the store. */
 async function launch(): Promise<Launch> {
-  const clock = new FakeClock(1_000);
+  return launchAt(1_000);
+}
+
+/** A launch whose clock reads `now`. */
+async function launchAt(now: number): Promise<Launch> {
+  const clock = new FakeClock(now);
   const service = new DesktopStateService({
     directory,
     routes: DESKTOP_STATE_ROUTES,
@@ -766,54 +771,140 @@ describe("UndeliveredSendsStore", () => {
       expect(await heldJournals()).toEqual([]);
     });
 
-    it("answers a held change saved when its unproven journal could not be rolled back, and keeps it on reopen", async () => {
+    it("answers a held change saved once a second folder sync proves it", async () => {
       await launch();
       const ledger = unreadableLedger();
       const second = await launch();
       const held = send("held", {});
       put(second, sendKey("held"), held, null);
       const stopped = send("held", { stopRequested: true });
-      // The rename lands, its folder sync fails, and so does the rollback.
       fs.failSyncs = 1;
-      const writeFile = fs.writeFile.bind(fs);
-      let writes = 0;
-      fs.writeFile = (path, data) => {
-        writes += 1;
-        if (writes === 2) throw ioError("EIO");
-        writeFile(path, data);
-      };
       expect(put(second, sendKey("held"), stopped, held)).toMatchObject({
         kind: "written",
         outcomes: ["written"],
       });
-      expect(read(second, sendKey("held"))).toBe(stopped);
       second.store.dispose();
 
-      fs = new FailingFs();
       ledger.recover();
       expect(read(await launch(), sendKey("held"))).toBe(stopped);
     });
 
-    it("refuses a held change whose unproven journal was rolled back, and keeps the saved one on reopen", async () => {
+    it("refuses a held change it cannot prove saved, holds until the journal it last answered is back on disk, and keeps that across power loss", async () => {
+      await launch();
+      const ledger = unreadableLedger();
+      const second = await launch();
+      const key = sendKey("held");
+      const held = send("held", {});
+      const stopped = send("held", { stopRequested: true });
+      expect(put(second, key, held, null)).toMatchObject({ kind: "written" });
+      const [name] = await heldJournals();
+      if (name === undefined) throw new Error("no journal");
+      const journalPath = join(directory, name);
+      const synced = await readFile(journalPath, "utf8");
+
+      // Renamed into place, never proven, and the rollback fails too.
+      fs.failSyncs = Number.MAX_SAFE_INTEGER;
+      const writeFileOnce = fs.writeFile.bind(fs);
+      let writes = 0;
+      fs.writeFile = (path, data) => {
+        writes += 1;
+        if (writes > 1) throw ioError("EIO");
+        writeFileOnce(path, data);
+      };
+      expect(put(second, key, stopped, held)).toMatchObject({
+        kind: "unavailable",
+      });
+      expect(second.call({ kind: "get", key })).toMatchObject({
+        kind: "unavailable",
+      });
+
+      fs.failSyncs = 0;
+      fs.writeFile = writeFileOnce;
+      expect(read(second, key)).toBe(held);
+      second.store.dispose();
+
+      // Power loss keeps the folder as it was last synced.
+      await writeFile(journalPath, synced);
+      fs = new FailingFs();
+      ledger.recover();
+      expect(read(await launch(), key)).toBe(held);
+    });
+
+    it("replays held launches in the order they took their sends, across a clock set back", async () => {
+      await launch();
+      const ledger = unreadableLedger();
+      const handoff = undeliveredSendRecordKey(HANDOFFS, "same-epic");
+      const earlier = JSON.stringify({ chatId: "earlier" });
+      const later = JSON.stringify({ chatId: "later" });
+      const firstHeld = await launchAt(2_000);
+      expect(put(firstHeld, handoff, earlier, null)).toMatchObject({
+        kind: "written",
+      });
+      firstHeld.store.dispose();
+      const secondHeld = await launchAt(1_000);
+      expect(put(secondHeld, handoff, later, null)).toMatchObject({
+        kind: "written",
+      });
+      secondHeld.store.dispose();
+
+      ledger.recover();
+      expect(read(await launch(), handoff)).toBe(later);
+    });
+
+    it("keeps the journals while the replayed file is not proven saved", async () => {
       await launch();
       const ledger = unreadableLedger();
       const second = await launch();
       const held = send("held", {});
       put(second, sendKey("held"), held, null);
-      fs.failSyncs = 1;
-      expect(
-        put(
-          second,
-          sendKey("held"),
-          send("held", { stopRequested: true }),
-          held,
-        ),
-      ).toMatchObject({ kind: "unavailable" });
-      expect(read(second, sendKey("held"))).toBe(held);
-      second.store.dispose();
 
+      fs.failSyncs = 1;
       ledger.recover();
-      expect(read(await launch(), sendKey("held"))).toBe(held);
+      await second.service.flush();
+      expect(await heldJournals()).toHaveLength(1);
+      expect(() => [...second.store.rootHashes()]).toThrow();
+
+      // The next call replays again, now proven.
+      expect(read(second, sendKey("held"))).toBe(held);
+      expect(await heldJournals()).toEqual([]);
+    });
+
+    it("does not replay a journal the file already holds when its removal was lost", async () => {
+      await launch();
+      const ledger = unreadableLedger();
+      const handoff = undeliveredSendRecordKey(HANDOFFS, "same-epic");
+      const earlier = JSON.stringify({ chatId: "earlier" });
+      const later = JSON.stringify({ chatId: "later" });
+      const firstHeld = await launchAt(1_000);
+      put(firstHeld, handoff, earlier, null);
+      const [firstName] = await heldJournals();
+      if (firstName === undefined) throw new Error("no journal");
+      const firstPath = join(directory, firstName);
+      const firstText = await readFile(firstPath, "utf8");
+      firstHeld.store.dispose();
+
+      const secondHeld = await launchAt(2_000);
+      put(secondHeld, handoff, later, null);
+      // The merged file is proven; the folder sync after the removals is not.
+      let removed = false;
+      fs.unlink = (path) => {
+        if (basename(path).startsWith("undelivered-sends.held-"))
+          removed = true;
+        nodeUndeliveredSendsFs.unlink(path);
+      };
+      fs.syncDirectory = (path) => {
+        if (removed) throw ioError("EIO");
+        nodeUndeliveredSendsFs.syncDirectory(path);
+      };
+      ledger.recover();
+      await secondHeld.service.flush();
+      expect(removed).toBe(true);
+      secondHeld.store.dispose();
+
+      // Power loss brings the older journal back beside the merged file.
+      await writeFile(firstPath, firstText);
+      fs = new FailingFs();
+      expect(read(await launch(), handoff)).toBe(later);
     });
 
     it("keeps the newest delivered sends across the file and the held sends at the store's limit", async () => {
