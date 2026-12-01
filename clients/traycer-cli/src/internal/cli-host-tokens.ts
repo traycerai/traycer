@@ -2007,7 +2007,7 @@ export async function forgetOtherCliHostTokens(
     if (held?.user.id !== currentUserId)
       throw new Error("The stored sign-in changed before token cleanup");
   });
-  await source.forgetOtherUsers(currentUserId);
+  await source.forgetOtherUsers(() => currentUserId);
 }
 
 function tokenCleanupSource(

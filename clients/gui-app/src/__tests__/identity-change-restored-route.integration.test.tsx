@@ -9,6 +9,7 @@ import {
 } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import {
+  type AnyRouter,
   createMemoryHistory,
   createRootRoute,
   createRoute,
@@ -112,6 +113,58 @@ function createRouterUnderTest(input: {
   return router;
 }
 
+interface RestoreHistoryEntry {
+  readonly pathname: string;
+  readonly userId: string | null;
+}
+
+function createPendingRestoreCase(): {
+  readonly initialLoad: Deferred;
+  readonly guardReads: Array<string>;
+  readonly router: AnyRouter;
+  readonly historyEntries: Array<RestoreHistoryEntry>;
+} {
+  const initialLoad = createDeferred();
+  const guardReads: Array<string> = [];
+  const router = createRouterUnderTest({ initialLoad, guardReads });
+  onTestFinished(bindAuthInvalidation(router));
+  const historyEntries: Array<RestoreHistoryEntry> = [];
+  onTestFinished(
+    router.history.subscribe(({ location }) => {
+      historyEntries.push({
+        pathname: location.pathname,
+        userId: useAuthStore.getState().contextMetadata?.userId ?? null,
+      });
+    }),
+  );
+  vi.spyOn(
+    DesktopTabsPersistence,
+    "consumeDesktopRestoredRoute",
+  ).mockReturnValueOnce("/epics/user-a");
+  return { initialLoad, guardReads, router, historyEntries };
+}
+
+async function mountPendingRestoreCase(input: {
+  readonly router: AnyRouter;
+  readonly guardReads: Array<string>;
+}): Promise<void> {
+  act(() => {
+    signIn("user-a");
+  });
+  render(<RouterProvider router={input.router} />);
+  await waitFor(() => {
+    expect(input.router.state.status).toBe("pending");
+    expect(input.guardReads).toEqual(["current:user-a"]);
+  });
+}
+
+async function hydrateRestoredRoute(): Promise<void> {
+  await act(async () => {
+    setBridgeHydrated(true);
+    await Promise.resolve();
+  });
+}
+
 describe("desktop restored route across an identity change", () => {
   beforeEach(() => {
     setBridgeHydrated(false);
@@ -127,55 +180,49 @@ describe("desktop restored route across an identity change", () => {
   });
 
   it("does not replay A's queued route after the first load changes identity to B", async () => {
-    const initialLoad = createDeferred();
-    const guardReads: Array<string> = [];
-    const router = createRouterUnderTest({ initialLoad, guardReads });
-    onTestFinished(bindAuthInvalidation(router));
-    const historyEntries: Array<{
-      readonly pathname: string;
-      readonly userId: string | null;
-    }> = [];
-    onTestFinished(
-      router.history.subscribe(({ location }) => {
-        historyEntries.push({
-          pathname: location.pathname,
-          userId: useAuthStore.getState().contextMetadata?.userId ?? null,
-        });
-      }),
-    );
-    vi.spyOn(
-      DesktopTabsPersistence,
-      "consumeDesktopRestoredRoute",
-    ).mockReturnValueOnce("/epics/user-a");
-
-    act(() => {
-      signIn("user-a");
-    });
-    render(<RouterProvider router={router} />);
-
-    await waitFor(() => {
-      expect(router.state.status).toBe("pending");
-      expect(guardReads).toEqual(["current:user-a"]);
-    });
+    const restored = createPendingRestoreCase();
+    await mountPendingRestoreCase(restored);
 
     act(() => {
       signIn("user-b");
-      initialLoad.resolve();
+      restored.initialLoad.resolve();
     });
     await waitFor(() => {
-      expect(router.state.status).toBe("idle");
-      expect(guardReads).toContain("current:user-b");
+      expect(restored.router.state.status).toBe("idle");
+      expect(restored.guardReads).toContain("current:user-b");
     });
 
-    await act(async () => {
-      setBridgeHydrated(true);
-      await Promise.resolve();
-    });
+    await hydrateRestoredRoute();
 
-    expect(historyEntries).not.toContainEqual({
+    expect(restored.historyEntries).not.toContainEqual({
       pathname: "/epics/user-a",
       userId: "user-b",
     });
-    expect(guardReads).not.toContain("user-a:user-b");
+    expect(restored.guardReads).not.toContain("user-a:user-b");
+  });
+
+  it("still restores A's queued route after a temporary attempt-failed projection and recovery to A", async () => {
+    const restored = createPendingRestoreCase();
+    await mountPendingRestoreCase(restored);
+
+    act(() => {
+      useAuthStore.getState().setInteractiveAttemptFailed();
+    });
+    expect(useAuthStore.getState().signedOutCause).toBe("attempt-failed");
+    act(() => {
+      signIn("user-a");
+      restored.initialLoad.resolve();
+    });
+    await waitFor(() => {
+      expect(restored.router.state.status).toBe("idle");
+      expect(restored.guardReads).toContain("current:user-a");
+    });
+
+    await hydrateRestoredRoute();
+
+    expect(restored.historyEntries).toContainEqual({
+      pathname: "/epics/user-a",
+      userId: "user-a",
+    });
   });
 });

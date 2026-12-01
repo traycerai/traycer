@@ -453,6 +453,56 @@ describe("AuthService restored session profile", () => {
         .soft(deleteBrowserCache)
         .toHaveBeenCalledWith("traycer-chat-parts-v1");
     });
+
+    it("keeps A's local caches on a credentials read fault and retires them when B signs in", async () => {
+      const deleteBrowserCache = vi.fn<(name: string) => Promise<boolean>>(() =>
+        Promise.resolve(true),
+      );
+      vi.stubGlobal("caches", {
+        delete: deleteBrowserCache,
+        open: vi.fn(),
+      });
+      const { service, host } = makeService();
+      authn.answer = {
+        userId: "user-a",
+        name: "A Verified",
+        avatarUrl: OLD_PICTURE,
+      };
+      await storeCredentials(host, "user-a", "A File Name");
+      await start(service);
+      expect(readVerifiedProfile("user-a")).not.toBeNull();
+
+      host.tokenStore.get = () =>
+        Promise.reject(new Error("credentials read failed"));
+      host.notifyTokenStoreChanged();
+      await vi.waitFor(() => {
+        expect(useAuthStore.getState().status).toBe("signed-out");
+      });
+
+      expect
+        .soft(useAuthStore.getState().signedOutCause)
+        .toBe("attempt-failed");
+      expect.soft(readVerifiedProfile("user-a")).not.toBeNull();
+      expect.soft(deleteBrowserCache).not.toHaveBeenCalled();
+
+      authn.answer = {
+        userId: "user-b",
+        name: "B Verified",
+        avatarUrl: NEW_PICTURE,
+      };
+      await service.signIn();
+      host.deviceFlow.emitResult({
+        kind: "authorized",
+        token: "user-b-token",
+        refreshToken: "user-b-refresh",
+      });
+      await vi.waitFor(() => {
+        expect(service.getCurrentSessionSnapshot().token).toBe("user-b-token");
+      });
+
+      expect(readVerifiedProfile("user-a")).toBeNull();
+      expect(deleteBrowserCache).toHaveBeenCalledWith("traycer-chat-parts-v1");
+    });
   });
 
   describe("when the cache cannot be written", () => {

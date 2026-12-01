@@ -684,4 +684,54 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
     expect(await persistence.load()).toEqual(new Map());
     unsubscribe();
   });
+
+  it("keeps B's persisted token when null then B arrive before the first identity read rejects", async () => {
+    const environment = "host-token-file-rejected-read-switch";
+    const persistence = filePersistence(environment);
+    const tokens = createHostTokenSource({
+      persistence,
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: null,
+      now: () => 0,
+    });
+    await tokens.adopt(
+      USER_A,
+      "computer-a",
+      { token: "user-a-token", expiresAtMs: 10_000 },
+      tokens.era(USER_A),
+      () => true,
+    );
+
+    const signedIn = deferredSignedInWatch();
+    const retiredA = new Promise<void>((resolve) => {
+      const stop = tokens.subscribe((change) => {
+        if (change.userId === USER_A && change.replaced === null) {
+          stop();
+          resolve();
+        }
+      });
+    });
+    const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
+    signedIn.emit(null);
+    signedIn.emit("user-b");
+
+    const userBToken = { token: "user-b-token", expiresAtMs: 20_000 };
+    expect(
+      await tokens.adopt(
+        "user-b",
+        "computer-b",
+        userBToken,
+        tokens.era("user-b"),
+        () => true,
+      ),
+    ).toBe(true);
+    signedIn.rejectCurrent(new Error("identity read failed"));
+    await signedIn.settled.catch(() => undefined);
+    await retiredA;
+
+    expect(await persistence.load()).toEqual(
+      new Map([["user-b", new Map([["computer-b", userBToken]])]]),
+    );
+    unsubscribe();
+  });
 });

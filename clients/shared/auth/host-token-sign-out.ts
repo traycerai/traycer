@@ -19,8 +19,9 @@ export function forgetHostTokensOnSignOut(
   const forget = (userId: string): void => {
     void hostTokens.forgetUser(userId).catch(() => undefined);
   };
-  const forgetUnknown = (currentUserId: string | null): void => {
-    void hostTokens.forgetOtherUsers?.(currentUserId).catch(() => undefined);
+  const forgetUnknown = (): void => {
+    // A newer sign-in can land before persistence acquires the lock.
+    void hostTokens.forgetOtherUsers?.(() => held).catch(() => undefined);
   };
   void signedIn.current().then(
     (userId) => {
@@ -32,18 +33,18 @@ export function forgetHostTokensOnSignOut(
     () => {
       if (disposed) return;
       initialRead = firstChange === null ? "failed" : "settled";
-      if (firstChange !== null) forgetUnknown(firstChange.userId);
+      if (firstChange !== null) forgetUnknown();
     },
   );
   const unsubscribe = signedIn.onChange((userId) => {
+    const previous = held;
+    held = userId;
     if (initialRead === "failed") {
       initialRead = "settled";
-      forgetUnknown(userId);
+      forgetUnknown();
     }
     if (initialRead === "pending" && firstChange === null)
       firstChange = { userId };
-    const previous = held;
-    held = userId;
     if (previous !== null && previous !== userId) forget(previous);
   });
   return () => {

@@ -345,8 +345,10 @@ export interface HostTokenSource {
   ): Promise<boolean>;
   /** Advances their era at once, so anything begun before keeps nothing. */
   forgetUser(userId: string): Promise<void>;
-  /** Local sources can retire saved partitions when the previous sign-in is unknown. */
-  readonly forgetOtherUsers?: (currentUserId: string | null) => Promise<void>;
+  /** Retire obsolete partitions when the outgoing account is unknown. */
+  readonly forgetOtherUsers?: (
+    readCurrentUserId: () => string | null,
+  ) => Promise<void>;
   /** Work begun in an earlier era is dropped; a value `isIssuedHostTokenEra` refuses starts nothing. */
   era(userId: string): number;
   /**
@@ -406,7 +408,9 @@ export interface IdentifiedMintOutcome {
 
 /** The shared source, with the one read that carries a mint's sign-in. */
 export interface IdentifyingHostTokenSource extends HostTokenSource {
-  readonly forgetOtherUsers: (currentUserId: string | null) => Promise<void>;
+  readonly forgetOtherUsers: (
+    readCurrentUserId: () => string | null,
+  ) => Promise<void>;
 
   /** {@link HostTokenSource.obtain}, with the sign-in its outcome stands for. */
   obtainIdentified(
@@ -996,24 +1000,29 @@ export function createHostTokenSource(deps: {
         announce({ userId, hostId, replaced: null });
     },
 
-    forgetOtherUsers: async (currentUserId) => {
+    forgetOtherUsers: async (readCurrentUserId) => {
       const retired = new Set<string>();
       const retire = (userId: string): void => {
-        if (userId === currentUserId || retired.has(userId)) return;
+        if (retired.has(userId)) return;
         retired.add(userId);
         retireUser(userId);
       };
-      for (const userId of eras.keys()) retire(userId);
-      for (const userId of table.keys()) retire(userId);
+      const initialUserId = readCurrentUserId();
+      for (const userId of eras.keys())
+        if (userId !== initialUserId) retire(userId);
+      for (const userId of table.keys())
+        if (userId !== initialUserId) retire(userId);
       await loaded;
       const previous = table;
-      for (const userId of previous.keys()) retire(userId);
-      // Use the latest table under the persistence lock. The initial load
-      // may have failed or another process may have populated the file.
+      // Read the current account and latest table in the persistence step.
+      // The identity can change while this operation waits for the lock.
       table = await deps.persistence.update((latest) => {
+        const activeUserId = readCurrentUserId();
+        for (const userId of previous.keys())
+          if (userId !== activeUserId) retire(userId);
         const next = new Map(latest);
         for (const userId of latest.keys()) {
-          if (userId !== currentUserId) {
+          if (userId !== activeUserId) {
             retire(userId);
             next.delete(userId);
           }
