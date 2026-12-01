@@ -81,6 +81,58 @@ export interface ProactiveRefreshSchedulerOptions<THandle> {
 export function createProactiveRefreshScheduler<THandle>(
   options: ProactiveRefreshSchedulerOptions<THandle>,
 ): ProactiveRefreshScheduler {
+  return createExpiryRefreshScheduler({
+    expiryMs: () => {
+      const token = options.getToken();
+      if (token === null || token.length === 0) {
+        return null;
+      }
+      const expMs = readAccessTokenExpiryMs(token);
+      if (expMs === null) {
+        options.onDiagnostic?.(
+          "proactive token refresh disabled: access token carries no decodable exp",
+        );
+      }
+      return expMs;
+    },
+    refresh: options.revalidate,
+    now: options.now,
+    setTimer: options.setTimer,
+    clearTimer: options.clearTimer,
+    leadMs: options.leadMs,
+    minDelayMs: options.minDelayMs,
+    onDiagnostic: options.onDiagnostic,
+  });
+}
+
+export interface ExpiryRefreshSchedulerOptions<THandle> {
+  /**
+   * Wall-clock epoch ms the credential stops being accepted, or `null` when
+   * there is nothing to refresh (disarms until the next `start()`).
+   */
+  readonly expiryMs: () => number | null;
+  /**
+   * Single-flight refresh. Its return value is ignored: the scheduler reads
+   * `expiryMs` again afterwards to re-arm.
+   */
+  readonly refresh: () => Promise<unknown>;
+  readonly now: () => number;
+  readonly setTimer: (handler: () => void, ms: number) => THandle;
+  readonly clearTimer: (handle: THandle) => void;
+  readonly leadMs: number;
+  readonly minDelayMs: number;
+  readonly onDiagnostic: ((message: string) => void) | null;
+}
+
+/**
+ * The timing every proactive refresh shares: arm `leadMs` before the
+ * wall-clock expiry, re-check at the firing (another path may have refreshed
+ * already), refresh, re-arm off what the refresh settled on, and re-evaluate
+ * at once on wake.
+ */
+export function createExpiryRefreshScheduler<THandle>(
+  options: ExpiryRefreshSchedulerOptions<THandle>,
+): ProactiveRefreshScheduler {
   let handle: THandle | null = null;
   let stopped = true;
 
@@ -96,15 +148,8 @@ export function createProactiveRefreshScheduler<THandle>(
     if (stopped) {
       return;
     }
-    const token = options.getToken();
-    if (token === null || token.length === 0) {
-      return;
-    }
-    const expMs = readAccessTokenExpiryMs(token);
+    const expMs = options.expiryMs();
     if (expMs === null) {
-      options.onDiagnostic?.(
-        "proactive token refresh disabled: access token carries no decodable exp",
-      );
       return;
     }
     const delay = Math.min(
@@ -121,26 +166,22 @@ export function createProactiveRefreshScheduler<THandle>(
     if (stopped) {
       return;
     }
-    const token = options.getToken();
-    if (token === null || token.length === 0) {
-      return;
-    }
-    const expMs = readAccessTokenExpiryMs(token);
+    const expMs = options.expiryMs();
     if (expMs === null) {
       return;
     }
     // Another path (reactive 401 refresh, cross-window rotation) may have
-    // already refreshed the bearer, pushing `exp` past the lead window. Re-arm
-    // off the newer token instead of burning a single-use refresh token.
+    // already refreshed, pushing the expiry past the lead window. Re-arm off
+    // the newer credential instead of spending another refresh.
     if (expMs - options.now() > options.leadMs) {
       arm();
       return;
     }
-    options.onDiagnostic?.("proactively refreshing access token before expiry");
+    options.onDiagnostic?.("proactively refreshing credential before expiry");
     try {
-      await options.revalidate();
+      await options.refresh();
     } catch {
-      // `revalidate` is a boundary that maps failures to outcomes rather than
+      // `refresh` is a boundary that maps failures to outcomes rather than
       // throwing; guard anyway so a rejection can never escape the background
       // timer as an unhandled rejection. The re-arm below retries on the floor.
     }
@@ -164,7 +205,7 @@ export function createProactiveRefreshScheduler<THandle>(
         return;
       }
       // Drop the sleep-frozen timer and re-run the fire evaluation now; the
-      // single-flight `revalidate` coalesces with any concurrent reactive refresh.
+      // single-flight `refresh` coalesces with any concurrent reactive one.
       clearScheduled();
       void onFire();
     },

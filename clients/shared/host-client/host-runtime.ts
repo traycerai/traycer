@@ -1,6 +1,7 @@
 import type { Disposable } from "../platform/uri-callback";
 import { liveRemoteSessionHostIds } from "../host-transport/remote/active-remote-sessions";
 import { forgetHostTokensOnSignOut } from "../auth/host-token-sign-out";
+import { startHostTokenRenewals } from "../auth/host-token-renewals";
 import type { IRunnerHost } from "../platform/runner-host";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import type {
@@ -297,6 +298,26 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
       this.runnerHost.hostTokens,
     );
     this.disposables.push({ dispose: stopForgetting });
+    // After the local-host listener above, so a move is read once recorded.
+    const stopRenewals = startHostTokenRenewals({
+      tokens: this.runnerHost.hostTokens,
+      userId: () => provider.current()?.identity.userId ?? null,
+      localHostId: () => this.localHostId,
+      onAuthChanged: (listener) => provider.onChange(listener),
+      onLocalHostChanged: (listener) => {
+        const subscription = this.runnerHost.onLocalHostChange(listener);
+        return () => {
+          subscription.dispose();
+        };
+      },
+      onSystemResumed: (listener) => {
+        const subscription = this.runnerHost.onSystemResumed(listener);
+        return () => {
+          subscription.dispose();
+        };
+      },
+    });
+    this.disposables.push({ dispose: stopRenewals });
   }
 
   // Each renewal's place in this process's order, and the latest started for

@@ -10,6 +10,7 @@ import type {
   HostTokenRenewal,
 } from "@traycer-clients/shared/auth/host-token-source";
 import { forgetHostTokensOnSignOut } from "@traycer-clients/shared/auth/host-token-sign-out";
+import { startHostTokenRenewals } from "@traycer-clients/shared/auth/host-token-renewals";
 import { listTeamComputersViaHttp } from "@traycer-clients/shared/host-client/team-computers";
 import { mintTeamComputerInstallTokenViaHttp } from "@traycer-clients/shared/host-client/team-computer-install";
 import { releaseTeamComputerViaHttp } from "@traycer-clients/shared/host-client/team-computer-release";
@@ -227,6 +228,31 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
   bridge.disposeFns.push(() => {
     for (const stop of Array.from(waitingRenewals.values())) stop();
   });
+  // Main's streams (the jar, the local inventory, native capture) outlive
+  // every window, so main renews their tokens itself.
+  bridge.disposeFns.push(
+    startHostTokenRenewals({
+      tokens,
+      userId: () => {
+        const session = bridge.authSession.get();
+        return session.verified ? (session.profile?.userId ?? null) : null;
+      },
+      localHostId: () => bridge.options.host.getSnapshot()?.hostId ?? null,
+      onAuthChanged: (listener) => {
+        bridge.authSession.on("change", listener);
+        return () => {
+          bridge.authSession.off("change", listener);
+        };
+      },
+      onLocalHostChanged: (listener) => {
+        bridge.options.host.on("change", listener);
+        return () => {
+          bridge.options.host.off("change", listener);
+        };
+      },
+      onSystemResumed: (listener) => bridge.onSystemResumed(listener),
+    }),
+  );
   // Each handler compares the era a window names and starts the source's work in one
   // step, so nothing begun in an earlier era is kept.
   bridge.handleSync(RunnerHostSync.hostTokensEra, (_event, userId: unknown) => {
