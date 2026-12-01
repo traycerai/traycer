@@ -491,4 +491,122 @@ describe("a window whose first open is refused", () => {
     });
     expect(snapshot.records[SETTINGS_KEY]?.value ?? null).toBeNull();
   });
+
+  it("shows the saved theme library and seen marks once the open answers", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    const themesA = await import("@/stores/settings/theme-library-store");
+    const seenA =
+      await import("@/stores/hosts/team-host-disclosure-seen-store");
+    expect(
+      await themesA.useThemeLibraryStore
+        .getState()
+        .saveTheme(lightTheme("saved")),
+    ).toBe(true);
+    seenA.useTeamHostDisclosureSeenStore.getState().markSeen("user-1", HOST_ID);
+    await main.flush();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await openRefusedWindow(main);
+    const themesB = await import("@/stores/settings/theme-library-store");
+    const seenB =
+      await import("@/stores/hosts/team-host-disclosure-seen-store");
+    expect(themesB.useThemeLibraryStore.getState().themes).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(250);
+
+    const library = themesB.useThemeLibraryStore.getState();
+    expect(library.themes).toEqual([lightTheme("saved")]);
+    expect(library.selected.light).toBe("saved");
+    expect(
+      seenB.teamHostDisclosureSeen(
+        seenB.useTeamHostDisclosureSeenStore.getState().seen,
+        "user-1",
+        HOST_ID,
+      ),
+    ).toBe(true);
+  });
+
+  it("lands edits held for a key the open leaves in Local Storage there", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    window.localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({ version: 1, state: { theme: "dark" } }),
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.resetModules();
+    const storage = await import("@/lib/persist/preference-storage");
+    const bridge = main.openWindow("window-2");
+    const open = bridge.open.bind(bridge);
+    vi.spyOn(bridge, "open")
+      .mockRejectedValueOnce(new Error("main did not answer the open"))
+      .mockImplementationOnce(async (request) => ({
+        ...(await open(request)),
+        localStorageKeys: [SETTINGS_KEY, THEME_KEY],
+      }));
+    await storage.openDesktopPreferences(bridge);
+    const settingsB = await import("@/stores/settings/settings-store");
+    const themesB = await import("@/stores/settings/theme-library-store");
+    const setItem = vi.spyOn(bridge, "setItem");
+    const saveConfirmed = vi.spyOn(bridge, "saveConfirmed");
+
+    settingsB.useSettingsStore.getState().setShowGreeting(false);
+    const saving = themesB.useThemeLibraryStore
+      .getState()
+      .saveTheme(lightTheme("from-b"));
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(await saving).toBe(true);
+    expect(setItem).not.toHaveBeenCalled();
+    expect(saveConfirmed).not.toHaveBeenCalled();
+    expect(settingsB.useSettingsStore.getState()).toMatchObject({
+      theme: "dark",
+      showGreeting: false,
+    });
+    expect(themesB.useThemeLibraryStore.getState().themes).toEqual([
+      lightTheme("from-b"),
+    ]);
+    expect(
+      JSON.parse(window.localStorage.getItem(SETTINGS_KEY) ?? "null"),
+    ).toMatchObject({ state: { theme: "dark", showGreeting: false } });
+  });
+});
+
+describe("a window that keeps its state through a clear", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    for (const main of mains.splice(0)) await main.close();
+  });
+
+  it("puts back what it holds on its next write, its collections left to their operations", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    await openWindow(main, "window-2");
+    const second = await import("@/stores/file-tree/file-tree-store");
+    const scope = ["epic-1", HOST_ID, "/repo"].join("\u0000");
+    second.useFileTreeStore
+      .getState()
+      .setExpandedPaths("epic-1", HOST_ID, "/repo", ["d/"]);
+    await settle();
+    await main.bridge.clear({ requestId: "clear-in-window-1" });
+    await settle();
+    expect(
+      second.useFileTreeStore.getState().expandedPathsByScope[scope],
+    ).toEqual(["d/"]);
+
+    second.useFileTreeStore
+      .getState()
+      .setSelectedWorkspace("epic-1", HOST_ID, "/repo");
+    await settle();
+
+    const state = await reopenedState(main, FILE_TREE_KEY);
+    expect(state.selectedWorkspaceByEpicAndHost).toEqual({
+      "epic-1": { [HOST_ID]: "/repo" },
+    });
+    expect(state.expandedPathsByScope ?? {}).toEqual({});
+  });
 });

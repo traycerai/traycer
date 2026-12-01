@@ -3006,6 +3006,43 @@ describe("account preferences on the desktop", () => {
     );
   });
 
+  it("keeps a pick made while the open and the admission read are refused, after a Clear in an earlier launch", async () => {
+    vi.useFakeTimers();
+    const main = await DesktopStateTestMain.create();
+    durableMains.push(main);
+    await main.bridge.clear({ requestId: "clear-in-an-earlier-launch" });
+    await seedDurableAccount(main, ALICE_ID, "model-on-disk");
+    main.setSignedIn(ALICE_ID, ALICE_EMAIL);
+    const open = vi
+      .spyOn(main.bridge, "open")
+      .mockRejectedValue(new Error("main did not answer the open"));
+    const admission = vi
+      .spyOn(main.bridge, "admission")
+      .mockRejectedValue(new Error("main did not answer the admission read"));
+    const session = await bootReal(
+      main,
+      { userId: ALICE_ID, email: ALICE_EMAIL },
+      false,
+    );
+    await advance(FALLBACK_WAIT_MS);
+
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-typed" }, 1);
+    open.mockRestore();
+    admission.mockRestore();
+    await advance(1_000);
+    await waitForInstalled(session, ALICE_ID);
+    await flush();
+
+    expect(modelOf(session)).toBe("model-typed");
+    await main.flush();
+    const reopened = await reopenedAccount(main, ALICE_ID);
+    expect(JSON.stringify(reopened?.records[RUN_KEY]?.value)).toContain(
+      "model-typed",
+    );
+  });
+
   it("an edit held through a view refresh that keeps the write admission replays on the next install", async () => {
     vi.useFakeTimers();
     const main = await DesktopStateTestMain.create();

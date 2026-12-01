@@ -156,7 +156,7 @@ const strictFieldPolicies =
 function policedFields(
   name: string,
   fields: readonly PreferenceFieldEdit[],
-  migrating: boolean,
+  rewriting: boolean,
 ): readonly PreferenceFieldEdit[] {
   const key = policyKey(name);
   return fields.filter((field) => {
@@ -165,8 +165,9 @@ function policedFields(
     if (policy.kind === "whole") {
       return field.kind === "set" || policy.deletes === "diff";
     }
-    // A version migration rewrites the record; main migrates it itself.
-    if (migrating) return false;
+    // A version migration rewrites the record, and main migrates it itself;
+    // a re-put after a clear sends no collection.
+    if (rewriting) return false;
     const message = `a field edit of ${key} at ${field.path.join(".")} must be a named operation`;
     if (strictFieldPolicies) throw new Error(message);
     console.error(`[preferences] ${message}`);
@@ -200,9 +201,12 @@ function projectedEdit(
     before !== null &&
     typeof before.version === "number" &&
     before.version < value.version;
+  // A heard clear forgot the baseline: this write re-puts the fields the
+  // store kept, and leaves each collection to its operations.
+  const reputting = routeBaseline.before === undefined;
   return {
     version: value.version,
-    fields: policedFields(name, fields, migrating),
+    fields: policedFields(name, fields, migrating || reputting),
   };
 }
 
@@ -633,6 +637,26 @@ function sendLocalEdit(
     window.localStorage.setItem(key, JSON.stringify(outcome.record));
   }
   return { outcome: outcome.kind };
+}
+
+/** A held write replayed into Local Storage: its edit, or else its whole record. */
+function writeLocalRecord(
+  key: string,
+  edit: PreferenceEdit | undefined,
+  value: PreferenceRecordValue | null,
+): PreferenceSendResult {
+  try {
+    if (edit !== undefined) return sendLocalEdit(key, edit);
+    if (value === null) return { outcome: "unchanged" };
+    window.localStorage.setItem(key, JSON.stringify(value));
+    return { outcome: "applied" };
+  } catch (error) {
+    console.warn("[preferences] a held write could not reach Local Storage", {
+      key: storeLabel(key),
+      error,
+    });
+    return NOT_APPLIED;
+  }
 }
 
 /** Local Storage refused the write. */
@@ -1259,18 +1283,13 @@ interface ConfirmLifetime {
   readonly reset: number;
 }
 
-/**
- * The clear a held write began under: a revision this window read from main
- * before the write, or, before any read answered, the number of clear
- * notices heard so far.
- */
-type ClearStamp =
-  | { readonly kind: "known"; readonly revision: number }
-  | { readonly kind: "unknown"; readonly notices: number };
-
 /** A device write made before the open attached, sent once it has. */
 interface HeldDeviceWrite {
-  stamp: ClearStamp;
+  /**
+   * The clear revision this window read from main before the write, or
+   * `null` before any read answered: stamped by the first one that does.
+   */
+  clearRevision: number | null;
   readonly run: () => void;
   readonly drop: () => void;
 }
@@ -1280,7 +1299,8 @@ interface HeldAccountEdit {
   readonly accountId: string | null;
   /** The binding's write admission when made; `null` before its first. */
   writeAdmissionId: number | null;
-  readonly clearRevision: number;
+  /** As a held device write's: `null` until a read tells this window. */
+  clearRevision: number | null;
   readonly run: () => void;
   readonly drop: () => void;
 }
@@ -1414,10 +1434,12 @@ class DesktopPreferences implements PreferenceBackend {
     this.installSnapshot(snapshot, importReport);
     this.attached = true;
     this.learnClearRevision(this.clearRevision);
+    // Each replays through its public entry, so a key the snapshot left in
+    // Local Storage takes it there.
     for (const write of this.heldDeviceWrites.splice(0)) {
       if (
-        write.stamp.kind === "known" &&
-        write.stamp.revision >= this.clearRevision
+        write.clearRevision !== null &&
+        write.clearRevision >= this.clearRevision
       ) {
         write.run();
       } else {
@@ -1428,12 +1450,21 @@ class DesktopPreferences implements PreferenceBackend {
       kind: "retired",
       keys: [...this.earlyRetired.splice(0), ...snapshot.retiredKeys],
     });
-    this.heardReset(
-      DEVICE_PREFERENCE_KEYS.filter(
-        (key) => shown.get(key) !== null && this.getItem(key) === null,
-      ),
+    const emptied = DEVICE_PREFERENCE_KEYS.filter(
+      (key) => shown.get(key) !== null && this.getItem(key) === null,
     );
+    this.heardReset(emptied);
     rehydrateRoutedStores();
+    // A reader that is not a routed store follows what the open served.
+    for (const key of DEVICE_PREFERENCE_KEYS) {
+      if (emptied.includes(key)) continue;
+      if (
+        this.localKeys.has(key) ||
+        (this.copies.get(key)?.value ?? null) !== shown.get(key)
+      ) {
+        notify(key, "changed");
+      }
+    }
     this.releaseServedWaiters();
     this.loadIfDue();
     notifyAccountPlacement();
@@ -1484,20 +1515,20 @@ class DesktopPreferences implements PreferenceBackend {
     }
     this.knownClear = revision;
     for (const write of this.heldDeviceWrites) {
-      if (write.stamp.kind === "unknown") {
-        write.stamp = { kind: "known", revision };
-      }
+      write.clearRevision ??= revision;
+    }
+    const accountRevision = Math.max(revision, this.writeClearRevision());
+    for (const edit of this.pendingAccountEdits) {
+      edit.clearRevision ??= accountRevision;
     }
   }
 
-  private clearStamp(): ClearStamp {
-    return this.knownClear === null
-      ? { kind: "unknown", notices: this.clearNotices }
-      : { kind: "known", revision: this.knownClear };
-  }
-
   private holdDeviceWrite(run: () => void, drop: () => void): void {
-    this.heldDeviceWrites.push({ stamp: this.clearStamp(), run, drop });
+    this.heldDeviceWrites.push({
+      clearRevision: this.knownClear,
+      run,
+      drop,
+    });
   }
 
   knows = (key: string): boolean =>
@@ -1565,6 +1596,12 @@ class DesktopPreferences implements PreferenceBackend {
     value: PreferenceRecordValue | null,
     listener: OutcomeListener | null,
   ): void {
+    if (this.localKeys.has(key)) {
+      // Replayed after an open that left the key in Local Storage.
+      const result = writeLocalRecord(key, edit, value);
+      listener?.(result);
+      return;
+    }
     const copy = this.copyOf(key);
     copy.value = withEdit(copy.value, edit, value);
     if (!this.attached) {
@@ -1741,6 +1778,10 @@ class DesktopPreferences implements PreferenceBackend {
           }, ended);
           return;
         }
+        if (this.localKeys.has(key)) {
+          resolve(saveLocalOperation(key, version, operation));
+          return;
+        }
         const clearRevision = this.clearRevision;
         // Held, failed or unanswered: nothing applied, so the same
         // operation is asked again until a clear or reset ends it.
@@ -1883,7 +1924,8 @@ class DesktopPreferences implements PreferenceBackend {
     // Every held write from before this notice began under an earlier clear.
     for (const write of this.heldDeviceWrites.splice(0)) write.drop();
     this.pendingAccountEdits = this.pendingAccountEdits.filter((edit) => {
-      if (edit.clearRevision >= revision) return true;
+      if (edit.clearRevision !== null && edit.clearRevision >= revision)
+        return true;
       edit.drop();
       return false;
     });
@@ -2189,6 +2231,7 @@ class DesktopPreferences implements PreferenceBackend {
     this.accountLoadRetries = 0;
     this.accountLoadDelayed = false;
     for (const edit of this.pendingAccountEdits.splice(0)) {
+      // Installs follow the attach, which stamped every held edit.
       if (edit.clearRevision === this.writeClearRevision()) edit.run();
       else edit.drop();
     }
@@ -2246,7 +2289,8 @@ class DesktopPreferences implements PreferenceBackend {
     this.pendingAccountEdits.push({
       accountId: this.owner.accountId,
       writeAdmissionId: this.lastWriteAdmission,
-      clearRevision: this.writeClearRevision(),
+      clearRevision:
+        this.knownClear === null ? null : this.writeClearRevision(),
       run,
       drop,
     });
