@@ -57,7 +57,7 @@ import {
   useHostUpdateCheckQuery,
   useHostUpdateContinue,
   useHostUpdateInstall,
-  isUpdateDispatchOutcomeUnknown,
+  isDispatchOutcomeUnknown,
   type BoundDispatchResponse,
 } from "@/components/settings/panels/host-overview-rpc";
 import {
@@ -371,7 +371,7 @@ export function useHostOverviewUpdates(input: {
         // the reason - a host started in a terminal, say - and the bare
         // fallback sentence would drop it.
         onError: (error) => {
-          if (isUpdateDispatchOutcomeUnknown(error)) {
+          if (isDispatchOutcomeUnknown(error)) {
             presentIndeterminateDispatch({
               reason: null,
               hostName,
@@ -999,7 +999,7 @@ function useBoundUpdateDispatches(input: {
           });
         },
         onError: (error) => {
-          if (isUpdateDispatchOutcomeUnknown(error)) {
+          if (isDispatchOutcomeUnknown(error)) {
             presentIndeterminateDispatch({
               reason: null,
               hostName: input.hostName,

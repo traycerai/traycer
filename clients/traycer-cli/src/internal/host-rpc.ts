@@ -54,10 +54,9 @@ import {
 } from "../../../shared/host-transport/retrying-messenger";
 import { DEFAULT_DIAL_TIMEOUT_MS } from "../../../shared/host-transport/transport-config";
 import {
-  HostRequestAbortedError,
   HostRpcError,
   HostTransportFailureError,
-  RetryableTransportError,
+  mayHaveReachedHost,
   type RequiredHostMethodVersion,
   type RequestOfMethod,
   type ResponseOfMethod,
@@ -1164,13 +1163,14 @@ export function releasedSignInRefusalCliError(reason: string): CliError {
  *     this host, actionable by updating the host.
  *   - `INCOMPATIBLE` / `DOWNGRADE_UNSUPPORTED` → `HOST_INCOMPATIBLE`: host/CLI
  *     protocol skew, actionable via `host restart` / updating the CLI.
- *   - a transport failure the transport could not prove was pre-dispatch →
- *     `HOST_REQUEST_OUTCOME_UNKNOWN`: the request frame went out and no answer
- *     came back, so the host may have carried the call out and re-running the
- *     command can repeat it.
- *   - every other `HostTransportFailureError` → `HOST_UNREACHABLE`: the
- *     connection failed before the request went out, or the failure is
- *     replayable, so nothing below applies and a retry is safe.
+ *   - a failure `mayHaveReachedHost` answers true for →
+ *     `HOST_REQUEST_OUTCOME_UNKNOWN`: the request frame may have gone out and
+ *     no answer was read, so the host may have carried the call out and
+ *     re-running the command can repeat it. A keyed request dropped after it
+ *     was sent is one: a re-run mints a new key, so the host deduplicates
+ *     nothing.
+ *   - every other `HostTransportFailureError` → `HOST_UNREACHABLE`: the host
+ *     never ran the request, so a retry is safe.
  *   - the exact `RPC_ERROR` shutdown refusal → `HOST_BUSY`: the host is
  *     stopping and refused this request; its message is preserved.
  *   - everything else, including `RPC_ERROR` → `UNEXPECTED`: `RPC_ERROR` is the
@@ -1203,9 +1203,10 @@ function mapHostRpcError(err: HostRpcError): CliError {
       ? null
       : localTeamAdmissionCliError(err.fatalDetails);
   if (admissionError !== null) return admissionError;
-  // Ahead of the unreachable arm below, and the two must never share a code:
-  // this is the failure the transport could not prove was pre-dispatch, so
-  // the host may have run the call and answered into a connection that was
+  // Ahead of the unreachable arm and the code arms below, and it must never
+  // share a code with them: the transport could not prove this request was
+  // pre-dispatch, whatever class or code the failure has, so the host may have
+  // run the call and answered into a connection that was
   // already gone. Reported as "unreachable" it reads as "nothing happened",
   // and a caller that re-runs on that reading repeats whatever the first send
   // did - an `agent.sendMessage` whose message was delivered exited
@@ -1439,37 +1440,6 @@ function isAccessDenied(err: HostRpcError): boolean {
     err.code === "RPC_ERROR" &&
     /does not have (?:access|[\w ]*permission)/i.test(err.message)
   );
-}
-
-/**
- * True when the request frame may already have reached the host and its
- * outcome is therefore unknown.
- *
- * Read off the CLASS and the FLAG the transport sets, never off the message
- * text, because the same sentence describes both outcomes: a frame timeout
- * before the request went out and one after it read identically, and the
- * transport is the only layer that knows which happened. `ws-rpc-client.ts`'s
- * `transientFailure` builds a plain {@link HostTransportFailureError} for
- * exactly `requestSent && !requestReplaySafe` and a
- * {@link RetryableTransportError} for every failure that is provably
- * pre-dispatch or safe to replay, and `createRetryingMessenger` ends an
- * episode whose earlier attempt was sent and lost with a plain one too
- * (`RetryEpisodeOutcomeUnknownError`).
- *
- * The three arms, in the order they are decided:
- *   - a `RetryableTransportError` is safe to send again - either nothing was
- *     dispatched or the host is deduplicating a negotiated key - so it keeps
- *     the unreachable code, whose whole meaning is "try again";
- *   - a `HostRequestAbortedError` carries the answer on its own
- *     `mayHaveDispatched` flag: an abort stops the caller waiting, it does not
- *     recall a request the host may already be running;
- *   - every other `HostTransportFailureError` is the ambiguous post-send case.
- */
-function mayHaveReachedHost(err: HostRpcError): boolean {
-  if (!(err instanceof HostTransportFailureError)) return false;
-  if (err instanceof RetryableTransportError) return false;
-  if (err instanceof HostRequestAbortedError) return err.mayHaveDispatched;
-  return true;
 }
 
 function retryPolicyLabel(
