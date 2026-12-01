@@ -2,6 +2,7 @@ import {
   requireCooperativeShutdown,
   updateShutdownDeferred,
 } from "./required-cooperative-stop";
+import { WINDOWS_EXACT_RUNNING_TASK_INSTANCES } from "./windows-task-instances";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { windowsSystemPath } from "../windows-system-path";
@@ -103,7 +104,6 @@ import {
   type RunBytesResult,
   type RunResult,
 } from "../process-runner";
-import { getPublishedProcessIdentityVerdict } from "../../store/process-identity";
 import {
   isExplicitRegistrationRepair,
   reportServiceInstallKeptDisabled,
@@ -268,25 +268,32 @@ export function createWindowsController(
         );
         if (
           state === "disabled" ||
+          state === "demand-disabled" ||
           state === "changed" ||
           state === "unknown"
         ) {
           throw updateShutdownDeferred();
         }
-        let predecessor: string | undefined;
+        let predecessors: readonly string[] | undefined;
+        let restartBaseline: SpawnEvidenceBaseline | undefined;
         const stopped = await requireCooperativeShutdown(
           label.environment,
           "restart",
           {
             ...options,
             onBeforeCooperativeCommit: async () => {
-              const pinned = await pinWindowsTaskPredecessor(
-                label,
+              // A successor may already have published by the time relaunch
+              // begins. Compare its evidence with the still-addressed host.
+              restartBaseline = await startEvidenceDeps.captureBaseline(
+                label.environment,
+              );
+              const snapshot = await readWindowsTaskPredecessors(
+                windowsTaskName(label),
                 definition,
                 run,
               );
-              if (pinned === null) throw updateShutdownDeferred();
-              predecessor = pinned;
+              if (snapshot === "changed") throw updateShutdownDeferred();
+              predecessors = snapshot;
               return options.onBeforeCooperativeCommit?.();
             },
           },
@@ -295,9 +302,12 @@ export function createWindowsController(
           forcedRecycle: false,
           shutdownMode: options.shutdownMode,
           ...(stopped === "stopped" ? { cooperativeExit: true } : {}),
-          ...(predecessor === undefined
+          ...(predecessors === undefined
             ? {}
-            : { windowsPredecessorTaskInstance: predecessor }),
+            : { windowsPredecessorTaskInstances: predecessors }),
+          ...(restartBaseline === undefined
+            ? {}
+            : { windowsRestartBaseline: restartBaseline }),
         };
       }
       await stopService(label, run, deps, createRunner, {
@@ -2431,9 +2441,11 @@ async function runTaskAndVerifyStart(
     waitForReady && xml !== null
       ? createHash("sha256").update(xml, "utf8").digest("hex")
       : null;
-  // Capture evidence baseline BEFORE /Run so a pre-existing pid.json or
-  // stale host.log residue cannot count as "spawned this attempt".
-  const baseline = await startEvidenceDeps.captureBaseline(label.environment);
+  // Strict restarts already captured the evidence before the cooperative
+  // commit. Other starts compare against the evidence before /Run.
+  const baseline =
+    stopped?.windowsRestartBaseline ??
+    (await startEvidenceDeps.captureBaseline(label.environment));
   const evidenceReader = startEvidenceDeps.createEvidenceReader(baseline);
   if (waitForReady) {
     try {
@@ -2477,7 +2489,11 @@ async function runTaskAndVerifyStart(
         ready = true;
         break;
       }
-      if (state === "disabled" || state === "changed") {
+      if (
+        state === "disabled" ||
+        state === "demand-disabled" ||
+        state === "changed"
+      ) {
         taskChanged = true;
         break;
       }
@@ -2490,50 +2506,20 @@ async function runTaskAndVerifyStart(
     }
     if (await successorObserved()) return;
 
-    const predecessor =
+    const predecessors =
       strict && stopped?.cooperativeExit === true
-        ? stopped.windowsPredecessorTaskInstance
+        ? stopped.windowsPredecessorTaskInstances
         : undefined;
-    if (!ready && !taskChanged && predecessor !== undefined) {
-      const retired = await operateOnWindowsTaskPredecessor(
+    // When the precommit read failed, a new snapshot cannot distinguish a
+    // draining predecessor from a successor that has yet to publish its host.
+    // Issue the normal demand and let start evidence report its outcome.
+    if (!ready && !taskChanged && predecessors?.length) {
+      await retireWindowsTaskPredecessors(
         taskName,
         definition,
-        predecessor,
+        predecessors,
         run,
-        "retire",
       );
-      if (!retired) {
-        // Recheck the pin after ownership resolution, at the name-based edge.
-        // Scheduler can still replace it between this final read and /End.
-        const endPinnedTask: ProcessRunner = async (command, args, options) => {
-          if (
-            (await successorObserved()) ||
-            !(await operateOnWindowsTaskPredecessor(
-              taskName,
-              definition,
-              predecessor,
-              run,
-              "check-running",
-            ))
-          ) {
-            return { stdout: "", stderr: "", exitCode: 0 };
-          }
-          return run(command, args, options);
-        };
-        try {
-          await endOwnedTask(
-            label,
-            endPinnedTask,
-            WINDOWS_START_SPAWN_VERIFY_MS,
-          );
-        } catch (cause) {
-          if (isServiceMutationAuthorityError(cause)) throw cause;
-          createCliLogger(label.environment).warn(
-            "Windows restart could not retire the previous task before start",
-            { task: taskName, failure: windowsFailureClass(cause) },
-          );
-        }
-      }
     }
 
     if (!ready) {
@@ -2680,6 +2666,7 @@ type RegisteredTaskStartState =
   | "running"
   | "queued"
   | "disabled"
+  | "demand-disabled"
   | "changed"
   | "unknown";
 
@@ -2691,11 +2678,13 @@ async function readRegisteredTaskStartState(
 ): Promise<RegisteredTaskStartState> {
   if (timeoutMs <= 0) return "unknown";
   // RegisteredTask.State describes the task, including queued and running
-  // instances. The separate GetInstances collection is visibility-filtered.
+  // instances. The service's running-instance collection is filtered by
+  // caller visibility even when we opt in to hidden tasks.
   // Check the attested definition inside this same bounded read so stale
   // ownership or IgnoreNew cannot authorize /Run after a task replacement.
   const script = [
     ...readExactWindowsTaskScript(taskName, definition),
+    "if (-not $task.Definition.Settings.AllowDemandStart) { [Console]::Out.Write('demand-disabled'); exit 0 }",
     "[Console]::Out.Write([int]$task.State)",
   ].join("\n");
   try {
@@ -2714,6 +2703,8 @@ async function readRegisteredTaskStartState(
         return "ready";
       case "4":
         return "running";
+      case "demand-disabled":
+        return "demand-disabled";
       case "changed":
         return "changed";
       default:
@@ -2743,44 +2734,18 @@ function readExactWindowsTaskScript(
 const TASK_INSTANCE_GUID =
   /^\{[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\}$/iu;
 
-/** Attribute one Scheduler invocation while the addressed host can still refuse shutdown. */
-async function pinWindowsTaskPredecessor(
-  label: ServiceLabel,
+// A snapshot failure leaves attribution unknown. The cooperative claim and
+// the independent startability preflight, not task ancestry, authorize stop.
+async function readWindowsTaskPredecessors(
+  taskName: string,
   definition: string,
   run: ProcessRunner,
-): Promise<string | null> {
-  const host = await readHostPidMetadata(label.environment);
-  if (host === null || host.processStartIdentity === null) return null;
-  const action = buildTaskAction(label);
+): Promise<readonly string[] | "changed" | undefined> {
   const script = [
-    ...readExactWindowsTaskScript(windowsTaskName(label), definition),
-    "if ([int]$task.State -ne 4 -or -not $task.Definition.Settings.AllowDemandStart) { exit 0 }",
-    "$instances = $task.GetInstances(0)",
-    "if ($instances.Count -ne 1) { exit 0 }",
-    "$instance = $instances.Item(1)",
-    "$engine = [int]$instance.EnginePID",
-    "$guid = [string]$instance.InstanceGuid",
-    "if ($engine -le 0 -or [int]$instance.State -ne 4) { exit 0 }",
-    "$table = @{}",
-    "Get-CimInstance Win32_Process | ForEach-Object { $table[[int]$_.ProcessId] = $_ }",
-    `$row = $table[${String(host.pid)}]`,
-    `$expectedLauncher = ${powershellSingleQuoted(action.command)}`,
-    `$expectedCommand = ${powershellSingleQuoted(`${action.command} ${action.argumentsLine}`)}`,
-    `$expectedQuotedCommand = ${powershellSingleQuoted(`"${action.command}" ${action.argumentsLine}`)}`,
-    "$launcher = $false",
-    "while ($null -ne $row -and $null -ne $row.CreationDate) {",
-    "  if ($row.ExecutablePath -eq $expectedLauncher -and ($row.CommandLine -eq $expectedCommand -or $row.CommandLine -eq $expectedQuotedCommand)) { $launcher = $true }",
-    "  if ([int]$row.ProcessId -eq $engine -and $launcher) {",
-    "    $current = $task.GetInstances(0)",
-    "    if ($current.Count -eq 1 -and $current.Item(1).InstanceGuid -eq $guid) {",
-    "      [Console]::Out.Write($guid)",
-    "    }",
-    "    exit 0",
-    "  }",
-    "  $parent = $table[[int]$row.ParentProcessId]",
-    "  if ($null -eq $parent -or $null -eq $parent.CreationDate -or $parent.CreationDate -ge $row.CreationDate) { exit 0 }",
-    "  $row = $parent",
-    "}",
+    ...readExactWindowsTaskScript(taskName, definition),
+    WINDOWS_EXACT_RUNNING_TASK_INSTANCES,
+    "$ids = @(Get-ExactTaskRunningInstances $scheduler $task.Path | ForEach-Object { [string]$_.InstanceGuid })",
+    "[Console]::Out.Write((ConvertTo-Json -InputObject $ids -Compress))",
   ].join("\n");
   try {
     const result = await run(
@@ -2793,73 +2758,59 @@ async function pinWindowsTaskPredecessor(
         tolerateNonZeroExit: true,
       },
     );
-    const instance = result.stdout.trim();
-    if (result.exitCode !== 0 || !TASK_INSTANCE_GUID.test(instance))
-      return null;
-    // The supervisor can only commit the original addressed publication.
-    // Check the runtime's kernel identity after the ancestry snapshot too.
-    return (await getPublishedProcessIdentityVerdict(
-      host.pid,
-      host.processStartIdentity,
-    )) === "current"
-      ? instance
-      : null;
+    if (result.exitCode !== 0) return undefined;
+    if (result.stdout.trim() === "changed") return "changed";
+    const ids: unknown = JSON.parse(result.stdout);
+    if (
+      !Array.isArray(ids) ||
+      !ids.every(
+        (id): id is string =>
+          typeof id === "string" && TASK_INSTANCE_GUID.test(id),
+      )
+    ) {
+      return undefined;
+    }
+    return ids;
   } catch (cause) {
     if (isServiceMutationAuthorityError(cause)) throw cause;
-    return null;
+    return undefined;
   }
 }
 
-async function operateOnWindowsTaskPredecessor(
+async function retireWindowsTaskPredecessors(
   taskName: string,
   definition: string,
-  predecessor: string,
+  predecessors: readonly string[],
   run: ProcessRunner,
-  operation: "retire" | "check-running",
-): Promise<boolean> {
-  if (!TASK_INSTANCE_GUID.test(predecessor)) return false;
+): Promise<void> {
+  const ids = predecessors.map(powershellSingleQuoted).join(", ");
   const script = [
     ...readExactWindowsTaskScript(taskName, definition),
-    `$pin = '${predecessor}'`,
-    "foreach ($instance in $task.GetInstances(0)) {",
-    "  if ($instance.InstanceGuid -ne $pin) { continue }",
-    ...(operation === "check-running"
-      ? [
-          "  if ([int]$instance.State -eq 4) { [Console]::Out.Write('running') }; exit 0",
-        ]
-      : [
-          "  try { $instance.Stop() } catch {",
-          "    $errorCode = $_.Exception",
-          "    if ($errorCode.InnerException) { $errorCode = $errorCode.InnerException }",
-          // SCHED_E_TASK_NOT_RUNNING: the pinned invocation retired before Stop.
-          "    if ($errorCode.HResult -ne [int]0x8004130B) { throw }",
-          "  }",
-          "  break",
-        ]),
+    WINDOWS_EXACT_RUNNING_TASK_INSTANCES,
+    `$predecessors = @(${ids})`,
+    "foreach ($instance in (Get-ExactTaskRunningInstances $scheduler $task.Path)) {",
+    "  if ($predecessors -notcontains [string]$instance.InstanceGuid) { continue }",
+    "  try { $instance.Stop() } catch {",
+    "    $errorCode = $_.Exception.GetBaseException()",
+    // The invocation can retire on its own between enumeration and Stop().
+    "    if ($errorCode.HResult -ne [int]0x8004130B) { [Console]::Error.WriteLine($errorCode.HResult) }",
+    "  }",
     "}",
-    "[Console]::Out.Write('observed')",
   ].join("\n");
   try {
-    const result = await run(
+    await run(
       windowsSystemPath("WindowsPowerShell\\v1.0\\powershell.exe"),
       ["-NoProfile", "-NonInteractive", "-Command", script],
       {
         env: undefined,
         cwd: undefined,
-        timeoutMs:
-          operation === "retire"
-            ? WINDOWS_SCHTASKS_END_TIMEOUT_MS
-            : WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS,
+        timeoutMs: WINDOWS_SCHTASKS_END_TIMEOUT_MS,
         tolerateNonZeroExit: true,
       },
     );
-    return (
-      result.exitCode === 0 &&
-      result.stdout.trim() === (operation === "retire" ? "observed" : "running")
-    );
   } catch (cause) {
+    // Windows still gets the normal demand if retirement did not complete.
     if (isServiceMutationAuthorityError(cause)) throw cause;
-    return false;
   }
 }
 

@@ -35,7 +35,7 @@ END disabled Logon driver exit=0
 CLI decision: windows-restart-helper-armed
 PASS receipt Logon replacement answered ready in <ms> ms
 END receipt Logon driver exit=0
-PASS native task-instance Stop capability on this image (Logon); Limited token=<bool>; exact GUID visible=<bool>; Stop attempted=<bool>; Stop allowed=<bool>; selected route=<route>; one /Run; distinct ready runtime; production pin eligible=<bool>; parsed launcher argv=<json-array>; raw unquoted executable=<bool>; raw quoted executable=<bool>; EnginePID relation=<relation>; normal READY drain <ms> ms; this is native capability coverage, not CLI exact-stop integration
+PASS native task-instance Stop capability on this image (Logon); Limited token=<bool>; exact GUID visible=<bool>; Stop attempted=<bool>; Stop allowed=<bool>; selected route=<route>; one /Run; distinct ready runtime; exact host-to-engine binding=<bool>; parsed launcher argv=<json-array>; raw unquoted executable=<bool>; raw quoted executable=<bool>; EnginePID relation=<relation>; normal READY drain <ms> ms; this is native capability coverage, not CLI exact-stop integration
 END instance-guid Logon driver exit=0
 PASS ordinary finalizer recovery: production observed the captured task RUNNING with zero demand, then READY before one /Run; adoption completed for new supervisor PID <pid> and ready runtime PID <pid>; events=<ordered state/READY/demand/adoption history>
 PASS ordinary recovery held-instance retirement and one ready successor; normal READY drain <ms> ms
@@ -43,7 +43,7 @@ END ordinary-running Logon driver exit=0
 CLI decision: windows-restart-helper-armed
 PASS cold Boot replacement answered ready in <ms> ms
 END cold Boot driver exit=0
-PASS native task-instance Stop capability on this image (Boot); Limited token=<bool>; exact GUID visible=<bool>; Stop attempted=<bool>; Stop allowed=<bool>; selected route=<route>; one /Run; distinct ready runtime; production pin eligible=<bool>; parsed launcher argv=<json-array>; raw unquoted executable=<bool>; raw quoted executable=<bool>; EnginePID relation=<relation>; normal READY drain <ms> ms; this is native capability coverage, not CLI exact-stop integration
+PASS native task-instance Stop capability on this image (Boot); Limited token=<bool>; exact GUID visible=<bool>; Stop attempted=<bool>; Stop allowed=<bool>; selected route=<route>; one /Run; distinct ready runtime; exact host-to-engine binding=<bool>; parsed launcher argv=<json-array>; raw unquoted executable=<bool>; raw quoted executable=<bool>; EnginePID relation=<relation>; normal READY drain <ms> ms; this is native capability coverage, not CLI exact-stop integration
 END instance-guid Boot driver exit=0
 PASS ordinary finalizer recovery: production observed the captured task RUNNING with zero demand, then READY before one /Run; adoption completed for new supervisor PID <pid> and ready runtime PID <pid>; events=<ordered state/READY/demand/adoption history>
 PASS ordinary recovery held-instance retirement and one ready successor; normal READY drain <ms> ms

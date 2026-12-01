@@ -33,6 +33,7 @@ import {
   type StopIntentIdentity,
 } from "../host/stop-intent";
 import { findLiveIncumbentHost } from "../host/incumbent-check";
+import type { SpawnEvidenceBaseline } from "../host/spawn-evidence";
 import type { ForegroundHostRun } from "../host/foreground-host-run";
 import { hostHomeDir } from "../store/paths";
 import { guardedHostStop } from "./guarded-host-stop";
@@ -217,7 +218,8 @@ export type DesktopRegistrationTakeover =
 // knows whether the old process was actually asked to exit.
 export interface RestartStop {
   readonly cooperativeExit?: true;
-  readonly windowsPredecessorTaskInstance?: string;
+  readonly windowsPredecessorTaskInstances?: readonly string[];
+  readonly windowsRestartBaseline?: SpawnEvidenceBaseline;
   readonly shutdownMode?: HostShutdownMode;
   readonly stopIntent?: StopIntentIdentity;
   readonly macosRawCooperativeStop?: true;

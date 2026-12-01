@@ -8,6 +8,13 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'Proof-Process.ps1')
+function Get-ExactTaskRunningInstances($Service, [string] $TaskPath) {
+    foreach ($candidate in $Service.GetRunningTasks(1)) {
+        if ([string]::Equals([string]$candidate.Path, $TaskPath, [StringComparison]::OrdinalIgnoreCase)) {
+            $candidate
+        }
+    }
+}
 if (((Get-Item -LiteralPath $Root).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
     throw 'The disposable scheduler fixture must be a real directory.'
 }
@@ -36,23 +43,16 @@ if ($Action -in @('observe-limited-stop', 'observe-instance', 'stop-instance')) 
         $scheduler = New-Object -ComObject 'Schedule.Service'
         $scheduler.Connect()
         $registered = $scheduler.GetFolder($taskFolder).GetTask($taskName)
-        $instances = $registered.GetInstances(0)
-        $matching = @()
-        for ($index = 1; $index -le $instances.Count; $index++) {
-            $instance = $instances.Item($index)
-            if ([Guid]::Parse($instance.InstanceGuid) -eq $expectedGuid) {
-                $matching += $instance
-            }
-        }
+        $instances = @(Get-ExactTaskRunningInstances $scheduler $registered.Path)
         if (
             $registered.State -ne 4 -or
             $instances.Count -ne 1 -or
-            $matching.Count -ne 1 -or
-            [int]$matching[0].EnginePID -ne $expectedEnginePid
+            [Guid]::Parse($instances[0].InstanceGuid) -ne $expectedGuid -or
+            [int]$instances[0].EnginePID -ne $expectedEnginePid
         ) {
             throw 'The captured task instance is no longer the one running instance.'
         }
-        $matching[0].Stop()
+        $instances[0].Stop()
         [Console]::Out.Write('stopped')
         return
     }
@@ -88,23 +88,16 @@ public static class ProofTokenElevation {
         $scheduler.Connect()
         $registered = $scheduler.GetFolder($taskFolder).GetTask($taskName)
         $result.taskRunning = ($registered.State -eq 4)
-        $instances = $registered.GetInstances(0)
-        $matching = @()
-        for ($index = 1; $index -le $instances.Count; $index++) {
-            $instance = $instances.Item($index)
-            if ([Guid]::Parse($instance.InstanceGuid) -eq $expectedGuid) {
-                $matching += $instance
-            }
-        }
+        $instances = @(Get-ExactTaskRunningInstances $scheduler $registered.Path)
         $result.instanceVisible = (
             $instances.Count -eq 1 -and
-            $matching.Count -eq 1 -and
-            [int]$matching[0].EnginePID -eq $expectedEnginePid
+            [Guid]::Parse($instances[0].InstanceGuid) -eq $expectedGuid -and
+            [int]$instances[0].EnginePID -eq $expectedEnginePid
         )
         if ($result.tokenLimited -and $result.taskRunning -and $result.instanceVisible) {
             $result.stopAttempted = $true
             try {
-                $matching[0].Stop()
+                $instances[0].Stop()
                 $result.stopAllowed = $true
             } catch {
                 $errorCode = $_.Exception

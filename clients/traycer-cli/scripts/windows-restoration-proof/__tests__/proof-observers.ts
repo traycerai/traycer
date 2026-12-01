@@ -4,6 +4,7 @@ import type {
 } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { isJsonObject } from "@traycer/protocol/persistence/chat-sync/json";
+import { WINDOWS_EXACT_RUNNING_TASK_INSTANCES } from "../../../src/service/platforms/windows-task-instances";
 
 type ProofSpawnSync = (
   path: string,
@@ -132,10 +133,9 @@ $ErrorActionPreference = 'Stop'
 $scheduler = New-Object -ComObject 'Schedule.Service'
 $scheduler.Connect()
 $registered = $scheduler.GetFolder('\\Traycer').GetTask(${psLiteral(taskLeaf)})
-$collection = $registered.GetInstances(0)
+${WINDOWS_EXACT_RUNNING_TASK_INSTANCES}
 $items = [Collections.Generic.List[object]]::new()
-for ($index = 1; $index -le $collection.Count; $index++) {
-  $instance = $collection.Item($index)
+foreach ($instance in (Get-ExactTaskRunningInstances $scheduler $registered.Path)) {
   $items.Add(@{ guid = [string]$instance.InstanceGuid; enginePid = [int]$instance.EnginePID })
 }
 $OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
