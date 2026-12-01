@@ -17,6 +17,7 @@ import type {
   BrowserViewNativeTabStatusChange,
   BrowserViewStatus,
   BrowserViewElectronTabControl,
+  BrowserViewGuestHeldKeysReport,
   BrowserViewElectronViewport,
   BrowserViewNativeTabCapability,
   BrowserViewTileKey,
@@ -279,6 +280,13 @@ export class BrowserViewManager {
       drawHolds: this.drawHolds,
       throttling: this.guestThrottling,
       drawSignal: options.nativeCaptureDrawSignal,
+      remoteDialogHeldChanged: (entry, held) => {
+        this.send(
+          entry.identity.lifecycleWindowId,
+          RunnerHostEvent.browserViewGuestKeysHeld,
+          { registrationId: entry.identity.registrationId, held },
+        );
+      },
       presentDialog: (entry, dialog, signal) =>
         options.presentNativeDialog(
           entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
@@ -687,6 +695,27 @@ export class BrowserViewManager {
     return this.nativeCapture.answerDialog(entry, dialogId, accept, promptText);
   }
 
+  /** The app page's report on keys it caught for a guest that gets none. */
+  reportHeldGuestKeys(
+    windowId: string,
+    report: BrowserViewGuestHeldKeysReport,
+  ): void {
+    for (const entry of this.entries.guestValues()) {
+      if (
+        entry.identity.lifecycleWindowId !== windowId ||
+        entry.identity.registrationId !== report.registrationId
+      ) {
+        continue;
+      }
+      if (report.kind === "key") {
+        this.nativeCapture.observeDesktopInput(entry, "keyboard");
+      } else {
+        this.agentFocus.personHandsFocus(entry);
+      }
+      return;
+    }
+  }
+
   /**
    * The host gave up on an input command to this tab: whatever of it
    * Chromium still holds must never land after the next viewer's input.
@@ -793,7 +822,7 @@ export class BrowserViewManager {
       const command = input.command;
       // Chromium reports this input to the guest's listeners as if the
       // person made it; fenced, it is not read as a desktop takeover.
-      return this.nativeCapture.withInjectedInput(entry, () =>
+      return this.nativeCapture.withInjectedInput(entry, command, () =>
         this.agentFocus.dispatchInput(
           entry,
           debugSession,

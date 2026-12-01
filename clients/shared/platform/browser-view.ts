@@ -67,6 +67,25 @@ export interface BrowserViewGuestDrawHoldReleased {
   readonly registrationId: string;
 }
 
+/**
+ * Whether Chromium drops the keys sent to this guest because a remote device
+ * holds its page's dialog. While it does, the renderer catches the keys of a
+ * focused guest itself.
+ */
+export interface BrowserViewGuestKeysHeld {
+  readonly registrationId: string;
+  readonly held: boolean;
+}
+
+/**
+ * `key`: the person typed at a guest whose keys are held. `handBack`: the
+ * renderer is about to move keyboard focus back into that guest.
+ */
+export interface BrowserViewGuestHeldKeysReport {
+  readonly kind: "key" | "handBack";
+  readonly registrationId: string;
+}
+
 /** The renderer has drawn the held guest, or does not know it (`applied: false`). */
 export interface BrowserViewGuestDrawHoldApplied {
   readonly holdId: string;
@@ -1054,6 +1073,10 @@ export interface BrowserViewBridge {
   reportGuestDrawHoldApplied(
     input: BrowserViewGuestDrawHoldApplied,
   ): Promise<void>;
+  onGuestKeysHeld(handler: (change: BrowserViewGuestKeysHeld) => void): {
+    dispose: () => void;
+  };
+  reportGuestHeldKeys(input: BrowserViewGuestHeldKeysReport): Promise<void>;
   onAgentFocusSignal(handler: (signal: BrowserViewAgentFocusSignal) => void): {
     dispose: () => void;
   };

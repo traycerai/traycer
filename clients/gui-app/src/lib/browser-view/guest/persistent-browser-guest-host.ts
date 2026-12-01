@@ -2,6 +2,7 @@ import type {
   BrowserViewBridge,
   BrowserViewGuestDrawHoldReleased,
   BrowserViewGuestDrawHoldRequested,
+  BrowserViewGuestKeysHeld,
   BrowserViewGuestMountRequested,
   BrowserViewGuestReleaseRequested,
   BrowserViewGuestViewportRequested,
@@ -157,12 +158,17 @@ interface GuestRecord {
   retainedSize: { readonly width: number; readonly height: number } | null;
   /** Main's read in flight on this guest; while set, an unshown guest draws. */
   drawHoldId: string | null;
+  /** Chromium drops this guest's keys; `keyCatcher` takes them while it does. */
+  keysHeld: boolean;
+  /** Invisible, and focused only in place of the webview. */
+  readonly keyCatcher: HTMLElement;
   readonly sizeObserver: ResizeObserver;
   readonly detachPressRelay: () => void;
 }
 
 interface RunningHost {
   readonly hostElement: HTMLElement;
+  readonly bridge: BrowserViewBridge;
 }
 
 const guests = new Map<string, GuestRecord>();
@@ -270,6 +276,7 @@ export function startPersistentBrowserGuestHost(
       .catch(() => undefined);
   });
   const drawReleaseSub = bridge.onGuestDrawHoldReleased(handleDrawHoldReleased);
+  const keysHeldSub = bridge.onGuestKeysHeld(handleKeysHeld);
   const viewportSub = bridge.onGuestViewportRequested((request) => {
     void applyViewportRequest(request)
       .then((applied) =>
@@ -282,7 +289,7 @@ export function startPersistentBrowserGuestHost(
       )
       .catch(() => undefined);
   });
-  const host: RunningHost = { hostElement };
+  const host: RunningHost = { hostElement, bridge };
   running = host;
   return () => {
     if (running !== host) return;
@@ -292,6 +299,7 @@ export function startPersistentBrowserGuestHost(
     releaseSub.dispose();
     drawHoldSub.dispose();
     drawReleaseSub.dispose();
+    keysHeldSub.dispose();
     viewportSub.dispose();
     for (const registrationId of [...guests.keys()]) {
       removeGuest(registrationId);
@@ -344,6 +352,8 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
   );
   const webview = createGuestWebview(request.registrationId, request.partition);
   wrapper.appendChild(webview);
+  const keyCatcher = createKeyCatcher(request.registrationId);
+  wrapper.appendChild(keyCatcher);
   const clipper = createGuestClipper(request.registrationId);
   clipper.appendChild(wrapper);
   const sheetClipper = document.createElement("div");
@@ -360,6 +370,8 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     pendingViewport: null,
     retainedSize: null,
     drawHoldId: null,
+    keysHeld: false,
+    keyCatcher,
     // The size a hidden guest keeps is read while it is laid out in its tile.
     // By the time a hide reaches this host the tile has already left layout,
     // so a read then finds no anchor and measures the bare 300x150 webview.
@@ -389,6 +401,7 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     "focus",
     (event) => {
       handleGuestFocus(guest, event);
+      if (event.target === webview) catchHeldKeys(guest);
     },
     true,
   );
@@ -396,6 +409,51 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     guest,
     placements.get(request.registrationId)?.placement ?? null,
   );
+}
+
+function handleKeysHeld(change: BrowserViewGuestKeysHeld): void {
+  const guest = guests.get(change.registrationId);
+  if (guest === undefined) return;
+  guest.keysHeld = change.held;
+  if (change.held) {
+    catchHeldKeys(guest);
+    return;
+  }
+  if (document.activeElement !== guest.keyCatcher) return;
+  // Main records the move as the person's before it happens. It happens only
+  // if focus is still here then: someone who went elsewhere keeps their choice.
+  void running?.bridge
+    .reportGuestHeldKeys({
+      kind: "handBack",
+      registrationId: guest.registrationId,
+    })
+    .then(() => {
+      if (guest.keysHeld || document.activeElement !== guest.keyCatcher) return;
+      guest.webview.focus();
+    })
+    .catch(() => undefined);
+}
+
+/**
+ * A focused guest's page cannot be typed into while its keys are held, so its
+ * focus moves to the catcher: a key there says someone is at this tab.
+ */
+function catchHeldKeys(guest: GuestRecord): void {
+  if (!guest.keysHeld || document.activeElement !== guest.webview) return;
+  guest.keyCatcher.focus({ preventScroll: true });
+}
+
+function handleCaughtKey(registrationId: string, event: KeyboardEvent): void {
+  // As the guest reports its own keys: one per press, modifiers included.
+  if (!event.repeat) {
+    void running?.bridge
+      .reportGuestHeldKeys({ kind: "key", registrationId })
+      .catch(() => undefined);
+  }
+  // Typed at the page, so it means nothing to the app; its shortcuts still do.
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  event.preventDefault();
+  event.stopPropagation();
 }
 
 function handleRelease(request: BrowserViewGuestReleaseRequested): void {
@@ -544,6 +602,22 @@ function createGuestWebview(
   webview.style.height = "100%";
   webview.style.border = "none";
   return webview;
+}
+
+function createKeyCatcher(registrationId: string): HTMLElement {
+  const catcher = document.createElement("div");
+  catcher.tabIndex = -1;
+  catcher.style.cssText = [
+    "position: absolute",
+    "width: 0",
+    "height: 0",
+    "outline: none",
+    "pointer-events: none",
+  ].join(";");
+  catcher.addEventListener("keydown", (event) => {
+    handleCaughtKey(registrationId, event);
+  });
+  return catcher;
 }
 
 function createGuestClipper(registrationId: string): HTMLElement {

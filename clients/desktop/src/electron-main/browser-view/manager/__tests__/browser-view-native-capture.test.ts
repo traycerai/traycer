@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeWebContents } from "../../debug/__tests__/browser-debug-session-test-support";
+import type { BrowserCdpInputCommand } from "../browser-view-agent-focus";
 import { BrowserViewDrawHolds } from "../browser-view-draw-holds";
 import { BrowserViewGuestThrottling } from "../browser-view-guest-throttling";
 import type { BrowserViewEntry } from "../browser-view-entry";
@@ -18,6 +19,18 @@ const SILENT_SINK = {
   drawState: () => undefined,
   failed: () => undefined,
 };
+
+const PRESS: BrowserCdpInputCommand = {
+  kind: "cdpDispatchMouseEvent",
+  type: "mousePressed",
+  x: 10,
+  y: 10,
+  button: "left",
+  clickCount: 1,
+  deltaX: null,
+  deltaY: null,
+};
+const MOVE: BrowserCdpInputCommand = { ...PRESS, type: "mouseMoved" };
 
 /** The capture's own CDP session, as the fake guest attaches it. */
 const CAPTURE_SESSION = "capture";
@@ -43,6 +56,7 @@ function setup() {
     throttling: new BrowserViewGuestThrottling(),
     drawSignal: { current: () => "drawing", subscribe: () => () => undefined },
     presentDialog: async () => false,
+    remoteDialogHeldChanged: () => undefined,
     devicePixelRatio: () => 1,
     holdWindowDrawing: (held) => {
       windowHolds.push(held);
@@ -139,7 +153,7 @@ describe("BrowserViewNativeCapture input reporting", () => {
         failed: () => undefined,
       },
     );
-    await h.capture.withInjectedInput(h.entry, async () => {
+    await h.capture.withInjectedInput(h.entry, PRESS, async () => {
       h.capture.observeDesktopInput(h.entry, "pointer");
     });
     vi.advanceTimersByTime(149);
@@ -165,7 +179,7 @@ describe("BrowserViewNativeCapture input reporting", () => {
       },
     );
 
-    await h.capture.withInjectedInput(h.entry, async () => {
+    await h.capture.withInjectedInput(h.entry, PRESS, async () => {
       h.capture.observeDesktopInput(h.entry, "keyboard");
     });
 
@@ -187,12 +201,85 @@ describe("BrowserViewNativeCapture input reporting", () => {
       },
     );
 
-    await h.capture.withInjectedInput(h.entry, async () => undefined);
+    await h.capture.withInjectedInput(h.entry, PRESS, async () => undefined);
     vi.advanceTimersByTime(149);
     h.capture.observeDesktopInput(h.entry, "keyboard");
 
     expect(h.interactions).toEqual([h.entry]);
     expect(h.takeovers).toEqual(["keyboard"]);
+    source.stop();
+  });
+
+  it("reports the person's press while an injected press that arrived is unanswered", () => {
+    vi.useFakeTimers();
+    const h = setup();
+    const source = h.capture.createSource(h.entry);
+    source.start(CAPTURE_PARAMS, SILENT_SINK);
+
+    // A press whose handler opened a dialog: Chromium answers it only once
+    // the dialog closes.
+    void h.capture.withInjectedInput(
+      h.entry,
+      PRESS,
+      () => new Promise<void>(() => undefined),
+    );
+    h.capture.observeDesktopInput(h.entry, "pointer");
+    expect(h.takeovers).toEqual([]);
+
+    vi.advanceTimersByTime(60_000);
+    h.capture.observeDesktopInput(h.entry, "pointer");
+    expect(h.takeovers).toEqual(["pointer"]);
+    source.stop();
+  });
+
+  it("reports the person's press while an injected input that presses nothing is unanswered", () => {
+    const h = setup();
+    const source = h.capture.createSource(h.entry);
+    source.start(CAPTURE_PARAMS, SILENT_SINK);
+
+    void h.capture.withInjectedInput(
+      h.entry,
+      MOVE,
+      () => new Promise<void>(() => undefined),
+    );
+    h.capture.observeDesktopInput(h.entry, "pointer");
+
+    expect(h.takeovers).toEqual(["pointer"]);
+    source.stop();
+  });
+
+  it("fences each of two injected presses in flight once", () => {
+    const h = setup();
+    const source = h.capture.createSource(h.entry);
+    source.start(CAPTURE_PARAMS, SILENT_SINK);
+
+    for (let press = 0; press < 2; press += 1) {
+      void h.capture.withInjectedInput(
+        h.entry,
+        PRESS,
+        () => new Promise<void>(() => undefined),
+      );
+    }
+    h.capture.observeDesktopInput(h.entry, "pointer");
+    h.capture.observeDesktopInput(h.entry, "pointer");
+    expect(h.takeovers).toEqual([]);
+
+    h.capture.observeDesktopInput(h.entry, "pointer");
+    expect(h.takeovers).toEqual(["pointer"]);
+    source.stop();
+  });
+
+  it("stops fencing for an injected press that never arrived once its grace ends", async () => {
+    vi.useFakeTimers();
+    const h = setup();
+    const source = h.capture.createSource(h.entry);
+    source.start(CAPTURE_PARAMS, SILENT_SINK);
+
+    await h.capture.withInjectedInput(h.entry, PRESS, async () => undefined);
+    vi.advanceTimersByTime(150);
+    h.capture.observeDesktopInput(h.entry, "pointer");
+
+    expect(h.takeovers).toEqual(["pointer"]);
     source.stop();
   });
 });

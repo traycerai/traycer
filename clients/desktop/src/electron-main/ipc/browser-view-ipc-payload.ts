@@ -20,6 +20,7 @@ import type {
   BrowserViewElectronTabControl,
   BrowserViewAgentFocusReport,
   BrowserViewGuestDrawHoldApplied,
+  BrowserViewGuestHeldKeysReport,
   BrowserViewGuestViewportResult,
   BrowserViewFindRequest,
   BrowserViewFindStop,
@@ -103,6 +104,12 @@ const guestDrawHoldAppliedSchema: z.ZodType<BrowserViewGuestDrawHoldApplied> = z
     holdId: nonEmptyStringSchema,
     registrationId: nonEmptyStringSchema,
     applied: z.boolean(),
+  })
+  .strict();
+const guestHeldKeysReportSchema: z.ZodType<BrowserViewGuestHeldKeysReport> = z
+  .object({
+    kind: z.enum(["key", "handBack"]),
+    registrationId: nonEmptyStringSchema,
   })
   .strict();
 const agentFocusReportSchema: z.ZodType<BrowserViewAgentFocusReport> =
@@ -301,6 +308,7 @@ export const browserViewIpcPayload = {
   downloadCancel: downloadCancelSchema,
   electronTabControl: electronTabControlSchema,
   guestDrawHoldApplied: guestDrawHoldAppliedSchema,
+  guestHeldKeysReport: guestHeldKeysReportSchema,
   agentFocusReport: agentFocusReportSchema,
   guestViewportResult: guestViewportResultSchema,
   findRequest: findRequestSchema,

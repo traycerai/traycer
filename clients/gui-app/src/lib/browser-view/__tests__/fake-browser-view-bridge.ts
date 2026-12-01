@@ -19,6 +19,8 @@ import type {
   BrowserViewGuestDrawHoldApplied,
   BrowserViewGuestDrawHoldReleased,
   BrowserViewGuestDrawHoldRequested,
+  BrowserViewGuestHeldKeysReport,
+  BrowserViewGuestKeysHeld,
   BrowserViewGuestMountRequested,
   BrowserViewGuestReleaseRequested,
   BrowserViewGuestViewportRequested,
@@ -56,6 +58,10 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
   readonly sendSessionsFrameCalls: BrowserSessionsStreamSend[] = [];
   readonly guestViewportResultCalls: BrowserViewGuestViewportResult[] = [];
   readonly guestDrawHoldAppliedCalls: BrowserViewGuestDrawHoldApplied[] = [];
+  readonly guestHeldKeysReports: BrowserViewGuestHeldKeysReport[] = [];
+  private readonly guestKeysHeldHandlers = new Set<
+    (change: BrowserViewGuestKeysHeld) => void
+  >();
   private readonly guestDrawHoldRequestedHandlers = new Set<
     (request: BrowserViewGuestDrawHoldRequested) => void
   >();
@@ -433,6 +439,26 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
   ): Promise<void> {
     this.guestDrawHoldAppliedCalls.push(input);
     return Promise.resolve();
+  }
+
+  onGuestKeysHeld(handler: (change: BrowserViewGuestKeysHeld) => void): {
+    dispose: () => void;
+  } {
+    this.guestKeysHeldHandlers.add(handler);
+    return {
+      dispose: () => {
+        this.guestKeysHeldHandlers.delete(handler);
+      },
+    };
+  }
+
+  reportGuestHeldKeys(input: BrowserViewGuestHeldKeysReport): Promise<void> {
+    this.guestHeldKeysReports.push(input);
+    return Promise.resolve();
+  }
+
+  emitGuestKeysHeld(change: BrowserViewGuestKeysHeld): void {
+    for (const handler of this.guestKeysHeldHandlers) handler(change);
   }
 
   onAgentFocusSignal(handler: (signal: BrowserViewAgentFocusSignal) => void): {

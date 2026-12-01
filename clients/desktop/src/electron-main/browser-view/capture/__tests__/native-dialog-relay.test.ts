@@ -74,6 +74,7 @@ interface DialogHarness {
     resolve: (answer: boolean) => void;
     reject: (cause: unknown) => void;
   }>;
+  readonly remoteHeld: boolean[];
   readonly builtin: Listener;
   readonly builtinCalls: BuiltinDialogCall[];
 }
@@ -120,7 +121,9 @@ function setup(listenerCount: number): DialogHarness {
     resolve: (answer: boolean) => void;
     reject: (cause: unknown) => void;
   }> = [];
+  const remoteHeld: boolean[] = [];
   const port: NativeDialogRelayPort = {
+    remoteHeldChanged: (held) => remoteHeld.push(held),
     opened: (dialog) => opened.push(dialog),
     closed: (dialogId, accepted, owner) =>
       closed.push({ dialogId, accepted, owner }),
@@ -157,6 +160,7 @@ function setup(listenerCount: number): DialogHarness {
     opened,
     closed,
     presentations,
+    remoteHeld,
     builtin,
     builtinCalls,
   };
@@ -312,6 +316,49 @@ describe("NativeDialogRelay", () => {
     expect(h.closed).toEqual([
       { dialogId: h.opened[0]?.dialogId, accepted: false, owner: "page" },
     ]);
+  });
+
+  it.each<{
+    readonly end: string;
+    readonly run: (h: DialogHarness, dialogId: string) => void;
+  }>([
+    {
+      end: "the desktop becomes its owner",
+      run: (h, dialogId) => h.relay.setOwner(dialogId, "desktop"),
+    },
+    {
+      end: "the remote owner answers",
+      run: (h, dialogId) => h.relay.answer(dialogId, true, null),
+    },
+    {
+      end: "the page cancels it",
+      run: (h) => h.source.emit("-cancel-dialogs"),
+    },
+    { end: "the last viewer leaves", run: (h) => h.relay.disengage() },
+    { end: "the guest goes", run: (h) => h.relay.dispose() },
+  ])("reports a dialog remotely held until $end", ({ run }) => {
+    const h = setup(1);
+    h.relay.engage();
+    emitDialog(h, "confirm", "Held?", undefined);
+    const dialogId = h.opened[0]?.dialogId ?? "";
+    expect(h.remoteHeld).toEqual([]);
+
+    h.relay.setOwner(dialogId, "remote");
+    expect(h.remoteHeld).toEqual([true]);
+
+    run(h, dialogId);
+    expect(h.remoteHeld).toEqual([true, false]);
+  });
+
+  it("reports nothing held remotely for a dialog the desktop owns from the start", () => {
+    const h = setup(1);
+    h.relay.engage();
+    emitDialog(h, "confirm", "Yours?", undefined);
+
+    h.relay.setOwner(h.opened[0]?.dialogId ?? "", "desktop");
+    h.presentations[0]?.resolve(true);
+
+    expect(h.remoteHeld).toEqual([]);
   });
 
   it("moves pending dialogs to desktop presentation when disengaged", () => {

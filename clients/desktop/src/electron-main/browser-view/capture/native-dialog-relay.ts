@@ -66,6 +66,8 @@ export interface NativeDialogRelayPort {
     dialog: RelayedDialog,
     signal: AbortSignal,
   ) => Promise<boolean>;
+  /** A remote owner holds a dialog, or no longer holds any. */
+  readonly remoteHeldChanged: (held: boolean) => void;
 }
 
 /**
@@ -131,6 +133,7 @@ export class NativeDialogRelay {
   private builtin: RunDialogListener[] | null = null;
   private engaged = false;
   private readonly held = new Map<string, HeldDialog>();
+  private remoteHeld = false;
   /** This relay is closing Electron's box itself, not the page cancelling. */
   private closingElectronBox = false;
   private readonly onRunDialog = (...args: unknown[]): void => {
@@ -199,6 +202,7 @@ export class NativeDialogRelay {
     if (held.stage !== "awaiting-owner") return;
     this.clearTimer(held);
     held.stage = "remote";
+    this.syncRemoteHeld();
   }
 
   /** The remote owner's answer; false when that dialog is no longer open. */
@@ -268,6 +272,7 @@ export class NativeDialogRelay {
     }
     this.clearTimer(held);
     held.stage = "desktop";
+    this.syncRemoteHeld();
     const presentation = new AbortController();
     held.presentation = presentation;
     void this.port
@@ -381,6 +386,7 @@ export class NativeDialogRelay {
     held.presentation = null;
     if (!this.source.isDestroyed()) held.answer(accepted, userInput);
     this.port.closed(held.dialog.dialogId, accepted, answeredBy);
+    this.syncRemoteHeld();
     // Only Electron's boxes answer to the `-cancel-dialogs` a remote answer
     // emits after this, and a waiter reaches Electron's box only once its own
     // fails, later, so waking the waiters here cannot put one in its way.
@@ -411,7 +417,17 @@ export class NativeDialogRelay {
       held.presentation = null;
       this.port.closed(held.dialog.dialogId, false, "page");
     }
+    this.syncRemoteHeld();
     this.restoreIfIdle();
+  }
+
+  private syncRemoteHeld(): void {
+    const held = Array.from(this.held.values()).some(
+      ({ stage }) => stage === "remote",
+    );
+    if (held === this.remoteHeld) return;
+    this.remoteHeld = held;
+    this.port.remoteHeldChanged(held);
   }
 
   private restoreIfIdle(): void {
