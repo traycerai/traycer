@@ -1,17 +1,24 @@
 /**
- * Makes an unshown guest's frame not rendered for one forced style pass, then
- * leaves the wrapper as it was. Chromium hides a guest whose frame stops
- * being rendered at once, with no frame, copy or window draw needed.
+ * Makes a guest's frame not rendered for one forced style pass, then leaves
+ * the wrapper as it was. Chromium hides a guest whose frame stops being
+ * rendered at once, with no frame, copy or window draw needed.
  *
- * Main turns an unshown guest's background throttling off while it reads the
- * guest. If its window is hidden or minimised by then, Chromium swallows the
- * guest's hide, and the page keeps running animation frames after the read
- * until something makes Chromium hide the guest again. Main hands throttling
- * back before it releases the draw hold, so this hide sticks. On a guest that
- * was hidden already, or in a window a person sees, the page observes
- * nothing: no resize, no visibility change, no scroll, no reload.
+ * Main turns a guest's background throttling off while it reads the guest.
+ * If its window is hidden or minimised by then, Chromium swallows the guest's
+ * hide, and the page keeps running animation frames after the read until
+ * something makes Chromium hide the guest again. Main hands throttling back
+ * before it releases the draw hold, so this hide sticks. A guest no person can
+ * see gets the pass: an unshown one, and a presented one in a window that is
+ * hidden, minimised or covered. On a guest that was hidden already, the page
+ * observes nothing: no resize, no visibility change, no scroll, no reload. A
+ * presented guest in a window a person sees keeps its frame: it is meant to
+ * be drawn.
  */
-export function rehideGuestFrame(wrapper: HTMLElement): void {
+export function rehideGuestFrame(
+  wrapper: HTMLElement,
+  presented: boolean,
+): void {
+  if (presented && document.visibilityState === "visible") return;
   wrapper.style.visibility = "hidden";
   window.getComputedStyle(wrapper).getPropertyValue("visibility");
   wrapper.style.removeProperty("visibility");

@@ -7438,6 +7438,49 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     }
   });
 
+  it("does not send frame-aligned input whose preparation outlasted its drawing deadline", async () => {
+    const deadlineMs = await guestDrawingDeadlineMs();
+    vi.useFakeTimers();
+    try {
+      const harness = createHarness();
+      const { capability, view } = await attach(harness);
+      // Stands for focus preparation that resumes only after the deadline.
+      const prepared = Promise.withResolvers<void>();
+      const preparing = Promise.withResolvers<void>();
+      const dispatchInput = harness.manager.agentFocus.dispatchInput.bind(
+        harness.manager.agentFocus,
+      );
+      vi.spyOn(harness.manager.agentFocus, "dispatchInput").mockImplementation(
+        async (...args) => {
+          preparing.resolve();
+          await prepared.promise;
+          return dispatchInput(...args);
+        },
+      );
+      const dispatch = harness.manager.dispatchElectronTabCdp(
+        screenshotDispatch(
+          capability,
+          mouseInputCommand("cdpDispatchMouseEvent", "mouseMoved"),
+        ),
+      );
+      await preparing.promise;
+
+      await vi.advanceTimersByTimeAsync(deadlineMs);
+      expect(harness.windowDrawingReleases).toEqual(["window-1"]);
+      prepared.resolve();
+
+      await expect(dispatch).resolves.toMatchObject({
+        ok: false,
+        error: { kind: "cdp_error" },
+      });
+      expect(view.debugger.commands.map(({ method }) => method)).not.toContain(
+        "Input.dispatchMouseEvent",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("takes no hold for other CDP commands", async () => {
     const harness = createHarness();
     const { capability, view } = await attach(harness);

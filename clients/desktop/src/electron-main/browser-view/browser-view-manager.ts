@@ -100,6 +100,8 @@ import { BrowserViewViewport } from "./manager/browser-view-viewport";
 const DEVTOOLS_TITLE = "Traycer Browser DevTools";
 /** What `Page.captureScreenshot` encodes a JPEG at when no quality is given. */
 const CDP_DEFAULT_JPEG_QUALITY = 80;
+const GUEST_INPUT_EXPIRED_MESSAGE =
+  "The input was not sent: the tab did not draw in time.";
 
 /**
  * Chromium queues a pointer move or wheel for the guest's next frame and
@@ -830,7 +832,9 @@ export class BrowserViewManager {
       const command = input.command;
       // Chromium reports this input to the guest's listeners as if the
       // person made it; fenced, it is not read as a desktop takeover.
-      const dispatch = (): Promise<BrowserCdpResult> =>
+      const dispatch = (
+        refusal: () => string | null,
+      ): Promise<BrowserCdpResult> =>
         this.nativeCapture.withInjectedInput(entry, () =>
           this.agentFocus.dispatchInput(
             entry,
@@ -838,12 +842,19 @@ export class BrowserViewManager {
             input.target,
             command,
             issuedAt,
-            input.refusal,
+            refusal,
           ),
         );
-      return waitsForGuestFrame(command)
-        ? this.guestDrawing.drawWhile(entry, () => dispatch())
-        : dispatch();
+      if (!waitsForGuestFrame(command)) return dispatch(input.refusal);
+      // Input still unsent when its drawing ends would land on a parked guest
+      // that may never draw the frame it waits on.
+      return this.guestDrawing.drawWhile(entry, (drawing) =>
+        dispatch(
+          () =>
+            input.refusal() ??
+            (drawing.isHeld() ? null : GUEST_INPUT_EXPIRED_MESSAGE),
+        ),
+      );
     }
     return debugSession.dispatch(input.target, input.command);
   }

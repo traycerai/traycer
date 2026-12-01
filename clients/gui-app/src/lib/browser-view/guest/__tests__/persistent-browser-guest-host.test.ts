@@ -1353,7 +1353,14 @@ describe("persistent browser guest host", () => {
       expectParkedPosture(wrapper);
     });
 
-    it("leaves a presented guest's rendering alone when its hold is released", () => {
+    function setDocumentVisibility(state: DocumentVisibilityState): void {
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
+    }
+
+    function releaseHeldPresentedGuest(): {
+      readonly wrapper: HTMLElement;
+      readonly seen: string[];
+    } {
       controlAnimationFrames();
       const bridge = new FakeBrowserViewBridge({});
       startHost(bridge, NOOP_ACTIVATE);
@@ -1365,16 +1372,35 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
       });
       const seen = recordForcedVisibility(wrapper);
-
       bridge.emitGuestDrawHoldReleased({
         holdId: "hold-1",
         registrationId: REGISTRATION_A,
       });
+      return { wrapper, seen };
+    }
+
+    it("leaves a presented guest's rendering alone when its hold is released in a window a person sees", () => {
+      setDocumentVisibility("visible");
+
+      const { wrapper, seen } = releaseHeldPresentedGuest();
 
       expect(seen).toEqual([]);
       expect(wrapper.getAttribute("data-browser-guest-state")).toBe(
         "presented",
       );
+    });
+
+    it("re-hides a presented guest whose window is hidden when its hold is released", () => {
+      setDocumentVisibility("hidden");
+
+      const { wrapper, seen } = releaseHeldPresentedGuest();
+
+      expect(seen).toEqual(["hidden"]);
+      expect(wrapper.style.visibility).toBe("");
+      expect(wrapper.getAttribute("data-browser-guest-state")).toBe(
+        "presented",
+      );
+      expect(wrapper.style.opacity).toBe("1");
     });
 
     it("ignores a release carrying a stale holdId", () => {

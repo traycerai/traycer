@@ -429,18 +429,21 @@ function handleDrawHoldReleased(
   const guest = guests.get(request.registrationId);
   if (guest === undefined || guest.drawHoldId !== request.holdId) return;
   guest.drawHoldId = null;
-  if (reapplyUnshownPresentation(guest)) rehideGuestFrame(guest.wrapper);
+  reapplyUnshownPresentation(guest);
+  rehideGuestFrame(guest.wrapper, isGuestPresented(guest));
 }
 
-/**
- * A shown guest is drawn anyway, and its frame owns its own layout timing:
- * false, leaving it as it is.
- */
-function reapplyUnshownPresentation(guest: GuestRecord): boolean {
-  const placement = placements.get(guest.registrationId)?.placement ?? null;
-  if (placement !== null && placement.presented) return false;
-  applyGuestPresentation(guest, placement);
-  return true;
+/** A shown guest is drawn anyway, and its frame owns its own layout timing. */
+function reapplyUnshownPresentation(guest: GuestRecord): void {
+  if (isGuestPresented(guest)) return;
+  applyGuestPresentation(
+    guest,
+    placements.get(guest.registrationId)?.placement ?? null,
+  );
+}
+
+function isGuestPresented(guest: GuestRecord): boolean {
+  return placements.get(guest.registrationId)?.placement.presented ?? false;
 }
 
 function applyViewportRequest(
@@ -613,7 +616,8 @@ function applyGuestPresentation(
   }
   // A guest's surface is copied only while the compositor draws it.
   // Independently composited <webview> can leak under visibility:hidden, and
-  // display:none stops it compositing altogether, so neither is used. Parked
+  // display:none stops it compositing altogether, so neither is used as a
+  // posture (`rehideGuestFrame` pulses visibility only within one task). Parked
   // is not drawn; a read in flight holds it drawn. Retained and unbound share
   // each posture - only the state attribute differs.
   applyGuestPosture(
