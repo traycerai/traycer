@@ -32,6 +32,8 @@ import {
 } from "@/lib/canvas/tile-open/open-tile";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import {
+  completePipConversion,
+  convertBrowserTabToPip,
   dismissPip,
   getPipSnapshot,
   pipStore,
@@ -113,6 +115,23 @@ function activeTile(tabId: string): EpicCanvasTileRef | null {
   return instanceId === null || instanceId === undefined
     ? null
     : (canvas.tilesByInstanceId[instanceId] ?? null);
+}
+
+function convertBrowserTabToPipAndGetSelectionId(input: {
+  readonly hostId: string;
+  readonly sessionId: string;
+  readonly tabId: string;
+}): string {
+  convertBrowserTabToPip({
+    epicId: "epic-1",
+    ...input,
+    origin: "manual",
+    onReady: vi.fn(),
+    onError: vi.fn(),
+  });
+  const selectionId = getPipSnapshot("epic-1").pendingTarget?.selectionId;
+  if (selectionId === undefined) throw new Error("expected pending conversion");
+  return selectionId;
 }
 
 function assertActiveBrowserTile(
@@ -286,6 +305,137 @@ describe("parked browser session notification routing", () => {
       focusTileInstanceId: activePane?.activeTabId,
     });
     expect(getPipSnapshot("epic-1").pendingTarget).toBeNull();
+  });
+
+  it("cancels a matching manual PiP conversion when the notification claims its tile", () => {
+    useSettingsStore.getState().setTilePlacement({ browser: "pip" });
+    const bystander = makeBrowserSessionTileRef({
+      hostId: "host-a",
+      sessionId: "session-other",
+      tabId: "browser-tab-other",
+    });
+    seedCanvasWithTile(bystander, "host-a");
+    const onReady = vi.fn();
+    convertBrowserTabToPip({
+      epicId: "epic-1",
+      hostId: "host-a",
+      sessionId: "session-9",
+      tabId: "browser-tab-3",
+      origin: "manual",
+      onReady,
+      onError: vi.fn(),
+    });
+    const selectionId = getPipSnapshot("epic-1").pendingTarget?.selectionId;
+    if (selectionId === undefined)
+      throw new Error("expected pending conversion");
+
+    const { navigate } = navigateRecorder();
+    routeNotificationForHost(
+      navigate,
+      {
+        kind: "browserSession",
+        epicId: "epic-1",
+        sessionId: "session-9",
+        tabId: "browser-tab-3",
+      },
+      1_000,
+      { originHostId: "host-a", effectiveHostId: "host-a" },
+    );
+    completePipConversion("epic-1", selectionId);
+
+    assertActiveBrowserTile(
+      "view-tab-1",
+      "browser-session:session-9:browser-tab-3",
+      "host-a",
+    );
+    expect(onReady).not.toHaveBeenCalled();
+    expect(getPipSnapshot("epic-1").target).toBeNull();
+    expect(getPipSnapshot("epic-1").pendingTarget).toBeNull();
+  });
+
+  it("preserves a pending PiP conversion for a different browser tab", () => {
+    useSettingsStore.getState().setTilePlacement({ browser: "pip" });
+    const bystander = makeBrowserSessionTileRef({
+      hostId: "host-a",
+      sessionId: "session-other",
+      tabId: "browser-tab-other",
+    });
+    seedCanvasWithTile(bystander, "host-a");
+    const onReady = vi.fn();
+    convertBrowserTabToPip({
+      epicId: "epic-1",
+      hostId: "host-a",
+      sessionId: "session-pending",
+      tabId: "browser-tab-pending",
+      origin: "manual",
+      onReady,
+      onError: vi.fn(),
+    });
+    const pending = getPipSnapshot("epic-1").pendingTarget;
+    if (pending === null) throw new Error("expected pending conversion");
+
+    const { navigate } = navigateRecorder();
+    routeNotificationForHost(
+      navigate,
+      {
+        kind: "browserSession",
+        epicId: "epic-1",
+        sessionId: "session-9",
+        tabId: "browser-tab-3",
+      },
+      1_000,
+      { originHostId: "host-a", effectiveHostId: "host-a" },
+    );
+
+    assertActiveBrowserTile(
+      "view-tab-1",
+      "browser-session:session-9:browser-tab-3",
+      "host-a",
+    );
+    expect(getPipSnapshot("epic-1").pendingTarget).toEqual(pending);
+    completePipConversion("epic-1", pending.selectionId);
+    expect(getPipSnapshot("epic-1").target).toMatchObject({
+      sessionId: "session-pending",
+      tabId: "browser-tab-pending",
+    });
+    expect(onReady).toHaveBeenCalledOnce();
+  });
+
+  it("dismisses a PiP float when its browser notification claims the tab", () => {
+    useSettingsStore.getState().setTilePlacement({ browser: "pip" });
+    const target = makeBrowserSessionTileRef({
+      hostId: "host-a",
+      sessionId: "session-9",
+      tabId: "browser-tab-3",
+    });
+    seedCanvasWithTile(target, "host-a");
+    const selectionId = convertBrowserTabToPipAndGetSelectionId({
+      hostId: "host-a",
+      sessionId: "session-9",
+      tabId: "browser-tab-3",
+    });
+    completePipConversion("epic-1", selectionId);
+    expect(getPipSnapshot("epic-1").target).not.toBeNull();
+
+    const { navigate } = navigateRecorder();
+    routeNotificationForHost(
+      navigate,
+      {
+        kind: "browserSession",
+        epicId: "epic-1",
+        sessionId: "session-9",
+        tabId: "browser-tab-3",
+      },
+      1_000,
+      { originHostId: "host-a", effectiveHostId: "host-a" },
+    );
+
+    assertActiveBrowserTile(
+      "view-tab-1",
+      "browser-session:session-9:browser-tab-3",
+      "host-a",
+    );
+    expect(getPipSnapshot("epic-1").target).toBeNull();
   });
 
   it("still floats an ordinary browser open when PiP placement is selected", () => {

@@ -139,6 +139,27 @@ export function dismissPip(epicId: string): void {
   setPipSnapshot(epicId, HIDDEN_PIP_SNAPSHOT);
 }
 
+/**
+ * An open that claims this tab for the canvas (a notification that it needs
+ * the person) ends its floating: a pending conversion of the tab is cancelled,
+ * so its first frame can no longer complete it and close the tile just
+ * opened, and a float already showing the tab is dismissed.
+ */
+export function releasePipForCanvas(
+  epicId: string,
+  tab: BrowserViewNativeTabKey,
+): void {
+  const current = getPipSnapshot(epicId);
+  if (current.target !== null && sameTab(current.target, tab)) {
+    dismissPip(epicId);
+    return;
+  }
+  const pending = current.pendingTarget;
+  if (pending === null || !sameTab(pending, tab)) return;
+  cancelPendingConversion(pending);
+  setPipSnapshot(epicId, { ...current, pendingTarget: null });
+}
+
 export function applyPipCaption(input: {
   readonly epicId: string;
   readonly hostId: string;
@@ -241,8 +262,14 @@ export function captionFreshness(
 }
 
 function targetMatches(left: PipTarget | null, right: PipTarget): boolean {
+  return left !== null && sameTab(left, right);
+}
+
+function sameTab(
+  left: BrowserViewNativeTabKey,
+  right: BrowserViewNativeTabKey,
+): boolean {
   return (
-    left !== null &&
     left.hostId === right.hostId &&
     left.sessionId === right.sessionId &&
     left.tabId === right.tabId

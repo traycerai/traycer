@@ -30,6 +30,11 @@ import {
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { activationResultHandler } from "@/lib/notifications/notification-activation-result";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  cloudNotificationFeedId,
+  selectCloudLaneServing,
+  useCloudNotificationsStore,
+} from "@/stores/notifications/cloud-notifications-store";
 
 /**
  * Mounted consumer of `useNotificationEventsStore.notificationEvent` - the
@@ -66,6 +71,7 @@ export function NotificationFocusBridge(): null {
   const effectiveHostId = useEffectiveHostId();
   const { activate } = useNotificationActivation();
   const actions = useMergedNotificationsActions();
+  useOccurrenceReadDelivery(actions.markCloudEntryRead);
 
   const parsed = useMemo(
     () =>
@@ -178,7 +184,6 @@ export function NotificationFocusBridge(): null {
           rowHeld: candidateRow !== null,
           feed: envelope.feed,
           accountId: notificationEvent.userId ?? signedInUserId,
-          markCloudEntryRead: actions.markCloudEntryRead,
         }),
       }),
     });
@@ -211,19 +216,75 @@ function madeInAnotherAccount(
 
 /**
  * A push can be tapped before its row reaches this window. Its cloud entry id
- * still names the occurrence, so a successful activation acknowledges it by
- * id for the account the click was made in. `null` when the row is held (the
- * shared handler acknowledges it) or the click names no cloud entry.
+ * still names the occurrence, so a successful activation queues a read mark
+ * for it, owed to the account the click was made in, which
+ * `useOccurrenceReadDelivery` sends once the lane serves that account.
+ * Navigation never waits on it. `null` when the row is held (the shared
+ * handler acknowledges it), the click names no cloud entry, or no account is
+ * known to owe it to.
  */
 function unheldRowAcknowledgement(input: {
   readonly rowHeld: boolean;
   readonly feed: NotificationActivationEnvelopeFeed;
   readonly accountId: string | null;
-  readonly markCloudEntryRead: MergedNotificationsActions["markCloudEntryRead"];
 }): (() => void) | null {
-  const { feed } = input;
-  if (input.rowHeld || feed.source !== "cloud") return null;
-  return () => input.markCloudEntryRead(feed.id, input.accountId);
+  const { feed, accountId } = input;
+  if (input.rowHeld || feed.source !== "cloud" || accountId === null) {
+    return null;
+  }
+  return () =>
+    useCloudNotificationsStore
+      .getState()
+      .queueOccurrenceRead(feed.id, accountId);
+}
+
+/**
+ * Sends the queued occurrence read marks (`occurrenceReads`) while the cloud
+ * lane serves the account each is owed to, at most once per relay session; a
+ * reconnect sends it again. A mark settles when its row reads as read, and one
+ * owed to another account is dropped once a different account is served.
+ */
+function useOccurrenceReadDelivery(
+  markCloudEntryRead: MergedNotificationsActions["markCloudEntryRead"],
+): void {
+  const occurrenceReads = useCloudNotificationsStore(
+    (state) => state.occurrenceReads,
+  );
+  const rows = useCloudNotificationsStore((state) => state.rows);
+  const laneServing = useCloudNotificationsStore(selectCloudLaneServing);
+  const servedAccountId = useCloudNotificationsStore(
+    (state) => state.accountId,
+  );
+  const sessionEpoch = useCloudNotificationsStore(
+    (state) => state.sessionEpoch,
+  );
+  useEffect(() => {
+    if (!laneServing || servedAccountId === null) return;
+    const store = useCloudNotificationsStore.getState();
+    const settled: string[] = [];
+    for (const [entryId, read] of Object.entries(occurrenceReads)) {
+      if (read === undefined) continue;
+      const row = rows[cloudNotificationFeedId(entryId)];
+      if (
+        read.accountId !== servedAccountId ||
+        (row !== undefined && row.entry.readAt !== null)
+      ) {
+        settled.push(entryId);
+        continue;
+      }
+      if (read.sentInEpoch === sessionEpoch) continue;
+      store.recordOccurrenceReadSent(entryId, sessionEpoch);
+      markCloudEntryRead(entryId, read.accountId);
+    }
+    store.dropOccurrenceReads(settled);
+  }, [
+    occurrenceReads,
+    rows,
+    laneServing,
+    servedAccountId,
+    sessionEpoch,
+    markCloudEntryRead,
+  ]);
 }
 
 /**

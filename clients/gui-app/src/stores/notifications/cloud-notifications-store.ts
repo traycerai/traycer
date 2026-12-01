@@ -22,6 +22,11 @@ import {
   type HostReconnectEngine,
 } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 
+export interface CloudOccurrenceRead {
+  readonly accountId: string;
+  readonly sentInEpoch: number | null;
+}
+
 export type CloudNotificationsConnectionState =
   | "connecting"
   | "connected"
@@ -95,6 +100,21 @@ export interface CloudNotificationsState {
     Partial<Record<string, CloudEntityReadRetry>>
   >;
   readonly connectionState: CloudNotificationsConnectionState;
+  /**
+   * Read marks an activation owes entries it ran without holding (a push
+   * tapped before its row reached this window), by entry id. Each waits for
+   * the lane to serve the account the click was made in and goes only to that
+   * account; an entry for another account is dropped once a different one is
+   * served. Not cleared by `reset`: the stream opening for the click's own
+   * account resets the store first. `sentInEpoch` is the session it last went
+   * out in, so a reconnect sends it again until its row reads as read.
+   */
+  readonly occurrenceReads: Readonly<
+    Partial<Record<string, CloudOccurrenceRead>>
+  >;
+  queueOccurrenceRead(entryId: string, accountId: string): void;
+  recordOccurrenceReadSent(entryId: string, sessionEpoch: number): void;
+  dropOccurrenceReads(entryIds: ReadonlyArray<string>): void;
   applySnapshot(input: {
     readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV18>;
     readonly summary: HostNotificationsCloudFeedSummary;
@@ -316,6 +336,32 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
     accountId: null,
     entityReadSucceeded: new Set<string>(),
     entityReadRetries: {},
+    occurrenceReads: {},
+    queueOccurrenceRead: (entryId, accountId) =>
+      set((state) => ({
+        occurrenceReads: {
+          ...state.occurrenceReads,
+          [entryId]: { accountId, sentInEpoch: null },
+        },
+      })),
+    recordOccurrenceReadSent: (entryId, sessionEpoch) =>
+      set((state) => {
+        const read = state.occurrenceReads[entryId];
+        if (read === undefined) return state;
+        return {
+          occurrenceReads: {
+            ...state.occurrenceReads,
+            [entryId]: { ...read, sentInEpoch: sessionEpoch },
+          },
+        };
+      }),
+    dropOccurrenceReads: (entryIds) =>
+      set((state) => {
+        if (entryIds.length === 0) return state;
+        const occurrenceReads = { ...state.occurrenceReads };
+        for (const entryId of entryIds) delete occurrenceReads[entryId];
+        return { occurrenceReads };
+      }),
     applySnapshot: (input) => {
       const currentVersion = get().version;
       // Rejected frames must not escape through the return value: the caller
