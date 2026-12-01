@@ -12,8 +12,12 @@ import {
   type BodyBatchProof,
   snapshotContainsSnapshot,
 } from "./body-update-coverage";
+import type { AcknowledgedBodyCarry } from "./worker/named-body-obligations";
 import type { CapturedRendererBodyCut } from "./worker/renderer-body-cut";
-import { readMarkdownBodyProof } from "./worker/stage-artifact-body-replay";
+import {
+  readMarkdownBodyProof,
+  type MarkdownBodyProof,
+} from "./worker/stage-artifact-body-replay";
 
 export type ArtifactSeedCoverageVerdict =
   | "covered"
@@ -74,23 +78,85 @@ export type ArtifactSeedRequirement = NonNullable<
     | undefined;
 };
 
-export function seedMatchesAuthoredCarry(
-  artifactId: string,
-  source: CapturedRendererBodyCut,
-  seed: { readonly update: Uint8Array },
+function decodeMarkdownAuthority(
+  bodyName: string,
+  update: Uint8Array,
+): MarkdownBodyProof | null {
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, update);
+    return readMarkdownBodyProof(doc, bodyName);
+  } catch {
+    return null;
+  } finally {
+    doc.destroy();
+  }
+}
+
+export interface AcknowledgedArchiveProof {
+  readonly seedSnapshot: Uint8Array;
+  /** Each captured archive cut is identified; true means the seed covers it. */
+  readonly cuts: ReadonlyMap<string, boolean>;
+}
+
+function followsArchive(
+  first: AcknowledgedBodyCarry,
+  entry: AcknowledgedBodyCarry,
+  previous: { proof: MarkdownBodyProof; sequence: number } | null,
+  base: MarkdownBodyProof,
 ): boolean {
-  return [source.baseUpdate, source.localUpdate].some((coveredUpdate) =>
-    seedCoversOutgoingBody(
-      {
-        artifactId,
-        sourceDocGuid: source.sourceDocGuid,
-        receipt: null,
-        coveredUpdate,
-      },
-      undefined,
-      seed.update,
-    ),
+  if (
+    entry.binding !== first.binding ||
+    entry.source.sourceDocGuid !== first.source.sourceDocGuid
+  )
+    return false;
+  return (
+    previous === null ||
+    (previous.sequence < entry.source.includedLocalSequence &&
+      snapshotContainsSnapshot(base.snapshot, previous.proof.snapshot))
   );
+}
+
+export function proveAcknowledgedArchive(
+  artifactId: string,
+  archive: readonly AcknowledgedBodyCarry[],
+  seed: Uint8Array,
+): AcknowledgedArchiveProof | null {
+  const bodyName = artifactBodyFragmentName(artifactId);
+  const destination = decodeMarkdownAuthority(bodyName, seed);
+  const first = archive.at(0);
+  if (destination === null || first === undefined) return null;
+
+  const independent = new Map<string, boolean>();
+  let allMatchIndependently = true;
+  let matchesChain = true;
+  let coveredThrough = -1;
+  let latestRequiredBoundary = 0;
+  let previous: { proof: MarkdownBodyProof; sequence: number } | null = null;
+  for (const [index, entry] of archive.entries()) {
+    const { source } = entry;
+    const base = decodeMarkdownAuthority(bodyName, source.baseUpdate);
+    const local = decodeMarkdownAuthority(bodyName, source.localUpdate);
+    if (base === null || local === null) return null;
+    const matchesBase = destination.body.eq(base.body);
+    const matchesLocal = destination.body.eq(local.body);
+    if (matchesBase || matchesLocal) independent.set(entry.cutId, matchesLocal);
+    else allMatchIndependently = false;
+    if (!followsArchive(first, entry, previous, base)) matchesChain = false;
+    if (previous !== null && !previous.proof.body.eq(base.body))
+      latestRequiredBoundary = index;
+    if (matchesBase) coveredThrough = index;
+    if (matchesLocal) coveredThrough = index + 1;
+    previous = { proof: local, sequence: source.includedLocalSequence };
+  }
+  const seedSnapshot = Y.encodeSnapshot(destination.snapshot);
+  if (matchesChain && coveredThrough >= latestRequiredBoundary) {
+    const cuts = new Map(
+      archive.map(({ cutId }, index) => [cutId, index < coveredThrough]),
+    );
+    return { seedSnapshot, cuts };
+  }
+  return allMatchIndependently ? { seedSnapshot, cuts: independent } : null;
 }
 
 function extendSnapshotClocks(

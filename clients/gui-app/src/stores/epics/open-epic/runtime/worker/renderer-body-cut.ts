@@ -103,6 +103,7 @@ type WorkerCarryBody = ArtifactBodyCarryManifest["bodies"][number];
 type CapturedCarryBody = WorkerCarryBody & {
   readonly rendererCuts?: readonly RendererBodyCutRef[];
   readonly equivalentRendererCut?: RendererBodyCutRef;
+  readonly acknowledged?: true;
 };
 
 export interface AuthoredBodyCarry {

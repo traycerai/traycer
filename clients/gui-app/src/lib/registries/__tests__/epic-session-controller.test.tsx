@@ -1969,6 +1969,160 @@ interface PoolCarrySuccessorRig {
   readonly firstLane: CapturedPoolBodyLane;
 }
 
+async function acknowledgeEditAfterReattach({
+  rig,
+  sourceWorker,
+  acknowledged,
+  epoch,
+  guid,
+  previousAttachment,
+  edit,
+}: {
+  readonly rig: DirtyComputerBodyRig;
+  readonly sourceWorker: InProcessEpicRuntimeWorker;
+  readonly acknowledged: Y.Doc;
+  readonly epoch: string;
+  readonly guid: string;
+  readonly previousAttachment: string;
+  readonly edit: string;
+}): Promise<void> {
+  const sourceSession = rig.spy.sessions[0];
+  assertTestFixture(sourceSession, "expected source body lanes");
+  reportBodyMoved(rig.sourceLane, epoch);
+  await waitFor(() => expect(sourceSession.bodyLanes).toHaveLength(2));
+  const renewed = sourceSession.bodyLanes[1];
+  assertTestFixture(renewed, "expected exact reattached source lane");
+  deliverArtifactDoc(renewed, epoch, guid, acknowledged);
+  await act(async () => {
+    await sourceWorker.flush();
+  });
+  await waitFor(() => {
+    const resumed = rig.sourceHandle.getBodyTarget?.(rig.artifactId);
+    assertTestFixture(resumed, "expected a usable reattached source");
+    expect(resumed.attachment).not.toBe(previousAttachment);
+  });
+  const resumed = rig.sourceHandle.store
+    .getState()
+    .getArtifactFragment(rig.artifactId);
+  assertTestFixture(resumed, "expected the reattached editor");
+  appendArtifactParagraph(resumed, edit);
+  await act(async () => {
+    await sourceWorker.flush();
+  });
+  await waitFor(() => expect(renewed.updates).toHaveLength(1));
+  const secondWrite = renewed.updates[0];
+  assertTestFixture(secondWrite, "expected the second authored update");
+  Y.applyUpdate(acknowledged, secondWrite.update);
+  deliverArtifactDocAck(
+    renewed,
+    epoch,
+    guid,
+    encodeDocStateVectorBase64(acknowledged),
+  );
+  await act(async () => {
+    await sourceWorker.flush();
+  });
+  await waitFor(() =>
+    expect(rig.sourceHandle.readOwedBodyCuts?.(rig.artifactId)).toHaveLength(0),
+  );
+  expect(
+    rig.sourceHandle.readAcknowledgedBodyCarry?.(rig.artifactId),
+  ).toHaveLength(2);
+}
+
+async function recoverArchiveWithSameGenerationUpdate(
+  rig: DirtyComputerBodyRig,
+  successor: PoolCarrySuccessorRig,
+  poolBase: Y.Doc,
+  { epoch, guid }: { readonly epoch: string; readonly guid: string },
+): Promise<void> {
+  const poolBody = poolBase.getXmlFragment(
+    artifactBodyFragmentName(rig.artifactId),
+  );
+  await act(async () => {
+    await successor.worker.flush();
+  });
+  expect(successor.firstLane.updates).toHaveLength(0);
+  expectCurrentTakeoverOwner(rig);
+  const generation =
+    successor.handle.store.getState().artifactRooms
+      .bodyGenerationByArtifactId?.[rig.artifactId];
+  assertTestFixture(generation, "expected the first pool body generation");
+  const vector = Y.encodeStateVector(poolBase);
+  poolBody.delete(0, poolBody.length);
+  appendArtifactParagraph(poolBody, "published words");
+  deliverArtifactDocUpdate(
+    successor.firstLane,
+    epoch,
+    guid,
+    Y.encodeStateAsUpdate(poolBase, vector),
+  );
+  await act(async () => {
+    await successor.worker.flush();
+  });
+  expect(
+    successor.handle.store.getState().artifactRooms
+      .bodyGenerationByArtifactId?.[rig.artifactId],
+  ).toBe(generation);
+}
+
+async function seedAcknowledgedCarrySuccessor({
+  rig,
+  successor,
+  shape,
+  epoch,
+  guid,
+  sourceGuid,
+  sourceClientId,
+  comparable,
+  firstEdit,
+  secondEdit,
+}: {
+  readonly rig: DirtyComputerBodyRig;
+  readonly successor: PoolCarrySuccessorRig;
+  readonly shape: string;
+  readonly epoch: string;
+  readonly guid: string;
+  readonly sourceGuid: string;
+  readonly sourceClientId: number;
+  readonly comparable: boolean;
+  readonly firstEdit: string;
+  readonly secondEdit: string;
+}): Promise<Y.Doc> {
+  const poolBase = paragraphBodyDoc(
+    rig.artifactId,
+    shape === "same-generation"
+      ? "different authority body"
+      : "published words",
+    comparable ? sourceClientId : 884,
+  );
+  onTestFinished(() => poolBase.destroy());
+  const poolBody = poolBase.getXmlFragment(
+    artifactBodyFragmentName(rig.artifactId),
+  );
+  if (shape === "prefix" || shape === "terminal") {
+    appendArtifactParagraph(poolBody, firstEdit);
+  }
+  if (shape === "terminal") appendArtifactParagraph(poolBody, secondEdit);
+
+  expect(guid).not.toBe(sourceGuid);
+  if (comparable) {
+    deliverArtifactDocWithCoverage(successor.firstLane, epoch, {
+      docGuid: guid,
+      doc: poolBase,
+      seedCoverage: snapshotCoverage(sourceGuid, poolBase),
+    });
+  } else {
+    deliverArtifactDoc(successor.firstLane, epoch, guid, poolBase);
+  }
+  if (shape === "same-generation")
+    await recoverArchiveWithSameGenerationUpdate(rig, successor, poolBase, {
+      epoch: epoch,
+      guid: guid,
+    });
+  return poolBase;
+}
+
 interface PoolCarrySuccessorTaskRig {
   readonly session: CapturedPoolTaskSession;
   readonly handle: OpenEpicStoreHandle;
@@ -9258,12 +9412,15 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
   });
 
   it.each([
-    { mounted: true, comparable: true },
-    { mounted: true, comparable: false },
-    { mounted: false, comparable: false },
+    { mounted: true, comparable: true, shape: "one" },
+    { mounted: true, comparable: false, shape: "one" },
+    { mounted: false, comparable: false, shape: "same-generation" },
+    { mounted: false, comparable: false, shape: "before-chain" },
+    { mounted: false, comparable: false, shape: "prefix" },
+    { mounted: false, comparable: false, shape: "terminal" },
   ])(
-    "replays a source-ACKed renderer edit from the original pool base seed (mounted: $mounted, comparable receipt: $comparable)",
-    async ({ mounted, comparable }) => {
+    "replays a source-ACKed renderer edit from the original pool base seed (mounted: $mounted, comparable receipt: $comparable, $shape)",
+    async ({ mounted, comparable, shape }) => {
       const ARTIFACT_ID = "spec-source-acked-cut-pool-base";
       const SOURCE_GUID = "source-acked-cut-source-guid";
       const SOURCE_EPOCH = "source-acked-cut-source-epoch";
@@ -9271,6 +9428,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const POOL_GUID = "source-acked-cut-pool-guid";
       const SOURCE_CLIENT_ID = 883;
       const W1 = "source-acked W1";
+      const W2 = "source-acked W2";
+      const twoEdits = ["before-chain", "prefix", "terminal"].includes(shape);
       const rig = await openDirtyComputerBodyRig({
         epicId: "epic-source-acked-cut-pool-base",
         tabId: "tab-source-acked-cut-pool-base",
@@ -9355,6 +9514,20 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       );
       expect(rig.sourceHandle.getBodyWriteBinding?.()).toBe(sourceBinding);
 
+      const acknowledged = new Y.Doc();
+      Y.applyUpdate(acknowledged, Y.encodeStateAsUpdate(sourceAuthority));
+      onTestFinished(() => acknowledged.destroy());
+      if (twoEdits)
+        await acknowledgeEditAfterReattach({
+          rig,
+          sourceWorker,
+          acknowledged,
+          epoch: SOURCE_EPOCH,
+          guid: SOURCE_GUID,
+          previousAttachment: sourceTarget.attachment,
+          edit: W2,
+        });
+
       if (!mounted) rig.releaseSourceBody?.();
       const successor = await openPoolCarrySuccessor(rig, POOL_EPOCH);
       expect(rig.sourceLane.closed).toBe(true);
@@ -9372,54 +9545,22 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expectCurrentTakeoverOwner(rig);
       expect(rig.sourceHandle.getBodyWriteBinding?.()).toBe(sourceBinding);
 
-      if (!mounted) {
-        const divergent = paragraphBodyDoc(
-          ARTIFACT_ID,
-          "different authority body",
-          885,
-        );
-        onTestFinished(() => divergent.destroy());
-        deliverArtifactDoc(
-          successor.firstLane,
-          POOL_EPOCH,
-          "source-acked-cut-divergent-guid",
-          divergent,
-        );
-        await act(async () => {
-          await successor.worker.flush();
-        });
-        expect(successor.firstLane.updates).toHaveLength(0);
-        expectCurrentTakeoverOwner(rig);
-        expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
-          rig.sourceHandle,
-        );
-      }
-
-      // P0 is missing the already acknowledged W1. No new edit is made after
-      // takeover. Without a receipt, the pool also has different Yjs identities.
-      const poolBase = paragraphBodyDoc(
-        ARTIFACT_ID,
-        "published words",
-        comparable ? SOURCE_CLIENT_ID : 884,
+      const poolBase = await seedAcknowledgedCarrySuccessor({
+        rig,
+        successor,
+        shape,
+        epoch: POOL_EPOCH,
+        guid: POOL_GUID,
+        sourceGuid: SOURCE_GUID,
+        sourceClientId: SOURCE_CLIENT_ID,
+        comparable,
+        firstEdit: W1,
+        secondEdit: W2,
+      });
+      const poolBody = poolBase.getXmlFragment(
+        artifactBodyFragmentName(ARTIFACT_ID),
       );
-      onTestFinished(() => poolBase.destroy());
       const poolBaseBytes = Y.encodeStateAsUpdate(poolBase);
-      const poolCoverage = snapshotCoverage(SOURCE_GUID, poolBase);
-      expect(POOL_GUID).not.toBe(SOURCE_GUID);
-      if (comparable) {
-        deliverArtifactDocWithCoverage(successor.firstLane, POOL_EPOCH, {
-          docGuid: POOL_GUID,
-          doc: poolBase,
-          seedCoverage: poolCoverage,
-        });
-      } else {
-        deliverArtifactDoc(
-          successor.firstLane,
-          POOL_EPOCH,
-          POOL_GUID,
-          poolBase,
-        );
-      }
       await act(async () => {
         await successor.worker.flush();
       });
@@ -9430,6 +9571,20 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
             .getArtifactBodyAvailability(ARTIFACT_ID),
         ).toBe("ready"),
       );
+
+      if (shape === "terminal") {
+        await waitFor(() => {
+          expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
+          expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+        });
+        expect(successor.firstLane.updates).toHaveLength(0);
+        expect(artifactParagraphTexts(poolBody)).toEqual([
+          "published words",
+          W1,
+          W2,
+        ]);
+        return;
+      }
 
       await waitFor(() => {
         expect(
@@ -9451,7 +9606,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const poolParagraphs = artifactParagraphTexts(
         reconstructedPool.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)),
       );
-      expect(poolParagraphs).toEqual(["published words", W1]);
+      expect(poolParagraphs).toEqual(
+        twoEdits ? ["published words", W1, W2] : ["published words", W1],
+      );
       expect(poolParagraphs.filter((text) => text === W1)).toHaveLength(1);
       expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
         rig.sourceHandle,

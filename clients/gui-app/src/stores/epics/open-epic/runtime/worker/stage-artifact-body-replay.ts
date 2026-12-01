@@ -493,7 +493,15 @@ function readReplayBody(doc: Y.Doc, bodyName: string) {
 
 // This proof is deliberately limited to pure Markdown. Any canvas or other
 // root may carry work outside the body fragment and uses ordinary staging.
-export function readMarkdownBodyProof(doc: Y.Doc, bodyName: string) {
+export interface MarkdownBodyProof {
+  readonly body: ProseMirrorNode;
+  readonly snapshot: Y.Snapshot;
+}
+
+export function readMarkdownBodyProof(
+  doc: Y.Doc,
+  bodyName: string,
+): MarkdownBodyProof | null {
   if (
     !hasCompleteHistory(doc) ||
     doc.share.size !== 1 ||

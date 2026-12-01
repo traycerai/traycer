@@ -2248,7 +2248,9 @@ export class OpenEpicSessionRegistry {
       if (
         successor?.userId !== userId ||
         this.isBodyProgressFenced(epicId) ||
-        !this.bodyCarrySources(epicId).includes(source)
+        !this.retained
+          .get(epicId)
+          ?.some((item) => item.handle === source && item.keepsBodyCarrySource)
       )
         return;
       const room = this.ensureBodyProgress(epicId, artifactId, userId);

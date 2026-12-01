@@ -123,6 +123,9 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
         artifactId,
         source: capture.source,
         authored: authoredBodyCarry(capture, origin, pin, position),
+        ...(capture.acknowledged === true && capture.cutId !== undefined
+          ? { acknowledged: { origin, cutId: capture.cutId } }
+          : {}),
         covered: () => {
           if (!pin.isBindingCurrent()) return;
           markBodyCarryCovered(origin, pin.binding, capture);

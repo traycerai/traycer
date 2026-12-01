@@ -396,9 +396,6 @@ export function createEpicRoomsReplica(
     }
     const watch = held ?? { latest: null, resolve: null };
     takeoverSeeds.set(artifactId, watch);
-    if (watch.latest !== null && watch.latest.generation !== cursor) {
-      return Promise.resolve(watch.latest);
-    }
     const proof = authorityProofByRoom.get(artifactId);
     if (
       proof !== undefined &&
@@ -422,6 +419,9 @@ export function createEpicRoomsReplica(
         watch.resolve = null;
         return Promise.resolve(seed);
       }
+    }
+    if (watch.latest !== null && watch.latest.generation !== cursor) {
+      return Promise.resolve(watch.latest);
     }
     watch.resolve?.(null);
     return new Promise((resolve) => {
