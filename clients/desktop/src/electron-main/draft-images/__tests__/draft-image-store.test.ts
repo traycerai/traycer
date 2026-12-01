@@ -14,6 +14,29 @@ import {
   type DraftImageRootPoll,
 } from "../draft-image-store";
 
+/** The store's folder listings and renames, which a test can hold. */
+const storeFs = vi.hoisted(() => ({
+  holdReaddir: null as ((path: string) => Promise<void> | null) | null,
+  holdRename: null as ((from: string) => Promise<void> | null) | null,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    readdir: async (...args: Parameters<typeof actual.readdir>) => {
+      const held = storeFs.holdReaddir?.(String(args[0])) ?? null;
+      if (held !== null) await held;
+      return actual.readdir(...args);
+    },
+    rename: async (from: string, to: string) => {
+      const held = storeFs.holdRename?.(String(from)) ?? null;
+      if (held !== null) await held;
+      return actual.rename(from, to);
+    },
+  };
+});
+
 const logger = { info: vi.fn(), warn: vi.fn() };
 
 function image(text: string): { hash: string; bytes: Uint8Array } {
@@ -82,6 +105,8 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "draft-images-"));
   directory = join(root, "desktop-state", "draft-images");
   ledger = new StillLedger();
+  storeFs.holdReaddir = null;
+  storeFs.holdRename = null;
 });
 
 afterEach(async () => {
@@ -206,6 +231,126 @@ describe("DraftImageStore", () => {
     expect((await readdir(directory)).sort()).toEqual(
       ["cleared.json", orphan.hash].sort(),
     );
+  });
+
+  it("keeps an image a read reaches during a pass's rename, though a second pass was asked for while the first listed", async () => {
+    const orphan = image("orphan");
+    const store = await openStore(noRoots);
+    await store.put(orphan.hash, orphan.bytes, 0);
+    const listings: Array<() => void> = [];
+    storeFs.holdReaddir = (path) => {
+      if (path !== directory) return null;
+      const listed = Promise.withResolvers<void>();
+      listings.push(() => listed.resolve());
+      return listed.promise;
+    };
+    const renaming = Promise.withResolvers<void>();
+    const renamed = Promise.withResolvers<void>();
+    storeFs.holdRename = (from) => {
+      if (from !== join(directory, orphan.hash)) return null;
+      renaming.resolve();
+      return renamed.promise;
+    };
+    const secondPoll = Promise.withResolvers<DraftImagePollAnswer | null>();
+
+    const first = store.collect(rootsNothing);
+    const second = store.collect(() => secondPoll.promise);
+    storeFs.holdReaddir = null;
+    for (const list of listings.splice(0)) list();
+    await renaming.promise;
+    const read = await store.get(orphan.hash);
+    renamed.resolve();
+    secondPoll.resolve(answered([]));
+
+    expect(await first).toEqual({ kind: "collected", hashes: [] });
+    expect(await second).toEqual({ kind: "held", reason: "busy" });
+    expect(read.bytes).toEqual(Buffer.from(orphan.bytes));
+    expect((await readdir(directory)).sort()).toEqual(
+      ["cleared.json", orphan.hash].sort(),
+    );
+  });
+
+  it("keeps an image read while a pass is still listing", async () => {
+    const orphan = image("orphan");
+    const store = await openStore(noRoots);
+    await store.put(orphan.hash, orphan.bytes, 0);
+    const listed = Promise.withResolvers<void>();
+    storeFs.holdReaddir = (path) =>
+      path === directory ? listed.promise : null;
+
+    const pass = store.collect(rootsNothing);
+    const read = await store.get(orphan.hash);
+    storeFs.holdReaddir = null;
+    listed.resolve();
+
+    expect(await pass).toEqual({ kind: "collected", hashes: [] });
+    expect(read.bytes).toEqual(Buffer.from(orphan.bytes));
+    expect(await readdir(directory)).toContain(orphan.hash);
+  });
+
+  it("keeps an image a read asked for in the turn a pass began", async () => {
+    const orphan = image("orphan");
+    const store = await openStore(noRoots);
+    await store.put(orphan.hash, orphan.bytes, 0);
+
+    const read = store.get(orphan.hash);
+    const pass = store.collect(rootsNothing);
+
+    expect((await read).bytes).toEqual(Buffer.from(orphan.bytes));
+    expect(await pass).toEqual({ kind: "collected", hashes: [] });
+    expect(await readdir(directory)).toContain(orphan.hash);
+  });
+
+  it("keeps an image a put acknowledged in its turn, though it was asked for before the pass began", async () => {
+    const orphan = image("orphan");
+    const other = image("written first");
+    const store = await openStore(noRoots);
+    await store.put(orphan.hash, orphan.bytes, 0);
+    const writing = Promise.withResolvers<void>();
+    const written = Promise.withResolvers<void>();
+    storeFs.holdRename = (from) => {
+      if (!from.startsWith(join(directory, `${other.hash}.`))) return null;
+      writing.resolve();
+      return written.promise;
+    };
+    const first = store.put(other.hash, other.bytes, 0);
+    await writing.promise;
+
+    // Waits for its turn behind the write in progress.
+    const again = store.put(orphan.hash, orphan.bytes, 0);
+    const pass = store.collect(rootsNothing);
+    written.resolve();
+
+    expect(await first).toEqual({ kind: "stored" });
+    expect(await again).toEqual({ kind: "stored" });
+    expect(await pass).toEqual({ kind: "collected", hashes: [] });
+    expect(await readdir(directory)).toContain(orphan.hash);
+  });
+
+  it("lets the next pass run after one that listed nothing, failed to list, or heard from no window", async () => {
+    const orphan = image("orphan");
+    const store = await openStore(noRoots);
+    await store.clearCompleted();
+    expect(await store.collect(rootsNothing)).toEqual({
+      kind: "collected",
+      hashes: [],
+    });
+    await store.put(orphan.hash, orphan.bytes, 0);
+    storeFs.holdReaddir = (path) =>
+      path === directory
+        ? Promise.reject(Object.assign(new Error("i/o error"), { code: "EIO" }))
+        : null;
+    await expect(store.collect(rootsNothing)).rejects.toThrow("i/o error");
+    storeFs.holdReaddir = null;
+    expect(await store.collect(() => Promise.resolve(null))).toEqual({
+      kind: "held",
+      reason: "poll incomplete",
+    });
+
+    expect(await store.collect(rootsNothing)).toEqual({
+      kind: "collected",
+      hashes: [orphan.hash],
+    });
   });
 
   it("stops deciding once a document it did not ask appears", async () => {
