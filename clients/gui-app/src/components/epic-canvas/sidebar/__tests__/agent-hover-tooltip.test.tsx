@@ -193,12 +193,10 @@ vi.mock("@/hooks/use-epic-store", () => ({
   useMaybeEpicStore: (
     selector: (state: {
       readonly chats: { readonly byId: Record<string, HoverEpicChat> };
-      readonly tuiAgents: { readonly byId: Record<string, HoverEpicChat> };
     }) => unknown,
   ) =>
     selector({
       chats: { byId: h.chats },
-      tuiAgents: { byId: {} },
     }),
 }));
 const authStoreMock = vi.hoisted(() => {

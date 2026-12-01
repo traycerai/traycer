@@ -38,7 +38,6 @@ function snapshot(
     selection: { from: 1, to: 9 },
     lastTouchedAt: 1_700_000_000_000,
     settings: SETTINGS,
-    composerMode: "chat",
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     closed: true,
     returnedSandbox: null,
@@ -94,7 +93,6 @@ describe("landing draft store: installLandingDraft", () => {
     // and must not be re-stamped with `Date.now()`.
     expect(draft.lastTouchedAt).toBe(1_700_000_000_000);
     expect(draft.settings).toEqual(SETTINGS);
-    expect(draft.composerMode).toBe("chat");
     expect(draft.closed).toBe(true);
     // Dirty and unadopted: the mirror adopts and publishes it on the next
     // sweep, exactly as a fork does.

@@ -116,7 +116,7 @@ export interface OfficeAppearance {
   readonly hairStyle: 0 | 1 | 2 | 3;
   readonly shirt: string;
   readonly pants: string;
-  /** Brand tint: the harness color for a terminal agent, the app accent for a chat. */
+  /** Brand tint: the harness color, or the app accent for an agent with none. */
   readonly accent: string;
 }
 

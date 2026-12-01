@@ -69,15 +69,6 @@ vi.mock("@/hooks/providers/use-providers-set-api-key-mutation", () => ({
 vi.mock("@/hooks/providers/use-providers-clear-api-key-mutation", () => ({
   useProvidersClearApiKey: () => ({ mutate: vi.fn(), isPending: false }),
 }));
-vi.mock(
-  "@/hooks/providers/use-providers-set-terminal-agent-args-mutation",
-  () => ({
-    useProvidersSetTerminalAgentArgs: () => ({
-      mutate: vi.fn(),
-      isPending: false,
-    }),
-  }),
-);
 vi.mock("@/hooks/providers/use-providers-set-env-override-mutation", () => ({
   useProvidersSetEnvOverride: () => ({ mutate: vi.fn(), isPending: false }),
 }));

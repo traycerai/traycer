@@ -24,24 +24,12 @@ import {
  *        id, title, parentId, createdAt, updatedAt, userId, ...
  *     }>>,  // messages/blocks live in flat YKeyValue collections; the GUI
  *           // never reads them from the doc (chat.subscribe streams Message[])
- *     tuiAgents: Y.Map<string, Y.Map<{
- *        id, title, parentId, createdAt, updatedAt, userId,
- *        hostId, harnessId, harnessSessionId, workspaceFolders, workspaceMode,
- *     }>>,
  *   }
  */
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import type { ChatRecordOrigin } from "@traycer/protocol/host/epic/chat-records";
-import type { TuiAgentRecordSummaryV13 } from "@traycer/protocol/host/epic/tui-agent-records";
-import type {
-  AgentMode,
-  ChatRunSettings,
-  TuiHarnessId,
-} from "@traycer/protocol/persistence/epic/schemas";
-import {
-  agentModeSchema,
-  chatRunSettingsSchema,
-} from "@traycer/protocol/persistence/epic/schemas";
+import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/schemas";
+import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/schemas";
 import {
   projectVisibleRoleClaims,
   roleClaimSchema,
@@ -56,7 +44,6 @@ import {
   applyPendingOverlayToArtifacts,
   applyPendingOverlayToChats,
   applyPendingOverlayToEpicHeader,
-  applyPendingOverlayToTuiAgents,
   collectDeadPendingMutationOutcomes,
 } from "./pending-metadata-overlay";
 import type {
@@ -71,17 +58,14 @@ import type {
   EpicHeader,
   EpicProjectedSlices,
   EpicTreeNodeType,
-  TerminalAgentsSlice,
   TreeNode,
   TreeSlice,
-  TuiAgentProjection,
 } from "./types";
 import {
   EMPTY_AGENT_ROLES_SLICE,
   EMPTY_ARRAY,
   EMPTY_CHATS_SLICE,
   EMPTY_PROJECTED_SLICES,
-  EMPTY_TERMINAL_AGENTS_SLICE,
 } from "./types";
 import { displayTitle } from "@/lib/display-title";
 import { DEFAULT_SORT_MODE, makeNodeComparator } from "@/lib/epic-sort";
@@ -119,24 +103,9 @@ export function getChatsMap(doc: Y.Doc): Y.Map<unknown> | null {
   return value instanceof Y.Map ? (value as Y.Map<unknown>) : null;
 }
 
-export function getTerminalAgentsMap(doc: Y.Doc): Y.Map<unknown> | null {
-  const value = getEpicMap(doc).get("tuiAgents");
-  return value instanceof Y.Map ? (value as Y.Map<unknown>) : null;
-}
-
 export function getRoleClaimsMap(doc: Y.Doc): Y.Map<unknown> | null {
   const value = getEpicMap(doc).get("roleClaims");
   return value instanceof Y.Map ? (value as Y.Map<unknown>) : null;
-}
-
-export function getTerminalAgentEntry(
-  doc: Y.Doc,
-  id: string,
-): Y.Map<unknown> | null {
-  const map = getTerminalAgentsMap(doc);
-  if (map === null) return null;
-  const entry = map.get(id);
-  return entry instanceof Y.Map ? (entry as Y.Map<unknown>) : null;
 }
 
 export function getArtifactEntry(
@@ -207,52 +176,6 @@ export function readArtifactKind(map: Y.Map<unknown>): EpicArtifactKind | null {
     return value;
   }
   return null;
-}
-
-function readHarnessType(map: Y.Map<unknown>): TuiHarnessId | null {
-  const value = map.get("harnessId");
-  if (value === "claude" || value === "codex" || value === "opencode") {
-    return value;
-  }
-  return null;
-}
-
-function readWorkspaceFolders(map: Y.Map<unknown>): readonly string[] {
-  const value = map.get("workspaceFolders");
-  if (value instanceof Y.Array) {
-    return (value as Y.Array<unknown>).toArray().filter(isString);
-  }
-  if (Array.isArray(value)) {
-    return value.filter(isString);
-  }
-  return EMPTY_ARRAY;
-}
-
-function readWorkspaceMode(
-  map: Y.Map<unknown>,
-): "inherit" | "folderless" | undefined {
-  const value = map.get("workspaceMode");
-  return value === "inherit" || value === "folderless" ? value : undefined;
-}
-
-function readTerminalShellArgs(map: Y.Map<unknown>): readonly string[] | null {
-  const value = map.get("terminalShellArgs");
-  if (value instanceof Y.Array) {
-    return (value as Y.Array<unknown>).toArray().filter(isString);
-  }
-  if (Array.isArray(value)) {
-    return value.filter(isString);
-  }
-  return null;
-}
-
-function readAgentMode(map: Y.Map<unknown>): AgentMode | null {
-  const parsed = agentModeSchema.safeParse(map.get("agentMode"));
-  return parsed.success ? parsed.data : null;
-}
-
-function isString(value: unknown): value is string {
-  return typeof value === "string";
 }
 
 // ─── Per-entry projectors ─────────────────────────────────────────────────
@@ -404,69 +327,6 @@ function coerceChatRunSettings(raw: unknown): ChatRunSettings | null {
   return parsed.success ? parsed.data : null;
 }
 
-export function projectTerminalAgent(
-  id: string,
-  entry: Y.Map<unknown>,
-): TuiAgentProjection | null {
-  const harnessId = readHarnessType(entry);
-  if (harnessId === null) return null;
-  const hostId = entry.get("hostId");
-  if (typeof hostId !== "string") return null;
-  const harnessSessionId = entry.get("harnessSessionId");
-  // Claude/OpenCode require a non-null harness session id (allocated
-  // synchronously). Codex tolerates null until `thread/started` back-fills.
-  if (typeof harnessSessionId !== "string" && harnessId !== "codex") {
-    return null;
-  }
-  const model = entry.get("model");
-  const reasoningEffort = entry.get("reasoningEffort");
-  // Raw durable per-agent override. Preserve strings verbatim - including
-  // `""` (explicit "no extra args"). Absent/legacy/non-string values project
-  // as `null` ("resolve provider Settings default"). Distinct from the
-  // computed `terminalShellArgs`.
-  const terminalAgentArgs = entry.get("terminalAgentArgs");
-  const terminalShellCommand = entry.get("terminalShellCommand");
-  const agentMode = readAgentMode(entry);
-  if (agentMode === null) return null;
-  const profileId = entry.get("profileId");
-  return {
-    id,
-    // This IS the doc arm - every entry it reads is by definition still
-    // pointing at the Y.Doc.
-    docResident: true,
-    origin: "doc",
-    harnessId,
-    title: readMaybeString(entry, "title"),
-    parentId: readMaybeNullableString(entry, "parentId"),
-    createdAt: readMaybeNumber(entry, "createdAt"),
-    updatedAt: readMaybeNumber(entry, "updatedAt"),
-    userId: readMaybeNullableString(entry, "userId"),
-    hostId,
-    workspaceFolders: readWorkspaceFolders(entry),
-    workspaceMode: readWorkspaceMode(entry),
-    model: typeof model === "string" ? model : null,
-    reasoningEffort:
-      typeof reasoningEffort === "string" ? reasoningEffort : null,
-    agentMode,
-    archivedAt: readMaybeNullableNumber(entry, "archivedAt"),
-    profileId: typeof profileId === "string" ? profileId : null,
-    harnessSessionId:
-      typeof harnessSessionId === "string" ? harnessSessionId : null,
-    terminalAgentArgs:
-      typeof terminalAgentArgs === "string" ? terminalAgentArgs : null,
-    terminalShellCommand:
-      typeof terminalShellCommand === "string" ? terminalShellCommand : null,
-    terminalShellArgs: readTerminalShellArgs(entry),
-    // The session facet is a REGISTRY fact, stamped by the binding host on its
-    // own row. The doc map never carried it and never will - a host that
-    // stamps it is a host that stopped maintaining this map - so `null` here
-    // is the truthful "this plane cannot know", which is exactly what the
-    // field's `null` means everywhere else.
-    sessionState: null,
-    lastExit: null,
-  };
-}
-
 /**
  * Stable per-row id for the messages slice. Decoupled from the raw
  * `messageId` so user + assistant rows share one keyspace and React keys
@@ -588,61 +448,6 @@ function chatRunSettingsEq(
   return Object.values(fieldsEqual).every((equal) => equal);
 }
 
-export function terminalAgentProjectionsEq(
-  a: TuiAgentProjection,
-  b: TuiAgentProjection,
-): boolean {
-  const scalarFieldsEqual = [
-    a.id === b.id,
-    // Adoption flips this with nothing else necessarily changing (the sweep
-    // imports a frozen entry verbatim), so omitting it here would freeze the
-    // stale routing decision behind the change gate.
-    a.docResident === b.docResident,
-    // A row can move between planes without any other field changing - an
-    // agent this device only replicated and has since adopted reads
-    // identically apart from its origin - so omitting it here would freeze
-    // every origin-gated affordance on the stale answer.
-    a.origin === b.origin,
-    a.harnessId === b.harnessId,
-    a.title === b.title,
-    a.parentId === b.parentId,
-    a.createdAt === b.createdAt,
-    a.updatedAt === b.updatedAt,
-    a.userId === b.userId,
-    a.hostId === b.hostId,
-    a.workspaceMode === b.workspaceMode,
-    a.profileId === b.profileId,
-    a.harnessSessionId === b.harnessSessionId,
-    a.terminalAgentArgs === b.terminalAgentArgs,
-    a.terminalShellCommand === b.terminalShellCommand,
-    a.model === b.model,
-    a.reasoningEffort === b.reasoningEffort,
-    a.agentMode === b.agentMode,
-    a.archivedAt === b.archivedAt,
-    // The session facet moves with NOTHING else: a spawn or a reap stamps
-    // these two and leaves every field above untouched, so omitting them here
-    // would freeze the sidebar badge and the tile's asleep state on whatever
-    // the first answer of the session said - which is the absent-versus-asleep
-    // misreading this facet exists to fix, reproduced behind the change gate.
-    a.sessionState === b.sessionState,
-    a.lastExit === b.lastExit,
-  ].every((fieldEqual) => fieldEqual);
-
-  // Nullability first: `?? []` on both sides would call `null` and `[]`
-  // equal, and any identity-preserving consumer (the incremental reconcile,
-  // the full-projection stabilizer) would then splice a stale `null` row back
-  // over a real `null → []` transition.
-  const shellArgsEqual =
-    a.terminalShellArgs === null || b.terminalShellArgs === null
-      ? a.terminalShellArgs === b.terminalShellArgs
-      : arrayShallowEq(a.terminalShellArgs, b.terminalShellArgs);
-  return (
-    scalarFieldsEqual &&
-    shellArgsEqual &&
-    arrayShallowEq(a.workspaceFolders, b.workspaceFolders)
-  );
-}
-
 export function treeNodesEq(a: TreeNode, b: TreeNode): boolean {
   return (
     a.id === b.id &&
@@ -714,7 +519,7 @@ function projectDeletedArtifactsSlice(doc: Y.Doc): DeletedArtifactsSlice {
 }
 
 /**
- * Chats and terminal agents are private to their owners. The shared epic Y.Doc
+ * Chats are private to their owners. The shared epic Y.Doc
  * carries every collaborator's records, so the projector is the chokepoint that
  * keeps another user's agents out of every downstream slice.
  *
@@ -761,19 +566,6 @@ export function isChatVisibleToUser(
 ): boolean {
   if (origin === "own" && answeredForViewer === currentUserId) return true;
   return isOwnedRecordVisibleToUser(ownerUserId, currentUserId);
-}
-
-/**
- * Owner equality only, with no `origin` arm: terminal agents stay
- * member-owned on a team host, so no TUI row is ever keyed by the environment
- * and no TUI arm admits. (The TUI `origin` is `registry`/`doc`/`cloud`, and
- * the `doc` arm carries every collaborator's agents.)
- */
-export function isTerminalAgentVisibleToUser(
-  agentUserId: string | null,
-  currentUserId: string | null,
-): boolean {
-  return isOwnedRecordVisibleToUser(agentUserId, currentUserId);
 }
 
 function projectChatsSlice(
@@ -989,18 +781,17 @@ export function unionChatsSlice(
 }
 
 /**
- * Whether this build projects an epic-doc replica at all - i.e. whether
- * {@link projectTerminalAgentsSlice} below has a document to read.
+ * Whether this build projects an epic-doc replica at all.
  *
  * `true` for as long as the renderer subscribes at `epic.subscribe@1`, which
  * is every build up to and including the one that lands the `@2` client.
  *
- * It is a REQUEST FIELD, not a local detail: `epic.listTuiAgents@1.1` serves
+ * It is a REQUEST FIELD, not a local detail: `epic.listChatRecords` serves
  * the doc-resident remainder only to a caller that declares `false`, because a
  * caller with a replica already holds those entries live and a second
  * poll-stale copy only gives its union a conflict to resolve. The host cannot
  * derive this - `epic.subscribe`'s major is negotiated independently of
- * `epic.listTuiAgents`' minor - so this constant is the whole answer.
+ * `epic.listChatRecords`' minor - so this constant is the whole answer.
  *
  * FLIPPED at the cutover, together with both request declarations, and safe to
  * flip because the doc arm is no longer unconditional. `EpicDocRecordArms`
@@ -1020,294 +811,6 @@ export function unionChatsSlice(
  * of the epic doc on any path where a record plane can serve them.
  */
 export const GUI_PROJECTS_EPIC_DOC_REPLICA = false;
-
-function projectTerminalAgentsSlice(
-  doc: Y.Doc,
-  currentUserId: string | null,
-): TerminalAgentsSlice {
-  const map = getTerminalAgentsMap(doc);
-  if (map === null) {
-    return EMPTY_PROJECTED_SLICES.tuiAgents;
-  }
-  const byId: Record<string, TuiAgentProjection> = {};
-  const allIds: string[] = [];
-  for (const [id, entry] of map.entries()) {
-    if (!(entry instanceof Y.Map)) continue;
-    const projected = projectTerminalAgent(id, entry as Y.Map<unknown>);
-    if (projected === null) continue;
-    if (!isTerminalAgentVisibleToUser(projected.userId, currentUserId)) {
-      continue;
-    }
-    byId[id] = projected;
-    allIds.push(id);
-  }
-  return {
-    byId,
-    allIds: allIds.length === 0 ? EMPTY_ARRAY : allIds,
-  };
-}
-
-/**
- * The harness discriminator travels as an OPEN string on the wire so a newer
- * host's vendor still parses; this is where the client narrows it to what it
- * can dispatch. Mirrors {@link projectTerminalAgent}'s reject arm
- * (`readHarnessType`): `cursor` - a reserved compatibility value with no
- * runtime surface - and any unknown vendor drop the row rather than reach a
- * tile that could not launch it.
- */
-function narrowTuiHarnessId(value: string): TuiHarnessId | null {
-  if (value === "claude" || value === "codex" || value === "opencode") {
-    return value;
-  }
-  return null;
-}
-
-/**
- * One host-served row, in the renderer's terminal-agent shape, or `null` for a
- * row this build cannot dispatch (unknown/reserved harness).
- *
- * ## Two populations, and only one of them carries a whole record
- *
- * The LOCAL arms (`registry`, `doc`) lack nothing: a terminal agent's resume
- * metadata IS its record, so the row carries everything the doc entry ever did
- * and the union has no doc-supplied exception like the chats' `settings`.
- *
- * The `cloud` arm is a replica of an agent on another of the user's machines,
- * and the cloud metadata projection carries no resume metadata at all. Those
- * fields are filled with the SAME inert values the launch path would have used
- * anyway - an empty workspace list, the `regular` mode launch hardcodes - and
- * `origin` is what tells a consumer they are placeholders. Filling them is not
- * a claim: a replica has no launch path on this machine to mislead, because
- * without a `harnessSessionId` there is nothing to resume and no fork to seed.
- * The affordances that WOULD read them gate on `origin` first.
- *
- * `archivedAt` is derived from `archived`, not copied - same trap, same fix as
- * the chat row: the boolean is the rendering-authoritative field, and
- * `updatedAt` stands in when the plane that answered carried no timestamp.
- */
-export function tuiAgentProjectionFromRecord(
-  record: TuiAgentRecordSummaryV13,
-): TuiAgentProjection | null {
-  if (record.origin === "cloud") return cloudReplicaProjection(record);
-  const harnessId = narrowTuiHarnessId(record.harnessId);
-  if (harnessId === null) return null;
-  return {
-    id: record.tuiAgentId,
-    // Passed through, never assumed false: from `@1.1` the record plane
-    // carries BOTH registry rows and the doc-resident remainder, and the host
-    // is the only party that can still tell them apart.
-    docResident: record.docResident,
-    origin: record.origin,
-    harnessId,
-    title: record.title,
-    parentId: record.parentId,
-    createdAt: record.createdAt,
-    updatedAt: record.updatedAt,
-    userId: record.ownerUserId,
-    hostId: record.hostId,
-    workspaceFolders: record.workspaceFolders,
-    workspaceMode: record.workspaceMode ?? undefined,
-    model: record.model,
-    reasoningEffort: record.reasoningEffort,
-    agentMode: record.agentMode,
-    archivedAt: record.archived
-      ? (record.archivedAt ?? record.updatedAt)
-      : null,
-    profileId: record.profileId,
-    harnessSessionId: record.harnessSessionId,
-    terminalAgentArgs: record.terminalAgentArgs,
-    terminalShellCommand: record.terminalShellCommand,
-    terminalShellArgs: record.terminalShellArgs,
-    // Passed through on BOTH local arms, and not defaulted: a `doc` row's
-    // facet is `null` because the plane that answered has nothing to say about
-    // a session, and a `registry` row's is whatever its binding host last
-    // stamped. Both are the wire's own answer, and `null` already carries
-    // "cannot know".
-    sessionState: record.sessionState,
-    lastExit: record.lastExit,
-  };
-}
-
-/**
- * A cross-host replica in the renderer's shape.
- *
- * `harnessId` is narrowed exactly as a local row's is, and a replica NAMING a
- * harness this build cannot dispatch is dropped for the same reason: the
- * roster row would open a tile that could not attach.
- *
- * A replica whose cloud row never recorded a harness at all is a different
- * case and is LISTED, with `harnessId: null`. The protocol arm makes the field
- * nullable on purpose - a row written before `runSettingsSummary` carried the
- * harness has none - and says such a row renders without a harness mark. An
- * earlier cut dropped it here, and this comment still described that; the
- * agent then vanished from the roster on every other machine even though the
- * host stored and served it correctly.
- *
- * `docResident: false` is a fact and not a placeholder: a replica is not the
- * doc map's frozen copy, and it IS addressable through the registry
- * affordances - on its OWN host, which is where every mutation aimed at it has
- * to go regardless.
- *
- * ## A row whose cloud record never named a harness is LISTED, not dropped
- *
- * The protocol arm makes `harnessId` nullable on purpose - a cloud row written
- * before `runSettingsSummary` carried the harness has none - and says such a
- * row renders without a harness mark. Returning `null` here instead made the
- * agent vanish from the roster on every other machine, which is the one
- * outcome the contract rules out: the host stores and serves it correctly, and
- * only this projection was losing it.
- *
- * So the projection carries `harnessId: null` through, and the consumers that
- * genuinely need one refuse individually - it cannot be launched, forked or
- * mentioned, because nothing can dispatch a harness nobody named. What it CAN
- * do is appear in the tree, which is the whole of what phase 2 promises for an
- * agent on another machine.
- *
- * A harness this build cannot NARROW is still dropped, and that is a different
- * case: the row named something (a newer vendor), and a tile that could not
- * dispatch it would be a row promising a session this build cannot open.
- */
-function cloudReplicaProjection(
-  record: Extract<TuiAgentRecordSummaryV13, { origin: "cloud" }>,
-): TuiAgentProjection | null {
-  const harnessId =
-    record.harnessId === null ? null : narrowTuiHarnessId(record.harnessId);
-  if (harnessId === null && record.harnessId !== null) return null;
-  return {
-    id: record.tuiAgentId,
-    docResident: false,
-    origin: "cloud",
-    harnessId,
-    title: record.title,
-    parentId: record.parentId,
-    createdAt: record.createdAt,
-    updatedAt: record.updatedAt,
-    userId: record.ownerUserId,
-    hostId: record.hostId,
-    // Placeholders - see the header. `origin` is the discriminator that keeps
-    // a consumer from reading them as facts about the remote machine.
-    workspaceFolders: EMPTY_ARRAY,
-    workspaceMode: undefined,
-    model: null,
-    reasoningEffort: null,
-    agentMode: "regular",
-    archivedAt: record.archived ? record.updatedAt : null,
-    profileId: null,
-    // THE ABSENCE THAT MATTERS. Never crosses the cloud metadata projection,
-    // so cloning this agent onto this machine is impossible by construction
-    // rather than merely unimplemented.
-    harnessSessionId: null,
-    terminalAgentArgs: null,
-    terminalShellCommand: null,
-    terminalShellArgs: null,
-    // Read off the row rather than hardcoded `null`, even though the cloud
-    // metadata projection carries no facet today and this arm therefore always
-    // answers `null`. Hardcoding would mean a server that starts carrying it
-    // (the `roleClaims` recipe, a scoped follow-up) reached this renderer and
-    // was discarded HERE, silently - and the arm's own schema note says the
-    // field exists precisely so that change needs no protocol move.
-    sessionState: record.sessionState,
-    lastExit: record.lastExit,
-  };
-}
-
-/**
- * The host-served terminal-agent rows as a slice. A pure mapping, like
- * {@link chatRecordsSlice}: the ownership filter is the store's ingest
- * (`publishTuiAgentRecords`), applied when the signed-in user is known, so a
- * user switch re-derives the slice from retained rows instead of trusting a
- * selection frozen at arrival time. Undispatchable rows are dropped here.
- */
-export function tuiAgentRecordsSlice(
-  records: readonly TuiAgentRecordSummaryV13[],
-): TerminalAgentsSlice {
-  const byId: Record<string, TuiAgentProjection> = {};
-  const allIds: string[] = [];
-  for (const record of records) {
-    const projected = tuiAgentProjectionFromRecord(record);
-    if (projected === null) continue;
-    byId[projected.id] = projected;
-    allIds.push(projected.id);
-  }
-  return { byId, allIds: allIds.length === 0 ? EMPTY_ARRAY : allIds };
-}
-
-/**
- * Whether two terminal-agent tables say the same thing, entry for entry - the
- * terminal twin of {@link chatSlicesEq}, and the record channel's change gate
- * for the same reason: every poll answer is freshly parsed objects.
- */
-export function terminalAgentSlicesEq(
-  a: TerminalAgentsSlice,
-  b: TerminalAgentsSlice,
-): boolean {
-  if (a === b) return true;
-  if (!arrayShallowEq(a.allIds, b.allIds)) return false;
-  return a.allIds.every((id) =>
-    terminalAgentProjectionsEq(a.byId[id], b.byId[id]),
-  );
-}
-
-/**
- * The renderer's terminal-agent table: the doc projection UNIONED with the
- * host's registry rows, mirroring {@link unionChatsSlice}.
- *
- * The ROW wins every field it shares with a doc entry - the two sources never
- * overlap for one record on a migrated host (a host new enough to serve
- * `epic.listTuiAgents` has stopped writing the doc map and swept its own
- * entries), so an overlap means the doc's copy is a frozen pre-migration
- * mirror. There is no `settings`-style doc-only field to preserve: the row
- * carries the full record.
- *
- * ## `@1.1` nearly broke that, and record-wins is only safe because it does not
- *
- * `epic.listTuiAgents@1.1` serves the doc-resident remainder as ROWS. Were
- * those rows to reach a client that still projects a doc, the overlap would be
- * DELIBERATE and the premise above would invert: the record is the host's
- * poll-time re-read, while this client's doc entry is the live one it just
- * wrote to. Record-wins would then discard the fresher side, and a reparent of
- * such an agent would snap back to its old parent on the next projection.
- *
- * That cannot happen, and not by luck: the caller declares
- * `hasDocReplica` on the request (see `GUI_PROJECTS_EPIC_DOC_REPLICA`) and the
- * host serves the remainder only when it is `false` - i.e. only to a client
- * with no doc arm for these rows to collide with. Keep that request field
- * honest and record-wins stays correct; set it to `false` while still
- * projecting a doc and this function is where the damage lands.
- *
- * NO display filter here, unlike the chats' union: the host serves the
- * CALLER'S OWN rows only (structurally owner-private, per the contract), and
- * the store's ingest applies `isTerminalAgentVisibleToUser` again when it
- * selects rows for the current user - the doc arm keeps its own filter in
- * `projectTerminalAgentsSlice`/`applyTerminalAgentsSlice`.
- *
- * Identity: with no record rows the doc slice is returned BY REFERENCE (the
- * doc-only mode of an older host is free), and an entry present in both
- * sources keeps its doc reference when nothing differs, so the WeakMap caches
- * keyed on projection identity (`recordForTerminalAgent`) and `pickStableIds`
- * stay stable across polls.
- */
-export function unionTerminalAgentsSlice(
-  docAgents: TerminalAgentsSlice,
-  records: TerminalAgentsSlice,
-): TerminalAgentsSlice {
-  if (records.allIds.length === 0) return docAgents;
-  const byId: Record<string, TuiAgentProjection> = { ...docAgents.byId };
-  const allIds: string[] = [...docAgents.allIds];
-  for (const id of records.allIds) {
-    const record = records.byId[id];
-    if (!Object.hasOwn(byId, id)) {
-      byId[id] = record;
-      allIds.push(id);
-      continue;
-    }
-    const docEntry = byId[id];
-    // Preserve the previous reference when nothing actually differs, so an
-    // agent present in BOTH sources does not churn its entry on every poll.
-    byId[id] = terminalAgentProjectionsEq(docEntry, record) ? docEntry : record;
-  }
-  return { byId, allIds };
-}
 
 function readRoleClaims(doc: Y.Doc): RoleClaim[] {
   const map = getRoleClaimsMap(doc);
@@ -1338,10 +841,9 @@ export function projectAgentRolesSliceFromClaims(
   claims: readonly RoleClaim[],
   currentUserId: string | null,
   chats: ChatsSlice,
-  tuiAgents: TerminalAgentsSlice,
 ): AgentRolesSlice {
   if (currentUserId === null) return EMPTY_AGENT_ROLES_SLICE;
-  const liveAgentIds = new Set([...chats.allIds, ...tuiAgents.allIds]);
+  const liveAgentIds = new Set(chats.allIds);
   const visibleClaims = projectVisibleRoleClaims(claims, {
     userId: currentUserId,
     liveAgentIds,
@@ -1364,13 +866,11 @@ export function projectAgentRolesSlice(
   doc: Y.Doc,
   currentUserId: string | null,
   chats: ChatsSlice,
-  tuiAgents: TerminalAgentsSlice,
 ): AgentRolesSlice {
   return projectAgentRolesSliceFromClaims(
     readRoleClaims(doc),
     currentUserId,
     chats,
-    tuiAgents,
   );
 }
 
@@ -1401,7 +901,6 @@ interface RawTreeRecord {
 function collectRawTreeRecords(
   artifacts: ArtifactsSlice,
   chats: ChatsSlice,
-  tuiAgents: TerminalAgentsSlice,
 ): ReadonlyArray<RawTreeRecord> {
   const out: RawTreeRecord[] = [];
   for (const id of chats.allIds) {
@@ -1417,27 +916,6 @@ function collectRawTreeRecords(
       status: null,
       createdAt: chat.createdAt,
       updatedAt: chat.updatedAt,
-    });
-  }
-  for (const id of tuiAgents.allIds) {
-    const agent = tuiAgents.byId[id];
-    // A terminal agent the host converts into a chat keeps its id, and while
-    // the conversion runs both planes serve it. The chat row is the agent's
-    // representation from the moment it appears.
-    if (Object.hasOwn(chats.byId, id) && chats.byId[id].userId === agent.userId)
-      continue;
-    out.push({
-      id,
-      parentIdRaw: agent.parentId,
-      // Durable Agent tree row: an untitled Terminal-interface Agent falls back
-      // to "Untitled agent" too (harness identity is separate interface
-      // metadata, not the title fallback). `type` stays the interface
-      // discriminator.
-      title: displayTitle(agent.title, "agent"),
-      type: "terminal-agent",
-      status: null,
-      createdAt: agent.createdAt,
-      updatedAt: agent.updatedAt,
     });
   }
   for (const id of artifacts.allIds) {
@@ -1461,9 +939,9 @@ function collectRawTreeRecords(
  * Two parent-child families coexist in the same `TreeSlice`:
  *   - **Artifact tree** - `spec`/`ticket`/`story`/`review` nest under
  *     other artifacts (folder structure). Artifacts NEVER nest under a
- *     chat or terminal-agent.
- *   - **Agent tree** - `chat` and `terminal-agent` nest under another
- *     chat or terminal-agent: `agent.create` sets the new agent's
+ *     chat.
+ *   - **Agent tree** - a `chat` nests under another chat:
+ *     `agent.create` sets the new agent's
  *     `parentId` to its sender, so a child agent surfaces under the
  *     agent that spawned it. Agents NEVER nest under an artifact.
  *
@@ -1483,9 +961,8 @@ function resolveEffectiveParent(
   if (rawParentId === null) return null;
   const parent = byId.get(rawParentId);
   if (parent === undefined) return null;
-  const childIsAgent = childType === "chat" || childType === "terminal-agent";
-  const parentIsAgent =
-    parent.type === "chat" || parent.type === "terminal-agent";
+  const childIsAgent = childType === "chat";
+  const parentIsAgent = parent.type === "chat";
   return childIsAgent === parentIsAgent ? rawParentId : null;
 }
 
@@ -1498,9 +975,8 @@ const compareNodes = makeNodeComparator(DEFAULT_SORT_MODE);
 export function projectTreeSlice(
   artifacts: ArtifactsSlice,
   chats: ChatsSlice,
-  tuiAgents: TerminalAgentsSlice,
 ): TreeSlice {
-  const raw = collectRawTreeRecords(artifacts, chats, tuiAgents);
+  const raw = collectRawTreeRecords(artifacts, chats);
   if (raw.length === 0) {
     return EMPTY_PROJECTED_SLICES.tree;
   }
@@ -1550,65 +1026,39 @@ export function projectTreeSlice(
 // ─── Full-doc projection (snapshot + initial attach) ──────────────────────
 
 /**
- * Whether the epic doc is still a record SOURCE, per population.
+ * Whether the epic doc is still a chat record SOURCE.
  *
- * `false` - the post-cutover normal - means the record plane covers that
- * population completely and the doc's copy must not be unioned in. `true` means
- * the record plane is structurally absent for it and the doc is the only source
- * there is.
+ * `false` - the post-cutover normal - means the record plane covers the chats
+ * completely and the doc's copy must not be unioned in. `true` means the record
+ * plane is structurally absent and the doc is the only source there is.
  *
- * ## Why this is per PLANE and keyed on what the host ANSWERED
+ * Keyed on what the host ANSWERED: chats are complete on any host that answers
+ * `epic.listChatRecords` AT ALL, at any minor - `EpicChatRegistry.hydrate()`
+ * runs `hydrateLegacyDocSecondary` unconditionally, before any resolver, so a
+ * doc-only chat is served back as a `home: "doc"` registry row. Absent only
+ * when the method answers `E_HOST_UNSUPPORTED`, and a released-floor host
+ * answers exactly that, so its chats exist ONLY in the doc. Deleting this arm
+ * outright would make such an epic render empty - not degraded, empty.
  *
- * Neither the adapter arm nor the request constant can answer it, and the two
- * planes do not answer alike:
- *
- *  - **Chats.** Complete on any host that answers `epic.listChatRecords` AT
- *    ALL, at any minor: `EpicChatRegistry.hydrate()` runs
- *    `hydrateLegacyDocSecondary` unconditionally, before any resolver, so a
- *    doc-only chat is served back as a `home: "doc"` registry row without the
- *    `@1.1` remainder having to exist. Absent only when the method answers
- *    `E_HOST_UNSUPPORTED`.
- *  - **Terminal agents.** Complete only at `epic.listTuiAgents@1.1`. There is
- *    no hydration shim on that plane, and at `@1.0` the host DELIBERATELY
- *    withholds doc-only entries because it expects the caller's own union to
- *    cover them. So `@1.0` needs the doc arm exactly as much as an unsupported
- *    answer does.
- *
- * `epic.listChatRecords` and `epic.listTuiAgents` are both off
- * `RELEASED_FLOOR_METHOD_NAMES`, which is frozen and cannot grow, so a
- * released-floor host answers `E_HOST_UNSUPPORTED` to both and its chats and
- * terminal agents exist ONLY in the doc. Deleting these arms outright would
- * make such an epic render empty - not degraded, empty - which is why they
- * survive the cutover.
- *
- * **Their deletion is a Phase 5 follow-up**, on the same support-horizon
- * decision that retires the `@1` legacy adapters: this is retained code with a
- * named sunset, not an oversight. On the LANE path both members are `false` by
- * construction - a lane-serving host serves `@1.1` on both methods - so the
- * cutover's "delete the doc arm in the lane path" lands in full.
+ * **Its deletion is a Phase 5 follow-up**, on the same support-horizon
+ * decision that retires the `@1` legacy adapters. On the LANE path it is
+ * `false` by construction.
  */
 export interface EpicDocRecordArms {
   readonly chats: boolean;
-  readonly tuiAgents: boolean;
 }
 
 /**
- * The doc is a source for neither population - a host complete on both record
- * planes, and every lane connection. Shared so the common case is one
- * reference.
+ * The doc is not a chat source - a host complete on the record plane, and
+ * every lane connection. Shared so the common case is one reference.
  */
-export const RECORD_PLANE_COVERS_BOTH: EpicDocRecordArms = Object.freeze({
+export const RECORD_PLANE_COVERS_CHATS: EpicDocRecordArms = Object.freeze({
   chats: false,
-  tuiAgents: false,
 });
 
-/**
- * The doc is a source for both - a released-floor host that answers neither
- * list method.
- */
+/** The doc is the chat source - a released-floor host that answers no list. */
 export const DOC_IS_THE_ONLY_RECORD_SOURCE: EpicDocRecordArms = Object.freeze({
   chats: true,
-  tuiAgents: true,
 });
 
 /**
@@ -1628,12 +1078,6 @@ export interface ProjectionInputs {
    * then returns the doc slice itself.
    */
   readonly chatRecords: ChatsSlice;
-  /**
-   * The host's registry-backed terminal-agent rows (`epic.listTuiAgents`),
-   * with exactly the chat records' contract: empty in doc-only mode, and the
-   * union then returns the doc slice itself.
-   */
-  readonly tuiAgentRecords: TerminalAgentsSlice;
   /**
    * Metadata mutations this client has stamped and has no answer for yet.
    * Empty when nothing is in flight, and every applier is then a reference
@@ -1688,8 +1132,6 @@ export interface EpicRawProjectionSources {
    * history rather than against the union.
    */
   readonly docChats: ChatsSlice;
-  /** The doc's own terminal-agent entries, with {@link docChats}'s contract. */
-  readonly docTuiAgents: TerminalAgentsSlice;
   readonly epicHeader: EpicHeader;
   readonly roleClaims: readonly RoleClaim[];
 }
@@ -1703,7 +1145,6 @@ export function readEpicRawProjectionSources(
     artifacts: projectArtifactsSlice(doc),
     deletedArtifacts: projectDeletedArtifactsSlice(doc),
     docChats: projectChatsSlice(doc, currentUserId),
-    docTuiAgents: projectTerminalAgentsSlice(doc, currentUserId),
     epicHeader: projectEpicHeader(doc),
     roleClaims: readRoleClaims(doc),
   };
@@ -1729,18 +1170,6 @@ export function unionChatsForConnection(
   );
 }
 
-/** The terminal-agent twin of {@link unionChatsForConnection}. */
-export function unionTuiAgentsForConnection(
-  docTuiAgents: TerminalAgentsSlice,
-  tuiAgentRecords: TerminalAgentsSlice,
-  docArm: EpicDocRecordArms,
-): TerminalAgentsSlice {
-  return unionTerminalAgentsSlice(
-    docArm.tuiAgents ? docTuiAgents : EMPTY_TERMINAL_AGENTS_SLICE,
-    tuiAgentRecords,
-  );
-}
-
 /**
  * Compose a projection from raw populations. The one tail both heads run.
  *
@@ -1748,7 +1177,7 @@ export function unionTuiAgentsForConnection(
  * sweep runs on the PRE-overlay unions (the only point where the unions and the
  * overlay are both in hand), the overlay lands on the union outputs components
  * read and BEFORE the tree is built so a pending reparent restructures
- * `childrenByParent` for free, and `docChats` / `docTuiAgents` are deliberately
+ * `childrenByParent` for free, and `docChats` is deliberately
  * never overlaid because they are input state that must reconcile against the
  * doc's history rather than against a display patch.
  */
@@ -1757,15 +1186,9 @@ export function composeEpicProjection(
   currentUserId: string | null,
   inputs: ProjectionInputs,
 ): EpicProjectedSlices {
-  const { chatRecords, tuiAgentRecords, pendingOverlay, reportDeadMutations } =
-    inputs;
-  const { artifacts, deletedArtifacts, docChats, docTuiAgents } = raw;
+  const { chatRecords, pendingOverlay, reportDeadMutations } = inputs;
+  const { artifacts, deletedArtifacts, docChats } = raw;
   const chats = unionChatsForConnection(docChats, chatRecords, inputs.docArm);
-  const tuiAgents = unionTuiAgentsForConnection(
-    docTuiAgents,
-    tuiAgentRecords,
-    inputs.docArm,
-  );
   const epicHeader = raw.epicHeader;
   // Sweep finished overlay chains against the PRE-overlay values - the only
   // place both the union slices and the overlay are in hand together. Runs
@@ -1777,7 +1200,6 @@ export function composeEpicProjection(
     const dead = collectDeadPendingMutationOutcomes(pendingOverlay, {
       artifacts,
       chats,
-      tuiAgents,
       epicTitle: epicHeader.title,
     });
     if (dead.length > 0) reportDeadMutations(dead);
@@ -1786,14 +1208,13 @@ export function composeEpicProjection(
     raw.roleClaims,
     currentUserId,
     chats,
-    tuiAgents,
   );
   // The optimistic overlay lands HERE - on the union outputs components read,
   // and BEFORE the tree is built, so a pending reparent restructures
   // `childrenByParent` / `rootIds` for free instead of needing the tree
   // patched a second time.
   //
-  // `docChats` / `docTuiAgents` are deliberately NOT overlaid: they are the
+  // `docChats` is deliberately NOT overlaid: it is the
   // projector's own input state, and an incremental doc patch has to reconcile
   // against the doc's history rather than against a display patch.
   const overlaidArtifacts = applyPendingOverlayToArtifacts(
@@ -1801,23 +1222,13 @@ export function composeEpicProjection(
     pendingOverlay,
   );
   const overlaidChats = applyPendingOverlayToChats(chats, pendingOverlay);
-  const overlaidTuiAgents = applyPendingOverlayToTuiAgents(
-    tuiAgents,
-    pendingOverlay,
-  );
-  const tree = projectTreeSlice(
-    overlaidArtifacts,
-    overlaidChats,
-    overlaidTuiAgents,
-  );
+  const tree = projectTreeSlice(overlaidArtifacts, overlaidChats);
   return {
     epic: applyPendingOverlayToEpicHeader(epicHeader, pendingOverlay),
     artifacts: overlaidArtifacts,
     deletedArtifacts,
     docChats,
     chats: overlaidChats,
-    docTuiAgents,
-    tuiAgents: overlaidTuiAgents,
     agentRoles,
     tree,
   };

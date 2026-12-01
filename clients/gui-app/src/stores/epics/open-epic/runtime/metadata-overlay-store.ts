@@ -643,7 +643,7 @@ export function createMetadataOverlayStore(
      *
      * The gate is PLANE-AWARE: it protects only chains whose authority rides
      * the doc (artifact rows, the epic title, a doc-only legacy chat). A
-     * registry-backed chat or terminal agent is judged against record rows the
+     * registry-backed chat is judged against record rows the
      * reconnect never touched, and its record plane keeps moving through the
      * window - suppressing ITS death lets a supersession verdict (row moved
      * off-anchor) sit retained until a later record revisits the chain's

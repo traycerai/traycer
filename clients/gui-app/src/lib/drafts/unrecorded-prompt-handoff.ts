@@ -527,7 +527,6 @@ function installHandoffDraft(args: {
       useComposerRunSettingsStore
         .getState()
         .getGlobalRunSettings(readComposerHostIdSnapshot()),
-    composerMode: "chat",
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     closed: true,
     returnedSandbox: args.returnedSandbox,

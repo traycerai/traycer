@@ -213,7 +213,6 @@ function analyticsCommandForItem(
   if (item.id.startsWith("open:chats:")) return "open_chat";
   if (item.id.startsWith("open:artifacts:")) return "open_artifact";
   if (item.id.startsWith("open:terminals:")) return "open_terminal";
-  if (item.id.startsWith("open:tui:")) return "open_terminal";
   if (item.id.startsWith("epic:")) return "open_task";
   if (item.id.startsWith("bot:")) return "open_bot";
   if (item.id === "help:report-issue") return "report_issue";

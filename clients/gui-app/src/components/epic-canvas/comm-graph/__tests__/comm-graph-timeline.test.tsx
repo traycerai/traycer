@@ -22,7 +22,7 @@ const hostDirectoryMock = vi.hoisted(() => ({
     label: hostId,
     kind: "remote" as const,
     websocketUrl: `wss://${hostId}.example/stream`,
-    version: "1.0.0",
+    version: "2.0.0",
     transportDialability: "dialable" as const,
   }),
   onChange: () => ({ dispose: () => undefined }),
@@ -279,34 +279,28 @@ function seedDoc(doc: Y.Doc): void {
   late.set("messages", new Y.Array<unknown>());
   chats.set(LATE_CHAT_ID, late);
 
-  const tuiAgents = new Y.Map<unknown>();
   const tui = new Y.Map<unknown>();
   tui.set("id", TUI_ID);
-  tui.set("harnessId", "claude");
-  tui.set("harnessSessionId", "session-1");
-  tui.set("agentMode", "regular");
   tui.set("title", "Reviewer");
   tui.set("parentId", CHAT_ID);
   tui.set("createdAt", 2);
   tui.set("updatedAt", 2);
   tui.set("hostId", HOST_A);
-  tuiAgents.set(TUI_ID, tui);
+  tui.set("messages", new Y.Array<unknown>());
+  chats.set(TUI_ID, tui);
 
   const tuiB = new Y.Map<unknown>();
   tuiB.set("id", TUI_B_ID);
-  tuiB.set("harnessId", "claude");
-  tuiB.set("harnessSessionId", "session-b");
-  tuiB.set("agentMode", "regular");
   tuiB.set("title", "Remote reviewer");
   tuiB.set("parentId", CHAT_ID);
   tuiB.set("createdAt", 3);
   tuiB.set("updatedAt", 3);
   tuiB.set("hostId", HOST_B);
-  tuiAgents.set(TUI_B_ID, tuiB);
+  tuiB.set("messages", new Y.Array<unknown>());
+  chats.set(TUI_B_ID, tuiB);
 
   epic.set("title", "Epic");
   epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("tuiAgents", tuiAgents);
   epic.set("chats", chats);
 }
 
@@ -997,7 +991,7 @@ describe("CommGraphTile projection", () => {
     ).toEqual({ kind: "message", messageId: "agent-msg-notice-7" });
   });
 
-  it("opens the terminal agent for a tui_session row, with no transcript scroll", async () => {
+  it("opens the chat for a tui_session row, with no transcript scroll", async () => {
     await renderTile();
     deliverSnapshot([
       message({
@@ -1020,7 +1014,7 @@ describe("CommGraphTile projection", () => {
         dedupe: true,
         node: expect.objectContaining({
           id: TUI_ID,
-          type: "terminal-agent",
+          type: "chat",
         }) as EpicCanvasTileRef,
       }),
       "user",
@@ -1052,7 +1046,7 @@ describe("CommGraphTile projection", () => {
         dedupe: true,
         node: expect.objectContaining({
           id: TUI_ID,
-          type: "terminal-agent",
+          type: "chat",
         }) as EpicCanvasTileRef,
       }),
       "user",
@@ -1205,7 +1199,7 @@ describe("comm-graph agent detail", () => {
         dedupe: true,
         node: expect.objectContaining({
           id: TUI_ID,
-          type: "terminal-agent",
+          type: "chat",
         }) as EpicCanvasTileRef,
       }),
       "user",

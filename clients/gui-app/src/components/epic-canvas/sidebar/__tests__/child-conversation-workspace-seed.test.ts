@@ -26,12 +26,11 @@ function bindingEntry(
 }
 
 describe("child conversation workspace seed", () => {
-  it("returns null when the parent has no binding or legacy fallback folders", () => {
+  it("returns null when the parent has no binding", () => {
     expect(
       buildOwnerWorkspaceInheritanceSeed({
         binding: null,
         stagedIntent: null,
-        fallbackWorkspaceFolders: [],
         hostId: null,
       }),
     ).toBeNull();
@@ -51,7 +50,6 @@ describe("child conversation workspace seed", () => {
         ],
       },
       stagedIntent: null,
-      fallbackWorkspaceFolders: ["/legacy/local"],
       hostId: null,
     });
 
@@ -68,35 +66,6 @@ describe("child conversation workspace seed", () => {
     });
   });
 
-  it("keeps legacy terminal-agent folder fallback only when no binding exists", () => {
-    const seed = buildOwnerWorkspaceInheritanceSeed({
-      binding: null,
-      stagedIntent: null,
-      fallbackWorkspaceFolders: ["/workspace/a", "/workspace/b"],
-      hostId: "host-source",
-    });
-
-    expect(seed?.intent).toEqual({
-      entries: [
-        {
-          kind: "local",
-          workspacePath: "/workspace/a",
-          repoIdentifier: null,
-          isPrimary: true,
-        },
-        {
-          kind: "local",
-          workspacePath: "/workspace/b",
-          repoIdentifier: null,
-          isPrimary: false,
-        },
-      ],
-    });
-    expect(seed?.workspace.folderInfoByPath["/workspace/a"]?.hostId).toBe(
-      "host-source",
-    );
-  });
-
   it("ignores stale staged owner intent when no parent binding exists", () => {
     const seed = buildOwnerWorkspaceInheritanceSeed({
       binding: null,
@@ -110,30 +79,19 @@ describe("child conversation workspace seed", () => {
           },
         ],
       },
-      fallbackWorkspaceFolders: ["/workspace/a"],
       hostId: null,
     });
 
-    expect(seed?.intent).toEqual({
-      entries: [
-        {
-          kind: "local",
-          workspacePath: "/workspace/a",
-          repoIdentifier: null,
-          isPrimary: true,
-        },
-      ],
-    });
+    expect(seed).toBeNull();
   });
 
-  it("exposes an empty non-null seed (no fallback, no global fallback) while the parent binding read is unresolved", () => {
+  it("exposes an empty non-null seed while the parent binding read is unresolved", () => {
     const seed = resolveOwnerWorkspaceInheritanceSeed({
       enabled: true,
       bindingReadEnabled: true,
       bindingResultReady: false,
       binding: null,
       stagedIntent: null,
-      fallbackWorkspaceFolders: ["/workspace/a"],
       hostId: null,
     });
 
@@ -153,39 +111,15 @@ describe("child conversation workspace seed", () => {
       bindingResultReady: false,
       binding: null,
       stagedIntent: null,
-      fallbackWorkspaceFolders: ["/workspace/a"],
       hostId: null,
     });
 
     expect(seed).toBeNull();
   });
-
-  it("uses legacy fallback folders once the parent binding read resolves empty", () => {
-    const seed = resolveOwnerWorkspaceInheritanceSeed({
-      enabled: true,
-      bindingReadEnabled: true,
-      bindingResultReady: true,
-      binding: null,
-      stagedIntent: null,
-      fallbackWorkspaceFolders: ["/workspace/a"],
-      hostId: null,
-    });
-
-    expect(seed?.intent).toEqual({
-      entries: [
-        {
-          kind: "local",
-          workspacePath: "/workspace/a",
-          repoIdentifier: null,
-          isPrimary: true,
-        },
-      ],
-    });
-  });
 });
 
-describe("terminal agent workspace host scope", () => {
-  it("keeps row terminal-agent workspace controls on the resolved create host", () => {
+describe("child conversation workspace host scope", () => {
+  it("keeps row workspace controls on the resolved create host", () => {
     expect(
       buildFixedHostWorkspaceControlsScope({
         hostId: "host-2",

@@ -80,13 +80,15 @@ import {
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
-import { invalidateEpicTuiAgentRecords } from "@/hooks/chats/use-epic-tui-agent-records";
 import {
   canReparentProjected,
   type ProjectedReparentNode,
 } from "@/lib/reparent-projection-rules";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import { routeChatWrite } from "@/stores/epics/open-epic/chat-write-routing";
+import {
+  routeChatWrite,
+  type ChatWriteRoute,
+} from "@/stores/epics/open-epic/chat-write-routing";
 import { readEpicDocRecordArms } from "@/stores/epics/open-epic/doc-record-arms";
 import { appLogger } from "@/lib/logger";
 import { toastFromHostError } from "@/lib/host-error-toast";
@@ -196,7 +198,7 @@ export function sourceToTileRef(
   }
   if (source.kind === ACTIVE_AGENT_DND_TYPE) {
     // The payload preserves the agent's bound host; never substitute the app's
-    // currently selected host for a chat or terminal-agent tile.
+    // currently selected host for a chat tile.
     return makeOpenableNodeRef({ ...source.agent, instanceId: uuidv4() });
   }
   return null;
@@ -713,87 +715,20 @@ export interface SidebarReparentDropInput {
 }
 
 /**
- * Whether this node's parent pointer still lives in the epic Y.Doc rather than
- * on the host's record plane.
+ * Where an agent reparent goes: the RPC, or nowhere.
  *
- * Only terminal agents can answer yes. A migrated host serves its own rows
- * through `epic.listTuiAgents` AND evicts their doc entries, so a terminal
- * agent that is absent from the record slice is one whose binding host has not
- * migrated - either it predates `epic.listTuiAgents` entirely, or it is a
- * foreign binding host whose entries this host only relays. Both keep their
- * pointer in the doc, and both predate the `epic.reparentChat` terminal-agent
- * arm, so routing them to the RPC would hand an already-released `@1.0` a
- * `chatId` naming no chat: a host error where the doc write used to work.
- *
- * Chats never answer yes. `epic.reparentChat@1.0` has routed chats since
- * chats-off-YJS, and the host resolves a pre-migration chat through the same
- * storage seam, so the RPC is correct for a chat on every host that has the
- * method at all.
- *
- * ## ABSENCE STOPPED BEING THE TEST at `epic.listTuiAgents@1.1`
- *
- * "Absent from the record slice" was a sound proxy only while the record slice
- * was registry-only. `@1.1` serves the doc-resident remainder too - it has to,
- * because `epic.subscribe@2` has no doc replica to union those agents in from
- * - so a foreign-bound agent now ARRIVES as a record and absence goes quiet.
- *
- * Read literally, this function would then answer `false` for exactly the
- * agents it exists to catch, and route them to `epic.reparentChat` with an id
- * naming no registry chat: the host error described above, reintroduced by a
- * change that was fixing a different symptom. The row carries `docResident`
- * precisely so the distinction survives the union, and both tests are kept -
- * absence still covers a `@1.0` host, which sends no marker at all.
- */
-function isDocOnlyTerminalAgent(
-  state: OpenEpicState,
-  node: ProjectedReparentNode,
-): boolean {
-  // Read the UNION, not the record slice, on BOTH planes. Absence from the
-  // record slice is still a doc-only tell on a `@1.0` host, but it is the
-  // union that holds every agent the user can actually grab, and its
-  // `docResident` answers for both planes on every host version.
-  //
-  // `Object.hasOwn` rather than an `=== undefined` compare, for the same
-  // reason the record-slice version used it: `byId` is a `Record<string, T>`,
-  // so indexing it types as `T` even though a miss is plainly reachable here
-  // - a node id the union does not carry. The undefined check is unreachable
-  // to the type system and reachable at runtime, which is exactly the shape
-  // `no-unnecessary-condition` refuses to let through.
-  //
-  // CHATS are gated too now, but through `routeChatWrite` rather than through
-  // this function's `docResident` test, because the chat plane needs a second
-  // fact this one cannot see: whether the host serves a chat record plane AT
-  // ALL. `epic.reparentChat` is on `RELEASED_FLOOR_METHOD_NAMES`, so on a
-  // floor-era host it works and every chat projects from the doc - a home-only
-  // gate would disable the affordance on exactly the hosts that need no gate.
-  // See `chat-write-routing.ts`; the chat arm is applied at the call site.
-  if (node.type !== "terminal-agent") return false;
-  const byId = state.tuiAgents.byId;
-  if (!Object.hasOwn(byId, node.id)) return true;
-  return byId[node.id].docResident;
-}
-
-/**
- * Where an agent-family reparent goes: the RPC, the doc, or nowhere.
- *
- * Two planes, two different unaddressability rules, and crucially two different
- * ANSWERS when the row is unaddressable. A terminal agent whose home is the doc
- * has a doc write as its correct route - that is the `@1.0`-host case
- * `isDocOnlyTerminalAgent` was written for. A chat the record plane will not
- * address has NO route: on a host that serves that plane the doc is not the
- * authority, so a local write loses to record-wins on the next answer and reads
- * as an affordance that works while changing nothing. Collapsing the two into
- * one boolean is what sent a refused chat down the doc-write branch.
+ * An agent's parent pointer lives on the host's record plane. A chat that plane
+ * will not address has NO route: on a host that serves it the doc is not the
+ * authority, so a local write would lose to record-wins on the next answer and
+ * read as an affordance that works while changing nothing. See
+ * `chat-write-routing.ts`.
  */
 function agentReparentRoute(
   state: OpenEpicState,
   node: ProjectedReparentNode,
   hostId: string | null,
-): "registry-rpc" | "doc" | "unavailable" {
-  if (node.type === "terminal-agent") {
-    return isDocOnlyTerminalAgent(state, node) ? "doc" : "registry-rpc";
-  }
-  if (node.type !== "chat") return "doc";
+): ChatWriteRoute {
+  if (node.type !== "chat") return "unavailable";
   return routeChatWrite({
     chat: Object.hasOwn(state.chats.byId, node.id)
       ? state.chats.byId[node.id]
@@ -807,11 +742,7 @@ function reparentOwnerHostId(
   node: ProjectedReparentNode,
   sessionHostId: string | null,
 ): string | null {
-  return (
-    (node.type === "terminal-agent"
-      ? state.tuiAgents.byId[node.id]?.hostId
-      : state.chats.byId[node.id]?.hostId) ?? sessionHostId
-  );
+  return state.chats.byId[node.id]?.hostId ?? sessionHostId;
 }
 
 /**
@@ -819,7 +750,7 @@ function reparentOwnerHostId(
  * target. Resolves the live epic session via the registry (`peek`, never
  * `acquire`), RE-RUNS `canReparent` against the projected tree (Decision D:
  * this closes the drag-over→drag-end TOCTOU), then persists:
- *   - registry-backed agents → `epic.reparentChat`, under an optimistic
+ *   - agents → `epic.reparentChat`, under an optimistic
  *     overlay patch (`beginReparentMutation`) so the row moves at drop time
  *     rather than a record round-trip later
  *   - artifacts → local `reparentArtifact` (Y stream) **and**
@@ -827,16 +758,11 @@ function reparentOwnerHostId(
  *     survives dropping the doc arm). Dual-write is safe: host `update()`
  *     skips `validateReparent` when `parentId` is already the target, then
  *     LWW-sets the same value (same shape as `epic.renameArtifact`).
- *   - doc-only terminal agents → local `reparentArtifact` only (Q1)
  * Silent no-op when the session is gone or the re-check fails - matching
  * the "invalid drop = silent cancel" rule.
  *
- * `reparentArtifact` can still throw, and this file does not assume it cannot.
- * Task 4.3 moved the store's own validation onto the SAME projected evaluator
- * the gate above uses, so a rejection here would mean two reads of one tree
- * disagreed - which nothing enforces. The throw is caught in the doc-write
- * branch below, and `handleDragEnd` additionally ends the drag in a `finally`
- * so no future escape from this function can strand the session.
+ * `handleDragEnd` ends the drag in a `finally`, so no escape from this function
+ * can strand the session.
  */
 export async function commitSidebarReparentDrop(
   input: SidebarReparentDropInput,
@@ -844,7 +770,7 @@ export async function commitSidebarReparentDrop(
   const handle = getOpenEpicRegistry().peek(input.epicId);
   if (handle === null) return;
   // Evaluated against the PROJECTED tree, not the doc maps: a registry-backed
-  // chat or terminal agent has no doc entry, and the doc evaluator would call
+  // chat has no doc entry, and the doc evaluator would call
   // a row the user is plainly dragging `missing-node`. See
   // `reparent-projection-rules.ts`.
   const state = handle.store.getState();
@@ -870,27 +796,24 @@ export async function commitSidebarReparentDrop(
     evaluation.node.family === "agent"
       ? reparentOwnerHostId(state, evaluation.node, sessionHostId)
       : sessionHostId;
-  const agentRoute =
-    evaluation.node.family === "agent"
-      ? agentReparentRoute(state, evaluation.node, ownerHostId)
-      : "doc";
-  // A chat the host's record plane will not address has nowhere to go, so the
-  // drop is a silent cancel - this file's own rule for a move it cannot make -
-  // rather than a doc write the next record answer would erase. No overlay
-  // stamp either: an optimistic patch for a mutation that is never sent is a
-  // row that moves and then snaps back.
-  if (agentRoute === "unavailable") return;
-  if (evaluation.node.family === "agent" && agentRoute === "registry-rpc") {
-    // The agent family's parent pointer lives on the HOST's record (chat
-    // registry row, or the terminal agent's tenant row), not on the doc: a
-    // doc write would land on an entry that no longer exists or, for a
-    // pre-migration entry, lose to the row in the union. `epic.reparentChat`
-    // routes by id on the host - a chat or a terminal agent alike - and the
-    // record channel (push delta, else the poll) brings the moved pointer
+  if (evaluation.node.family === "agent") {
+    // A chat the host's record plane will not address has nowhere to go, so
+    // the drop is a silent cancel - this file's own rule for a move it cannot
+    // make - rather than a doc write the next record answer would erase. No
+    // overlay stamp either: an optimistic patch for a mutation that is never
+    // sent is a row that moves and then snaps back.
+    if (
+      agentReparentRoute(state, evaluation.node, ownerHostId) === "unavailable"
+    ) {
+      return;
+    }
+    // The agent family's parent pointer lives on the HOST's chat registry
+    // row, not on the doc: a doc write would land on an entry that no longer
+    // exists or, for a pre-migration entry, lose to the row in the union.
+    // `epic.reparentChat` routes by id on the host, and the record channel (push delta, else the poll) brings the moved pointer
     // back into the tree. Refusals (`E_AGENT_NOT_LOCAL` for a row another
     // host owns) are the host's answer and are surfaced as a toast, the same
     // way the hook-based chat mutations surface theirs.
-    const movedNodeType = evaluation.node.type;
     if (ownerHostId === null) return;
     const client =
       ownerHostId === sessionHostId
@@ -953,8 +876,7 @@ export async function commitSidebarReparentDrop(
       .then(() => {
         // The commit landed in the host's registry. The push stream brings
         // the moved pointer back when it is live; when it is disconnected,
-        // unsupported, or (for a terminal agent) negotiated below @1.1, only
-        // the 20s poll would - so re-ask now, the way every hook-based record
+        // unsupported, only the 20s poll would - so re-ask now, the way every hook-based record
         // mutation does on success. Refresh both the owner and the viewing
         // session, which may display a cloud replica of the moved record.
         //
@@ -964,11 +886,7 @@ export async function commitSidebarReparentDrop(
         // (or, on a refetch failure, the next poll) is in flight. The
         // projection's dead sweep forgets the stamp once the row catches up.
         for (const hostId of new Set([ownerHostId, sessionHostId])) {
-          if (movedNodeType === "terminal-agent") {
-            invalidateEpicTuiAgentRecords(input.queryClient, hostId);
-          } else {
-            invalidateEpicChatRecords(input.queryClient, hostId);
-          }
+          invalidateEpicChatRecords(input.queryClient, hostId);
         }
         // `void`: the retire is a round trip now, and this settle handler
         // returns synchronously.
@@ -982,102 +900,49 @@ export async function commitSidebarReparentDrop(
         );
       });
   } else {
-    // Artifacts, whose pointer has always lived in the doc - and the one
-    // agent-family case that still does, a doc-only terminal agent. The Y
-    // write stays until the doc arm dies; artifacts additionally dual-write
-    // `epic.reparentArtifact` so persist does not depend on that arm.
-    // Doc-only TUI stays Y-only until listTuiAgents is on the floor (Q1):
-    // this RPC names an artifact id, not a tuiAgents map entry.
-    // As of task 4.3 `reparentArtifact` validates against the PROJECTED TREE
-    // too - the same `evaluateProjectedReparent` the gate above called, on the
-    // same `state.tree`, reached synchronously with nothing able to mutate it
-    // in between. So the pairing that used to wedge a drag session:
+    // Artifacts, whose pointer lives in the doc, move through the write-command
+    // queue. A rejection is logged, never toasted: an invalid drop is a silent
+    // cancel by this file's own rule, and two reads of one tree disagreeing is
+    // an internal invariant mismatch the user cannot act on.
     //
-    //   a doc-only terminal agent  ->  dropped onto a RECORD-BACKED chat
-    //
-    // now commits. Both nodes are in the projected tree, same family, no cycle;
-    // the parent's missing DOC entry no longer decides anything, because the
-    // write resolves the dragged NODE's entry and the parent is only a value
-    // being written.
-    //
-    // The catch stays. "Both callers use one evaluator on one tree" is a
-    // property of this file's current control flow, not an invariant anything
-    // checks - one `await` introduced above, or one caller that reads the tree
-    // earlier and passes it down, reopens the gap. 4.3a is the record of what
-    // that gap costs: an uncaught throw escaped `handleDragEnd` before
-    // `dragEnded()` ran and left a dead sidebar until remount, from one
-    // ordinary drop. The guard is a branch; the failure is unrecoverable
-    // without a remount.
-    //
-    // A rejection is logged, never toasted: an invalid drop is a silent cancel
-    // by this file's own rule, and two reads of one tree disagreeing is an
-    // internal invariant mismatch the user cannot act on.
-    if (evaluation.node.family === "artifact") {
-      // The RESULT is discarded - the queue mints its id over the bridge and
-      // the surface reacts to the projected write-command list, so nothing
-      // here reads it - but the REJECTION is not. That distinction is the
-      // whole point of the `catch`: `enqueueWriteCommand` is async and rejects
-      // on a worker-handler or bridge-response fault, and a bare `void` turned
-      // every one of those into an unhandled rejection that also lost the only
-      // record that this drop recorded no command at all. Exactly what the
-      // sibling branch below already says about its own `await`.
-      void handle.store
-        .getState()
-        .enqueueWriteCommand({
-          kind: "reparent-artifact",
-          artifactId: input.sourceNodeId,
-          parentId: input.newParentId,
-        })
-        .catch((error: unknown) => {
-          // No teardown arm here, deliberately. Teardown is already absorbed
-          // UPSTREAM: `enqueueWriteCommand` runs through
-          // `callOrNullOnTeardown`, which maps `BridgeDisposedError` to a
-          // `null` answer and rethrows everything else. So a rejection that
-          // reaches this point is by construction a genuine fault - a worker
-          // handler that threw, a bridge response that did not match - and
-          // every one of them is worth the log. (`EpicSessionEndedError` is
-          // raised only by `waitForWriteCommand`, never on this path, so a
-          // cancellation branch here would be unreachable code asserting a
-          // teardown story that belongs one layer down.)
-          //
-          // Logged, never toasted - this file's own rule for a reparent that
-          // does not commit, stated in the comment above.
-          appLogger.error(
-            "[epic-dnd] artifact reparent enqueue rejected",
-            {
-              epicId: input.epicId,
-              sourceNodeId: input.sourceNodeId,
-              newParentId: input.newParentId,
-            },
-            error,
-          );
-        });
-    } else {
-      try {
-        // AWAITED, and that is load-bearing rather than tidiness. The member
-        // is async now, so the illegal-move guard's throw arrives as a
-        // REJECTION - a `void`ed call would sail past this `catch` and become
-        // an unhandled rejection, losing the log below and the early return
-        // that stops the tab snapshot being written for a move the doc
-        // refused. A comment here previously claimed the throw was still
-        // synchronous; an async function has no synchronous throw.
-        await handle.store
-          .getState()
-          .reparentArtifact(input.sourceNodeId, input.newParentId);
-      } catch (error: unknown) {
+    // The RESULT is discarded - the queue mints its id over the bridge and
+    // the surface reacts to the projected write-command list, so nothing
+    // here reads it - but the REJECTION is not. That distinction is the
+    // whole point of the `catch`: `enqueueWriteCommand` is async and rejects
+    // on a worker-handler or bridge-response fault, and a bare `void` turned
+    // every one of those into an unhandled rejection that also lost the only
+    // record that this drop recorded no command at all.
+    void handle.store
+      .getState()
+      .enqueueWriteCommand({
+        kind: "reparent-artifact",
+        artifactId: input.sourceNodeId,
+        parentId: input.newParentId,
+      })
+      .catch((error: unknown) => {
+        // No teardown arm here, deliberately. Teardown is already absorbed
+        // UPSTREAM: `enqueueWriteCommand` runs through
+        // `callOrNullOnTeardown`, which maps `BridgeDisposedError` to a
+        // `null` answer and rethrows everything else. So a rejection that
+        // reaches this point is by construction a genuine fault - a worker
+        // handler that threw, a bridge response that did not match - and
+        // every one of them is worth the log. (`EpicSessionEndedError` is
+        // raised only by `waitForWriteCommand`, never on this path, so a
+        // cancellation branch here would be unreachable code asserting a
+        // teardown story that belongs one layer down.)
+        //
+        // Logged, never toasted - this file's own rule for a reparent that
+        // does not commit, stated in the comment above.
         appLogger.error(
-          "[epic-dnd] doc reparent rejected after the projected gate passed",
+          "[epic-dnd] artifact reparent enqueue rejected",
           {
             epicId: input.epicId,
             sourceNodeId: input.sourceNodeId,
             newParentId: input.newParentId,
-            nodeType: evaluation.node.type,
           },
           error,
         );
-        return;
-      }
-    }
+      });
   }
   // Reveal the moved node under its new parent: a quick drop onto a collapsed
   // or previously-leaf row only flips `parentId`, and spring-load only fires

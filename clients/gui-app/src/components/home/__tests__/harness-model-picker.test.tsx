@@ -1140,8 +1140,6 @@ interface RenderPickerInput {
   readonly storeModelsProfileId?: string | null;
   readonly withServiceTier?: boolean;
   readonly withReasoning?: boolean;
-  readonly tuiOnly?: boolean;
-  readonly lockedHarnessId?: ProviderId | null;
   readonly disabled?: boolean;
   readonly registerActivation?: boolean;
   readonly activityEnabled?: boolean;
@@ -1206,7 +1204,6 @@ function pickerHarnessWith(
       serviceTier: resolvedInput.serviceTier ?? "",
     },
     onSettingsChange: null,
-    tuiOnly: resolvedInput.tuiOnly ?? false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: surface.carried,
     hostId,
@@ -1220,7 +1217,6 @@ function pickerHarnessWith(
       models: resolvedInput.storeModels,
       modelsLoaded: true,
       modelsFailed: false,
-      tuiOnly: resolvedInput.tuiOnly ?? false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: surface.carried,
       keepsUnavailablePick: false,
@@ -1256,8 +1252,6 @@ function pickerHarnessWith(
           maxModeContext={resolvedInput.maxModeContext ?? { kind: "none" }}
           withServiceTier={resolvedInput.withServiceTier ?? false}
           withReasoning={resolvedInput.withReasoning ?? true}
-          tuiOnly={resolvedInput.tuiOnly ?? false}
-          lockedHarnessId={resolvedInput.lockedHarnessId ?? null}
           disabled={disabled}
           registerActivation={resolvedInput.registerActivation ?? false}
           createProfileHostId={resolvedInput.createProfileHostId ?? null}
@@ -1759,7 +1753,6 @@ describe("<HarnessModelPicker />", () => {
         models,
         modelsLoaded: true,
         modelsFailed: false,
-        tuiOnly: false,
         chatLineCarriesAutoMode: null,
         ultracodeCarried: false,
         keepsUnavailablePick: false,
@@ -2147,115 +2140,6 @@ describe("<HarnessModelPicker />", () => {
     expect(
       screen.getByRole("tab", { name: "Claude" }).getAttribute("aria-selected"),
     ).toBe("true");
-  });
-
-  it("keeps other rail providers visible but disabled when locked", async () => {
-    const { selections } = renderPicker({
-      selection: {
-        harnessId: "claude",
-        modelSlug: "claude-opus-4-7",
-        profileId: null,
-      },
-      lockedHarnessId: "claude",
-    });
-
-    await openPickerByTriggerName("Claude Opus 4.7");
-    const codexTab = screen.getByRole("tab", { name: "Codex" });
-    const claudeTab = screen.getByRole("tab", { name: "Claude" });
-
-    expect(codexTab.getAttribute("aria-disabled")).toBe("true");
-    expect(tooltipTextNear(codexTab)).toBe(
-      "Provider cannot be changed while forking terminal agent",
-    );
-    expect(claudeTab.getAttribute("aria-disabled")).toBeNull();
-    fireEvent.focus(codexTab);
-    expect((await screen.findByRole("tooltip")).textContent).toBe(
-      "Provider cannot be changed while forking terminal agent",
-    );
-    fireEvent.click(codexTab);
-
-    expect(
-      screen.getByRole("tab", { name: "Claude" }).getAttribute("aria-selected"),
-    ).toBe("true");
-    expect(screen.getByText("Claude Sonnet 4.6")).not.toBeNull();
-    expect(screen.queryByRole("option", { name: /GPT-5\.5/ })).toBeNull();
-    expect(selections).toEqual([]);
-  });
-
-  it("keeps the locked provider's profile dropdown interactive while forking", async () => {
-    queryMock.providerStates = [
-      providerCliStateWithProfiles({
-        providerId: "claude-code",
-        profiles: [
-          {
-            profileId: "ambient",
-            enabled: true,
-            kind: "ambient",
-            authType: "oauth",
-            label: "Terminal account",
-            auth: {
-              status: "authenticated",
-              badgeText: null,
-              label: null,
-              detail: null,
-            },
-            identity: null,
-            usageUpdatedAt: null,
-            rateLimitStatus: "unknown",
-            rateLimitLimitedScopes: null,
-            duplicateOfProfileId: null,
-            accentColor: null,
-            ambientDriftNotice: null,
-          },
-          {
-            profileId: "work-profile",
-            enabled: true,
-            kind: "managed",
-            authType: "oauth",
-            label: "Work",
-            auth: {
-              status: "authenticated",
-              badgeText: null,
-              label: null,
-              detail: null,
-            },
-            identity: null,
-            usageUpdatedAt: null,
-            rateLimitStatus: "unknown",
-            rateLimitLimitedScopes: null,
-            duplicateOfProfileId: null,
-            accentColor: null,
-            ambientDriftNotice: null,
-          },
-        ],
-      }),
-    ];
-    const { selections } = renderPicker({
-      selection: {
-        harnessId: "claude",
-        modelSlug: "claude-opus-4-7",
-        profileId: null,
-      },
-      lockedHarnessId: "claude",
-    });
-
-    // The trigger's accessible name now carries the ambient profile suffix
-    // too - match the prefix rather than the earlier exact string.
-    await openPickerByTriggerName(/^Claude Opus 4\.7/);
-
-    // The locked provider's own dropdown stays fully interactive - forking to
-    // a sibling profile is allowed even though every OTHER rail provider is
-    // disabled.
-    expect(
-      screen.getByRole("button", {
-        name: "Claude profile: Terminal account, Terminal",
-      }),
-    ).not.toBeNull();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Work" }));
-
-    expect(selections.at(-1)?.harnessId).toBe("claude");
-    expect(selections.at(-1)?.profileId).toBe("work-profile");
-    expect(screen.getByRole("textbox", { name: /^Search/ })).not.toBeNull();
   });
 
   it("keeps the rail and searches within the active harness when typing", async () => {
@@ -4377,75 +4261,6 @@ describe("<HarnessModelPicker />", () => {
     expect(selections.at(-1)).toBe(baselineSelection);
   });
 
-  it("commits only the locked harness's profile via ⌘⇧digit while forking", async () => {
-    queryMock.providerStates = [
-      providerCliStateWithProfiles({
-        providerId: "claude-code",
-        profiles: [
-          {
-            profileId: "ambient",
-            enabled: true,
-            kind: "ambient",
-            authType: "oauth",
-            label: "Terminal account",
-            auth: {
-              status: "authenticated",
-              badgeText: null,
-              label: null,
-              detail: null,
-            },
-            identity: null,
-            usageUpdatedAt: null,
-            rateLimitStatus: "unknown",
-            rateLimitLimitedScopes: null,
-            duplicateOfProfileId: null,
-            accentColor: null,
-            ambientDriftNotice: null,
-          },
-          {
-            profileId: "work-profile",
-            enabled: true,
-            kind: "managed",
-            authType: "oauth",
-            label: "Work",
-            auth: {
-              status: "authenticated",
-              badgeText: null,
-              label: null,
-              detail: null,
-            },
-            identity: null,
-            usageUpdatedAt: null,
-            rateLimitStatus: "unknown",
-            rateLimitLimitedScopes: null,
-            duplicateOfProfileId: null,
-            accentColor: null,
-            ambientDriftNotice: null,
-          },
-        ],
-      }),
-    ];
-    const { selections } = renderPicker({
-      selection: {
-        harnessId: "claude",
-        modelSlug: "claude-opus-4-7",
-        profileId: null,
-      },
-      lockedHarnessId: "claude",
-    });
-
-    await openPickerByTriggerName(/^Claude Opus 4\.7/);
-    // Routes through the SAME `handleProfileChange` commit path the
-    // dropdown's row clicks use, so the lock rule applies identically - no
-    // second commit path to keep in sync.
-    act(() => {
-      fireLeaderDigit(2, "modShift", false);
-    });
-
-    expect(selections.at(-1)?.harnessId).toBe("claude");
-    expect(selections.at(-1)?.profileId).toBe("work-profile");
-  });
-
   it("keeps unavailable API-key providers visible with a settings CTA", async () => {
     renderPicker(undefined);
 
@@ -6105,7 +5920,6 @@ describe("<HarnessModelPicker />", () => {
             models: CLAUDE_MODELS,
             modelsLoaded: true,
             modelsFailed: false,
-            tuiOnly: false,
             chatLineCarriesAutoMode: null,
             ultracodeCarried: true,
             keepsUnavailablePick: false,

@@ -414,7 +414,6 @@ function seedDoc(): Uint8Array {
   chats.set(ROW_B, chatEntry(ROW_B, TITLE_B));
   epic.set("title", "First-use overlays");
   epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("tuiAgents", new Y.Map<unknown>());
   epic.set("chats", chats);
   return Y.encodeStateAsUpdate(donor);
 }
@@ -444,7 +443,6 @@ function seedArtifactDoc(): Uint8Array {
   artifacts.set(ART_B, artifactEntry(ART_B, "spec", "Beta spec", null));
   epic.set("title", "First-use overlays");
   epic.set("artifacts", artifacts);
-  epic.set("tuiAgents", new Y.Map<unknown>());
   epic.set("chats", new Y.Map<unknown>());
   return Y.encodeStateAsUpdate(donor);
 }
@@ -501,7 +499,6 @@ function seedMixedOwnersDoc(): Uint8Array {
   chats.set(ROW_D, chatEntryOnHost(ROW_D, TITLE_D, "host-b"));
   epic.set("title", "First-use overlays");
   epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("tuiAgents", new Y.Map<unknown>());
   epic.set("chats", chats);
   return Y.encodeStateAsUpdate(donor);
 }

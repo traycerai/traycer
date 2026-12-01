@@ -13,7 +13,6 @@ import {
   applyPendingOverlayToArtifacts,
   applyPendingOverlayToChats,
   applyPendingOverlayToEpicHeader,
-  applyPendingOverlayToTuiAgents,
   collectDeadPendingMutations,
   EMPTY_PENDING_OVERLAY,
   pendingMutationCount,
@@ -26,8 +25,6 @@ import type {
   ChatProjection,
   ChatsSlice,
   EpicHeader,
-  TerminalAgentsSlice,
-  TuiAgentProjection,
 } from "@/stores/epics/open-epic/types";
 
 function makeArtifactProjection(
@@ -83,46 +80,6 @@ function makeChatProjection(
 
 function makeChatsSlice(entries: readonly ChatProjection[]): ChatsSlice {
   const byId: Record<string, ChatProjection> = {};
-  for (const entry of entries) byId[entry.id] = entry;
-  return { byId, allIds: entries.map((e) => e.id) };
-}
-
-function makeTuiAgentProjection(
-  id: string,
-  title: string,
-  parentId: string | null,
-): TuiAgentProjection {
-  return {
-    id,
-    docResident: false,
-    origin: "registry",
-    harnessId: "codex",
-    title,
-    parentId,
-    createdAt: 0,
-    updatedAt: 0,
-    userId: null,
-    hostId: "host-1",
-    workspaceFolders: [],
-    workspaceMode: undefined,
-    model: null,
-    reasoningEffort: null,
-    agentMode: "regular",
-    archivedAt: null,
-    profileId: null,
-    harnessSessionId: null,
-    terminalAgentArgs: null,
-    terminalShellCommand: null,
-    terminalShellArgs: null,
-    sessionState: null,
-    lastExit: null,
-  };
-}
-
-function makeTuiAgentsSlice(
-  entries: readonly TuiAgentProjection[],
-): TerminalAgentsSlice {
-  const byId: Record<string, TuiAgentProjection> = {};
   for (const entry of entries) byId[entry.id] = entry;
   return { byId, allIds: entries.map((e) => e.id) };
 }
@@ -560,47 +517,6 @@ describe("applyPendingOverlayToChats", () => {
   });
 });
 
-describe("applyPendingOverlayToTuiAgents", () => {
-  it("applies a pending rename and reparent, preserving untouched rows", () => {
-    const tuiAgents = makeTuiAgentsSlice([
-      makeTuiAgentProjection("t1", "Original", null),
-      makeTuiAgentProjection("t2", "Untouched", null),
-    ]);
-    const overlay = overlayOf(
-      rename({
-        requestId: "r1",
-        nodeId: "t1",
-        title: "Renamed",
-        baseline: "Original",
-        landed: false,
-      }),
-      reparent({
-        requestId: "r2",
-        nodeId: "t1",
-        parentId: "t2",
-        baseline: null,
-        landed: false,
-      }),
-    );
-
-    const result = applyPendingOverlayToTuiAgents(tuiAgents, overlay);
-
-    expect(result.byId.t1.title).toBe("Renamed");
-    expect(result.byId.t1.parentId).toBe("t2");
-    expect(result.byId.t2).toBe(tuiAgents.byId.t2);
-  });
-
-  it("preserves the slice reference with an empty overlay", () => {
-    const tuiAgents = makeTuiAgentsSlice([
-      makeTuiAgentProjection("t1", "T1", null),
-    ]);
-
-    expect(
-      applyPendingOverlayToTuiAgents(tuiAgents, EMPTY_PENDING_OVERLAY),
-    ).toBe(tuiAgents);
-  });
-});
-
 describe("applyPendingOverlayToEpicHeader", () => {
   it("applies a pending epic-title change", () => {
     const epic: EpicHeader = { title: "Original", updatedAt: 0 };
@@ -687,13 +603,11 @@ describe("pendingMutationCount", () => {
 function authoritativeState(overrides: {
   readonly artifacts?: ArtifactsSlice;
   readonly chats?: ChatsSlice;
-  readonly tuiAgents?: TerminalAgentsSlice;
   readonly epicTitle?: string | null;
 }): PendingOverlayAuthoritativeState {
   return {
     artifacts: overrides.artifacts ?? makeArtifactsSlice([]),
     chats: overrides.chats ?? makeChatsSlice([]),
-    tuiAgents: overrides.tuiAgents ?? makeTuiAgentsSlice([]),
     epicTitle: overrides.epicTitle ?? null,
   };
 }
@@ -841,7 +755,7 @@ describe("collectDeadPendingMutations", () => {
   });
 
   it("reports a landed-only chain whose node vanished from every slice", () => {
-    // No artifact/chat/tuiAgent named "a" at all - the node was deleted.
+    // No artifact or chat named "a" at all - the node was deleted.
     const state = authoritativeState({});
     const overlay = overlayOf(
       rename({

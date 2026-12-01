@@ -342,22 +342,18 @@ function seedDoc(doc: Y.Doc): void {
   legacy.set("messages", new Y.Array<unknown>());
   chats.set(LEGACY_CHAT_ID, legacy);
 
-  const tuiAgents = new Y.Map<unknown>();
-  const tui = new Y.Map<unknown>();
-  tui.set("id", TUI_ID);
-  tui.set("harnessId", "claude");
-  tui.set("harnessSessionId", "session-1");
-  tui.set("agentMode", "regular");
-  tui.set("title", "Reviewer");
-  tui.set("parentId", CHAT_ID);
-  tui.set("createdAt", 3);
-  tui.set("updatedAt", 3);
-  tui.set("hostId", HOST_B);
-  tuiAgents.set(TUI_ID, tui);
+  const reviewer = new Y.Map<unknown>();
+  reviewer.set("id", TUI_ID);
+  reviewer.set("title", "Reviewer");
+  reviewer.set("parentId", CHAT_ID);
+  reviewer.set("createdAt", 3);
+  reviewer.set("updatedAt", 3);
+  reviewer.set("hostId", HOST_B);
+  reviewer.set("messages", new Y.Array<unknown>());
+  chats.set(TUI_ID, reviewer);
 
   epic.set("title", "Epic");
   epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("tuiAgents", tuiAgents);
   epic.set("chats", chats);
 }
 
@@ -365,15 +361,14 @@ function seedEmptyDoc(doc: Y.Doc): void {
   const epic = doc.getMap("epic");
   epic.set("title", "Epic");
   epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("tuiAgents", new Y.Map<unknown>());
   epic.set("chats", new Y.Map<unknown>());
 }
 
 /**
- * Every agent predates `Chat.hostId` / `TuiAgent.hostId` - a fully legacy
- * epic, never attributed to any host, unlike `seedDoc`'s mix. `useCommGraphAgents`
- * excludes a null `hostId` from `hostIds`, so this fixture drives that set to
- * empty while still populating real, drawable agents.
+ * Every agent predates `Chat.hostId` - a fully legacy epic, never attributed
+ * to any host, unlike `seedDoc`'s mix. `useCommGraphAgents` excludes a null
+ * `hostId` from `hostIds`, so this fixture drives that set to empty while
+ * still populating real, drawable agents.
  */
 function seedAllHostlessDoc(doc: Y.Doc): void {
   const epic = doc.getMap("epic");
@@ -388,21 +383,17 @@ function seedAllHostlessDoc(doc: Y.Doc): void {
   chat.set("messages", new Y.Array<unknown>());
   chats.set(CHAT_ID, chat);
 
-  const tuiAgents = new Y.Map<unknown>();
-  const tui = new Y.Map<unknown>();
-  tui.set("id", TUI_ID);
-  tui.set("harnessId", "claude");
-  tui.set("harnessSessionId", "session-1");
-  tui.set("agentMode", "regular");
-  tui.set("title", "Reviewer");
-  tui.set("parentId", CHAT_ID);
-  tui.set("createdAt", 3);
-  tui.set("updatedAt", 3);
-  tuiAgents.set(TUI_ID, tui);
+  const reviewer = new Y.Map<unknown>();
+  reviewer.set("id", TUI_ID);
+  reviewer.set("title", "Reviewer");
+  reviewer.set("parentId", CHAT_ID);
+  reviewer.set("createdAt", 3);
+  reviewer.set("updatedAt", 3);
+  reviewer.set("messages", new Y.Array<unknown>());
+  chats.set(TUI_ID, reviewer);
 
   epic.set("title", "Epic");
   epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("tuiAgents", tuiAgents);
   epic.set("chats", chats);
 }
 

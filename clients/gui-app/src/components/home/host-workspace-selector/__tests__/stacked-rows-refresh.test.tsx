@@ -1,9 +1,9 @@
 /**
  * The stacked rows arm's intent edge (traycerai/traycer#711).
  *
- * `ActiveHostWorkspaceControls layout="stacked"` is what the fork-chat dialog,
- * the terminal-agent fork dialog and the add-node launcher render. All three
- * mount it inside a Radix `Dialog`/`DropdownMenu` with no `forceMount`, so it
+ * `ActiveHostWorkspaceControls layout="stacked"` is what the fork-chat dialog
+ * renders. It
+ * mounts inside a Radix `Dialog`/`DropdownMenu` with no `forceMount`, so it
  * unmounts on close and mounts fresh on every open - which makes MOUNT its
  * intent edge, the counterpart of the picker popover's `onOpenChange`.
  */

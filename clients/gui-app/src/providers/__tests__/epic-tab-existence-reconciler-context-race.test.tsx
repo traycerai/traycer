@@ -24,7 +24,8 @@ const directoryEntry: HostDirectoryEntry = {
   label: "Context-race host",
   kind: "local",
   websocketUrl: "ws://127.0.0.1:4765/rpc",
-  version: "1.2.3",
+  // Below the dial floor the reconciler cannot pin a client, so it never probes.
+  version: "2.0.0",
   transportDialability: "dialable",
 };
 

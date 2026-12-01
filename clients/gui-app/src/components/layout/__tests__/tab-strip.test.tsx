@@ -527,7 +527,6 @@ function buildHeaderEpicHandle(
     bindingVersion: 0,
     installedArm: null,
     chatIngestSeq: 0,
-    tuiAgentIngestSeq: 0,
   };
   const storeCallable = (_selector: unknown): unknown => state;
   const storeBase: unknown = Object.assign(storeCallable, {

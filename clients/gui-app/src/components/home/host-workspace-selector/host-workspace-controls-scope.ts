@@ -10,8 +10,8 @@ import type { HostRpcRegistry } from "@/lib/host";
  * - `active`: the app-wide active host, and picking a row rebinds it for the
  *   whole window (`directory.selectById`). The landing composer and the
  *   worktree pickers, where that global rebind IS the intent.
- * - `fixed`: pinned to one host, rows inert. The terminal-agent fork dialog and
- *   the pinned new-conversation modal, neither of which can move.
+ * - `fixed`: pinned to one host, rows inert. The pinned new-conversation modal,
+ *   which cannot move.
  * - `selected`: the caller owns the choice in its OWN state — picking a row
  *   calls `onSelect` and nothing else. The chat fork dialog, where the picked
  *   host is where the fork lands and rebinding the window to it was the whole

@@ -96,7 +96,6 @@ function SampleModelPickerBody(): ReactNode {
       activeProviderProfiles={[]}
       profileEnablementPending={() => false}
       activeProviderState={SAMPLE_PROVIDER_STATE}
-      lockedHarnessId={null}
       degradedHarnessIds={NO_HARNESS_IDS}
       preparingByHarnessId={NO_PREPARING}
       catalogHarnessesLoading={false}

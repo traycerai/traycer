@@ -112,7 +112,6 @@ function refused(
     step: "creating",
     stepAt: 1,
     failure,
-    terminalLaunch: null,
     openTerminal: false,
     sendTaken: true,
     handedOffSandboxId: null,

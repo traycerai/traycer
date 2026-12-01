@@ -16,10 +16,7 @@ import type {
   ArtifactsSlice,
   ChatProjection,
   ChatsSlice,
-  TerminalAgentsSlice,
-  TuiAgentProjection,
 } from "@/stores/epics/open-epic/types";
-import type { TuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import type { EpicMentionEntry } from "@/lib/composer/types";
 import type { EpicMentionArtifactSuggestion } from "@traycer/protocol/host/epic/unary-schemas";
 import type { BrowserSessionInfo } from "@traycer/protocol/host/browser/contracts";
@@ -61,53 +58,6 @@ function chatsSlice(chats: ReadonlyArray<ChatProjection>): ChatsSlice {
   };
 }
 
-function terminalAgent(fields: {
-  id: string;
-  harnessId: TuiHarnessId;
-  title: string;
-  parentId: string | null;
-  updatedAt: number;
-}): TuiAgentProjection {
-  const { id, harnessId, title, parentId, updatedAt } = fields;
-  return {
-    id,
-    // An ordinary registry-backed agent - this suite exercises mention-item
-    // ordering, not doc residency.
-    docResident: false,
-    origin: "registry",
-    harnessId,
-    title,
-    parentId,
-    createdAt: 0,
-    updatedAt,
-    userId: null,
-    hostId: "host-1",
-    workspaceFolders: [],
-    workspaceMode: undefined,
-    model: null,
-    reasoningEffort: null,
-    agentMode: "regular",
-    profileId: null,
-    archivedAt: null,
-    harnessSessionId: null,
-    terminalAgentArgs: null,
-    terminalShellCommand: null,
-    terminalShellArgs: null,
-    sessionState: null,
-    lastExit: null,
-  };
-}
-
-function terminalAgentsSlice(
-  agents: ReadonlyArray<TuiAgentProjection>,
-): TerminalAgentsSlice {
-  return {
-    byId: Object.fromEntries(agents.map((a) => [a.id, a])),
-    allIds: agents.map((a) => a.id),
-  };
-}
-
-const NO_TERMINAL_AGENTS = terminalAgentsSlice([]);
 const NO_CHATS = chatsSlice([]);
 
 describe("epicAgentMentionEntriesFromEpic", () => {
@@ -117,7 +67,6 @@ describe("epicAgentMentionEntriesFromEpic", () => {
         chat("c1", "Planning", null, 200),
         chat("c2", "Bugfix", "c1", 100),
       ]),
-      NO_TERMINAL_AGENTS,
       "epic-1",
       "My Epic",
     );
@@ -135,8 +84,6 @@ describe("epicAgentMentionEntriesFromEpic", () => {
         parentId: null,
         updatedAt: 200,
         archived: false,
-        agentInterface: "chat",
-        runtimeSupportsMessageDelivery: true,
       },
       {
         kind: "epic-chat",
@@ -150,65 +97,14 @@ describe("epicAgentMentionEntriesFromEpic", () => {
         parentId: "c1",
         updatedAt: 100,
         archived: false,
-        agentInterface: "chat",
-        runtimeSupportsMessageDelivery: true,
       },
     ]);
   });
 
-  it("projects terminal-interface Agents alongside chat-interface Agents", () => {
-    const entries = epicAgentMentionEntriesFromEpic(
-      chatsSlice([chat("c1", "Planning", null, 200)]),
-      terminalAgentsSlice([
-        terminalAgent({
-          id: "t1",
-          harnessId: "claude",
-          title: "Refactor",
-          parentId: "c1",
-          updatedAt: 150,
-        }),
-      ]),
-      "epic-1",
-      "My Epic",
-    );
-
-    expect(entries.map((entry) => entry.kind)).toEqual([
-      "epic-chat",
-      "epic-terminal-agent",
-    ]);
-    expect(entries[1]).toEqual({
-      kind: "epic-terminal-agent",
-      id: "terminal-agent:epic-1:t1",
-      token: "terminal-agent:epic-1/t1",
-      epicId: "epic-1",
-      epicTitle: "My Epic",
-      terminalAgentId: "t1",
-      harnessId: "claude",
-      label: "Refactor",
-      description: "My Epic",
-      parentId: "c1",
-      updatedAt: 150,
-      archived: false,
-      agentInterface: "terminal",
-      runtimeSupportsMessageDelivery: true,
-    });
-  });
-
   it("marks entries archived from the record's archivedAt", () => {
     const archivedChat = { ...chat("c1", "Old run", null, 200), archivedAt: 5 };
-    const archivedAgent = {
-      ...terminalAgent({
-        id: "t1",
-        harnessId: "claude",
-        title: "Old refactor",
-        parentId: null,
-        updatedAt: 150,
-      }),
-      archivedAt: 5,
-    };
     const entries = epicAgentMentionEntriesFromEpic(
       chatsSlice([archivedChat, chat("c2", "Live run", null, 100)]),
-      terminalAgentsSlice([archivedAgent]),
       "epic-1",
       "My Epic",
     );
@@ -218,119 +114,34 @@ describe("epicAgentMentionEntriesFromEpic", () => {
     ).toEqual([
       { id: "chat:epic-1:c1", archived: true },
       { id: "chat:epic-1:c2", archived: false },
-      { id: "terminal-agent:epic-1:t1", archived: true },
     ]);
   });
 
-  it("keeps Codex and OpenCode Terminal Agents referenceable but not messageable", () => {
-    const entries = epicAgentMentionEntriesFromEpic(
-      NO_CHATS,
-      terminalAgentsSlice([
-        terminalAgent({
-          id: "t1",
-          harnessId: "codex",
-          title: "Codex run",
-          parentId: null,
-          updatedAt: 10,
-        }),
-        terminalAgent({
-          id: "t2",
-          harnessId: "opencode",
-          title: "OpenCode run",
-          parentId: null,
-          updatedAt: 20,
-        }),
-      ]),
-      "epic-1",
-      "My Epic",
-    );
-
-    expect(entries).toHaveLength(2);
-    expect(
-      entries.every((entry) => !entry.runtimeSupportsMessageDelivery),
-    ).toBe(true);
-    expect(entries.map((entry) => entry.token)).toEqual([
-      "terminal-agent:epic-1/t1",
-      "terminal-agent:epic-1/t2",
-    ]);
-  });
-
-  it("excludes Cursor Terminal Agents, which the product does not expose yet", () => {
-    const entries = epicAgentMentionEntriesFromEpic(
-      NO_CHATS,
-      terminalAgentsSlice([
-        terminalAgent({
-          id: "t1",
-          harnessId: "cursor",
-          title: "Cursor run",
-          parentId: null,
-          updatedAt: 10,
-        }),
-        terminalAgent({
-          id: "t2",
-          harnessId: "claude",
-          title: "Claude run",
-          parentId: null,
-          updatedAt: 20,
-        }),
-      ]),
-      "epic-1",
-      "My Epic",
-    );
-
-    expect(entries.map((entry) => entry.label)).toEqual(["Claude run"]);
-  });
-
-  it("falls back to 'Untitled agent' for untitled Agents on BOTH interfaces", () => {
-    const [chatEntry, terminalEntry] = epicAgentMentionEntriesFromEpic(
+  it("falls back to 'Untitled agent' for an untitled chat", () => {
+    const [chatEntry] = epicAgentMentionEntriesFromEpic(
       chatsSlice([chat("c1", "", null, 0)]),
-      terminalAgentsSlice([
-        terminalAgent({
-          id: "t1",
-          harnessId: "codex",
-          title: "",
-          parentId: null,
-          updatedAt: 0,
-        }),
-      ]),
       "epic-1",
       "",
     );
 
-    // The picker addresses the durable Agent, so the fallback is
-    // interface-agnostic - not "Untitled chat" / the harness label.
     expect(chatEntry.label).toBe("Untitled agent");
-    expect(terminalEntry.label).toBe("Untitled agent");
     expect(chatEntry.epicTitle).toBe("Untitled task");
     expect(chatEntry.description).toBe("Untitled task");
   });
 
   it("preserves a historical literal 'Untitled chat' title instead of rewriting it", () => {
-    const [chatEntry, terminalEntry] = epicAgentMentionEntriesFromEpic(
+    const [chatEntry] = epicAgentMentionEntriesFromEpic(
       chatsSlice([chat("c1", "Untitled chat", null, 0)]),
-      terminalAgentsSlice([
-        terminalAgent({
-          id: "t1",
-          harnessId: "claude",
-          title: "Untitled terminal agent",
-          parentId: null,
-          updatedAt: 0,
-        }),
-      ]),
       "epic-1",
       "My Epic",
     );
 
-    // Stored text is data, not a fallback - the system cannot tell a baked-in
-    // synthetic title apart from one the user chose, so it is left alone.
     expect(chatEntry.label).toBe("Untitled chat");
-    expect(terminalEntry.label).toBe("Untitled terminal agent");
   });
 
   it("keeps a literal Untitled epic title unchanged for Agent descriptions", () => {
     const [entry] = epicAgentMentionEntriesFromEpic(
       chatsSlice([chat("c1", "Planning", null, 0)]),
-      NO_TERMINAL_AGENTS,
       "epic-1",
       "Untitled epic",
     );
@@ -345,44 +156,23 @@ describe("epicAgentMentionEntriesFromEpic", () => {
         byId: { c1: chat("c1", "Planning", null, 200) },
         allIds: ["missing", "c1"],
       },
-      {
-        byId: {
-          t1: terminalAgent({
-            id: "t1",
-            harnessId: "claude",
-            title: "Refactor",
-            parentId: null,
-            updatedAt: 100,
-          }),
-        },
-        allIds: ["missing", "t1"],
-      },
       "epic-1",
       "My Epic",
     );
 
-    expect(entries).toHaveLength(2);
-    expect(entries.map((entry) => entry.label)).toEqual([
-      "Planning",
-      "Refactor",
-    ]);
+    expect(entries).toHaveLength(1);
+    expect(entries.map((entry) => entry.label)).toEqual(["Planning"]);
   });
 
   it("returns the stable empty array when every Agent id is missing", () => {
     const missingChats: ChatsSlice = { byId: {}, allIds: ["missing"] };
-    const missingAgents: TerminalAgentsSlice = {
-      byId: {},
-      allIds: ["missing"],
-    };
     const a = epicAgentMentionEntriesFromEpic(
       missingChats,
-      missingAgents,
       "epic-1",
       "My Epic",
     );
     const b = epicAgentMentionEntriesFromEpic(
       missingChats,
-      missingAgents,
       "epic-1",
       "My Epic",
     );
@@ -392,18 +182,8 @@ describe("epicAgentMentionEntriesFromEpic", () => {
   });
 
   it("returns a stable empty array reference when there are no Agents", () => {
-    const a = epicAgentMentionEntriesFromEpic(
-      NO_CHATS,
-      NO_TERMINAL_AGENTS,
-      "epic-1",
-      "My Epic",
-    );
-    const b = epicAgentMentionEntriesFromEpic(
-      NO_CHATS,
-      NO_TERMINAL_AGENTS,
-      "epic-1",
-      "My Epic",
-    );
+    const a = epicAgentMentionEntriesFromEpic(NO_CHATS, "epic-1", "My Epic");
+    const b = epicAgentMentionEntriesFromEpic(NO_CHATS, "epic-1", "My Epic");
     expect(a).toHaveLength(0);
     // Same reference -> the gated `useMemo` in useMentionItems stays stable, so
     // the composer never re-renders for an epic with no Agents.

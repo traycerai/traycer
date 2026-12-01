@@ -72,7 +72,6 @@ function seedDoc(): Uint8Array {
   const epic = donor.getMap<unknown>("epic");
   epic.set("title", "Row motion");
   epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("tuiAgents", new Y.Map<unknown>());
   epic.set("chats", new Y.Map<unknown>());
   return Y.encodeStateAsUpdate(donor);
 }

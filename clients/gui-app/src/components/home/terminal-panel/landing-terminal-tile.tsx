@@ -172,7 +172,6 @@ export function LandingTerminalLegacyBootstrap(
   const preparePayload = useCallback(
     (): Promise<TerminalCreatePayload> =>
       Promise.resolve({
-        tuiHarnessId: null,
         cwd: props.tab.cwd,
         shellCommand: null,
         shellArgs: null,
@@ -185,7 +184,6 @@ export function LandingTerminalLegacyBootstrap(
     scope: INDEPENDENT_SCOPE,
     sessionId: props.tab.sessionId,
     instanceId: props.tab.instanceId,
-    sessionKind: "terminal",
     preparePayload,
     viewer: props.onScreen ? "presentation" : "cache",
     enabled: props.createEnabled,
@@ -378,7 +376,6 @@ function LandingTerminalDurableBootstrap(
     cols: openingGrid.cols,
     rows: openingGrid.rows,
     reattachMode: runtimeRunning ? "live" : "fresh",
-    kind: "terminal",
     enabled: gridReady && (runtimeRunning || lifecycle.requestSettled),
     // Off screen the tile keeps its stream (so a reveal is instant and the
     // tab strip's title stays live) but as a `cache` attachment. As a viewer

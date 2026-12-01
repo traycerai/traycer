@@ -170,7 +170,6 @@ describe("LandingTerminalGestureProvider - a draft opened for one host", () => {
       selection: null,
       lastTouchedAt: 1,
       settings: null,
-      composerMode: "chat",
       workspace: emptyLandingDraftWorkspaceSnapshot(),
       closed: false,
       returnedSandbox: null,

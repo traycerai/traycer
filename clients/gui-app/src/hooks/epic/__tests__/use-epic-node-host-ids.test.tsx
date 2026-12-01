@@ -1,6 +1,6 @@
 /**
  * `useEpicNodeHostIds` - the open Epic's node records folded to the set of
- * hosts its GUI chats and terminal agents name.
+ * hosts its GUI chats name.
  *
  * Driven through the REAL open-Epic store (`openStoreForTest`), mounted via
  * `<EpicSessionContext.Provider>` directly rather than the full
@@ -8,19 +8,13 @@
  * uses. A GUI chat's host reaches `state.chats.byId[id].hostId` either
  * through its record row (`applyChatRecords` / `applyChatRecordDelta`) or,
  * for a chat that predates `Chat.hostId`, through the doc snapshot itself
- * (`chat-records-union.test.ts`'s `docChatEntry` shape); a terminal agent's
- * host always arrives through its record row (`applyTuiAgentRecords`) - the
- * wire never carries a null `hostId` for one.
+ * (`chat-records-union.test.ts`'s `docChatEntry` shape).
  */
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import * as Y from "yjs";
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
-import type {
-  TuiAgentRecordSummaryV11,
-  TuiAgentRecordSummaryV13,
-} from "@traycer/protocol/host/epic/tui-agent-records";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -139,44 +133,6 @@ function chatRecord(
 }
 
 /**
- * A local (registry-resident) `@1.3` terminal-agent row - the same shape
- * `tui-agent-records-merge.test.ts` builds, trimmed to this suite's needs.
- * `hostId` is a non-empty string by schema (`z.string().min(1)`) for every
- * TUI record arm, so unlike a chat there is no legacy-null case to fixture.
- */
-function tuiAgentRecord(
-  overrides: Partial<TuiAgentRecordSummaryV11>,
-): Extract<TuiAgentRecordSummaryV13, { origin: "registry" }> {
-  const base: TuiAgentRecordSummaryV11 = {
-    tuiAgentId: "tui-1",
-    ownerUserId: "user-a",
-    hostId: "host-1",
-    harnessId: "claude",
-    harnessSessionId: null,
-    parentId: null,
-    title: "An agent",
-    isTitleEditedByUser: false,
-    createdAt: 1,
-    updatedAt: 2,
-    archived: false,
-    archivedAt: null,
-    workspaceFolders: [],
-    workspaceMode: null,
-    model: null,
-    reasoningEffort: null,
-    agentMode: "regular",
-    profileId: null,
-    terminalAgentArgs: null,
-    terminalShellCommand: null,
-    terminalShellArgs: null,
-    revision: 1,
-    docResident: false,
-    ...overrides,
-  };
-  return { ...base, sessionState: null, lastExit: null, origin: "registry" };
-}
-
-/**
  * A doc-resident chat entry with NO `hostId` key at all - what a chat that
  * predates `Chat.hostId` looks like on the wire (`docChatEntry` in
  * `chat-records-union.test.ts`, whose `chats.byId.legacy.hostId` this
@@ -207,22 +163,17 @@ afterEach(() => {
 });
 
 describe("useEpicNodeHostIds", () => {
-  it("folds GUI chats and terminal agents to their union of hosts, deduplicated", () => {
+  it("folds GUI chats to their union of hosts, deduplicated", () => {
     const handle = openSession(() => undefined);
     handle.store.getState().applyChatRecords(
       [
         chatRecord({ chatId: "c1", originHostId: "host-a" }),
         // Same host as the chat above - must not double-count.
         chatRecord({ chatId: "c2", originHostId: "host-a" }),
+        chatRecord({ chatId: "c3", originHostId: "host-b" }),
       ],
       null,
     );
-    handle.store
-      .getState()
-      .applyTuiAgentRecords(
-        [tuiAgentRecord({ tuiAgentId: "t1", hostId: "host-b" })],
-        null,
-      );
 
     const { result } = renderHook(() => useEpicNodeHostIds(), {
       wrapper: Wrapper,
@@ -230,7 +181,7 @@ describe("useEpicNodeHostIds", () => {
     expect([...result.current].sort()).toEqual(["host-a", "host-b"]);
   });
 
-  it("contributes nothing for an Epic with no chats or terminal agents", () => {
+  it("contributes nothing for an Epic with no chats", () => {
     openSession(() => undefined);
     const { result } = renderHook(() => useEpicNodeHostIds(), {
       wrapper: Wrapper,
@@ -246,7 +197,7 @@ describe("useEpicNodeHostIds", () => {
     expect(result.current.size).toBe(0);
   });
 
-  it("includes an archived chat's and an archived agent's hosts", () => {
+  it("includes an archived chat's host", () => {
     const handle = openSession(() => undefined);
     handle.store.getState().applyChatRecords(
       [
@@ -256,14 +207,9 @@ describe("useEpicNodeHostIds", () => {
           archived: true,
           archivedAt: 5_000,
         }),
-      ],
-      null,
-    );
-    handle.store.getState().applyTuiAgentRecords(
-      [
-        tuiAgentRecord({
-          tuiAgentId: "archived-agent",
-          hostId: "host-archived-agent",
+        chatRecord({
+          chatId: "archived-chat-b",
+          originHostId: "host-archived-other",
           archived: true,
           archivedAt: 5_000,
         }),
@@ -275,8 +221,8 @@ describe("useEpicNodeHostIds", () => {
       wrapper: Wrapper,
     });
     expect([...result.current].sort()).toEqual([
-      "host-archived-agent",
       "host-archived-chat",
+      "host-archived-other",
     ]);
   });
 

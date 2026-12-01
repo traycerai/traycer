@@ -67,10 +67,10 @@ export type { DialPriority };
  * | `epic.listCommentThreads` | none. Comment anchors DECORATE an already-rendered tile body, and the state lane is the primary source (`resolveArtifactCommentThreads` treats this poll as the fallback); the comment sidebar and hover popover are user-opened. |
  * | `worktree.listBindingsForEpic` | none. The @-mention picker and the git-diff panel, both user-opened; the landing composer calls it at SUBMIT rather than at mount. |
  *
- * Four stayed `interactive`, and they are the reason the reserve exists rather
+ * Three stayed `interactive`, and they are the reason the reserve exists rather
  * than a bigger background list: `epic.listTasks` IS the landing list;
- * `epic.listChatRecords` and `epic.listTuiAgents` ARE the sidebar's chat rows;
- * and `epic.listCloudChats` is interleaved into those same rows
+ * `epic.listChatRecords` IS the sidebar's chat rows; and
+ * `epic.listCloudChats` is interleaved into those same rows
  * (`mergeChatListEntries`), so a late answer is a visibly incomplete row set
  * rather than a decoration arriving second.
  */

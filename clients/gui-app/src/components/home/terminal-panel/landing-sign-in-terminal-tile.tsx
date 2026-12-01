@@ -77,7 +77,6 @@ export function LandingSignInTerminalTile(
     scope: INDEPENDENT_SCOPE,
     sessionId: tab.sessionId,
     instanceId: tab.instanceId,
-    sessionKind: "terminal",
     preparePayload,
     viewer: props.onScreen ? "presentation" : "cache",
     adoptOnly: true,

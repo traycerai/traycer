@@ -358,7 +358,6 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicPermissionRole: () => "owner",
   useEpicConnectionStatus: () => "open",
   useEpicNodeOwnerKind: () => "chat",
-  useEpicNodeWorkspaceFolders: () => [],
   useEpicTitle: () => "Epic",
 }));
 
@@ -449,7 +448,6 @@ vi.mock("@/hooks/worktree/use-owner-workspace-inheritance-seed", () => ({
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: () => ({
     chats: { byId: {}, allIds: [] },
-    tuiAgents: { byId: {}, allIds: [] },
   }),
 }));
 
@@ -543,10 +541,6 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   }),
 }));
 
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgentForClient: () => ({ isPending: false, create: vi.fn() }),
-}));
-
 vi.mock("@/components/chat/composer/picker/use-composer-picker-items", () => ({
   useComposerPickerItems: () => undefined,
 }));
@@ -601,7 +595,6 @@ vi.mock("@/stores/epics/initial-chat-handoff-store", () => ({
 beforeEach(() => {
   useNewConversationModalStore.getState().resetForTests();
   useNewConversationModalStore.getState().setContent("epic-1", DIRTY_CONTENT);
-  useNewConversationModalStore.getState().setComposerMode("epic-1", "chat");
   testState.getLocalHostId.mockReset();
   testState.getLocalHostId.mockReturnValue("host-local-typing");
 });

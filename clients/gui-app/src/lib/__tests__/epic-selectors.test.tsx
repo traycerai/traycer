@@ -5,7 +5,6 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import type {
   ChatRunSettings,
   GuiHarnessId,
-  TuiHarnessId,
 } from "@traycer/protocol/persistence/epic/schemas";
 import {
   __getOpenEpicRegistryForTests,
@@ -24,7 +23,6 @@ import {
   useEpicAgentReference,
   useEpicCommentsHaveNoUsableRoom,
   useEpicSyncPillState,
-  useMaybeEpicTuiAgentHarnessId,
   useRegisteredEpicLiveAgents,
 } from "@/lib/epic-selectors";
 
@@ -42,10 +40,7 @@ import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import type {
-  ChatProjection,
-  TuiAgentProjection,
-} from "@/stores/epics/open-epic/types";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 const handles: OpenedStoreForTest[] = [];
 
@@ -91,7 +86,7 @@ describe("useRegisteredEpicLiveAgents", () => {
       registry.acquire("epic-late-handle", () => handle);
     });
     expect(result.current).toEqual([
-      { kind: "chat", title: null, hostId: "host-a", userId: null },
+      { title: null, hostId: "host-a", userId: null },
     ]);
 
     act(() => {
@@ -111,7 +106,6 @@ describe("useRegisteredEpicLiveAgents", () => {
 
     expect(result.current).toEqual([
       {
-        kind: "chat",
         title: "Generated title",
         hostId: "host-a",
         userId: "user-1",
@@ -152,7 +146,7 @@ describe("useRegisteredEpicLiveAgents", () => {
       registry.acquire("epic-stable-refs", () => handle);
     });
     expect(result.current).toEqual([
-      { kind: "chat", title: null, hostId: "host-a", userId: null },
+      { title: null, hostId: "host-a", userId: null },
     ]);
 
     act(() => {
@@ -168,116 +162,11 @@ describe("useRegisteredEpicLiveAgents", () => {
 
     expect(result.current).toEqual([
       {
-        kind: "chat",
         title: "Stable refs title",
         hostId: "host-a",
         userId: null,
       },
     ]);
-  });
-
-  it("resolves a tuiAgents entry to a terminal-agent live agent", () => {
-    const registry = __getOpenEpicRegistryForTests();
-    const handle = openStoreForTest({
-      epicId: "epic-terminal-agent",
-      userId: null,
-      // The factories go to the COMPOSITION now: the store stopped
-      // constructing a runtime, so a `streamClientFactory` has nowhere
-      // else to go.
-      factories: {
-        streamClientFactory: fakeStreamClientFactory,
-        laneSelection: null,
-      },
-      writeCommand: null,
-    });
-    handle.store.setState({
-      tuiAgents: {
-        allIds: ["agent-1"],
-        byId: { "agent-1": tuiAgent("agent-1", "codex") },
-      },
-    });
-    act(() => {
-      registry.acquire("epic-terminal-agent", () => handle);
-    });
-
-    const { result } = renderHook(() =>
-      useRegisteredEpicLiveAgents([
-        { epicId: "epic-terminal-agent", agentId: "agent-1" },
-      ]),
-    );
-
-    expect(result.current).toEqual([
-      {
-        kind: "terminal-agent",
-        title: "Codex",
-        hostId: "host-a",
-        userId: null,
-      },
-    ]);
-  });
-});
-
-describe("useMaybeEpicTuiAgentHarnessId", () => {
-  it("returns null outside an open-epic session", () => {
-    const { result } = renderHook(() =>
-      useMaybeEpicTuiAgentHarnessId("agent-1"),
-    );
-
-    expect(result.current).toBeNull();
-  });
-
-  it("returns null when no tuiAgents.byId entry matches the node id", () => {
-    const handle = createHandle("epic-missing-agent");
-
-    const { result } = renderHook(
-      () => useMaybeEpicTuiAgentHarnessId("agent-1"),
-      { wrapper: openEpicWrapper(handle) },
-    );
-
-    expect(result.current).toBeNull();
-  });
-
-  it("returns the matching tuiAgents.byId harnessId", () => {
-    const handle = createHandle("epic-with-agent");
-    handle.store.setState({
-      tuiAgents: {
-        allIds: ["agent-1"],
-        byId: {
-          "agent-1": tuiAgent("agent-1", "codex"),
-        },
-      },
-    });
-
-    const { result } = renderHook(
-      () => useMaybeEpicTuiAgentHarnessId("agent-1"),
-      { wrapper: openEpicWrapper(handle) },
-    );
-
-    expect(result.current).toBe("codex");
-  });
-
-  it("updates when tuiAgents.byId changes after mount", () => {
-    const handle = createHandle("epic-live-update");
-
-    const { result } = renderHook(
-      () => useMaybeEpicTuiAgentHarnessId("agent-1"),
-      { wrapper: openEpicWrapper(handle) },
-    );
-
-    expect(result.current).toBeNull();
-
-    act(() => {
-      handle.store.setState({
-        tuiAgents: {
-          allIds: ["agent-1"],
-          byId: {
-            "agent-1": tuiAgent("agent-1", "codex"),
-          },
-        },
-      });
-    });
-
-    expect(result.current).toBe("codex");
   });
 });
 
@@ -352,7 +241,6 @@ describe("useEpicArtifactRecords", () => {
 
 describe("useEpicAgentReference", () => {
   const chatId = "9600b202-1111-4111-8111-111111111111";
-  const tuiAgentId = "beefcafe-2222-4222-8222-222222222222";
 
   function handleWithAgents(epicId: string): OpenedStoreForTest {
     const handle = createHandle(epicId);
@@ -361,15 +249,11 @@ describe("useEpicAgentReference", () => {
         allIds: [chatId],
         byId: { [chatId]: chat(chatId, "claude") },
       },
-      tuiAgents: {
-        allIds: [tuiAgentId],
-        byId: { [tuiAgentId]: tuiAgent(tuiAgentId, "codex") },
-      },
     });
     return handle;
   }
 
-  it("resolves exact ids and unique prefixes across chat and terminal agents", () => {
+  it("resolves exact ids and unique prefixes of chats", () => {
     const handle = handleWithAgents("epic-agent-reference");
     const { result, rerender } = renderHook(
       ({ referenceId }) => useEpicAgentReference(referenceId),
@@ -385,7 +269,7 @@ describe("useEpicAgentReference", () => {
     expect(result.current?.id).toBe(chatId);
 
     rerender({ referenceId: "beef" });
-    expect(result.current?.id).toBe(tuiAgentId);
+    expect(result.current).toBeNull();
   });
 
   it("rejects short, ambiguous, and role-claim prefixes", () => {
@@ -997,36 +881,6 @@ function chat(id: string, harnessId: GuiHarnessId | null): ChatProjection {
   };
 }
 
-function tuiAgent(id: string, harnessId: TuiHarnessId): TuiAgentProjection {
-  return {
-    id,
-    // An ordinary registry-backed agent - this suite exercises selector
-    // behavior, not doc residency.
-    docResident: false,
-    origin: "registry",
-    harnessId,
-    title: "Codex",
-    parentId: null,
-    createdAt: 0,
-    updatedAt: 0,
-    userId: null,
-    hostId: "host-a",
-    workspaceFolders: [],
-    workspaceMode: undefined,
-    model: null,
-    reasoningEffort: null,
-    agentMode: "regular",
-    profileId: null,
-    archivedAt: null,
-    harnessSessionId: null,
-    terminalAgentArgs: null,
-    terminalShellCommand: null,
-    terminalShellArgs: null,
-    sessionState: null,
-    lastExit: null,
-  };
-}
-
 /**
  * `deriveEpicCloudFreshnessView` - `s5-mirror-first-serving`.
  *
@@ -1073,22 +927,19 @@ describe("deriveEpicCloudFreshnessView", () => {
 });
 
 describe("epicNodeRecency", () => {
-  it("maps chats and terminal-agents to their projected updatedAt", () => {
+  it("maps chats to their projected updatedAt", () => {
     const one = { ...chat("chat-1", "claude"), updatedAt: 100 };
-    const two = { ...tuiAgent("tui-1", "codex"), updatedAt: 200 };
 
     const recency = epicNodeRecency({
       chats: { allIds: [one.id], byId: { [one.id]: one } },
-      tuiAgents: { allIds: [two.id], byId: { [two.id]: two } },
     });
 
-    expect(recency).toEqual({ "chat-1": 100, "tui-1": 200 });
+    expect(recency).toEqual({ "chat-1": 100 });
   });
 
   it("answers an empty map when the projection holds no agent rows", () => {
     const recency = epicNodeRecency({
       chats: { allIds: [], byId: {} },
-      tuiAgents: { allIds: [], byId: {} },
     });
 
     expect(recency).toEqual({});

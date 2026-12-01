@@ -30,12 +30,8 @@ export const PLAIN_TERMINAL_RELEASE_LINGER_MS = 10 * 60 * 1000;
  * Upper bound on lease-free lingering plain terminals held at once. The
  * linger window bounds retention in time; this bounds it in count, so cycling
  * through many terminal-bearing tabs inside one window cannot pin an unbounded
- * set of open streams and warm xterm engines. Oldest-released first. The
- * count-bounded pool is the lingering plain terminals only: lease-free
- * running terminal-agents live under their own indefinite keep-warm rule and
- * neither count toward nor get evicted by this cap (counting them would let N
- * running agents flush every lingering shell immediately). Mirrors
- * `DEFAULT_MAX_WARM_CHAT_SESSIONS`.
+ * set of open streams and warm xterm engines. Oldest-released first.
+ * Mirrors `DEFAULT_MAX_WARM_CHAT_SESSIONS`.
  */
 export const MAX_LINGERING_PLAIN_TERMINALS =
   DESKTOP_RETENTION_PROFILE.maxLingeringPlainTerminals;
@@ -98,14 +94,12 @@ const TERMINAL_SESSION_SCOPE = "terminal";
  * answers below.
  *
  * Entries are keyed by the per-tab `instanceId`, not the host `sessionId`, so
- * two tab instances of the SAME PTY/TUI session each get their own handle and
+ * two tab instances of the SAME session each get their own handle and
  * their own `TerminalStreamClient` subscribing to the shared session. The
  * host already fans `terminal.subscribe` out to many subscribers and replays
  * scrollback to each, so a second live view costs nothing host-side.
  *
- * Lease-free retention: a running terminal-agent is kept warm indefinitely
- * (its tab may reopen any time while the agent works); a running plain
- * terminal lingers for {@link PLAIN_TERMINAL_RELEASE_LINGER_MS} so a tab
+ * Lease-free retention: a running terminal lingers for {@link PLAIN_TERMINAL_RELEASE_LINGER_MS} so a tab
  * switch away and back reattaches instantly, count-bounded by
  * {@link MAX_LINGERING_PLAIN_TERMINALS} (oldest-released evicted first);
  * exited sessions are disposed as soon as the last lease releases. This is
@@ -131,26 +125,20 @@ export class TerminalSessionRegistry {
           return getRetentionProfile().maxLingeringPlainTerminals;
         },
         warmCapScope: "demand-free",
-        // "The count-bounded pool is the lingering plain terminals only ...
-        // counting them would let N running agents flush every lingering shell
-        // immediately."
+        // A terminal nobody is looking at is never busy, so neither answer is
+        // consulted.
         busyCountsTowardWarmCap: false,
-        // A running terminal-agent "is kept warm indefinitely (its tab may
-        // reopen any time while the agent works)", so it is not on a clock at
-        // all - the status subscription below is what collects it.
         maxActiveDeferMs: null,
         // Ordered by release, which is what `releaseSequence` recorded.
         refreshOrderOnRelease: true,
         // On a sandbox nothing is kept: its stream goes with the last lease
         // (`isSandboxHostId`).
         retainWhenIdle: ({ handle, hostId }) =>
-          !isSandboxHostId(hostId) &&
-          (shouldKeepLeaseFree(handle) || shouldLingerLeaseFree(handle)),
-        // "Busy" here is the indefinite keep-warm class: a running
-        // terminal-agent. A lingering plain terminal is not busy - it is warm
-        // on a clock.
-        hasActiveWork: ({ handle }) => shouldKeepLeaseFree(handle),
-        activeWorkReason: () => "agent-running",
+          !isSandboxHostId(hostId) && shouldLingerLeaseFree(handle),
+        // A lingering terminal is warm on a clock, whatever runs in it: the
+        // PTY lives host-side.
+        hasActiveWork: () => false,
+        activeWorkReason: () => "none",
         // Nothing a terminal handle holds is lost by disposing it: the PTY runs
         // host-side and a reattach replays scrollback.
         isEvictable: () => true,
@@ -159,9 +147,8 @@ export class TerminalSessionRegistry {
           session.unsubscribeStatus();
           session.handle.dispose();
         },
-        // Attachment intent follows lease state, not session kind: a
-        // lease-free running terminal-agent (indefinite keep-warm) or
-        // lingering plain terminal must not claim attention.
+        // Attachment intent follows lease state: a lingering terminal must not
+        // claim attention.
         // The store restates intent in place when supported and otherwise
         // replaces the stream, deferring either operation while held.
         // A THROW here is the disappearing-transport case and the registry
@@ -171,7 +158,7 @@ export class TerminalSessionRegistry {
         onParked: ({ handle }) => {
           handle.store.getState().setViewer("cache");
         },
-        // Lease-free keep-warm / linger was tagged `cache`. The tile taking
+        // A lingering handle was tagged `cache`. The tile taking
         // the lease states what it is: one on screen is `presentation`; one
         // mounted off screen stays `cache` and retains the parked intent.
         onRevived: ({ handle }) => {
@@ -188,15 +175,13 @@ export class TerminalSessionRegistry {
   /**
    * Subscribe to membership changes (an instance added or removed). Mirrors
    * `ChatSessionRegistry.subscribe`. Per-session lifecycle-status changes are
-   * observed by subscribing to each handle's store, not here. The
-   * agent-activity monitor uses this to keep its per-store subscriptions in
-   * sync as terminal tiles mount and unmount.
+   * observed by subscribing to each handle's store, not here.
    */
   subscribe(listener: () => void): () => void {
     return this.sessions.subscribe(listener);
   }
 
-  /** Live session handles, for aggregate reads (e.g. agent-activity). */
+  /** Live session handles, for aggregate reads. */
   listHandles(): TerminalSessionStoreHandle[] {
     return this.sessions.list().map((session) => session.handle);
   }
@@ -219,10 +204,9 @@ export class TerminalSessionRegistry {
   }
 
   /**
-   * Live tab-instance ids. The xterm host registry keeps still-live
-   * terminal-agent engines warm keyed by `instanceId`; it uses this to drop a
-   * warm engine once its instance leaves the registry (the agent exited and its
-   * lease-free handle was evicted).
+   * Live tab-instance ids. The xterm host registry keeps warm engines
+   * keyed by `instanceId`; it uses this to drop one once its instance leaves
+   * the registry.
    */
   listInstanceIds(): string[] {
     return Array.from(this.sessions.keys());
@@ -274,16 +258,14 @@ export class TerminalSessionRegistry {
         // durable terminal may already have been recreated under the same
         // logical id, so a reaped handle must never shadow a fresh bootstrap.
         state.status === "reaped" ||
-        // "Lost" (the store's mapping of a `closed` stream) is a dead end
-        // for a plain terminal: the stream client never redials after
+        // "Lost" (the store's mapping of a `closed` stream) is a dead end:
+        // the stream client never redials after
         // `closed` (transient drops surface as "reconnecting", not
         // "closed"), so a lingering lost handle would only ever be revived
         // as a permanently dead store - and it would shadow the fresh
         // create-then-acquire bootstrap after the host recreates the
-        // session. Lost terminal-AGENTS stay warm: their reopen path runs
-        // `useTerminalSessionRecovery`, which force-releases the dead
-        // handle and re-bootstraps.
-        (state.status === "lost" && state.kind === "terminal");
+        // session.
+        state.status === "lost";
       if (!defunct) return;
       this.evictDefunctLeaseFreeEntry(instanceId);
     });
@@ -341,7 +323,7 @@ export class TerminalSessionRegistry {
   /**
    * Drop one lease. `transportAlive` is the acquire effect's readiness at
    * cleanup time (directory entry + signed-in user still present). A last
-   * lease with a live transport retags the keep-warm / linger subscribe as
+   * lease with a live transport retags the lingering subscribe as
    * `cache`. A disappearing transport must not reopen: the captured factory
    * throws when the directory or user is gone, and a throw from effect
    * cleanup would leave a lease-free entry whose old stream is already
@@ -371,7 +353,7 @@ export class TerminalSessionRegistry {
 
   /**
    * Drops a lease-free entry whose session became unreattachable (exited, or
-   * a plain terminal whose stream closed for good). Leased entries are left
+   * its stream closed for good). Leased entries are left
    * alone: the mounted tile observes the same status and owns the response
    * (close the tab, run recovery).
    */
@@ -381,15 +363,6 @@ export class TerminalSessionRegistry {
     if (entry.demand > 0) return;
     this.sessions.discard(instanceId, "unusable");
   }
-}
-
-function shouldKeepLeaseFree(handle: TerminalSessionStoreHandle): boolean {
-  const state = handle.store.getState();
-  return (
-    state.kind === "terminal-agent" &&
-    state.status !== "exited" &&
-    state.status !== "reaped"
-  );
 }
 
 /**
@@ -402,7 +375,6 @@ function shouldKeepLeaseFree(handle: TerminalSessionStoreHandle): boolean {
 function shouldLingerLeaseFree(handle: TerminalSessionStoreHandle): boolean {
   const state = handle.store.getState();
   return (
-    state.kind === "terminal" &&
     state.status !== "exited" &&
     state.status !== "lost" &&
     state.status !== "reaped"

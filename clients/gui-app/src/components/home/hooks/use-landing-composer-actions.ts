@@ -20,7 +20,6 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { TuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import { CURRENT_EPIC_VERSION } from "@traycer-clients/shared/epic/epic-version";
 
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
@@ -28,7 +27,6 @@ import { useSetupFixFilePreparation } from "@/hooks/sandbox-setup/use-setup-fix-
 import { authQueryKeys, hostQueryKeys } from "@/lib/query-keys";
 import { useHostOwnership } from "@/hooks/auth/use-host-ownership";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
-import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { useEpicCreateForClient } from "@/hooks/epic/use-epic-create-mutation";
 import {
@@ -40,7 +38,6 @@ import {
   useEpicAttachEnvironment,
 } from "@/hooks/epic/use-epic-attach-environment-mutation";
 import { useEpicDiscardCreatedIfEmpty } from "@/hooks/epic/use-epic-batch-delete-mutation";
-import { useCreateTuiAgentForClient } from "@/hooks/agent/use-create-tui-agent";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -216,18 +213,6 @@ export interface LandingComposerSubmitArgs {
   readonly settled: ((dispatched: boolean) => void) | null;
 }
 
-export interface LandingTerminalAgentArgs {
-  readonly launch: TerminalAgentLaunch;
-  /** The caller-owned draft the Start replaces, or null. */
-  readonly draftId: string | null;
-  /** As `LandingComposerSubmitArgs.owner`. */
-  readonly owner: LandingOwnerTeam | null;
-  /** Whether `launch.harnessId` is one a team sandbox does not offer. */
-  readonly teamSandboxHarnessBlocked: boolean;
-  /** As `LandingComposerSubmitArgs.settled`. */
-  readonly settled: ((dispatched: boolean) => void) | null;
-}
-
 /** A send to a staged sandbox, which opens its task at once. */
 export interface LandingStagedSandboxTaskArgs {
   /** The caller-owned draft the task replaces, or null. */
@@ -250,16 +235,6 @@ export interface LandingStagedSandboxTaskArgs {
   readonly hand: (epicId: string) => LandingSandboxSendHandoff | null;
 }
 
-export interface TerminalAgentLaunch {
-  readonly harnessId: TuiHarnessId;
-  readonly model: string | null;
-  readonly reasoningEffort: string | null;
-  readonly terminalAgentArgs: string | null;
-  // Which of the harness's logged-in profiles (subscriptions) to launch this
-  // agent on. `null` = the ambient/host login.
-  readonly profileId: string | null;
-}
-
 /**
  * Both actions return the submit-time placement refusal
  * instead of dispatching, or `null` otherwise; `settled` then says whether the
@@ -272,9 +247,6 @@ export interface LandingComposerActions {
   ) => LandingOwnerTeam | null | Promise<LandingOwnerTeam | null>;
   readonly submit: (
     args: LandingComposerSubmitArgs,
-  ) => LandingPlacementRefusal | null;
-  readonly selectTerminalAgent: (
-    args: LandingTerminalAgentArgs,
   ) => LandingPlacementRefusal | null;
   readonly startTaskOnStagedSandbox: (
     args: LandingStagedSandboxTaskArgs,
@@ -290,8 +262,8 @@ export interface LandingComposerActions {
    *
    * Exposed rather than left to the composer to observe, because the composer
    * CANNOT observe it: TanStack v5 mutation state is per-OBSERVER, so the
-   * `useEpicCreateForClient` / `useCreateTuiAgentForClient` pair the composer
-   * used to build for itself tracked a second, never-mutated observer and its
+   * `useEpicCreateForClient` observer the composer used to build for itself
+   * was a second, never-mutated observer and its
    * `isPending` was permanently false. A shared `mutationKey` would not have
    * fixed it either (keys do not sync observers; only `useIsMutating` reads
    * across them, and that is a GLOBAL count that would also light up for a
@@ -365,8 +337,8 @@ interface FinalizeLandingSubmissionInput {
  * old machine.
  *
  * `target` is the composer's resolved placement, and it
- * is the ONLY host any create below touches: the epic create, its folded chat
- * seed, and the terminal-agent chain all run on `target.client`, whose host
+ * is the ONLY host any create below touches: the epic create and its folded
+ * chat seed run on `target.client`, whose host
  * identity is re-validated at the top of each action. A staged sandbox's team
  * attachment alone may use another personal host; it never changes placement.
  */
@@ -456,12 +428,7 @@ export function useLandingComposerActions(
   const attachEnvironmentAsync = attachEnvironment.mutateAsync;
   const takeOperation = useEnvironmentCloud();
   const discardCreatedIfEmpty = useEpicDiscardCreatedIfEmpty();
-  const terminalAgentCreate = useCreateTuiAgentForClient(
-    target.client,
-    target.resolvedHostId ?? UNKNOWN_HOST_PLACEHOLDER,
-  );
   const createEpicMutateAsync = createEpic.mutateAsync;
-  const terminalAgentCreateFn = terminalAgentCreate.create;
   // The one client every request this hook makes goes out on - the placement's
   // own, never an app-wide read. Named here so the by-hash upload and the
   // existence poll cannot reach for a different one than the create does.
@@ -482,10 +449,10 @@ export function useLandingComposerActions(
   const [attachmentUpload, setAttachmentUpload] =
     useState<DraftBlobUploadProgress | null>(null);
 
-  // Single create path shared by the GUI-chat and terminal-agent flows so the
+  // Single create path shared by the chat and staged-sandbox flows so the
   // epic.create request (epic light + repos + workspaces + folded chat) - and
   // therefore the optimistic history insert in `useEpicCreate.onSuccess` - is
-  // built identically and cannot drift between the two entry points.
+  // built identically and cannot drift between the entry points.
   // Resolves with the LATEST `epic.create` line's response (`@1.2`), because
   // that is what the mutation hands back: its `refusal` is the `@1.2` instance,
   // whose kind enum carries a member the released one does not. Annotating the
@@ -849,7 +816,7 @@ export function useLandingComposerActions(
       // a non-empty title is projected or the backstop fires.
       if (initialMessage !== null) {
         // Anchor the chat-title spinner on the empty store (mirrors the epic
-        // spinner above and `dispatchTerminalAgent`): the chat is created with
+        // spinner above): the chat is created with
         // an empty title, so the expected pre-generation value is `""`. The
         // spinner shows while the projected title is still empty and clears once
         // a non-empty AI title is projected (or the 30s backstop fires).
@@ -1541,158 +1508,6 @@ export function useLandingComposerActions(
     [dispatchByHashSubmission, finalizeSubmission, submitClient],
   );
 
-  const dispatchTerminalAgent = useCallback(
-    (
-      launch: TerminalAgentLaunch,
-      workspaceContext: LandingWorkspaceContext,
-      hostId: string,
-      owner: LandingOwnerTeam | null,
-    ) => {
-      const {
-        harnessId,
-        model,
-        reasoningEffort,
-        terminalAgentArgs,
-        profileId,
-      } = launch;
-      const epicId = uuidv4();
-      const now = Date.now();
-      rememberLandingWorktreeIntent(workspaceContext, epicId, now);
-      // The identity this create belongs to, captured synchronously. The
-      // create's continuation outlives this component, and the completion
-      // re-anchor below is an INSERT into account-scoped memory - see its own
-      // comment for why that has to be checked. `dispatchSubmission` needs no
-      // equivalent capture: its retired-settlement early return already turns
-      // the whole continuation back on an identity teardown.
-      const dispatchUserId = useAuthStore.getState().profile?.userId ?? null;
-      // Stored untitled; the title is generated from the first terminal prompt,
-      // and render surfaces fall back via `epicDisplayTitle` meanwhile. (The
-      // tui-agent tile is named separately in `use-create-tui-agent.ts`.)
-      const epicTitle = "";
-
-      // Local state + navigation happen synchronously before the host
-      // round-trip, mirroring `dispatchSubmission`. The placeholder tile
-      // opened inside `terminalAgentCreateFn` renders "Loading terminal
-      // agent…" for the whole setup wait, so the user lands on the epic
-      // immediately instead of the landing page freezing on the ~3-4s
-      // `agent.tui.prepareLaunch` round-trip.
-      const tabId = uuidv4();
-      // Terminal-agent create registers no initial-chat handoff, so this
-      // synchronous marker is what keeps the existence reconciler from
-      // force-closing the tab before `epic.listTasks` reflects the new epic.
-      // The create host rides along for session placement; this flow
-      // navigates BEFORE the host round-trip, so the session provider mounts
-      // while only the create host can ever serve the epic.
-      markEpicCreatedThisSession(epicId, hostId);
-      openEpicBeforeCreate(navigate, {
-        epicId,
-        tabId,
-        epicTitle,
-        draftId: workspaceContext.draftId,
-      });
-
-      // Create the epic, then the tui-agent off the navigation critical
-      // path. Chaining preserves the host ordering the blocking flow
-      // relied on (`epic.create` → `agent.tui.prepareLaunch` →
-      // `epic.createTuiAgent`); errors surface via each mutation hook's
-      // `onError` toast.
-      // Terminal agents are epic-only at create time (`chat: null`); the
-      // tui-agent is created by the chained `terminalAgentCreateFn` below.
-      void createLandingEpic({
-        epicId,
-        hostId,
-        title: epicTitle,
-        initialUserPrompt: "",
-        workspaceFolders: workspaceContext.workspaceFolders,
-        workspaceFolderInfoByPath: workspaceContext.workspaceFolderInfoByPath,
-        now,
-        // DISCARDED on this line, and that is the correct answer rather than an
-        // omission: the terminal-agent flow has no existence reconciliation, so
-        // a rejection here is final and the teardown that already ran is what
-        // should stand. Nothing to recover to.
-        captureSeedRecovery: () => undefined,
-        chat: null,
-        owner,
-        ownerState: "resolve",
-      })
-        .then(
-          (response) => {
-            // A REFUSAL lands HERE, not in the arm below: `epic.create@1.1`
-            // answers it as an optional key on a resolved response, so the
-            // fulfilled arm runs for a create that did not happen. This flow
-            // is the dangerous one of the two - it navigated and opened the
-            // tile BEFORE the round-trip, so without this branch it would
-            // clear the staged worktree intent a retry needs, re-arm the
-            // reconciler exemption for an epic that does not exist, and then
-            // chain `agent.tui.prepareLaunch` / `epic.createTuiAgent` against
-            // it, whose own `onError` toast would report the missing epic as a
-            // second, unrelated-looking failure.
-            //
-            // Settled exactly like the rejection arm below, because it is the
-            // same fact: the epic never landed, so drop the marker and let the
-            // existence reconciler prune the orphan tab. `useEpicCreateForClient.onSuccess`
-            // owns the user-facing message and the repair offer.
-            if (response.refusal !== undefined) {
-              unmarkEpicCreatedThisSession(epicId);
-              return;
-            }
-            // This staged selection now belongs to a successfully-created
-            // epic. Until this point a retry must see the exact same intent.
-            clearConsumedLandingWorktreeIntent(workspaceContext);
-            // Re-anchor the create-race window on COMPLETION. The marker
-            // above is written before the request because the reconciler
-            // needs it that early, but the race it bounds - the host's
-            // deferred cloud connect - only starts now, and `epic.create`
-            // can legitimately hold a 30s host-side deadline before landing.
-            // Measured from the request instead, a slow create burns its own
-            // window and the session it protects opens unprotected.
-            //
-            // Only for the identity that dispatched it. These markers are
-            // account-scoped, and `auth-lifecycle-bridge` clears them on
-            // sign-out/user-switch precisely so the NEXT identity's persisted
-            // tabs reconcile normally. This continuation survives that
-            // teardown, so an unguarded re-mark would restore the outgoing
-            // account's host seed and reconciliation exemption for an epic id
-            // the incoming account may also have a tab for.
-            if (
-              (useAuthStore.getState().profile?.userId ?? null) ===
-              dispatchUserId
-            ) {
-              markEpicCreatedThisSession(epicId, hostId);
-            }
-            return terminalAgentCreateFn({
-              epicId,
-              tabId,
-              parentId: null,
-              title: "",
-              placement: null,
-              harnessId,
-              model,
-              reasoningEffort,
-              forkSourceHarnessSessionId: null,
-              sourceTuiAgentId: null,
-              sourceProfileId: null,
-              onStatusChange: null,
-              worktreeIntent: workspaceContext.worktreeIntent,
-              workspaceMode: workspaceContext.workspaceMode,
-              terminalAgentArgs,
-              profileId,
-            });
-          },
-          // Only `epic.create` rejection reaches this arm (a later tui-agent
-          // failure goes to the trailing `.catch`). The epic never landed, so
-          // drop the create marker to let the reconciler prune the orphan tab.
-          // A downstream tui-agent failure leaves the marker in place - the epic
-          // exists, so it must stay protected until `epic.listTasks` reflects it.
-          () => {
-            unmarkEpicCreatedThisSession(epicId);
-          },
-        )
-        .catch(() => undefined);
-    },
-    [createLandingEpic, navigate, terminalAgentCreateFn],
-  );
-
   // The submit-time re-validation, and the FIRST thing both
   // actions do. It runs before any store write, navigation, or optimistic
   // seed: a refusal must leave the composer exactly as the user left it, with
@@ -1747,35 +1562,6 @@ export function useLandingComposerActions(
       return null;
     },
     [dispatchSubmission, queryClient, resolveAdmittedPlacement],
-  );
-
-  const selectTerminalAgent = useCallback(
-    (args: LandingTerminalAgentArgs): LandingPlacementRefusal | null => {
-      const { launch, draftId, owner, teamSandboxHarnessBlocked, settled } =
-        args;
-      const placement = resolveAdmittedPlacement();
-      if (placement.kind === "refused") {
-        return { message: placement.message };
-      }
-      if (teamSandboxHarnessBlocked) {
-        return { message: TEAM_SANDBOX_HARNESS_UNAVAILABLE };
-      }
-      const ownerRefusal = refuseTeamOwner(owner, placement.hostId);
-      if (ownerRefusal !== null) return ownerRefusal;
-      const workspaceContext = readLandingWorkspaceContext(
-        draftId,
-        queryClient,
-        placement.hostId,
-      );
-      if (workspaceContext.worktreeIntentSuspended) {
-        settled?.(false);
-        return null;
-      }
-      dispatchTerminalAgent(launch, workspaceContext, placement.hostId, owner);
-      settled?.(true);
-      return null;
-    },
-    [dispatchTerminalAgent, queryClient, resolveAdmittedPlacement],
   );
 
   const startTaskOnStagedSandbox = useCallback(
@@ -1873,8 +1659,8 @@ export function useLandingComposerActions(
         workspaceFolders: [],
         workspaceFolderInfoByPath: {},
         now: Date.now(),
-        // Discarded, as the terminal-agent create's is: this create seeded
-        // no folders, so there is nothing to recover.
+        // Discarded: this create seeded no folders, so there is nothing to
+        // recover.
         captureSeedRecovery: () => undefined,
         chat: null,
         owner: args.owner,
@@ -1940,7 +1726,6 @@ export function useLandingComposerActions(
     () => ({
       resolveOwnerForCreate,
       submit,
-      selectTerminalAgent,
       startTaskOnStagedSandbox,
       placementAdmitsTask,
       // The upload phase counts. It runs BEFORE `epic.create` is dispatched, so
@@ -1951,7 +1736,6 @@ export function useLandingComposerActions(
           localOwnership.fetchStatus === "fetching") ||
         createEpic.isPending ||
         attachEnvironment.isPending ||
-        terminalAgentCreate.isPending ||
         attachmentUpload !== null,
       // The upload burst's position, for the composer to render beside its
       // disabled Send; `null` whenever no by-hash submit is uploading.
@@ -1965,10 +1749,8 @@ export function useLandingComposerActions(
       localOwnership.isPending,
       resolveOwnerForCreate,
       placementAdmitsTask,
-      selectTerminalAgent,
       startTaskOnStagedSandbox,
       submit,
-      terminalAgentCreate.isPending,
     ],
   );
 }

@@ -1,23 +1,20 @@
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 /**
- * Shared bootstrap for `TerminalTile` and `TuiAgentTile`. Owns:
+ * Shared bootstrap for the plain-terminal tiles. Owns:
  *
  *   - the lazy-loaded `TerminalXtermHost` (so the ~150 KB `@xterm/*`
  *     bundle is fetched once, not once per tile renderer),
  *   - the default cols/rows the tiles open with,
  *   - the `terminal.list` host-has-session predicate,
- *   - the `terminal.create` effect (gated on the per-tile
- *     `preparePayload` builder so the agent tile can route through
- *     `agent.tui.prepareLaunch` first),
+ *   - the `terminal.create` effect (which awaits the per-tile
+ *     `preparePayload` builder),
  *   - the `useTerminalSessionHandle` resolution against the
  *     bound-host session,
- *   - a `retry` that resets both create and list (and the upstream
- *     prepare hook, when supplied).
+ *   - a `retry` that resets both create and list.
  *
  * Tile bodies stay in their own files for the chrome that is
- * genuinely tile-specific (binding chip, exit-code toast, agent-record
- * loading state, error-classification copy).
+ * genuinely tile-specific (exit-code toast, error-classification copy).
  */
 import { lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -41,7 +38,6 @@ import type {
   TerminalReattachMode,
   TerminalSessionStoreHandle,
 } from "@/stores/terminals/terminal-session-store";
-import type { TuiHarnessId } from "@traycer/protocol/host/agent/shared";
 import type { TerminalSubscribeViewer } from "@traycer/protocol/host/terminal/subscribe";
 import type { TerminalScope } from "@traycer/protocol/host/terminal/unary-schemas";
 import { useTerminalThemeHint } from "@/lib/terminal-theme-hint";
@@ -74,10 +70,7 @@ export const TerminalXtermHost = lazy(async () => {
   return module;
 });
 
-export type TerminalSessionKind = "terminal" | "terminal-agent";
-
 export interface TerminalCreatePayload {
-  readonly tuiHarnessId: TuiHarnessId | null;
   readonly cwd: string;
   readonly shellCommand: string | null;
   readonly shellArgs: readonly string[] | null;
@@ -94,16 +87,9 @@ export interface UseTerminalTileBootstrapInput {
    * tab instances of the same `sessionId` each get their own stream client.
    */
   readonly instanceId: string;
-  readonly sessionKind: TerminalSessionKind;
   /**
    * Builds the per-create payload right before `terminal.create` is
-   * dispatched. Plain terminals return a static payload; tui-agent
-   * tiles use the callback to dispatch `agent.tui.prepareLaunch` first
-   * and forward the prepared shell command + worktree-busy paths.
-   *
-   * Returning `null` aborts the create (e.g., when the agent record
-   * has not projected yet). Errors propagate out of the effect; the
-   * upstream prepare hook reports them via its own state.
+   * dispatched. Returning `null` aborts the create.
    */
   readonly preparePayload: () => Promise<TerminalCreatePayload | null>;
   /**
@@ -112,8 +98,7 @@ export interface UseTerminalTileBootstrapInput {
    */
   readonly viewer: TerminalSubscribeViewer;
   /**
-   * Gate the create effect (defaults to true). Tui-agent tiles set
-   * this to false until the agent record is in projection.
+   * Gate the create effect (defaults to true).
    *
    * "NOT YET", never "not ever" - it is expected to flip true. For a tile that
    * will never create, use {@link adoptOnly}: this flag also arms the
@@ -133,11 +118,6 @@ export interface UseTerminalTileBootstrapInput {
    * session…" with no timeout and no error.
    */
   readonly adoptOnly?: boolean | undefined;
-  /**
-   * Optional reset hook for the upstream prepare step. `retry` calls
-   * it before re-dispatching create.
-   */
-  readonly resetPrepare?: (() => void) | undefined;
 }
 
 export interface TerminalTileBootstrapResult {
@@ -212,15 +192,10 @@ export function useTerminalTileBootstrap(
     if (cols <= 0 || rows <= 0) return;
     setMeasuredGrid({ cols, rows });
   }, []);
-  // The bounded wait only ARMS while the bootstrap may actually proceed. A
-  // TUI tile disables the bootstrap until its agent record projects and the
-  // tile renders no probe in that state, so a timer running from mount would
-  // expire during a slow projection and let the create dispatch at the
-  // fallback grid before the freshly-mounted probe ever reports - exactly
-  // the wrong-sized spawn this machinery exists to prevent. An expiry that
-  // DID fire (while enabled) latches: the agent tile's `enabled` goes false
-  // again once the prepare mutation leaves idle, and un-readying the grid at
-  // that point would strand the timeout-fallback flow mid-bootstrap.
+  // The bounded wait only ARMS while the bootstrap may actually proceed: a
+  // timer running while disabled would expire early and let the create
+  // dispatch at the fallback grid before the probe ever reports - exactly the
+  // wrong-sized spawn this machinery exists to prevent.
   useEffect(() => {
     if (!enabled) return;
     if (measuredGrid !== null) return;
@@ -248,7 +223,7 @@ export function useTerminalTileBootstrap(
     list.data.sessions.some(
       (s) =>
         s.sessionId === input.sessionId &&
-        s.sessionKind === input.sessionKind &&
+        s.sessionKind === "terminal" &&
         s.status === "running",
     );
 
@@ -258,35 +233,25 @@ export function useTerminalTileBootstrap(
     list.data === undefined ? null : sessionListedRunning;
 
   // The host still reports a session it has seen EXIT for ~60s (its
-  // grace window) with `status: "exited"`. For a plain terminal that is
-  // categorically different from a session that is simply absent: an
+  // grace window) with `status: "exited"`. That is categorically different from a session that is simply absent: an
   // exited PTY means the user ended it (`exit`/Ctrl-D, or a sidebar
   // "Close" kill), so the tile must close - never silently respawn a fresh
   // PTY under the same id. The absent case stays eligible for create so the
   // documented eviction-recreate resilience (host restart) still holds.
-  //
-  // Scoped to `sessionKind === "terminal"` deliberately. Terminal-agents
-  // key the PTY on the *stable* agent-record id, so a reopen within the
-  // grace window legitimately re-creates the same id (the closed tab is
-  // being restarted); gating them would strand that restart. Plain-terminal
-  // ids are unique per open and an exited one can never be reopened (the
-  // sidebar lists running sessions only), so there is no such collision.
   const hostSessionExited =
-    input.sessionKind === "terminal" &&
     list.data !== undefined &&
     !list.isFetching &&
     list.data.sessions.some(
       (s) =>
         s.sessionId === input.sessionId &&
-        s.sessionKind === input.sessionKind &&
+        s.sessionKind === "terminal" &&
         s.status === "exited",
     );
 
   // Subdivide the bootstrap leg (the dominant first-paint cost): when
   // `terminal.list` resolves the host-has-session predicate, and when
   // `terminal.create` succeeds. The `prepare-done` span between them is
-  // marked from inside the create effect once `preparePayload` resolves
-  // (instant for plain terminals; the `prepareLaunch` RPC for TUI tiles).
+  // marked from inside the create effect once `preparePayload` resolves.
   const sessionId = input.sessionId;
   const createIsSuccess = create.isSuccess;
   useEffect(() => {
@@ -317,10 +282,9 @@ export function useTerminalTileBootstrap(
 
   // The dance (preparePayload -> terminal.create) is a one-shot per
   // tile mount. A ref latch - not the effect's cleanup - guards against
-  // double-fire. The cleanup-cancellation we used previously dropped the
-  // create call when `enabled` flipped false mid-prepare (it depends on
-  // `prepareLaunch.isIdle`, which the prepare itself flips), leaving the
-  // tile stuck on "Starting terminal session…".
+  // double-fire: cancelling in the cleanup would drop the create call when a
+  // dependency moves mid-prepare, leaving the tile stuck on "Starting
+  // terminal session…".
   const hasDispatchedRef = useRef(false);
   const createIsIdle = create.isIdle;
   const preparePayload = input.preparePayload;
@@ -342,13 +306,10 @@ export function useTerminalTileBootstrap(
     void preparePayload()
       .then((payload) => {
         if (payload === null) {
-          // Caller deferred (e.g., agent record not yet projected);
-          // unlatch so a subsequent render can try again.
+          // Caller deferred; unlatch so a subsequent render can try again.
           hasDispatchedRef.current = false;
           return;
         }
-        // Payload resolved: for TUI tiles this is the end of the
-        // `prepareLaunch` RPC; for plain terminals it is effectively instant.
         markTerminalLoad(input.sessionId, "prepare-done");
         // Grid preference order: the probe's measurement of the final layout
         // box (the by-construction correct value); else a revive-in-place
@@ -365,8 +326,8 @@ export function useTerminalTileBootstrap(
         createMutateRef.current(
           {
             scope: input.scope,
-            sessionKind: input.sessionKind,
-            tuiHarnessId: payload.tuiHarnessId,
+            sessionKind: "terminal",
+            tuiHarnessId: null,
             desiredSessionId: input.sessionId,
             cols:
               openingGrid !== null ? openingGrid.cols : TERMINAL_DEFAULT_COLS,
@@ -383,8 +344,7 @@ export function useTerminalTileBootstrap(
         );
       })
       .catch(() => {
-        // The upstream prepare hook surfaces the error via its own state;
-        // keep the latch closed so we do not retry without `retry()`.
+        // Keep the latch closed so we do not retry without `retry()`.
         setCreateRetryError(null);
       });
   }, [
@@ -400,7 +360,6 @@ export function useTerminalTileBootstrap(
     input.hostId,
     input.sessionId,
     input.instanceId,
-    input.sessionKind,
     preparePayload,
   ]);
 
@@ -445,7 +404,6 @@ export function useTerminalTileBootstrap(
     cols: openingGrid !== null ? openingGrid.cols : TERMINAL_DEFAULT_COLS,
     rows: openingGrid !== null ? openingGrid.rows : TERMINAL_DEFAULT_ROWS,
     reattachMode,
-    kind: input.sessionKind,
     enabled: sessionReady && gridReady,
     viewer: input.viewer,
   });
@@ -458,36 +416,26 @@ export function useTerminalTileBootstrap(
     markTerminalLoad(sessionId, "session-handle");
   }, [handle, sessionId]);
 
-  const resetPrepare = input.resetPrepare;
   const retrySessionId = input.sessionId;
-  const retrySessionKind = input.sessionKind;
   const retry = useCallback(() => {
     if (showHostUpdateNeededForGesture(input.hostId)) return;
     redialHostForRetry(input.hostId);
     hasDispatchedRef.current = false;
     setCreateRetryError(create.error);
     create.reset();
-    if (resetPrepare !== undefined) resetPrepare();
     void list.refetch().then((result) => {
       if (
         result.data?.sessions.some(
           (session) =>
             session.sessionId === retrySessionId &&
-            session.sessionKind === retrySessionKind &&
+            session.sessionKind === "terminal" &&
             session.status === "running",
         ) === true
       ) {
         setCreateRetryError(null);
       }
     });
-  }, [
-    create,
-    input.hostId,
-    list,
-    resetPrepare,
-    retrySessionId,
-    retrySessionKind,
-  ]);
+  }, [create, input.hostId, list, retrySessionId]);
 
   return {
     hostHasSession,

@@ -54,7 +54,6 @@ function patchWith(content: JsonContent): NewConversationModalDraftPatch {
     content,
     selection: null,
     settings: null,
-    composerMode: null,
     workspace: null,
     epicTitle: null,
     ownerHostId: null,

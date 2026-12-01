@@ -164,11 +164,11 @@ describe("evaluateProjectedReparent — matrix mirrored from the doc evaluator",
     });
   });
 
-  it("flags cycle on an agent-family descendant chain (chat -> chat -> terminal-agent)", () => {
+  it("flags cycle on an agent-family descendant chain (chat -> chat -> chat)", () => {
     const t = tree([
       node("chat-a", "chat", null),
       node("chat-b", "chat", "chat-a"),
-      node("agent-c", "terminal-agent", "chat-b"),
+      node("agent-c", "chat", "chat-b"),
     ]);
     // chat-a -> agent-c would cycle (agent-c descends from chat-a via chat-b).
     expect(decision(evaluateProjectedReparent(t, "chat-a", "agent-c"))).toEqual(
@@ -385,7 +385,6 @@ describe("nodeFamilyOf", () => {
   // test run - the test itself only pins the current mapping.
   const ALL_NODE_TYPES: Record<EpicTreeNodeType, true> = {
     chat: true,
-    "terminal-agent": true,
     spec: true,
     ticket: true,
     story: true,
@@ -395,10 +394,9 @@ describe("nodeFamilyOf", () => {
     html: true,
   };
 
-  it("maps chat and terminal-agent to the agent family, everything else to artifact", () => {
+  it("maps chat to the agent family and everything else to artifact", () => {
     for (const type of Object.keys(ALL_NODE_TYPES) as EpicTreeNodeType[]) {
-      const expected =
-        type === "chat" || type === "terminal-agent" ? "agent" : "artifact";
+      const expected = type === "chat" ? "agent" : "artifact";
       expect(nodeFamilyOf(type)).toBe(expected);
     }
   });
@@ -415,7 +413,7 @@ describe("cases the doc-based evaluator could not express", () => {
     // exercises the real doc/registry split; this proves the pure evaluator
     // underneath has no such split to trip over in the first place.
     const t = tree([
-      node("agent-1", "terminal-agent", null),
+      node("agent-1", "chat", null),
       node("chat-registry", "chat", null),
     ]);
     expect(
@@ -426,7 +424,7 @@ describe("cases the doc-based evaluator could not express", () => {
   it("catches a cycle spanning nodes that would sit in different doc arms", () => {
     // chat-registry (would be record-only) is the ancestor; chat-doc (would
     // be doc-backed) is its descendant. The doc evaluator's walk resolves
-    // nodes out of `artifacts`/`chats`/`tuiAgents` Y.Maps directly and would
+    // nodes out of `artifacts`/`chats` Y.Maps directly and would
     // never find a record-only ancestor at all, so this cycle was
     // structurally undetectable before 4.3.
     const t = tree([

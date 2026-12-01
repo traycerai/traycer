@@ -111,7 +111,7 @@ vi.mock("@/hooks/home-focus/use-mounted-epic-projection", () => ({
       string,
       {
         readonly title: string | null;
-        readonly surface: "chat" | "terminal-agent";
+        readonly surface: "chat";
         readonly parentId: string | null;
         readonly hostId: string | null;
       }

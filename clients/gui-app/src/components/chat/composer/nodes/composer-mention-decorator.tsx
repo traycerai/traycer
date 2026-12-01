@@ -76,11 +76,7 @@ function DecoratorIcon({
       <Layers className={cn(className, "text-muted-foreground")} aria-hidden />
     );
   }
-  if (
-    mention.contextType === "chat" ||
-    mention.contextType === "terminal-agent" ||
-    mention.contextType === "terminal"
-  ) {
+  if (mention.contextType === "chat" || mention.contextType === "terminal") {
     return (
       <StaticEpicNodeIcon type={mention.contextType} className={className} />
     );

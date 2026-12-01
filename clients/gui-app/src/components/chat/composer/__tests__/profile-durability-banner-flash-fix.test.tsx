@@ -261,7 +261,6 @@ function ChatComposerLikeHarness(props: {
   const toolbarStore = useComposerToolbarStore(null, seedSource, null, {
     hostClient: TAB_HOST_CLIENT,
     hostId: "tab-host",
-    tuiOnly: false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
     stagedSurfaceKey: null,

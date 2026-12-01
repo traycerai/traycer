@@ -10,7 +10,6 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
-  useReducer,
   useRef,
   useState,
   type ReactNode,
@@ -50,8 +49,6 @@ import {
 } from "@/hooks/worktree/use-worktree-workspaces-refresh";
 import { useWorktreeSetEntryModeForClient } from "@/hooks/worktree/use-worktree-set-entry-mode-mutation";
 import { useWorktreeImportForClient } from "@/hooks/worktree/use-worktree-import-mutation";
-import { useWorktreeCreateForClient } from "@/hooks/worktree/use-worktree-create-mutation";
-import { worktreeCreateEntries } from "@/lib/worktree/worktree-create-request";
 import {
   useWorkspaceBindingRemoveEntryForClient,
   usePendingRemoveBindingEntryPaths,
@@ -78,9 +75,6 @@ import {
 } from "./use-pick-and-add-folders";
 import {
   queueEditStagingKey,
-  readStagedWorktreeIntent,
-  stagedWorktreeIntentIsSuspended,
-  stagedWorktreeIntentRevision,
   useWorktreeIntentStagingStore,
   worktreeStagingKeyString,
   type WorktreeStagingKey,
@@ -140,32 +134,25 @@ import {
   workspaceRunBranchLabel,
 } from "./workspace-run-item";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
-import { applyWorktreeCreateResult } from "@/lib/worktree/apply-worktree-create-result";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { trackUserInitiatedWorktreeWrite } from "@/lib/worktree/user-worktree-analytics";
-import { droppedRunDirectoriesFromDraft } from "@/lib/worktree/owner-teardown-snapshot";
+import {
+  droppedRunDirectoriesFromDraft,
+  type TeardownStopTarget,
+} from "@/lib/worktree/owner-teardown-snapshot";
 import {
   failuresByHolderKey,
   runGuiComposedTeardown,
 } from "@/lib/worktree/gui-composed-teardown";
-import { isWorktreeRebindBlocked } from "@/lib/worktree/is-worktree-rebind-blocked";
-import {
-  worktreeCommitCaptureIsStale,
-  type WorktreeCommitCapture,
-} from "@/lib/worktree/worktree-commit-capture";
 import { useOwnerTeardownSnapshot } from "@/hooks/worktree/use-owner-teardown-snapshot";
 import { useManagedCommandStop } from "@/hooks/managed-command/use-managed-command-lifecycle-mutations";
 import { useAgentStop } from "@/hooks/agent/use-stop-agent-mutation";
-import {
-  TeardownCommitDialog,
-  type TeardownCommitChoice,
-} from "@/components/worktree/teardown-commit-dialog";
+import { TeardownCommitDialog } from "@/components/worktree/teardown-commit-dialog";
 import type { WorktreeBusyHolder } from "@traycer/protocol/framework/worktree-busy-holders";
 import { useRecentWorkspaces } from "./use-recent-workspaces";
 import { RecentWorkspacesSection } from "./recent-workspaces-section";
 
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { ConsequencesBlock } from "@/components/composer/consequences-block";
 import { useOpenLandingStagedTerminal } from "@/components/composer/use-staged-sandbox-send";
 import {
@@ -178,26 +165,16 @@ import {
 import { EMPTY_SANDBOX } from "@/lib/sandboxes/sandbox-strings";
 import type { HostSwitcherComposerMode } from "@/components/settings/host-scope/host-switcher";
 /**
- *
- *
- *
- *
- *
- *
- *
  * `home` swaps the bound directory; `chat` forks the chat on switch (chats
  * are host-bound for life, so "switching" means forking onto the picked
- * machine — the owning tile opens the fork dialog via `onForkOnHost`);
- * `terminal-agent` locks the host section because a PTY can't migrate, but
- * its folder binding can be edited; the owning tile restarts the PTY after a
- * committed binding write.
+ * machine — the owning tile opens the fork dialog via `onForkOnHost`).
  *
  * For the file-tree panel see `FileTreeWorkspacePicker` (display-only
  * picker keyed by `[epicId, hostId]`); it does not share this surface
  * union because it has no owner binding to coordinate.
  */
 type BoundOwnerSurface = {
-  readonly kind: "chat" | "terminal-agent";
+  readonly kind: "chat";
   readonly hostId: string;
   readonly epicId: string;
   readonly tabId: string;
@@ -214,19 +191,19 @@ type BoundOwnerSurface = {
   /** Display name used in teardown copy (agent title, chat title). */
   readonly ownerLabel: string;
   /**
-   * Chat-only display overlay for a worktree intent already consumed by an
+   * Display overlay for a worktree intent already consumed by an
    * outstanding send. It must never feed dispatch or commit capture; the chat
    * session remains the owner of this intent's lifecycle.
    */
   readonly inFlightWorktreeIntent: WorktreeIntent | null;
   /**
-   * Chat-only: folders whose owed worktree failed to set up, still shown from
+   * Folders whose owed worktree failed to set up, still shown from
    * `inFlightWorktreeIntent`. The binding still reads Local and only a send
    * that names the folder releases it, so every pick for one is staged.
    */
   readonly failedWorktreePaths: readonly string[];
   /**
-   * Chat-only: the queued message being edited, or `null`. While one is, the
+   * The queued message being edited, or `null`. While one is, the
    * picker shows and edits THAT message's folders: every pick is staged in the
    * edit's own slot (`queueEditStagingKey`) and none is written to the binding,
    * so nothing picked here rides the chat's next send. Read-only unless
@@ -240,14 +217,12 @@ type BoundOwnerSurface = {
     readonly carriesWorktreeIntent: boolean | null;
   } | null;
   // The `workspacePath`s whose bound directory is gone on disk (host-computed,
-  // delivered on the chat snapshot / `worktreeStateChanged` for chat and on
-  // `worktree.getBinding` for terminal-agents). Drives the per-folder "missing"
-  // indicator on the chip so BOTH owner kinds surface it the same way — the
-  // host send / prepareLaunch reject is the actual run gate; this is the
-  // proactive visual.
+  // delivered on the chat snapshot / `worktreeStateChanged`). Drives the
+  // per-folder "missing" indicator on the chip — the host's send reject is the
+  // actual run gate; this is the proactive visual.
   readonly missingWorktreePaths: readonly string[];
-  // Whether the owner's binding has been resolved yet (chat snapshot received /
-  // `worktree.getBinding` settled). Lets the chip distinguish "still loading"
+  // Whether the owner's binding has been resolved yet (chat snapshot
+  // received). Lets the chip distinguish "still loading"
   // (spinner) from "resolved with no folders" (a folderless epic / degraded
   // host — a real terminal state, not an indefinite spinner).
   readonly bindingResolved: boolean;
@@ -255,24 +230,24 @@ type BoundOwnerSurface = {
     | ((changedWorkspacePaths: ReadonlyArray<string>) => void)
     | null;
   /**
-   * Chat-only: the owning tile's handler for the host picker's "switch host"
+   * The owning tile's handler for the host picker's "switch host"
    * gesture. Chats are host-bound for life (clone-not-migrate), so switching
    * means forking — the tile opens its fork dialog anchored at the chat's
    * latest completed turn, preselected on `targetHostId`, or explains why it
-   * can't yet (turn still running / no reply to fork). `null` for surfaces
-   * that cannot fork at all (terminal agents), whose host section is locked.
+   * can't yet (turn still running / no reply to fork).
    */
   readonly onForkOnHost: ((targetHostId: string) => void) | null;
   /**
-   * Chat-only: the tile's handler for a New sandbox picked in the host chip,
-   * which forks the chat onto that new sandbox. `null` where a pick cannot
-   * fork (terminal agents).
+   * The tile's handler for a New sandbox picked in the host chip, which forks
+   * the chat onto that new sandbox. `null` where a pick cannot fork.
    */
   readonly onForkOnNewSandbox:
     | ((target: NewStagedSandboxTarget) => void)
     | null;
 };
 
+/** The bound surface is always a chat's. */
+const BOUND_OWNER_KIND: WorktreeBindingOwnerKind = "chat";
 const EMPTY_BINDING_ENTRIES: ReadonlyArray<WorktreeBindingEntry> = [];
 // Stable identity for "the query has not answered yet", so the summaries array
 // can be threaded straight into memos and the refresh hook without a fresh
@@ -470,7 +445,7 @@ function HomeSurface(props: HomeSurfaceProps) {
  * Host-only dropdown + Workspace rail/panel folder picker, bound to a staging
  * key and to whichever host its `hostScope` names. Shared by every surface
  * that picks (but has not yet created) a chat/agent's host + folders +
- * worktree intent: the landing composer, the terminal-agent launcher submenu,
+ * worktree intent: the landing composer, the new-conversation modal,
  * and the fork-chat dialog. Writes the per-folder choices to the staging store
  * under `stagingKey`; the launch/send handler reads them back from the same
  * key.
@@ -488,9 +463,8 @@ type ActiveHostWorkspaceControlsProps = {
    * The source conversation's intent for seeding the folder rows (top
    * precedence in the picker's seeding). `null` on the landing composer, and on
    * the fork dialog (which pre-stages its intent into `stagingKey` directly).
-   * Supplied by the terminal-agent launcher so a new agent opens on the same
-   * workspace as the latest conversation - the same value GUI chat creation
-   * passes straight into `createChat`.
+   * Supplied by the new-conversation modal so a new agent opens on the same
+   * workspace as the latest conversation.
    */
   readonly seedIntent: WorktreeIntent | null;
   /**
@@ -501,8 +475,7 @@ type ActiveHostWorkspaceControlsProps = {
    */
   readonly seedIntentOverride: SeedIntentOverride | null;
   // "inline" (landing composer): folder rows with the host chip pushed to the
-  // far right of row 1. "stacked" (terminal-agent launcher, add-node, chat
-  // fork): a file-tree-style Host list above a Folders section, no trailing
+  // far right of row 1. "stacked" (chat fork): a file-tree-style Host list above a Folders section, no trailing
   // chip.
   readonly layout: HostWorkspaceControlsLayout;
   readonly hostScope: HostWorkspaceControlsHostScope;
@@ -511,7 +484,7 @@ type ActiveHostWorkspaceControlsProps = {
    * A composer's sandbox staging (the sandboxes redesign): the picker offers
    * New sandbox rows, a pick only stages, and the consequences block renders
    * under the row. `null` for a surface that does not create work on a new
-   * host (the fork dialogs, the terminal-agent launcher).
+   * host (the fork dialog).
    */
   readonly sandboxStaging: SandboxStagingSurface | null;
 };
@@ -609,8 +582,7 @@ export function ActiveHostWorkspaceControls(
     [disabled, homeWorkspaceSource],
   );
   // Resolve repo-identifier → path against the scope-correct host: this
-  // composer's pinned (or followed) host, the source agent's FIXED host in the
-  // terminal-agent fork dialog (else paths resolve on the wrong machine).
+  // composer's pinned (or followed) host (else paths resolve on the wrong machine).
   const resolved = useResolvedWorkspaceFolders(
     workspaceSource.source,
     activeHostClient,
@@ -837,7 +809,7 @@ function HomeWorkspaceRows(props: {
   readonly stagingKey: WorktreeStagingKey;
   /**
    * The source conversation's intent - top precedence when seeding folders (the
-   * fork dialog, and creating a new GUI/terminal agent from the latest
+   * fork dialog, and creating a new agent from the latest
    * conversation). `null` on the blank landing composer, where the generic
    * per-epic / per-folder memory / default seeding applies instead.
    */
@@ -961,10 +933,9 @@ function HomeWorkspaceRows(props: {
   //
   // The summary arm gets its forced re-derive from the picker popover's
   // `onOpenChange`. The rows arm has no open/close of its own - it renders
-  // inline in the fork-chat dialog, the terminal-agent fork dialog and the
-  // add-node launcher, each a Radix `Dialog`/`DropdownMenu` with no
-  // `forceMount`, so it unmounts on close and mounts fresh on every open.
-  // Without this, those surfaces render `forceRefresh: false` branch metadata
+  // inline in the fork-chat dialog, a Radix `Dialog` with no `forceMount`, so
+  // it unmounts on close and mounts fresh on every open.
+  // Without this, that surface renders `forceRefresh: false` branch metadata
   // with no user recovery at all when the host's watcher cannot see a checkout
   // (network mount, container boundary, LRU eviction, failed arm). They need no
   // Refresh button of their own: close-and-reopen is the recovery, and with
@@ -1413,9 +1384,6 @@ function HomeWorkspaceRows(props: {
           addFolderDisabledReason={null}
           onAddFolder={addFolders}
           // Landing has no live PTY to resume: edits apply inline, no Update.
-          onUpdate={null}
-          updateEnabled={false}
-          updatePending={false}
           discardDisabled={false}
           onEditEnvironment={handleEditEnvironment}
           environmentDisabledReason={null}
@@ -1493,9 +1461,6 @@ function HomeWorkspaceSummaryControl(props: {
             addFolderDisabled={props.disabled}
             addFolderDisabledReason={null}
             onAddFolder={props.onAddFolder}
-            onUpdate={null}
-            updateEnabled={false}
-            updatePending={false}
             onDiscardStaged={null}
             discardDisabled={false}
             onEditEnvironment={props.onEditEnvironment}
@@ -1971,71 +1936,6 @@ function branchForSummary(
   return mainEntry?.branch ?? summary.mainBranch ?? null;
 }
 
-// Terminal-agent add/remove can commit to the binding before the explicit
-// "Update" resumes the PTY. Keep that dirty bit outside the summary popover
-// state because `development` now owns the overlay in
-// `WorkspaceFolderSummaryControl`.
-type FolderEditorState = {
-  readonly dirtyPathsSinceResume: ReadonlySet<string>;
-  readonly pendingRemovedPaths: ReadonlySet<string>;
-};
-type FolderEditorAction =
-  | {
-      readonly type: "markDirty";
-      readonly workspacePaths: ReadonlyArray<string>;
-    }
-  | { readonly type: "stageRemoval"; readonly workspacePath: string }
-  | { readonly type: "unstageRemoval"; readonly workspacePath: string }
-  | { readonly type: "discardStaged" }
-  | { readonly type: "resumed" };
-function folderEditorReducer(
-  state: FolderEditorState,
-  action: FolderEditorAction,
-): FolderEditorState {
-  switch (action.type) {
-    case "markDirty": {
-      if (action.workspacePaths.length === 0) return state;
-      const next = new Set([
-        ...state.dirtyPathsSinceResume,
-        ...action.workspacePaths,
-      ]);
-      return next.size === state.dirtyPathsSinceResume.size
-        ? state
-        : { ...state, dirtyPathsSinceResume: next };
-    }
-    case "stageRemoval": {
-      if (state.pendingRemovedPaths.has(action.workspacePath)) return state;
-      return {
-        ...state,
-        pendingRemovedPaths: new Set([
-          ...state.pendingRemovedPaths,
-          action.workspacePath,
-        ]),
-      };
-    }
-    case "unstageRemoval": {
-      if (!state.pendingRemovedPaths.has(action.workspacePath)) return state;
-      const next = new Set(state.pendingRemovedPaths);
-      next.delete(action.workspacePath);
-      return { ...state, pendingRemovedPaths: next };
-    }
-    case "discardStaged":
-      // Clear overlays Discard itself created. Terminal add/remove commits the
-      // binding immediately and marks dirty WITHOUT resume — that dirty set is
-      // the only bookkeeping that Update still has to resync the PTY, so a
-      // blanket `resumed` here would suppress a required rebind.
-      if (state.pendingRemovedPaths.size === 0) return state;
-      return {
-        ...state,
-        pendingRemovedPaths: new Set<string>(),
-      };
-    case "resumed":
-      return {
-        dirtyPathsSinceResume: new Set<string>(),
-        pendingRemovedPaths: new Set<string>(),
-      };
-  }
-}
 interface InEpicSurfaceProps {
   readonly surface: BoundOwnerSurface;
   readonly hostLabel: string;
@@ -2044,7 +1944,7 @@ interface InEpicSurfaceProps {
 }
 
 // Coordinates host-bound folder metadata, staged worktree edits, add/remove
-// mutations, and terminal resume state in one owner-scoped surface.
+// mutations, in one owner-scoped surface.
 // eslint-disable-next-line complexity
 function InEpicSurface(props: InEpicSurfaceProps) {
   const { surface } = props;
@@ -2059,10 +1959,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     null,
   );
   const chatStaging = useSandboxStaging({
-    surface:
-      surface.kind === "chat" && surface.onForkOnNewSandbox !== null
-        ? chatStagingSurface
-        : null,
+    surface: surface.onForkOnNewSandbox !== null ? chatStagingSurface : null,
     memoryHostId: props.activeHostId,
     hosts: hostOptions.hosts,
     forkOnNew: surface.onForkOnNewSandbox,
@@ -2075,39 +1972,30 @@ function InEpicSurface(props: InEpicSurfaceProps) {
           unavailableHostOption(props.activeHostId, props.hostLabel),
           ...hostOptions.hosts,
         ];
-  const [editor, dispatchEditor] = useReducer(folderEditorReducer, {
-    dirtyPathsSinceResume: new Set<string>(),
-    pendingRemovedPaths: new Set<string>(),
-  });
-  const ownerKind: WorktreeBindingOwnerKind =
-    surface.kind === "chat" ? "chat" : "terminal-agent";
+  // The folder a removal disclosure hides until the person decides.
+  const [pendingRemovedPath, setPendingRemovedPath] = useState<string | null>(
+    null,
+  );
   const setEntryModeMutation = useWorktreeSetEntryModeForClient(
     props.hostClient,
   );
   const importMutation = useWorktreeImportForClient(props.hostClient);
-  const worktreeCreateMutation = useWorktreeCreateForClient(props.hostClient, [
-    "WORKTREE_REBIND_BLOCKED",
-  ]);
-  const worktreeCreatePending = worktreeCreateMutation.isPending;
   const snapshotOwnerTeardown = useOwnerTeardownSnapshot({
     epicId: surface.epicId,
     hostId: surface.hostId,
-    ownerKind,
+    ownerKind: BOUND_OWNER_KIND,
     ownerId: surface.ownerId,
     ownerLabel: surface.ownerLabel,
     hasActiveTurn: surface.hasActiveTurn,
-    ptyLive: surface.kind === "terminal-agent" && surface.isOwnerActive,
   });
   const stopManagedCommand = useManagedCommandStop();
   const stopAgent = useAgentStop(props.hostClient);
   const [teardownDialog, setTeardownDialog] = useState<{
-    readonly choice: TeardownCommitChoice;
+    readonly workspacePath: string;
+    readonly priorDraft: WorktreeFolderIntent | null;
     readonly holders: readonly WorktreeBusyHolder[];
-    readonly capture: WorktreeCommitCapture;
+    readonly stopTargets: readonly TeardownStopTarget[];
     readonly failures: Readonly<Record<string, string>>;
-    readonly restoreRemovalOnDismiss: string | null;
-    readonly restoreDraftOnDismiss: WorktreeFolderIntent | null;
-    readonly refusalReason?: string;
   } | null>(null);
   const [teardownCommitPending, setTeardownCommitPending] = useState(false);
   const [commitRunPending, setCommitRunPending] = useState(false);
@@ -2125,7 +2013,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
   const pendingRemovePaths = usePendingRemoveBindingEntryPaths({
     epicId: surface.epicId,
     ownerId: surface.ownerId,
-    ownerKind,
+    ownerKind: BOUND_OWNER_KIND,
   });
   const folderActions = useWorkspaceFolderActionsForClient(props.hostClient);
   const bindingEntries = surface.binding?.entries ?? EMPTY_BINDING_ENTRIES;
@@ -2237,9 +2125,6 @@ function InEpicSurface(props: InEpicSurfaceProps) {
   const clearStagedWorktreeIntent = useWorktreeIntentStagingStore(
     (s) => s.clear,
   );
-  const releaseIntentForDispatch = useWorktreeIntentStagingStore(
-    (s) => s.releaseIntentForDispatch,
-  );
   const queueEditItemId = surface.queueEdit?.queueItemId ?? null;
   const queueEditSessionId = surface.queueEdit?.editSessionId ?? null;
   const stagedKey = useMemo<WorktreeStagingKey>(
@@ -2249,7 +2134,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
             surface: "owner",
             hostId: ownerHostId,
             epicId: surface.epicId,
-            ownerKind,
+            ownerKind: BOUND_OWNER_KIND,
             ownerId: surface.ownerId,
           }
         : queueEditStagingKey(ownerHostId, surface.epicId, surface.ownerId, {
@@ -2259,7 +2144,6 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     [
       ownerHostId,
       surface.epicId,
-      ownerKind,
       surface.ownerId,
       queueEditItemId,
       queueEditSessionId,
@@ -2338,229 +2222,53 @@ function InEpicSurface(props: InEpicSurfaceProps) {
   // never re-clobbered. Established binding folders are untouched (binding wins).
   const pendingDefaultPathsRef = useRef(new Set<string>());
 
-  // Terminal-agent "Update": apply every staged folder edit to the binding in a
-  // single worktree.create (resolveIntent merges per-folder), then resume the
-  // PTY once against the new binding. Edits accumulate locally as the user picks
-  // them (see `emitForFolder`); this is the one commit + resume, so changing
-  // several folders restarts the terminal a single time. Reads the live staged
-  // intent at click time so it never applies a stale closure.
   const hasStagedFolderChanges =
     stagedIntent !== undefined && stagedIntent.entries.length > 0;
-  const changedWorkspacePathsSinceResume = useMemo<ReadonlySet<string>>(() => {
-    if (
-      stagedEntryByPath.size === 0 &&
-      editor.dirtyPathsSinceResume.size === 0
-    ) {
-      return editor.dirtyPathsSinceResume;
-    }
-    return new Set([
-      ...editor.dirtyPathsSinceResume,
-      ...stagedEntryByPath.keys(),
-    ]);
-  }, [editor.dirtyPathsSinceResume, stagedEntryByPath]);
+  const stagedWorkspacePaths = useMemo<ReadonlySet<string>>(
+    () => new Set(stagedEntryByPath.keys()),
+    [stagedEntryByPath],
+  );
   const visibleMissingWorktreePaths = effectiveMissingWorktreePaths(
     surface.missingWorktreePaths,
-    changedWorkspacePathsSinceResume,
+    stagedWorkspacePaths,
   );
-  const readLiveCommitCapture = useCallback((): WorktreeCommitCapture => {
-    const draft = readStagedWorktreeIntent(stagedKey);
-    const removedWorkspacePaths = [...editor.pendingRemovedPaths];
-    const snapshot = snapshotOwnerTeardown(
-      droppedRunDirectoriesFromDraft({
-        binding: surface.binding,
-        draft,
-        removedWorkspacePaths,
-      }),
-    );
-    return {
-      draft,
-      revision: stagedWorktreeIntentRevision(stagedKey),
-      binding: surface.binding,
-      removedWorkspacePaths,
-      stopTargets: snapshot.stopTargets,
-    };
-  }, [
-    editor.pendingRemovedPaths,
-    snapshotOwnerTeardown,
-    stagedKey,
-    surface.binding,
-  ]);
-  const applyStagedFoldersAndResume = useCallback(
-    (capture: WorktreeCommitCapture, isCancelled: () => boolean): void => {
-      const settleRun = (): void => {
-        setCommitRunPending(false);
-      };
+  const discardStagedFolders = useCallback((): void => {
+    // Same per-run token as Cancel: an in-flight captured removal must not
+    // apply the choice the user just abandoned.
+    teardownRunIdRef.current += 1;
+    setTeardownCommitPending(false);
+    setTeardownDialog(null);
+    clearStagedWorktreeIntent(stagedKey);
+    setPendingRemovedPath(null);
+  }, [clearStagedWorktreeIntent, stagedKey]);
+  // Removes the disclosed folder once its holders have stopped. Cancellation
+  // may suppress the removal, never the acknowledgment of one that committed.
+  const removeDisclosedFolder = useCallback(
+    (workspacePath: string, isCancelled: () => boolean): void => {
       if (isCancelled()) {
-        settleRun();
+        setCommitRunPending(false);
         return;
       }
-      if (
-        capture.draft !== null &&
-        stagedWorktreeIntentIsSuspended(stagedKey)
-      ) {
-        settleRun();
-        return;
-      }
-      const stagedEntries = capture.draft?.entries ?? [];
-      const removedWorkspacePaths = capture.removedWorkspacePaths;
-      // A just-added git folder may still be waiting for metadata so the default
-      // new-worktree seed can be staged. Keep Update enabled, but don't resume
-      // until those pending defaults either stage or resolve as no-op.
-      if (pendingDefaultPathsRef.current.size > 0) {
-        settleRun();
-        return;
-      }
-      if (
-        stagedEntries.length === 0 &&
-        editor.dirtyPathsSinceResume.size === 0 &&
-        removedWorkspacePaths.length === 0
-      ) {
-        settleRun();
-        return;
-      }
-      setCommitRunPending(true);
-      const changedWorkspacePaths = Array.from(
-        new Set([
-          ...editor.dirtyPathsSinceResume,
-          ...stagedEntries.map((entry) => entry.workspacePath),
-          ...removedWorkspacePaths,
-        ]),
-      );
-      const committedRemovalPaths: string[] = [];
-      const finishAndResume = (): void => {
-        // Cancellation may suppress further staged intent from this run, never
-        // the acknowledgment of a host mutation that already committed.
-        if (capture.draft !== null) {
-          releaseIntentForDispatch(stagedKey, capture.revision);
-        }
-        if (!isCancelled()) {
-          dispatchEditor({ type: "resumed" });
-          handleBindingCommitted(changedWorkspacePaths);
-          return;
-        }
-        const committed = Array.from(
-          new Set([
-            ...committedRemovalPaths,
-            ...stagedEntries.map((entry) => entry.workspacePath),
-          ]),
-        );
-        if (committed.length > 0) {
-          handleBindingCommitted(committed);
-        }
-      };
-      const createThenResume = (): void => {
-        if (isCancelled()) {
-          if (committedRemovalPaths.length > 0) {
-            handleBindingCommitted(committedRemovalPaths);
-          }
-          settleRun();
-          return;
-        }
-        if (stagedEntries.length === 0) {
-          finishAndResume();
-          settleRun();
-          return;
-        }
-        void worktreeCreateMutation
-          .mutateAsync({
-            epicId: surface.epicId,
-            ownerId: surface.ownerId,
-            ownerKind,
-            entries: worktreeCreateEntries(stagedEntries),
-          })
-          .then((result) => {
-            applyWorktreeCreateResult({
-              stagedEntries,
-              changedWorkspacePaths,
-              perEntry: result.perEntry,
-              actions: {
-                finishAndResume,
-                unstageEntry: (workspacePath) =>
-                  unstageWorktreeEntry(stagedKey, workspacePath),
-                commitPaths: handleBindingCommitted,
-                showPartialFailure: (message) =>
-                  reportableErrorToast(message, undefined, {
-                    title: "Folder update incomplete",
-                    message: null,
-                    code: null,
-                    source: "Worktree update",
-                  }),
-              },
-            });
-            trackUserInitiatedWorktreeWrite(stagedEntries, result);
-            settleRun();
-          })
-          .catch((error: unknown) => {
-            settleRun();
-            if (isCancelled()) return;
-            if (!isWorktreeRebindBlocked(error)) return;
-            const live = readLiveCommitCapture();
-            const dropped = droppedRunDirectoriesFromDraft({
-              binding: live.binding,
-              draft: live.draft,
-              removedWorkspacePaths: live.removedWorkspacePaths,
-            });
-            const blocked = snapshotOwnerTeardown(dropped);
-            setTeardownDialog({
-              choice: "blocked",
-              holders: blocked.holders,
-              capture: { ...live, stopTargets: blocked.stopTargets },
-              failures: {},
-              restoreRemovalOnDismiss: null,
-              restoreDraftOnDismiss: null,
-            });
-          });
-      };
-      if (removedWorkspacePaths.length === 0) {
-        createThenResume();
-        return;
-      }
-      void removedWorkspacePaths
-        .reduce(
-          (prior, workspacePath) =>
-            prior.then(() => {
-              if (isCancelled()) return;
-              return removeBindingEntryMutation
-                .mutateAsync({
-                  epicId: surface.epicId,
-                  ownerId: surface.ownerId,
-                  ownerKind,
-                  workspacePath,
-                })
-                .then(() => {
-                  pendingDefaultPathsRef.current.delete(workspacePath);
-                  unstageWorktreeEntry(stagedKey, workspacePath);
-                  committedRemovalPaths.push(workspacePath);
-                });
-            }),
-          Promise.resolve(),
-        )
+      void removeBindingEntryMutation
+        .mutateAsync({
+          epicId: surface.epicId,
+          ownerId: surface.ownerId,
+          ownerKind: BOUND_OWNER_KIND,
+          workspacePath,
+        })
         .then(() => {
-          if (isCancelled()) {
-            if (committedRemovalPaths.length > 0) {
-              handleBindingCommitted(committedRemovalPaths);
-            }
-            settleRun();
-            return;
-          }
-          createThenResume();
+          pendingDefaultPathsRef.current.delete(workspacePath);
+          unstageWorktreeEntry(stagedKey, workspacePath);
+          setPendingRemovedPath(null);
+          setCommitRunPending(false);
+          handleBindingCommitted([workspacePath]);
         })
         .catch((error: unknown) => {
-          if (committedRemovalPaths.length > 0) {
-            handleBindingCommitted(committedRemovalPaths);
-            for (const path of committedRemovalPaths) {
-              dispatchEditor({ type: "unstageRemoval", workspacePath: path });
-            }
-          }
-          settleRun();
+          setCommitRunPending(false);
           if (isCancelled()) return;
-          if (committedRemovalPaths.length >= removedWorkspacePaths.length) {
-            return;
-          }
-          const failedPath =
-            removedWorkspacePaths[committedRemovalPaths.length];
+          setPendingRemovedPath(null);
           reportableErrorToast(
-            folderRemovalFailureMessage(failedPath, error),
+            folderRemovalFailureMessage(workspacePath, error),
             undefined,
             {
               title: "Folder update incomplete",
@@ -2572,109 +2280,25 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         });
     },
     [
-      editor.dirtyPathsSinceResume,
-      worktreeCreateMutation,
+      handleBindingCommitted,
       removeBindingEntryMutation,
-      readLiveCommitCapture,
+      stagedKey,
       surface.epicId,
       surface.ownerId,
-      ownerKind,
-      stagedKey,
-      releaseIntentForDispatch,
       unstageWorktreeEntry,
-      handleBindingCommitted,
-      snapshotOwnerTeardown,
     ],
   );
-  const requestStagedFolderCommit = useCallback((): void => {
-    const capture = readLiveCommitCapture();
-    const snapshot = snapshotOwnerTeardown(
-      droppedRunDirectoriesFromDraft({
-        binding: capture.binding,
-        draft: capture.draft,
-        removedWorkspacePaths: capture.removedWorkspacePaths,
-      }),
-    );
-    if (snapshot.holders.length === 0) {
-      const runId = ++teardownRunIdRef.current;
-      applyStagedFoldersAndResume(
-        capture,
-        () => teardownRunIdRef.current !== runId,
-      );
-      return;
-    }
-    setTeardownDialog({
-      choice: "commit",
-      holders: snapshot.holders,
-      capture: { ...capture, stopTargets: snapshot.stopTargets },
-      failures: {},
-      restoreRemovalOnDismiss: null,
-      restoreDraftOnDismiss: null,
-    });
-  }, [
-    applyStagedFoldersAndResume,
-    readLiveCommitCapture,
-    snapshotOwnerTeardown,
-  ]);
-  // Terminal-agent add/remove commit to the binding but deliberately do NOT
-  // resume — only the explicit "Update" does. Mark the binding dirty so
-  // "Update" stays enabled until that resume.
-  const markBindingDirtyWithoutResume = useCallback(
-    (workspacePaths: ReadonlyArray<string>): void => {
-      dispatchEditor({ type: "markDirty", workspacePaths });
-    },
-    [],
-  );
-  const stageFolderRemoval = useCallback(
-    (workspacePath: string): void => {
-      pendingDefaultPathsRef.current.delete(workspacePath);
-      unstageWorktreeEntry(stagedKey, workspacePath);
-      dispatchEditor({ type: "stageRemoval", workspacePath });
-    },
-    [stagedKey, unstageWorktreeEntry],
-  );
-  const discardStagedFolders = useCallback((): void => {
-    // Same per-run token as Cancel: an in-flight captured create must not
-    // apply/resurrect the choice the user just abandoned.
-    teardownRunIdRef.current += 1;
-    setTeardownCommitPending(false);
-    setTeardownDialog(null);
-    clearStagedWorktreeIntent(stagedKey);
-    dispatchEditor({ type: "discardStaged" });
-  }, [clearStagedWorktreeIntent, stagedKey]);
-  // Phase-1 GUI-composed teardown: stop disclosed owner-scoped holders
-  // (managed-command stop, agent.stop) before removeBindingEntry /
-  // worktree.create. create has no commitIntent (protocol frozen behind
-  // the pin). Upgrade with listHolders + create-with-intent in the same
-  // follow-up as the snapshot provider.
-  const confirmImmediateCommit = useCallback(async (): Promise<void> => {
+  // Stops the disclosed owner-scoped holders (managed-command stop,
+  // agent.stop) before the folder leaves the binding.
+  const confirmFolderRemoval = useCallback(async (): Promise<void> => {
     const dialog = teardownDialog;
     if (dialog === null || teardownCommitPending) return;
-    const live = readLiveCommitCapture();
-    if (
-      dialog.choice !== "remove" &&
-      worktreeCommitCaptureIsStale(dialog.capture, live)
-    ) {
-      setTeardownDialog(null);
-      requestStagedFolderCommit();
-      return;
-    }
-    const refusal = stagedCommitRefusalReason({
-      capture: dialog.capture,
-      stagedKey,
-      pendingDefaultPathCount: pendingDefaultPathsRef.current.size,
-      dirtyPathCount: editor.dirtyPathsSinceResume.size,
-    });
-    if (refusal !== null) {
-      setTeardownDialog({ ...dialog, refusalReason: refusal });
-      return;
-    }
     const runId = ++teardownRunIdRef.current;
     setTeardownCommitPending(true);
     setCommitRunPending(true);
     const isCancelled = (): boolean => teardownRunIdRef.current !== runId;
     const failures = await runGuiComposedTeardown({
-      stopTargets: dialog.capture.stopTargets,
+      stopTargets: dialog.stopTargets,
       stopShell: (commandId) =>
         stopManagedCommand.mutateAsync({
           hostId: surface.hostId,
@@ -2703,11 +2327,9 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       return;
     }
     setTeardownDialog(null);
-    applyStagedFoldersAndResume(dialog.capture, isCancelled);
+    removeDisclosedFolder(dialog.workspacePath, isCancelled);
   }, [
-    applyStagedFoldersAndResume,
-    readLiveCommitCapture,
-    requestStagedFolderCommit,
+    removeDisclosedFolder,
     stopAgent,
     stopManagedCommand,
     surface.epicId,
@@ -2715,26 +2337,31 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     surface.ownerId,
     teardownCommitPending,
     teardownDialog,
-    stagedKey,
-    editor.dirtyPathsSinceResume,
   ]);
+  const cancelFolderRemoval = useCallback((): void => {
+    teardownRunIdRef.current += 1;
+    setTeardownCommitPending(false);
+    setCommitRunPending(false);
+    setPendingRemovedPath(null);
+    const priorDraft = teardownDialog?.priorDraft ?? null;
+    if (priorDraft !== null) {
+      stageWorktreeIntent(stagedKey, { entries: [priorDraft] });
+    }
+    setTeardownDialog(null);
+  }, [stageWorktreeIntent, stagedKey, teardownDialog]);
   const removeFolderNow = useCallback(
     (workspacePath: string): void => {
       removeBindingEntryMutation.mutate(
         {
           epicId: surface.epicId,
           ownerId: surface.ownerId,
-          ownerKind,
+          ownerKind: BOUND_OWNER_KIND,
           workspacePath,
         },
         {
           onSuccess: () => {
             pendingDefaultPathsRef.current.delete(workspacePath);
             unstageWorktreeEntry(stagedKey, workspacePath);
-            if (surface.kind === "terminal-agent") {
-              markBindingDirtyWithoutResume([workspacePath]);
-              return;
-            }
             handleBindingCommitted([workspacePath]);
           },
         },
@@ -2742,12 +2369,9 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     },
     [
       handleBindingCommitted,
-      markBindingDirtyWithoutResume,
-      ownerKind,
       removeBindingEntryMutation,
       stagedKey,
       surface.epicId,
-      surface.kind,
       surface.ownerId,
       unstageWorktreeEntry,
     ],
@@ -2766,29 +2390,24 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         return;
       }
       const priorDraft = stagedEntryByPath.get(workspacePath) ?? null;
-      stageFolderRemoval(workspacePath);
+      pendingDefaultPathsRef.current.delete(workspacePath);
+      unstageWorktreeEntry(stagedKey, workspacePath);
+      setPendingRemovedPath(workspacePath);
       setTeardownDialog({
-        choice: "remove",
+        workspacePath,
+        priorDraft,
         holders: snapshot.holders,
-        capture: {
-          draft: null,
-          revision: stagedWorktreeIntentRevision(stagedKey),
-          binding: surface.binding,
-          removedWorkspacePaths: [workspacePath],
-          stopTargets: snapshot.stopTargets,
-        },
+        stopTargets: snapshot.stopTargets,
         failures: {},
-        restoreRemovalOnDismiss: workspacePath,
-        restoreDraftOnDismiss: priorDraft,
       });
     },
     [
       removeFolderNow,
       snapshotOwnerTeardown,
-      stageFolderRemoval,
       stagedEntryByPath,
       stagedKey,
       surface.binding,
+      unstageWorktreeEntry,
     ],
   );
   useEffect(() => {
@@ -2817,11 +2436,6 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         ).name,
       });
       if (intent.kind === "worktree") {
-        // Stage the new git folder's default worktree for BOTH owner kinds.
-        // Terminal-agent no longer auto-creates + resumes here — the explicit
-        // "Update" applies the staged set and resumes once (the add itself
-        // already marked the binding dirty, so "Update" is enabled even before
-        // this seeds).
         stageWorktreeIntent(stagedKey, { entries: [intent] });
       }
     }
@@ -2848,17 +2462,12 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     surface.onForkOnHost(hostId);
   };
 
-  const activeRunNotice = activeRunNoticeFor(
-    surface.kind,
-    surface.hasActiveTurn,
-  );
+  const activeRunNotice = activeRunNoticeFor(surface.hasActiveTurn);
   // While a queued message is edited the picker changes only where, and on
   // which branch, the folders already there run. Adding, removing or locating
   // a folder writes the chat's binding at once, before Save, and Cancel could
   // not take that back.
-  const bindingLocked =
-    (surface.kind === "chat" && surface.isOwnerActive) ||
-    queueEditItemId !== null;
+  const bindingLocked = surface.isOwnerActive || queueEditItemId !== null;
   const bindingLockNotice =
     queueEditItemId === null ? activeRunNotice : QUEUE_EDIT_FOLDERS_FIXED_NOTE;
   const bindingLockedRef = useRef(bindingLocked);
@@ -2874,7 +2483,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       const activatedPaths: string[] = [];
       const addedPaths: string[] = [];
       for (const folder of folders) {
-        if (surface.kind === "chat" && bindingLockedRef.current) break;
+        if (bindingLockedRef.current) break;
         if (activePaths.has(folder.workspacePath)) {
           activatedPaths.push(folder.workspacePath);
           continue;
@@ -2883,7 +2492,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         const added = await addBindingFolder({
           epicId: surface.epicId,
           ownerId: surface.ownerId,
-          ownerKind,
+          ownerKind: BOUND_OWNER_KIND,
           workspacePath: folder.workspacePath,
         })
           .then(() => true)
@@ -2894,21 +2503,14 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         addedPaths.push(folder.workspacePath);
       }
       if (addedPaths.length === 0) return activatedPaths;
-      if (surface.kind === "terminal-agent") {
-        markBindingDirtyWithoutResume(addedPaths);
-      } else {
-        handleBindingCommitted(addedPaths);
-      }
+      handleBindingCommitted(addedPaths);
       return activatedPaths;
     },
     [
       addBindingFolder,
       bindingWorkspacePaths,
       handleBindingCommitted,
-      markBindingDirtyWithoutResume,
-      ownerKind,
       surface.epicId,
-      surface.kind,
       surface.ownerId,
     ],
   );
@@ -2922,29 +2524,24 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     const activatedPaths = await activatePreparedFoldersForOwner(
       result.folders,
     );
-    if (surface.kind === "chat") {
-      for (const path of activatedPaths) {
-        recordRecentWorkspace({
-          path,
-          bumpRecency: true,
-          failureFeedback: "silent",
-        });
-      }
+    for (const path of activatedPaths) {
+      recordRecentWorkspace({
+        path,
+        bumpRecency: true,
+        failureFeedback: "silent",
+      });
     }
     return activatedPaths.length > 0;
   };
 
   // One folder intent from the unified picker maps to the existing in-Epic
-  // semantics. For CHATS: Local / adopting an existing on-disk worktree apply
+  // semantics: Local / adopting an existing on-disk worktree apply
   // immediately (and supersede any staged create); creating or checking out a
   // branch into a fresh worktree defers to the next message send. A folder whose
   // owed worktree failed is the exception: every pick for it rides the next
   // send, since the host keeps the owed worktree until a send names the folder.
   // While a queued message is edited every pick is that edit's, staged in its
   // own slot (`stagedKey`) and saved with it, whatever the chat is doing.
-  // For TERMINAL AGENTS: every edit (Local / import / new worktree) is staged
-  // locally and applied together on the explicit "Update" — no edit resumes
-  // the PTY on its own.
   const emitForFolder = useCallback(
     (ws: WorktreeWorkspaceSummaryV15) =>
       (intent: WorktreeFolderIntent): void => {
@@ -2964,12 +2561,11 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         // a reload and seeds future adds of this folder.
         setFolderIntent(intent, Date.now());
         if (
-          surface.kind === "terminal-agent" ||
           surface.isOwnerActive ||
           surface.failedWorktreePaths.includes(ws.workspacePath)
         ) {
-          // Draft: no host write. Terminal-agent commits via Update; a busy
-          // chat, or a failed owed folder, rides the next send. `stageIntent`
+          // Draft: no host write. A busy chat, or a failed owed folder, rides
+          // the next send. `stageIntent`
           // merges by workspacePath, so re-picking a folder replaces its prior
           // choice.
           stageWorktreeIntent(stagedKey, { entries: [intent] });
@@ -2981,7 +2577,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
             {
               epicId: surface.epicId,
               ownerId: surface.ownerId,
-              ownerKind,
+              ownerKind: BOUND_OWNER_KIND,
               workspacePath: ws.workspacePath,
             },
             { onSuccess: () => handleBindingCommitted([ws.workspacePath]) },
@@ -3002,7 +2598,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
             {
               epicId: surface.epicId,
               ownerId: surface.ownerId,
-              ownerKind,
+              ownerKind: BOUND_OWNER_KIND,
               entries: [
                 {
                   workspacePath: ws.workspacePath,
@@ -3026,7 +2622,6 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     [
       handleBindingCommitted,
       importMutation,
-      ownerKind,
       setEntryModeMutation,
       setFolderIntent,
       stagedKey,
@@ -3035,7 +2630,6 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       surface.epicId,
       surface.failedWorktreePaths,
       surface.isOwnerActive,
-      surface.kind,
       surface.ownerId,
       queueEditItemId,
       unstageWorktreeEntry,
@@ -3119,7 +2713,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
   const workspaceRunItems = useMemo<ReadonlyArray<WorkspaceRunItem>>(
     () =>
       workspaces
-        .filter((ws) => !editor.pendingRemovedPaths.has(ws.workspacePath))
+        .filter((ws) => ws.workspacePath !== pendingRemovedPath)
         .map((ws) => {
           const {
             currentMode,
@@ -3194,7 +2788,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
                             await addFolderMutation.mutateAsync({
                               epicId: surface.epicId,
                               ownerId: surface.ownerId,
-                              ownerKind,
+                              ownerKind: BOUND_OWNER_KIND,
                               workspacePath,
                             });
                             pendingDefaultPathsRef.current.add(workspacePath);
@@ -3209,7 +2803,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
                             await removeBindingEntryMutation.mutateAsync({
                               epicId: surface.epicId,
                               ownerId: surface.ownerId,
-                              ownerKind,
+                              ownerKind: BOUND_OWNER_KIND,
                               workspacePath,
                             });
                             pendingDefaultPathsRef.current.delete(
@@ -3235,19 +2829,11 @@ function InEpicSurface(props: InEpicSurfaceProps) {
                         outcome.kind === "replaced"
                           ? [outcome.removedPath, ...outcome.addedPaths]
                           : [...outcome.addedPaths];
-                      if (surface.kind === "terminal-agent") {
-                        markBindingDirtyWithoutResume(touchedPaths);
-                      } else {
-                        handleBindingCommitted(touchedPaths);
-                      }
+                      handleBindingCommitted(touchedPaths);
                     })();
                   },
               onRemove: () => {
                 if (bindingLocked || removePending) return;
-                if (surface.kind === "terminal-agent") {
-                  stageFolderRemoval(ws.workspacePath);
-                  return;
-                }
                 requestChatFolderRemoval(ws.workspacePath);
               },
             };
@@ -3271,10 +2857,9 @@ function InEpicSurface(props: InEpicSurfaceProps) {
             branchPrefixWarning,
             repoIdentifier: ws.repoIdentifier,
             isPrimary,
-            // Bound owner rows (chat / terminal-agent) have no atomic
-            // set-primary RPC yet - the badge renders read-only here; switching
-            // stays scoped to not-yet-created pickers (landing, fork dialogs,
-            // the new-conversation modal, the terminal-agent launcher).
+            // Bound owner rows have no atomic set-primary RPC yet - the badge
+            // renders read-only here; switching stays scoped to not-yet-created
+            // pickers (landing, the fork dialog, the new-conversation modal).
             canChangePrimary: false,
             makePrimaryDisabled: false,
             makePrimaryDisabledReason: null,
@@ -3315,10 +2900,6 @@ function InEpicSurface(props: InEpicSurfaceProps) {
             onLocate: null,
             onRemove: () => {
               if (bindingLocked || removePending) return;
-              if (surface.kind === "terminal-agent") {
-                stageFolderRemoval(ws.workspacePath);
-                return;
-              }
               requestChatFolderRemoval(ws.workspacePath);
             },
           };
@@ -3329,20 +2910,16 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       addFolderMutation,
       deriveInEpicRowState,
       folderActions,
-      editor.pendingRemovedPaths,
+      pendingRemovedPath,
       handleBindingCommitted,
-      markBindingDirtyWithoutResume,
       requestChatFolderRemoval,
-      stageFolderRemoval,
       stagedKey,
       unstageWorktreeEntry,
       props.hostClient,
       props.hostLabel,
       removeBindingEntryMutation,
       surface.epicId,
-      surface.kind,
       surface.ownerId,
-      ownerKind,
       visibleMissingWorktreePaths,
       workspaces,
     ],
@@ -3353,8 +2930,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     hostId: props.activeHostId,
     activePaths: bindingWorkspacePaths,
     activatePreparedFolders: activatePreparedFoldersForOwner,
-    disabled:
-      surface.kind !== "chat" || bindingLocked || !surface.bindingResolved,
+    disabled: bindingLocked || !surface.bindingResolved,
     surface: stagedKey.surface,
   });
   const {
@@ -3440,7 +3016,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     () => ({
       epicId: surface.epicId,
       ownerId: surface.ownerId,
-      ownerKind,
+      ownerKind: BOUND_OWNER_KIND,
       binding: surface.binding,
       stagingKey: stagedKey,
       hostClient: props.hostClient,
@@ -3450,19 +3026,14 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       surface.epicId,
       surface.ownerId,
       surface.binding,
-      ownerKind,
       stagedKey,
       props.hostClient,
       regenerateBranchNameForWorkspace,
     ],
   );
 
-  // Terminal agents keep the host fixed, but folder binding edits are allowed.
-  // Edits never resume on their own (add/remove commit to the binding, location/
-  // branch edits stage); the explicit "Update" applies the staged set and tells
-  // the owning tile to restart the PTY once against the updated binding. Only a
-  // queued message's edit is read-only until its line is known to take its
-  // folders, and says to update the host only once that line is known older.
+  // Only a queued message's edit is read-only until its line is known to take
+  // its folders, and says to update the host only once that line is known older.
   const readOnly =
     surface.queueEdit !== null &&
     surface.queueEdit.carriesWorktreeIntent !== true;
@@ -3478,13 +3049,12 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       intent="pin"
       refusalByHostId={NO_HOST_OPTION_REFUSALS}
       inertExceptHostId={null}
-      disabled={surface.kind === "terminal-agent"}
+      disabled={false}
       isLoading={hostOptions.isLoading}
       listsFailed={hostOptions.listsFailed}
       onRetryLists={hostOptions.retryLists}
       composer={stagingComposer(chatStaging)}
       surface="inline"
-      keepFocusableWhenDisabled={surface.kind === "terminal-agent"}
     />
   );
   const hostSwitcherSlot = (
@@ -3508,18 +3078,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
           data-testid="host-workspace-selector-host-slot"
           className="w-fit min-w-0 flex-[0_1_auto] max-w-[min(50%,50vw)] overflow-hidden"
         >
-          <TooltipWrapper
-            label={
-              surface.kind === "terminal-agent"
-                ? "Terminal host is fixed"
-                : undefined
-            }
-            side="top"
-            sideOffset={undefined}
-            align={undefined}
-          >
-            {hostSwitcherSlot}
-          </TooltipWrapper>
+          {hostSwitcherSlot}
         </div>
         <div className="min-w-0 flex-[1_1_auto] max-w-[min(100%,34rem)] overflow-hidden">
           <WorkspaceFolderSummaryControl
@@ -3528,27 +3087,12 @@ function InEpicSurface(props: InEpicSurfaceProps) {
             readOnlyNote={readOnlyNote}
             bindingResolved={surface.bindingResolved}
             addFolderPending={
-              folderActions.isPreparing ||
-              addFolderMutation.isPending ||
-              worktreeCreatePending
+              folderActions.isPreparing || addFolderMutation.isPending
             }
             addFolderDisabled={bindingLocked}
             addFolderDisabledReason={bindingLocked ? bindingLockNotice : null}
             onAddFolder={addFoldersToOwnerBinding}
-            onUpdate={
-              surface.kind === "terminal-agent"
-                ? requestStagedFolderCommit
-                : null
-            }
-            draftPending={
-              hasStagedFolderChanges || editor.pendingRemovedPaths.size > 0
-            }
-            updateEnabled={
-              hasStagedFolderChanges ||
-              editor.dirtyPathsSinceResume.size > 0 ||
-              editor.pendingRemovedPaths.size > 0
-            }
-            updatePending={worktreeCreatePending || commitRunPending}
+            draftPending={hasStagedFolderChanges || pendingRemovedPath !== null}
             onDiscardStaged={discardStagedFolders}
             discardDisabled={commitRunPending || teardownCommitPending}
             onEditEnvironment={handleEditEnvironment}
@@ -3562,12 +3106,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
             recentWorkspaces={recentWorkspacesSection}
             recentWorkspaceCount={recentWorkspaces.entries.length}
             moveToRecent={recentWorkspacesSupported}
-            // The terminal-agent toolbar is anchored at the TOP of its tile, so the
-            // editor must open DOWNWARD into the terminal body (plenty of room).
-            // Opening upward (chat's default, where the composer is bottom-anchored)
-            // collapses against the top of the viewport on a maximized tile and
-            // turns into a cramped scroll once several folders are listed.
-            popoverSide={surface.kind === "terminal-agent" ? "bottom" : "top"}
+            popoverSide="top"
           />
         </div>
       </div>
@@ -3581,49 +3120,14 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       />
       <TeardownCommitDialog
         open={teardownDialog !== null}
-        choice={teardownDialog?.choice ?? null}
+        choice="remove"
         holders={teardownDialog?.holders ?? []}
         failures={teardownDialog?.failures}
         immediatePending={teardownCommitPending}
-        refusalReason={teardownDialog?.refusalReason}
-        deferContext={surface.kind === "terminal-agent" ? "update" : "message"}
         onImmediate={() => {
-          void confirmImmediateCommit();
+          void confirmFolderRemoval();
         }}
-        onDefer={() => {
-          teardownRunIdRef.current += 1;
-          setTeardownCommitPending(false);
-          setCommitRunPending(false);
-          const restore = teardownDialog?.restoreRemovalOnDismiss;
-          if (restore !== null && restore !== undefined) {
-            dispatchEditor({
-              type: "unstageRemoval",
-              workspacePath: restore,
-            });
-          }
-          const restoreDraft = teardownDialog?.restoreDraftOnDismiss;
-          if (restoreDraft !== null && restoreDraft !== undefined) {
-            stageWorktreeIntent(stagedKey, { entries: [restoreDraft] });
-          }
-          setTeardownDialog(null);
-        }}
-        onDismiss={() => {
-          teardownRunIdRef.current += 1;
-          setTeardownCommitPending(false);
-          setCommitRunPending(false);
-          const restore = teardownDialog?.restoreRemovalOnDismiss;
-          if (restore !== null && restore !== undefined) {
-            dispatchEditor({
-              type: "unstageRemoval",
-              workspacePath: restore,
-            });
-          }
-          const restoreDraft = teardownDialog?.restoreDraftOnDismiss;
-          if (restoreDraft !== null && restoreDraft !== undefined) {
-            stageWorktreeIntent(stagedKey, { entries: [restoreDraft] });
-          }
-          setTeardownDialog(null);
-        }}
+        onDismiss={cancelFolderRemoval}
       />
     </>
   );
@@ -3641,33 +3145,7 @@ function folderRemovalFailureMessage(
   const hostMessage =
     error instanceof Error && error.message.length > 0 ? error.message : null;
   const detail = hostMessage === null ? "" : ` (${hostMessage})`;
-  return `Couldn't update "${folder}"${detail}. The change is still staged - press Update to retry.`;
-}
-
-function stagedCommitRefusalReason(input: {
-  readonly capture: WorktreeCommitCapture;
-  readonly stagedKey: WorktreeStagingKey;
-  readonly pendingDefaultPathCount: number;
-  readonly dirtyPathCount: number;
-}): string | null {
-  if (
-    input.capture.draft !== null &&
-    stagedWorktreeIntentIsSuspended(input.stagedKey)
-  ) {
-    return "This folder change is waiting on unresolved folder setup.";
-  }
-  if (input.pendingDefaultPathCount > 0) {
-    return "Wait for folder setup to finish before updating.";
-  }
-  const stagedEntries = input.capture.draft?.entries ?? [];
-  if (
-    stagedEntries.length === 0 &&
-    input.dirtyPathCount === 0 &&
-    input.capture.removedWorkspacePaths.length === 0
-  ) {
-    return "Nothing to apply.";
-  }
-  return null;
+  return `Couldn't update "${folder}"${detail}. Remove it again to retry.`;
 }
 
 function deriveHomeRowMode(

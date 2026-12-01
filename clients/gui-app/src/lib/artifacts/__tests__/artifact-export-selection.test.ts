@@ -70,7 +70,7 @@ function exportTree(): ArtifactExportTree {
         row.id,
       ];
     }
-    if (row.type !== "chat" && row.type !== "terminal-agent") {
+    if (row.type !== "chat") {
       byId[row.id] = artifact(row.id, row.parentId, row.title, row.type);
     }
   }

@@ -118,21 +118,9 @@ function resolveProjectedSidebarNode(
     return {
       id: chat.id,
       type: "chat",
-      // Durable Agent node: an untitled Chat-interface Agent renders as
-      // "Untitled agent". `type` remains the structural interface discriminator.
+      // Durable Agent node: an untitled chat renders as "Untitled agent".
       name: displayTitle(chat.title, "agent"),
       hostId: chat.hostId ?? fallbackHostId,
-    };
-  }
-  if (Object.hasOwn(state.tuiAgents.byId, nodeId)) {
-    const agent = state.tuiAgents.byId[nodeId];
-    return {
-      id: agent.id,
-      type: "terminal-agent",
-      // Durable Agent node: an untitled Terminal-interface Agent renders as
-      // "Untitled agent"; `type` stays the interface discriminator.
-      name: displayTitle(agent.title, "agent"),
-      hostId: agent.hostId,
     };
   }
   if (!Object.hasOwn(state.artifacts.byId, nodeId)) return null;

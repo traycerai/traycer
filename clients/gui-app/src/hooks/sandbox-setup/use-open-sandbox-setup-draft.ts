@@ -108,7 +108,6 @@ export function useOpenSandboxSetupDraft(
         selection: null,
         lastTouchedAt: Date.now(),
         settings: null,
-        composerMode: "chat",
         workspace: emptyLandingDraftWorkspaceSnapshot(),
         closed: false,
         returnedSandbox: null,

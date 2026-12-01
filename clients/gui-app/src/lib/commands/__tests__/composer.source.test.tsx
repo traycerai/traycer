@@ -657,7 +657,7 @@ describe("composerSource", () => {
     expect(description()).toBe("GPT-5.5");
   });
 
-  it("chat-tile composer with an active epic shows the new-chat + terminal items; no Select PC", () => {
+  it("chat-tile composer with an active epic shows the new-chat item; no Select PC", () => {
     registerFocusedComposerControls(
       "chat-tile",
       stubControls({}),
@@ -669,14 +669,13 @@ describe("composerSource", () => {
     expect(ids).toContain("composer:switch-model");
     expect(ids).not.toContain("composer:select-pc");
     expect(ids).toContain("composer:new-chat:replace");
-    expect(ids).toContain("composer:new-terminal-agent");
     // The split rows are gone - one "New agent" row honours the
     // configured conversation placement instead of naming an edge.
     expect(ids).not.toContain("composer:new-chat:split:right");
     expect(ids).not.toContain("composer:new-chat:split:bottom");
   });
 
-  it("new-chat command opens the modal in chat mode with no explicit placement", () => {
+  it("new-chat command opens the modal with no explicit placement", () => {
     registerFocusedComposerControls(
       "chat-tile",
       stubControls({}),
@@ -702,10 +701,6 @@ describe("composerSource", () => {
       parentId: null,
       hostId: null,
     });
-    expect(
-      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
-        ?.composerMode,
-    ).toBe("chat");
   });
 
   it("chat-tile without an active epic hides new-chat items", () => {

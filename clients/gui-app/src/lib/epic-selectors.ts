@@ -38,14 +38,7 @@ import {
 } from "@/stores/auth/auth-store";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
-import type {
-  AgentSessionLastExit,
-  AgentSessionState,
-} from "@traycer/protocol/host/agent-session-state";
-import type {
-  GuiHarnessId,
-  TuiHarnessId,
-} from "@traycer/protocol/persistence/epic/schemas";
+import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatRecordRemovalReason } from "@traycer/protocol/host/epic/chat-records";
 import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-schemas";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -119,7 +112,6 @@ import type {
   DeletedArtifactProjection,
   EpicArtifactRoomAvailability,
   EpicTreeNodeType,
-  TuiAgentProjection,
   TreeNode,
   TreeSlice,
 } from "@/stores/epics/open-epic/types";
@@ -131,7 +123,6 @@ import { isChatPendingMove } from "@/stores/epics/open-epic/projection-helpers";
 export type EpicArtifactProjection = ArtifactProjection;
 export type EpicDeletedArtifactProjection = DeletedArtifactProjection;
 export type EpicChatProjection = ChatProjection;
-export type EpicTuiAgentProjection = TuiAgentProjection;
 export type EpicTreeIndex = TreeSlice;
 export type EpicTreeNode = TreeNode;
 export type { EpicTreeNodeType };
@@ -142,8 +133,8 @@ export type { EpicTreeNodeType };
  * has a label. Identity-stable via `recordForArtifact` / `recordForChat`
  * caches keyed by source projection identity.
  *
- * `hostId` is the host the opened tile binds to for life. Chat and tui-agent
- * rows preserve their projected owner host; artifacts and legacy / optimistic
+ * `hostId` is the host the opened tile binds to for life. Chat rows preserve
+ * their projected owner host; artifacts and legacy / optimistic
  * chats inherit the host serving the open-epic projection.
  */
 export interface EpicTreeRecord {
@@ -158,8 +149,6 @@ export interface EpicTreeRecord {
 const EMPTY_RECORDS: ReadonlyArray<EpicTreeRecord> = Object.freeze([]);
 const EMPTY_NODES: ReadonlyArray<TreeNode> = Object.freeze([]);
 const EMPTY_CHAT_PROJECTIONS: ReadonlyArray<ChatProjection> = Object.freeze([]);
-const EMPTY_TERMINAL_AGENT_PROJECTIONS: ReadonlyArray<TuiAgentProjection> =
-  Object.freeze([]);
 const EMPTY_NODES_AS_ARTIFACTS: ReadonlyArray<ArtifactProjection> =
   Object.freeze([]);
 const EMPTY_NODE_RECENCY: Readonly<Record<string, number>> = Object.freeze({});
@@ -890,17 +879,6 @@ export function useEpicChatPublicationRedirectRevisionSupported():
   return useEpicStore((s) => s.chatPublicationRedirectRevisionSupported);
 }
 
-export function useEpicTuiAgentRecordListAuthoritative(): boolean {
-  return useEpicStore((s) => s.tuiAgentRecordListAuthoritative);
-}
-
-/** The list has failed and has not answered since. */
-export function useEpicTuiAgentRecordListFailed(): boolean {
-  return useEpicStore(
-    (s) => s.tuiAgentRecordListFailed && !s.tuiAgentRecordListAuthoritative,
-  );
-}
-
 export function useEpicSnapshotFetchError(): SnapshotFetchError | null {
   return useEpicStore((s) => s.snapshotFetchError);
 }
@@ -1087,10 +1065,6 @@ function liveEpicUpdatedAtFromHandle(
 const artifactRecordCache = new WeakMap<ArtifactProjection, EpicTreeRecord>();
 const artifactRecordByIdCache = new Map<string, EpicTreeRecord>();
 const chatRecordCache = new WeakMap<ChatProjection, EpicTreeRecord>();
-const terminalAgentRecordCache = new WeakMap<
-  TuiAgentProjection,
-  EpicTreeRecord
->();
 
 function recordForArtifact(
   a: ArtifactProjection,
@@ -1145,24 +1119,6 @@ function recordForChat(
   return record;
 }
 
-function recordForTerminalAgent(a: TuiAgentProjection): EpicTreeRecord {
-  const cached = terminalAgentRecordCache.get(a);
-  if (cached !== undefined) return cached;
-  const record: EpicTreeRecord = {
-    id: a.id,
-    parentId: a.parentId,
-    // Durable Agent tree row: an untitled Terminal-interface Agent falls back
-    // to "Untitled agent" too (harness identity is separate interface metadata,
-    // not the title fallback); `type` stays the interface discriminator.
-    name: displayTitle(a.title, "agent"),
-    type: "terminal-agent",
-    status: null,
-    hostId: a.hostId,
-  };
-  terminalAgentRecordCache.set(a, record);
-  return record;
-}
-
 export function epicTreeRecordForNodeId(
   state: OpenEpicState,
   nodeId: string,
@@ -1170,9 +1126,6 @@ export function epicTreeRecordForNodeId(
 ): EpicTreeRecord | null {
   if (Object.hasOwn(state.chats.byId, nodeId)) {
     return recordForChat(state.chats.byId[nodeId], fallbackHostId);
-  }
-  if (Object.hasOwn(state.tuiAgents.byId, nodeId)) {
-    return recordForTerminalAgent(state.tuiAgents.byId[nodeId]);
   }
   if (Object.hasOwn(state.artifacts.byId, nodeId)) {
     return recordForArtifact(state.artifacts.byId[nodeId], fallbackHostId);
@@ -1200,26 +1153,19 @@ export function useEpicArtifactRecords(): ReadonlyArray<EpicTreeRecord> {
   const handle = useOpenEpicHandle();
   // Artifacts and legacy / optimistic chats fall back to the host that SERVES
   // this projection: the Epic session's, not the app-wide addressable host.
-  // Persisted chats keep their own immutable owner host, just like tui-agents;
+  // Persisted chats keep their own immutable owner host;
   // consumers copy this field into tile refs that are bound for life.
   const fallbackHostId =
     getEpicSessionHandleHostId(handle) ?? UNKNOWN_HOST_PLACEHOLDER;
   return useStore(
     handle.store,
     useShallow((s): ReadonlyArray<EpicTreeRecord> => {
-      if (
-        s.chats.allIds.length === 0 &&
-        s.artifacts.allIds.length === 0 &&
-        s.tuiAgents.allIds.length === 0
-      ) {
+      if (s.chats.allIds.length === 0 && s.artifacts.allIds.length === 0) {
         return EMPTY_RECORDS;
       }
       const records: EpicTreeRecord[] = [];
       for (const id of s.chats.allIds) {
         records.push(recordForChat(s.chats.byId[id], fallbackHostId));
-      }
-      for (const id of s.tuiAgents.allIds) {
-        records.push(recordForTerminalAgent(s.tuiAgents.byId[id]));
       }
       for (const id of s.artifacts.allIds) {
         records.push(recordForArtifact(s.artifacts.byId[id], fallbackHostId));
@@ -1248,31 +1194,14 @@ export function useEpicArtifactRecords(): ReadonlyArray<EpicTreeRecord> {
  * unrelated churn. See RENDER_PERF_INVARIANTS.md.
  */
 export function epicNodeRecency(
-  state: Pick<OpenEpicState, "chats" | "tuiAgents">,
+  state: Pick<OpenEpicState, "chats">,
 ): Readonly<Record<string, number>> {
-  if (state.chats.allIds.length === 0 && state.tuiAgents.allIds.length === 0) {
-    return EMPTY_NODE_RECENCY;
-  }
+  if (state.chats.allIds.length === 0) return EMPTY_NODE_RECENCY;
   const recency: Record<string, number> = {};
   for (const id of state.chats.allIds) {
     recency[id] = state.chats.byId[id].updatedAt;
   }
-  for (const id of state.tuiAgents.allIds) {
-    recency[id] = state.tuiAgents.byId[id].updatedAt;
-  }
   return recency;
-}
-
-export function useEpicTerminalAgent(
-  tuiAgentId: string | null,
-): TuiAgentProjection | null {
-  return useEpicStore((s) => {
-    if (tuiAgentId === null) return null;
-    if (Object.hasOwn(s.tuiAgents.byId, tuiAgentId)) {
-      return s.tuiAgents.byId[tuiAgentId];
-    }
-    return null;
-  });
 }
 
 /**
@@ -1291,10 +1220,8 @@ export function useEpicChatRecords(): ReadonlyArray<ChatProjection> {
 }
 
 /**
- * Ids of the chats + terminal-agents whose record carries `archivedAt !== null`
- * - the archive roots the sidebar hides subtrees from. Chats and TUI agents are
- * merged into one list because a single `epic.setChatArchived` RPC keyed by id
- * covers both record kinds, so the tree treats them identically.
+ * Ids of the chats whose record carries `archivedAt !== null` - the archive
+ * roots the sidebar hides subtrees from.
  *
  * Returned as a SORTED array rather than a `Set` so `useShallow` can bail the
  * subscriber's re-render: archiving is rare while chat projections churn
@@ -1308,9 +1235,6 @@ export function useEpicArchivedNodeIds(): ReadonlyArray<string> {
     useShallow((s): ReadonlyArray<string> => {
       const archived = [
         ...s.chats.allIds.filter((id) => s.chats.byId[id].archivedAt !== null),
-        ...s.tuiAgents.allIds.filter(
-          (id) => s.tuiAgents.byId[id].archivedAt !== null,
-        ),
       ];
       if (archived.length === 0) return EMPTY_TREE_ID_ARRAY;
       return archived.sort();
@@ -1339,9 +1263,6 @@ function archivedNodeIdsSnapshot(
   const s = handle.store.getState();
   const archived = [
     ...s.chats.allIds.filter((id) => s.chats.byId[id].archivedAt !== null),
-    ...s.tuiAgents.allIds.filter(
-      (id) => s.tuiAgents.byId[id].archivedAt !== null,
-    ),
   ];
   if (archived.length === 0) return EMPTY_TREE_ID_ARRAY;
   const ids = archived.sort();
@@ -1424,7 +1345,7 @@ export function useEpicChatIds(): ReadonlyArray<string> {
 }
 
 /**
- * Ids of every chat + terminal agent this epic's projection currently holds.
+ * Ids of every chat this epic's projection currently holds.
  *
  * PRESENCE, not liveness or visibility: an archived or idle node is still here;
  * only a DELETED one is absent. Callers use it to drop references to nodes that
@@ -1432,46 +1353,18 @@ export function useEpicChatIds(): ReadonlyArray<string> {
  * is one: worktree bindings cascade on epic delete but not on chat delete) name
  * ids this epic can no longer resolve to a title or a tile.
  *
- * Two plain reads plus a memo, NOT one `useShallow` selector that rebuilds the
- * combined array. `useShallow` bails the subscriber's re-render but not the
- * selector RUN: zustand executes it once per subscriber on every notification,
- * and the PR panel mounts one subscriber per row, so combining in there costs
- * O(rows x agents) on every projection tick - including the title/`updatedAt`
- * churn this membership list does not care about.
- *
- * Memoising on array IDENTITY is safe because the projector guarantees it:
- * `pickStableIds` hands back the PREVIOUS array whenever the ids are
- * shallow-equal, so these references change only when a node is really added or
- * removed. Unordered, because every caller asks it membership questions.
+ * The projector's `pickStableIds` keeps the array's identity while the ids are
+ * shallow-equal, so it changes only when a node is really added or removed.
+ * Unordered, because every caller asks it membership questions.
  */
 export function useEpicAgentNodeIds(): ReadonlyArray<string> {
   const handle = useOpenEpicHandle();
-  const chatIds = useStore(handle.store, (s) => s.chats.allIds);
-  const terminalAgentIds = useStore(handle.store, (s) => s.tuiAgents.allIds);
-  return useMemo(() => {
-    if (chatIds.length === 0 && terminalAgentIds.length === 0) {
-      return EMPTY_TREE_ID_ARRAY;
-    }
-    return [...chatIds, ...terminalAgentIds];
-  }, [chatIds, terminalAgentIds]);
-}
-
-export function useEpicTerminalAgentRecords(): ReadonlyArray<TuiAgentProjection> {
-  const handle = useOpenEpicHandle();
-  return useStore(
-    handle.store,
-    useShallow((s): ReadonlyArray<TuiAgentProjection> => {
-      if (s.tuiAgents.allIds.length === 0) {
-        return EMPTY_TERMINAL_AGENT_PROJECTIONS;
-      }
-      return s.tuiAgents.allIds.map((id: string) => s.tuiAgents.byId[id]);
-    }),
-  );
+  return useStore(handle.store, (s) => s.chats.allIds);
 }
 
 export function useEpicArtifact(
   artifactId: string | null,
-): ArtifactProjection | ChatProjection | TuiAgentProjection | null {
+): ArtifactProjection | ChatProjection | null {
   return useEpicStore((s) => {
     if (artifactId === null) return null;
     if (Object.hasOwn(s.artifacts.byId, artifactId)) {
@@ -1480,26 +1373,18 @@ export function useEpicArtifact(
     if (Object.hasOwn(s.chats.byId, artifactId)) {
       return s.chats.byId[artifactId];
     }
-    if (Object.hasOwn(s.tuiAgents.byId, artifactId)) {
-      return s.tuiAgents.byId[artifactId];
-    }
     return null;
   });
 }
 
-type EpicAgentProjection = ChatProjection | TuiAgentProjection;
-
 const MIN_AGENT_REFERENCE_PREFIX_LENGTH = 4;
 
 function exactEpicAgent(
-  state: Pick<OpenEpicState, "chats" | "tuiAgents">,
+  state: Pick<OpenEpicState, "chats">,
   agentId: string,
-): EpicAgentProjection | null {
+): ChatProjection | null {
   if (Object.hasOwn(state.chats.byId, agentId)) {
     return state.chats.byId[agentId];
-  }
-  if (Object.hasOwn(state.tuiAgents.byId, agentId)) {
-    return state.tuiAgents.byId[agentId];
   }
   return null;
 }
@@ -1510,18 +1395,15 @@ function exactEpicAgent(
  * artifact ids are deliberately outside this candidate set.
  */
 function resolveEpicAgentReference(
-  state: Pick<OpenEpicState, "chats" | "tuiAgents">,
+  state: Pick<OpenEpicState, "chats">,
   referenceId: string,
-): EpicAgentProjection | null {
+): ChatProjection | null {
   const exact = exactEpicAgent(state, referenceId);
   if (exact !== null) return exact;
   if (referenceId.length < MIN_AGENT_REFERENCE_PREFIX_LENGTH) return null;
 
   let matchedId: string | null = null;
-  for (const candidateId of [
-    ...state.chats.allIds,
-    ...state.tuiAgents.allIds,
-  ]) {
+  for (const candidateId of state.chats.allIds) {
     if (!candidateId.startsWith(referenceId)) continue;
     if (matchedId !== null && matchedId !== candidateId) return null;
     matchedId = candidateId;
@@ -1535,7 +1417,7 @@ function resolveEpicAgentReference(
  */
 export function useEpicAgentReference(
   referenceId: string,
-): EpicAgentProjection | null {
+): ChatProjection | null {
   const handle = useMaybeOpenEpicHandle();
   return useSyncExternalStore(
     (listener) => handle?.store.subscribe(listener) ?? noopSubscribe,
@@ -1558,10 +1440,6 @@ export function useEpicLiveArtifactTitle(
     }
     if (Object.hasOwn(s.chats.byId, artifactId)) {
       const title = s.chats.byId[artifactId].title;
-      return title.length > 0 ? title : null;
-    }
-    if (Object.hasOwn(s.tuiAgents.byId, artifactId)) {
-      const title = s.tuiAgents.byId[artifactId].title;
       return title.length > 0 ? title : null;
     }
     return null;
@@ -1593,21 +1471,18 @@ export function useRegisteredEpicLiveArtifactTitle(
 
 export interface RegisteredEpicAgentRef {
   readonly epicId: string;
-  /** Chat or terminal-agent id; `null` for a ref with no agent to resolve. */
+  /** Chat id; `null` for a ref with no agent to resolve. */
   readonly agentId: string | null;
 }
 
 /**
- * What an epic's live projection knows about one agent: which slice it lives
- * in (`chats` → `chat`, `tuiAgents` → `terminal-agent`), its Y.Doc title
- * (`null` while untitled), its recorded host (`null` for a legacy chat
- * that predates the field) and its owning user.
+ * What an epic's live projection knows about one agent: its title (`null`
+ * while untitled), its recorded host (`null` for a legacy chat that predates
+ * the field) and its owning user.
  */
 export interface RegisteredEpicLiveAgent {
-  readonly kind: "chat" | "terminal-agent";
   readonly title: string | null;
   readonly hostId: string | null;
-  /** The chat's owning user; `null` for a terminal agent, which has none. */
   readonly userId: string | null;
 }
 
@@ -1715,9 +1590,6 @@ function agentUpdatedAtFromHandle(
   if (Object.hasOwn(state.chats.byId, agentId)) {
     return state.chats.byId[agentId].updatedAt;
   }
-  if (Object.hasOwn(state.tuiAgents.byId, agentId)) {
-    return state.tuiAgents.byId[agentId].updatedAt;
-  }
   return 0;
 }
 
@@ -1733,136 +1605,6 @@ export function useRegisteredEpicSessionHostId(epicId: string): string | null {
     () => null,
   );
   return handle === null ? null : getEpicSessionHandleHostId(handle);
-}
-
-/**
- * How many terminal agents each named epic has running and how many are
- * asleep, read from the epics this window has mounted.
- *
- * ## Why it is not derived from the resource plane
- *
- * The resource monitor's own projection lists owners that own PROCESSES, and
- * a sleeping agent owns none - that is what asleep means. Counting from there
- * would answer zero for every agent the count exists to surface, and the only
- * way to make one appear would be to synthesize a process row for it, which
- * the Resource Manager must not do: it stays honest about processes. So the
- * count comes from the RECORD plane, where a sleeping agent is a row like any
- * other.
- *
- * `stopped` and `null` are in neither number, and deliberately: `stopped` is
- * an agent that is over as a record, and `null` is a row whose serving host
- * cannot know (a peer host, a cloud replica, a host that predates the facet).
- * Reporting either as running or asleep would be this client guessing.
- *
- * Epics this window has not mounted are absent from the map rather than zero -
- * "we hold no session for it" and "it has no agents" are different answers,
- * and the caller renders nothing for the first.
- *
- * ## Scoped to `hostId`, which is not optional
- *
- * A count of running and sleeping agents is a fact about one MACHINE, and the
- * session this window holds for an epic belongs to whichever host that epic
- * is open on - which need not be the host the caller is reading under. The
- * Resource Manager is the caller and has its own picker, so an epic open on
- * host A and viewed under host B printed A's numbers in B's section header,
- * beside a process list correctly attributed to B.
- *
- * So the session's host must MATCH, the row's host must match, and anything
- * unattributed is refused. Every refusal omits the epic rather than reporting
- * zero, which the paragraph above already gives the caller a rendering for.
- * A count that is absent is a count the user does not read; a count that is
- * wrong is one they act on.
- */
-export interface EpicAgentSessionCounts {
-  readonly running: number;
-  readonly sleeping: number;
-}
-
-export function useRegisteredEpicAgentSessionCounts(
-  epicIds: readonly string[],
-  hostId: string | null,
-): ReadonlyMap<string, EpicAgentSessionCounts> {
-  const registry = getOpenEpicRegistry();
-  const encodedCounts = useSyncExternalStore(
-    (listener) => subscribeToRegisteredEpics(registry, epicIds, listener),
-    () => agentSessionCountsSnapshot(registry, epicIds, hostId),
-    () => JSON.stringify([]),
-  );
-  return useMemo(
-    () => decodeAgentSessionCounts(encodedCounts),
-    [encodedCounts],
-  );
-}
-
-/**
- * Encoded `[epicId, running, sleeping]` triples, for the reason the live-agent
- * snapshot below encodes its own: `useSyncExternalStore` compares by value,
- * and every one of these stores notifies on changes that move neither count.
- */
-function agentSessionCountsSnapshot(
-  registry: OpenEpicSessionRegistry,
-  epicIds: readonly string[],
-  hostId: string | null,
-): string {
-  // No host to attribute the reading to: nothing here is true of anything.
-  if (hostId === null) return JSON.stringify([]);
-  return JSON.stringify(
-    epicIds.flatMap((epicId): Array<[string, number, number]> => {
-      const handle = registry.peek(epicId);
-      if (handle === null) return [];
-      // The session must be THIS host's. One window holds one session per
-      // epic, for whichever host that epic is open on - so a caller reading
-      // under a different host is being handed another machine's view, and
-      // "2 running / 3 sleeping" under host B's picker is not a number with
-      // a correct reading. `null` is refused with it: an unattributed handle
-      // is evidence for no host in particular, and counting it under the one
-      // on screen is the same guess by another route.
-      //
-      // Omitted, not zeroed, per this map's contract: absent means "no
-      // session held for it here", which is exactly the situation, and the
-      // caller already renders no count for that.
-      if (getEpicSessionHandleHostId(handle) !== hostId) return [];
-      const agents = handle.store.getState().tuiAgents;
-      let running = 0;
-      let sleeping = 0;
-      for (const id of agents.allIds) {
-        const agent = agents.byId[id];
-        // And the ROW's own host. A session on one host can hold rows for
-        // agents bound elsewhere (a peer-host row, a replica). Their facet is
-        // `null` today, so they already fall out of both branches below -
-        // this makes the count's scope a property of this loop rather than of
-        // the facet staying null for a row this host does not run.
-        if (agent.hostId !== hostId) continue;
-        const state = agent.sessionState;
-        if (state === "running") running += 1;
-        else if (state === "sleeping") sleeping += 1;
-      }
-      return [[epicId, running, sleeping]];
-    }),
-  );
-}
-
-function decodeAgentSessionCounts(
-  encodedCounts: string,
-): ReadonlyMap<string, EpicAgentSessionCounts> {
-  const decoded: unknown = JSON.parse(encodedCounts);
-  const counts = new Map<string, EpicAgentSessionCounts>();
-  if (!Array.isArray(decoded)) return counts;
-  for (const entry of decoded) {
-    if (!Array.isArray(entry)) continue;
-    const epicId: unknown = entry[0];
-    const running: unknown = entry[1];
-    const sleeping: unknown = entry[2];
-    if (
-      typeof epicId !== "string" ||
-      typeof running !== "number" ||
-      typeof sleeping !== "number"
-    ) {
-      continue;
-    }
-    counts.set(epicId, { running, sleeping });
-  }
-  return counts;
 }
 
 /**
@@ -1905,7 +1647,7 @@ function subscribeToRegisteredEpics(
 }
 
 /**
- * Encoded per-ref tuples (`[kind, title, hostId, userId]`, or `null`) so
+ * Encoded per-ref tuples (`[title, hostId, userId]`, or `null`) so
  * `useSyncExternalStore` compares by value: the registry and every store
  * notify on unrelated changes, and a fresh array per notification would
  * re-render the whole list surface each time.
@@ -1917,9 +1659,7 @@ function registeredAgentsSnapshot(
   return JSON.stringify(
     refs.map((ref) => {
       const agent = liveAgentFromHandle(registry.peek(ref.epicId), ref.agentId);
-      return agent === null
-        ? null
-        : [agent.kind, agent.title, agent.hostId, agent.userId];
+      return agent === null ? null : [agent.title, agent.hostId, agent.userId];
     }),
   );
 }
@@ -1931,13 +1671,10 @@ function decodeRegisteredAgents(
   if (!Array.isArray(decoded)) return [];
   return decoded.map((entry): RegisteredEpicLiveAgent | null => {
     if (!Array.isArray(entry)) return null;
-    const kind: unknown = entry[0];
-    const title: unknown = entry[1];
-    const hostId: unknown = entry[2];
-    const userId: unknown = entry[3];
-    if (kind !== "chat" && kind !== "terminal-agent") return null;
+    const title: unknown = entry[0];
+    const hostId: unknown = entry[1];
+    const userId: unknown = entry[2];
     return {
-      kind,
       title: typeof title === "string" ? title : null,
       hostId: typeof hostId === "string" ? hostId : null,
       userId: typeof userId === "string" ? userId : null,
@@ -1954,19 +1691,9 @@ function liveAgentFromHandle(
   if (Object.hasOwn(state.chats.byId, agentId)) {
     const chat = state.chats.byId[agentId];
     return {
-      kind: "chat",
       title: chat.title.length > 0 ? chat.title : null,
       hostId: chat.hostId,
       userId: chat.userId,
-    };
-  }
-  if (Object.hasOwn(state.tuiAgents.byId, agentId)) {
-    const agent = state.tuiAgents.byId[agentId];
-    return {
-      kind: "terminal-agent",
-      title: agent.title.length > 0 ? agent.title : null,
-      hostId: agent.hostId,
-      userId: null,
     };
   }
   return null;
@@ -1984,10 +1711,6 @@ function liveArtifactTitleFromHandle(
   }
   if (Object.hasOwn(state.chats.byId, artifactId)) {
     const title = state.chats.byId[artifactId].title;
-    return title.length > 0 ? title : null;
-  }
-  if (Object.hasOwn(state.tuiAgents.byId, artifactId)) {
-    const title = state.tuiAgents.byId[artifactId].title;
     return title.length > 0 ? title : null;
   }
   return null;
@@ -2010,7 +1733,7 @@ function tabMatchesProjectedHost(
   node: EpicTabDisplayTitleNode,
   projectedHostId: string | null,
 ): boolean {
-  if (node.type !== "chat" && node.type !== "terminal-agent") return true;
+  if (node.type !== "chat") return true;
   if (node.hostId === null || projectedHostId === null) return true;
   return node.hostId === projectedHostId;
 }
@@ -2504,8 +2227,8 @@ export function useRegisteredEpicLiveAgentIds(
 }
 
 /**
- * {@link useRegisteredEpicLiveAgentIds} read outside React: the chat and TUI
- * agent ids `handle`'s projection holds, the same set while they are
+ * {@link useRegisteredEpicLiveAgentIds} read outside React: the chat ids
+ * `handle`'s projection holds, the same set while they are
  * unchanged, or `null` for no session.
  */
 export function liveAgentIdsSnapshot(
@@ -2513,15 +2236,10 @@ export function liveAgentIdsSnapshot(
 ): ReadonlySet<string> | null {
   if (handle === null) return null;
   const state = handle.store.getState();
-  const key = [...state.chats.allIds, ...state.tuiAgents.allIds]
-    .sort()
-    .join("\x00");
+  const key = [...state.chats.allIds].sort().join("\x00");
   const cached = registeredLiveAgentIdsCache.get(handle);
   if (cached !== undefined && cached.key === key) return cached.ids;
-  const ids = new Set<string>([
-    ...state.chats.allIds,
-    ...state.tuiAgents.allIds,
-  ]);
+  const ids = new Set<string>(state.chats.allIds);
   const entry = { ids, key };
   registeredLiveAgentIdsCache.set(handle, entry);
   return entry.ids;
@@ -2599,44 +2317,6 @@ export function useEpicAgentRoleClaims(agentId: string): readonly RoleClaim[] {
       : EMPTY_ROLE_CLAIMS,
   );
   return enabled ? claims : EMPTY_ROLE_CLAIMS;
-}
-
-/**
- * One node's session facet: whether its binding host says the agent is
- * running, asleep or over, and why the last session ended.
- *
- * Both fields `null` for every node that is not a terminal agent this session
- * holds a row for, and for a terminal agent whose serving host cannot know -
- * a peer-host row, a cloud replica, a host that predates the facet. `null`
- * NEVER means stopped, so a consumer renders it exactly as it rendered every
- * row before the facet shipped.
- *
- * A two-field VIEW rather than the projection itself, so a row that renders
- * only the badge does not re-render when the agent's title, worktree binding
- * or launch metadata moves.
- */
-export interface AgentSessionFacetView {
-  readonly sessionState: AgentSessionState | null;
-  readonly lastExit: AgentSessionLastExit | null;
-}
-
-const UNKNOWN_AGENT_SESSION_FACET: AgentSessionFacetView = Object.freeze({
-  sessionState: null,
-  lastExit: null,
-});
-
-export function useEpicAgentSessionFacet(
-  nodeId: string,
-): AgentSessionFacetView {
-  return useEpicStore(
-    useShallow((s): AgentSessionFacetView => {
-      if (!Object.hasOwn(s.tuiAgents.byId, nodeId)) {
-        return UNKNOWN_AGENT_SESSION_FACET;
-      }
-      const agent = s.tuiAgents.byId[nodeId];
-      return { sessionState: agent.sessionState, lastExit: agent.lastExit };
-    }),
-  );
 }
 
 export function useEpicAgentRoleClaimsByAgentId(): Readonly<
@@ -2908,20 +2588,9 @@ export function useEpicChatRetraction(
   });
 }
 
-export function useEpicTuiAgentRetraction(
-  tuiAgentId: string | null,
-): ChatRecordRemovalReason | null {
-  return useEpicStore((s) => {
-    if (tuiAgentId === null) return null;
-    return Object.hasOwn(s.tuiAgentRetractions, tuiAgentId)
-      ? s.tuiAgentRetractions[tuiAgentId]
-      : null;
-  });
-}
-
 /**
- * The host hosting a chat / terminal-agent row, read narrowly off the
- * `chats.byId` / `tuiAgents.byId` projection so a row "+" can inherit ITS OWN
+ * The host hosting a chat row, read narrowly off the `chats.byId`
+ * projection so a row "+" can inherit ITS OWN
  * host when spawning a child (Decision E). Returns `null` for artifact rows
  * (they carry no `hostId`), for legacy chats predating the field, and for
  * ids that resolve to nothing.
@@ -2935,9 +2604,6 @@ export function useEpicNodeHostId(nodeId: string): string | null {
   return useEpicStore((s) => {
     if (Object.hasOwn(s.chats.byId, nodeId)) {
       return s.chats.byId[nodeId].hostId;
-    }
-    if (Object.hasOwn(s.tuiAgents.byId, nodeId)) {
-      return s.tuiAgents.byId[nodeId].hostId;
     }
     return null;
   });
@@ -2957,9 +2623,6 @@ export function useEpicNodeHostIds(
       nodeIds.map((nodeId) => {
         if (Object.hasOwn(s.chats.byId, nodeId)) {
           return s.chats.byId[nodeId].hostId;
-        }
-        if (Object.hasOwn(s.tuiAgents.byId, nodeId)) {
-          return s.tuiAgents.byId[nodeId].hostId;
         }
         return null;
       }),
@@ -2983,18 +2646,14 @@ export function useEpicNodeOwnerUserId(nodeId: string): string | null {
 }
 
 /**
- * Whether this node's record is archived, as a primitive so unrelated
- * projection churn cannot re-render the row. Covers both record kinds - one
- * `epic.setChatArchived` RPC keyed by id serves chats and terminal-agents
- * alike. Ids that resolve to neither map read as not archived.
+ * Whether this node's chat record is archived, as a primitive so unrelated
+ * projection churn cannot re-render the row. Ids that resolve to no chat read
+ * as not archived.
  */
 export function useEpicNodeArchived(nodeId: string): boolean {
   return useEpicStore((s) => {
     if (Object.hasOwn(s.chats.byId, nodeId)) {
       return s.chats.byId[nodeId].archivedAt !== null;
-    }
-    if (Object.hasOwn(s.tuiAgents.byId, nodeId)) {
-      return s.tuiAgents.byId[nodeId].archivedAt !== null;
     }
     return false;
   });
@@ -3039,9 +2698,6 @@ function liveEpicNodeArchivedFromHandle(
   const state = handle.store.getState();
   if (Object.hasOwn(state.chats.byId, nodeId)) {
     return state.chats.byId[nodeId].archivedAt !== null;
-  }
-  if (Object.hasOwn(state.tuiAgents.byId, nodeId)) {
-    return state.tuiAgents.byId[nodeId].archivedAt !== null;
   }
   return false;
 }
@@ -3096,7 +2752,7 @@ function fileArtifactViewerFromState(
 }
 
 /**
- * A row's last-activity time, read from the CHAT / TERMINAL-AGENT PROJECTION
+ * A row's last-activity time, read from the CHAT PROJECTION
  * rather than from its `TreeNode`.
  *
  * The tree node carries an `updatedAt` too, and it is tempting to use since the
@@ -3117,9 +2773,6 @@ export function useEpicNodeUpdatedAt(nodeId: string): number {
     if (Object.hasOwn(s.chats.byId, nodeId)) {
       return s.chats.byId[nodeId].updatedAt;
     }
-    if (Object.hasOwn(s.tuiAgents.byId, nodeId)) {
-      return s.tuiAgents.byId[nodeId].updatedAt;
-    }
     return 0;
   });
 }
@@ -3137,67 +2790,12 @@ export function useEpicChatHarnessId(nodeId: string): GuiHarnessId | null {
   });
 }
 
-/**
- * A terminal-agent row's harness id, read narrowly off `tuiAgents.byId` so a
- * tab / sidebar row can render the harness's brand icon (Claude, Codex, …) in
- * place of the generic bot glyph. Returns `null` for chat / artifact rows, for
- * ids that resolve to nothing, AND when called outside an open-epic session
- * (e.g. the drag overlay, which mounts at the app shell with no provider). In
- * every null case the caller falls back to the bot icon.
- *
- * Resolves through `useMaybeOpenEpicHandle` + `useSyncExternalStore` (the same
- * provider-optional pattern as the `useRegistered*` hooks above) so the single
- * `EpicNodeTabIcon` source can render it both inside the canvas tab strip and in
- * the provider-less overlay without a conditional hook call. The selected
- * harness id is a reference-stable primitive, so unrelated store churn does not
- * re-render the consuming row. See RENDER_PERF_INVARIANTS.md.
- */
-export function useMaybeEpicTuiAgentHarnessId(
-  nodeId: string,
-): TuiHarnessId | null {
-  const handle = useMaybeOpenEpicHandle();
-  return useSyncExternalStore(
-    (listener) => handle?.store.subscribe(listener) ?? noopSubscribe,
-    () => {
-      if (handle === null) return null;
-      const s = handle.store.getState();
-      return Object.hasOwn(s.tuiAgents.byId, nodeId)
-        ? s.tuiAgents.byId[nodeId].harnessId
-        : null;
-    },
-    () => null,
-  );
-}
-
 export function useEpicNodeOwnerKind(
   nodeId: string,
 ): WorktreeBindingOwnerKind | null {
   return useEpicStore((s) => {
     if (Object.hasOwn(s.chats.byId, nodeId)) return "chat";
-    if (Object.hasOwn(s.tuiAgents.byId, nodeId)) return "terminal-agent";
     return null;
-  });
-}
-
-/**
- * A terminal-agent row's persisted `workspaceFolders` (the local paths it was
- * launched against), read narrowly off `tuiAgents.byId` so a row "+" can prefill
- * a nested terminal-agent's workspace from its PARENT (decision 16). Returns a
- * shared empty array for chat rows (`ChatProjection` carries no folders - prefill
- * gracefully falls back to the default workspace) and for ids that resolve to
- * nothing.
- *
- * The projection's `workspaceFolders` array is reference-stable until the agent's
- * folders actually change, so returning it directly does not churn the consuming
- * row's render; the empty fallback is the shared `EMPTY_ARRAY` for the same
- * reason. See RENDER_PERF_INVARIANTS.md.
- */
-export function useEpicNodeWorkspaceFolders(nodeId: string): readonly string[] {
-  return useEpicStore((s) => {
-    if (Object.hasOwn(s.tuiAgents.byId, nodeId)) {
-      return s.tuiAgents.byId[nodeId].workspaceFolders;
-    }
-    return EMPTY_ARRAY;
   });
 }
 

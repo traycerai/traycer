@@ -176,7 +176,6 @@ function DockHarness(props: { readonly chatId: string }) {
             selfAgent={{
               id: "chat-1",
               title: "This chat",
-              surface: "gui",
               activity: "turn",
               hostId: "host-1",
             }}
@@ -184,7 +183,6 @@ function DockHarness(props: { readonly chatId: string }) {
               {
                 id: "child-1",
                 title: "Child one",
-                surface: "gui",
                 activity: "turn",
                 hostId: "host-1",
               },

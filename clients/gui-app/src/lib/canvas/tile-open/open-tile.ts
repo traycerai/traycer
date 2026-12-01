@@ -190,8 +190,7 @@ export function openTileWithNavigation(
  * Whether the intent opens an agent the host is still converting from a
  * terminal agent into a chat. Such an open is refused without creating or
  * focusing anything, so no caller - a row, a link, a graph node, a
- * notification, the palette - can start a session on it. A terminal-agent ref
- * is refused too: the pending chat row has taken over its id.
+ * notification, the palette - can start a session on it.
  *
  * Read from the epic's open session, the projection the sidebar renders. An
  * epic with no open session yet is left to the chat tile's own gate, which
@@ -199,7 +198,7 @@ export function openTileWithNavigation(
  */
 function opensPendingMove(intent: TileOpenIntent): boolean {
   const { node } = intent;
-  if (node.type !== "chat" && node.type !== "terminal-agent") return false;
+  if (node.type !== "chat") return false;
   const epicId =
     "epicId" in intent.target
       ? intent.target.epicId

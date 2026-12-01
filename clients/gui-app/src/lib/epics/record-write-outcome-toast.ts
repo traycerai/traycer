@@ -13,16 +13,7 @@ import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
  * the response, never where the call was routed.
  */
 
-/**
- * `remove-terminal-agent` is its own kind: a terminal agent's process runs on
- * its host, and a requested delete does not stop it. The answer carries no
- * runtime fact (the agent may already have exited), so the copy says "may".
- */
-export type RequestedRecordWrite =
-  | "archive"
-  | "unarchive"
-  | "remove"
-  | "remove-terminal-agent";
+export type RequestedRecordWrite = "archive" | "unarchive" | "remove";
 
 /**
  * The owner's display name from the live directory, or `null` when the
@@ -49,8 +40,6 @@ export function requestedRecordWriteMessage(
       return `Unarchived. ${hostLabel ?? "Its host"} will finish when it is back`;
     case "remove":
       return `Removed. Files on ${hostLabel ?? "its host"} are untouched`;
-    case "remove-terminal-agent":
-      return `Removed. The agent may keep running on ${hostLabel ?? "its host"} until that host reconnects. Its files are untouched`;
   }
 }
 

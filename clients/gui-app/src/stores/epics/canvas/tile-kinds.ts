@@ -1,6 +1,5 @@
 import { makeLiteralGuard } from "@/lib/type-guard";
 const TILE_KIND_CHAT = "chat";
-const TILE_KIND_TERMINAL_AGENT = "terminal-agent";
 const TILE_KIND_SPEC = "spec";
 const TILE_KIND_TICKET = "ticket";
 const TILE_KIND_STORY = "story";
@@ -49,7 +48,6 @@ export const TILE_KIND_BLANK = "blank";
 
 export type TileKindId =
   | typeof TILE_KIND_CHAT
-  | typeof TILE_KIND_TERMINAL_AGENT
   | typeof TILE_KIND_SPEC
   | typeof TILE_KIND_TICKET
   | typeof TILE_KIND_STORY
@@ -73,7 +71,6 @@ export type TileKindId =
 
 export const isTileKind = makeLiteralGuard<TileKindId>({
   [TILE_KIND_CHAT]: true,
-  [TILE_KIND_TERMINAL_AGENT]: true,
   [TILE_KIND_SPEC]: true,
   [TILE_KIND_TICKET]: true,
   [TILE_KIND_STORY]: true,

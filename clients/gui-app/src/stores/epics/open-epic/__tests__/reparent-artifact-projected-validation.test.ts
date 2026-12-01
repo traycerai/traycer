@@ -1,13 +1,7 @@
 /**
- * Task 4.3: `reparentArtifactAction` now VALIDATES against the projected
- * tree (`evaluateProjectedReparent`) and WRITES to the doc entry resolved
- * separately (`resolveReparentNode`). These are store-level tests of that
- * new validation surface - the doc-only-terminal-agent-onto-record-chat
- * pairing (the acceptance criterion this task exists for) is pinned as an
- * inversion of the old divergence fixture in
- * `components/epic-canvas/dnd/__tests__/sidebar-reparent-commit-doc-projected-agreement.test.ts`;
- * this file covers the rest of the matrix directly against
- * `reparentArtifact`, one level below the DnD commit helper.
+ * `reparentArtifact` validates against the projected tree
+ * (`evaluateProjectedReparent`) and writes the doc entry resolved separately
+ * (`resolveReparentNode`). These store-level tests cover that matrix directly.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
@@ -87,40 +81,6 @@ function newSession(): OpenedStoreForTest {
   return handle;
 }
 
-/** Mirrors `epic-projector.test.ts`'s `makeTerminalAgentEntry`. */
-function makeTerminalAgentEntry(id: string, title: string): Y.Map<unknown> {
-  const agent = new Y.Map<unknown>();
-  agent.set("id", id);
-  agent.set("harnessId", "codex");
-  agent.set("title", title);
-  agent.set("parentId", null);
-  agent.set("createdAt", 1);
-  agent.set("updatedAt", 1);
-  agent.set("hostId", "host-1");
-  agent.set("workspaceFolders", ["/repo"]);
-  agent.set("model", null);
-  agent.set("reasoningEffort", null);
-  agent.set("agentMode", "regular");
-  agent.set("harnessSessionId", null);
-  agent.set("terminalShellCommand", null);
-  agent.set("terminalShellArgs", null);
-  return agent;
-}
-
-function seedTerminalAgent(
-  handle: OpenedStoreForTest,
-  id: string,
-  title: string,
-): void {
-  const epic = handle.doc.getMap("epic");
-  let tuiAgents = epic.get("tuiAgents");
-  if (!(tuiAgents instanceof Y.Map)) {
-    tuiAgents = new Y.Map<unknown>();
-    epic.set("tuiAgents", tuiAgents);
-  }
-  (tuiAgents as Y.Map<unknown>).set(id, makeTerminalAgentEntry(id, title));
-}
-
 /** Sets a doc-backed `chats` entry with a specific `parentId`, bypassing
  * `createArtifactInDocForTests` (which always seeds `parentId: null`). Used
  * to build the doc arm of a cross-arm cycle. */
@@ -178,23 +138,6 @@ describe("reparentArtifact validates against the projected tree", () => {
   afterEach(() => {
     handle?.dispose();
     handle = null;
-  });
-
-  it("accepts a registry-backed parent as a legal target (not missing-node)", async () => {
-    handle = newSession();
-    seedTerminalAgent(handle, "agent-1", "Agent");
-    handle.store
-      .getState()
-      .applyChatRecords([chatRecord({ chatId: "chat-registry" })], null);
-
-    const mutated = await handle.store
-      .getState()
-      .reparentArtifact("agent-1", "chat-registry");
-
-    expect(mutated).toBe(true);
-    const after = handle.store.getState();
-    expect(after.tree.nodeById["agent-1"].parentId).toBe("chat-registry");
-    expect(after.tree.childrenByParent["chat-registry"]).toContain("agent-1");
   });
 
   it("throws MissingNodeError for a node genuinely absent from the tree", async () => {

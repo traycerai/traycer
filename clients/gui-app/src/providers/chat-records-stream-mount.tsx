@@ -91,8 +91,8 @@ const HEALTHY_SESSION_RESET_MS = 30_000;
  * Routing by `epicId` alone would then apply B's rows to A's store: a record
  * that does not exist on A's plane would render in A's session, and every
  * affordance on it would address the wrong host. The session-scoped record
- * hooks (`use-epic-chat-records.ts`, `use-epic-tui-agent-records.ts`) already
- * read through `useEpicSessionHostClient` for exactly this reason; the stamp
+ * hook (`use-epic-chat-records.ts`) already reads
+ * through `useEpicSessionHostClient` for exactly this reason; the stamp
  * comparison is how a host-scoped subscription reaches the same answer.
  *
  * A skipped delta costs latency only - the session's own 20s list read against

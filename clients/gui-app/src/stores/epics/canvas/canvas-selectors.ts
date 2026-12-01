@@ -146,14 +146,6 @@ export interface TileRefLivenessCheck {
   readonly hasLiveRecord: (id: string) => boolean;
   readonly isCloudKnown: (id: string) => boolean;
   readonly recordListAuthorizesChatAbsence: boolean;
-  /**
-   * Whether `epic.listTuiAgents` has answered, so a same-host terminal agent's
-   * absence is evidence. A doc entry or a push delta can add a row, and a delta
-   * can retract one it names, but only the answered list can show that a row
-   * which never arrived is gone, so before the answer a missing row says
-   * nothing about the agent.
-   */
-  readonly recordListAuthorizesTuiAgentAbsence: boolean;
 }
 
 /**
@@ -172,7 +164,7 @@ export interface TileRefLivenessCheck {
  * together, and this is what makes that structural instead of aspirational.
  */
 export function isHostAuthoritativeRef(ref: EpicCanvasTileRef): boolean {
-  return ref.type === "chat" || ref.type === "terminal-agent";
+  return ref.type === "chat";
 }
 
 export function isTileRefRecordLive(
@@ -190,14 +182,7 @@ export function isTileRefRecordLive(
   // Its record is HOST-AUTHORITATIVE - it lives in the owner host's own
   // registry - so a cross-host live tab legitimately has no local record, and
   // reaping it here is what turned those clicks into silent no-ops.
-  //
-  // Terminal agents joined that population in the roster's phase 2. Before it
-  // they were doc-shared, so a projection miss really did mean deleted on any
-  // host; now this device may hold a REPLICA of an agent bound to another of
-  // the user's machines, and a replica arrives on the feed's schedule - so a
-  // cold open, or any window before the inbox has caught up, would read as
-  // "remotely deleted" and auto-close a tile whose agent is alive on its own
-  // host. Artifacts are still doc-shared and still excluded.
+  // Artifacts are doc-shared and excluded.
   //
   // Mirrors `isRemotelyDeleted` in `tab-group-view.tsx`: the two
   // record-liveness gates must agree, or a click opens a tile the surface
@@ -211,9 +196,6 @@ export function isTileRefRecordLive(
   }
   if (pendingCreateArtifactIds.has(ref.id)) return true;
   if (hasLiveRecord(ref.id)) return true;
-  if (ref.type === "terminal-agent") {
-    return !liveness.recordListAuthorizesTuiAgentAbsence;
-  }
   if (ref.type !== "chat") return false;
   if (isCloudKnown(ref.id)) return true;
   return !liveness.recordListAuthorizesChatAbsence;
@@ -287,7 +269,7 @@ export function useActiveTileRef(
  * Same active-tile resolution and filtering as
  * {@link makeSelectActiveEpicArtifactId}, but returns the ref itself rather
  * than just its id - callers that need to discriminate the active tile's
- * kind (e.g. "chat" vs "terminal-agent" for support-context capture) would
+ * kind (e.g. "chat" vs an artifact for support-context capture) would
  * otherwise have to re-walk the pane tree.
  */
 export function makeSelectActiveEpicArtifactRef(tabId: string | undefined) {

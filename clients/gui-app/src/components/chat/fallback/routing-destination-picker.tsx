@@ -467,8 +467,6 @@ function RoutingModelPicker(props: {
       maxModeContext={maxModeContext}
       withServiceTier={false}
       withReasoning
-      tuiOnly={false}
-      lockedHarnessId={null}
       // Never the trigger's gate: a surface that goes quiet while its answer
       // is in flight must stay open to give it.
       disabled={false}
@@ -900,7 +898,6 @@ function useRoutingStore(seed: ChatRunSettings): {
       seedKey: seedKeyFor(seed, 0),
       values: seedValues(seed),
       onSettingsChange: null,
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       hostId: null,
@@ -1058,7 +1055,6 @@ function RoutingCatalogSync({
       models: models ?? [],
       modelsLoaded: models !== undefined,
       modelsFailed,
-      tuiOnly: false,
       // A setting, not a run: nothing is swapped here in the first place.
       keepsUnavailablePick: false,
     });

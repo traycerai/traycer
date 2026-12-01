@@ -34,11 +34,7 @@ import {
 } from "@/lib/host/owner-gone-write-routing";
 import type { SurfacePinFleetView } from "@/stores/host/surface-host-selection-store";
 import { useHostMutation } from "@/hooks/host/use-host-query";
-import {
-  agentMutationKeys,
-  epicMutationKeys,
-  hostQueryKeys,
-} from "@/lib/query-keys";
+import { epicMutationKeys, hostQueryKeys } from "@/lib/query-keys";
 import { invalidateWorktreeListingAndBindingCaches } from "@/hooks/worktree/invalidations";
 import { useWorktreeDeleteStreamTransportFactory } from "@/lib/host/use-worktree-delete-stream-transport";
 import {
@@ -64,7 +60,6 @@ import {
   clearDeletedEpicRunSettings,
   epicIdsLostInWindow,
 } from "@/lib/epics/deleted-epic-scope";
-import { TUI_AGENTS_REMAINDER_MINOR } from "@/stores/epics/open-epic/doc-record-arms";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { pickNeighborAfterRemovingTabs } from "@/stores/tabs/neighbor";
 import { tabResolveIntent } from "@/stores/tabs/registry";
@@ -844,27 +839,17 @@ interface DiscardCreatedEpicContext {
 }
 
 /**
- * Every mutation that starts a Task's first agent: `epic.createChat` from any
- * surface, and a terminal agent's `agent.tui.prepareLaunch` then
- * `epic.createTuiAgent`. Their keys name no Task, so any of them in flight
- * counts for every Task.
+ * Whether an `epic.createChat`, the mutation that starts a Task's first agent
+ * from any surface, is in flight or was sent at `since` or later. Its key names
+ * no Task, so one in flight counts for every Task.
  */
-const AGENT_CREATE_MUTATION_KEYS = [
-  epicMutationKeys.createChat(),
-  epicMutationKeys.createTuiAgent(),
-  agentMutationKeys.startTerminalSession(),
-];
-
-/** One of them is in flight, or was sent at `since` or later. */
 function agentCreateSince(queryClient: QueryClient, since: number): boolean {
-  return AGENT_CREATE_MUTATION_KEYS.some((mutationKey) =>
-    queryClient
-      .getMutationCache()
-      .findAll({ mutationKey })
-      .some(
-        ({ state }) => state.status === "pending" || state.submittedAt >= since,
-      ),
-  );
+  return queryClient
+    .getMutationCache()
+    .findAll({ mutationKey: epicMutationKeys.createChat() })
+    .some(
+      ({ state }) => state.status === "pending" || state.submittedAt >= since,
+    );
 }
 
 /**
@@ -873,16 +858,10 @@ function agentCreateSince(queryClient: QueryClient, since: number): boolean {
  * agent: that Send leaves no Task behind. The Task is open while the Send is
  * being set up, so the person may have started an agent in it, and any row
  * keeps it, as does a read that fails, or any agent create this window has in
- * flight around the reads: it can land after them, and the delete is
+ * flight around the read: it can land after it, and the delete is
  * unconditional. Answers whether it was deleted.
  *
- * Below `epic.listTuiAgents@1.1` a host leaves doc-only agents off its list, so
- * an empty answer proves nothing there. The floor rides the read, because only
- * the connection carrying it can say which host process answers, and the
- * refused attach says nothing about this host: it may have gone to another. A
- * host below the floor, or without either list, refuses the read: a failed read.
- *
- * The two lists are that host's own view, which is the whole of the Task only
+ * The chat list is that host's own view, which is the whole of the Task only
  * while it has not reached the cloud: call this only for such a Task
  * (`isAttachPromotionPending`).
  *
@@ -915,25 +894,6 @@ export function useEpicDiscardCreatedIfEmpty(): (
       epicId,
       hasDocReplica: false,
       knownRevision: null,
-    }),
-    options: null,
-  }).mutateAsync;
-  const readTerminalAgents = useHostMutation<
-    HostRpcRegistry,
-    "epic.listTuiAgents",
-    unknown,
-    DiscardCreatedEpicVariables
-  >({
-    client: clientFor,
-    method: "epic.listTuiAgents",
-    mapVariables: ({ epicId }) => ({
-      epicId,
-      hasDocReplica: false,
-      knownRevision: null,
-    }),
-    requiredHostMethodVersion: () => ({
-      method: "epic.listTuiAgents",
-      version: { major: 1, minor: TUI_AGENTS_REMAINDER_MINOR },
     }),
     options: null,
   }).mutateAsync;
@@ -974,30 +934,23 @@ export function useEpicDiscardCreatedIfEmpty(): (
   }).mutateAsync;
   return async (variables) => {
     const userId = activeClient.getRequestContextUserId();
-    const readsSentAt = Date.now();
-    const createBeforeReads = agentCreateSince(queryClient, readsSentAt);
+    const readSentAt = Date.now();
+    const createBeforeRead = agentCreateSince(queryClient, readSentAt);
     let holdsAgent: boolean;
     try {
-      const [chats, terminalAgents] = await Promise.all([
-        readChats(variables),
-        readTerminalAgents(variables),
-      ]);
-      holdsAgent =
-        chats.kind !== "snapshot" ||
-        chats.chats.length > 0 ||
-        terminalAgents.kind !== "snapshot" ||
-        terminalAgents.tuiAgents.length > 0;
+      const chats = await readChats(variables);
+      holdsAgent = chats.kind !== "snapshot" || chats.chats.length > 0;
     } catch {
       toast.error(DISCARD_CREATED_EPIC_UNREAD_COPY);
       return false;
     }
-    // The reads are a wait the account can change in, and a delete never
+    // The read is a wait the account can change in, and a delete never
     // crosses accounts.
     if (
       holdsAgent ||
       activeClient.getRequestContextUserId() !== userId ||
-      createBeforeReads ||
-      agentCreateSince(queryClient, readsSentAt)
+      createBeforeRead ||
+      agentCreateSince(queryClient, readSentAt)
     ) {
       return false;
     }

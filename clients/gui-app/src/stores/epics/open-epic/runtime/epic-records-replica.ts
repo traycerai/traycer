@@ -5,8 +5,8 @@ import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runt
  * tables that union over it, and the local divergence the sync pill reports.
  *
  * Class `"records"` even though the `@1` line delivers it as CRDT bytes. What
- * the projector builds out of this doc is the artifact index, the chat and
- * terminal rows, the role claims and the epic header - server-arbitrated rows,
+ * the projector builds out of this doc is the artifact index, the chat
+ * rows, the role claims and the epic header - server-arbitrated rows,
  * every one - and the doc is the transport for them on this line, not the
  * application state model. That distinction is what lets the same replica be
  * fed by `epic.state.subscribe` later without the projection layer noticing,
@@ -27,7 +27,6 @@ import {
 } from "y-protocols/awareness";
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
-import type { TuiAgentRecordSummaryV13 } from "@traycer/protocol/host/epic/tui-agent-records";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type {
   EarlyMetaEpic,
@@ -63,8 +62,6 @@ import {
   getChatsMap,
   getDeletedArtifactsMap,
   getEpicMap,
-  getTerminalAgentEntry,
-  getTerminalAgentsMap,
   readArtifactKind,
   readMaybeBoolean,
   readMaybeNullableString,
@@ -89,7 +86,6 @@ import {
 } from "./epic-lane-state-replica";
 import { createChatRecordTable } from "./chat-record-table";
 import type { RetainedValueSize } from "@/stores/replica-memory/retained-value-size";
-import { createTuiAgentRecordTable } from "./tui-agent-record-table";
 import {
   createMetadataOverlayStore,
   type MetadataOverlayStore,
@@ -144,11 +140,11 @@ export interface EpicRecordsReplicaSources {
    */
   readonly getCurrentUserId: () => string | null;
   /**
-   * Whether the doc is still a record SOURCE, per population.
+   * Whether the doc is still a chat record SOURCE.
    *
    * INJECTED rather than derived here, and a getter rather than a value, for
    * the two reasons `getCurrentUserId` is: the answer is settled by what the
-   * host negotiated for `epic.listChatRecords` / `epic.listTuiAgents` and that
+   * host negotiated for `epic.listChatRecords` and that
    * arrives on its own schedule, and reading the negotiated-manifest registry
    * from inside `runtime/` would put ambient main-thread module state on the
    * wrong side of the worker boundary. The composition root reads it; this
@@ -287,21 +283,6 @@ export interface EpicRecordsReplica extends Replica<
    * cleared.
    */
   markChatRecordListNotAuthoritative(): void;
-  /** The terminal twin of {@link EpicRecordsReplica.markChatRecordListAuthoritative}. */
-  markTuiAgentRecordListAuthoritative(): void;
-  /**
-   * The terminal twin of
-   * {@link EpicRecordsReplica.markChatRecordListNotAuthoritative}, and through
-   * the sink for the same reason.
-   */
-  markTuiAgentRecordListNotAuthoritative(): void;
-  applyTuiAgentRecords(
-    records: readonly TuiAgentRecordSummaryV13[],
-    issuedAtSeq: number | null,
-  ): void;
-  /** The terminal twin of {@link EpicRecordsReplica.applyChatRecordTouches}. */
-  applyTuiAgentRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
-  peekTuiAgentIngestSeq(): number;
   beginPendingChatCreation(pending: PendingChatCreation): void;
   clearPendingChatCreation(chatId: string): void;
   expirePendingChatCreationForCloudRow(row: PendingChatCreationCloudRow): void;
@@ -473,11 +454,8 @@ export function createEpicRecordsReplica(
       // The tables are declared below this function and only ever read when it
       // RUNS, which is after construction completes.
       chatIngestSeq: chatTable.ingestSeq(),
-      tuiAgentIngestSeq: tuiTable.ingestSeq(),
       chatSnapshotIncompleteSeq: chatTable.snapshotIncompleteSeq(),
-      tuiAgentSnapshotIncompleteSeq: tuiTable.snapshotIncompleteSeq(),
       chatDeltaIncompleteSeq: chatTable.deltaIncompleteSeq(),
-      tuiAgentDeltaIncompleteSeq: tuiTable.deltaIncompleteSeq(),
     });
   }
 
@@ -526,11 +504,6 @@ export function createEpicRecordsReplica(
     now: () => environment.clock.now(),
   });
 
-  const tuiTable = createTuiAgentRecordTable({
-    getCurrentUserId,
-    onBeforePublish: () => overlay.markRegistryBacked(),
-  });
-
   const overlay: MetadataOverlayStore = createMetadataOverlayStore({
     environment,
     onRetainedStateChanged: (size) => sources.onRetainedOverlayChanged?.(size),
@@ -539,11 +512,7 @@ export function createEpicRecordsReplica(
     hasFreshRootSnapshotForOpenCycle: () =>
       session.hasFreshRootSnapshotForOpenCycle(),
     recordPlaneServesNode: (nodeId) => {
-      const currentUserId = getCurrentUserId();
-      return (
-        tuiTable.servesNodeToViewer(nodeId, currentUserId) ||
-        chatTable.servesNodeToViewer(nodeId, currentUserId)
-      );
+      return chatTable.servesNodeToViewer(nodeId, getCurrentUserId());
     },
     isDisposed,
     onReconciled: onCommandReconciled,
@@ -552,7 +521,6 @@ export function createEpicRecordsReplica(
   const projector: EpicProjector = createEpicProjector({
     getCurrentUserId,
     getChatRecords: () => chatTable.current(),
-    getTuiAgentRecords: () => tuiTable.current(),
     getDocArm,
     getPendingOverlay: () => overlay.overlay(),
     onDeadMutations: (requestIds) => overlay.collectDead(requestIds),
@@ -679,12 +647,7 @@ export function createEpicRecordsReplica(
   }
 
   function retainedRecordSize(): RetainedValueSize {
-    const chat = chatTable.retainedRowSize();
-    const tui = tuiTable.retainedRowSize();
-    return {
-      rawBytes: chat.rawBytes + tui.rawBytes,
-      estimatedHeapBytes: chat.estimatedHeapBytes + tui.estimatedHeapBytes,
-    };
+    return chatTable.retainedRowSize();
   }
 
   /**
@@ -704,21 +667,6 @@ export function createEpicRecordsReplica(
       : {
           chatRecords: publication.chatRecords,
           chatRetractions: publication.chatRetractions,
-        };
-  }
-
-  /** The terminal twin of {@link chatRecordPatch}. */
-  function tuiAgentRecordPatch(publication: {
-    readonly tuiAgentRecords: EpicRecordsProjection["tuiAgentRecords"];
-    readonly tuiAgentRetractions:
-      | EpicRecordsProjection["tuiAgentRetractions"]
-      | null;
-  }): Partial<EpicRecordsProjection> {
-    return publication.tuiAgentRetractions === null
-      ? { tuiAgentRecords: publication.tuiAgentRecords }
-      : {
-          tuiAgentRecords: publication.tuiAgentRecords,
-          tuiAgentRetractions: publication.tuiAgentRetractions,
         };
   }
 
@@ -967,14 +915,6 @@ export function createEpicRecordsReplica(
         chat.set("title", trimmed);
         chat.set("updatedAt", environment.clock.now());
         mutated = true;
-        return;
-      }
-      const agent = getTerminalAgentEntry(doc, artifactId);
-      if (agent !== null) {
-        if (agent.get("title") === trimmed) return;
-        agent.set("title", trimmed);
-        agent.set("updatedAt", environment.clock.now());
-        mutated = true;
       }
     }, LOCAL_ORIGIN);
     return mutated;
@@ -1017,8 +957,7 @@ export function createEpicRecordsReplica(
   // its `kind` with it - so without the tombstone the host can no longer drive
   // cloud-delete sync and the spec/ticket/review row orphans in the cloud DB.
   // Mirrors the tombstone the host writes in EpicArtifactStorage.delete();
-  // recovered there by id. No-op for ids that aren't artifacts (chats/terminal
-  // agents).
+  // recovered there by id. No-op for ids that aren't artifacts (chats).
   function writeDeletedArtifactTombstone(
     artifactsMap: Y.Map<unknown>,
     artifactId: string,
@@ -1085,7 +1024,6 @@ export function createEpicRecordsReplica(
     doc.transact(() => {
       const artifactsMap = getArtifactsMap(doc);
       const chatsMap = getChatsMap(doc);
-      const terminalAgentsMap = getTerminalAgentsMap(doc);
       // Capture the tombstone before the removal below takes the entry's `kind`
       // with it, so the host can still cloud-delete the row.
       if (artifactsMap !== null) {
@@ -1095,19 +1033,10 @@ export function createEpicRecordsReplica(
       const fromChats = fromArtifacts.removed
         ? { removed: false, parentId: null }
         : deleteFromMap(chatsMap, artifactId);
-      const fromAgents =
-        fromArtifacts.removed || fromChats.removed
-          ? { removed: false, parentId: null }
-          : deleteFromMap(terminalAgentsMap, artifactId);
-      const removed =
-        fromArtifacts.removed || fromChats.removed || fromAgents.removed;
+      const removed = fromArtifacts.removed || fromChats.removed;
       if (!removed) return;
       mutated = true;
-      const targetParentId = pickParentId([
-        fromArtifacts,
-        fromChats,
-        fromAgents,
-      ]);
+      const targetParentId = pickParentId([fromArtifacts, fromChats]);
       // Re-parent direct children onto the deleted node's parent so the subtree
       // doesn't get orphaned.
       const reparent = (map: Y.Map<unknown>): void => {
@@ -1126,7 +1055,6 @@ export function createEpicRecordsReplica(
         reparent(artifactsMap);
       }
       if (chatsMap !== null) reparent(chatsMap);
-      if (terminalAgentsMap !== null) reparent(terminalAgentsMap);
     }, LOCAL_ORIGIN);
     return mutated;
   }
@@ -1138,7 +1066,7 @@ export function createEpicRecordsReplica(
     if (!canWriteDoc()) return false;
     // VALIDATE AGAINST THE PROJECTION, WRITE TO THE DOC. The two are no longer
     // the same surface and have not been since chats-off-YJS: a registry-backed
-    // chat or terminal agent has NO doc entry, so the doc evaluator answers
+    // chat has NO doc entry, so the doc evaluator answers
     // `missing-node` for a row the user is plainly dragging. That is not a
     // hypothetical - it rejected every drop onto a record-backed parent, and the
     // rejection THREW, which is how one ordinary drag came to wedge the whole
@@ -1211,11 +1139,7 @@ export function createEpicRecordsReplica(
     nodeId: string,
   ): { readonly title: string; readonly parentId: string | null } | null {
     const slices = sink.read();
-    for (const byId of [
-      slices.artifacts.byId,
-      slices.chats.byId,
-      slices.tuiAgents.byId,
-    ]) {
+    for (const byId of [slices.artifacts.byId, slices.chats.byId]) {
       if (!Object.hasOwn(byId, nodeId)) continue;
       const row = byId[nodeId];
       return { title: row.title, parentId: row.parentId };
@@ -1650,36 +1574,6 @@ export function createEpicRecordsReplica(
       publish({ chatRecordListAuthoritative: true });
     },
 
-    markTuiAgentRecordListNotAuthoritative(): void {
-      if (isDisposed() || !sink.read().tuiAgentRecordListAuthoritative) return;
-      publish({ tuiAgentRecordListAuthoritative: false });
-    },
-
-    markTuiAgentRecordListAuthoritative(): void {
-      if (isDisposed() || sink.read().tuiAgentRecordListAuthoritative) return;
-      publish({ tuiAgentRecordListAuthoritative: true });
-    },
-
-    applyTuiAgentRecords(records, issuedAtSeq): void {
-      if (isDisposed()) return;
-      publishRecordApply(
-        tuiTable,
-        () => tuiTable.applyRecords(records, issuedAtSeq),
-        tuiAgentRecordPatch,
-      );
-    },
-
-    applyTuiAgentRecordTouches(patches): void {
-      if (isDisposed()) return;
-      publishRecordApply(
-        tuiTable,
-        () => tuiTable.applyTouches(patches),
-        (publication) => ({ tuiAgentRecords: publication.tuiAgentRecords }),
-      );
-    },
-
-    peekTuiAgentIngestSeq: () => tuiTable.ingestSeq(),
-
     beginPendingChatCreation(pending): void {
       if (isDisposed()) return;
       const publication = chatTable.beginPendingCreation(pending);
@@ -1707,10 +1601,6 @@ export function createEpicRecordsReplica(
       if (chats !== null) {
         publishRecordSlice({ chatRecords: chats.chatRecords });
       }
-      const agents = tuiTable.republishForCurrentUser();
-      if (agents !== null) {
-        publishRecordSlice({ tuiAgentRecords: agents.tuiAgentRecords });
-      }
     },
 
     readArtifactRoomId(artifactId): string | null {
@@ -1729,11 +1619,6 @@ export function createEpicRecordsReplica(
       const chat = getChatEntry(doc, artifactId);
       if (chat !== null) {
         const title = chat.get("title");
-        if (typeof title === "string") return title;
-      }
-      const agent = getTerminalAgentEntry(doc, artifactId);
-      if (agent !== null) {
-        const title = agent.get("title");
         if (typeof title === "string") return title;
       }
       return null;

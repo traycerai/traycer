@@ -3,6 +3,7 @@ import {
   blobHashesFromContent,
   composerDraftWrite,
   interviewDraftWrite,
+  portableComposerFromLocal,
   requiredChatTarget,
 } from "@/lib/drafts/draft-write-codec";
 import { applyInterviewHostDocument } from "@/stores/composer/interview-draft-store";
@@ -28,6 +29,19 @@ function imageDoc(hash: string): JsonContent {
     ],
   };
 }
+
+describe("portable composer writes", () => {
+  it("saves a wire draft with composerMode chat", () => {
+    expect(
+      portableComposerFromLocal({
+        content: imageDoc(HASH),
+        selection: null,
+        runSettings: null,
+        closed: false,
+      }).composerMode,
+    ).toBe("chat");
+  });
+});
 
 describe("interview answers across the host round-trip", () => {
   it("keeps questionIdentity and selectedOptionIndices on both legs", () => {
@@ -128,7 +142,6 @@ describe("draft write codec", () => {
       content: imageDoc(HASH),
       selection: null,
       runSettings: null,
-      composerMode: "chat",
       workspace: null,
       closed: false,
       supersedes: "ancestor-1",

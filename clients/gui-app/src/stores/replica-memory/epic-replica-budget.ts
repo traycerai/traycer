@@ -18,7 +18,6 @@ import {
 export interface EpicReplicaProjectionCounts {
   readonly artifacts: number;
   readonly chats: number;
-  readonly tuiAgents: number;
   readonly deletedArtifacts: number;
   readonly roleClaims: number;
   readonly treeNodes: number;
@@ -322,7 +321,6 @@ export function createEpicReplicaBudgetBook(): EpicReplicaBudgetBook {
       const totals = {
         artifacts: 0,
         chats: 0,
-        tuiAgents: 0,
         deletedArtifacts: 0,
         roleClaims: 0,
         treeNodes: 0,
@@ -331,7 +329,6 @@ export function createEpicReplicaBudgetBook(): EpicReplicaBudgetBook {
         const counts = session.projectionCounts();
         totals.artifacts += counts.artifacts;
         totals.chats += counts.chats;
-        totals.tuiAgents += counts.tuiAgents;
         totals.deletedArtifacts += counts.deletedArtifacts;
         totals.roleClaims += counts.roleClaims;
         totals.treeNodes += counts.treeNodes;

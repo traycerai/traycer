@@ -496,7 +496,6 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     {
       hostClient: input.hostClient,
       hostId: input.hostId,
-      tuiOnly: false,
       // Auto-mode's sticky clamp needs the live session's own negotiated line.
       chatLineCarriesAutoMode: input.autoPermissionModeProtocolSupported,
       ultracodeCarried:

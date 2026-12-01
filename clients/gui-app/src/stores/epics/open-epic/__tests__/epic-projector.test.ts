@@ -21,10 +21,7 @@ import {
   projectFullState,
 } from "@/stores/epics/open-epic/projection-helpers";
 import { EMPTY_PENDING_OVERLAY } from "@/stores/epics/open-epic/pending-metadata-overlay";
-import {
-  EMPTY_CHATS_SLICE,
-  EMPTY_TERMINAL_AGENTS_SLICE,
-} from "@/stores/epics/open-epic/types";
+import { EMPTY_CHATS_SLICE } from "@/stores/epics/open-epic/types";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 function encodeBase64(bytes: Uint8Array): string {
@@ -458,7 +455,6 @@ describe("epic-projector", () => {
 
     const live = projectFullState(handle.doc, null, {
       chatRecords: EMPTY_CHATS_SLICE,
-      tuiAgentRecords: EMPTY_TERMINAL_AGENTS_SLICE,
       pendingOverlay: EMPTY_PENDING_OVERLAY,
       reportDeadMutations: null,
       docArm: DOC_IS_THE_ONLY_RECORD_SOURCE,
@@ -493,7 +489,6 @@ describe("epic-projector", () => {
     // chat is hidden from every derived slice.
     const mine = projectFullState(doc, "user-a", {
       chatRecords: EMPTY_CHATS_SLICE,
-      tuiAgentRecords: EMPTY_TERMINAL_AGENTS_SLICE,
       pendingOverlay: EMPTY_PENDING_OVERLAY,
       reportDeadMutations: null,
       docArm: DOC_IS_THE_ONLY_RECORD_SOURCE,
@@ -505,7 +500,6 @@ describe("epic-projector", () => {
     // Fail open when the signed-in user is unknown (hydrating): show everything.
     const anon = projectFullState(doc, null, {
       chatRecords: EMPTY_CHATS_SLICE,
-      tuiAgentRecords: EMPTY_TERMINAL_AGENTS_SLICE,
       pendingOverlay: EMPTY_PENDING_OVERLAY,
       reportDeadMutations: null,
       docArm: DOC_IS_THE_ONLY_RECORD_SOURCE,
@@ -519,7 +513,7 @@ describe("epic-projector", () => {
     doc.destroy();
   });
 
-  it("hides terminal agents owned by a different user across tuiAgents and tree", () => {
+  it("projects no agent rows from a doc tuiAgents map", () => {
     const doc = new Y.Doc();
     const tuiAgents = new Y.Map<unknown>();
     tuiAgents.set("mine", makeTerminalAgentEntry("mine", "user-a", "Mine"));
@@ -527,34 +521,19 @@ describe("epic-projector", () => {
       "theirs",
       makeTerminalAgentEntry("theirs", "user-b", "Theirs"),
     );
-    // Legacy/mid-create records without `userId` fail open like chats.
     tuiAgents.set("legacy", makeTerminalAgentEntry("legacy", null, "Legacy"));
     doc.getMap("epic").set("tuiAgents", tuiAgents);
 
-    const mine = projectFullState(doc, "user-a", {
+    const projected = projectFullState(doc, "user-a", {
       chatRecords: EMPTY_CHATS_SLICE,
-      tuiAgentRecords: EMPTY_TERMINAL_AGENTS_SLICE,
       pendingOverlay: EMPTY_PENDING_OVERLAY,
       reportDeadMutations: null,
       docArm: DOC_IS_THE_ONLY_RECORD_SOURCE,
     });
-    expect(mine.tuiAgents.allIds.slice().sort()).toEqual(["legacy", "mine"]);
-    expect(Object.keys(mine.tuiAgents.byId).sort()).toEqual(["legacy", "mine"]);
-    expect(mine.tree.rootIds.slice().sort()).toEqual(["legacy", "mine"]);
-    expect(mine.tree.nodeById.theirs).toBeUndefined();
-
-    const anon = projectFullState(doc, null, {
-      chatRecords: EMPTY_CHATS_SLICE,
-      tuiAgentRecords: EMPTY_TERMINAL_AGENTS_SLICE,
-      pendingOverlay: EMPTY_PENDING_OVERLAY,
-      reportDeadMutations: null,
-      docArm: DOC_IS_THE_ONLY_RECORD_SOURCE,
-    });
-    expect(anon.tuiAgents.allIds.slice().sort()).toEqual([
-      "legacy",
-      "mine",
-      "theirs",
-    ]);
+    expect(projected.chats.allIds).toEqual([]);
+    expect(projected.tree.nodeById.mine).toBeUndefined();
+    expect(projected.tree.nodeById.theirs).toBeUndefined();
+    expect(projected.tree.nodeById.legacy).toBeUndefined();
 
     doc.destroy();
   });
@@ -669,34 +648,6 @@ describe("epic-projector", () => {
     }
   });
 
-  it("hides a foreign terminal agent arriving via an incremental update", () => {
-    useAuthStore
-      .getState()
-      .setSignedIn(
-        { userId: "user-a", userName: "A", email: "a@example.com" },
-        { userId: "user-a", username: "A" },
-        [],
-      );
-    try {
-      const { handle } = newSession();
-      handle.doc.transact(() => {
-        const tuiAgents = new Y.Map<unknown>();
-        tuiAgents.set(
-          "theirs",
-          makeTerminalAgentEntry("theirs", "user-b", "Theirs"),
-        );
-        handle.doc.getMap("epic").set("tuiAgents", tuiAgents);
-      });
-
-      const state = handle.store.getState();
-      expect(state.tuiAgents.byId.theirs).toBeUndefined();
-      expect(state.tree.nodeById.theirs).toBeUndefined();
-      handle.dispose();
-    } finally {
-      useAuthStore.getState().setSignedOut();
-    }
-  });
-
   it("reprojects when auth user id hydrates after an initial fail-open projection", () => {
     useAuthStore.getState().setSignedOut();
     const { handle } = newSession();
@@ -704,19 +655,10 @@ describe("epic-projector", () => {
       handle.doc.transact(() => {
         const chats = new Y.Map<unknown>();
         chats.set("theirs", makeChatEntry("theirs", "user-b", "Theirs"));
-        const tuiAgents = new Y.Map<unknown>();
-        tuiAgents.set(
-          "their-agent",
-          makeTerminalAgentEntry("their-agent", "user-b", "Their agent"),
-        );
         handle.doc.getMap("epic").set("chats", chats);
-        handle.doc.getMap("epic").set("tuiAgents", tuiAgents);
       });
 
       expect(handle.store.getState().chats.byId.theirs).toBeDefined();
-      expect(
-        handle.store.getState().tuiAgents.byId["their-agent"],
-      ).toBeDefined();
 
       useAuthStore
         .getState()
@@ -728,9 +670,7 @@ describe("epic-projector", () => {
 
       const state = handle.store.getState();
       expect(state.chats.byId.theirs).toBeUndefined();
-      expect(state.tuiAgents.byId["their-agent"]).toBeUndefined();
       expect(state.tree.nodeById.theirs).toBeUndefined();
-      expect(state.tree.nodeById["their-agent"]).toBeUndefined();
     } finally {
       handle.dispose();
       useAuthStore.getState().setSignedOut();
@@ -753,38 +693,6 @@ describe("epic-projector", () => {
       chats.set("mine", mine);
       chats.set("theirs", theirs);
       handle.doc.getMap("epic").set("chats", chats);
-
-      const treeBeforeVisibleBackfill = handle.store.getState().tree;
-      mine.set("userId", "user-a");
-      expect(handle.store.getState().tree).toBe(treeBeforeVisibleBackfill);
-
-      const treeBeforeMembershipChange = handle.store.getState().tree;
-      theirs.set("userId", "user-a");
-      const treeAfterMembershipChange = handle.store.getState().tree;
-      expect(treeAfterMembershipChange).not.toBe(treeBeforeMembershipChange);
-      expect(treeAfterMembershipChange.nodeById.theirs).toBeDefined();
-    } finally {
-      handle.dispose();
-      useAuthStore.getState().setSignedOut();
-    }
-  });
-
-  it("rebuilds the tree only when a terminal-agent userId change alters visible membership", () => {
-    useAuthStore
-      .getState()
-      .setSignedIn(
-        { userId: "user-a", userName: "A", email: "a@example.com" },
-        { userId: "user-a", username: "A" },
-        [],
-      );
-    const { handle } = newSession();
-    try {
-      const tuiAgents = new Y.Map<unknown>();
-      const mine = makeTerminalAgentEntry("mine", null, "Mine");
-      const theirs = makeTerminalAgentEntry("theirs", "user-b", "Theirs");
-      tuiAgents.set("mine", mine);
-      tuiAgents.set("theirs", theirs);
-      handle.doc.getMap("epic").set("tuiAgents", tuiAgents);
 
       const treeBeforeVisibleBackfill = handle.store.getState().tree;
       mine.set("userId", "user-a");

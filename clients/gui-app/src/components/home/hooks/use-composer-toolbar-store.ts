@@ -62,7 +62,7 @@ const EMPTY_MODELS: ReadonlyArray<ModelOption> = [];
 
 /**
  * The catalog a composer's toolbar store resolves selections against: WHICH
- * host's harnesses/models, and whether only TUI-capable harnesses count.
+ * host's harnesses/models.
  */
 export interface ComposerToolbarCatalogScope {
   /**
@@ -85,8 +85,6 @@ export interface ComposerToolbarCatalogScope {
    * misattributed.
    */
   readonly hostId: string | null;
-  /** Restrict the catalog to TUI-capable harnesses (terminal launchers). */
-  readonly tuiOnly: boolean;
   /**
    * Whether the chat this composer sends on can carry `permissionMode:
    * "auto"` on its negotiated `chat.subscribe` line, or `null` with no chat
@@ -168,7 +166,6 @@ export function useComposerToolbarStore(
   const {
     hostClient,
     hostId,
-    tuiOnly,
     chatLineCarriesAutoMode,
     ultracodeCarried,
     stagedSurfaceKey,
@@ -228,7 +225,6 @@ export function useComposerToolbarStore(
       // The recording wrapper is installed via the effect below - never the raw
       // caller callback - so it is the single, always-present write site.
       onSettingsChange: null,
-      tuiOnly,
       hostId,
       chatLineCarriesAutoMode,
       ultracodeCarried,
@@ -342,7 +338,6 @@ export function useComposerToolbarStore(
       models,
       modelsLoaded,
       modelsFailed,
-      tuiOnly,
       chatLineCarriesAutoMode,
       ultracodeCarried,
       keepsUnavailablePick,
@@ -356,7 +351,6 @@ export function useComposerToolbarStore(
     modelsFailed,
     harnessId,
     profileId,
-    tuiOnly,
     chatLineCarriesAutoMode,
     ultracodeCarried,
     keepsUnavailablePick,

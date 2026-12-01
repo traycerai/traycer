@@ -220,14 +220,11 @@ function ComposerMobileToolbarImpl(props: ComposerMobileToolbarProps) {
           maxModeContext={maxModeContext}
           withServiceTier
           withReasoning
-          tuiOnly={false}
-          lockedHarnessId={null}
           disabled={settingsLocked}
           registerActivation
           createProfileHostId={createProfileHostId}
           runTargetHostId={runTargetHostId}
           terminalLoginSurface={terminalLoginSurface}
-          // Per-row profile admission is the TUI fork dialog's concern only.
           profileAdmission={null}
           // Model name only: the row has room for it, but the thinking-effort
           // suffix the desktop pill adds reads as clutter at this width.

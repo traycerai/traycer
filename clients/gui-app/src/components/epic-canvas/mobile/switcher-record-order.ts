@@ -9,7 +9,7 @@ import {
 /**
  * Orders a flat record slice by `sort`, resolving timestamps through the tree
  * index. `useEpicArtifactRecords()` yields records grouped by source (all
- * chats, then all TUI agents, then all artifacts); the switcher lists want a
+ * chats, then all artifacts); the switcher lists want a
  * single interleaved list, so they sort through the shared `epic-sort`
  * comparator rather than inventing a parallel ordering.
  *
@@ -17,7 +17,7 @@ import {
  * sidebar's own `sortNodeIds` calls pass `null` there because their input
  * already arrives in the projector's canonical order and needs no re-sort; a
  * grouped slice is not in that order, so skipping the default would leave every
- * TUI agent below every GUI chat no matter when either last moved.
+ * artifact below every chat no matter when either last moved.
  */
 export function useOrderedSwitcherRecords(
   records: ReadonlyArray<EpicTreeRecord>,

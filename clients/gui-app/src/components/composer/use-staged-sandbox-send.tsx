@@ -19,7 +19,6 @@ import {
 } from "@/components/composer/sandbox-setup-line";
 import { openStagedShapeSheet } from "@/components/composer/use-sandbox-staging";
 import type { TerminalLaunchTarget } from "@/components/epic-canvas/sidebar/new-terminal-tile-ref";
-import type { TerminalAgentLaunch } from "@/components/home/hooks/use-landing-composer-actions";
 import { useFolderlessTerminalTarget } from "@/components/epic-canvas/sidebar/use-folderless-terminal-target";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { useTeamBundleBalances } from "@/hooks/sandboxes/use-team-bundle-balances";
@@ -102,14 +101,10 @@ export interface StagedSandboxSend {
    * Called first by a terminal's start. `true` when the stage took it (phase
    * 1 started, or is already running): the surface starts nothing. `false`
    * when nothing is staged, or the stage is in its handoff and the surface's
-   * own start should run. A terminal agent's Start passes its launch, which
-   * the stage keeps for phase 2; a plain terminal passes `null`. A message
-   * sent to a stage is handed to its task instead (`handPendingSandboxSend`).
+   * own start should run. A message sent to a stage is handed to its task
+   * instead (`handPendingSandboxSend`).
    */
-  readonly intercept: (
-    messageText: string,
-    terminalLaunch: TerminalAgentLaunch | null,
-  ) => boolean;
+  readonly intercept: () => boolean;
   /** The setup line, above the draft. */
   readonly line: ReactNode;
 }
@@ -375,41 +370,35 @@ export function useStagedSandboxSend(input: {
     runFromLine,
   );
 
-  const intercept = useCallback(
-    (
-      _messageText: string,
-      terminalLaunch: TerminalAgentLaunch | null,
-    ): boolean => {
-      if (surfaceKey === null) return false;
-      const current = readStagedSandbox(surfaceKey);
-      if (current === null) return false;
-      if (current.phase === "handoff") {
-        // The resubmit on the new host was refused: this send is the
-        // person's own, on the host the surface is already pinned to.
-        if (current.failure !== null) {
-          useStagedSandboxStore.getState().clear(surfaceKey);
-        }
-        return false;
+  const intercept = useCallback((): boolean => {
+    if (surfaceKey === null) return false;
+    const current = readStagedSandbox(surfaceKey);
+    if (current === null) return false;
+    if (current.phase === "handoff") {
+      // The resubmit on the new host was refused: this send is the
+      // person's own, on the host the surface is already pinned to.
+      if (current.failure !== null) {
+        useStagedSandboxStore.getState().clear(surfaceKey);
       }
-      // A first action that stopped short leaves a stage like any other: the
-      // send runs it again. The action it hands off is the owner's alone; one
-      // in flight takes any other send and records nothing, and the chip says
-      // it is busy. A boot with no send (a terminal ask started it, or the
-      // draft that sent is gone) is handed off with this one.
-      if (current.phase === "staged" || current.failure !== null) {
-        useStagedSandboxStore
-          .getState()
-          .report(surfaceKey, { ownerId, terminalLaunch, sendTaken: true });
-        run(stagedCreateNeedsFreshKey(current));
-      } else if (!current.sendTaken) {
-        useStagedSandboxStore
-          .getState()
-          .report(surfaceKey, { ownerId, terminalLaunch, sendTaken: true });
-      }
-      return true;
-    },
-    [ownerId, run, surfaceKey],
-  );
+      return false;
+    }
+    // A first action that stopped short leaves a stage like any other: the
+    // send runs it again. The action it hands off is the owner's alone; one
+    // in flight takes any other send and records nothing, and the chip says
+    // it is busy. A boot with no send (a terminal ask started it, or the
+    // draft that sent is gone) is handed off with this one.
+    if (current.phase === "staged" || current.failure !== null) {
+      useStagedSandboxStore
+        .getState()
+        .report(surfaceKey, { ownerId, sendTaken: true });
+      run(stagedCreateNeedsFreshKey(current));
+    } else if (!current.sendTaken) {
+      useStagedSandboxStore
+        .getState()
+        .report(surfaceKey, { ownerId, sendTaken: true });
+    }
+    return true;
+  }, [ownerId, run, surfaceKey]);
 
   const facts = useSetupLineFacts(stage);
   // A sandbox that rested on its own ends the wait with the draft kept, as

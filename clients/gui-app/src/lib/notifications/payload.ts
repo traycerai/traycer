@@ -34,6 +34,8 @@ import {
 } from "@/stores/chats/chat-transcript-jump-store";
 import { selectWorktreeCleanupView } from "@/stores/settings/worktree-cleanup-view-store";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { markOptionalFocusRequest } from "@/lib/optional-focus-requests";
 import { openBotChannel } from "@/lib/bots/open-bot-channel";
 import { tracySurfaceHostId } from "@/stores/bots/tracy-surface-store";
 import type { BotTabLanding } from "@/stores/bots/bot-tab-landing-store";
@@ -616,7 +618,7 @@ export function routeNotificationForHost(
     case "chat":
       return routeChatNotification(navigate, payload, receivedAt, context);
     case "terminal":
-      routeTerminalNotification(navigate, payload, receivedAt);
+      routeTerminalNotification(navigate, payload, receivedAt, originHostId);
       return true;
     case "browserSession":
       return routeBrowserSessionNotification(
@@ -858,8 +860,26 @@ function routeTerminalNotification(
   navigate: NotificationNavigate,
   payload: TerminalNotificationPayload,
   receivedAt: number,
+  originHostId: string | null,
 ): void {
-  const tab = useEpicCanvasStore.getState().tabsById[payload.tabId];
+  const state = useEpicCanvasStore.getState();
+  const tab = state.tabsById[payload.tabId];
+  const namedTile =
+    state.canvasByTabId[payload.tabId]?.tilesByInstanceId[
+      payload.tileInstanceId
+    ];
+  const terminalOpen = namedTile?.type === "terminal";
+  if (
+    !terminalOpen &&
+    routeOpenChatNotification(
+      navigate,
+      { kind: "chat", epicId: payload.epicId, chatId: payload.terminalId },
+      receivedAt,
+      originHostId,
+    )
+  ) {
+    return;
+  }
   // The payload names the EXACT tab that owns the terminal. Prepare THAT tab's
   // nested focus and activate it - never resolve by epic, which would pick an
   // active/MRU same-epic sibling and land on the wrong tab. A retained,
@@ -873,16 +893,44 @@ function routeTerminalNotification(
           instanceId: payload.tileInstanceId,
         }
       : null;
+  const focusArtifactId = terminalOpen
+    ? undefined
+    : convertedChatFocus(payload);
+  if (focusArtifactId !== undefined) {
+    markOptionalFocusRequest({
+      epicId: payload.epicId,
+      artifactId: focusArtifactId,
+      focusedAt: receivedAt,
+    });
+  }
   navigateToTabIntent(
     navigate,
     focusTileIntent({
       epicId: payload.epicId,
       receivedAt,
-      focusArtifactId: undefined,
+      focusArtifactId,
       match,
     }),
     undefined,
   );
+}
+
+/**
+ * The content a terminal row asks its landing to open. A row recorded for a
+ * terminal agent names the chat it became by the same id. Until the epic's
+ * chat list has answered, a missing row says nothing about that id, so the
+ * landing asks for it and waits; once it has, an absent chat is not asked for.
+ */
+function convertedChatFocus(
+  payload: TerminalNotificationPayload,
+): string | undefined {
+  const session = getOpenEpicRegistry().peek(payload.epicId);
+  if (session === null) return payload.terminalId;
+  const { chats, chatRecordListAuthoritative } = session.store.getState();
+  return !chatRecordListAuthoritative ||
+    Object.hasOwn(chats.byId, payload.terminalId)
+    ? payload.terminalId
+    : undefined;
 }
 
 interface ChatNotificationRouteContext {
@@ -1099,10 +1147,6 @@ function routeEpicChatNotification(
   return false;
 }
 
-function isChatArtifactTileType(type: string | undefined): boolean {
-  return type === "chat" || type === "terminal-agent";
-}
-
 function routeOpenChatNotification(
   navigate: NotificationNavigate,
   payload: ChatNotificationPayload,
@@ -1133,8 +1177,8 @@ function routeOpenChatNotification(
       const tile =
         state.canvasByTabId[tabId]?.tilesByInstanceId[found.instanceId];
       if (
-        !isChatArtifactTileType(tile?.type) ||
-        (targetHostId !== null && tile?.hostId !== targetHostId)
+        tile?.type !== "chat" ||
+        (targetHostId !== null && tile.hostId !== targetHostId)
       )
         return [];
       return [{ tabId, ...found }];
@@ -1152,7 +1196,7 @@ function routeOpenChatNotification(
           if (node === undefined) return false;
           return (
             node.id === chatId &&
-            isChatArtifactTileType(node.type) &&
+            node.type === "chat" &&
             (targetHostId === null || node.hostId === targetHostId)
           );
         });
@@ -1238,6 +1282,7 @@ function routeLegacyTerminalNotification(
       tileInstanceId: match.found.instanceId,
     },
     receivedAt,
+    originHostId,
   );
   return true;
 }

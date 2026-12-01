@@ -155,13 +155,12 @@ const createdHandles: TerminalSessionStoreHandle[] = [];
  * live stream - `streamClientFactory` is never invoked because nothing here
  * calls a method that opens one. Lifecycle fields are set directly with
  * `store.setState` instead, which is what lets a test pin an exact
- * (kind, status, scope) combination without driving a fake socket through it.
+ * (status, scope) combination without driving a fake socket through it.
  */
 function makeTerminalHandle(opts: {
   readonly epicId: string;
   readonly sessionId: string;
   readonly registryHostId: string | null;
-  readonly kind?: "terminal" | "terminal-agent";
   readonly status?: "creating" | "running" | "exited" | "lost" | "reaped";
   readonly scopeKind?: "epic" | "independent";
   readonly title?: string | null;
@@ -176,7 +175,6 @@ function makeTerminalHandle(opts: {
     cols: 80,
     rows: 24,
     reattachMode: "fresh",
-    kind: opts.kind ?? "terminal",
     viewer: "presentation",
     streamClientFactory: () => ({
       supportsViewerFrames: () => false,
@@ -186,7 +184,6 @@ function makeTerminalHandle(opts: {
   });
   handle.store.setState({
     status: opts.status ?? "running",
-    kind: opts.kind ?? "terminal",
     title: opts.title ?? null,
   });
   hostIdByHandle.current.set(handle, opts.registryHostId);
@@ -355,22 +352,6 @@ describe("HostRestartSessions — terminal eligibility", () => {
       epicId: "epic-a",
       sessionId: "term-1",
       registryHostId: OTHER_HOST_ID,
-      title: "My Shell",
-    });
-    seedTileForHandle(handle, { hostId: HOST_ID });
-    registryHandles.current = [handle];
-
-    renderSessions({});
-
-    expect(screen.queryByRole("button", { name: "My Shell" })).toBeNull();
-  });
-
-  it("excludes a non-terminal session kind (terminal-agent)", () => {
-    const handle = makeTerminalHandle({
-      epicId: "epic-a",
-      sessionId: "term-1",
-      registryHostId: HOST_ID,
-      kind: "terminal-agent",
       title: "My Shell",
     });
     seedTileForHandle(handle, { hostId: HOST_ID });

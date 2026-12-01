@@ -15,7 +15,6 @@ import {
   useEpicAgentRoleClaimsByAgentId,
   useEpicArtifactRecords,
   useEpicChatHarnessId,
-  useMaybeEpicTuiAgentHarnessId,
   useOpenEpicId,
 } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
@@ -90,14 +89,11 @@ function AgentReferenceButton(props: {
   readonly roleClaimId: string | null;
 }) {
   const { openTile } = useEpicTileNavigation();
-  const chatHarnessId = useEpicChatHarnessId(props.agent.id);
-  const tuiHarnessId = useMaybeEpicTuiAgentHarnessId(props.agent.id);
-  const harnessId = chatHarnessId ?? tuiHarnessId;
+  const harnessId = useEpicChatHarnessId(props.agent.id);
   const buildOpenRef = useEpicAgentOpenRef({
     epicId: props.epicId,
     nodeId: props.agent.id,
     name: props.agent.name,
-    type: props.agent.type,
   });
   const openAgent = useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {

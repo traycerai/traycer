@@ -6,9 +6,7 @@ import {
   forkChatStagingKeysForEpic,
   newConversationModalStagingKey,
   openQueueEditStaging,
-  pendingChildTerminalAgentStagingKey,
   pendingForkChatStagingKey,
-  pendingTerminalAgentStagingKey,
   queueEditOpenForChat,
   queueEditStagingKey,
   readStagedWorktreeIntent,
@@ -402,33 +400,6 @@ describe("worktree-intent-staging-store", () => {
     expect(readStagedWorktreeIntent(OWNER_KEY)).not.toBeNull();
   });
 
-  it("scopes the pending launcher / fork keys per epic (no cross-epic bleed)", () => {
-    const store = useWorktreeIntentStagingStore.getState();
-    store.stageEntry(
-      pendingTerminalAgentStagingKey(HOST_A, "epic-A"),
-      worktreeEntry("/a"),
-    );
-    // A different epic's launcher slot is independent.
-    expect(
-      readStagedWorktreeIntent(
-        pendingTerminalAgentStagingKey(HOST_A, "epic-B"),
-      ),
-    ).toBeNull();
-    expect(
-      readStagedWorktreeIntent(
-        pendingTerminalAgentStagingKey(HOST_A, "epic-A"),
-      ),
-    ).not.toBeNull();
-    // The launcher and the fork dialog are distinct slots within one epic.
-    expect(
-      worktreeStagingKeyString(
-        pendingTerminalAgentStagingKey(HOST_A, "epic-A"),
-      ),
-    ).not.toBe(
-      worktreeStagingKeyString(pendingForkChatStagingKey(HOST_A, "epic-A")),
-    );
-  });
-
   // The fork slot is the one `owner` slot whose host is a live choice rather
   // than a property of its owner: the dialog can retarget while open.
   it("scopes the pending fork-chat key per target host (no cross-host bleed)", () => {
@@ -478,35 +449,6 @@ describe("worktree-intent-staging-store", () => {
     expect(keys[0].hostId).toBe(weird);
   });
 
-  it("scopes the per-parent child slot per parent (no concurrent-row collisions)", () => {
-    const store = useWorktreeIntentStagingStore.getState();
-    store.stageEntry(
-      pendingChildTerminalAgentStagingKey(HOST_A, "epic-A", "parent-1"),
-      worktreeEntry("/a"),
-    );
-    // A sibling row (different parent) has an independent slot.
-    expect(
-      readStagedWorktreeIntent(
-        pendingChildTerminalAgentStagingKey(HOST_A, "epic-A", "parent-2"),
-      ),
-    ).toBeNull();
-    expect(
-      readStagedWorktreeIntent(
-        pendingChildTerminalAgentStagingKey(HOST_A, "epic-A", "parent-1"),
-      ),
-    ).not.toBeNull();
-    // The per-parent slot is distinct from the shared epic launcher slot.
-    expect(
-      worktreeStagingKeyString(
-        pendingChildTerminalAgentStagingKey(HOST_A, "epic-A", "parent-1"),
-      ),
-    ).not.toBe(
-      worktreeStagingKeyString(
-        pendingTerminalAgentStagingKey(HOST_A, "epic-A"),
-      ),
-    );
-  });
-
   it("scopes the new-conversation modal slot per parent (child vs top-level)", () => {
     const store = useWorktreeIntentStagingStore.getState();
     // A top-level create stages under the epic/null slot.
@@ -538,12 +480,10 @@ describe("worktree-intent-staging-store", () => {
     );
   });
 
-  it("never persists the per-parent child scratch slot", () => {
+  it("never persists the per-parent new-conversation scratch slot", () => {
     const store = useWorktreeIntentStagingStore.getState();
-    store.stageEntry(
-      pendingChildTerminalAgentStagingKey(HOST_A, "epic-A", "parent-1"),
-      worktreeEntry("/a"),
-    );
+    const slot = newConversationModalStagingKey(HOST_A, "epic-A", "parent-1");
+    store.stageEntry(slot, worktreeEntry("/a"));
     const raw = window.localStorage.getItem(worktreeIntentStagingKey(null));
     const persisted =
       raw === null
@@ -552,26 +492,17 @@ describe("worktree-intent-staging-store", () => {
             state: { intentByKey: Record<string, unknown> };
           });
     expect(Object.keys(persisted.state.intentByKey)).not.toContain(
-      worktreeStagingKeyString(
-        pendingChildTerminalAgentStagingKey(HOST_A, "epic-A", "parent-1"),
-      ),
+      worktreeStagingKeyString(slot),
     );
-    // Still readable in-memory for the open submenu.
-    expect(
-      readStagedWorktreeIntent(
-        pendingChildTerminalAgentStagingKey(HOST_A, "epic-A", "parent-1"),
-      ),
-    ).not.toBeNull();
+    expect(readStagedWorktreeIntent(slot)).not.toBeNull();
   });
 
   it("persists owner + landing intents to localStorage but not the scratch slots", () => {
     const store = useWorktreeIntentStagingStore.getState();
     store.stageEntry(OWNER_KEY, worktreeEntry("/a"));
     store.stageEntry(LANDING_KEY, localEntry("/b", true));
-    store.stageEntry(
-      pendingTerminalAgentStagingKey(HOST_A, "epic-A"),
-      worktreeEntry("/c"),
-    );
+    const scratch = newConversationModalStagingKey(HOST_A, "epic-A", null);
+    store.stageEntry(scratch, worktreeEntry("/c"));
 
     const raw = window.localStorage.getItem(worktreeIntentStagingKey(null));
     expect(raw).not.toBeNull();
@@ -581,17 +512,8 @@ describe("worktree-intent-staging-store", () => {
     const keys = Object.keys(persisted.state.intentByKey);
     expect(keys).toContain(worktreeStagingKeyString(OWNER_KEY));
     expect(keys).toContain(worktreeStagingKeyString(LANDING_KEY));
-    // The transient launcher scratch slot is staged in-memory but never written.
-    expect(keys).not.toContain(
-      worktreeStagingKeyString(
-        pendingTerminalAgentStagingKey(HOST_A, "epic-A"),
-      ),
-    );
-    expect(
-      readStagedWorktreeIntent(
-        pendingTerminalAgentStagingKey(HOST_A, "epic-A"),
-      ),
-    ).not.toBeNull();
+    expect(keys).not.toContain(worktreeStagingKeyString(scratch));
+    expect(readStagedWorktreeIntent(scratch)).not.toBeNull();
   });
 
   it("restores a persisted pending pick on rehydrate", async () => {

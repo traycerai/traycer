@@ -15,8 +15,7 @@ import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-
  * pane, hover "…", context menu, inline rename).
  *
  * Exports `TerminalsPanelBody` and `TerminalsPanelActions` consumed by
- * `epic-sidebar.tsx`'s `PANEL_COMPONENTS["terminals"]`. Agent terminals
- * (`terminal-agent` artifacts) live in the Agents panel instead.
+ * `epic-sidebar.tsx`'s `PANEL_COMPONENTS["terminals"]`.
  */
 import {
   useCallback,
@@ -103,8 +102,7 @@ const TERMINALS_TEST_ID_PREFIX = "epic-terminal-sidebar";
 
 /**
  * Body for the "terminals" left-panel rail entry. Lists raw host
- * terminals only; the chats panel keeps agent terminals (terminal-agent
- * artifacts) alongside chat rows.
+ * terminals only.
  */
 export function TerminalsPanelBody(props: LeftPanelSlotProps) {
   // Live body is split out so `useTerminalList` (a host RPC) is only

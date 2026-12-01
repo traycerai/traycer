@@ -7,7 +7,7 @@
  */
 export interface ChatIndicatorHostScope {
   readonly hostId: string;
-  /** The chat (and terminal-agent) ids this host owns on this surface. */
+  /** The chat ids this host owns on this surface. */
   readonly chatIds: ReadonlyArray<string>;
 }
 

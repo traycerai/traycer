@@ -28,7 +28,6 @@ import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
 import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import { returnedSandboxMessageLine } from "@/lib/sandboxes/sandbox-strings";
 import {
-  installHostDirectoryRows,
   plainHostEntry,
   resetHostDirectoryRows,
   sandboxHostEntry,
@@ -50,8 +49,7 @@ import {
   DISCARD_CREATED_EPIC_FAILED_COPY,
   DISCARD_CREATED_EPIC_UNREAD_COPY,
 } from "@/hooks/epic/use-epic-batch-delete-mutation";
-import { useEpicCreateTuiAgentForClient } from "@/hooks/epic/use-epic-tui-agent-mutations";
-import { agentMutationKeys, epicMutationKeys } from "@/lib/query-keys";
+import { epicMutationKeys } from "@/lib/query-keys";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -163,10 +161,9 @@ const landingMocks = vi.hoisted(() => ({
       }),
     },
   },
-  /** What a host that serves both record lists to the end negotiates. */
+  /** What a host that serves the chat list to the end negotiates. */
   modernConnection: {
     "epic.listChatRecords": { major: 1, minor: 7 },
-    "epic.listTuiAgents": { major: 1, minor: 3 },
   } as Readonly<Record<string, { major: number; minor: number }>>,
   /** What a host's connection negotiated, where a test says it differs. */
   connections: new Map<
@@ -187,7 +184,7 @@ const landingMocks = vi.hoisted(() => ({
     if (method === "epic.batchDelete") {
       return landingMocks.deleteRequest(hostId, payload);
     }
-    if (method === "epic.listChatRecords" || method === "epic.listTuiAgents") {
+    if (method === "epic.listChatRecords") {
       return landingMocks.readRequest(hostId, method, payload);
     }
     return Promise.reject(new Error(`unexpected ${method}`));
@@ -205,7 +202,6 @@ const landingMocks = vi.hoisted(() => ({
   /** The rollback's `epic.batchDelete`, by the host id its requester was made for. */
   deleteRequest:
     vi.fn<(hostId: string, payload: unknown) => Promise<unknown>>(),
-  createTerminalAgent: vi.fn<(input: unknown) => Promise<void>>(),
   navigate: vi.fn<(options: CapturedNavigation) => void>(),
   getActiveHostId: vi.fn<() => string | null>(() => "host-landing"),
   getRequestContextUserId: vi.fn<() => string | null>(() => "user-landing"),
@@ -284,13 +280,6 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
     },
   };
 });
-
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgentForClient: () => ({
-    create: landingMocks.createTerminalAgent,
-    isPending: false,
-  }),
-}));
 
 /** Narrowed on the members a landing create reads rather than cast. */
 function isStubHostClient(
@@ -460,14 +449,15 @@ function createdEpicId(): string {
   return id;
 }
 
-/** The `snapshot` arm `epic.listChatRecords` / `epic.listTuiAgents` answer. */
+/** The `snapshot` arm `epic.listChatRecords` answers. */
 function heldRows(method: string, rows: ReadonlyArray<object>): unknown {
-  return method === "epic.listChatRecords"
-    ? { kind: "snapshot", listStamp: null, chats: rows }
-    : { kind: "snapshot", listStamp: null, tuiAgents: rows };
+  if (method !== "epic.listChatRecords") {
+    throw new Error(`unexpected read ${method}`);
+  }
+  return { kind: "snapshot", listStamp: null, chats: rows };
 }
 
-const READ_METHODS = ["epic.listChatRecords", "epic.listTuiAgents"] as const;
+const READ_METHODS = ["epic.listChatRecords"] as const;
 
 /** The share gate's refusals that mean the task is still being set up. */
 const PROMOTION_PENDING_CODES = [
@@ -547,7 +537,6 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     useStoppedSandboxSendReceiptStore.setState({ receipts: {}, strips: {} });
     landingMocks.request.mockReset();
     landingMocks.recordMutations.length = 0;
-    landingMocks.createTerminalAgent.mockReset();
     landingMocks.navigate.mockReset();
     landingMocks.getRequestContextUserId.mockReset();
     landingMocks.getRequestContextUserId.mockReturnValue("user-landing");
@@ -565,7 +554,6 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       }),
     );
     landingMocks.request.mockResolvedValue({ roomInfo: null });
-    landingMocks.createTerminalAgent.mockResolvedValue(undefined);
     landingMocks.getActiveHostId.mockReset();
     landingMocks.getActiveHostId.mockReturnValue(TEST_HOST_ID);
     landingMocks.getLocalHostId.mockReset();
@@ -834,7 +822,6 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       selection: null,
       lastTouchedAt: 1,
       settings: null,
-      composerMode: "chat",
       workspace: emptyLandingDraftWorkspaceSnapshot(),
       closed: false,
       returnedSandbox: null,
@@ -1183,7 +1170,6 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       selection: null,
       lastTouchedAt: Date.now(),
       settings: PICKED_SETTINGS,
-      composerMode: "chat",
       workspace: emptyLandingDraftWorkspaceSnapshot(),
       closed: false,
       returnedSandbox: null,
@@ -1417,34 +1403,22 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     expect(landingMocks.deleteRequest).toHaveBeenCalledWith(PLACEMENT_HOST_ID, {
       ids: [epicId],
     });
-    // The two reads that decided the delete went to the placement host too.
+    // The chat-list read that decided the delete went to the placement host.
+    // That read carries no version floor.
     expect(
       landingMocks.readRequest.mock.calls.map(([hostId, method, payload]) => [
         hostId,
         method,
         payload,
       ]),
-    ).toEqual(
-      expect.arrayContaining(
-        READ_METHODS.map((method) => [
-          PLACEMENT_HOST_ID,
-          method,
-          { epicId, hasDocReplica: false, knownRevision: null },
-        ]),
-      ),
-    );
-    // Only the terminal-agent list carries a version floor, and it reached the
-    // placement host's connection; the chat list carries none.
-    expect(landingMocks.floors).toEqual([
-      {
-        hostId: PLACEMENT_HOST_ID,
-        method: "epic.listTuiAgents",
-        requirement: {
-          method: "epic.listTuiAgents",
-          version: { major: 1, minor: 1 },
-        },
-      },
+    ).toEqual([
+      [
+        PLACEMENT_HOST_ID,
+        "epic.listChatRecords",
+        { epicId, hasDocReplica: false, knownRevision: null },
+      ],
     ]);
+    expect(landingMocks.floors).toEqual([]);
     // The app-wide host (TEST_HOST_ID) is a different machine: it was asked
     // for nothing, a delete or a read included.
     expect(
@@ -1525,7 +1499,6 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       closed: false,
       returnedSandbox: { target: TEAM_TARGET },
     });
-    expect(landingMocks.createTerminalAgent).not.toHaveBeenCalled();
     expect(landingMocks.request.mock.calls.map(([method]) => method)).toEqual([
       "epic.create",
       "epic.attachEnvironment",
@@ -1575,7 +1548,6 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
 
   it.each([
     ["a chat", "epic.listChatRecords", { chatId: "chat-started" }],
-    ["a terminal agent", "epic.listTuiAgents", { tuiAgentId: "tui-started" }],
   ] as const)(
     "a Send refused while the task is still being set up keeps a task with an agent in it, and the message comes back unsent (%s)",
     async (_label, readMethod, row) => {
@@ -1634,7 +1606,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     };
   }
 
-  /** Both of the rollback's reads, held until `release` answers them empty. */
+  /** The rollback's chat-list read, held until `release` answers it empty. */
   function holdReads(): { readonly release: () => Promise<void> } {
     const reads = new Map<string, Deferred<unknown>>();
     landingMocks.readRequest.mockImplementation((_hostId, method) => {
@@ -1672,8 +1644,6 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
 
   const AGENT_CREATE_KEYS = [
     ["a chat", epicMutationKeys.createChat()],
-    ["a terminal agent", epicMutationKeys.createTuiAgent()],
-    ["a terminal agent's launch", agentMutationKeys.startTerminalSession()],
   ] as const;
 
   it.each(AGENT_CREATE_KEYS)(
@@ -1742,84 +1712,6 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       queryClient.clear();
     },
   );
-
-  it("a Send refused while the task is still being set up keeps an empty task while the terminal-agent create hook has its request out", async () => {
-    vi.mocked(toast.error).mockClear();
-    const { epicId, refuseAttach, queryClient } =
-      await startSendWithHeldAttach();
-    const created = deferred<unknown>();
-    const sendRequest = landingMocks.request.getMockImplementation();
-    landingMocks.request.mockImplementation((method, payload) =>
-      method === "epic.createTuiAgent"
-        ? created.promise
-        : (sendRequest?.(method, payload) ?? Promise.resolve(null)),
-    );
-    const { result } = renderHook(
-      () => useEpicCreateTuiAgentForClient(useHostClient()),
-      { wrapper: queryClientWrapper(queryClient) },
-    );
-    act(() => {
-      result.current.mutate({
-        epicId,
-        parentId: null,
-        title: "",
-        harnessId: "claude",
-        harnessSessionId: null,
-        terminalAgentArgs: null,
-        terminalShellCommand: null,
-        terminalShellArgs: null,
-        hostId: TEST_HOST_ID,
-        workspaceFolders: [],
-        workspaceMode: undefined,
-        model: null,
-        reasoningEffort: null,
-        agentMode: "regular",
-        tuiAgentId: "tui-in-flight",
-        profileId: null,
-        forkSourceHarnessSessionId: null,
-      });
-    });
-    await waitFor(() => {
-      expect(
-        landingMocks.request.mock.calls.some(
-          ([method]) => method === "epic.createTuiAgent",
-        ),
-      ).toBe(true);
-    });
-    const reads = holdReads();
-    await refuseAttach(attachBusy());
-    await bothReadsSent();
-    await reads.release();
-    await waitFor(() => {
-      expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
-    });
-
-    expect(
-      landingMocks.request.mock.calls.filter(
-        ([method]) => method === "epic.batchDelete",
-      ),
-    ).toEqual([]);
-    expectTaskKept(queryClient, epicId);
-    // The message is back; the held create is the one request beyond the Send's.
-    expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-    expect(useLandingDraftStore.getState().drafts[0]).toMatchObject({
-      content: MESSAGE_CONTENT,
-      closed: false,
-      returnedSandbox: { target: TEAM_TARGET },
-    });
-    expect(landingMocks.request.mock.calls.map(([method]) => method)).toEqual([
-      "epic.create",
-      "epic.attachEnvironment",
-      "epic.createTuiAgent",
-    ]);
-    await act(async () => {
-      created.resolve({ tuiAgentId: "tui-in-flight" });
-      await waitFor(() => {
-        expect(result.current.isPending).toBe(false);
-      });
-    });
-    queryClient.clear();
-  });
 
   it("a Send refused while the task is still being set up still deletes an empty task when an agent create settled before the reads were sent", async () => {
     const { epicId, refuseAttach, queryClient } =
@@ -2240,183 +2132,6 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       );
     },
   );
-
-  /**
-   * The rollback of a refused Send has ended: the gate told the person the
-   * task stays, or, with no gate, the delete went out. Waiting on either
-   * lets a delete be asserted before the toasts it would shadow.
-   */
-  async function rollbackEnded(queryClient: QueryClient): Promise<void> {
-    await waitFor(() => {
-      expect(
-        toastLog.length >= 2 ||
-          landingMocks.deleteRequest.mock.calls.length > 0,
-      ).toBe(true);
-    });
-    await refusalSettled(queryClient);
-  }
-
-  /** What a refused Send on a host that cannot prove its lists complete leaves. */
-  async function expectTaskKeptUnread(
-    queryClient: QueryClient,
-    epicId: string,
-  ): Promise<void> {
-    await rollbackEnded(queryClient);
-    expect(landingMocks.deleteRequest).not.toHaveBeenCalled();
-    // The read below the floor never reached the host: only the other list did.
-    expect(
-      landingMocks.readRequest.mock.calls.map(([, method]) => method),
-    ).not.toContain("epic.listTuiAgents");
-    expect(toastLog.map(({ message }) => message)).toEqual([
-      SETTING_UP_LINE,
-      "This Send may have left an empty task. Delete it from your tasks if you don't need it.",
-    ]);
-    expect(toastLog.map(({ via }) => via)).toEqual(["error", "error"]);
-    expect(wasEpicCreatedThisSession(epicId)).toBe(true);
-    expect(Object.values(useEpicCanvasStore.getState().tabsById)).toHaveLength(
-      1,
-    );
-    expectMessageBackUnsent();
-    queryClient.clear();
-  }
-
-  it.each([
-    [
-      "negotiated epic.listTuiAgents@1.0, which withholds agents only the doc holds",
-      (): void => undefined,
-      {
-        "epic.listChatRecords": { major: 1, minor: 7 },
-        "epic.listTuiAgents": { major: 1, minor: 0 },
-      },
-    ],
-    [
-      "does not advertise epic.listTuiAgents",
-      (): void => undefined,
-      { "epic.listChatRecords": { major: 1, minor: 7 } },
-    ],
-    [
-      "negotiated epic.listTuiAgents@1.0 though the cached manifest still says @1.3 (the host was replaced mid-Send)",
-      (): void =>
-        recordNegotiatedHostManifest(TEST_HOST_ID, {
-          "epic.listChatRecords": { major: 1, minor: 7 },
-          "epic.listTuiAgents": { major: 1, minor: 3 },
-        }),
-      {
-        "epic.listChatRecords": { major: 1, minor: 7 },
-        "epic.listTuiAgents": { major: 1, minor: 0 },
-      },
-    ],
-  ] as const)(
-    "a Send refused while the task is still being set up keeps its task, and says so, when the placement connection %s",
-    async (_label, seedCachedManifest, negotiated) => {
-      seedCachedManifest();
-      landingMocks.connections.set(TEST_HOST_ID, negotiated);
-      const { epicId, refuseAttach, queryClient } =
-        await startSendWithHeldAttach();
-      await refuseAttach(attachBusy());
-
-      await expectTaskKeptUnread(queryClient, epicId);
-    },
-  );
-
-  it("judges the rollback by the placement host's connection, not by the host the attachment went to", async () => {
-    // The placement is a team's sandbox, so the attachment goes to the
-    // person's own app-wide host instead; only the placement holds the task.
-    installHostDirectoryRows([
-      sandboxHostEntry(PLACEMENT_HOST_ID, { id: "team-9", name: "Acme" }),
-    ]);
-    landingMocks.connections.set(PLACEMENT_HOST_ID, {
-      "epic.listChatRecords": { major: 1, minor: 7 },
-      "epic.listTuiAgents": { major: 1, minor: 0 },
-    });
-    landingMocks.connections.set(TEST_HOST_ID, landingMocks.modernConnection);
-    useStagedSandboxStore.getState().stage(SURFACE, TEAM_TARGET);
-    const attach = deferred<unknown>();
-    const placementRequest =
-      vi.fn<(method: string, payload: unknown) => Promise<unknown>>();
-    placementRequest.mockImplementation((method: string) =>
-      Promise.resolve(method === "epic.create" ? { roomInfo: null } : {}),
-    );
-    landingMocks.request.mockImplementation((method: string) =>
-      method === "epic.attachEnvironment"
-        ? attach.promise
-        : Promise.reject(new Error(`unexpected ${method} on the attach host`)),
-    );
-    const placementClient = {
-      request: placementRequest,
-      requestWithSignalRequiringHostMethodVersion: (
-        method: string,
-        payload: unknown,
-      ): Promise<unknown> => placementRequest(method, payload),
-      requestWithOptions: (
-        method: string,
-        payload: unknown,
-      ): Promise<unknown> => placementRequest(method, payload),
-      getActiveHostId: () => PLACEMENT_HOST_ID,
-      getActiveHost: () =>
-        sandboxHostEntry(PLACEMENT_HOST_ID, { id: "team-9", name: "Acme" }),
-      getRequestContextUserId: landingMocks.getRequestContextUserId,
-    };
-    if (!isStubHostClient(placementClient)) {
-      throw new Error("The placement stub is not a host client.");
-    }
-    const queryClient = newQueryClient();
-    const { result } = renderHook(
-      () =>
-        useLandingComposerActions({
-          resolvedHostId: PLACEMENT_HOST_ID,
-          client: placementClient,
-          hostLabel: "Placement",
-          isPinned: true,
-          namedHostDead: false,
-        }),
-      { wrapper: queryClientWrapper(queryClient) },
-    );
-    act(() => {
-      result.current.startTaskOnStagedSandbox({
-        draftId: null,
-        owner: null,
-        sandboxTeamId: "team-9",
-        text: SUBMITTED_PROMPT,
-        hand,
-      });
-    });
-    // The attachment is sent on the app-wide host, the create on the placement.
-    await waitFor(() => {
-      expect(landingMocks.request.mock.calls.map(([method]) => method)).toEqual(
-        ["epic.attachEnvironment"],
-      );
-    });
-    const createCall = placementRequest.mock.calls.find(
-      ([method]) => method === "epic.create",
-    );
-    const epicId = epicIdFromCreatePayload(createCall?.[1]);
-    if (epicId === null) throw new Error("epic.create was never sent");
-
-    await act(async () => {
-      attach.reject(attachBusy());
-      await attach.promise.catch(() => undefined);
-    });
-
-    await rollbackEnded(queryClient);
-    // The floor reached the placement's connection, not the app-wide host's
-    // modern one, and nothing was deleted anywhere.
-    expect(landingMocks.deleteRequest).not.toHaveBeenCalled();
-    expect(landingMocks.floors.map(({ hostId }) => hostId)).toEqual([
-      PLACEMENT_HOST_ID,
-    ]);
-    expect(
-      landingMocks.readRequest.mock.calls.filter(
-        ([hostId]) => hostId === TEST_HOST_ID,
-      ),
-    ).toEqual([]);
-    expect(toastLog.map(({ message }) => message)).toEqual([
-      SETTING_UP_LINE,
-      "This Send may have left an empty task. Delete it from your tasks if you don't need it.",
-    ]);
-    expect(wasEpicCreatedThisSession(epicId)).toBe(true);
-    queryClient.clear();
-  });
 
   it.each(READ_METHODS)(
     "a refused Send keeps the task, tells the person, and gives the message back when the host rejects %s as unsupported although its connection met the floor",

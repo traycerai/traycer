@@ -102,7 +102,7 @@ export function useLatestConversationWorkspaceSeed(
 }
 
 export function latestCreatedConversationOwner(
-  projection: Pick<OpenEpicState, "chats" | "tuiAgents"> | null,
+  projection: Pick<OpenEpicState, "chats"> | null,
 ): ConversationWorkspaceOwner | null {
   if (projection === null) return null;
   const chatOwners = projection.chats.allIds.map((id) => {
@@ -114,26 +114,13 @@ export function latestCreatedConversationOwner(
       hostId: chat.hostId,
     };
   });
-  const terminalAgentOwners = projection.tuiAgents.allIds.map((id) => {
-    const agent = projection.tuiAgents.byId[id];
-    return {
-      id: agent.id,
-      ownerKind: "terminal-agent" as const,
-      createdAt: agent.createdAt,
-      hostId: agent.hostId,
-    };
-  });
-  return [
-    ...chatOwners,
-    ...terminalAgentOwners,
-  ].reduce<ConversationWorkspaceOwner | null>((latest, owner) => {
-    if (latest === null) return owner;
-    if (owner.createdAt > latest.createdAt) return owner;
-    if (owner.createdAt < latest.createdAt) return latest;
-    return ownerKey(owner) > ownerKey(latest) ? owner : latest;
-  }, null);
-}
-
-function ownerKey(owner: ConversationWorkspaceOwner): string {
-  return `${owner.ownerKind}:${owner.id}`;
+  return chatOwners.reduce<ConversationWorkspaceOwner | null>(
+    (latest, owner) => {
+      if (latest === null) return owner;
+      if (owner.createdAt > latest.createdAt) return owner;
+      if (owner.createdAt < latest.createdAt) return latest;
+      return owner.id > latest.id ? owner : latest;
+    },
+    null,
+  );
 }

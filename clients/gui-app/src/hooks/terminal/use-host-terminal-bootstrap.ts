@@ -131,7 +131,6 @@ export function useHostTerminalBootstrap(args: {
     cols: openingGrid.cols,
     rows: openingGrid.rows,
     reattachMode: projectionRunning ? "live" : "fresh",
-    kind: "terminal",
     enabled:
       args.canMutate && gridReady && (projectionRunning || ensuredRunning),
     viewer: "presentation",

@@ -1,28 +1,16 @@
 /**
  * `applyTouches` - the third write path `record-table.ts`'s module doc names:
- * what an `unchanged` `epic.listChatRecords@1.3` / `epic.listTuiAgents@1.3`
- * answer delivers instead of rows, and how it interacts with the shared
- * fence/revision-guard/retraction machinery both planes already have.
+ * what an `unchanged` `epic.listChatRecords` answer delivers instead of rows,
+ * and how it interacts with the shared fence, revision guard, and retraction
+ * machinery.
  *
- * Driven against `createChatRecordTable` / `createTuiAgentRecordTable`
- * DIRECTLY - no store, no React - because the reconciliation this pins lives
- * entirely in the table layer, and a store harness would only add ways for a
- * broken guard to pass for the wrong reason.
+ * Driven against `createChatRecordTable` directly - no store, no React -
+ * because the reconciliation this pins lives entirely in the table layer.
  */
-import { describe, expect, expectTypeOf, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
-import type {
-  AgentSessionLastExit,
-  AgentSessionState,
-} from "@traycer/protocol/host/agent-session-state";
-import type {
-  TuiAgentRecordSummaryV11,
-  TuiAgentRecordSummaryV12,
-  TuiAgentRecordSummaryV13,
-} from "@traycer/protocol/host/epic/tui-agent-records";
 import { createChatRecordTable } from "../runtime/chat-record-table";
-import { createTuiAgentRecordTable } from "../runtime/tui-agent-record-table";
 
 const EPIC_ID = "epic-recency";
 const OWNER_A = "user-a";
@@ -62,69 +50,11 @@ function freshChatTable() {
   });
 }
 
-/**
- * The `@1.1` fields a case wants to vary, PLUS the `@1.3` session facet.
- *
- * The facet is spelled out here rather than left to `Partial<…V11>` because
- * the `@1.1` row has no field for it: passing `sessionState` through that type
- * is an excess property, and this fixture used to overwrite it with `null` one
- * line later - so a case that asked for a sleeping agent silently got an
- * unknown one, and only a type-check could say so.
- */
-type TuiRowOverrides = Partial<
-  TuiAgentRecordSummaryV11 & {
-    readonly sessionState: AgentSessionState | null;
-    readonly lastExit: AgentSessionLastExit | null;
-  }
->;
-
-/** Mirrors `tui-agent-record-key-collision.test.ts`'s `row()` fixture. */
-function tuiRow(
-  overrides: TuiRowOverrides,
-): Extract<TuiAgentRecordSummaryV13, { origin: "registry" | "doc" }> {
-  const base: TuiAgentRecordSummaryV11 = {
-    tuiAgentId: "tui-1",
-    ownerUserId: OWNER_A,
-    hostId: "host-A",
-    harnessId: "claude",
-    harnessSessionId: null,
-    parentId: null,
-    title: "An agent",
-    isTitleEditedByUser: false,
-    createdAt: 1,
-    updatedAt: 2,
-    archived: false,
-    archivedAt: null,
-    workspaceFolders: [],
-    workspaceMode: null,
-    model: null,
-    reasoningEffort: null,
-    agentMode: "regular",
-    profileId: null,
-    terminalAgentArgs: null,
-    terminalShellCommand: null,
-    terminalShellArgs: null,
-    revision: 1,
-    docResident: false,
-    ...overrides,
-  };
-  // `@1.3`'s session facet, which the `@1.1` base this is built from has no
-  // field for. An override wins; `null` - "this host cannot say" - is the
-  // default, and is what every case that is not about the facet wants.
-  const wire = {
-    ...base,
-    sessionState: overrides.sessionState ?? null,
-    lastExit: overrides.lastExit ?? null,
-  };
-  return base.docResident
-    ? { ...wire, origin: "doc" as const }
-    : { ...wire, origin: "registry" as const };
-}
-
-function freshTuiTable(getCurrentUserId: () => string | null) {
-  return createTuiAgentRecordTable({
+function chatTableForViewer(getCurrentUserId: () => string | null) {
+  return createChatRecordTable({
     getCurrentUserId,
     onBeforePublish: () => undefined,
+    now: () => 0,
   });
 }
 
@@ -216,21 +146,23 @@ describe("applyTouches - a patch naming no held row is dropped (T3)", () => {
 
 describe("applyTouches - owner-qualified identity (T4)", () => {
   it("moves only the named owner's row when two owners hold the same bare id", () => {
-    const SHARED_ID = "tui-shared";
+    const SHARED_ID = "chat-shared";
     let viewer: string | null = OWNER_A;
-    const table = freshTuiTable(() => viewer);
+    const table = chatTableForViewer(() => viewer);
 
     table.applyRecords(
       [
-        tuiRow({
+        chatRow({
           ownerUserId: OWNER_A,
-          tuiAgentId: SHARED_ID,
+          chatId: SHARED_ID,
+          origin: "foreign",
           revision: 5,
           updatedAt: 10,
         }),
-        tuiRow({
+        chatRow({
           ownerUserId: OWNER_B,
-          tuiAgentId: SHARED_ID,
+          chatId: SHARED_ID,
+          origin: "foreign",
           revision: 5,
           updatedAt: 10,
         }),
@@ -245,15 +177,13 @@ describe("applyTouches - owner-qualified identity (T4)", () => {
 
     viewer = OWNER_B;
     expect(
-      table.republishForCurrentUser()?.tuiAgentRecords.byId[SHARED_ID]
-        ?.updatedAt,
+      table.republishForCurrentUser()?.chatRecords.byId[SHARED_ID]?.updatedAt,
     ).toBe(77);
 
     // OWNER_A's retained row must be untouched by a patch that never named it.
     viewer = OWNER_A;
     expect(
-      table.republishForCurrentUser()?.tuiAgentRecords.byId[SHARED_ID]
-        ?.updatedAt,
+      table.republishForCurrentUser()?.chatRecords.byId[SHARED_ID]?.updatedAt,
     ).toBe(10);
   });
 });
@@ -306,48 +236,5 @@ describe("applyTouches does not advance the snapshot fence (T6)", () => {
 
     expect(table.current().byId.c1.updatedAt).toBe(50);
     expect(table.current().allIds).toContain("c1");
-  });
-});
-
-describe("applyTouches - the session facet survives a recency patch (T7)", () => {
-  it("keeps sessionState through a patch", () => {
-    const table = freshTuiTable(() => null);
-    table.applyRecords(
-      [
-        tuiRow({
-          tuiAgentId: "tui-1",
-          revision: 1,
-          updatedAt: 10,
-          sessionState: "sleeping",
-        }),
-      ],
-      null,
-    );
-
-    // A recency patch is a registry quiet write and states nothing about the
-    // facet - `withPatch` on the tui plane deliberately leaves it untouched.
-    const afterPatch = table.applyTouches([
-      { id: "tui-1", ownerUserId: OWNER_A, updatedAt: 99, revision: 2 },
-    ]);
-    expect(afterPatch).not.toBeNull();
-    expect(table.current().byId["tui-1"]?.updatedAt).toBe(99);
-    expect(table.current().byId["tui-1"]?.sessionState).toBe("sleeping");
-  });
-
-  it("types applyRecords' rows as the @1.3 shape, refusing a @1.2-shaped (facet-less) row", () => {
-    // The runtime half above cannot observe the facet's SURVIVAL (no seam
-    // exists until `TuiAgentProjection` is widened), but the claim that
-    // the table's rows CARRY the facet at all is a fact about
-    // `applyRecords`' parameter type, and that is compile-time checkable: if
-    // this ever gets typed back down to the `@1.2` row, a `@1.2` array (no
-    // `sessionState` / `lastExit`) would newly satisfy it and nothing today
-    // would catch that regression. This assertion is enforced by `tsc`
-    // (`bun run compile`), not by the vitest runtime - there is no
-    // `test.typecheck` project configured here, so this line is a no-op when
-    // merely run, and only reddens under a type-check.
-    const table = freshTuiTable(() => null);
-    expectTypeOf<readonly TuiAgentRecordSummaryV12[]>().not.toExtend<
-      Parameters<typeof table.applyRecords>[0]
-    >();
   });
 });

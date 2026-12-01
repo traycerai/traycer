@@ -218,8 +218,6 @@ vi.mock("@/components/home/composer/composer-body", async () => {
               maxModeContext={{ kind: "none" }}
               withServiceTier={false}
               withReasoning
-              tuiOnly={false}
-              lockedHarnessId={null}
               disabled={false}
               registerActivation={false}
               createProfileHostId={null}
@@ -269,7 +267,6 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
   useLandingComposerActions: () => ({
     resolveOwnerForCreate: (owner: LandingOwnerTeam | null) => owner,
     submit: host.submit,
-    selectTerminalAgent: vi.fn(),
     startTaskOnStagedSandbox: host.startTask,
     placementAdmitsTask: () => true,
     isPending: false,

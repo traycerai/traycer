@@ -502,8 +502,7 @@ function chunkEpicIds(
  * Drop epics that must never be force-closed by existence reconciliation. An
  * epic is protected when ANY of these hold:
  *  - it was created from the start page this session (synchronous marker set at
- *    create time - the deterministic guard both the GUI-chat and terminal-agent
- *    landing flows share);
+ *    create time);
  *  - it has a live open-epic session in the registry (`peek` reads without
  *    disturbing MRU ordering);
  *  - it has an active (non-failed) initial-chat handoff (the GUI-chat flow);

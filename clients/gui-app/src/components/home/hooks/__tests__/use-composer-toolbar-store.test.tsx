@@ -244,11 +244,10 @@ const DEFAULT_TEST_HOST_CLIENT = buildTestHostClient("default-host");
 // under, once `catalog.hostId` became a required per-host memory key.
 const TEST_HOST_ID = "host-a";
 
-function catalogScope(tuiOnly: boolean): ComposerToolbarCatalogScope {
+function catalogScope(): ComposerToolbarCatalogScope {
   return {
     hostClient: DEFAULT_TEST_HOST_CLIENT,
     hostId: TEST_HOST_ID,
-    tuiOnly,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
     stagedSurfaceKey: null,
@@ -360,12 +359,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     };
 
     const newComposer = renderHook(() =>
-      useComposerToolbarStore(
-        null,
-        { kind: "none" },
-        null,
-        catalogScope(false),
-      ),
+      useComposerToolbarStore(null, { kind: "none" }, null, catalogScope()),
     );
     await waitFor(() =>
       expect(newComposer.result.current.getState().selection.modelSlug).toBe(
@@ -382,7 +376,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
           settings: runSettings("opencode", "hidden-model"),
         },
         null,
-        catalogScope(false),
+        catalogScope(),
       ),
     );
     await waitFor(() =>
@@ -423,7 +417,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         null,
         { kind: "none" },
         onSettingsChange,
-        catalogScope(false),
+        catalogScope(),
       ),
     );
 
@@ -492,7 +486,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         null,
         { kind: "none" },
         onSettingsChange,
-        catalogScope(false),
+        catalogScope(),
       ),
     );
 
@@ -572,12 +566,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     });
 
     const { result } = renderHook(() =>
-      useComposerToolbarStore(
-        null,
-        { kind: "none" },
-        null,
-        catalogScope(false),
-      ),
+      useComposerToolbarStore(null, { kind: "none" }, null, catalogScope()),
     );
     await waitFor(() =>
       expect(result.current.getState().selection.modelSlug).toBe(
@@ -621,7 +610,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
           settings: runSettings("claude", "claude-model"),
         },
         null,
-        catalogScope(false),
+        catalogScope(),
       ),
     );
     await waitFor(() =>
@@ -654,12 +643,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     };
 
     const { result } = renderHook(() =>
-      useComposerToolbarStore(
-        null,
-        { kind: "none" },
-        null,
-        catalogScope(false),
-      ),
+      useComposerToolbarStore(null, { kind: "none" }, null, catalogScope()),
     );
 
     await waitFor(() =>
@@ -697,7 +681,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
           null,
         ),
         null,
-        catalogScope(false),
+        catalogScope(),
       ),
     );
 
@@ -733,7 +717,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
           null,
         ),
         null,
-        catalogScope(false),
+        catalogScope(),
       ),
     );
 
@@ -755,12 +739,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     };
 
     const { result } = renderHook(() =>
-      useComposerToolbarStore(
-        null,
-        { kind: "none" },
-        null,
-        catalogScope(false),
-      ),
+      useComposerToolbarStore(null, { kind: "none" }, null, catalogScope()),
     );
 
     // Give the catalog-sync effect a chance to (not) reroute.
@@ -777,125 +756,11 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     harnessesData.value = undefined;
 
     const { result } = renderHook(() =>
-      useComposerToolbarStore(
-        null,
-        { kind: "none" },
-        null,
-        catalogScope(false),
-      ),
+      useComposerToolbarStore(null, { kind: "none" }, null, catalogScope()),
     );
 
     await Promise.resolve();
     expect(result.current.getState().selection.harnessId).toBe("opencode");
-  });
-
-  it("reroutes a GUI-only selection off the terminal surface", async () => {
-    // `traycer` is selectable in chat but can't back a terminal agent. On the
-    // terminal surface (`tuiOnly`) it must reroute to the first available
-    // TUI-capable harness in provider order instead of being carried forward
-    // un-launchable.
-    seedDefault("traycer");
-    harnessesData.value = {
-      harnesses: [
-        { id: "traycer", available: true, modes: ["gui"] },
-        { id: "claude", available: true, modes: ["gui", "tui"] },
-        { id: "codex", available: true, modes: ["gui", "tui"] },
-      ],
-    };
-
-    const { result } = renderHook(() =>
-      useComposerToolbarStore(null, { kind: "none" }, null, catalogScope(true)),
-    );
-
-    await waitFor(() =>
-      expect(result.current.getState().selection.harnessId).toBe("codex"),
-    );
-    // Raw sticky value is untouched, so switching back to chat re-presents it.
-    expect(result.current.getState().values.selection.harnessId).toBe(
-      "traycer",
-    );
-  });
-
-  it("keeps a TUI-capable selection on the terminal surface", async () => {
-    seedDefault("claude");
-    harnessesData.value = {
-      harnesses: [
-        { id: "codex", available: true, modes: ["gui", "tui"] },
-        { id: "claude", available: true, modes: ["gui", "tui"] },
-      ],
-    };
-
-    const { result } = renderHook(() =>
-      useComposerToolbarStore(null, { kind: "none" }, null, catalogScope(true)),
-    );
-
-    await Promise.resolve();
-    expect(result.current.getState().selection).toEqual({
-      harnessId: "claude",
-      modelSlug: "saved-model",
-      profileId: null,
-    });
-  });
-
-  it("never persists the rerouted harness when editing on the terminal surface", async () => {
-    // GUI-only `traycer` is rerouted to `codex` on the terminal surface. The
-    // reroute is display/launch-only: an edit there must NOT emit (and thus
-    // persist) `codex`, or switching back to chat would lose the sticky
-    // `traycer`. The edit is held until the derived harness matches the raw one.
-    seedDefault("traycer");
-    harnessesData.value = {
-      harnesses: [
-        { id: "traycer", available: true, modes: ["gui"] },
-        { id: "codex", available: true, modes: ["gui", "tui"] },
-      ],
-    };
-    modelsData.value = {
-      models: [
-        {
-          harnessId: "codex",
-          slug: "codex-default",
-          label: "Codex Default",
-          description: null,
-          isDefault: true,
-          contextWindow: null,
-          maxOutputTokens: null,
-          defaultReasoningEffort: null,
-          supportedReasoningEfforts: [
-            { id: "high", label: "High", description: null },
-          ],
-          defaultServiceTier: null,
-          supportedServiceTiers: [],
-          metadata: {},
-        },
-      ],
-    };
-    const onSettingsChange = vi.fn();
-    const { result } = renderHook(() =>
-      useComposerToolbarStore(
-        null,
-        { kind: "none" },
-        onSettingsChange,
-        catalogScope(true),
-      ),
-    );
-
-    // Reroute settles on a TUI-capable harness with a concrete model slug, so a
-    // later emit can only be blocked by the reroute guard (not an empty slug).
-    await waitFor(() => {
-      const selection = result.current.getState().selection;
-      expect(selection.harnessId).toBe("codex");
-      expect(selection.modelSlug).toBe("codex-default");
-    });
-
-    act(() => {
-      result.current.getState().setReasoning("high");
-    });
-
-    expect(onSettingsChange).not.toHaveBeenCalled();
-    // The raw sticky harness is untouched, so flipping back to chat re-presents it.
-    expect(result.current.getState().values.selection.harnessId).toBe(
-      "traycer",
-    );
   });
 
   it("notifies settings changes from action setters, never from catalog sync", () => {
@@ -906,7 +771,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         null,
         { kind: "none" },
         onSettingsChange,
-        catalogScope(false),
+        catalogScope(),
       ),
     );
 
@@ -932,7 +797,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         null,
         { kind: "none" },
         onSettingsChange,
-        catalogScope(false),
+        catalogScope(),
       ),
     );
 
@@ -1002,12 +867,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     };
 
     const { result } = renderHook(() =>
-      useComposerToolbarStore(
-        null,
-        { kind: "none" },
-        null,
-        catalogScope(false),
-      ),
+      useComposerToolbarStore(null, { kind: "none" }, null, catalogScope()),
     );
 
     await waitFor(() =>
@@ -1035,12 +895,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     };
 
     const { result, rerender } = renderHook(() =>
-      useComposerToolbarStore(
-        null,
-        { kind: "none" },
-        null,
-        catalogScope(false),
-      ),
+      useComposerToolbarStore(null, { kind: "none" }, null, catalogScope()),
     );
 
     // No handshake recorded for TEST_HOST_ID yet - the safe direction demotes.
@@ -1096,7 +951,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         null,
         { kind: "none" },
         onSettingsChange,
-        catalogScope(false),
+        catalogScope(),
       ),
     );
 
@@ -1149,7 +1004,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         null,
         { kind: "none" },
         onSettingsChange,
-        catalogScope(false),
+        catalogScope(),
       ),
     );
 
@@ -1200,7 +1055,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         null,
         { kind: "none" },
         onSettingsChange,
-        catalogScope(false),
+        catalogScope(),
       ),
     );
 
@@ -1256,7 +1111,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         "landing",
         { kind: "none" },
         onSettingsChange,
-        catalogScope(false),
+        catalogScope(),
       ),
     );
 
@@ -1350,7 +1205,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         "landing",
         { kind: "none" },
         onSettingsChange,
-        catalogScope(false),
+        catalogScope(),
       ),
     );
 
@@ -1433,7 +1288,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
           "landing",
           { kind: "none" },
           onSettingsChange,
-          catalogScope(false),
+          catalogScope(),
         ),
       );
 
@@ -1507,7 +1362,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         null,
         { kind: "none" },
         onSettingsChange,
-        catalogScope(false),
+        catalogScope(),
       ),
     );
 
@@ -1537,12 +1392,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     seedDefault("codex");
     const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
     const { result } = renderHook(() =>
-      useComposerToolbarStore(
-        null,
-        { kind: "none" },
-        null,
-        catalogScope(false),
-      ),
+      useComposerToolbarStore(null, { kind: "none" }, null, catalogScope()),
     );
     // The mount path (catalog sync / seed) never tracks; start from a clean count.
     trackSpy.mockClear();
@@ -1629,7 +1479,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         null,
         { kind: "none" },
         onSettingsChange,
-        catalogScope(false),
+        catalogScope(),
       ),
     );
 
@@ -1709,7 +1559,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         null,
         { kind: "none" },
         onSettingsChange,
-        catalogScope(false),
+        catalogScope(),
       ),
     );
 
@@ -1787,7 +1637,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         null,
         { kind: "none" },
         onSettingsChange,
-        catalogScope(false),
+        catalogScope(),
       ),
     );
 
@@ -1866,7 +1716,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         null,
         { kind: "none" },
         onSettingsChange,
-        catalogScope(false),
+        catalogScope(),
       ),
     );
 
@@ -1938,7 +1788,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         null,
         { kind: "none" },
         onSettingsChange,
-        catalogScope(false),
+        catalogScope(),
       ),
     );
 
@@ -1990,12 +1840,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     };
     modelsData.value = undefined;
     const { result, rerender } = renderHook(() =>
-      useComposerToolbarStore(
-        null,
-        { kind: "none" },
-        null,
-        catalogScope(false),
-      ),
+      useComposerToolbarStore(null, { kind: "none" }, null, catalogScope()),
     );
 
     await waitFor(() =>
@@ -2040,7 +1885,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         null,
         fallbackSeedSource(seeds.current, null),
         null,
-        catalogScope(false),
+        catalogScope(),
       ),
     );
     expect(result.current.getState().selection.harnessId).toBe("codex");
@@ -2100,7 +1945,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         null,
         fallbackSeedSource(seeds.current, null),
         null,
-        catalogScope(false),
+        catalogScope(),
       ),
     );
     expect(result.current.getState().selection.profileId).toBe("work-uuid");
@@ -2139,12 +1984,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
       ],
     };
     const { result } = renderHook(() =>
-      useComposerToolbarStore(
-        null,
-        { kind: "none" },
-        null,
-        catalogScope(false),
-      ),
+      useComposerToolbarStore(null, { kind: "none" }, null, catalogScope()),
     );
 
     await waitFor(() =>
@@ -2168,56 +2008,6 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     expect(memory.legacy.lastModelByHarness).toEqual({});
   });
 
-  it("does not record memory while the surface reroutes the harness", async () => {
-    // GUI-only `traycer` is rerouted to `codex` on the terminal surface. The edit
-    // is suppressed (rerouted), so the catalog-confirmed write must record
-    // nothing - not under the rerouted harness, not under the raw one.
-    seedDefault("traycer");
-    harnessesData.value = {
-      harnesses: [
-        { id: "traycer", available: true, modes: ["gui"] },
-        { id: "codex", available: true, modes: ["gui", "tui"] },
-      ],
-    };
-    modelsData.value = {
-      models: [
-        {
-          harnessId: "codex",
-          slug: "codex-default",
-          label: "Codex Default",
-          description: null,
-          isDefault: true,
-          contextWindow: null,
-          maxOutputTokens: null,
-          defaultReasoningEffort: null,
-          supportedReasoningEfforts: [
-            { id: "high", label: "High", description: null },
-          ],
-          defaultServiceTier: null,
-          supportedServiceTiers: [],
-          metadata: {},
-        },
-      ],
-    };
-    const { result } = renderHook(() =>
-      useComposerToolbarStore(null, { kind: "none" }, null, catalogScope(true)),
-    );
-
-    await waitFor(() => {
-      const selection = result.current.getState().selection;
-      expect(selection.harnessId).toBe("codex");
-      expect(selection.modelSlug).toBe("codex-default");
-    });
-
-    act(() => {
-      result.current.getState().setReasoning("high");
-    });
-
-    // Rerouted -> emit suppressed -> nothing recorded for either harness.
-    const memory = useComposerHarnessMemoryStore.getState();
-    expect(memory.byHost).toEqual({});
-  });
-
   it("detaches harness queries and command registration when inactive", () => {
     seedDefault("codex");
     renderHook(
@@ -2226,7 +2016,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
           "landing",
           { kind: "none" },
           null,
-          catalogScope(false),
+          catalogScope(),
         ),
       {
         wrapper: inactiveWrapper,
@@ -2290,7 +2080,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
           "landing",
           { kind: "none" },
           null,
-          catalogScope(false),
+          catalogScope(),
         ),
       { wrapper: inactiveWrapper },
     );
@@ -2322,7 +2112,6 @@ describe("useComposerToolbarStore selection reconciliation", () => {
       useComposerToolbarStore(null, { kind: "none" }, null, {
         hostClient: hostBClient,
         hostId: "host-b",
-        tuiOnly: false,
         chatLineCarriesAutoMode: null,
         ultracodeCarried: false,
         stagedSurfaceKey: null,
@@ -2346,7 +2135,6 @@ describe("useComposerToolbarStore selection reconciliation", () => {
       useComposerToolbarStore(null, { kind: "none" }, null, {
         hostClient: null,
         hostId: null,
-        tuiOnly: false,
         chatLineCarriesAutoMode: null,
         ultracodeCarried: false,
         stagedSurfaceKey: null,
@@ -2378,7 +2166,6 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         useComposerToolbarStore("landing", { kind: "none" }, null, {
           hostClient: props.hostClient,
           hostId: props.hostId,
-          tuiOnly: false,
           chatLineCarriesAutoMode: null,
           ultracodeCarried: false,
           stagedSurfaceKey: null,
@@ -2408,7 +2195,6 @@ describe("useComposerToolbarStore on a sandbox host", () => {
     return {
       hostClient: DEFAULT_TEST_HOST_CLIENT,
       hostId,
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       stagedSurfaceKey: null,

@@ -181,7 +181,6 @@ vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
           },
         },
       },
-      tuiAgents: { byId: {} },
     }),
 }));
 vi.mock("@/hooks/sandboxes/use-configuration-billing-url", () => ({
@@ -1763,7 +1762,6 @@ describe("a returned sandbox on the open landing draft", () => {
       selection: null,
       lastTouchedAt: Date.now(),
       settings: PICKED_SETTINGS,
-      composerMode: "chat",
       workspace: emptyLandingDraftWorkspaceSnapshot(),
       closed: false,
       returnedSandbox: null,
@@ -1826,7 +1824,6 @@ describe("a returned sandbox on the open landing draft", () => {
       selection: null,
       lastTouchedAt: Date.now(),
       settings: PICKED_SETTINGS,
-      composerMode: "chat",
       workspace: emptyLandingDraftWorkspaceSnapshot(),
       closed: false,
       returnedSandbox: null,
@@ -1871,7 +1868,6 @@ describe("a returned sandbox on the open landing draft", () => {
       selection: null,
       lastTouchedAt: Date.now(),
       settings: PICKED_SETTINGS,
-      composerMode: "chat",
       workspace: emptyLandingDraftWorkspaceSnapshot(),
       closed: false,
       returnedSandbox: null,

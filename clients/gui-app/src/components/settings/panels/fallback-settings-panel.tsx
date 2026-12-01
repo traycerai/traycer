@@ -212,8 +212,7 @@ function HostFallbackSettingsPanel(): ReactNode {
  * readout was that same fact printed twice. This sentence is not a readout: it
  * says what the scope MEANS, and the thing it has to rule out is the reading
  * that this configures every agent on the machine. The policy is per Traycer
- * USER per host and covers that user's chat agents - never terminal agents,
- * which cannot be reconfigured in place and get no fallback at all - and a link
+ * USER per host and covers that user's agents - and a link
  * into this section from a chat on another host would otherwise silently edit
  * the wrong machine's policy. The host name is the subject that sentence needs,
  * not an ambient label.

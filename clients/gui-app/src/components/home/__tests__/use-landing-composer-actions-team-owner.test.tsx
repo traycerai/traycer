@@ -6,8 +6,7 @@
  * when the resolved host is below `epic.create@1.3` or the session holds no
  * cloud authorization; a signed-in create on a `@1.3` host carries
  * `owner: { kind: "team", teamId }`, and Personal carries `owner: null`. A
- * harness a team sandbox does not offer is refused on both the chat submit and
- * the terminal-agent path.
+ * harness a team sandbox does not offer is refused on the chat submit.
  *
  * The negotiated `epic.create` version is recorded in the shared
  * negotiated-manifest registry, which both the placement admission and the
@@ -81,7 +80,6 @@ interface CapturedNavigation {
 
 const landingMocks = vi.hoisted(() => ({
   request: vi.fn<(method: string, payload: unknown) => Promise<unknown>>(),
-  createTerminalAgent: vi.fn<(input: unknown) => Promise<void>>(),
   navigate: vi.fn<(options: CapturedNavigation) => void>(),
   toastError: vi.fn<(message: string) => void>(),
   getActiveHostId: vi.fn(() => "host-landing"),
@@ -123,13 +121,6 @@ vi.mock("@/lib/host/runtime", () => ({
   getHostBindingSnapshot: () => ({
     hostClient: { getActiveHostId: landingMocks.getActiveHostId },
     directory: { getLocalHostId: landingMocks.getLocalHostId },
-  }),
-}));
-
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgentForClient: () => ({
-    create: landingMocks.createTerminalAgent,
-    isPending: false,
   }),
 }));
 
@@ -396,11 +387,9 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         [],
       );
     landingMocks.request.mockReset();
-    landingMocks.createTerminalAgent.mockReset();
     landingMocks.navigate.mockReset();
     landingMocks.toastError.mockReset();
     landingMocks.request.mockResolvedValue({ roomInfo: null });
-    landingMocks.createTerminalAgent.mockResolvedValue(undefined);
     landingMocks.getActiveHostId.mockReset();
     landingMocks.getActiveHostId.mockReturnValue(TEST_HOST_ID);
     landingMocks.getLocalHostId.mockReset();
@@ -914,9 +903,12 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     recordNegotiatedHostManifest(TEST_HOST_ID, {
       "epic.create": { major: 1, minor: 3 },
     });
+    const base = remoteEntry(TEST_HOST_ID, null);
     const entry: RemoteHostDirectoryEntry = {
-      ...remoteEntry(TEST_HOST_ID, null),
+      ...base,
+      version: "2.0.0",
       owner: { kind: "team", id: "t1", name: "Acme" },
+      remoteStatus: { ...base.remoteStatus, appVersion: "2.0.0" },
     };
     installOwnerDirectoryEntry(entry);
     landingMocks.getActiveHost.mockReturnValue(entry);
@@ -1403,38 +1395,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     expect(refusal).toEqual({ message: NOT_ON_TEAM_SANDBOXES });
     await flushPending();
     expect(hasEpicCreateRequest()).toBe(false);
-    expect(landingMocks.navigate).not.toHaveBeenCalled();
-    queryClient.clear();
-  });
-
-  it("refuses a terminal-agent launch whose harness a team sandbox does not offer, and sends nothing", async () => {
-    const queryClient = newQueryClient();
-    const { result } = renderHook(
-      () => useLandingComposerActions(useTestPlacementTarget()),
-      { wrapper: queryClientWrapper(queryClient) },
-    );
-
-    let refusal: { readonly message: string } | null = null;
-    act(() => {
-      refusal = result.current.selectTerminalAgent({
-        launch: {
-          harnessId: "claude",
-          model: null,
-          reasoningEffort: null,
-          terminalAgentArgs: "",
-          profileId: null,
-        },
-        draftId: null,
-        owner: null,
-        teamSandboxHarnessBlocked: true,
-        settled: null,
-      });
-    });
-
-    expect(refusal).toEqual({ message: NOT_ON_TEAM_SANDBOXES });
-    await flushPending();
-    expect(hasEpicCreateRequest()).toBe(false);
-    expect(landingMocks.createTerminalAgent).not.toHaveBeenCalled();
     expect(landingMocks.navigate).not.toHaveBeenCalled();
     queryClient.clear();
   });

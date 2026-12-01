@@ -198,7 +198,7 @@ export function TerminalTile(props: TerminalTileProps) {
   // (which can show a skeleton first) counts toward first-paint time.
   const sessionId = props.node.id;
   useEffect(() => {
-    beginTerminalLoad(sessionId, "terminal");
+    beginTerminalLoad(sessionId);
   }, [sessionId]);
   // Directory loss/revocation is the only pre-bootstrap dead-tile gate here.
   // Recoverable transport/session loss is handled by TerminalTileLive's
@@ -352,7 +352,6 @@ function LegacyTerminalTileLive(
   const preparePayload = useMemo(
     () => () =>
       Promise.resolve<TerminalCreatePayload>({
-        tuiHarnessId: null,
         cwd,
         shellCommand: null,
         shellArgs: null,
@@ -376,7 +375,6 @@ function LegacyTerminalTileLive(
     scope: { kind: "epic", epicId },
     sessionId,
     instanceId,
-    sessionKind: "terminal",
     preparePayload,
     viewer: "presentation",
     // `adoptOnly`, not `enabled: false`: the create must never fire, but the
@@ -680,7 +678,6 @@ function HostTerminalTileLive(
     cols: openingGrid.cols,
     rows: openingGrid.rows,
     reattachMode: runtimeRunning ? "live" : "fresh",
-    kind: "terminal",
     enabled: gridReady && (runtimeRunning || lifecycle.requestSettled),
     viewer: "presentation",
   });

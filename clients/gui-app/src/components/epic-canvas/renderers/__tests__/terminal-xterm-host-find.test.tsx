@@ -317,23 +317,14 @@ function createTerminalNode(args: {
   readonly instanceId: string;
   readonly sessionId: string;
 }): EpicCanvasTileRef {
-  if (args.tileKind === "terminal") {
-    return {
-      id: args.sessionId,
-      instanceId: args.instanceId,
-      type: "terminal",
-      name: "Terminal",
-      titleSource: "manual",
-      hostId: "host-1",
-      cwd: "/tmp",
-    };
-  }
   return {
     id: args.sessionId,
     instanceId: args.instanceId,
-    type: "terminal-agent",
-    name: "Terminal Agent",
+    type: args.tileKind,
+    name: "Terminal",
+    titleSource: "manual",
     hostId: "host-1",
+    cwd: "/tmp",
   };
 }
 
@@ -812,39 +803,6 @@ describe("<TerminalXtermHost /> terminal find", () => {
     });
     expect(addon.findNext).toHaveBeenCalledTimes(findNextCallCount);
     expect(addon.findPrevious).toHaveBeenCalledTimes(findPreviousCallCount);
-  });
-
-  it("registers the same tile-local adapter path for terminal-agent TUI tiles", async () => {
-    render(
-      <ScopedTerminalHost
-        tileKind="terminal-agent"
-        instanceId="agent-instance"
-        sessionId="agent-session"
-        tileId="agent-pane"
-        isActive
-        keepAlive={false}
-      />,
-    );
-
-    await waitFor(() => {
-      expect(
-        useTileFindStore.getState().targetsByTileInstanceId["agent-instance"]
-          ?.adapter.tileKind,
-      ).toBe("terminal-agent");
-    });
-
-    act(() => {
-      useTileFindStore.getState().setQuery("agent-instance", "needle");
-      useTileFindStore.getState().search("agent-instance");
-    });
-
-    expect(getSearchAddon(0).findNext).toHaveBeenCalledWith(
-      "needle",
-      expect.objectContaining({
-        caseSensitive: false,
-        incremental: true,
-      }),
-    );
   });
 
   it("does not let an inactive terminal adapter registered last own tile find", async () => {
@@ -1729,10 +1687,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
     expect(xtermMocks.terminals[0].focus).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    "terminal",
-    "terminal-agent",
-  ] satisfies readonly TerminalTileFindKind[])(
+  it.each(["terminal"] satisfies readonly TerminalTileFindKind[])(
     "pastes copied file paths through xterm for %s tiles",
     async (tileKind) => {
       const onUserInput = vi.fn();

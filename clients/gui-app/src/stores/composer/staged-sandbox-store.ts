@@ -11,7 +11,6 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
-import type { TerminalAgentLaunch } from "@/components/home/hooks/use-landing-composer-actions";
 import type {
   StageConfiguration,
   StageShape,
@@ -158,19 +157,13 @@ export interface StagedSandbox {
   readonly stepAt: number | null;
   readonly failure: StagedSandboxFailure | null;
   /**
-   * A terminal agent's Start the stage took, launched on the new host in
-   * phase 2 in place of a send; `null` when it took a send. Kept with the
-   * stage, so a composer that remounts meanwhile still launches it.
-   */
-  readonly terminalLaunch: TerminalAgentLaunch | null;
-  /**
    * A folderless terminal was asked for on the sandbox (a row's Open
    * terminal, the landing panel's `+`): the landing panel opens it on the
    * handoff, once the sandbox is awake. Cleared when it is asked for.
    */
   readonly openTerminal: boolean;
   /**
-   * A send or a terminal agent's Start took the stage, so phase 2 resubmits
+   * A send took the stage, so phase 2 resubmits
    * the surface's draft. `false` while it is only staged, or when an explicit
    * terminal ask started it alone: that handoff opens the terminal and sends
    * nothing.
@@ -304,7 +297,6 @@ interface StagedSandboxStoreState {
         | "stepAt"
         | "failure"
         | "rateLimit"
-        | "terminalLaunch"
         | "openTerminal"
         | "sendTaken"
         | "handedOffSandboxId"
@@ -351,7 +343,6 @@ function freshStage(target: StagedSandboxTarget): StagedSandbox {
     step: "creating",
     stepAt: null,
     failure: null,
-    terminalLaunch: null,
     openTerminal: false,
     sendTaken: false,
     handedOffSandboxId: null,
@@ -630,17 +621,6 @@ export function holdHandoffOwner(
 /** The stage a surface holds, or `null`. */
 export function useStagedSandbox(surfaceKey: string): StagedSandbox | null {
   return useStagedSandboxStore((s) => s.bySurface[surfaceKey] ?? null);
-}
-
-/** The terminal agent's Start a surface's stage took, or `null`. */
-export function useStagedTerminalLaunch(
-  surfaceKey: string | null,
-): TerminalAgentLaunch | null {
-  return useStagedSandboxStore((s) =>
-    surfaceKey === null
-      ? null
-      : (s.bySurface[surfaceKey]?.terminalLaunch ?? null),
-  );
 }
 
 export function readStagedSandbox(surfaceKey: string): StagedSandbox | null {

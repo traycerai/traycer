@@ -195,7 +195,6 @@ function agentRow(id: string, title: string): AgentRow {
   return {
     id,
     title,
-    surface: "gui",
     activity: "turn",
     hostId: TAB_HOST.hostId,
   };

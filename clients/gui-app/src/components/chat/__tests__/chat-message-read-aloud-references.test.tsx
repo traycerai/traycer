@@ -50,7 +50,6 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   useEpicAgentRoleClaimsByAgentId: () => epic.roleClaimsByAgentId,
   useOpenEpicId: () => "epic-1",
   useEpicChatHarnessId: () => null,
-  useMaybeEpicTuiAgentHarnessId: () => null,
 }));
 
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";

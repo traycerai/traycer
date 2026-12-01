@@ -147,7 +147,6 @@ function publishCatalog(
     models: [fixtureModel(harnessId, offered)],
     modelsLoaded: true,
     modelsFailed: false,
-    tuiOnly: false,
     keepsUnavailablePick: false,
   });
 
@@ -176,7 +175,6 @@ function initialToolbarStore(): ComposerToolbarStore {
       serviceTier: "",
     },
     onSettingsChange: null,
-    tuiOnly: false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: INITIAL_CARRIED,
     hostId: LOCAL_HOST_ID,
@@ -255,8 +253,6 @@ function FixturePicker({ store }: { readonly store: ComposerToolbarStore }) {
       maxModeContext={{ kind: "none" }}
       withServiceTier={false}
       withReasoning
-      tuiOnly={false}
-      lockedHarnessId={null}
       disabled={false}
       registerActivation={false}
       createProfileHostId={LOCAL_HOST_ID}

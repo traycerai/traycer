@@ -17,11 +17,6 @@ import type {
 } from "@traycer/protocol/persistence/draft/schemas";
 import { chatRunSettingsStrictSchemaPreUltracode } from "@traycer/protocol/persistence/epic/foundation";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import {
-  DEFAULT_COMPOSER_MODE,
-  isComposerMode,
-  type ComposerMode,
-} from "@/components/home/data/landing-options";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import {
   collectAnnotationImageHashes,
@@ -74,17 +69,13 @@ export function portableComposerFromLocal(input: {
   readonly content: JsonContent;
   readonly selection: DraftSelection | null;
   readonly runSettings: ChatRunSettings | null;
-  readonly composerMode: ComposerMode | null;
   readonly closed: boolean;
 }): DraftComposerPortable {
   return {
     content: input.content,
     selection: input.selection,
     runSettings: strictRunSettingsOrNull(input.runSettings),
-    composerMode:
-      input.composerMode !== null && isComposerMode(input.composerMode)
-        ? input.composerMode
-        : DEFAULT_COMPOSER_MODE,
+    composerMode: "chat",
     blobHashes: [...blobHashesFromContent(input.content)],
     closed: input.closed,
   };
@@ -133,7 +124,6 @@ export function composerDraftWrite(input: {
   readonly content: JsonContent;
   readonly selection: DraftSelection | null;
   readonly runSettings: ChatRunSettings | null;
-  readonly composerMode: ComposerMode | null;
   readonly workspace: LandingDraftWorkspaceSnapshot | null;
   readonly closed: boolean;
   /**
@@ -155,7 +145,6 @@ export function composerDraftWrite(input: {
       content: input.content,
       selection: input.selection,
       runSettings: input.runSettings,
-      composerMode: input.composerMode,
       closed: input.closed,
     }),
   };

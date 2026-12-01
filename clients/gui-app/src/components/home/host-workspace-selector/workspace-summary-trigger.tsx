@@ -125,7 +125,7 @@ export function WorkspaceSummaryTrigger(
   // picker is; the read-only branch below owns its own hover+popover pair.
   const trigger = triggerButton;
 
-  // Read-only (terminal-agent): hover keeps the compact preview; click expands
+  // Read-only: hover keeps the compact preview; click expands
   // the normal folder rows with every binding control suppressed.
   if (readOnly) {
     if (items.length === 0) return trigger;
@@ -174,9 +174,6 @@ export function WorkspaceSummaryTrigger(
               addFolderDisabled
               addFolderDisabledReason={null}
               onAddFolder={NOOP_ADD}
-              onUpdate={null}
-              updateEnabled={false}
-              updatePending={false}
               discardDisabled={false}
               onEditEnvironment={NOOP}
               environmentDisabledReason={null}
