@@ -3448,13 +3448,15 @@ function restoreStagedWorktreeIntent(
   // rejection has not read yet.
   const lifetime = source.worktreeWriteLifetime;
   if (lifetime === undefined) return false;
-  return applyWorktreeStagingWrite(lifetime, (staging) => {
-    staging.restoreIntentForDispatch(
+  let restoring = false;
+  applyWorktreeStagingWrite(lifetime, (staging) => {
+    restoring = staging.restoreIntentForDispatch(
       stagingKey,
       survivors,
       source.clientActionId,
     );
   });
+  return restoring;
 }
 
 const liveChatSessionStores = new Set<{
@@ -3915,14 +3917,10 @@ export function createChatSessionStoreWithNotificationDependencies(
     source: StagedWorktreeIntentSource | null,
     handedBack: boolean,
   ): void => {
-    // ONLY on a write, and only AFTER it. The hand-back refuses at three
-    // doors before writing, and a refusal bumps no revision - so an
-    // unconditional capture still matches at displacement and the release
-    // deletes whatever is standing at the key, which on the refusal path is
-    // the user's own pick. Capturing the pre-write revision is the mirror
-    // error: the write moves it, the release never matches, and the binding
-    // stays attached to the newer draft. What the release needs is the
-    // revision the hand-back LEFT BEHIND.
+    // Only a hand-back that stages or reserves a revision can be released.
+    // The desktop reserves the revision while waiting for the durable guard.
+    // A refusal advances it again so a later release cannot take a sibling's
+    // pick that the guard put on screen.
     const lifetime = source?.worktreeWriteLifetime;
     if (!handedBack || source === null || lifetime === undefined) return;
     stagingRevisionByRestoredAction.set(source.clientActionId, {

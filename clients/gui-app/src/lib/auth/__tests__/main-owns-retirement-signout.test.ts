@@ -20,7 +20,13 @@ import {
   userBearerClaims,
 } from "../../../../../desktop/src/electron-main/auth/__tests__/jws-fixture";
 import { worktreeIntentStagingKey } from "@/lib/persist";
-import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type {
+  ChatRunSettings,
+  ChatSubscribeClientFrame,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import type { WorktreeStagingKey } from "@/stores/worktree/worktree-intent-staging-store";
+import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type {
   RendererAccountRetirement,
   RendererAccountRetirementStatus,
@@ -59,6 +65,102 @@ function persistedKeys(
   }
   if (!isFieldRecord(record)) throw new Error("missing persisted map");
   return Object.keys(record).sort();
+}
+
+const DISPATCH_SLOT = {
+  surface: "owner",
+  hostId: "staging-host",
+  epicId: "staging-epic",
+  ownerKind: "chat",
+  ownerId: "staging-chat",
+} as const satisfies WorktreeStagingKey;
+
+interface StagingSend {
+  readonly send: () => Extract<ChatSubscribeClientFrame, { kind: "send" }>;
+  readonly reject: (actionId: string) => void;
+  readonly dispose: () => void;
+}
+
+async function openStagingSend(): Promise<StagingSend> {
+  const { createChatSessionStore } =
+    await import("@/stores/chats/chat-session-store");
+  const { CHAT_STORE_TEST_ENVIRONMENT } =
+    await import("@/stores/chats/test-support/chat-store-test-environment");
+  const { IMMEDIATE_STREAM_FLUSH_COORDINATOR } =
+    await import("@/stores/chats/stream-flush-coordinator");
+  const frames: ChatSubscribeClientFrame[] = [];
+  const stream: { callbacks: ChatStreamCallbacks | null } = { callbacks: null };
+  const userId = shared.ACCOUNT_A.id;
+  const { hostId, epicId, ownerId: chatId } = DISPATCH_SLOT;
+  const handle = createChatSessionStore({
+    hostId,
+    epicId,
+    chatId,
+    userId,
+    environment: CHAT_STORE_TEST_ENVIRONMENT,
+    streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+    onAuthError: null,
+    onProviderAuthError: null,
+    wakeTransport: null,
+    streamClientFactory: (_epicId, _chatId, callbacks) => {
+      stream.callbacks = callbacks;
+      return {
+        sendAction: (frame) => frames.push(frame),
+        sameTurnSteeringProtocolSupported: () => true,
+        draftBlobBridgeSupported: () => true,
+        requestTranscriptRange: () => undefined,
+        requestResnapshot: () => undefined,
+        close: () => undefined,
+      };
+    },
+  });
+  const { callbacks } = stream;
+  if (callbacks === null) throw new Error("missing chat stream");
+  callbacks.onConnectionStatus("open", null, null, null);
+  handle.store.setState({
+    access: { role: "owner", ownerUserId: userId, canAct: true },
+  });
+  return {
+    send: () => {
+      const content = { type: "doc", content: [] };
+      const sent = handle.store.getState().sendMessage({
+        content,
+        sender: { type: "user", userId },
+        settings: {
+          harnessId: "codex",
+          model: "first",
+          reasoningEffort: null,
+          serviceTier: null,
+          profileId: null,
+          permissionMode: "supervised",
+          agentMode: "regular",
+          ultracode: false,
+        },
+        attachments: [],
+        deliveryPolicy: "auto",
+        restore: { content, browserAnnotations: [] },
+      });
+      const frame = frames.at(-1);
+      if (sent === null || frame?.kind !== "send")
+        throw new Error("expected a chat send");
+      return frame;
+    },
+    reject: (clientActionId) =>
+      callbacks.onActionAck({
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        epicId,
+        chatId,
+        clientActionId,
+        action: "send",
+        status: "rejected",
+        reason: "git worktree add failed",
+        code: "WORKTREE_CREATE_FAILED",
+        backgroundStopTaskIds: [],
+        token: null,
+      }),
+    dispose: handle.dispose,
+  };
 }
 
 describe("main owns retirement: sign-out lifecycle", () => {
@@ -394,6 +496,8 @@ describe("main owns retirement: sign-out lifecycle", () => {
     "a single-host clear of a consumed slot",
     "an all-host clear of a consumed slot",
     "a hand-back without a newer staging operation",
+    "a sibling's replacement pick before a hand-back",
+    "a new local pick while a rejected hand-back waits",
     "clear with an un-reloaded sibling",
     "reopen after a committed cutoff before the renderer sweep",
     "a replacement account admission while receipt cleanup is held",
@@ -534,6 +638,13 @@ describe("main owns retirement: sign-out lifecycle", () => {
             ...live,
             readAccountRetirements: () =>
               unavailable ? Promise.resolve(null) : read(),
+          };
+        } else if (
+          scenario === "a new local pick while a rejected hand-back waits"
+        ) {
+          firstAuth = {
+            ...live,
+            readAccountRetirements: writer.readAccountRetirements,
           };
         }
         const first = await open("lifetime-w1", firstAuth);
@@ -760,46 +871,122 @@ describe("main owns retirement: sign-out lifecycle", () => {
             ).toContain("/staged-by-sibling");
             return true;
           }
-          if (
-            scenario === "a single-host clear of a consumed slot" ||
-            scenario === "an all-host clear of a consumed slot" ||
-            scenario === "a hand-back without a newer staging operation"
-          ) {
-            const slot = shared.MOUNTED_STAGING_SLOT;
-            const action = "3e0c14dc-5b8b-4a33-aa58-dd084f010aca";
-            shared.stageMounted(first, "/consumed-pick");
+          return false;
+        };
+        const verifyDispatchHandBack = async (): Promise<boolean> => {
+          switch (scenario) {
+            case "a single-host clear of a consumed slot":
+            case "an all-host clear of a consumed slot":
+            case "a hand-back without a newer staging operation":
+            case "a sibling's replacement pick before a hand-back":
+            case "a new local pick while a rejected hand-back waits":
+              break;
+            default:
+              return false;
+          }
+          const chat = await openStagingSend();
+          const pick: WorktreeIntent = {
+            entries: [
+              {
+                kind: "worktree",
+                workspacePath: "/consumed-pick",
+                repoIdentifier: null,
+                isPrimary: true,
+                branch: {
+                  type: "new",
+                  name: "consumed-branch",
+                  source: "main",
+                  carryUncommittedChanges: false,
+                },
+                scripts: null,
+              },
+            ],
+          };
+          const laterPick = {
+            entries: pick.entries.map((entry) => ({
+              ...entry,
+              workspacePath: "/newer-pick",
+            })),
+          };
+          try {
+            first.staging.useWorktreeIntentStagingStore
+              .getState()
+              .setIntent(DISPATCH_SLOT, pick);
             await vi.waitFor(() =>
               expect(localStorage.getItem(key)).toContain("/consumed-pick"),
             );
-            const pick = first.staging.readStagedWorktreeIntent(slot);
-            if (pick === null) throw new Error("missing staged pick");
-            const dispatch =
-              first.staging.useWorktreeIntentStagingStore.getState();
-            dispatch.consumeForDispatch(slot, action);
+            const sent = chat.send();
+            expect(sent.worktreeIntent).toEqual(pick);
             await vi.waitFor(() =>
               expect(localStorage.getItem(key) ?? "").not.toContain(
                 "/consumed-pick",
               ),
             );
-            if (scenario === "a single-host clear of a consumed slot") {
-              worktrees.getState().clear(slot);
-            } else if (scenario === "an all-host clear of a consumed slot") {
-              worktrees
-                .getState()
-                .clearForAllHosts({ ...slot, hostId: "host-y" });
+            let beforeHandBack: WorktreeIntent | null = null;
+            const holdHandBack =
+              scenario === "a new local pick while a rejected hand-back waits";
+            switch (scenario) {
+              case "a single-host clear of a consumed slot":
+              case "a new local pick while a rejected hand-back waits":
+                worktrees.getState().clear(DISPATCH_SLOT);
+                break;
+              case "an all-host clear of a consumed slot":
+                worktrees
+                  .getState()
+                  .clearForAllHosts({ ...DISPATCH_SLOT, hostId: "host-y" });
+                break;
+              case "a sibling's replacement pick before a hand-back":
+                worktrees.getState().setIntent(DISPATCH_SLOT, laterPick);
+                await vi.waitFor(() =>
+                  expect(localStorage.getItem(key)).toContain("/newer-pick"),
+                );
+                beforeHandBack = laterPick;
+                break;
             }
             const cleared = await open("consumed-and-cleared", live);
-            expect(shared.mountedStaging(cleared)).toBeNull();
-            dispatch.restoreIntentForDispatch(slot, pick, action);
-            const reopened = await open("cleared-hand-back-reopen", live);
-            if (scenario === "a hand-back without a newer staging operation") {
-              expect(shared.mountedStaging(reopened)).toEqual(pick);
-            } else {
-              expect(shared.mountedStaging(reopened)).toBeNull();
+            expect(
+              cleared.staging.readStagedWorktreeIntent(DISPATCH_SLOT),
+            ).toEqual(beforeHandBack);
+            holdNext = holdHandBack;
+            chat.reject(sent.clientActionId);
+            let laterRevision: number | null = null;
+            if (holdHandBack) {
+              await entered.promise;
+              expect(
+                first.staging.readStagedWorktreeIntent(DISPATCH_SLOT),
+              ).toBeNull();
+              first.staging.useWorktreeIntentStagingStore
+                .getState()
+                .setIntent(DISPATCH_SLOT, laterPick);
+              laterRevision =
+                first.staging.stagedWorktreeIntentRevision(DISPATCH_SLOT);
+              held.resolve();
             }
-            return true;
+            const reopened = await open("cleared-hand-back-reopen", live);
+            await vi.waitFor(() =>
+              expect(
+                first.staging.stagedWorktreeIntentIsSuspended(DISPATCH_SLOT),
+              ).toBe(false),
+            );
+            let expected = beforeHandBack;
+            if (scenario === "a hand-back without a newer staging operation")
+              expected = pick;
+            if (holdHandBack) expected = laterPick;
+            expect(
+              reopened.staging.readStagedWorktreeIntent(DISPATCH_SLOT),
+            ).toEqual(expected);
+            expect
+              .soft(first.staging.readStagedWorktreeIntent(DISPATCH_SLOT))
+              .toEqual(expected);
+            if (laterRevision !== null)
+              expect(
+                first.staging.stagedWorktreeIntentRevision(DISPATCH_SLOT),
+              ).toBe(laterRevision);
+            expect(chat.send().worktreeIntent).toEqual(expected);
+          } finally {
+            chat.dispose();
           }
-          return false;
+          return true;
         };
         const verifyLiveOperations = async (): Promise<boolean> => {
           if (scenario === "clear all hosts across windows") {
@@ -976,7 +1163,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
             ).not.toContain("unresolved-old-summary");
             return true;
           }
-          return verifyClearOperations();
+          return (await verifyClearOperations()) || verifyDispatchHandBack();
         };
         if (await verifyLiveOperations()) return;
         const verifyFault = async (): Promise<void> => {
