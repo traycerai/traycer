@@ -247,6 +247,10 @@ class SwitchableFs implements UndeliveredSendsFs {
   mkdir(path: string): string | undefined {
     return nodeUndeliveredSendsFs.mkdir(path);
   }
+
+  readdir(path: string): readonly string[] {
+    return nodeUndeliveredSendsFs.readdir(path);
+  }
 }
 
 const mains: UndeliveredSendsTestMain[] = [];

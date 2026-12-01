@@ -1,10 +1,11 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   UNDELIVERED_SEND_TOMBSTONE as UNDELIVERED_TOMBSTONE,
   undeliveredSendRecordKey,
+  type UndeliveredSendStoreName,
   type UndeliveredSendsRequest,
   type UndeliveredSendsResponse,
 } from "@traycer-clients/shared/undelivered-sends-operations";
@@ -25,7 +26,9 @@ import {
 } from "../undelivered-sends-store";
 import { FakeClock, RecordingLogger } from "./desktop-state-test-support";
 
-const SENDS = "traycer-gui-app:pending-sandbox-sends";
+const SENDS: UndeliveredSendStoreName = "traycer-gui-app:pending-sandbox-sends";
+const HANDOFFS: UndeliveredSendStoreName =
+  "traycer-gui-app:initial-chat-handoffs";
 const STAGES = "traycer-gui-app:staged-sandbox-sends";
 
 function sendKey(id: string): string {
@@ -48,6 +51,7 @@ class FailingFs implements UndeliveredSendsFs {
   failRead: NodeJS.ErrnoException | null = null;
   failWrites = 0;
   failSyncs = 0;
+  failUnlinks = false;
 
   readFile(path: string): string {
     if (this.failRead !== null) throw this.failRead;
@@ -75,11 +79,16 @@ class FailingFs implements UndeliveredSendsFs {
   }
 
   unlink(path: string): void {
+    if (this.failUnlinks) throw ioError("EIO");
     nodeUndeliveredSendsFs.unlink(path);
   }
 
   mkdir(path: string): string | undefined {
     return nodeUndeliveredSendsFs.mkdir(path);
+  }
+
+  readdir(path: string): readonly string[] {
+    return nodeUndeliveredSendsFs.readdir(path);
   }
 }
 
@@ -159,6 +168,38 @@ function put(
   });
 }
 
+/** Later launches' service cannot read import.json until `recover`. */
+function unreadableLedger(): { recover(): void } {
+  let unreadable = true;
+  serviceFs = {
+    ...nodeDesktopStateFs,
+    readFile: async (path) => {
+      if (unreadable && basename(path) === "import.json") throw ioError("EIO");
+      return nodeDesktopStateFs.readFile(path);
+    },
+  };
+  return {
+    recover: () => {
+      unreadable = false;
+    },
+  };
+}
+
+async function heldJournals(): Promise<readonly string[]> {
+  return (await readdir(directory)).filter((name) =>
+    name.startsWith("undelivered-sends.held-"),
+  );
+}
+
+function listed(
+  started: Launch,
+  name: UndeliveredSendStoreName,
+): Readonly<Record<string, string>> {
+  const answer = started.call({ kind: "list", name });
+  if (answer.kind !== "list") throw new Error(`answered ${answer.kind}`);
+  return answer.entries;
+}
+
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), "traycer-undelivered-sends-"));
   fs = new FailingFs();
@@ -167,7 +208,11 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  for (const started of launches) started.store.dispose();
+  for (const started of launches) {
+    started.store.dispose();
+    // A ledger write a call queued must land before the folder goes.
+    await started.service.flush();
+  }
   await rm(directory, { recursive: true, force: true });
 });
 
@@ -252,6 +297,8 @@ describe("UndeliveredSendsStore", () => {
       logger: new RecordingLogger(),
       ledger: {
         clearFence: () => first.service.clearFence(),
+        liveClearRevision: () => first.service.liveClearRevision(),
+        clearOwes: (name) => first.service.clearOwes(name),
         onChange: (listener) => first.service.onChange(listener),
         retireImportKey: () => undefined,
         importKeyRetired: (key) => first.service.importKeyRetired(key),
@@ -566,5 +613,154 @@ describe("UndeliveredSendsStore", () => {
 
     expect(retry("k0")).toMatchObject({ outcomes: ["refused"] });
     expect(retry("k1")).toMatchObject({ outcomes: ["written"] });
+  });
+
+  describe("while import.json cannot be read", () => {
+    it("takes new sends, hides older ones, and keeps both once it reads and after a relaunch", async () => {
+      const first = await launch();
+      const older = send("older", {});
+      put(first, sendKey("older"), older, null);
+
+      const ledger = unreadableLedger();
+      const second = await launch();
+      expect(listed(second, SENDS)).toEqual({});
+      // One send from each window.
+      const fromFirst = send("window-1", {});
+      const fromSecond = send("window-2", {});
+      expect(put(second, sendKey("window-1"), fromFirst, null)).toMatchObject({
+        kind: "written",
+        outcomes: ["written"],
+      });
+      expect(put(second, sendKey("window-2"), fromSecond, null)).toMatchObject({
+        kind: "written",
+        outcomes: ["written"],
+      });
+      expect(listed(second, SENDS)).toEqual({
+        [sendKey("window-1")]: fromFirst,
+        [sendKey("window-2")]: fromSecond,
+      });
+
+      ledger.recover();
+      await second.service.flush();
+      const all = {
+        [sendKey("older")]: older,
+        [sendKey("window-1")]: fromFirst,
+        [sendKey("window-2")]: fromSecond,
+      };
+      expect(listed(second, SENDS)).toEqual(all);
+      // Every window reloads the whole set.
+      expect(second.changes.at(-1)).toContain(SENDS);
+      expect(await heldJournals()).toEqual([]);
+
+      const third = await launch();
+      expect(listed(third, SENDS)).toEqual(all);
+    });
+
+    it("replays the held sends on the next launch when main stopped before import.json read", async () => {
+      await launch();
+      const ledger = unreadableLedger();
+      const second = await launch();
+      const held = send("held", {});
+      put(second, sendKey("held"), held, null);
+      second.store.dispose();
+
+      ledger.recover();
+      const third = await launch();
+      expect(read(third, sendKey("held"))).toBe(held);
+      expect(await heldJournals()).toEqual([]);
+    });
+
+    it("answers an import without serving it, and replays none of the copies an earlier import left", async () => {
+      const first = await launch();
+      const copy = send("s1", {});
+      first.call({ kind: "import", entries: { [sendKey("s1")]: copy } });
+      const claimed = send("s1", { dispatch: { input: { chatId: "c" } } });
+      put(first, sendKey("s1"), claimed, copy);
+
+      const ledger = unreadableLedger();
+      const second = await launch();
+      expect(
+        second.call({
+          kind: "import",
+          entries: {
+            [sendKey("s1")]: copy,
+            [sendKey("s2")]: send("s2", {}),
+          },
+        }),
+      ).toEqual({ kind: "imported" });
+      expect(listed(second, SENDS)).toEqual({});
+
+      ledger.recover();
+      await second.service.flush();
+      expect(listed(second, SENDS)).toEqual({ [sendKey("s1")]: claimed });
+    });
+
+    it("replays a held send over the value its key held before", async () => {
+      const handoff = undeliveredSendRecordKey(HANDOFFS, "side-chat");
+      const first = await launch();
+      put(first, handoff, JSON.stringify({ chatId: "earlier" }), null);
+
+      const ledger = unreadableLedger();
+      const second = await launch();
+      const later = JSON.stringify({ chatId: "later" });
+      // The held view does not show the earlier value, so this write expects none.
+      expect(put(second, handoff, later, null)).toMatchObject({
+        kind: "written",
+        outcomes: ["written"],
+      });
+
+      ledger.recover();
+      await second.service.flush();
+      expect(read(second, handoff)).toBe(later);
+      expect(read(await launch(), handoff)).toBe(later);
+    });
+
+    it("refuses a send its journal could not save, and takes the next", async () => {
+      await launch();
+      unreadableLedger();
+      const second = await launch();
+      fs.failWrites = 1;
+      expect(put(second, sendKey("s1"), send("s1", {}), null)).toMatchObject({
+        kind: "unavailable",
+      });
+      expect(put(second, sendKey("s1"), send("s1", {}), null)).toMatchObject({
+        kind: "written",
+        outcomes: ["written"],
+      });
+    });
+
+    it("keeps serving the held sends while their replay fails, and a clear accepted meanwhile removes them across a crash", async () => {
+      const first = await launch();
+      const older = send("older", {});
+      put(first, sendKey("older"), older, null);
+      const ledger = unreadableLedger();
+      const second = await launch();
+      const held = send("held", {});
+      put(second, sendKey("held"), held, null);
+
+      fs.failWrites = Number.MAX_SAFE_INTEGER;
+      ledger.recover();
+      await second.service.flush();
+      expect(listed(second, SENDS)).toEqual({ [sendKey("held")]: held });
+      expect(await heldJournals()).toHaveLength(1);
+
+      // Accepted; main stops before anything removes the journal.
+      fs.failUnlinks = true;
+      const unlink = serviceFs.unlink;
+      serviceFs.unlink = async (path) => {
+        if (basename(path).startsWith("undelivered-sends.held-"))
+          throw ioError("EIO");
+        return unlink(path);
+      };
+      await second.service.clear({ requestId: "clear-1" });
+      expect(await heldJournals()).toHaveLength(1);
+      second.store.dispose();
+
+      fs = new FailingFs();
+      serviceFs = nodeDesktopStateFs;
+      const third = await launch();
+      expect(listed(third, SENDS)).toEqual({});
+      expect(await heldJournals()).toEqual([]);
+    });
   });
 });
