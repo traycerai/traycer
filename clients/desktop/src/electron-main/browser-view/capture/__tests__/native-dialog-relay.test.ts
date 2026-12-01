@@ -80,6 +80,7 @@ interface DialogHarness {
   readonly remoteHeld: boolean[];
   readonly builtin: Listener;
   readonly builtinCalls: BuiltinDialogCall[];
+  readonly port: NativeDialogRelayPort;
 }
 
 function setup(listenerCount: number): DialogHarness {
@@ -159,6 +160,7 @@ function setup(listenerCount: number): DialogHarness {
     remoteHeld,
     builtin,
     builtinCalls,
+    port,
   };
 }
 
@@ -239,6 +241,19 @@ describe("NativeDialogRelay", () => {
     expect(relaysPagePrompts(failed.source)).toBe(false);
   });
 
+  it("gives a disposed guest's dialogs and prompts back to Electron", () => {
+    const h = setup(1);
+    h.relay.install();
+
+    h.relay.dispose();
+
+    expect(relaysPagePrompts(h.source)).toBe(false);
+    expect(h.source.listeners("-run-dialog")).toEqual([h.builtin]);
+    expect(h.source.listeners("-cancel-dialogs")).toEqual([]);
+    const next = new NativeDialogRelay(h.source, h.port, () => "");
+    expect(next.install()).toBe(true);
+  });
+
   const PROMPT = {
     dialogType: "prompt",
     messageText: "Name?",
@@ -296,6 +311,20 @@ describe("NativeDialogRelay", () => {
 
     expect(answers).toEqual([[true, "Grace"]]);
     expect(h.closed).toEqual([{ dialogId, accepted: true, owner: "host" }]);
+  });
+
+  it("keeps a prompt on the desktop when an owner verdict comes after the capture ended", () => {
+    const h = setup(1);
+    h.relay.install();
+    emitDialog(h, "prompt", "Name?", PROMPT);
+    h.relay.engage();
+    const dialogId = h.opened[0]?.dialogId ?? "";
+
+    h.relay.disengage();
+    h.relay.setOwner(dialogId, "remote");
+
+    expect(h.presentations[0]?.signal.aborted).toBe(false);
+    expect(h.remoteHeld).toEqual([]);
   });
 
   it("keeps a system box on the desktop when a remote device takes control", () => {

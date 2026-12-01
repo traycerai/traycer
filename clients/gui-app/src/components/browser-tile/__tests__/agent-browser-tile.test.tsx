@@ -1116,6 +1116,38 @@ describe("ElectronTabSurface", () => {
     }
   });
 
+  it("focuses the guest when the element it was handed from went away in flight", async () => {
+    mountGuestForTile();
+    const webview = mountedGuestWebview();
+    let resolveControl: (() => void) | undefined;
+    const control: ElectronTabBinding["control"] = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveControl = resolve;
+        }),
+    );
+    renderTile({
+      ...createBinding(() =>
+        Promise.resolve({ detach: () => Promise.resolve() }),
+      ),
+      control,
+    });
+    const answer = focusNamedField("Prompt response");
+
+    callCapturedFocusPage();
+    answer.remove();
+    const resolve = resolveControl;
+    if (resolve === undefined) {
+      throw new Error("expected the control promise to be pending");
+    }
+    await act(async () => {
+      resolve();
+      await Promise.resolve();
+    });
+
+    expect(document.activeElement).toBe(webview);
+  });
+
   it("does not focus the guest when personFocusesPage rejects", async () => {
     mountGuestForTile();
     const webview = mountedGuestWebview();

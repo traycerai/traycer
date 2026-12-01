@@ -503,8 +503,8 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
   const { control } = props.binding;
   // Main records the hand-off as the person's before focus moves, so its
   // agent-focus guard does not read the move as stray. Focus moves only if it
-  // is still where they were: someone who went elsewhere while main answered
-  // keeps their choice.
+  // is still where they were, or was lost with that element: someone who went
+  // elsewhere while main answered keeps their choice.
   const focusPage = useCallback(async (): Promise<void> => {
     const handedFrom = document.activeElement;
     try {
@@ -512,7 +512,11 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     } catch {
       return;
     }
-    if (document.activeElement !== handedFrom) return;
+    const lostWithIt =
+      handedFrom?.isConnected === false &&
+      (document.activeElement === null ||
+        document.activeElement === document.body);
+    if (document.activeElement !== handedFrom && !lostWithIt) return;
     focusBrowserGuest(registrationId);
   }, [control, registrationId]);
   const chrome = useElectronTabChrome({

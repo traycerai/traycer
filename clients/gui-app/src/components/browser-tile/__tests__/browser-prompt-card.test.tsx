@@ -5,7 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrowserPromptCard } from "@/components/browser-tile/browser-prompt-card";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
 import { startPagePrompts } from "@/lib/browser-view/guest/page-prompts";
-import { startPersistentBrowserGuestHost } from "@/lib/browser-view/guest/persistent-browser-guest-host";
+import {
+  focusBrowserGuest,
+  isBrowserGuestFocused,
+  startPersistentBrowserGuestHost,
+} from "@/lib/browser-view/guest/persistent-browser-guest-host";
 
 const REGISTRATION = "reg-a";
 
@@ -15,7 +19,7 @@ describe("BrowserPromptCard", () => {
   const focusPage = vi.fn(() => Promise.resolve());
 
   beforeEach(() => {
-    focusPage.mockClear();
+    focusPage.mockReset();
     bridge = new FakeBrowserViewBridge({});
     const stopHost = startPersistentBrowserGuestHost(bridge, {
       pointerDown: () => undefined,
@@ -154,6 +158,27 @@ describe("BrowserPromptCard", () => {
     expect(focusPage.mock.invocationCallOrder[0]).toBeLessThan(
       answer.mock.invocationCallOrder[0],
     );
+  });
+
+  it("leaves the person's keys with the page when the card goes to the phone", async () => {
+    // Main answers the hand-off after the hold has reached this window.
+    focusPage.mockImplementation(async () => {
+      await Promise.resolve();
+      focusBrowserGuest(REGISTRATION);
+    });
+    focusGuest();
+    open("p1", REGISTRATION, "Ada");
+    expect(document.activeElement).toBe(input());
+
+    await act(async () => {
+      close("p1");
+      bridge.emitGuestInputHeld({ registrationId: REGISTRATION, held: true });
+      await focusPage.mock.results[0]?.value;
+    });
+
+    expect(focusPage).toHaveBeenCalledOnce();
+    expect(isBrowserGuestFocused(REGISTRATION)).toBe(true);
+    expect(document.activeElement?.tagName).not.toBe("WEBVIEW");
   });
 
   it("leaves focus elsewhere alone", () => {

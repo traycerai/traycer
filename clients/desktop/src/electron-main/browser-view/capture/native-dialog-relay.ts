@@ -228,7 +228,8 @@ export class NativeDialogRelay {
     // A system box already on screen stays: taking a shown dialog away from
     // the person in front of it is not the host's call. A prompt's card is
     // the app's own and goes to whoever controls the tab.
-    if (held.stage === "remote") return;
+    // With no capture left, no remote device can be shown it.
+    if (!this.engaged || held.stage === "remote") return;
     if (held.stage !== "awaiting-owner" && held.dialog.type !== "prompt")
       return;
     this.clearTimer(held);
@@ -252,10 +253,18 @@ export class NativeDialogRelay {
     return true;
   }
 
-  /** The guest is gone: open dialogs end unanswered. */
+  /** The guest is gone: open dialogs end unanswered, and Electron's own listener is back. */
   dispose(): void {
     this.cancelAll();
     this.engaged = false;
+    relayedSources.delete(this.source);
+    const { builtin } = this;
+    if (builtin === null) return;
+    this.builtin = null;
+    if (this.source.isDestroyed()) return;
+    this.source.removeListener(RUN_DIALOG_EVENT, this.onRunDialog);
+    this.source.removeListener(CANCEL_DIALOGS_EVENT, this.onCancelDialogs);
+    this.source.on(RUN_DIALOG_EVENT, builtin);
   }
 
   private handleRunDialog(args: readonly unknown[]): void {

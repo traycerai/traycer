@@ -36,12 +36,19 @@ function PromptCard(props: {
   const cardRef = useRef<HTMLDivElement>(null);
 
   // Someone at the page types their answer; someone elsewhere is left there.
+  // A card that goes while they type in it, to an answer elsewhere or to the
+  // phone taking control, leaves their keys with the page.
   useLayoutEffect(() => {
-    if (!isBrowserGuestFocused(registrationId)) return;
-    const input = cardRef.current?.querySelector("input");
-    input?.focus({ preventScroll: true });
-    input?.select();
-  }, [registrationId]);
+    const card = cardRef.current;
+    if (isBrowserGuestFocused(registrationId)) {
+      const input = card?.querySelector("input");
+      input?.focus({ preventScroll: true });
+      input?.select();
+    }
+    return () => {
+      if (card?.contains(document.activeElement) === true) void focusPage();
+    };
+  }, [registrationId, focusPage]);
 
   const respond = async (accepted: boolean, text: string): Promise<void> => {
     // Before the answer takes the card, and the focus in it, away.

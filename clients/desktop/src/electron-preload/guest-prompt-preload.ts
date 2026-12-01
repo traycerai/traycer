@@ -23,24 +23,22 @@ webFrame
     false,
     (native: unknown) => {
       if (!isPrompt(native)) return;
-      const ask: Prompt = (message, defaultText) => {
-        if (ipcRenderer.sendSync(GUEST_PROMPT_RELAYED_CHANNEL) !== true) {
-          throw new Error("prompt() is not supported.");
-        }
-        return native(message, defaultText);
-      };
+      const relayed = (): boolean =>
+        ipcRenderer.sendSync(GUEST_PROMPT_RELAYED_CHANNEL) === true;
       contextBridge.executeInMainWorld({
-        func: (relayed: Prompt) => {
-          // As Chromium converts them: the bridge would not run a page
-          // object's own `toString`.
+        func: (isRelayed: () => boolean, ask: Prompt) => {
           window.prompt = function prompt(message, defaultText) {
-            return relayed(
+            // Electron's own throws before it reads an argument.
+            if (!isRelayed()) throw new Error("prompt() is not supported.");
+            // As Chromium converts them: the bridge would not run a page
+            // object's own `toString`.
+            return ask(
               message === undefined ? "" : `${message}`,
               defaultText === undefined ? "" : `${defaultText}`,
             );
           };
         },
-        args: [ask],
+        args: [relayed, native],
       });
     },
   )
