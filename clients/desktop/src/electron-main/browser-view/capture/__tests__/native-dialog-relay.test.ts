@@ -370,6 +370,40 @@ describe("NativeDialogRelay", () => {
     expect(h.opened).toHaveLength(1);
   });
 
+  it("dismisses a dialog Electron's box shows when the page navigates, and ignores the box's late answer", () => {
+    const h = setup(1);
+    h.relay.install();
+    const answers = emitDialog(h, "confirm", "Leave?", undefined);
+    expect(h.builtinCalls).toHaveLength(1);
+
+    h.source.emit("did-start-navigation", {}, "https://a.test/", false, true);
+
+    expect(answers).toEqual([[false, ""]]);
+    expect(
+      h.source.emitted.filter((event) => event === "-cancel-dialogs"),
+    ).toHaveLength(1);
+    expect(h.opened).toEqual([]);
+    expect(h.closed).toEqual([]);
+
+    // Electron's real callback throws when called a second time.
+    h.builtinCalls[0]?.answer(true, "");
+    expect(answers).toEqual([[false, ""]]);
+  });
+
+  it("keeps an answered passed-through callback settled when navigation starts", () => {
+    const h = setup(1);
+    h.relay.install();
+    const answers = emitDialog(h, "confirm", "Already answered?", undefined);
+    h.builtinCalls[0]?.answer(true, "");
+
+    h.source.emit("did-start-navigation", {}, "https://a.test/", false, true);
+
+    expect(answers).toEqual([[true, ""]]);
+    expect(
+      h.source.emitted.filter((event) => event === "-cancel-dialogs"),
+    ).toHaveLength(0);
+  });
+
   it("reports a dialog and holds it until the desktop owner presents it", () => {
     const h = setup(1);
     h.relay.engage();
@@ -640,7 +674,7 @@ describe("NativeDialogRelay", () => {
     { navigation: "a subframe's", inPlace: false, mainFrame: false },
     { navigation: "an in-page", inPlace: true, mainFrame: true },
   ])(
-    "keeps a dialog open through $navigation navigation",
+    "keeps a held dialog open through $navigation navigation",
     ({ inPlace, mainFrame }) => {
       const h = setup(1);
       h.relay.engage();
@@ -658,6 +692,67 @@ describe("NativeDialogRelay", () => {
       expect(h.closed).toEqual([]);
     },
   );
+
+  it.each([
+    { navigation: "a subframe's", inPlace: false, mainFrame: false },
+    { navigation: "an in-page", inPlace: true, mainFrame: true },
+  ])(
+    "keeps a passed-through dialog open through $navigation navigation",
+    ({ inPlace, mainFrame }) => {
+      const h = setup(1);
+      h.relay.install();
+      const answers = emitDialog(h, "confirm", "Stay?", undefined);
+
+      h.source.emit(
+        "did-start-navigation",
+        {},
+        "https://a.test/#x",
+        inPlace,
+        mainFrame,
+      );
+
+      expect(answers).toEqual([]);
+      expect(
+        h.source.emitted.filter((event) => event === "-cancel-dialogs"),
+      ).toHaveLength(0);
+      expect(h.opened).toEqual([]);
+      expect(h.closed).toEqual([]);
+    },
+  );
+
+  it("does not answer or cancel a passed-through dialog Chromium already canceled", () => {
+    const h = setup(1);
+    h.relay.install();
+    const answers = emitDialog(h, "confirm", "Canceled by page", undefined);
+
+    h.source.emit("-cancel-dialogs");
+    h.source.emit("did-start-navigation", {}, "https://a.test/", false, true);
+
+    expect(answers).toEqual([]);
+    expect(
+      h.source.emitted.filter((event) => event === "-cancel-dialogs"),
+    ).toHaveLength(1);
+    expect(h.opened).toEqual([]);
+    expect(h.closed).toEqual([]);
+  });
+
+  it("waits for a passed-through Electron box before handing off a failed desktop dialog", async () => {
+    const h = setup(1);
+    h.relay.install();
+    const firstAnswers = emitDialog(h, "confirm", "First", undefined);
+    h.relay.engage();
+    emitDialog(h, "confirm", "Second", undefined);
+    const secondDialogId = h.opened[0]?.dialogId ?? "";
+    h.relay.setOwner(secondDialogId, "desktop");
+    await rejectDesktopPresentation(h, 0);
+
+    expect(h.builtinCalls).toHaveLength(1);
+    h.builtinCalls[0]?.answer(true, "");
+
+    expect(firstAnswers).toEqual([[true, ""]]);
+    expect(h.presentations).toHaveLength(2);
+    expect(h.presentations[1]?.dialogId).toBe(secondDialogId);
+  });
 
   it("dismisses a prompt shown on the desktop when the page navigates", () => {
     const h = setup(1);

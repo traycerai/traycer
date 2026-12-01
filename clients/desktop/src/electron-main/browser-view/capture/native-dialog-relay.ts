@@ -18,6 +18,9 @@ const NAVIGATION_STARTED_EVENT = "did-start-navigation";
 /** Electron's own is `async`, so what it returns may reject. */
 type RunDialogListener = (...args: unknown[]) => unknown;
 
+/** Gives the page its dialog's answer. */
+type DialogAnswerer = (accepted: boolean, userInput: string) => void;
+
 /** The emitter half of a WebContents the relay drives. */
 export interface DialogEventSource {
   listeners(event: string): RunDialogListener[];
@@ -109,7 +112,7 @@ interface HeldDialog {
   readonly dialog: RelayedDialog;
   /** Electron's own `info` for it, for handing it back to Electron's box. */
   readonly info: unknown;
-  readonly answer: (accepted: boolean, userInput: string) => void;
+  readonly answer: DialogAnswerer;
   stage: DialogStage;
   /**
    * Electron's own box shows it. A remote answer still wins; the box is then
@@ -139,9 +142,10 @@ interface HeldDialog {
  * Electron's listener refuses every `prompt`, so a prompt is always presented
  * here, engaged or not, and one that cannot be shown yet is tried again.
  *
- * A main-frame navigation dismisses the open dialogs, as a browser does: one
- * left open with the navigation waiting behind it aborts the whole process
- * when a CDP session leaves the page (Electron 42.11.12).
+ * A main-frame navigation dismisses the open dialogs, as a browser does,
+ * those Electron's own box shows included: one left open with the navigation
+ * waiting behind it aborts the whole process when a CDP session leaves the
+ * page (Electron 42.11.12).
  *
  * Installing swaps only when exactly one built-in listener is present - the
  * shape verified for this Electron. Otherwise the guest keeps Electron's own
@@ -154,6 +158,11 @@ export class NativeDialogRelay {
   private builtin: RunDialogListener | null = null;
   private engaged = false;
   private readonly held = new Map<string, HeldDialog>();
+  /**
+   * Alerts and confirms handed to Electron's own listener while disengaged,
+   * each by the answer that reaches its page; one answers at most once.
+   */
+  private readonly passedThrough = new Set<DialogAnswerer>();
   private remoteHeld = false;
   /** This relay is closing Electron's box itself, not the page cancelling. */
   private closingElectronBox = false;
@@ -287,7 +296,7 @@ export class NativeDialogRelay {
   private handleRunDialog(args: readonly unknown[]): void {
     const [info, callback] = args;
     if (typeof callback !== "function") return;
-    const answer = (accepted: boolean, userInput: string): void => {
+    const answer: DialogAnswerer = (accepted, userInput) => {
       callback(accepted, userInput);
     };
     const type = readDialogType(info);
@@ -296,7 +305,7 @@ export class NativeDialogRelay {
       return;
     }
     if (!this.engaged && type !== "prompt") {
-      void this.builtin?.(...args);
+      this.passToElectron(info, answer);
       return;
     }
     const dialog: RelayedDialog = {
@@ -327,6 +336,30 @@ export class NativeDialogRelay {
       if (held.stage === "awaiting-owner") this.presentOnDesktop(held);
     }, DIALOG_OWNER_VERDICT_TIMEOUT_MS);
     this.port.opened(dialog);
+  }
+
+  /**
+   * No remote device may answer this one: Electron's own box shows it. The
+   * page takes the box's answer, or a navigation's dismissal, whichever comes
+   * first; a navigation then closes the box, and the box's late answer goes
+   * nowhere.
+   */
+  private passToElectron(info: unknown, answer: DialogAnswerer): void {
+    const { builtin } = this;
+    if (builtin === null) return;
+    const answerOnce: DialogAnswerer = (accepted, userInput) => {
+      if (!this.passedThrough.delete(answerOnce)) return;
+      if (!this.source.isDestroyed()) answer(accepted, userInput);
+      // Electron's box is gone: a dialog waiting for it may show now.
+      this.presentWaiting();
+    };
+    this.passedThrough.add(answerOnce);
+    void builtin(info, (accepted: unknown, userInput: unknown) => {
+      answerOnce(
+        accepted === true,
+        typeof userInput === "string" ? userInput : "",
+      );
+    });
   }
 
   private presentOnDesktop(held: HeldDialog): void {
@@ -383,6 +416,7 @@ export class NativeDialogRelay {
       return;
     }
     // Waits for the slot without a timer: the slot coming free presents it.
+    if (this.passedThrough.size > 0) return;
     for (const other of this.held.values()) {
       if (other.electronPresented) return;
     }
@@ -477,10 +511,14 @@ export class NativeDialogRelay {
   /** The page is leaving: its dialogs are answered as dismissed. */
   private dismissForNavigation(): void {
     const open = Array.from(this.held.values());
-    const electronBox = open.some((held) => held.electronPresented);
+    const passedThrough = Array.from(this.passedThrough);
+    const electronBox =
+      passedThrough.length > 0 || open.some((held) => held.electronPresented);
     this.dismissingAll = true;
     try {
       for (const held of open) this.settle(held, false, "", "page");
+      // After the held ones: none is left for these answers to wake.
+      for (const answer of passedThrough) answer(false, "");
     } finally {
       this.dismissingAll = false;
     }
@@ -489,6 +527,8 @@ export class NativeDialogRelay {
 
   /** Chromium cancelled the page's dialogs: nobody answered them. */
   private cancelAll(): void {
+    // Electron's boxes close unanswered too: the page waits for none of them.
+    this.passedThrough.clear();
     for (const held of Array.from(this.held.values())) {
       this.held.delete(held.dialog.dialogId);
       this.clearTimer(held);
