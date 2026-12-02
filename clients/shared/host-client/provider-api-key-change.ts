@@ -11,22 +11,34 @@ import type { HostRequester } from "./host-client";
 import { HostRpcError } from "../host-transport/host-messenger";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import { isRedirectAnswer } from "../auth/redirect-answer";
+import { hostAnswerMissing } from "./host-answer-missing";
 import { PATH_ID_PATTERN } from "./path-id";
 type ProviderApiKeyChangeHost = Pick<
   HostRequester<HostRpcRegistry>,
   "request" | "getRequestContext"
 >;
 export interface ProviderApiKeyChangeOutcome {
-  readonly response: ProvidersSetApiKeyResponse;
+  /** Null when the cloud change landed and the host's settle answer never came. */
+  readonly response: ProvidersSetApiKeyResponse | null;
   readonly result: ProvidersSettleApiKeyChangeResponse["result"] | null;
 }
 
 /** Client-only completion data; the released host mutation responses stay unchanged. */
-export interface ProviderApiKeyChangeResponse extends ProvidersSetApiKeyResponse {
+export interface ProviderApiKeyChangeResponse {
+  readonly state: ProvidersSetApiKeyResponse["state"] | null;
   readonly keyChangeResult:
     | ProvidersSettleApiKeyChangeResponse["result"]
     | null;
 }
+
+/**
+ * The environment holds the change and this computer has not confirmed it:
+ * the host finishes it from the record once it reads the change.
+ */
+const SETTLE_UNANSWERED: ProviderApiKeyChangeOutcome = {
+  response: null,
+  result: "unavailable",
+};
 
 /** A team page cannot send a key after its computer changes environments. */
 export class ProviderApiKeyEnvironmentChangedError extends HostRpcError {
@@ -105,6 +117,7 @@ export async function changeProviderApiKey(
     context.abortSignal.aborted ||
     !context.cloudAuthorized
   ) {
+    if (accepted.kind === "record") return SETTLE_UNANSWERED;
     throw changeRefusal(method, "UNAUTHORIZED");
   }
   if (accepted.kind === "legacy") return legacy();
@@ -130,7 +143,14 @@ export async function changeProviderApiKey(
   } else {
     throw changeRefusal(method, "RPC_ERROR");
   }
-  const settled = await host.request("providers.settleApiKeyChange", request);
+  let settled: ProvidersSettleApiKeyChangeResponse;
+  try {
+    settled = await host.request("providers.settleApiKeyChange", request);
+  } catch (error) {
+    if (accepted.kind === "record" && hostAnswerMissing(error))
+      return SETTLE_UNANSWERED;
+    throw error;
+  }
   return { response: { state: settled.state }, result: settled.result };
 }
 
