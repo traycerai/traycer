@@ -465,6 +465,12 @@ interface ControllerEntry {
   originalHostId: string | null;
   retryGeneration: number;
   poolRetry: PoolRetry | null;
+  /**
+   * An automatic return from the pool that is restarting after its deadline
+   * held it (`holdPoolReturn`): the next run keeps presenting the pool
+   * session as ready instead of `establishing`, so the window stays usable.
+   */
+  heldPoolReturn: boolean;
   presentation: EpicSessionPresentationState;
   /**
    * One ladder per entry, so handle replacement cannot reset its owner-level
@@ -1050,6 +1056,7 @@ function createEpicSessionController(): EpicSessionController {
       originalHostId: null,
       retryGeneration: 0,
       poolRetry: null,
+      heldPoolReturn: false,
       presentation: {
         kind: "establishing",
         targetHostId: requestedHostId ?? servingHostId,
@@ -1998,6 +2005,31 @@ function createEpicSessionController(): EpicSessionController {
     requestReconcile(entry.epicId);
   }
 
+  /**
+   * Whether a re-point is an AUTOMATIC return from a serving pool session:
+   * the serving peer moved back to a computer and nobody asked for a host.
+   * An explicit host (Open on original host, a named host) keeps the
+   * deadline's failure; see `holdPoolReturn` in `startRepoint`. A return
+   * restarting after its deadline held it keeps the pool presented as ready.
+   */
+  function readPoolReturn(
+    entry: ControllerEntry,
+    current: MountedSessionState | null,
+    targetHostId: string,
+  ): { automaticPoolReturn: boolean; continuesHeldReturn: boolean } {
+    const automaticPoolReturn =
+      current !== null &&
+      current.hostId === POOL_HOST_ID &&
+      targetHostId !== POOL_HOST_ID &&
+      entry.requestedHostId === null;
+    const continuesHeldReturn =
+      automaticPoolReturn &&
+      entry.heldPoolReturn &&
+      entry.presentation.kind === "ready" &&
+      entry.presentation.targetHostId === POOL_HOST_ID;
+    return { automaticPoolReturn, continuesHeldReturn };
+  }
+
   function startRepoint(args: {
     readonly entry: ControllerEntry;
     readonly run: ActiveRun;
@@ -2014,15 +2046,12 @@ function createEpicSessionController(): EpicSessionController {
       targetHostId === POOL_HOST_ID
         ? (poolRetry?.deadline ?? Date.now() + ESTABLISHING_DEADLINE_MS)
         : null;
-    // A return from a serving pool session that nobody asked for: the serving
-    // peer moved back to a computer. An explicit host (Open on original host,
-    // a named host) keeps the deadline's failure; see `holdPoolReturn`.
-    const automaticPoolReturn =
-      current !== null &&
-      current.hostId === POOL_HOST_ID &&
-      targetHostId !== POOL_HOST_ID &&
-      entry.requestedHostId === null;
-    let stopReadinessWatch: (() => void) | null = null;
+    const { automaticPoolReturn, continuesHeldReturn } = readPoolReturn(
+      entry,
+      current,
+      targetHostId,
+    );
+    entry.heldPoolReturn = false;
     // The previous handle remains registered and published while its
     // successor establishes. The successor is deliberately outside the
     // registry until a complete snapshot makes an atomic replacement possible.
@@ -2046,11 +2075,13 @@ function createEpicSessionController(): EpicSessionController {
       attributeEpicSessionTransportClose(nextHandle, "repoint");
       nextHandle.dispose();
     };
-    present(entry, {
-      kind: "establishing",
-      targetHostId,
-      originalHostId: entry.originalHostId,
-    });
+    if (!continuesHeldReturn) {
+      present(entry, {
+        kind: "establishing",
+        targetHostId,
+        originalHostId: entry.originalHostId,
+      });
+    }
     let settled = false;
     const disposePending = (): void => {
       if (settled) return;
@@ -2392,41 +2423,64 @@ function createEpicSessionController(): EpicSessionController {
      * An automatic return from the pool that has not completed by its deadline
      * is not a failure. The pool session is installed and serving, so the
      * window stays on it - editable, with no card - and the candidate keeps
-     * establishing: its snapshot swaps it in whenever it comes. A candidate
-     * built while the computer's relay session was down may wait for that
-     * session rather than for time, so the return also restarts the moment
-     * the session becomes ready again (the readiness push, not a ladder step).
-     * A candidate whose runtime died is a refusal and keeps the deadline's
-     * failure, and it is never restarted from here.
+     * establishing: its snapshot swaps it in whenever it comes.
+     *
+     * A candidate built while the computer's relay session was down may wait
+     * for that session rather than for time, so the return also restarts once
+     * that session recovers. The recovery is watched from the start of the
+     * return, so one that lands before the deadline is not lost: it restarts
+     * the return at the deadline, and one after it restarts it at once (the
+     * readiness push, not a ladder step). `hasReadyRemoteSession` answers for
+     * any ready session to the host, so a recovery is the cue to build a fresh
+     * candidate, not proof that this candidate's lanes recovered.
+     *
+     * A pool task that has failed is not served, and a candidate whose
+     * runtime died is a refusal: both keep the deadline's failure, and the
+     * latter is never restarted from here.
      *
      * Returns `false` when the deadline's failure applies after all.
      */
+    let returnHeld = false;
+    let targetReady = automaticPoolReturn
+      ? hasReadyRemoteSession(targetHostId)
+      : false;
+    let recoveredBeforeDeadline = false;
+    const restartHeldReturn = (): void => {
+      entry.heldPoolReturn = true;
+      bumpRetry(entry);
+    };
+    const stopReadinessWatch = automaticPoolReturn
+      ? subscribeRemoteSessionReadiness(() => {
+          if (run.cancelled || settled) return;
+          if (returnHeld && isEpicSessionHandleDead(nextHandle)) {
+            failPending(false);
+            return;
+          }
+          const ready = hasReadyRemoteSession(targetHostId);
+          const recovered = ready && !targetReady;
+          targetReady = ready;
+          if (!recovered) return;
+          if (returnHeld) restartHeldReturn();
+          else recoveredBeforeDeadline = true;
+        })
+      : null;
     function holdPoolReturn(): boolean {
       if (run.cancelled || settled) return true;
       if (
         current === null ||
         entry.session !== current ||
         isEpicSessionHandleDead(current.handle) ||
+        current.handle.store.getState().poolTaskStatus === "failed" ||
         isEpicSessionHandleDead(nextHandle)
       )
         return false;
+      returnHeld = true;
       present(entry, {
         kind: "ready",
         targetHostId: current.hostId,
         originalHostId: entry.originalHostId,
       });
-      let targetReady = hasReadyRemoteSession(targetHostId);
-      stopReadinessWatch = subscribeRemoteSessionReadiness(() => {
-        if (run.cancelled || settled) return;
-        if (isEpicSessionHandleDead(nextHandle)) {
-          failPending(false);
-          return;
-        }
-        const ready = hasReadyRemoteSession(targetHostId);
-        const recovered = ready && !targetReady;
-        targetReady = ready;
-        if (recovered) bumpRetry(entry);
-      });
+      if (recoveredBeforeDeadline) restartHeldReturn();
       return true;
     }
 
@@ -2442,7 +2496,6 @@ function createEpicSessionController(): EpicSessionController {
     run.cleanup = () => {
       window.clearTimeout(deadline);
       stopReadinessWatch?.();
-      stopReadinessWatch = null;
       unsubscribe();
       unsubscribeRegistry();
       disposePending();
