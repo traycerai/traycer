@@ -213,8 +213,9 @@ export interface ScreencastController {
   /**
    * Frame arrived over the wire: freshness clock + the ack the host gates the
    * next capture on. Fires before paint - a tile acks on arrival, same as
-   * PiP. Answers the frame's run, which the painted frame carries back as
-   * `ScreencastPresentedFrame.run`.
+   * PiP, except while a key typed on video is still held, when the ack
+   * waits for that key to settle (see `heldAcks`). Answers the frame's run,
+   * which the painted frame carries back as `ScreencastPresentedFrame.run`.
    */
   readonly noteFrameArrived: (
     sequence: number,

@@ -49,13 +49,14 @@ function typingFrames(
   );
 }
 
-/** A key typed on video, still held when the plane turns JPEG and a frame arrives. */
+/** A key typed on video, still held when the plane turns JPEG and frames 1 and 2 arrive. */
 function holdVideoKeyAcrossSwitch(mounted: MountedController): void {
   mounted.controller.setCaptureMode("video");
   armViaGesture(mounted, 1);
   fireEvent.keyDown(mounted.imeInput, { key: "a", code: "KeyA" });
   mounted.controller.setCaptureMode("jpeg");
   mounted.controller.noteFrameArrived(1, FRAME_METADATA);
+  mounted.controller.noteFrameArrived(2, FRAME_METADATA);
 }
 
 function typingLabel(frame: BrowserScreencastClientFrame): string {
@@ -238,33 +239,33 @@ describe("screencast input correlation", () => {
     [
       "its input",
       ({ imeInput }) => fireInput(imeInput, "insertText", "a"),
-      ["rawKeyDown", "char", "ack"],
+      ["rawKeyDown", "char", "ack", "ack"],
     ],
     [
       "compositionstart",
       ({ imeInput }) => fireEvent.compositionStart(imeInput),
-      ["ack"],
+      ["ack", "ack"],
     ],
     [
       "its release",
       ({ imeInput }) => fireEvent.keyUp(imeInput, { key: "a", code: "KeyA" }),
-      ["rawKeyDown", "char", "ack", "keyUp"],
+      ["rawKeyDown", "char", "ack", "ack", "keyUp"],
     ],
     [
       "its first autorepeat",
       ({ imeInput }) =>
         fireEvent.keyDown(imeInput, { key: "a", code: "KeyA", repeat: true }),
-      ["rawKeyDown", "char", "ack"],
+      ["rawKeyDown", "char", "ack", "ack"],
     ],
     [
       "other committed text",
       ({ imeInput }) => fireInput(imeInput, "insertText", "b"),
-      ["ack", "insertText"],
+      ["ack", "ack", "insertText"],
     ],
     [
       "composition text",
       ({ imeInput }) => fireInput(imeInput, "insertCompositionText", "k"),
-      ["ack"],
+      ["ack", "ack"],
     ],
     [
       "a beforeinput of composition text",
@@ -279,50 +280,50 @@ describe("screencast input correlation", () => {
           }),
         );
       },
-      ["ack"],
+      ["ack", "ack"],
     ],
     [
       "a press",
       ({ overlay }) => firePointerPress(overlay, CLICK_POINT),
-      ["ack"],
+      ["ack", "ack"],
     ],
     [
       "a page dialog",
       ({ controller }) => controller.setActiveDialog(pageDialog(1)),
-      ["ack"],
+      ["ack", "ack"],
     ],
-    ["a disarm", ({ controller }) => controller.disarm(), ["ack"]],
+    ["a disarm", ({ controller }) => controller.disarm(), ["ack", "ack"]],
     [
       "focus leaving",
       ({ imeInput }) =>
         fireEvent.blur(imeInput, { relatedTarget: document.body }),
-      ["ack"],
+      ["ack", "ack"],
     ],
     [
       "the tile hiding",
       ({ controller }) => controller.detachLocalArm(),
-      ["ack"],
+      ["ack", "ack"],
     ],
     [
       "the stream's teardown",
       ({ controller }) => controller.clearLocalArm(false),
-      ["ack"],
+      ["ack", "ack"],
     ],
     [
       "a navigation",
       ({ controller }) => controller.noteNavState("https://second.test", false),
-      ["ack"],
+      ["ack", "ack"],
     ],
     [
       "a paste",
       ({ imeInput }) =>
         fireEvent.paste(imeInput, { clipboardData: { getData: () => "p" } }),
-      ["ack", "insertText"],
+      ["ack", "ack", "insertText"],
     ],
     [
       "the plane returning to video",
       ({ controller }) => controller.setCaptureMode("video"),
-      ["ack"],
+      ["ack", "ack"],
     ],
   ])(
     "releases the acks a key held on video holds when %s ends it",
@@ -334,14 +335,15 @@ describe("screencast input correlation", () => {
       expect(typingFrames(sent)).toEqual([]);
 
       end(mounted);
-      controller.noteFrameArrived(2, FRAME_METADATA);
+      controller.noteFrameArrived(3, FRAME_METADATA);
 
       const typing = typingFrames(sent);
       expect(typing.map(typingLabel)).toEqual([...released, "ack"]);
-      expect(typing.filter((frame) => frame.kind === "ack")).toMatchObject([
-        { sequence: 1 },
-        { sequence: 2 },
-      ]);
+      expect(
+        typing.flatMap((frame) =>
+          frame.kind === "ack" ? [frame.sequence] : [],
+        ),
+      ).toEqual([1, 2, 3]);
       for (const frame of typing.filter(({ kind }) => kind === "keyboard"))
         expect(frame).not.toHaveProperty("castSequence");
     },
@@ -373,8 +375,8 @@ describe("screencast input correlation", () => {
     fireEvent.keyUp(imeInput, { key: "a", code: "KeyA" });
 
     const typing = typingFrames(sent);
-    expect(typing.map(typingLabel)).toEqual(["ack", "insertText"]);
-    expect(typing[1]).toMatchObject({ text: "あ" });
+    expect(typing.map(typingLabel)).toEqual(["ack", "ack", "insertText"]);
+    expect(typing[2]).toMatchObject({ text: "あ" });
   });
 
   it.each([
