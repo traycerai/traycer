@@ -131,9 +131,10 @@ export interface HostScope {
   /** Re-request both host lists after a failure. */
   readonly retryLists: () => void;
   /**
-   * The account's own lists name a registered host, whichever configuration
-   * is picked: a configuration this app shows no computer of is no empty
-   * account.
+   * Settings' scope lists one configuration's computers, so it answers whether
+   * the account's own lists name a registered host: a configuration this app
+   * shows no computer of is no empty account. Every other scope lists the
+   * account's own hosts, where an empty list is an empty account: false.
    */
   readonly accountHasRegisteredHost: boolean;
   /** Retry a failed status read while a Settings host entry stays pending. */
@@ -181,6 +182,8 @@ export interface SettingsHostScope extends HostScope {
    * to place it (`hostRowDemotion`): no environment is known to run it.
    */
   readonly shownFromRow: boolean;
+  /** The account's own lists have answered, and their newest read did not fail. */
+  readonly accountListsAnswered: boolean;
 }
 
 /**
@@ -332,8 +335,20 @@ export function useHostScope(): SettingsHostScope {
         ? { name: selection.name, forget: () => chooseHost(pick, null) }
         : null,
     shownFromRow: fromRow !== null,
-    // The scope above is built over the configuration's members.
+    ...accountFacts(options),
+  };
+}
+
+/** What the account's own lists say, whichever configuration is picked. */
+function accountFacts(
+  options: HostOptions,
+): Pick<
+  SettingsHostScope,
+  "accountHasRegisteredHost" | "accountListsAnswered"
+> {
+  return {
     accountHasRegisteredHost: options.hosts.some((host) => host.registered),
+    accountListsAnswered: !options.isLoading && !options.listsFailed,
   };
 }
 
@@ -718,7 +733,7 @@ function useHostScopeWithOptions(
     isLoading: options.isLoading,
     listsFailed,
     retryLists: options.retryLists,
-    accountHasRegisteredHost: options.hosts.some((host) => host.registered),
+    accountHasRegisteredHost: false,
     retryEntryStatus: null,
     nowMs,
   };

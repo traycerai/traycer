@@ -1,9 +1,9 @@
-// The configuration, MCP, policy, history and plans methods answered by authn
-// directly, in the shapes the host's forwarder answered.
+// The configuration, MCP, policy and plans methods answered by authn directly,
+// in the shapes the host's forwarder answered. The history is
+// `configuration-hosts.ts`'s.
 import { z } from "zod";
 import {
   environmentConfigurationRevisionResponseSchema,
-  environmentHistoryResponseSchema,
   type environmentConfigurationMcpServerDeleteRequestSchema,
   type environmentConfigurationMcpServerSetEnabledRequestSchema,
   type EnvironmentConfigurationItemDeleteRequest,
@@ -16,8 +16,6 @@ import {
   type EnvironmentConfigurationPolicyPutRequest,
   type EnvironmentConfigurationRevisionResponse,
   type EnvironmentConfigurationWriteResponse,
-  type EnvironmentHistoryRequest,
-  type EnvironmentHistoryResponse,
   type EnvironmentPlansListResponse,
   type EnvironmentPlansUnlinkResponse,
 } from "@traycer/protocol/host/environment/configuration-contracts";
@@ -58,6 +56,7 @@ import {
   type EnvironmentAnswer,
   type EnvironmentCloud,
 } from "./environment-cloud";
+import { readConfigurationHistoryAnswer } from "./configuration-hosts";
 import { isHostNotBound } from "./expected-host";
 
 function mutationOutcome(answer: EnvironmentAnswer): {
@@ -128,19 +127,15 @@ async function itemWriteOutcome(
       if (current === null) return { outcome: "conflict", current: null };
       let changedBy: string | null = null;
       try {
-        const query = new URLSearchParams({ subject: `${kind}:${key}` });
-        const history = parseSettings(
-          await sendSettings(
-            cloud,
-            "GET",
-            `${environmentPath(environmentId)}/history?${query.toString()}`,
-            null,
-          ),
-          environmentHistoryResponseSchema,
-        );
-        const matching = history.entries.filter(
-          (entry) => entry.at === current.updatedAt && entry.actor !== null,
-        );
+        const history = await readConfigurationHistoryAnswer(cloud, {
+          environmentId,
+          subject: { kind, key },
+        });
+        const matching = history
+          .entries()
+          .filter(
+            (entry) => entry.at === current.updatedAt && entry.actor !== null,
+          );
         if (matching.length === 1)
           changedBy = matching[0]?.actor?.label ?? null;
       } catch {
@@ -622,30 +617,6 @@ export async function putConfigurationPolicy(
       { body: request.body, policyVersion: request.policyVersion },
     ),
   );
-}
-
-export async function readConfigurationHistory(
-  cloud: EnvironmentCloud,
-  request: EnvironmentHistoryRequest,
-): Promise<EnvironmentHistoryResponse> {
-  const query = new URLSearchParams();
-  if (request.subject !== null) {
-    query.set("subject", `${request.subject.kind}:${request.subject.key}`);
-  }
-  const history = parseSettings(
-    await sendSettings(
-      cloud,
-      "GET",
-      `${environmentPath(request.environmentId)}/history${query.size === 0 ? "" : `?${query.toString()}`}`,
-      null,
-    ),
-    environmentHistoryResponseSchema,
-  );
-  // The contract is newest first; authn lists oldest first. `toSorted` is stable.
-  return {
-    ...history,
-    entries: history.entries.toSorted((a, b) => b.at - a.at),
-  };
 }
 
 function planStatus(

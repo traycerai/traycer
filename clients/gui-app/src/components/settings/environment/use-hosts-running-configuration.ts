@@ -3,10 +3,8 @@ import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import {
-  environmentCloudQueryKey,
-  useEnvironmentCloudQuery,
-} from "@/hooks/environment/use-environment-cloud";
+import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import { localPickerRow } from "@/components/settings/environment/environment-picker-model";
 import {
   hostsRunningConfiguration,
@@ -82,11 +80,8 @@ export function useHostsRunningConfigurationRead(
     target.kind === "team" ? target.environmentId : personal.environmentId;
   const viewerId = useCloudChatViewerId();
   const queryClient = useQueryClient();
-  const list = useEnvironmentCloudQuery({
-    method: "environment.host.list",
-    params: { environmentId: environmentId ?? "" },
-    cacheKeyIdentity: [],
-    mapResponse: (response) => response,
+  const list = useConfigurationHostListQuery({
+    environmentId: environmentId ?? "",
     enabled: enabled && environmentId !== null,
     poll: true,
   });
@@ -127,6 +122,7 @@ export function useHostsRunningConfigurationRead(
   const data = environmentReadData(list);
   const model = hostsRunningConfiguration({
     rows: data?.hosts ?? [],
+    hiddenHostIds: data?.hiddenHostIds ?? [],
     personal: personalTarget,
     localHostIds,
     unreadHostIds,
@@ -155,12 +151,12 @@ export function useHostsRunningConfigurationRead(
       environmentId === null
         ? null
         : queryClient.defaultQueryOptions({
-            queryKey: environmentCloudQueryKey(
+            queryKey: environmentCloudQuery(
               "environment.host.list",
               { environmentId },
               viewerId,
               [],
-            ),
+            ).queryKey,
           }).queryHash,
   };
 }

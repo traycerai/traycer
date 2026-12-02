@@ -1,12 +1,23 @@
-// `environment.host.list` answered by authn directly: no host has to be asked.
+// `environment.host.list` and `environment.history` answered by authn
+// directly: no host has to be asked. A computer with Remote access off is
+// listed only in the app running on it, so each answer keeps every host and
+// its host list and host states are read only through `shown`, with this app's
+// computer as it is then. The reading covers those lists only: a history
+// entry's actor label, which names whoever made a change (a computer
+// included), is passed on as authn sent it.
 import { z } from "zod";
 import type {
   EnvironmentHostItemApply,
   EnvironmentHostListResponseV12,
+  EnvironmentHostRecordV12,
 } from "@traycer/protocol/host/environment/contracts";
-import type {
-  EnvironmentHistoryRequest,
-  EnvironmentHistoryResponse,
+import {
+  environmentHistoryResponseSchema,
+  environmentHostRemoteAccessSchema,
+  type EnvironmentHistoryEntry,
+  type EnvironmentHistoryRequest,
+  type EnvironmentHistoryResponse,
+  type EnvironmentHostRemoteAccess,
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
   EnvironmentCloudError,
@@ -18,7 +29,6 @@ import {
   sendSettings,
   type EnvironmentCloud,
 } from "./environment-cloud";
-import { readConfigurationHistory } from "./configuration-settings";
 
 // The binding fields come only with `include=binding`; an older authn sends none
 // and each reads null.
@@ -42,19 +52,93 @@ const authnHostRowSchema = z.object({
   boundAt: z.number().int().nullable().optional(),
   hostPlatform: z.string().nullable().optional(),
   // Null for a sandbox, which has no switch; an older authn sends none.
-  remoteAccess: z.object({ enabled: z.boolean() }).nullable().optional(),
+  remoteAccess: environmentHostRemoteAccessSchema.nullable().optional(),
 });
 const authnHostsSchema = z.object({ hosts: z.array(authnHostRowSchema) });
 type AuthnHostRow = z.infer<typeof authnHostRowSchema>;
 
 /**
- * Whether this app may name the host: a computer with Remote access off is
- * named only in the app running on it (`ownHostId`, this app's own computer,
- * null where the app runs on none). Every read of an environment's hosts here
- * applies it, so no surface names or counts such a computer on another device.
+ * Whether this app may name the host: a computer whose Remote access is off
+ * is named only in the app running on it (`ownHostId`, this app's own
+ * computer, null where the app runs on none). A sandbox, and a host whose
+ * answer does not say (`null`), is named.
  */
-function namedHere(row: AuthnHostRow, ownHostId: string | null): boolean {
-  return row.remoteAccess?.enabled !== false || row.hostId === ownHostId;
+function namedHere(
+  hostId: string,
+  remoteAccess: EnvironmentHostRemoteAccess | null,
+  ownHostId: string | null,
+): boolean {
+  return remoteAccess?.enabled !== false || hostId === ownHostId;
+}
+
+/** A row of the environment's host list, with its Remote access as authn answered it. */
+export type ConfigurationHostRecord = EnvironmentHostRecordV12 & {
+  readonly remoteAccess: EnvironmentHostRemoteAccess | null;
+};
+
+/**
+ * The environment's host list as this app may show it: `hosts` the rows it
+ * may name (`namedHere`), `hiddenHostIds` the rest, which no reader may add
+ * back from another source.
+ */
+export interface ShownConfigurationHostList extends EnvironmentHostListResponseV12 {
+  readonly hiddenHostIds: readonly string[];
+}
+
+/**
+ * authn's whole answer for an environment's hosts. Its rows are reachable
+ * only through `shown`, or `sandboxes`, which need no reading: a sandbox has
+ * no Remote access switch and every app names it.
+ */
+export class ConfigurationHostAnswer {
+  readonly #rows: readonly ConfigurationHostRecord[];
+
+  constructor(rows: readonly ConfigurationHostRecord[]) {
+    this.#rows = rows;
+  }
+
+  /** The list with `ownHostId` as this app's own computer, null where it runs on none. */
+  shown(ownHostId: string | null): ShownConfigurationHostList {
+    const hosts: EnvironmentHostRecordV12[] = [];
+    const hiddenHostIds: string[] = [];
+    for (const row of this.#rows) {
+      if (namedHere(row.hostId, row.remoteAccess, ownHostId)) hosts.push(row);
+      else hiddenHostIds.push(row.hostId);
+    }
+    return { hosts, hiddenHostIds };
+  }
+
+  /** The environment's sandboxes. */
+  sandboxes(): EnvironmentHostRecordV12[] {
+    return this.#rows.filter((row) => row.kind === "sandbox");
+  }
+}
+
+/** authn's whole history answer; its `hostStates` are reachable only through `shown`. */
+export class ConfigurationHistoryAnswer {
+  readonly #history: EnvironmentHistoryResponse;
+
+  constructor(history: EnvironmentHistoryResponse) {
+    this.#history = history;
+  }
+
+  /**
+   * The history's events, newest first, for a reader that needs no host's
+   * state. Each actor label is as authn sent it, a computer's name included.
+   */
+  entries(): readonly EnvironmentHistoryEntry[] {
+    return this.#history.entries;
+  }
+
+  /** The history with `hostStates` cut to the hosts this app may name, judged by the answer's own `remoteAccess`. */
+  shown(ownHostId: string | null): EnvironmentHistoryResponse {
+    return {
+      ...this.#history,
+      hostStates: this.#history.hostStates.filter((host) =>
+        namedHere(host.hostId, host.remoteAccess ?? null, ownHostId),
+      ),
+    };
+  }
 }
 
 function reportedItemState(
@@ -92,16 +176,15 @@ async function readHostRows(
   return parseSettings(answer, authnHostsSchema).hosts;
 }
 
-/** The environment's hosts this app may name (`namedHere`). */
-export async function listConfigurationHosts(
+/** `environment.host.list`: every host of the environment but one being purged. */
+export async function readConfigurationHostAnswer(
   cloud: EnvironmentCloud,
   environmentId: string,
-  ownHostId: string | null,
-): Promise<EnvironmentHostListResponseV12> {
+): Promise<ConfigurationHostAnswer> {
   const hosts = await readHostRows(cloud, environmentId);
-  return {
-    hosts: hosts
-      .filter((row) => !row.purgePending && namedHere(row, ownHostId))
+  return new ConfigurationHostAnswer(
+    hosts
+      .filter((row) => !row.purgePending)
       .map((row) => {
         const reportedAt = row.reportedAt;
         return {
@@ -114,6 +197,7 @@ export async function listConfigurationHosts(
           reachable: row.online,
           lastReportedAt: reportedAt,
           hasLocalRow: row.hasLocalRow ?? null,
+          remoteAccess: row.remoteAccess ?? null,
           applied:
             reportedAt === null
               ? []
@@ -135,28 +219,30 @@ export async function listConfigurationHosts(
                 }),
         };
       }),
-  };
+  );
 }
 
-/**
- * The environment's history with `hostStates` cut to the hosts this app may
- * name (`namedHere`). authn's history does not say a host's Remote access, so
- * its host list is read beside it; a failure of either fails the read.
- */
-export async function readShownConfigurationHistory(
+/** `environment.history`, newest first. */
+export async function readConfigurationHistoryAnswer(
   cloud: EnvironmentCloud,
   request: EnvironmentHistoryRequest,
-  ownHostId: string | null,
-): Promise<EnvironmentHistoryResponse> {
-  const [history, hosts] = await Promise.all([
-    readConfigurationHistory(cloud, request),
-    readHostRows(cloud, request.environmentId),
-  ]);
-  const hidden = new Set(
-    hosts.filter((row) => !namedHere(row, ownHostId)).map((row) => row.hostId),
+): Promise<ConfigurationHistoryAnswer> {
+  const query = new URLSearchParams();
+  if (request.subject !== null) {
+    query.set("subject", `${request.subject.kind}:${request.subject.key}`);
+  }
+  const history = parseSettings(
+    await sendSettings(
+      cloud,
+      "GET",
+      `${environmentPath(request.environmentId)}/history${query.size === 0 ? "" : `?${query.toString()}`}`,
+      null,
+    ),
+    environmentHistoryResponseSchema,
   );
-  return {
+  // The contract is newest first; authn lists oldest first. `toSorted` is stable.
+  return new ConfigurationHistoryAnswer({
     ...history,
-    hostStates: history.hostStates.filter((host) => !hidden.has(host.hostId)),
-  };
+    entries: history.entries.toSorted((a, b) => b.at - a.at),
+  });
 }
