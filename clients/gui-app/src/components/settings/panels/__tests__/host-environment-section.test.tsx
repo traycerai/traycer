@@ -51,6 +51,7 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import type {
+  EnvironmentMoveOutcomeAnswer,
   EnvironmentMovePlanRequestV20,
   EnvironmentMoveStageRequest,
   EnvironmentMoveStartRequest,
@@ -129,6 +130,19 @@ const mocks = vi.hoisted(() => ({
 const noteHostMembershipChanged = vi.hoisted(() =>
   vi.fn<(hostId: string) => void>(),
 );
+const toasts = vi.hoisted(() => ({ error: vi.fn() }));
+
+vi.mock("sonner", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("sonner")>()),
+  toast: {
+    error: toasts.error,
+    success: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+    message: vi.fn(),
+    dismiss: vi.fn(),
+  },
+}));
 
 vi.mock("@/lib/host/local-admission-invalidation", () => ({
   noteHostMembershipChanged,
@@ -499,6 +513,7 @@ function giveReadbackKey(): readonly unknown[] {
 }
 
 beforeEach(() => {
+  toasts.error.mockReset();
   mocks.state.teamRole = "editor";
   mocks.state.environmentListFails = false;
   mocks.state.client = null;
@@ -1138,6 +1153,29 @@ async function startGiveThenLoseHost(
   return section;
 }
 
+async function closeGiveWhileStartIsPending(
+  start: Promise<EnvironmentMoveOutcomeAnswer>,
+): Promise<{ readonly section: MountedSection; readonly calls: GiveCalls }> {
+  const calls = giveCalls();
+  const events: string[] = [];
+  const section = await openGive({
+    ...giveHostHandlers(calls, events),
+    "environment.move.start": (request) => {
+      events.push("start");
+      calls.starts.push(request);
+      return start;
+    },
+  });
+  installGiveAcceptanceTransport(() => true, events);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Confirm at this computer" }),
+  );
+  await waitFor(() => expect(calls.starts).toHaveLength(1));
+  fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  return { section, calls };
+}
+
 /** A claim whose confirm is pressed; `finish` lets the claim answer "ok". */
 async function pressClaim(): Promise<{
   readonly section: MountedSection;
@@ -1204,6 +1242,105 @@ describe("HostEnvironmentSection's give and claim receipt across the computer's 
     act(() => section.setHostUsable(true));
 
     expect(await screen.findByText(GIVE_LINE)).toBeTruthy();
+  });
+
+  it("shows the give receipt after its closed dialog's start succeeds and the owner read names the team", async () => {
+    const ownershipReadback = Promise.withResolvers<HostOwnershipResult>();
+    const readbackStarted = Promise.withResolvers<void>();
+    let ownershipReads = 0;
+    mocks.auth.readHostOwnership.mockImplementation(() => {
+      ownershipReads += 1;
+      if (ownershipReads === 1)
+        return Promise.resolve(ownershipResult(PERSON_OWNER));
+      readbackStarted.resolve();
+      return ownershipReadback.promise;
+    });
+    const start = Promise.withResolvers<EnvironmentMoveOutcomeAnswer>();
+    const { section } = await closeGiveWhileStartIsPending(start.promise);
+
+    await act(async () => {
+      start.resolve({
+        state: "running",
+        attemptId: GIVE_ATTEMPT_ID,
+        acceptanceId: GIVE_ACCEPTANCE_ID,
+      });
+      await start.promise;
+    });
+    const ownershipRead = section.queryClient.invalidateQueries({
+      queryKey: authQueryKeys.hostOwnership(mocks.auth, "user-me", "host-a"),
+    });
+    await readbackStarted.promise;
+    await act(async () => {
+      ownershipReadback.resolve(ownershipResult(TEAM_OWNER));
+      await ownershipRead;
+    });
+
+    expect(await screen.findByText(GIVE_LINE)).toBeTruthy();
+    expect(screen.getAllByText(GIVE_LINE)).toHaveLength(1);
+    expect(toasts.error).not.toHaveBeenCalled();
+  });
+
+  it("shows one toast when its closed dialog's give start fails", async () => {
+    const start = Promise.withResolvers<EnvironmentMoveOutcomeAnswer>();
+    await closeGiveWhileStartIsPending(start.promise);
+
+    await act(async () => {
+      start.reject(new Error("The computer could not start the transfer."));
+      await start.promise.catch(() => undefined);
+    });
+
+    await waitFor(() =>
+      expect(toasts.error).toHaveBeenCalledWith(
+        "The computer could not start the transfer.",
+      ),
+    );
+    expect(toasts.error).toHaveBeenCalledOnce();
+  });
+
+  it("shows one unfinished-give toast when its closed dialog's start needs a person", async () => {
+    const start = Promise.withResolvers<EnvironmentMoveOutcomeAnswer>();
+    await closeGiveWhileStartIsPending(start.promise);
+
+    await act(async () => {
+      start.resolve({
+        state: "needs_person",
+        reason: "consumed",
+        attemptId: GIVE_ATTEMPT_ID,
+        acceptanceId: GIVE_ACCEPTANCE_ID,
+      });
+      await start.promise;
+    });
+
+    await waitFor(() =>
+      expect(toasts.error).toHaveBeenCalledWith(
+        "Giving this computer to Acme was not finished.",
+      ),
+    );
+    expect(toasts.error).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a give start failure inline while its dialog is open", async () => {
+    const calls = giveCalls();
+    const events: string[] = [];
+    await openGive({
+      ...giveHostHandlers(calls, events),
+      "environment.move.start": (request) => {
+        events.push("start");
+        calls.starts.push(request);
+        throw new Error("The computer could not start the transfer.");
+      },
+    });
+    installGiveAcceptanceTransport(() => true, events);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm at this computer" }),
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "The computer could not start the transfer.",
+    );
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(toasts.error).not.toHaveBeenCalled();
+    expect(calls.starts).toHaveLength(1);
   });
 
   it("keeps a claim's line when the computer goes away and comes back", async () => {
