@@ -12,7 +12,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { ConfigurationHostAnswer } from "@traycer-clients/shared/environment/configuration-hosts";
-import { environmentCloudQueryKey } from "@/hooks/environment/use-environment-cloud";
+import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useHostScope } from "@/components/settings/host-scope/use-host-scope";
@@ -181,7 +181,7 @@ it("holds cached ready Personal membership until the unresolved pick resolves", 
     defaultOptions: { queries: { retry: false } },
   });
   const membershipQuery = queryOptions({
-    queryKey: environmentCloudQueryKey(
+    ...environmentCloudQuery(
       "environment.host.list",
       { environmentId: "personal-env" },
       "",

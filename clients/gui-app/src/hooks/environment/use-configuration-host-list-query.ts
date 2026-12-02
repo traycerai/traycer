@@ -12,12 +12,11 @@ import type {
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
-  environmentCloudQueryKey,
+  environmentCloudQuery,
   useEnvironmentCloud,
   useEnvironmentCloudAnswers,
 } from "@/hooks/environment/use-environment-cloud";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
-import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import {
   authorizesCloudCapability,
@@ -59,15 +58,9 @@ export function useConfigurationHostListQuery(args: {
       ShownConfigurationHostList
     >({
       ...tablePolling,
-      queryKey: environmentCloudQueryKey(
-        METHOD,
-        { environmentId },
-        viewerId,
-        [],
-      ),
+      ...environmentCloudQuery(METHOD, { environmentId }, viewerId, []),
       queryFn: () => answers().hostList(environmentId),
       select,
-      meta: stampHostRpcMethod(undefined, METHOD),
       enabled:
         args.enabled && cloud !== null && viewerId.length > 0 && authorized,
     }),

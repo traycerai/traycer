@@ -27,7 +27,7 @@ import type { DetailsStatus } from "@/lib/settings-details-entry";
 import {
   beginEnvironmentCloudAnswers,
   beginEnvironmentCloudOperation,
-  environmentCloudQueryKey,
+  environmentCloudQuery,
 } from "@/hooks/environment/use-environment-cloud";
 
 type SecretsList = ResponseOfMethod<
@@ -74,12 +74,12 @@ const teamCloud = (): EnvironmentCloud =>
 
 /** The scope the page's own read of the list files its answer under. */
 const listScope = (): readonly unknown[] =>
-  environmentCloudQueryKey(
+  environmentCloudQuery(
     "environment.secrets.list",
     { environmentId: ENVIRONMENT },
     VIEWER,
     [],
-  ).slice(0, 3);
+  ).queryKey.slice(0, 3);
 
 /**
  * The whole key the page's own read files its answer under: the viewer is
@@ -87,12 +87,12 @@ const listScope = (): readonly unknown[] =>
  * configuration-scoped list is one viewer's answer.
  */
 const listKey = (): readonly unknown[] =>
-  environmentCloudQueryKey(
+  environmentCloudQuery(
     "environment.secrets.list",
     { environmentId: ENVIRONMENT },
     VIEWER,
     [],
-  );
+  ).queryKey;
 
 const mountDetails = (onList: (() => void) | null): TeamPageHarness =>
   mountTeamPage(poolSource("editor"), {

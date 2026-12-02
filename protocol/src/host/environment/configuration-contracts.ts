@@ -275,7 +275,8 @@ export const ENVIRONMENT_SKILL_READ_ONLY_REASON = "read_only";
 
 /**
  * `environment.configuration.skills.upload@1.0`: authn's `skill-content`
- * route body, a skill folder as a gzipped tar in standard base64, and the
+ * route body, a skill folder as a gzipped tar in standard base64 (its files
+ * at the archive's top, or the folder itself as its one entry), and the
  * skill's name. The host uploads the archive and writes the `skill` item that
  * names it.
  */
@@ -296,8 +297,10 @@ export type EnvironmentConfigurationSkillUploadRequest = z.infer<
  * A skill upload's answer: the write answer, plus `not_served` when the asked
  * host does not serve that environment's room (the client asks one that does).
  * A refusal's `reason` is `invalid_name`, `not_ready`, `too_large`,
- * `invalid_archive`, or {@link ENVIRONMENT_SKILL_READ_ONLY_REASON} for an
- * upload over a skill whose policy takes no edit.
+ * `invalid_archive`, `no_skill_md` for an archive with no `SKILL.md` at its
+ * top or at the top of its one folder, or
+ * {@link ENVIRONMENT_SKILL_READ_ONLY_REASON} for an upload over a skill whose
+ * policy takes no edit.
  */
 export const environmentConfigurationSkillUploadResponseSchema = lazySchema(
   () =>

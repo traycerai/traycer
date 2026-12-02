@@ -14,7 +14,7 @@ import type { EnvironmentHostRecordV11 } from "@traycer/protocol/host/environmen
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import {
   beginEnvironmentCloudAnswers,
-  environmentCloudQueryKey,
+  environmentCloudQuery,
   useEnvironmentCloud,
 } from "@/hooks/environment/use-environment-cloud";
 import {
@@ -118,12 +118,7 @@ export function useEnvironmentHostLists(
         // it would refetch on its identity alone.
         // eslint-disable-next-line @tanstack/query/exhaustive-deps
       >({
-        queryKey: environmentCloudQueryKey(
-          METHOD,
-          { environmentId },
-          viewerUserId,
-          [],
-        ),
+        ...environmentCloudQuery(METHOD, { environmentId }, viewerUserId, []),
         queryFn: () =>
           beginEnvironmentCloudAnswers(cloud).hostList(environmentId),
         select,
