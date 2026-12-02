@@ -139,6 +139,7 @@ import {
   handleHostIds,
   handleStreamClients,
   isEpicSessionHandleDead,
+  readEpicSessionReleaseCause,
   subscribeEpicOwnershipReleased,
   type EpicSessionPresentationState,
 } from "@/lib/registries/epic-session-registry";
@@ -1638,6 +1639,10 @@ function createEpicSessionController(): EpicSessionController {
     userId: string | null,
   ): void {
     const userChanged = current.handle.userId !== userId;
+    appLogger.info("[epic-session] session discarded for an identity change", {
+      epicId: entry.epicId,
+      cause: userChanged ? "user-changed" : "owner-identity-rotated",
+    });
     forgetSession(entry);
     if (userChanged) {
       registry.releaseForSignOut(entry.epicId, "discard", null);
@@ -2218,6 +2223,10 @@ function createEpicSessionController(): EpicSessionController {
         // adoption arm's to observe.
         continue;
       }
+      appLogger.info("[epic-session] registry released the session", {
+        epicId: entry.epicId,
+        cause: readEpicSessionReleaseCause(session.handle) ?? "unknown",
+      });
       cancelRun(entry);
       forgetSession(entry);
       suspend(entry);

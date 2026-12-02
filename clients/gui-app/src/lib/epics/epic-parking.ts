@@ -122,6 +122,7 @@ import {
   subscribeCrossWindowEpicVisibility,
 } from "@/lib/epics/cross-window-epic-visibility";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { appLogger } from "@/lib/logger";
 import { subscribeAgentActivity } from "@/stores/agent-activity-store";
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-profile";
@@ -282,9 +283,15 @@ function attemptPark(epicId: string, entry: EpicParkingEntry): void {
     waitForEligibility(epicId, entry);
     return;
   }
+  const hiddenSinceMs = entry.hiddenSinceMs;
   entry.hiddenSinceMs = null;
   if (entry.parked) return;
   entry.parked = true;
+  appLogger.info("[epic-parking] parked a hidden epic", {
+    epicId,
+    hiddenForMs:
+      hiddenSinceMs === null ? null : environment.clock.now() - hiddenSinceMs,
+  });
   notify(epicId);
 }
 

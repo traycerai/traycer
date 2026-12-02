@@ -12,6 +12,7 @@ import {
   type MockInstance,
 } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { appLogger } from "@/lib/logger";
 import type {
   ListTasksResponse,
   TaskLight,
@@ -2724,17 +2725,26 @@ describe("<TestEpicSessionTab />", () => {
     // (re-enrollment / corruption recovery). `sessionKey` is unaffected by
     // this, so a pass here proves `ownerIdentityKey` alone drives the
     // release+reacquire, not a coincident `sessionKey`/hostId churn.
-    act(() => {
-      rotateRow(OWNER_IDENTITY_HOST_ID, "pubkey-b");
-    });
+    const info = vi.spyOn(appLogger, "info");
+    try {
+      act(() => {
+        rotateRow(OWNER_IDENTITY_HOST_ID, "pubkey-b");
+      });
 
-    await waitFor(() => {
-      expect(seenHandles.at(-1)).not.toBe(firstHandle);
-    });
+      await waitFor(() => {
+        expect(seenHandles.at(-1)).not.toBe(firstHandle);
+      });
 
-    expect(streams).toHaveLength(2);
-    expect(streams[0].closeCount).toBe(1);
-    expect(__getOpenEpicRegistryForTests().size()).toBe(1);
+      expect(streams).toHaveLength(2);
+      expect(streams[0].closeCount).toBe(1);
+      expect(__getOpenEpicRegistryForTests().size()).toBe(1);
+      expect(info).toHaveBeenCalledWith(
+        "[epic-session] session discarded for an identity change",
+        { epicId: "epic-session-test", cause: "owner-identity-rotated" },
+      );
+    } finally {
+      info.mockRestore();
+    }
   });
 
   describe("a host whose row is below the minimum version", () => {
