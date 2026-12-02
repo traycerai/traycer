@@ -5,11 +5,15 @@ import {
   writeJsonFileAtomic,
 } from "@traycer/protocol/config/credentials-fs";
 import { withCredentialsLock } from "@traycer/protocol/config/credentials-lock";
+import { readSidecar } from "@traycer/protocol/config/credentials-wal";
 import {
   cliCredentialsPath,
   type Environment,
 } from "@traycer/protocol/config/paths";
-import type { HostTokenPersistence } from "./host-token-source";
+import type {
+  HostTokenCredentialSnapshot,
+  HostTokenPersistence,
+} from "./host-token-source";
 import {
   parseHostTokenFile,
   serializeHostTokenFile,
@@ -22,19 +26,86 @@ export function hostTokensPath(environment: Environment): string {
   return join(dirname(cliCredentialsPath(environment)), "host-tokens");
 }
 
-async function readTable(path: string): Promise<HostTokenTable> {
+interface FileSnapshot {
+  readonly table: HostTokenTable;
+  readonly users: unknown;
+}
+
+function ownValue(record: unknown, key: string): unknown {
+  return record !== null &&
+    typeof record === "object" &&
+    Object.hasOwn(record, key)
+    ? Reflect.get(record, key)
+    : undefined;
+}
+
+function writtenEpochOf(
+  users: unknown,
+  userId: string,
+  hostId: string,
+): number | null {
+  const entry = ownValue(ownValue(users, userId), hostId);
+  const epoch = ownValue(entry, "credentialEpoch");
+  return typeof epoch === "number" && Number.isSafeInteger(epoch) && epoch >= 0
+    ? epoch
+    : null;
+}
+
+async function readFileSnapshot(path: string): Promise<FileSnapshot> {
   let raw: string;
   try {
     raw = await readFile(path, "utf8");
   } catch (error) {
-    if (errorCode(error) === "ENOENT") return new Map();
+    if (errorCode(error) === "ENOENT")
+      return { table: new Map(), users: undefined };
     throw error;
   }
   try {
-    return parseHostTokenFile(JSON.parse(raw));
+    const document: unknown = JSON.parse(raw);
+    return {
+      table: parseHostTokenFile(document),
+      users: ownValue(document, "users"),
+    };
   } catch {
-    return new Map();
+    return { table: new Map(), users: undefined };
   }
+}
+
+interface TokenFileEntry {
+  readonly token: string;
+  readonly expiresAt: number;
+  readonly credentialEpoch?: number;
+}
+
+function stampTokenWrites(
+  next: HostTokenTable,
+  previous: FileSnapshot,
+  currentEpoch: number | null,
+): {
+  readonly version: 1;
+  readonly users: Readonly<
+    Record<string, Readonly<Record<string, TokenFileEntry>>>
+  >;
+} {
+  const document = serializeHostTokenFile(next);
+  const users: [string, Readonly<Record<string, TokenFileEntry>>][] = [];
+  for (const [userId, hosts] of Object.entries(document.users)) {
+    const before = previous.table.get(userId);
+    const forUser: [string, TokenFileEntry][] = [];
+    for (const [hostId, token] of Object.entries(hosts)) {
+      // Rewriting the table never moves an unchanged token to a new sign-in.
+      const credentialEpoch =
+        before?.get(hostId)?.token === token.token
+          ? writtenEpochOf(previous.users, userId, hostId)
+          : currentEpoch;
+      forUser.push([
+        hostId,
+        credentialEpoch === null ? token : { ...token, credentialEpoch },
+      ]);
+    }
+    users.push([userId, Object.fromEntries(forUser)]);
+  }
+  return { version: 1, users: Object.fromEntries(users) };
 }
 
 export function createHostTokenFilePersistence(options: {
@@ -47,7 +118,21 @@ export function createHostTokenFilePersistence(options: {
   readonly readCurrentUserId?: () => Promise<string | null>;
 }): HostTokenPersistence {
   const path = hostTokensPath(options.environment);
-  const lockPath = `${cliCredentialsPath(options.environment)}.lock`;
+  const credentialsPath = cliCredentialsPath(options.environment);
+  const lockPath = `${credentialsPath}.lock`;
+  const readCurrentUserId = options.readCurrentUserId;
+  const authorities = new WeakMap<
+    HostTokenTable,
+    HostTokenCredentialSnapshot
+  >();
+  const readCommittedEpoch = async (): Promise<number | null> => {
+    const sidecar = await readSidecar(`${credentialsPath}.meta.json`).catch(
+      () => null,
+    );
+    return sidecar?.kind === "present" && sidecar.state.pending === null
+      ? sidecar.state.epoch
+      : null;
+  };
   const update = async (
     change: (table: HostTokenTable) => HostTokenTable | Promise<HostTokenTable>,
   ): Promise<HostTokenTable> => {
@@ -61,12 +146,27 @@ export function createHostTokenFilePersistence(options: {
       },
       async () => {
         if (options.beforeChange !== undefined) await options.beforeChange();
-        const latest = await readTable(path);
-        const replacement = change(latest);
+        const latest = await readFileSnapshot(path);
+        const replacement = change(latest.table);
         const next =
           replacement instanceof Promise ? await replacement : replacement;
-        if (next !== latest)
-          await writeJsonFileAtomic(path, serializeHostTokenFile(next), 0o600);
+        const writeNeeded = next !== latest.table;
+        const currentEpoch =
+          writeNeeded || readCurrentUserId !== undefined
+            ? await readCommittedEpoch()
+            : null;
+        let users = latest.users;
+        if (writeNeeded) {
+          const document = stampTokenWrites(next, latest, currentEpoch);
+          await writeJsonFileAtomic(path, document, 0o600);
+          users = document.users;
+        }
+        if (readCurrentUserId !== undefined)
+          authorities.set(next, {
+            currentEpoch,
+            writtenEpoch: (userId, hostId) =>
+              writtenEpochOf(users, userId, hostId),
+          });
         return next;
       },
     );
@@ -74,13 +174,14 @@ export function createHostTokenFilePersistence(options: {
       throw new Error("The credentials lock stayed busy; nothing was saved");
     return result.value;
   };
-  const readCurrentUserId = options.readCurrentUserId;
   return {
-    load: () => readTable(path),
+    load: async () => (await readFileSnapshot(path)).table,
     update,
     ...(readCurrentUserId === undefined
       ? {}
       : {
+          credentialSnapshotOf: (table: HostTokenTable) =>
+            authorities.get(table),
           updateForCurrentUser: (
             change: (
               table: HostTokenTable,

@@ -285,8 +285,17 @@ export type HostTokenMint = (
 
 export type VerifiedSignIn = (userId: string) => string | null;
 
+export interface HostTokenCredentialSnapshot {
+  readonly currentEpoch: number | null;
+  writtenEpoch(userId: string, hostId: string): number | null;
+}
+
 export interface HostTokenPersistence {
   load(): Promise<HostTokenTable>;
+  /** Credential and token write epochs from the same locked update. */
+  readonly credentialSnapshotOf?: (
+    table: HostTokenTable,
+  ) => HostTokenCredentialSnapshot | undefined;
   /** Applies `change` to the latest persisted table and returns the result, atomically. */
   update(
     change: (table: HostTokenTable) => HostTokenTable,
@@ -468,23 +477,12 @@ export function createHostTokenSource(deps: {
     }
   };
   let table: HostTokenTable = new Map();
-  const keyOf = (userId: string, hostId: string): string =>
-    `${userId}\u0000${hostId}`;
-  // The bytes this source accepted in an era. Refreshing the live table cannot
-  // make a replacement look like a token accepted in the departing era.
-  const storedIn = new Map<
-    string,
-    { readonly era: number; readonly token: string }
-  >();
   let isLoaded = false;
   // A table that could not be read is as loaded as an empty one: nothing more
   // will come of waiting.
   const loaded = deps.persistence.load().then(
     (persisted) => {
       table = persisted;
-      for (const [userId, tokens] of persisted)
-        for (const [hostId, token] of tokens)
-          storedIn.set(keyOf(userId, hostId), { era: 0, token: token.token });
       isLoaded = true;
     },
     () => {
@@ -539,10 +537,15 @@ export function createHostTokenSource(deps: {
     eras.set(userId, 0);
     return 0;
   };
+  const keyOf = (userId: string, hostId: string): string =>
+    `${userId}\u0000${hostId}`;
+  // A token is read back only in the era it was stored in, so advancing an era hides
+  // every token of that person at once, before the delete lands.
+  const storedIn = new Map<string, number>();
   const held = (userId: string, hostId: string): HostToken | null => {
     const token = table.get(userId)?.get(hostId) ?? null;
     if (token === null) return null;
-    return (storedIn.get(keyOf(userId, hostId))?.era ?? 0) === eraOf(userId)
+    return (storedIn.get(keyOf(userId, hostId)) ?? 0) === eraOf(userId)
       ? token
       : null;
   };
@@ -615,10 +618,7 @@ export function createHostTokenSource(deps: {
     // nothing. The token held now, written or later-issued, is this era's.
     const { result } = decided;
     if (result.kind === "kept" || result.kind === "older")
-      storedIn.set(key, {
-        era: write.era,
-        token: result.kind === "kept" ? token.token : result.held.token,
-      });
+      storedIn.set(key, write.era);
     if (result.kind === "kept" && result.written && eraOf(userId) === write.era)
       announce({ userId, hostId, replaced: result.replaced });
     return result;
@@ -916,30 +916,16 @@ export function createHostTokenSource(deps: {
     return identified;
   };
 
-  const retireUser = (userId: string): number => {
-    const era = eraOf(userId) + 1;
-    eras.set(userId, era);
+  const retireUser = (userId: string): void => {
+    eras.set(userId, eraOf(userId) + 1);
     for (const key of Array.from(mintedWith.keys()))
       if (key.startsWith(`${userId}\u0000`)) mintedWith.delete(key);
     for (const key of Array.from(sentLatest.keys()))
       if (key.startsWith(`${userId}\u0000`)) sentLatest.delete(key);
     for (const key of Array.from(mintedToken.keys()))
       if (key.startsWith(`${userId}\u0000`)) mintedToken.delete(key);
-    return era;
-  };
-  const pruneRetiredTokenMarks = (
-    userId: string,
-    era: number,
-    kept: ReadonlyMap<string, HostToken> | undefined,
-  ): void => {
-    const prefix = `${userId}\u0000`;
-    for (const [key, mark] of storedIn)
-      if (
-        mark.era < era &&
-        key.startsWith(prefix) &&
-        kept?.has(key.slice(prefix.length)) !== true
-      )
-        storedIn.delete(key);
+    for (const key of Array.from(storedIn.keys()))
+      if (key.startsWith(`${userId}\u0000`)) storedIn.delete(key);
   };
 
   return {
@@ -1018,9 +1004,11 @@ export function createHostTokenSource(deps: {
     },
 
     forgetUser: async (userId) => {
-      const era = retireUser(userId);
+      retireUser(userId);
+      const era = eraOf(userId);
       await loaded;
-      const hostIds = new Set(table.get(userId)?.keys());
+      const previous = table.get(userId);
+      const hostIds = new Set(previous?.keys());
       const removeUser = (latest: HostTokenTable): HostTokenTable => {
         if (!latest.has(userId)) return latest;
         const next = new Map(latest);
@@ -1035,13 +1023,16 @@ export function createHostTokenSource(deps: {
           ));
       if (eraOf(userId) === era) {
         table = latest;
-        const kept = latest.get(userId);
-        pruneRetiredTokenMarks(userId, era, kept);
-        for (const [hostId, token] of kept ?? []) {
-          const key = keyOf(userId, hostId);
-          const mark = storedIn.get(key);
-          if (mark?.token === token.token && mark.era < era) continue;
-          storedIn.set(key, { era, token: token.token });
+        const authority = persistence.credentialSnapshotOf?.(latest);
+        const currentEpoch = authority?.currentEpoch ?? null;
+        for (const [hostId, token] of latest.get(userId) ?? []) {
+          const writtenEpoch = authority?.writtenEpoch(userId, hostId) ?? null;
+          const belongsToReturn =
+            currentEpoch !== null && writtenEpoch !== null
+              ? writtenEpoch === currentEpoch
+              : previous?.get(hostId)?.token !== token.token;
+          if (!belongsToReturn) continue;
+          storedIn.set(keyOf(userId, hostId), era);
           hostIds.add(hostId);
         }
       }
@@ -1050,10 +1041,11 @@ export function createHostTokenSource(deps: {
     },
 
     forgetOtherUsers: async (readCurrentUserId) => {
-      const retired = new Map<string, number>();
+      const retired = new Set<string>();
       const retire = (userId: string): void => {
         if (retired.has(userId)) return;
-        retired.set(userId, retireUser(userId));
+        retired.add(userId);
+        retireUser(userId);
       };
       const retireKnownExcept = (userId: string | null): void => {
         for (const known of eras.keys()) if (known !== userId) retire(known);
@@ -1083,11 +1075,9 @@ export function createHostTokenSource(deps: {
             removeOtherUsers(latest, readCurrentUserId()),
           )
         : persistence.updateForCurrentUser(removeOtherUsers));
-      for (const [userId, era] of retired) {
-        pruneRetiredTokenMarks(userId, era, table.get(userId));
+      for (const userId of retired)
         for (const hostId of previous.get(userId)?.keys() ?? [])
           announce({ userId, hostId, replaced: null });
-      }
     },
 
     era: eraOf,

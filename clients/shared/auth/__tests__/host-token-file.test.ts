@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { writeSidecarState } from "@traycer/protocol/config/credentials-wal";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import { withCredentialsLock } from "@traycer/protocol/config/credentials-lock";
 import {
@@ -116,6 +117,31 @@ function filePersistence(environment: string) {
     lockWaitMs: 1_000,
     lockPollIntervalMs: 25,
   });
+}
+
+async function writeCredentialsEpoch(
+  environment: string,
+  epoch: number,
+  lastMutation: "signIn" | "signOut",
+): Promise<void> {
+  const credentialsPath = cliCredentialsPath(environment);
+  const result = await withCredentialsLock(
+    {
+      lockPath: `${credentialsPath}.lock`,
+      reason: "host-tokens",
+      waitMs: 1_000,
+      pollIntervalMs: 25,
+      signal: null,
+    },
+    () =>
+      writeSidecarState(`${credentialsPath}.meta.json`, {
+        epoch,
+        lastMutation,
+        mtimeFloorMs: 0,
+        pending: null,
+      }),
+  );
+  if (!result.acquired) throw new Error("credentials sidecar lock was busy");
 }
 
 describe("host-token file persistence", () => {
@@ -930,89 +956,142 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
     );
   });
 
-  it("keeps a returning account's tokens when its sign-out notification arrives late", async () => {
-    const persistence = createHostTokenFilePersistence({
-      environment: "host-token-file-returning-owner-late-notification",
-      lockWaitMs: 1_000,
-      lockPollIntervalMs: 25,
-      readCurrentUserId: async () => USER_A,
-    });
-    const tokens = createHostTokenSource({
-      persistence,
-      mint: () => Promise.resolve({ kind: "no-sign-in" }),
-      signIn: null,
-      now: () => 0,
-    });
-    const oldToken = { token: "old-a", expiresAtMs: 9_000 };
-    const initialEra = tokens.era(USER_A);
-    await tokens.adopt(USER_A, "computer-a", oldToken, initialEra, () => true);
-    await tokens.adopt(
-      USER_A,
-      "computer-old",
-      oldToken,
-      initialEra,
-      () => true,
-    );
+  it.each([
+    {
+      description: "before sign-out and return",
+      environmentSuffix: "before-return",
+      transitionOrder: "after-sweep",
+      keepsReplacement: false,
+    },
+    {
+      description: "after sign-out and return",
+      environmentSuffix: "after-return",
+      transitionOrder: "before-sibling-write",
+      keepsReplacement: true,
+    },
+    {
+      description: "before sign-out and return but first observed after return",
+      environmentSuffix: "first-observed-after-return",
+      transitionOrder: "after-sibling-write-before-sweep",
+      keepsReplacement: false,
+    },
+  ])(
+    "classifies a sibling replacement observed $description before a late sign-out notification",
+    async ({ environmentSuffix, transitionOrder, keepsReplacement }) => {
+      const environment = `host-token-file-returning-owner-late-notification-${environmentSuffix}`;
+      const persistence = createHostTokenFilePersistence({
+        environment,
+        lockWaitMs: 1_000,
+        lockPollIntervalMs: 25,
+        readCurrentUserId: async () => USER_A,
+      });
+      const oldToken = { token: "old-a", expiresAtMs: 9_000 };
+      await persistence.update(
+        () =>
+          new Map([
+            [
+              USER_A,
+              new Map([
+                ["computer-a", oldToken],
+                ["computer-old", oldToken],
+              ]),
+            ],
+          ]),
+      );
+      await writeCredentialsEpoch(environment, 1, "signIn");
+      const tokens = createHostTokenSource({
+        persistence,
+        mint: () => Promise.resolve({ kind: "no-sign-in" }),
+        signIn: null,
+        now: () => 0,
+      });
+      await tokens.whenLoaded();
 
-    const { sweeps, retirements } = trackSignOutOperations(tokens);
+      const { sweeps, retirements } = trackSignOutOperations(tokens);
 
-    const signedIn = deferredSignedInWatch();
-    const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
-    onTestFinished(unsubscribe);
-    signedIn.settleCurrent(USER_A);
-    await signedIn.settled;
-    const initialSweep = sweeps[0];
-    if (initialSweep === undefined)
-      throw new Error("initial identity sweep did not start");
-    await initialSweep;
+      const signedIn = deferredSignedInWatch();
+      const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
+      onTestFinished(unsubscribe);
 
-    const freshToken = { token: "fresh-a", expiresAtMs: 10_000 };
-    const newTable = new Map([
-      [
-        USER_A,
+      const replacementToken = { token: "fresh-a", expiresAtMs: 10_000 };
+      const newTable = new Map([
+        [
+          USER_A,
+          new Map([
+            ["computer-a", replacementToken],
+            ["computer-old", oldToken],
+          ]),
+        ],
+      ]);
+      if (transitionOrder === "before-sibling-write") {
+        await writeCredentialsEpoch(environment, 2, "signOut");
+        await writeCredentialsEpoch(environment, 3, "signIn");
+      }
+      await filePersistence(environment).update(() => newTable);
+      if (transitionOrder === "after-sibling-write-before-sweep") {
+        await writeCredentialsEpoch(environment, 2, "signOut");
+        await writeCredentialsEpoch(environment, 3, "signIn");
+      }
+      signedIn.settleCurrent(USER_A);
+      await signedIn.settled;
+      const initialSweep = sweeps[0];
+      if (initialSweep === undefined)
+        throw new Error("initial identity sweep did not start");
+      await initialSweep;
+      expect(tokens.heldFor(USER_A)).toEqual(
         new Map([
-          ["computer-a", freshToken],
+          ["computer-a", replacementToken],
           ["computer-old", oldToken],
         ]),
-      ],
-    ]);
-    await persistence.update(() => newTable);
-    const priorEra = tokens.era(USER_A);
+      );
+      const priorEra = tokens.era(USER_A);
 
-    signedIn.emit(null);
-    expect(tokens.era(USER_A)).toBe(priorEra + 1);
-    const lateNotificationRetirement = retirements[0];
-    if (lateNotificationRetirement === undefined)
-      throw new Error("late sign-out did not retire A");
-    await lateNotificationRetirement;
-    const lateNotificationSweep = sweeps[1];
-    if (lateNotificationSweep === undefined)
-      throw new Error("late sign-out sweep did not start");
-    await lateNotificationSweep;
+      if (transitionOrder === "after-sweep") {
+        await writeCredentialsEpoch(environment, 2, "signOut");
+        await writeCredentialsEpoch(environment, 3, "signIn");
+      }
+      signedIn.emit(null);
+      expect(tokens.era(USER_A)).toBe(priorEra + 1);
+      const lateNotificationRetirement = retirements[0];
+      if (lateNotificationRetirement === undefined)
+        throw new Error("late sign-out did not retire A");
+      await lateNotificationRetirement;
+      const lateNotificationSweep = sweeps[1];
+      if (lateNotificationSweep === undefined)
+        throw new Error("late sign-out sweep did not start");
+      await lateNotificationSweep;
 
-    expect(await persistence.load()).toEqual(newTable);
-    expect(tokens.heldFor(USER_A)).toEqual(
-      new Map([["computer-a", freshToken]]),
-    );
-  });
+      expect(await persistence.load()).toEqual(newTable);
+      expect(tokens.heldFor(USER_A)).toEqual(
+        keepsReplacement
+          ? new Map([["computer-a", replacementToken]])
+          : new Map(),
+      );
+    },
+    2_000,
+  );
 
   it("keeps a returning account's fresh token when a late initial read follows its return sweep", async () => {
-    let currentUserId: string | null = null;
+    let currentUserId: string | null = USER_A;
+    const environment = "host-token-file-returning-owner";
     const persistence = createHostTokenFilePersistence({
-      environment: "host-token-file-returning-owner",
+      environment,
       lockWaitMs: 1_000,
       lockPollIntervalMs: 25,
       readCurrentUserId: async () => currentUserId,
     });
+    const oldToken = { token: "old-a", expiresAtMs: 9_000 };
+    await persistence.update(
+      () => new Map([[USER_A, new Map([["computer-a", oldToken]])]]),
+    );
+    await writeCredentialsEpoch(environment, 1, "signIn");
     const tokens = createHostTokenSource({
       persistence,
       mint: () => Promise.resolve({ kind: "no-sign-in" }),
       signIn: null,
       now: () => 0,
     });
-    const oldToken = { token: "old-a", expiresAtMs: 9_000 };
-    const initialEra = tokens.era(USER_A);
-    await tokens.adopt(USER_A, "computer-a", oldToken, initialEra, () => true);
+    await tokens.whenLoaded();
 
     const { sweeps, retirements } = trackSignOutOperations(tokens);
 
@@ -1028,6 +1107,8 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
         }
       });
     });
+    currentUserId = null;
+    await writeCredentialsEpoch(environment, 2, "signOut");
     signedIn.emit(null);
     const signOutSweep = sweeps[0];
     if (signOutSweep === undefined)
@@ -1036,6 +1117,7 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
     await retiredA;
 
     currentUserId = USER_A;
+    await writeCredentialsEpoch(environment, 3, "signIn");
     // Another process has signed A back in and saved a fresh token. The return
     // sweep completes before the initial identity read reports A late.
     const freshToken = { token: "fresh-a", expiresAtMs: 10_000 };
