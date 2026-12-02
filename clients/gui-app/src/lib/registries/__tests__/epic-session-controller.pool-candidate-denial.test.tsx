@@ -219,19 +219,19 @@ describe("a pool task loss reported to a session still being built", () => {
     },
   );
 
-  it.each<CandidateLoss>([
-    "denied-before-snapshot",
-    "denied-after-status-snapshot",
-    "deleted-after-status-snapshot",
+  it.each<{ readonly loss: CandidateLoss; readonly message: string }>([
+    { loss: "denied-before-snapshot", message: "no longer have access" },
+    { loss: "denied-after-status-snapshot", message: "no longer have access" },
+    { loss: "deleted-after-status-snapshot", message: "was deleted by Alice" },
   ])(
-    "presents failed and installs nothing when a first open is %s",
-    async (loss) => {
+    "closes the tab with its toast, never showing failed, when a first open is $loss",
+    async ({ loss, message }) => {
       const registry = __getOpenEpicRegistryForTests();
-      const mounted: OpenEpicStoreHandle[] = [];
+      const mounted = new Set<OpenEpicStoreHandle>();
       stopObserving.push(
         registry.subscribe(() => {
           const handle = registry.peek(EPIC_ID);
-          if (handle !== null) mounted.push(handle);
+          if (handle !== null) mounted.add(handle);
         }),
       );
       const { controller, spy } = openPoolTab(TAB);
@@ -243,15 +243,31 @@ describe("a pool task loss reported to a session still being built", () => {
         expect(spy.sessions.at(0)?.state).not.toBeNull();
       });
       reportLoss(spy.sessions.at(0), FIRST_EPOCH, loss);
-      await waitFor(() => expect(presented).toContain("failed"));
+      await waitFor(() =>
+        expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
+      );
 
-      expect(
-        controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind,
-      ).toBe("failed");
-      expect(mounted).toEqual([]);
-      expect(registry.peek(EPIC_ID)).toBeNull();
-      expect(useEpicCanvasStore.getState().openTabOrder).toEqual([TAB_ID]);
-      expect(toastInfo).not.toHaveBeenCalled();
+      expect({
+        presentedFailed: presented.includes("failed"),
+        candidatesOpened: spy.sessions.length,
+        mountedLosses: [...mounted].map((handle) => {
+          const state = handle.store.getState();
+          return state.accessLost || state.epicDeleted !== null;
+        }),
+        stillMounted: registry.peek(EPIC_ID),
+        toasts: toastInfo.mock.calls,
+      }).toEqual({
+        presentedFailed: false,
+        candidatesOpened: 1,
+        mountedLosses: [true],
+        stillMounted: null,
+        toasts: [
+          [
+            expect.stringContaining(message),
+            { id: `epic-access:${EPIC_ID}`, cancel: null },
+          ],
+        ],
+      });
     },
   );
 });
