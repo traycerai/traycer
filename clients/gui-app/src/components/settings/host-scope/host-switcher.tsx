@@ -58,6 +58,7 @@ import { preserveWhenNestedOverlay } from "@/components/home/host-workspace-sele
 import { useHostBinding } from "@/lib/host";
 import type { FleetUpdateView } from "@/lib/host/fleet-update/fleet-update-view";
 import { cn } from "@/lib/utils";
+import { CONFIGURATION_HOSTS_HIDDEN_LINE } from "@/components/settings/host-scope/configuration-hosts-hidden-copy";
 import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
 import {
   splitNewRows,
@@ -338,6 +339,11 @@ export function HostSwitcher(props: {
   readonly isLoading: boolean;
   /** A host list request FAILED, so an empty `hosts` proves nothing. */
   readonly listsFailed: boolean;
+  /**
+   * The account has a registered host though `hosts` lists none: a picker
+   * over one configuration's computers, none of which this app can show.
+   */
+  readonly accountHasHost: boolean;
   readonly onRetryLists: () => void;
   /**
    * Resolves each row's projected update state, or `null` for a picker that
@@ -404,6 +410,7 @@ export function HostSwitcher(props: {
       <HostSwitcherEmptyList
         listsFailed={props.listsFailed}
         isLoading={props.isLoading}
+        accountHasHost={props.accountHasHost}
         onRetryLists={props.onRetryLists}
         trailingAction={trailingAction}
       />
@@ -747,10 +754,11 @@ function HostSwitcherStagedGear(props: {
   );
 }
 
-/** The picker's place when the account lists no host: why, and what to do. */
+/** The picker's place when it lists no host: why, and what to do. */
 function HostSwitcherEmptyList(props: {
   readonly listsFailed: boolean;
   readonly isLoading: boolean;
+  readonly accountHasHost: boolean;
   readonly onRetryLists: () => void;
   readonly trailingAction:
     | (HostSwitcherActionPresentation & { readonly onSelect: () => void })
@@ -790,7 +798,11 @@ function HostSwitcherEmptyList(props: {
       data-testid="settings-host-switcher-empty"
     >
       <span className="text-ui-xs text-muted-foreground">
-        {props.isLoading ? "Finding your hosts…" : "No hosts yet"}
+        {props.isLoading
+          ? "Finding your hosts…"
+          : props.accountHasHost
+            ? CONFIGURATION_HOSTS_HIDDEN_LINE
+            : "No hosts yet"}
       </span>
       {/* Genuinely zero hosts is exactly when this action matters most, and
           it used to be unreachable here — the only opener lived in a popover

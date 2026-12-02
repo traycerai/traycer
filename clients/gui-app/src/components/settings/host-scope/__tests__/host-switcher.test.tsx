@@ -12,6 +12,7 @@ import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-o
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
+import { CONFIGURATION_HOSTS_HIDDEN_LINE } from "@/components/settings/host-scope/configuration-hosts-hidden-copy";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   buildHostScopeOptions,
@@ -54,6 +55,7 @@ function renderSelectedHost(
         disabled={false}
         isLoading={false}
         listsFailed={false}
+        accountHasHost={false}
         onRetryLists={() => undefined}
         updateViewForHost={null}
         composer={null}
@@ -119,6 +121,7 @@ function stubMeasuredOverflow(
 function renderEmpty(props: {
   readonly isLoading: boolean;
   readonly listsFailed: boolean;
+  readonly accountHasHost: boolean;
   readonly onAddHost?: () => void;
   readonly onRetryLists?: () => void;
 }): void {
@@ -140,6 +143,7 @@ function renderEmpty(props: {
       disabled={false}
       isLoading={props.isLoading}
       listsFailed={props.listsFailed}
+      accountHasHost={props.accountHasHost}
       onRetryLists={props.onRetryLists ?? (() => undefined)}
       updateViewForHost={null}
       composer={null}
@@ -225,6 +229,7 @@ describe("<HostSwitcher /> offline computer folds", () => {
         disabled={false}
         isLoading={false}
         listsFailed={false}
+        accountHasHost={false}
         onRetryLists={() => undefined}
         updateViewForHost={null}
         composer={null}
@@ -284,6 +289,7 @@ describe("<HostSwitcher /> empty vs failed", () => {
     renderEmpty({
       isLoading: false,
       listsFailed: true,
+      accountHasHost: false,
       onRetryLists,
       onAddHost,
     });
@@ -302,7 +308,11 @@ describe("<HostSwitcher /> empty vs failed", () => {
   });
 
   it("still claims an empty account when the lists genuinely answered", () => {
-    renderEmpty({ isLoading: false, listsFailed: false });
+    renderEmpty({
+      isLoading: false,
+      listsFailed: false,
+      accountHasHost: false,
+    });
 
     expect(screen.getByTestId("settings-host-switcher-empty")).not.toBeNull();
     expect(
@@ -313,10 +323,28 @@ describe("<HostSwitcher /> empty vs failed", () => {
     ).toBeNull();
   });
 
+  it.each([
+    { accountHasHost: true, line: CONFIGURATION_HOSTS_HIDDEN_LINE },
+    { accountHasHost: false, line: "No hosts yet" },
+  ])(
+    "reads $line for an empty list when accountHasHost is $accountHasHost",
+    ({ accountHasHost, line }) => {
+      renderEmpty({ isLoading: false, listsFailed: false, accountHasHost });
+
+      expect(
+        screen.getByTestId("settings-host-switcher-empty").textContent,
+      ).toContain(line);
+    },
+  );
+
   it("keeps reporting loading while a failed list is being retried", () => {
     // `isLoading` wins: mid-retry the honest claim is "finding", not a stale
     // failure notice that flickers away when the refetch lands.
-    renderEmpty({ isLoading: true, listsFailed: true });
+    renderEmpty({
+      isLoading: true,
+      listsFailed: true,
+      accountHasHost: false,
+    });
 
     expect(screen.getByTestId("settings-host-switcher-empty")).not.toBeNull();
     expect(screen.getByText("Finding your hosts…")).not.toBeNull();
@@ -342,6 +370,7 @@ describe("<HostSwitcher /> empty vs failed", () => {
         disabled={false}
         isLoading={false}
         listsFailed
+        accountHasHost={false}
         onRetryLists={() => undefined}
         updateViewForHost={null}
         composer={null}
@@ -378,6 +407,7 @@ describe("<HostSwitcher /> empty vs failed", () => {
         disabled={false}
         isLoading={false}
         listsFailed
+        accountHasHost={false}
         onRetryLists={onRetryLists}
         updateViewForHost={null}
         composer={null}
@@ -413,6 +443,7 @@ describe("<HostSwitcher /> empty vs failed", () => {
           disabled={false}
           isLoading={isLoading}
           listsFailed={false}
+          accountHasHost={false}
           onRetryLists={() => undefined}
           updateViewForHost={null}
           environmentLabelForHost={null}
@@ -462,6 +493,7 @@ describe("<HostSwitcher /> empty vs failed", () => {
           disabled={false}
           isLoading={false}
           listsFailed={false}
+          accountHasHost={false}
           onRetryLists={() => undefined}
           updateViewForHost={null}
           environmentLabelForHost={null}
@@ -555,6 +587,7 @@ describe("<HostSwitcher /> empty vs failed", () => {
         disabled={false}
         isLoading={false}
         listsFailed={false}
+        accountHasHost={false}
         onRetryLists={() => undefined}
         updateViewForHost={null}
         composer={null}
@@ -594,6 +627,7 @@ describe("<HostSwitcher /> trigger kind", () => {
           disabled={false}
           isLoading={false}
           listsFailed={false}
+          accountHasHost={false}
           onRetryLists={() => undefined}
           updateViewForHost={null}
           composer={null}
@@ -745,6 +779,7 @@ describe("<HostSwitcher /> trigger status", () => {
       disabled: false,
       isLoading: false,
       listsFailed: false,
+      accountHasHost: false,
       onRetryLists: () => undefined,
       updateViewForHost: null,
       composer: null,
@@ -945,6 +980,7 @@ describe("<HostSwitcher /> a host nobody named", () => {
         disabled={false}
         isLoading={false}
         listsFailed={false}
+        accountHasHost={false}
         onRetryLists={() => undefined}
         updateViewForHost={null}
         composer={null}
@@ -993,6 +1029,7 @@ describe("<HostSwitcher /> trailing action", () => {
         disabled={false}
         isLoading={false}
         listsFailed={false}
+        accountHasHost={false}
         onRetryLists={() => undefined}
         updateViewForHost={null}
         composer={null}
@@ -1032,6 +1069,7 @@ describe("<HostSwitcher /> trailing action", () => {
         disabled={false}
         isLoading={false}
         listsFailed={false}
+        accountHasHost={false}
         onRetryLists={() => undefined}
         updateViewForHost={null}
         composer={null}
@@ -1080,6 +1118,7 @@ describe("<HostSwitcher /> setting-up status word (M5)", () => {
         disabled={false}
         isLoading={false}
         listsFailed={false}
+        accountHasHost={false}
         onRetryLists={() => undefined}
         updateViewForHost={null}
         composer={null}
@@ -1124,6 +1163,7 @@ describe("<HostSwitcher /> environment labels (Tracy Bots)", () => {
         disabled={false}
         isLoading={false}
         listsFailed={false}
+        accountHasHost={false}
         onRetryLists={() => undefined}
         updateViewForHost={null}
         composer={null}
@@ -1178,6 +1218,7 @@ describe("<HostSwitcher /> rail introduction", () => {
         disabled={false}
         isLoading={false}
         listsFailed={false}
+        accountHasHost={false}
         onRetryLists={() => undefined}
         updateViewForHost={null}
         composer={null}

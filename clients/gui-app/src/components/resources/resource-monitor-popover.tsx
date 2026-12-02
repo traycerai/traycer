@@ -1081,6 +1081,7 @@ function ResourceMonitorHostPickerRow(props: {
         disabled={false}
         isLoading={scope.isLoading}
         listsFailed={scope.listsFailed}
+        accountHasHost={scope.accountHasRegisteredHost}
         onRetryLists={scope.retryLists}
         updateViewForHost={null}
         composer={null}

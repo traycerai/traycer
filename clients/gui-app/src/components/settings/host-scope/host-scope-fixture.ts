@@ -111,6 +111,7 @@ export function hostScopeFixture(overrides: Partial<HostScope>): HostScope {
     isLoading: false,
     listsFailed: false,
     retryLists: () => undefined,
+    accountHasRegisteredHost: host?.registered ?? false,
     retryEntryStatus: null,
     nowMs: 0,
     ...overrides,

@@ -130,6 +130,12 @@ export interface HostScope {
   readonly listsFailed: boolean;
   /** Re-request both host lists after a failure. */
   readonly retryLists: () => void;
+  /**
+   * The account's own lists name a registered host, whichever configuration
+   * is picked: a configuration this app shows no computer of is no empty
+   * account.
+   */
+  readonly accountHasRegisteredHost: boolean;
   /** Retry a failed status read while a Settings host entry stays pending. */
   readonly retryEntryStatus: (() => void) | null;
   /** Reference "now" for relative timestamps; ticks once a minute. */
@@ -175,12 +181,6 @@ export interface SettingsHostScope extends HostScope {
    * to place it (`hostRowDemotion`): no environment is known to run it.
    */
   readonly shownFromRow: boolean;
-  /**
-   * The account's own lists name a registered host, whichever configuration
-   * is picked: a configuration this app shows no computer of is no empty
-   * account.
-   */
-  readonly accountHasRegisteredHost: boolean;
 }
 
 /**
@@ -332,6 +332,7 @@ export function useHostScope(): SettingsHostScope {
         ? { name: selection.name, forget: () => chooseHost(pick, null) }
         : null,
     shownFromRow: fromRow !== null,
+    // The scope above is built over the configuration's members.
     accountHasRegisteredHost: options.hosts.some((host) => host.registered),
   };
 }
@@ -717,6 +718,7 @@ function useHostScopeWithOptions(
     isLoading: options.isLoading,
     listsFailed,
     retryLists: options.retryLists,
+    accountHasRegisteredHost: options.hosts.some((host) => host.registered),
     retryEntryStatus: null,
     nowMs,
   };
