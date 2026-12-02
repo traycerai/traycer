@@ -47,7 +47,7 @@ const ANSWER_VALUE_TYPE =
 
 /** A key built from a host id (rule 3 (iii)). */
 const HOST_ID_ARGUMENT =
-  /(?:^|\.)hostId\b|keyOf\(.*hostId|`[^`]*\$\{[^}]*hostId/;
+  /(?:^|\.)hostIds?\b|keyOf\(.*hostId|`[^`]*\$\{[^}]*hostId/;
 
 type KeyKind = "string" | "unknown" | "instance" | "object" | "other";
 
@@ -73,7 +73,11 @@ interface NewStore {
   readonly entries: readonly ts.Expression[];
 }
 
-type StoreCandidate = Candidate & NewStore;
+type StoreCandidate = Candidate &
+  NewStore & {
+    /** The store's name where it is declared or set on `this`. */
+    readonly name: ts.Node;
+  };
 
 function keyKindOf(constructorName: string, keyText: string | null): KeyKind {
   if (constructorName === "WeakMap" || constructorName === "WeakSet") {
@@ -141,21 +145,18 @@ function collectCandidates(sourceFile: ts.SourceFile): StoreCandidate[] {
   const lineOf = (node: ts.Node): number =>
     sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line +
     1;
-  const add = (
-    identifier: string | null,
-    node: ts.Node,
-    store: NewStore | null,
-  ): void => {
+  const add = (name: ts.Node, node: ts.Node, store: NewStore | null): void => {
+    const identifier = nameOf(name);
     if (identifier === null || store === null) return;
-    found.push({ identifier, line: lineOf(node), ...store });
+    found.push({ identifier, name, line: lineOf(node), ...store });
   };
   const visit = (node: ts.Node): void => {
     if (ts.isVariableDeclaration(node)) {
-      add(nameOf(node.name), node, storeOfNew(node.initializer, node.type));
+      add(node.name, node, storeOfNew(node.initializer, node.type));
     } else if (ts.isPropertyDeclaration(node)) {
-      add(nameOf(node.name), node, storeOfNew(node.initializer, node.type));
+      add(node.name, node, storeOfNew(node.initializer, node.type));
     } else if (ts.isPropertyAssignment(node)) {
-      add(nameOf(node.name), node, storeOfNew(node.initializer, undefined));
+      add(node.name, node, storeOfNew(node.initializer, undefined));
     } else if (
       ts.isBinaryExpression(node) &&
       node.operatorToken.kind === ts.SyntaxKind.EqualsToken
@@ -166,7 +167,7 @@ function collectCandidates(sourceFile: ts.SourceFile): StoreCandidate[] {
         ? nameReadBy(left)
         : null;
       if (field !== null) {
-        add(nameOf(field), node, storeOfNew(node.right, undefined));
+        add(field, node, storeOfNew(node.right, undefined));
       }
     }
     ts.forEachChild(node, visit);
@@ -299,21 +300,52 @@ function collectScalarPairs(sourceFile: ts.SourceFile): Candidate[] {
   return found;
 }
 
-/** One file bound on its own, so TypeScript answers which declaration a name means. */
-function bindSingleFile(source: ts.SourceFile): ts.TypeChecker {
+/**
+ * The import aliases of the scanned packages, as their tsconfig `paths` map
+ * them, relative to `clients/`. The baseline test holds this to each
+ * package's tsconfig, so a renamed alias cannot silently cut its callers off.
+ */
+export const SCAN_IMPORT_PATHS: Readonly<Record<string, readonly string[]>> = {
+  "@traycer-clients/shared/*": ["shared/*"],
+  "@traycer-clients/desktop/*": ["desktop/src/*"],
+  "@traycer-clients/gui-app": ["gui-app/index"],
+  "@traycer/cli/*": ["traycer-cli/src/*"],
+  "@/*": ["gui-app/src/*"],
+};
+
+/** One program over the scanned files, so TypeScript answers which declaration a name means across them. */
+function bindProgram(
+  files: ReadonlyMap<string, ts.SourceFile>,
+): ts.TypeChecker {
   const host: ts.CompilerHost = {
-    getSourceFile: (name) => (name === source.fileName ? source : undefined),
+    getSourceFile: (name) => files.get(name),
     writeFile: () => undefined,
-    getDefaultLibFileName: () => "lib.d.ts",
+    getDefaultLibFileName: () => "/lib.d.ts",
     useCaseSensitiveFileNames: () => true,
     getCanonicalFileName: (name) => name,
-    getCurrentDirectory: () => "",
+    getCurrentDirectory: () => "/",
     getNewLine: () => "\n",
-    fileExists: (name) => name === source.fileName,
+    fileExists: (name) => files.has(name),
     readFile: () => undefined,
   };
   return ts
-    .createProgram([source.fileName], { noLib: true, noResolve: true }, host)
+    .createProgram(
+      [...files.keys()],
+      {
+        noLib: true,
+        noEmit: true,
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        baseUrl: "/",
+        paths: Object.fromEntries(
+          Object.entries(SCAN_IMPORT_PATHS).map(([alias, targets]) => [
+            alias,
+            [...targets],
+          ]),
+        ),
+      },
+      host,
+    )
     .getTypeChecker();
 }
 
@@ -326,17 +358,25 @@ function nameReadBy(node: ts.Node): ts.MemberName | null {
     : null;
 }
 
+interface Write {
+  /** The store's name at the write, after any alias of it. */
+  readonly store: ts.MemberName;
+  readonly key: ts.Expression;
+}
+
 interface KeyIndex {
   readonly checker: ts.TypeChecker;
-  /** The key of each `.set(` and `.add(`, by the name of the store it writes. */
-  readonly writes: ReadonlyMap<string, readonly ts.Expression[]>;
+  /** Each `.set(` and `.add(`, by the name of the store it writes. */
+  readonly writes: ReadonlyMap<string, readonly Write[]>;
   /** Each value assigned to a name or a `this` field, `=` or compound, by that name. */
   readonly assignments: ReadonlyMap<
     string,
     readonly { readonly name: ts.MemberName; readonly value: ts.Expression }[]
   >;
-  /** Every name in the file, declarations and references, by its text. */
+  /** Every name in the scanned files, declarations and references, by its text. */
   readonly names: ReadonlyMap<string, readonly ts.MemberName[]>;
+  /** `referencesTo`'s answer per declaration, computed once. */
+  readonly references: Map<ts.Declaration, readonly ts.MemberName[]>;
 }
 
 function append<T>(map: Map<string, T[]>, name: string, value: T): void {
@@ -345,8 +385,61 @@ function append<T>(map: Map<string, T[]>, name: string, value: T): void {
   else list.push(value);
 }
 
-function indexKeys(sourceFile: ts.SourceFile): KeyIndex {
-  const writes = new Map<string, ts.Expression[]>();
+/** The declaration a name means: through an import, `{ name }` and `export { name }`. */
+function declarationAt(
+  name: ts.Node,
+  checker: ts.TypeChecker,
+): ts.Declaration | undefined {
+  const parent = name.parent;
+  const symbol =
+    ts.isShorthandPropertyAssignment(parent) && parent.name === name
+      ? checker.getShorthandAssignmentValueSymbol(parent)
+      : ts.isExportSpecifier(parent)
+        ? checker.getExportSpecifierLocalTargetSymbol(parent)
+        : checker.getSymbolAtLocation(name);
+  const target =
+    symbol !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0
+      ? checker.getAliasedSymbol(symbol)
+      : symbol;
+  return target?.valueDeclaration ?? target?.declarations?.[0];
+}
+
+/**
+ * The store a write's receiver names: the receiver itself, or the store a
+ * local alias of it was declared or destructured from.
+ */
+function storeWrittenBy(
+  receiver: ts.Expression,
+  checker: ts.TypeChecker,
+  seen: Set<ts.Node>,
+): ts.MemberName | null {
+  const read = withoutWrappers(receiver);
+  if (ts.isPropertyAccessExpression(read)) return read.name;
+  if (!ts.isIdentifier(read)) return null;
+  const declaration = declarationAt(read, checker);
+  if (declaration === undefined || seen.has(declaration)) return read;
+  seen.add(declaration);
+  if (
+    ts.isVariableDeclaration(declaration) &&
+    declaration.initializer !== undefined
+  ) {
+    return storeWrittenBy(declaration.initializer, checker, seen) ?? read;
+  }
+  if (
+    ts.isBindingElement(declaration) &&
+    ts.isObjectBindingPattern(declaration.parent)
+  ) {
+    const property = declaration.propertyName ?? declaration.name;
+    if (ts.isIdentifier(property)) return property;
+  }
+  return read;
+}
+
+function indexKeys(files: readonly ts.SourceFile[]): KeyIndex {
+  const checker = bindProgram(
+    new Map(files.map((file) => [file.fileName, file])),
+  );
+  const writes = new Map<string, Write[]>();
   const assignments = new Map<
     string,
     { readonly name: ts.MemberName; readonly value: ts.Expression }[]
@@ -373,42 +466,37 @@ function indexKeys(sourceFile: ts.SourceFile): KeyIndex {
         node.expression.name.text === "add") &&
       node.arguments.length > 0
     ) {
-      const receiver = node.expression.expression;
-      const store = nameOf(
-        ts.isPropertyAccessExpression(receiver) ? receiver.name : receiver,
+      const store = storeWrittenBy(
+        node.expression.expression,
+        checker,
+        new Set(),
       );
-      if (store !== null) append(writes, store, node.arguments[0]);
+      const storeName = store === null ? null : nameOf(store);
+      if (store !== null && storeName !== null) {
+        append(writes, storeName, { store, key: node.arguments[0] });
+      }
     }
     ts.forEachChild(node, visit);
   };
-  visit(sourceFile);
-  return { checker: bindSingleFile(sourceFile), writes, assignments, names };
+  for (const file of files) visit(file);
+  return { checker, writes, assignments, names, references: new Map() };
 }
 
-/** The local declaration a name means: `{ name }` and `export { name }` included. */
-function localSymbolAt(
+/** The names in the scanned files that mean the same declaration as `name`, but for its own. */
+function referencesTo(
   name: ts.MemberName,
-  checker: ts.TypeChecker,
-): ts.Symbol | undefined {
-  const parent = name.parent;
-  if (ts.isShorthandPropertyAssignment(parent) && parent.name === name) {
-    return checker.getShorthandAssignmentValueSymbol(parent);
-  }
-  if (ts.isExportSpecifier(parent)) {
-    return checker.getExportSpecifierLocalTargetSymbol(parent);
-  }
-  return checker.getSymbolAtLocation(name);
-}
-
-/** The other names in the file that mean the same declaration as `name`. */
-function referencesTo(name: ts.MemberName, index: KeyIndex): ts.MemberName[] {
-  const symbol = localSymbolAt(name, index.checker);
-  return symbol === undefined
-    ? []
-    : (index.names.get(name.text) ?? []).filter(
-        (other) =>
-          other !== name && localSymbolAt(other, index.checker) === symbol,
-      );
+  index: KeyIndex,
+): readonly ts.MemberName[] {
+  const declaration = declarationAt(name, index.checker);
+  if (declaration === undefined) return [];
+  const known = index.references.get(declaration);
+  if (known !== undefined) return known;
+  const found = (index.names.get(name.text) ?? []).filter(
+    (other) =>
+      other !== name && declarationAt(other, index.checker) === declaration,
+  );
+  index.references.set(declaration, found);
+  return found;
 }
 
 /** The call or `new` that `reference` is the callee of, or null for any other use. */
@@ -443,17 +531,46 @@ function flagsOf(declaration: ts.Declaration): ts.ModifierFlags {
   return ts.getCombinedModifierFlags(declaration);
 }
 
+/** The parameter position that receives each item, for an array method that takes a callback. */
+const CALLBACK_ITEM: ReadonlyMap<string, number> = new Map([
+  ["forEach", 0],
+  ["map", 0],
+  ["flatMap", 0],
+  ["filter", 0],
+  ["some", 0],
+  ["every", 0],
+  ["find", 0],
+  ["findIndex", 0],
+  ["findLast", 0],
+  ["findLastIndex", 0],
+  ["reduce", 1],
+  ["reduceRight", 1],
+]);
+
 /**
- * A parameter's values: the argument each call or `new` in this file passes,
- * and `open` when a caller the file does not show can pass another, because
- * the function is exported, a member that is not private, or used other than
- * by being called.
+ * A parameter's values: the argument each call or `new` in the scanned files
+ * passes, or the collection whose items a callback's item parameter
+ * receives; and `open` when a caller the scan does not show can pass
+ * another, because the function is exported, a class member that is not
+ * private (an object literal's method counts as one, since its object can
+ * be handed anywhere), or used other than by being called.
  */
 function argumentsFor(
   parameter: ts.ParameterDeclaration,
   index: KeyIndex,
 ): { readonly values: ts.Expression[]; readonly open: boolean } {
   const fn = parameter.parent;
+  const position = fn.parameters.indexOf(parameter);
+  const call = fn.parent;
+  if (
+    (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) &&
+    ts.isCallExpression(call) &&
+    call.arguments[0] === fn &&
+    ts.isPropertyAccessExpression(call.expression) &&
+    CALLBACK_ITEM.get(call.expression.name.text) === position
+  ) {
+    return { values: [call.expression.expression], open: false };
+  }
   const callable = callableOf(fn);
   const name = callable.name;
   if (
@@ -462,7 +579,6 @@ function argumentsFor(
   ) {
     return { values: [], open: true };
   }
-  const position = fn.parameters.indexOf(parameter);
   const values: ts.Expression[] = [];
   let open =
     (flagsOf(callable) & ts.ModifierFlags.Export) !== 0 ||
@@ -470,9 +586,9 @@ function argumentsFor(
       !ts.isPrivateIdentifier(name) &&
       (flagsOf(callable) & ts.ModifierFlags.Private) === 0);
   for (const reference of referencesTo(name, index)) {
-    const call = callOf(reference);
-    const argument = call?.arguments?.[position];
-    if (call === null) open = true;
+    const caller = callOf(reference);
+    const argument = caller?.arguments?.[position];
+    if (caller === null) open = true;
     else if (argument !== undefined) values.push(argument);
   }
   return { values, open };
@@ -507,20 +623,21 @@ function readsIn(expression: ts.Expression): ts.Expression[] {
 interface WrittenKey {
   /** Every text the key reads, followed through its variables and parameters. */
   readonly reached: string[];
-  /** Each value the key can be; a name the file gives no value is its own. */
+  /** Each value the key can be; a name the scan gives no value is its own. */
   readonly values: string[];
 }
 
 /**
  * Follows a key (`whole`) or a name it reads to each value its variable or
- * field is declared, destructured or assigned with, and to each argument a
- * call or `new` in this file passes its parameter. A parameter another file
- * can pass, or a field another file can write, keeps its own name as a value.
+ * field is declared, destructured or assigned with, to the collection a loop
+ * variable iterates, and to each argument a call or `new` in the scanned
+ * files passes its parameter. A parameter another file can pass, or a field
+ * another file can write, keeps its own name as a value.
  */
 function follow(
   expression: ts.Expression,
   index: KeyIndex,
-  seen: Set<ts.Symbol>,
+  seen: Set<ts.Node>,
   key: WrittenKey,
   whole: boolean,
 ): void {
@@ -544,16 +661,17 @@ function follow(
   }
   const valuesBefore = key.values.length;
   let open = false;
-  const symbol = index.checker.getSymbolAtLocation(name);
-  const declaration = symbol?.valueDeclaration;
-  if (symbol !== undefined && declaration !== undefined && !seen.has(symbol)) {
-    seen.add(symbol);
+  const declaration = declarationAt(name, index.checker);
+  if (declaration !== undefined && !seen.has(declaration)) {
+    seen.add(declaration);
     const sources: ts.Expression[] = [];
-    if (
-      ts.isVariableDeclaration(declaration) &&
-      declaration.initializer !== undefined
-    ) {
-      sources.push(declaration.initializer);
+    if (ts.isVariableDeclaration(declaration)) {
+      const loop = declaration.parent.parent;
+      if (declaration.initializer !== undefined) {
+        sources.push(declaration.initializer);
+      } else if (ts.isForOfStatement(loop) || ts.isForInStatement(loop)) {
+        sources.push(loop.expression);
+      }
     }
     if (ts.isPropertyDeclaration(declaration)) {
       if (declaration.initializer !== undefined) {
@@ -579,7 +697,7 @@ function follow(
       open = passed.open;
     }
     for (const assigned of index.assignments.get(name.text) ?? []) {
-      if (index.checker.getSymbolAtLocation(assigned.name) === symbol) {
+      if (declarationAt(assigned.name, index.checker) === declaration) {
         sources.push(assigned.value);
       }
     }
@@ -609,56 +727,114 @@ function keyedByOwner(keys: readonly WrittenKey[]): boolean {
   );
 }
 
+/**
+ * The key kind of a store built without type arguments, read from where its
+ * type is declared: the interface an object literal is typed by, or the
+ * field `this.store = new Map()` sets.
+ */
+function declaredKeyKind(name: ts.Node, checker: ts.TypeChecker): KeyKind {
+  const holder = name.parent;
+  const identifier = nameOf(name);
+  const declaration =
+    ts.isPropertyAssignment(holder) && identifier !== null
+      ? checker.getContextualType(holder.parent)?.getProperty(identifier)
+          ?.valueDeclaration
+      : declarationAt(name, checker);
+  const declared =
+    declaration !== undefined &&
+    (ts.isPropertySignature(declaration) ||
+      ts.isPropertyDeclaration(declaration))
+      ? typeArguments(declaration.type)
+      : null;
+  return declared === null || declared.args.length === 0
+    ? "unknown"
+    : keyKindOf(declared.name, declared.args[0].getText());
+}
+
+interface ScanSource {
+  /** Relative to `clients/`. */
+  readonly path: string;
+  readonly text: string;
+}
+
+/**
+ * The stores of `sources`, read as one program: a key is followed to the
+ * callers and writers of every file scanned with it.
+ */
+function findStoresIn(sources: readonly ScanSource[]): FoundStore[] {
+  const files = sources.map(({ path, text }) =>
+    ts.createSourceFile(
+      `/${path}`,
+      text,
+      ts.ScriptTarget.Latest,
+      true,
+      path.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+    ),
+  );
+  let index: KeyIndex | null = null;
+  const stores = new Map<string, FoundStore>();
+  for (const file of files) {
+    const path = file.fileName.slice(1);
+    const keep = (candidate: Candidate): void => {
+      const key = `${path}::${candidate.identifier}`;
+      if (!stores.has(key)) {
+        stores.set(key, {
+          key,
+          path,
+          identifier: candidate.identifier,
+          line: candidate.line,
+        });
+      }
+    };
+    for (const candidate of collectCandidates(file)) {
+      if (candidate.keyKind !== "string" && candidate.keyKind !== "unknown") {
+        continue;
+      }
+      const programIndex = (index ??= indexKeys(files));
+      const declaredKind =
+        candidate.keyKind === "unknown"
+          ? declaredKeyKind(candidate.name, programIndex.checker)
+          : candidate.keyKind;
+      if (declaredKind !== "unknown" && declaredKind !== "string") continue;
+      const declared = declarationAt(candidate.name, programIndex.checker);
+      // A write in the store's own file is matched by name; one in another
+      // file only when its receiver means the same declaration.
+      const writes = (programIndex.writes.get(candidate.identifier) ?? [])
+        .filter(
+          (write) =>
+            write.store.getSourceFile() === file ||
+            (declared !== undefined &&
+              declarationAt(write.store, programIndex.checker) === declared),
+        )
+        .map((write) => write.key);
+      const keys = [...candidate.entries, ...writes].map((written) =>
+        followKey(written, programIndex),
+      );
+      if (keyedByOwner(keys)) continue;
+      // Seeded and never written after, a store is a constant table: only a
+      // key that reads a host id marks it.
+      const constant = candidate.seeded && writes.length === 0;
+      if (
+        (!constant &&
+          (ANSWER_NAME.test(candidate.identifier) ||
+            ANSWER_VALUE_TYPE.test(candidate.valueTypeText))) ||
+        keys.some(({ reached }) =>
+          reached.some((text) => HOST_ID_ARGUMENT.test(text)),
+        )
+      ) {
+        keep(candidate);
+      }
+    }
+    for (const candidate of collectScalarPairs(file)) keep(candidate);
+  }
+  return [...stores.values()];
+}
+
 export function findHostIdKeyedStores(
   path: string,
   sourceText: string,
 ): FoundStore[] {
-  const sourceFile = ts.createSourceFile(
-    path,
-    sourceText,
-    ts.ScriptTarget.Latest,
-    true,
-    path.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-  );
-  let index: KeyIndex | null = null;
-  const stores = new Map<string, FoundStore>();
-  const keep = (candidate: Candidate): void => {
-    const key = `${path}::${candidate.identifier}`;
-    if (!stores.has(key)) {
-      stores.set(key, {
-        key,
-        path,
-        identifier: candidate.identifier,
-        line: candidate.line,
-      });
-    }
-  };
-  for (const candidate of collectCandidates(sourceFile)) {
-    if (candidate.keyKind !== "string" && candidate.keyKind !== "unknown") {
-      continue;
-    }
-    const fileIndex = (index ??= indexKeys(sourceFile));
-    const writes = fileIndex.writes.get(candidate.identifier) ?? [];
-    const keys = [...candidate.entries, ...writes].map((written) =>
-      followKey(written, fileIndex),
-    );
-    if (keyedByOwner(keys)) continue;
-    // Seeded and never written after, a store is a constant table: only a
-    // key that reads a host id marks it.
-    const constant = candidate.seeded && writes.length === 0;
-    if (
-      (!constant &&
-        (ANSWER_NAME.test(candidate.identifier) ||
-          ANSWER_VALUE_TYPE.test(candidate.valueTypeText))) ||
-      keys.some(({ reached }) =>
-        reached.some((text) => HOST_ID_ARGUMENT.test(text)),
-      )
-    ) {
-      keep(candidate);
-    }
-  }
-  for (const candidate of collectScalarPairs(sourceFile)) keep(candidate);
-  return [...stores.values()];
+  return findStoresIn([{ path, text: sourceText }]);
 }
 
 /**
@@ -796,14 +972,10 @@ export function dormantCallers(
 }
 
 export function scanHostIdKeyedStores(clientsRoot: string): FoundStore[] {
-  const found: FoundStore[] = [];
-  for (const file of scannedSources(clientsRoot)) {
-    found.push(
-      ...findHostIdKeyedStores(
-        relative(clientsRoot, file),
-        readFileSync(file, "utf8"),
-      ),
-    );
-  }
-  return found;
+  return findStoresIn(
+    scannedSources(clientsRoot).map((file) => ({
+      path: relative(clientsRoot, file).split(sep).join("/"),
+      text: readFileSync(file, "utf8"),
+    })),
+  );
 }

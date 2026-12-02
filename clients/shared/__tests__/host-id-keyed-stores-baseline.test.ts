@@ -1,9 +1,12 @@
 import { readFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 
 import {
+  SCAN_IMPORT_PATHS,
   dormantCallers,
   findHostIdKeyedStores,
   unexcludedClientSources,
@@ -20,15 +23,27 @@ import {
 // The scan is the AST rule of the round V inventory (section 6): a `new Map`,
 // `Set`, `WeakMap` or `WeakSet` declared as a variable or a class property,
 // set on a class in a constructor, or held in an object literal, whose key is
-// a string (or not named) and whose name, value type or written keys mark it
-// as an answer; one built with entries in place and never written after is a
-// constant table, which counts only when a key reads a host id. A key held in
-// a variable or a `this` field is read at each value it was declared,
-// destructured or assigned with, and a key held in a parameter at each
-// argument a call or `new` in the same file passes. A parameter or field that
-// another file can reach also keeps its own name, so an owner key passed to it
-// here does not make the store owner-keyed. The baseline is keyed by
-// `path::identifier`, never a line.
+// a string (or not named, nor declared otherwise where its type is written)
+// and whose name, value type or written keys mark it as an answer; one built
+// with entries in place and never written after is a constant table, which
+// counts only when a key reads a host id.
+//
+// The scanned files are read as one program. A key held in a variable or a
+// `this` field is read at each value it was declared, destructured or
+// assigned with; a loop variable at the collection it iterates; an array
+// callback's item at the collection it is called on; and a parameter at each
+// argument a call or `new` in any scanned file passes. A write through a
+// local alias of a store is the store's. A parameter or field that code
+// outside the scan can reach keeps its own name too, so an owner key passed
+// to it does not make the store owner-keyed.
+//
+// A copy (`new Map(prev)`) is not a store: it is a call's own collection, or
+// the next version of a store whose own declaration the scan reads. Counting
+// copies would list `refresh-connected-account-settings.ts::hosts`,
+// `host-token-source.ts::hostIds`, `drawn-door-cover-store.ts::next` and
+// `host-token-source.ts::forUser`, each one of those two.
+//
+// The baseline is keyed by `path::identifier`, never a line.
 // An answer store that is owner-keyed is not listed: it passes by its key, and
 // listing it here would hide a regression to a string key.
 
@@ -39,6 +54,13 @@ const VIOLATING_CLIENTS_ROOT = join(
   THIS_DIR,
   "fixtures",
   "dormant-constructor",
+  "clients",
+);
+/** A small `clients/` tree whose store is keyed by a parameter that another file passes a host id. */
+const CROSS_FILE_CLIENTS_ROOT = join(
+  THIS_DIR,
+  "fixtures",
+  "cross-file-key",
   "clients",
 );
 
@@ -161,18 +183,6 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
         "Electron browser-view bookkeeping (partitions, windows, requests), not a host or mint answer",
     },
   "desktop/src/electron-main/browser-view/debug/browser-debug-session.ts::claimedSessionIds":
-    {
-      class: "NOT-AN-ANSWER",
-      reason:
-        "Electron browser-view bookkeeping (partitions, windows, requests), not a host or mint answer",
-    },
-  "desktop/src/electron-main/browser-view/manager/browser-view-entry-factory.ts::sessionsByElectronRequestId":
-    {
-      class: "NOT-AN-ANSWER",
-      reason:
-        "Electron browser-view bookkeeping (partitions, windows, requests), not a host or mint answer",
-    },
-  "desktop/src/electron-main/browser-view/manager/browser-view-find.ts::sessionsByElectronRequestId":
     {
       class: "NOT-AN-ANSWER",
       reason:
@@ -446,6 +456,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "DORMANT",
     constructor: "createLocalOpenAuth",
   },
+  "shared/host-transport/local-unary-session.ts::slots": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The dial in progress or the published session per host, person, URL and auth revision. A session is reused only while the host process that admitted it is current, a failure is dropped once delivered, and an ack that omitted the session leaves no slot: the client keeps that answer per host process",
+  },
   "shared/host-transport/local-unary-session.ts::inFlight": {
     class: "NOT-AN-ANSWER",
     reason: "A call of this process in flight, dropped when it settles",
@@ -609,6 +624,33 @@ describe("host-id-keyed stores of host and mint answers", () => {
     found
       .filter((store) => !(store.key in baseline))
       .map((store) => `${store.key} (line ${store.line})`);
+
+  it("resolves imports by every alias a scanned package's tsconfig maps into clients/", () => {
+    const tsconfig = z.object({
+      compilerOptions: z.object({
+        paths: z.record(z.string(), z.array(z.string())),
+      }),
+    });
+    for (const project of ["shared", "gui-app", "desktop", "traycer-cli"]) {
+      const path = join(CLIENTS_ROOT, project, "tsconfig.json");
+      const { paths } = tsconfig.parse(
+        ts.parseConfigFileTextToJson(path, readFileSync(path, "utf8")).config,
+      ).compilerOptions;
+      for (const [alias, targets] of Object.entries(paths)) {
+        for (const target of targets) {
+          const underClients = relative(
+            CLIENTS_ROOT,
+            join(CLIENTS_ROOT, project, target),
+          )
+            .split(sep)
+            .join("/");
+          if (!underClients.startsWith("..")) {
+            expect(SCAN_IMPORT_PATHS[alias]).toContain(underClients);
+          }
+        }
+      }
+    }
+  });
 
   it("lists every string-keyed answer store, so a new one needs a reason", () => {
     expect(unlisted(BASELINE)).toEqual([]);
@@ -834,6 +876,33 @@ describe("host-id-keyed stores of host and mint answers", () => {
       ).toEqual(["built", "fielded", "seeded", "tabled"]);
     });
 
+    it("finds a store written through an alias, by a loop variable or by a callback's item", () => {
+      expect(
+        scan(`
+          class A {
+            private readonly aliased = new Map<string, number>();
+            note(hostId: string) { const m = this.aliased; m.set(hostId, 1); }
+          }
+          const looped = new Set<string>();
+          function a(hostIds: string[]) { for (const id of hostIds) looped.add(id); }
+          const each = new Set<string>();
+          function b(row: Row) { row.hostIds.forEach((id) => each.add(id)); }
+          const folded = new Map<string, number>();
+          function c(hostIds: string[]) {
+            return hostIds.reduce((count, id) => { folded.set(id, 1); return count + 1; }, 0);
+          }
+        `).sort(),
+      ).toEqual(["aliased", "each", "folded", "looped"]);
+    });
+
+    it("finds a store whose key a caller in another scanned file passes a host id", () => {
+      expect(
+        scanHostIdKeyedStores(CROSS_FILE_CLIENTS_ROOT).map(
+          (store) => store.key,
+        ),
+      ).toEqual(["shared/host-transport/answer-directory.ts::answers"]);
+    });
+
     it("passes an owner key held in a variable or a helper's parameter, and a key of the same name in another function", () => {
       expect(
         scan(`
@@ -889,6 +958,19 @@ describe("host-id-keyed stores of host and mint answers", () => {
             private attempts = 0;
             open(hostId: string) { this.openFrameHostId = hostId; }
             reset() { this.attempts = 0; }
+          }
+        `),
+      ).toEqual([]);
+    });
+
+    it("passes a store built bare whose declared key is not a string", () => {
+      expect(
+        scan(`
+          interface State { readonly refusals: Map<number, FatalErrorDetails> }
+          const state: State = { refusals: new Map() };
+          class A {
+            private admitted: Map<Query, number>;
+            constructor() { this.admitted = new Map(); }
           }
         `),
       ).toEqual([]);
