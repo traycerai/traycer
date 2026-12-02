@@ -290,7 +290,9 @@ function hardenGuestPreferences(
     }
   }
   prefs.nodeIntegration = false;
-  prefs.nodeIntegrationInSubFrames = false;
+  // Node stays off: with the sandbox, this runs only the session's preloads
+  // in a page's iframes, as in its main frame.
+  prefs.nodeIntegrationInSubFrames = true;
   prefs.sandbox = true;
   prefs.contextIsolation = true;
   prefs.webSecurity = true;

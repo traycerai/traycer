@@ -178,12 +178,12 @@ interface BrowserViewManagerOptions {
   readonly getFocusWindow: (windowId: string) => BrowserViewFocusWindow | null;
   /** `isRemoteDebuggingOn` in `app/remote-debugging-port.ts`. */
   readonly isRemoteDebuggingOn: () => boolean;
-  /** `runUnregisteredReloadKey` in `menu/reload-keys.ts`, for that window. */
-  readonly runReloadKey: (
-    windowId: string,
-    guest: object,
+  /** `noteGuestReloadKey` in `menu/reload-keys.ts`. */
+  readonly noteGuestKey: (
+    guest: BrowserViewWebContents,
     input: Input,
-  ) => boolean;
+    byPerson: boolean,
+  ) => void;
   /**
    * Whether a host window is actually in front of a person: open, not hidden
    * to the tray and not minimized. A tile in a window that is not shown keeps
@@ -524,12 +524,9 @@ export class BrowserViewManager {
         this.nativeCapture.observeGuestScroll(entry, phase);
       },
       isRemoteDebuggingOn: options.isRemoteDebuggingOn,
-      runReloadKey: (entry, input) =>
-        options.runReloadKey(
-          entry.identity.lifecycleWindowId,
-          entry.webContents,
-          input,
-        ),
+      noteGuestKey: (entry, input, byPerson) => {
+        options.noteGuestKey(entry.webContents, input, byPerson);
+      },
       observeNavigation: (entry, event) => {
         this.nativeCapture.observeNavigation(entry, event);
       },
@@ -1502,6 +1499,14 @@ export class BrowserViewManager {
       entry.surface !== null &&
       isEntryViewed(entry) &&
       this.isWindowShown(entry.surface.windowId)
+    );
+  }
+
+  /** The window holding the tile guest `webContentsId` is, if it is one. */
+  tileGuestWindowId(webContentsId: number): string | null {
+    return (
+      this.findEntryByWebContentsId(webContentsId)?.identity
+        .lifecycleWindowId ?? null
     );
   }
 

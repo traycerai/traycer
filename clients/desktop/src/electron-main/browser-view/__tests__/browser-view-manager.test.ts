@@ -68,7 +68,10 @@ import type {
   BrowserSessionDownloadChange,
   BrowserSessionProfileRequest,
 } from "../browser-session";
-import { FROM_DEBUGGER } from "../manager/__tests__/input-event-fixtures";
+import {
+  debuggerKey,
+  FROM_DEBUGGER,
+} from "../manager/__tests__/input-event-fixtures";
 
 // The popup path hands non-http(s) targets to the OS through the app's
 // scheme allowlist; mocking the seam keeps the assertion on "we delegated"
@@ -928,6 +931,8 @@ interface Harness {
   readonly focusedTiles: BrowserViewTileKey[];
   readonly interactedTiles: BrowserViewTileKey[];
   readonly interactionWindowIds: string[];
+  /** Each key-down that reached a guest's page: its key and sender. */
+  readonly notedKeys: Array<readonly [string, "person" | "agent"]>;
   readonly pagePrompts: Array<
     BrowserViewPagePromptChange & { readonly windowId: string }
   >;
@@ -1032,6 +1037,7 @@ function createHarnessWithOptions(
   const focusedTiles: BrowserViewTileKey[] = [];
   const interactedTiles: BrowserViewTileKey[] = [];
   const interactionWindowIds: string[] = [];
+  const notedKeys: Array<readonly [string, "person" | "agent"]> = [];
   const guestInputHeld: Harness["guestInputHeld"] = [];
   const remoteDebuggingOn = harnessOptions?.remoteDebuggingOn ?? false;
   const pagePrompts: Harness["pagePrompts"] = [];
@@ -1152,7 +1158,9 @@ function createHarnessWithOptions(
     getWindow: (windowId) => windows.get(windowId) ?? null,
     getFocusWindow: () => null,
     isRemoteDebuggingOn: () => remoteDebuggingOn,
-    runReloadKey: () => false,
+    noteGuestKey: (_guest, input, byPerson) => {
+      notedKeys.push([input.key, byPerson ? "person" : "agent"]);
+    },
     isWindowShown: (windowId) => !hiddenWindowIds.has(windowId),
     isScreenLocked: () => false,
     isWindowHeldDrawing: () => false,
@@ -1366,6 +1374,7 @@ function createHarnessWithOptions(
     focusedTiles,
     interactedTiles,
     interactionWindowIds,
+    notedKeys,
     guestInputHeld,
     pagePrompts,
     heldDrawingWindowIds,
@@ -2503,6 +2512,19 @@ describe("BrowserViewManager native tab lifecycle", () => {
     view.emit("focus");
 
     expect(harness.focusedTiles).toEqual([BASE_TILE_KEY]);
+  });
+
+  it("names the window of a tile guest's page, and none for other contents", async () => {
+    const harness = createHarness();
+    const { view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+
+    expect(harness.manager.tileGuestWindowId(view.id)).toBe("window-1");
+    expect(harness.manager.tileGuestWindowId(view.id + 9999)).toBeNull();
   });
 
   it("provisions CDP before acceptance and starts navigation only after acceptance", async () => {
@@ -9182,6 +9204,59 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     expect(view.lifecycle).not.toContain("drawHoldRequested");
     expect(view.backgroundThrottlingStates).toEqual([]);
     expect(harness.heldDrawingWindowIds).toEqual([]);
+  });
+
+  it("sends an agent's Ctrl+R to its page as the agent sent it, and passes it on as the agent's", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    const prevented = vi.fn();
+    const sendCommand = view.debugger.sendCommand.bind(view.debugger);
+    vi.spyOn(view.debugger, "sendCommand").mockImplementation(
+      (method, params, sessionId) => {
+        // Chromium hands a dispatched key-down to the page's
+        // `before-input-event` before it answers.
+        if (method === "Input.dispatchKeyEvent" && params.type === "keyDown") {
+          view.emit(
+            "before-input-event",
+            { preventDefault: prevented },
+            { ...debuggerKey("r", "KeyR"), control: true },
+          );
+        }
+        return sendCommand(method, params, sessionId);
+      },
+    );
+
+    await expect(
+      harness.manager.dispatchElectronTabCdp(
+        screenshotDispatch(capability, {
+          kind: "cdpDispatchKeyEvent",
+          type: "keyDown",
+          key: "r",
+          code: "KeyR",
+          text: null,
+          modifiers: 2,
+          unmodifiedText: null,
+          windowsVirtualKeyCode: null,
+          location: null,
+          isKeypad: null,
+          autoRepeat: null,
+          commands: null,
+        }),
+      ),
+    ).resolves.toMatchObject({ ok: true });
+
+    expect(view.debugger.commands).toContainEqual(
+      expect.objectContaining({
+        method: "Input.dispatchKeyEvent",
+        params: expect.objectContaining({
+          type: "keyDown",
+          key: "r",
+          modifiers: 2,
+        }),
+      }),
+    );
+    expect(prevented).not.toHaveBeenCalled();
+    expect(harness.notedKeys).toEqual([["r", "agent"]]);
   });
 
   it("releases drawing holds when frame-aligned input reaches its deadline", async () => {

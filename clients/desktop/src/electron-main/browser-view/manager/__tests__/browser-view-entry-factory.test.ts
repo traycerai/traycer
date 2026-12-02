@@ -86,8 +86,7 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
   });
   const observed: string[] = [];
   const navigations: string[] = [];
-  const reloads: string[] = [];
-  const reloadKey = { runs: false };
+  const keys: Array<readonly [string, "person" | "agent"]> = [];
   const userActivation = new BrowserViewUserActivation(
     () => clock.now,
     isRemoteDebuggingOn,
@@ -130,9 +129,8 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     observeDesktopInput: (_entry, trigger) => observed.push(trigger),
     observeGuestScroll: () => observed.push("scroll"),
     isRemoteDebuggingOn,
-    runReloadKey: (_entry, input) => {
-      reloads.push(input.key);
-      return reloadKey.runs;
+    noteGuestKey: (_entry, input, byPerson) => {
+      keys.push([input.key, byPerson ? "person" : "agent"]);
     },
     observeNavigation: (_entry, event) => navigations.push(event),
     userActivation,
@@ -144,53 +142,43 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     "primary",
     contents,
   );
-  return {
-    agentFocus,
-    contents,
-    entry,
-    observed,
-    navigations,
-    reloads,
-    reloadKey,
-    reports,
-  };
+  return { agentFocus, contents, entry, observed, navigations, keys, reports };
 }
 
 describe("BrowserViewEntryFactory", () => {
-  it("claims a focused guest's key that runs a menu reload item, and passes on one that does not", () => {
-    const { contents, reloads, reloadKey } = createHarness({ now: 0 }, false);
-    let prevented = 0;
-    const event = {
-      preventDefault: (): void => {
-        prevented += 1;
-      },
-    };
+  it("passes each key on to the page as the person's, or a DevTools client's as an agent's", () => {
+    const { contents, keys } = createHarness({ now: 0 }, false);
+    const pass = { preventDefault: vi.fn() };
 
-    contents.emit("before-input-event", event, personKey("r", "KeyR"));
-    expect(prevented).toBe(0);
-    reloadKey.runs = true;
-    contents.emit("before-input-event", event, personKey("r", "KeyR"));
-    expect(prevented).toBe(1);
-    expect(reloads).toEqual(["r", "r"]);
-  });
-
-  it("runs a reload key agent-focus holds for another tab only when it is sent on", () => {
-    const { agentFocus, contents, reloads, reloadKey } = createHarness(
-      { now: 0 },
-      false,
-    );
-    reloadKey.runs = true;
-    const ctrlR = { ...personKey("r", "KeyR"), control: true };
-    const prevent = { preventDefault: (): void => undefined };
-    vi.spyOn(agentFocus, "redirectStrayKey").mockReturnValueOnce(true);
-
-    contents.emit("before-input-event", prevent, ctrlR);
-    expect(reloads).toEqual([]);
-    contents.emit("before-input-event", prevent, {
+    contents.emit("before-input-event", pass, {
+      ...personKey("r", "KeyR"),
+      control: true,
+    });
+    contents.emit("before-input-event", pass, {
       ...debuggerKey("r", "KeyR"),
       control: true,
     });
-    expect(reloads).toEqual(["r"]);
+
+    expect(keys).toEqual([
+      ["r", "person"],
+      ["r", "agent"],
+    ]);
+    expect(pass.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it("passes on as the person's a marked key the agent focus guard vouches it is sending on for them", () => {
+    const { agentFocus, contents, keys } = createHarness({ now: 0 }, false);
+    const sentOn = { ...debuggerKey("r", "KeyR"), control: true };
+    // The guard's own vouching, through `sendHeldKeys`, is
+    // `browser-view-agent-focus.test.ts`'s.
+    const vouches = vi
+      .spyOn(agentFocus, "takePersonsKey")
+      .mockReturnValueOnce(true);
+
+    contents.emit("before-input-event", { preventDefault: vi.fn() }, sentOn);
+
+    expect(vouches).toHaveBeenCalledWith(contents, sentOn);
+    expect(keys).toEqual([["r", "person"]]);
   });
 
   it("calls preventDefault exactly when handleGuestMouse drops the press", () => {
@@ -311,7 +299,7 @@ describe("BrowserViewEntryFactory", () => {
       observeDesktopInput: () => undefined,
       observeGuestScroll: () => undefined,
       isRemoteDebuggingOn: () => false,
-      runReloadKey: () => false,
+      noteGuestKey: () => undefined,
       observeNavigation: () => undefined,
       userActivation: new BrowserViewUserActivation(
         () => 0,
