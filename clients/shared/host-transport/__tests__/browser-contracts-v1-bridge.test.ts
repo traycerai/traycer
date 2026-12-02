@@ -294,6 +294,27 @@ describe("browser-contracts-v1-bridge", () => {
     expect(projected.frame).toEqual(frame);
   });
 
+  it("drops userActivated from a tab state for the frozen line", () => {
+    const state = {
+      kind: "electronTabState",
+      hasBinaryPayload: false,
+      registrationId: "registration-1",
+      sessionId: "browser-session-1",
+      tabId: "browser-tab-1",
+      url: "https://example.com/",
+      title: null,
+      status: "ready",
+      viewed: true,
+    } as const;
+    const projected = projectBrowserSessionsClientFrameToV10(
+      browserSessionsClientFrameSchema.parse({ ...state, userActivated: true }),
+    );
+    if (projected.kind !== "frame") throw new Error("expected a frame");
+    expect(browserSessionsClientFrameSchemaV10.parse(projected.frame)).toEqual(
+      state,
+    );
+  });
+
   it("exports the refusal reason as a stable, non-empty string", () => {
     expect(BROWSER_SESSIONS_V1_NO_WINDOW_BINDING_REASON.length).toBeGreaterThan(
       0,
