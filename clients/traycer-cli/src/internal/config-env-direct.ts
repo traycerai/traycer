@@ -476,30 +476,6 @@ export async function saveConfig<T>(save: {
 }
 
 /**
- * The environment's side of a read, or null where the shared file alone is
- * read, as today. authn unreachable: the file while a host is running (what
- * it serves today), else the unreachable error.
- */
-export async function readEnvironment<T>(
-  read: (target: EnvironmentTarget) => Promise<T>,
-): Promise<T | null> {
-  const signIn = await commandSignIn();
-  if (signIn === null) return null;
-  try {
-    const placement = await environmentPlacement(signIn);
-    return placement.kind === "environment" ? await read(placement) : null;
-  } catch (error) {
-    if (
-      error instanceof CliError &&
-      unreachableBeforeChange.has(error) &&
-      (await runningHostId()) !== null
-    )
-      return null;
-    throw error;
-  }
-}
-
-/**
  * A read of what is in force. In an environment it is read at authn
  * (`inEnvironment`). Everywhere else, a running host answers (`viaHost`, null
  * when none does), else the shared file (`fromFile`): a host no longer copies

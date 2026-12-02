@@ -69,6 +69,7 @@ import {
 } from "../../store/config-store";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
 import { buildConfigEnvDeleteCommand } from "../config-env-delete";
+import { buildConfigEnvGetCommand } from "../config-env-get";
 import { buildConfigEnvListCommand } from "../config-env-list";
 import { buildConfigEnvSetCommand } from "../config-env-set";
 import { configShellGetCommand } from "../config-shell-get";
@@ -1398,6 +1399,189 @@ describe("config env direct environment storage", () => {
   });
 });
 
+describe("config env get and shell get read what is in force", () => {
+  const HOST_SHELL = {
+    path: "/host/shell",
+    args: ["--host"],
+    synthesised: false,
+  };
+  const HOST_ANSWERS = {
+    "config.env.list": {
+      entries: [
+        { key: "FILE_VALUE", value: "host-value" },
+        { key: "UNSET_KEY", value: null },
+      ],
+    },
+    "config.shell.get": HOST_SHELL,
+  };
+  const FILE_SHELL = { path: "/file/shell", args: ["--file"] };
+
+  async function writeFileValues(): Promise<void> {
+    await setEnvOverride("FILE_VALUE", "file-value");
+    await setEnvOverride("FILE_ONLY", "file-only");
+    await setShell(FILE_SHELL.path, FILE_SHELL.args);
+  }
+
+  function getEnv(key: string): Promise<unknown> {
+    return buildConfigEnvGetCommand({ key })(makeCtx()).then(
+      (result) => result.data,
+    );
+  }
+
+  const unreadablePlacements: readonly {
+    readonly name: string;
+    readonly arrange: () => Promise<void>;
+  }[] = [
+    { name: "authn is unreachable", arrange: async () => failFetch() },
+    {
+      name: "the enrollment record cannot be parsed",
+      arrange: () =>
+        writeEnrollmentRecord(
+          hostEnrollmentRecordPath(config.environment),
+          '{"hostId":',
+        ),
+    },
+    {
+      name: "authn confirms the host is Local",
+      arrange: async () => {
+        hostPlacements = [{ hostId: "host-test-1", environmentId: null }];
+      },
+    },
+  ];
+
+  it("gets the environment's value, or the file's own value over it, without asking the host", async () => {
+    await signInAndEnroll();
+    variableRows = [
+      {
+        key: "SHARED",
+        os: "any",
+        value: { value: "environment" },
+        revision: 1,
+      },
+      {
+        key: "ENV_ONLY",
+        os: null,
+        value: { value: "environment-only" },
+        revision: 2,
+      },
+    ];
+    await setEnvOverride("SHARED", "file-wins");
+    runHost("host-test-1", HOST_ANSWERS);
+
+    expect(await getEnv("ENV_ONLY")).toEqual({
+      key: "ENV_ONLY",
+      value: "environment-only",
+    });
+    expect(await getEnv("SHARED")).toEqual({
+      key: "SHARED",
+      value: "file-wins",
+    });
+    await expect(getEnv("FILE_VALUE")).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.CONFIG_MISSING_KEY,
+    });
+    expect(hostMethodsAsked()).toEqual([]);
+  });
+
+  it("gets the file's shell where the environment has no shell row, without asking the host", async () => {
+    await signInAndEnroll();
+    await writeFileValues();
+    runHost("host-test-1", HOST_ANSWERS);
+
+    const result = await configShellGetCommand(makeCtx());
+
+    expect(result.data).toMatchObject(FILE_SHELL);
+    expect(lastCall("GET", SHELL_ROWS_PATH)).toBeDefined();
+    expect(hostMethodsAsked()).toEqual([]);
+  });
+
+  it.each(unreadablePlacements)(
+    "returns exactly the running host's answer, not the file's, when $name",
+    async ({ arrange }) => {
+      await signInAndEnroll();
+      await writeFileValues();
+      await arrange();
+      runHost("host-test-1", HOST_ANSWERS);
+
+      expect(await getEnv("FILE_VALUE")).toEqual({
+        key: "FILE_VALUE",
+        value: "host-value",
+      });
+      expect(await getEnv("UNSET_KEY")).toEqual({
+        key: "UNSET_KEY",
+        value: null,
+      });
+      await expect(getEnv("FILE_ONLY")).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.CONFIG_MISSING_KEY,
+        message: "(no override for FILE_ONLY)",
+      });
+      const shell = await configShellGetCommand(makeCtx());
+
+      expect(shell.data).toEqual(HOST_SHELL);
+      expect(hostMethodsAsked()).toEqual([
+        "config.env.list",
+        "config.env.list",
+        "config.env.list",
+        "config.shell.get",
+      ]);
+    },
+  );
+
+  it("gets the file's values when no host is running and nobody is signed in or authn confirms Local", async () => {
+    await writeFileValues();
+    expect(await getEnv("FILE_VALUE")).toEqual({
+      key: "FILE_VALUE",
+      value: "file-value",
+    });
+    expect((await configShellGetCommand(makeCtx())).data).toMatchObject(
+      FILE_SHELL,
+    );
+    expect(calls).toEqual([]);
+
+    await signInAndEnroll();
+    hostPlacements = [{ hostId: "host-test-1", environmentId: null }];
+    expect(await getEnv("FILE_VALUE")).toEqual({
+      key: "FILE_VALUE",
+      value: "file-value",
+    });
+    expect((await configShellGetCommand(makeCtx())).data).toMatchObject(
+      FILE_SHELL,
+    );
+  });
+
+  it("fails both gets when the enrollment record cannot be parsed and no host is running", async () => {
+    await signInAndEnroll();
+    await writeEnrollmentRecord(
+      hostEnrollmentRecordPath(config.environment),
+      '{"hostId":',
+    );
+    await writeFileValues();
+
+    const expected = {
+      code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
+      message: "This computer's ownership could not be confirmed. Try again.",
+    };
+    await expect(getEnv("FILE_VALUE")).rejects.toMatchObject(expected);
+    await expect(configShellGetCommand(makeCtx())).rejects.toMatchObject(
+      expected,
+    );
+  });
+
+  it("fails both gets when authn is unreachable and no host is running", async () => {
+    await signInAndEnroll();
+    await writeFileValues();
+    failFetch();
+
+    const expected = {
+      code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
+      message: "Could not reach the authn service; check your network.",
+    };
+    await expect(getEnv("FILE_VALUE")).rejects.toMatchObject(expected);
+    await expect(configShellGetCommand(makeCtx())).rejects.toMatchObject(
+      expected,
+    );
+  });
+});
+
 describe("config env on a dev slot whose host runs under a pooled identity", () => {
   const POOL_IDENTITY = "pool-identity-a";
   const HOST_ANSWERS = {
@@ -1461,6 +1645,46 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
 
     expect(hostMethodsAsked()).toEqual([]);
     expect(await configFileContents()).toBeNull();
+  });
+
+  it("gets env and shell from authn, not the host, when the pooled record names the running host", async () => {
+    await signIn();
+    await enrollPooledIdentity("host-test-1");
+    runHost("host-test-1", {
+      ...HOST_ANSWERS,
+      "config.shell.get": {
+        path: "/host/shell",
+        args: ["--host"],
+        synthesised: false,
+      },
+    });
+    variableRows = [
+      {
+        key: "ENV_ONLY",
+        os: null,
+        value: { value: "environment" },
+        revision: 1,
+      },
+    ];
+    shellRows = [
+      {
+        key: "shell",
+        os: "any",
+        value: { path: "/env/any-shell", args: ["--any"] },
+        revision: 1,
+      },
+    ];
+
+    const env = await buildConfigEnvGetCommand({ key: "ENV_ONLY" })(makeCtx());
+    const shell = await configShellGetCommand(makeCtx());
+
+    expect(env.data).toEqual({ key: "ENV_ONLY", value: "environment" });
+    expect(shell.data).toEqual({
+      path: "/env/any-shell",
+      args: ["--any"],
+      synthesised: false,
+    });
+    expect(hostMethodsAsked()).toEqual([]);
   });
 
   it("reaches authn when another pooled record is unparseable", async () => {

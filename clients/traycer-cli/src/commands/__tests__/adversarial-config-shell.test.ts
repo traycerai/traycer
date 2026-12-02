@@ -560,34 +560,39 @@ describe("config write commands use the running host", () => {
     );
   });
 
-  it("keeps shell and environment gets file-backed and lists environment variables from the running host", async () => {
+  it("reads shell and environment variables from the running host and lists shells from the file", async () => {
     const shellPath = await makeExecutable("file-shell");
     await setShell(shellPath, ["--file"]);
     await setEnvOverride("CONFIG_TEST", "file-value");
     h.resolveHostAuth.mockResolvedValue(HOST_AUTH);
-    h.callHostRpcAtResolvedEndpoint.mockResolvedValue({
-      entries: [{ key: "HOST_ONLY", value: "host-value" }],
-    });
+    const hostShell = {
+      path: "/host/shell",
+      args: ["--host"],
+      synthesised: false,
+    };
+    h.callHostRpcAtResolvedEndpoint.mockImplementation(
+      async (method: string) =>
+        method === "config.shell.get"
+          ? hostShell
+          : { entries: [{ key: "HOST_ONLY", value: "host-value" }] },
+    );
 
     const shell = await configShellGetCommand(makeCtx());
     const shells = await configShellListCommand(makeCtx());
-    const env = await buildConfigEnvGetCommand({ key: "CONFIG_TEST" })(
-      makeCtx(),
-    );
+    const env = await buildConfigEnvGetCommand({ key: "HOST_ONLY" })(makeCtx());
     const environment = await buildConfigEnvListCommand()(makeCtx());
 
-    expect(shell.data).toMatchObject({ path: shellPath, args: ["--file"] });
+    expect(shell.data).toEqual(hostShell);
     expect(shells.data).toContainEqual(
       expect.objectContaining({ path: shellPath }),
     );
-    expect(env.data).toEqual({ key: "CONFIG_TEST", value: "file-value" });
+    expect(env.data).toEqual({ key: "HOST_ONLY", value: "host-value" });
     expect(environment.data).toEqual([
       { key: "HOST_ONLY", value: "host-value" },
     ]);
-    expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
-    expect(h.callHostRpcAtResolvedEndpoint.mock.calls[0]?.[0]).toBe(
-      "config.env.list",
-    );
+    expect(
+      h.callHostRpcAtResolvedEndpoint.mock.calls.map((call) => call[0]),
+    ).toEqual(["config.shell.get", "config.env.list", "config.env.list"]);
   });
 
   it("preserves the bare viewer refusal and never falls back to the file", async () => {

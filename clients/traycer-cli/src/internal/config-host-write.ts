@@ -49,8 +49,18 @@ export async function listEnvViaRunningHost(
   return askRunningHost("config.env.list", {}, signIn);
 }
 
+/**
+ * The shell selection the running host has in force, or null where the
+ * shared file is read instead, only before any request is sent.
+ */
+export async function getShellViaRunningHost(
+  signIn: HostAuth | null,
+): Promise<ResponseOfMethod<HostRpcRegistry, "config.shell.get"> | null> {
+  return askRunningHost("config.shell.get", {}, signIn);
+}
+
 async function askRunningHost<
-  Method extends ConfigWriteMethod | "config.env.list",
+  Method extends ConfigWriteMethod | "config.env.list" | "config.shell.get",
 >(
   method: Method,
   params: RequestOfMethod<HostRpcRegistry, Method>,
