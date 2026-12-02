@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
+import { HOST_SHUTTING_DOWN_CODE } from "@traycer/protocol/framework/ws-protocol";
 import {
   RetryEpisodeOutcomeUnknownError,
   finalRefusalOf,
@@ -37,6 +38,7 @@ import {
   callHostRpcWithDispatch,
   hostRpcToCliError,
   hostRpcWroteNoRequest,
+  isTransportFailureWithoutRefusal,
 } from "../../internal/host-rpc";
 import { isRefusalAfterRejectedSignIn } from "../../internal/sign-in-rejection";
 import type { CliSignInHandle } from "../../internal/cli-host-tokens";
@@ -337,6 +339,35 @@ describe("the bound of the written path's judgement", () => {
       person.dispose();
     }
   }, 30_000);
+});
+
+it("reports the final dial failure when bot post receives a shutdown refusal on its earlier request", async () => {
+  await world.close();
+  world = await openWorld(home, heldEndingIn(30 * 60 * 1000));
+  unary = new UnaryDoor(world.mint, world.expiredHeld);
+  liveUnary.door = unary;
+  const dial = vi.spyOn(unary, "accept");
+  unary.closeBeforeOpen = (index) => (index === 0 ? null : "listener closed");
+  unary.expired = ANSWERS_AT_ONCE("admit");
+  unary.responseError = {
+    code: HOST_SHUTTING_DOWN_CODE,
+    message: "The host is shutting down.",
+    retryable: true,
+  };
+
+  await expect(
+    buildBotPostCommand({ bot: BOT_ID_A, text: "ship it", wait: null })(
+      world.ctx,
+    ),
+  ).rejects.toMatchObject({
+    code: "E_HOST_UNREACHABLE",
+    message:
+      "WebSocket closed before open (code=1006, reason='listener closed')",
+  });
+  expect(dial).toHaveBeenCalledTimes(3);
+  expectWrittenOnSocket(0, [world.expiredHeld]);
+  expect(messengerEnded.errors).toHaveLength(1);
+  expect(isTransportFailureWithoutRefusal(messengerEnded.errors[0])).toBe(true);
 });
 
 describe("known limit (g) on bot post: the send written and its reply lost, then the resend refused at the door", () => {
