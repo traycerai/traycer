@@ -390,13 +390,18 @@ export function createRemoteHostTransport<
             ? { kind: "ok", grant: minted.grant }
             : minted.provision;
         if (minted.kind === "ok") {
-          await options.hostTokens.adopt(
-            options.userId,
-            options.hostId,
-            minted.hostToken,
-            era,
-            stillAsked,
-          );
+          // A token that could not be saved (a busy lock, an unreadable
+          // sign-in file) is not kept, as one the era no longer wants: the
+          // pass authn issued still opens this attach.
+          await options.hostTokens
+            .adopt(
+              options.userId,
+              options.hostId,
+              minted.hostToken,
+              era,
+              stillAsked,
+            )
+            .catch(() => false);
           return { kind: "ok", grant: minted.grant };
         }
         if (minted.kind === "not-admitted" || minted.kind === "not-a-member")

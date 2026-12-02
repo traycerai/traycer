@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeJsonFileAtomic } from "@traycer/protocol/config/credentials-fs";
 import {
@@ -2652,6 +2652,7 @@ describe("a unary call whose token is answered when the credentials file cannot 
 
         await forgetCliHostTokens(world.userId);
 
+        expect(credentialsReadFault.consumedBy).toMatch(/beforeChange/);
         expect(await world.heldToken()).toBeNull();
         expect(
           await readCredentialsFile(madeUpCredentialsPath()),

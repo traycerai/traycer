@@ -38,6 +38,7 @@ import type { OpenFrameBearerSource } from "../../../auth/bearer-source";
 import {
   createHostTokenSource,
   createMemoryHostTokenPersistence,
+  type HostTokenPersistence,
   type HostTokenMintOutcome,
   type HostTokenSource,
 } from "../../../auth/host-token-source";
@@ -866,7 +867,10 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
   });
 
   /** A relay transport whose first grant mint is held at authn until the test answers it. */
-  async function startPendingRelayMint(hostId: string): Promise<{
+  async function startPendingRelayMint(
+    hostId: string,
+    persistence: HostTokenPersistence,
+  ): Promise<{
     readonly built: RemoteHostTransport<
       VersionedRpcRegistry,
       VersionedStreamRpcRegistry
@@ -875,6 +879,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     readonly userId: string;
     readonly states: string[];
     readonly warnings: string[];
+    readonly socketUrls: string[];
     readonly answer: (response: Response) => void;
   }> {
     const answer = deferred<Response>();
@@ -890,13 +895,14 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     });
 
     const userId = `user-${hostId}`;
+    const socketUrls: string[] = [];
     const bearerSource: OpenFrameBearerSource = {
       getBearerToken: () => "sign-in-token",
       identity: { userId },
     };
     const states: string[] = [];
     const tokens = createHostTokenSource({
-      persistence: createMemoryHostTokenPersistence(),
+      persistence,
       mint: (): Promise<HostTokenMintOutcome> =>
         Promise.resolve({ kind: "no-sign-in" }),
       signIn: null,
@@ -924,7 +930,12 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       clock: null,
       rpcRegistry: emptyRpcRegistry,
       streamRegistry: emptyStreamRegistry,
-      webSocketFactory: { create: () => new InertFakeSocket() },
+      webSocketFactory: {
+        create: (url) => {
+          socketUrls.push(url);
+          return new InertFakeSocket();
+        },
+      },
       requestId: () => `req-${hostId}`,
       proactiveWakeEligible: true,
       evidence: NO_TRANSPORT_EVIDENCE,
@@ -938,6 +949,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       userId,
       states,
       warnings,
+      socketUrls,
       answer: answer.resolve,
     };
   }
@@ -946,7 +958,10 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     hostId: string,
     response: Response,
   ): Promise<void> {
-    const pending = await startPendingRelayMint(hostId);
+    const pending = await startPendingRelayMint(
+      hostId,
+      createMemoryHostTokenPersistence(),
+    );
     const { built, tokens, userId, states, warnings } = pending;
     const adopt = vi.spyOn(tokens, "adopt");
     try {
@@ -971,7 +986,10 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
   }
 
   it("reports a not-admitted relay-pass answer to the door while its session is open (guard)", async () => {
-    const pending = await startPendingRelayMint("late-answer-open");
+    const pending = await startPendingRelayMint(
+      "late-answer-open",
+      createMemoryHostTokenPersistence(),
+    );
     try {
       pending.answer(new Response("", { status: 404 }));
       await vi.waitFor(() => {
@@ -985,7 +1003,10 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
   it("reports nothing when a not-admitted relay-pass answer arrives after its session closed", async () => {
     vi.useFakeTimers();
     try {
-      const pending = await startPendingRelayMint("late-answer-closed");
+      const pending = await startPendingRelayMint(
+        "late-answer-closed",
+        createMemoryHostTokenPersistence(),
+      );
       const eraReads = vi.spyOn(pending.tokens, "era");
       closeAndRetire(pending.built.session);
       const readsBeforeAnswer = eraReads.mock.calls.length;
@@ -1006,7 +1027,10 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     vi.useFakeTimers();
     try {
       const hostId = "late-ok-after-close";
-      const pending = await startPendingRelayMint(hostId);
+      const pending = await startPendingRelayMint(
+        hostId,
+        createMemoryHostTokenPersistence(),
+      );
       const { tokens, userId } = pending;
       await tokens.adopt(
         userId,
@@ -1139,6 +1163,46 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       expect(tokens.era(userId)).toBe(1);
     } finally {
       closeAndRetire(built.session);
+    }
+  });
+
+  it("connects with a valid relay pass when adopting its host token cannot save", async () => {
+    const hostId = "era-unreadable-adopt-write";
+    const persistence = createMemoryHostTokenPersistence();
+    const failingPersistence: HostTokenPersistence = {
+      load: () => persistence.load(),
+      update: async (_change) => {
+        throw new Error("The credentials lock stayed busy; nothing was saved");
+      },
+    };
+    const pending = await startPendingRelayMint(hostId, failingPersistence);
+
+    try {
+      pending.answer(
+        new Response(
+          JSON.stringify({
+            grant: "unreadable-adopt-relay-pass",
+            role: "client",
+            expires_in: 300,
+            session_grant: "unreadable-adopt-host-token",
+            session_grant_expires_in: 3_600,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+      await vi.waitFor(() => {
+        expect(pending.socketUrls).toHaveLength(1);
+      }, WAIT);
+
+      expect(pending.built.session.isClosed()).toBe(false);
+      expect(pending.built.session.terminalFatal()).toBeNull();
+      expect(await failingPersistence.load()).toEqual(new Map());
+      expect(pending.tokens.current(pending.userId, hostId)).toBeNull();
+      expect(pending.states).toEqual([]);
+      expect(pending.warnings).toEqual([]);
+    } finally {
+      closeAndRetire(pending.built.session);
     }
   });
 
