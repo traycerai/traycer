@@ -1,4 +1,5 @@
 import type { Input } from "electron";
+import type { BrowserCdpCommand } from "@traycer/protocol/host/browser/cdp-contracts";
 import { isBareModifierKey } from "./browser-view-chords";
 import type { BrowserViewEntry } from "./browser-view-entry";
 import { BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS } from "./browser-view-popup-gesture";
@@ -14,11 +15,17 @@ import { BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS } from "./browser-view-popup-gestu
  * wheel, a move, a release or a key-up. A main-frame, cross-document
  * navigation that starts within the window after it is activated, and only
  * the report of its commit says so.
+ *
+ * Anything the host relays that can act on the guest - a viewer's or an
+ * agent's CDP command, a dialog answer, a viewport - clears the person's
+ * activation, and none is noted while one is in flight: the bit means the
+ * last thing to drive the guest before its navigation started was the person.
  */
 export class BrowserViewUserActivation {
   private readonly now: () => number;
   private readonly activatedAt = new WeakMap<BrowserViewEntry, number>();
   private readonly activatedNavigations = new WeakSet<BrowserViewEntry>();
+  private readonly drivingCommands = new WeakMap<BrowserViewEntry, number>();
   private reportingCommitOf: BrowserViewEntry | null = null;
 
   constructor(now: () => number) {
@@ -27,13 +34,38 @@ export class BrowserViewUserActivation {
 
   /** The person's own activation input on `entry`'s guest, just now. */
   activated(entry: BrowserViewEntry): void {
+    if (this.isDriven(entry)) return;
     this.activatedAt.set(entry, this.now());
+  }
+
+  /** The host acted on `entry`'s guest at once, as a dialog answer does. */
+  driven(entry: BrowserViewEntry): void {
+    this.activatedAt.delete(entry);
+  }
+
+  /** Runs a host-relayed command that can act on `entry`'s guest. */
+  async whileDriven<T>(
+    entry: BrowserViewEntry,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    this.activatedAt.delete(entry);
+    this.drivingCommands.set(entry, (this.drivingCommands.get(entry) ?? 0) + 1);
+    try {
+      return await run();
+    } finally {
+      this.drivingCommands.set(
+        entry,
+        (this.drivingCommands.get(entry) ?? 1) - 1,
+      );
+      this.activatedAt.delete(entry);
+    }
   }
 
   /** A main-frame, cross-document navigation started in `entry`'s guest. */
   navigationStarted(entry: BrowserViewEntry): void {
     const at = this.activatedAt.get(entry);
     if (
+      !this.isDriven(entry) &&
       at !== undefined &&
       this.now() - at <= BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS
     ) {
@@ -61,6 +93,28 @@ export class BrowserViewUserActivation {
 
   isReportingActivatedCommit(entry: BrowserViewEntry): boolean {
     return this.reportingCommitOf === entry;
+  }
+
+  private isDriven(entry: BrowserViewEntry): boolean {
+    return (this.drivingCommands.get(entry) ?? 0) > 0;
+  }
+}
+
+/**
+ * Whether a host-relayed command can act on the page. Only a command known
+ * to read and nothing else leaves the person's activation in place; any
+ * other, a new kind included, can drive the guest.
+ */
+export function cdpCommandDrivesGuest(command: BrowserCdpCommand): boolean {
+  switch (command.kind) {
+    case "cdpCaptureScreenshot":
+    case "cdpGetFrameTree":
+    case "cdpGetNavigationHistory":
+    case "cdpDescribeNode":
+    case "cdpReleaseObject":
+      return false;
+    default:
+      return true;
   }
 }
 

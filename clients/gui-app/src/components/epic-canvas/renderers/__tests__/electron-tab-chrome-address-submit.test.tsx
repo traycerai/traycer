@@ -166,7 +166,10 @@ describe("address bar submit routes through the real chrome hook", () => {
     await submitAddress(user, "https://example.com/dashboard/");
 
     expect(control.mock.calls).toEqual([
-      [{ kind: "navigate", url: "https://example.com/dashboard/" }, "tileChrome"],
+      [
+        { kind: "navigate", url: "https://example.com/dashboard/" },
+        "tileChrome",
+      ],
     ]);
     expect(focusPage).toHaveBeenCalledOnce();
     expect(control.mock.invocationCallOrder[0]).toBeLessThan(
@@ -579,7 +582,9 @@ describe("address field draft", () => {
       void result.current.navigateToUrl(TYPED);
     });
 
-    expect(control.mock.calls).toEqual([[{ kind: "navigate", url: TYPED }, "tileChrome"]]);
+    expect(control.mock.calls).toEqual([
+      [{ kind: "navigate", url: TYPED }, "tileChrome"],
+    ]);
     expect(focusPage).not.toHaveBeenCalled();
     expect(result.current.controller.addressValue).toBe(TYPED);
   });

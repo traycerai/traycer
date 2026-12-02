@@ -62,10 +62,7 @@ interface HarnessClock {
   now: number;
 }
 
-function createHarness(
-  clock: HarnessClock,
-  remoteDebugging: { on: boolean },
-) {
+function createHarness(clock: HarnessClock, remoteDebugging: { on: boolean }) {
   const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
   const send = (): boolean => false;
   const debugSessions = new BrowserViewDebugSessions({
@@ -134,7 +131,10 @@ function createHarness(
 
 describe("BrowserViewEntryFactory", () => {
   it("calls preventDefault exactly when handleGuestMouse drops the press", () => {
-    const { agentFocus, contents, observed } = createHarness({ now: 0 }, { on: false });
+    const { agentFocus, contents, observed } = createHarness(
+      { now: 0 },
+      { on: false },
+    );
     const handleGuestMouse = vi.spyOn(agentFocus, "handleGuestMouse");
     handleGuestMouse.mockReturnValueOnce(true);
     handleGuestMouse.mockReturnValueOnce(false);
@@ -146,7 +146,10 @@ describe("BrowserViewEntryFactory", () => {
   });
 
   it("does not observe an injected press as desktop input", () => {
-    const { agentFocus, contents, observed } = createHarness({ now: 0 }, { on: false });
+    const { agentFocus, contents, observed } = createHarness(
+      { now: 0 },
+      { on: false },
+    );
     vi.spyOn(agentFocus, "takeInjectedPress").mockReturnValueOnce(true);
 
     expect(deliver(contents, mouseDown("left"))).toBe(0);

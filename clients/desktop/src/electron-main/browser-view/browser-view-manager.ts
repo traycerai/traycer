@@ -78,7 +78,10 @@ import {
   BrowserViewEntryFactory,
   steppedEntryZoom,
 } from "./manager/browser-view-entry-factory";
-import { BrowserViewUserActivation } from "./manager/browser-view-user-activation";
+import {
+  BrowserViewUserActivation,
+  cdpCommandDrivesGuest,
+} from "./manager/browser-view-user-activation";
 import {
   BrowserViewEntryRegistry,
   browserViewSurfaceKey as entryKeyId,
@@ -734,10 +737,12 @@ export class BrowserViewManager {
     const entry = this.findExactNativeEntry(input);
     if (entry === null)
       return Promise.reject(new Error("The browser tab is unavailable."));
-    return this.viewport.apply(entry, input).then((applied) => {
-      this.emitStatus(entry);
-      return applied;
-    });
+    return this.userActivation.whileDriven(entry, () =>
+      this.viewport.apply(entry, input).then((applied) => {
+        this.emitStatus(entry);
+        return applied;
+      }),
+    );
   }
 
   canTrustCertificateError(
@@ -818,6 +823,7 @@ export class BrowserViewManager {
   ): boolean {
     const entry = this.findExactNativeEntry(input);
     if (entry === null) return false;
+    this.userActivation.driven(entry);
     return this.nativeCapture.answerDialog(entry, dialogId, accept, promptText);
   }
 
@@ -918,6 +924,18 @@ export class BrowserViewManager {
   ): Promise<BrowserCdpResult> {
     const entry = this.findExactNativeEntry(input);
     if (entry === null) return electronTabNotFound(input);
+    if (!cdpCommandDrivesGuest(input.command)) {
+      return this.dispatchCdpToEntry(entry, input);
+    }
+    return this.userActivation.whileDriven(entry, () =>
+      this.dispatchCdpToEntry(entry, input),
+    );
+  }
+
+  private async dispatchCdpToEntry(
+    entry: BrowserViewEntry,
+    input: BrowserViewElectronTabCdpDispatch,
+  ): Promise<BrowserCdpResult> {
     // The fourth navigation door, and the quietest: `cdpNavigate` reaches
     // `Page.navigate` directly, so it bypasses both `navigate()` and
     // `will-navigate`. The same predicate answers it - a curated command is

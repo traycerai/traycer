@@ -10,6 +10,7 @@ import {
   BROWSER_DIALOG_MESSAGE_MAX_CHARS,
   NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
 } from "@traycer/protocol/host/browser/contracts";
+import type { BrowserCdpCommand } from "@traycer/protocol/host/browser/cdp-contracts";
 import type { MainConfirmation } from "../../app/confirm-destructive";
 import {
   BrowserViewDownloads,
@@ -3356,6 +3357,68 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ).toHaveLength(userActivated ? 1 : 0);
     },
   );
+
+  describe("a host-relayed command after the person's press", () => {
+    async function pressThenRelay(command: BrowserCdpCommand | null) {
+      const harness = createHarness();
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_KEY,
+        "https://example.com/",
+      );
+      // The press is read exactly as the person's: the reading itself is
+      // the agent focus guard's (`takePress`), tested with it.
+      vi.spyOn(harness.manager.agentFocus, "takePress").mockReturnValueOnce({
+        injected: false,
+        person: true,
+      });
+      view.emit(
+        "before-mouse-event",
+        { preventDefault: () => undefined },
+        { type: "mouseDown", x: 1, y: 2, button: "left" },
+      );
+      if (command !== null) {
+        await harness.manager.dispatchElectronTabCdp({
+          refusal: noRefusal,
+          ...capability,
+          target: { kind: "root" },
+          command,
+        });
+      }
+      view.emit(
+        "did-start-navigation",
+        {},
+        "https://example.com/next",
+        false,
+        true,
+        1,
+        2,
+      );
+      view.emit("did-navigate", {}, "https://example.com/next", 200, "OK");
+      return harness.nativeTabStatuses.at(-1)?.userActivated;
+    }
+
+    it("marks the commit when nothing was relayed", async () => {
+      await expect(pressThenRelay(null)).resolves.toBe(true);
+    });
+
+    it("leaves the commit unmarked after a relayed click", async () => {
+      await expect(pressThenRelay(REMOTE_POINTER_PRESS)).resolves.toBe(false);
+    });
+
+    it("leaves the commit unmarked after a relayed navigation", async () => {
+      await expect(
+        pressThenRelay({ kind: "cdpNavigate", url: "https://example.com/x" }),
+      ).resolves.toBe(false);
+    });
+
+    it("keeps the mark across a command that only reads", async () => {
+      await expect(pressThenRelay({ kind: "cdpGetFrameTree" })).resolves.toBe(
+        true,
+      );
+    });
+  });
 
   it("refuses file:// for a tab owned by a NON-co-located host, but still allows http", async () => {
     // This desktop is "local-desktop"; the tab is owned by "host-1" (remote).
