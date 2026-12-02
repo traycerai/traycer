@@ -39,6 +39,10 @@ import {
 } from "@/components/ui/dialog";
 import { useEnvironmentMoveStartMutation } from "@/hooks/environment/use-environment-move-start-mutation";
 import {
+  computerNeedsConnection,
+  GIVE_NEEDS_CONNECTION,
+} from "@/lib/environment/computer-needs-connection";
+import {
   useHostQuery,
   useHostQueryEntryHash,
 } from "@/hooks/host/use-host-query";
@@ -150,7 +154,11 @@ export function TeamGiveDialog(props: {
     start.isPending ||
     (originAttempt !== null && !given && !ended) ||
     (originAttempt !== null && ownership.isFetching);
-  const startError = start.isError ? start.error.message : null;
+  let startError: string | null = null;
+  if (start.isError)
+    startError = computerNeedsConnection(start.error)
+      ? GIVE_NEEDS_CONNECTION
+      : start.error.message;
   const ownershipNotConfirmed =
     originAttempt !== null && ownership.data === "not_confirmed";
   // A refused read keeps the last plan in the cache; it is not confirmed again.

@@ -29,10 +29,10 @@ interface PressedMove {
   readonly client: HostClient<HostRpcRegistry> | null;
 }
 
-/** A failure toasts `errorMessage`; `null` leaves it to the surface's inline line. */
+/** A failure toasts `errorMessage`'s line for it; `null` leaves it to the surface's inline line. */
 export function useEnvironmentMoveStartMutation(
   client: HostClient<HostRpcRegistry> | null,
-  errorMessage: string | null,
+  errorMessage: ((error: HostRpcError) => string) | null,
 ): UseMutationResult<
   EnvironmentMoveResult,
   HostRpcError,
@@ -74,7 +74,7 @@ export function useEnvironmentMoveStartMutation(
       void invalidateEnvironmentReads(queryClient, MOVE_READS);
     },
     onError: (error) => {
-      if (errorMessage !== null) toastFromHostError(error, errorMessage);
+      if (errorMessage !== null) toastFromHostError(error, errorMessage(error));
     },
   });
 }
