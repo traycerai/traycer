@@ -6,7 +6,6 @@ import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import { authSessionRefusedToast } from "@/lib/toast/channels";
 import { onWakeReconnect } from "@/lib/host/wake-reconnect";
 import { startDesktopAccountRetirements } from "@/providers/desktop-account-retirement";
-import { forgoRetirementReceipts } from "@/lib/auth/account-cache-lifetime";
 import type { AuthSessionSnapshot } from "@/lib/auth/auth-service";
 import type {
   DesktopAuthProjection,
@@ -375,19 +374,17 @@ export function WindowsBridgeAuthSessionBridge(
     const readRetirements = bridge.authSession.readAccountRetirements;
     const acknowledgeRetirements =
       bridge.authSession.acknowledgeAccountRetirements;
-    const receiptsReach =
-      readRetirements !== undefined && acknowledgeRetirements !== undefined;
-    if (!receiptsReach) forgoRetirementReceipts();
-    const retirements = !receiptsReach
-      ? null
-      : startDesktopAccountRetirements({
-          read: readRetirements,
-          acknowledge: acknowledgeRetirements,
-          failed: (error) =>
-            appLogger.warn("[auth] could not reconcile staged account data", {
-              cause: error instanceof Error ? error.message : String(error),
-            }),
-        });
+    const retirements =
+      readRetirements === undefined || acknowledgeRetirements === undefined
+        ? null
+        : startDesktopAccountRetirements({
+            read: readRetirements,
+            acknowledge: acknowledgeRetirements,
+            failed: (error) =>
+              appLogger.warn("[auth] could not reconcile staged account data", {
+                cause: error instanceof Error ? error.message : String(error),
+              }),
+          });
     const retiredFanOut =
       bridge.authSession.onAccountRetired?.((retirement) => {
         if (retirements !== null) {

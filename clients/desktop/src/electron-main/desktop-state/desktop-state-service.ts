@@ -505,6 +505,7 @@ export class DesktopStateService {
   private readonly accountFences = new Map<string, string>();
   private readonly rendererReceipts = new Map<string, string>();
   private readonly retirementLifetimeListeners = new Set<() => void>();
+  private readonly cacheAuthorityListeners = new Set<() => void>();
   private accountEvidenceRead = false;
   private accountEvidenceUnavailable = false;
   /** `ledger.cutoffs` holds what import.json holds, not the defaults it starts from. */
@@ -1483,6 +1484,7 @@ export class DesktopStateService {
     }
     this.clearWork.files = files;
     this.emit({ kind: "cleared", requestId, revision });
+    this.announceCacheAuthority();
     for (const deletion of this.scopedDeletes.splice(0))
       this.releaseAccountFence(deletion);
   }
@@ -1558,6 +1560,49 @@ export class DesktopStateService {
 
   private announceRetirementLifetime(): void {
     for (const listener of this.retirementLifetimeListeners) listener();
+    this.announceCacheAuthority();
+  }
+
+  /**
+   * The generation an account's caches are kept in now: past both its own
+   * retirement cutoff and the last Clear's, so either one ends what was kept
+   * before it. `null` while that is not proven on disk: the ledger is unread,
+   * blocked or its rename unsynced, the account's WAL evidence is unread, or a
+   * retirement of the account is queued. A cache granted a generation the
+   * ledger could still lose to a power cut could come back after it.
+   */
+  accountCacheGeneration(accountId: string): number | null {
+    const choice = this.accountChoiceRetirementCutoff(accountId);
+    if (choice === null || this.ledger.syncOwed !== null) return null;
+    return Math.max(this.ledger.cutoffs.clearCutoff, choice);
+  }
+
+  /**
+   * Every cache generation of `hash` below this one is retired, as proven on
+   * disk; `null` while nothing is proven. Unread WAL evidence can only raise
+   * the floor, so it holds no deletion back.
+   */
+  provenAccountCacheFloor(hash: string): number | null {
+    if (!this.loadDone || this.ledger.blocked || this.ledger.syncOwed !== null)
+      return null;
+    const { clearCutoff, accountChoiceCutoffs, accountRetirements } =
+      this.ledger.cutoffs;
+    return Math.max(
+      clearCutoff,
+      accountChoiceCutoffs.get(hash) ?? (accountRetirements.has(hash) ? 1 : 0),
+    );
+  }
+
+  /** Hear every change to what {@link accountCacheGeneration} or the floor may answer. */
+  onCacheAuthorityChanged(listener: () => void): () => void {
+    this.cacheAuthorityListeners.add(listener);
+    return () => {
+      this.cacheAuthorityListeners.delete(listener);
+    };
+  }
+
+  private announceCacheAuthority(): void {
+    for (const listener of [...this.cacheAuthorityListeners]) listener();
   }
 
   stagingCutoffs(): StagingCutoffs | null {
@@ -3021,6 +3066,7 @@ export class DesktopStateService {
       this.ledger.syncOwed = keys;
       this.scheduleRetry(this.ledger, () => this.flushLedger());
     }
+    this.announceCacheAuthority();
   }
 
   private noteLedgerSynced(keys: readonly string[]): void {
@@ -3048,6 +3094,7 @@ export class DesktopStateService {
       const keys = this.ledger.syncOwed;
       this.ledger.syncOwed = null;
       this.noteLedgerSynced(keys);
+      this.announceCacheAuthority();
     }
     if (!(await this.commitScopedDeletes())) {
       this.scheduleRetry(this.ledger, () => this.flushLedger());

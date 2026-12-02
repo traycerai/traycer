@@ -170,7 +170,7 @@ async function start(service: AuthService): Promise<void> {
 function rememberPicture(userId: string, avatarUrl: string | null): void {
   useVerifiedProfileCacheStore
     .getState()
-    .remember(userId, { avatarUrl, displayName: "Cached Name" }, null);
+    .remember(userId, { avatarUrl, displayName: "Cached Name" });
 }
 
 beforeEach(() => {

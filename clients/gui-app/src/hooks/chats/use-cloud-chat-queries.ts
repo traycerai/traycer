@@ -404,7 +404,7 @@ export function useCloudChatRead(
         // the no-Cache-API fallback is not in `CacheStorage` at all), so a
         // module-level binding would go on serving the previous account's bytes.
         cache: activeChatPartCache(
-          viewerUserId.length === 0 ? null : viewerUserId,
+          viewerUserId.length > 0 ? viewerUserId : null,
         ),
         sha256Hex: webCryptoSha256Hex,
       });

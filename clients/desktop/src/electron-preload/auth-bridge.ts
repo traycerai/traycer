@@ -2,6 +2,10 @@ import type {
   RendererAccountRetirement,
   RendererAccountRetirementStatus,
 } from "@traycer-clients/shared/auth/account-retirement";
+import type {
+  AccountCacheAuthority,
+  AccountCacheLeaseResult,
+} from "@traycer-clients/shared/auth/account-caches";
 import {
   type SandboxSetupBuildCalls,
   type SandboxSetupBuildReturn,
@@ -934,10 +938,71 @@ export interface AuthSessionBridgeSurface {
   acknowledgeAccountRetirements(
     receipts: readonly RendererAccountRetirement[],
   ): Promise<void>;
+  readonly accountCaches: AccountCacheAuthority;
+}
+
+function buildAccountCachesBridge(): AccountCacheAuthority {
+  return {
+    begin: () =>
+      ipcRenderer.invoke(RunnerHostInvoke.accountCachesBegin) as Promise<void>,
+    lease: (request) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.accountCachesLease,
+        request,
+      ) as Promise<AccountCacheLeaseResult>,
+    release: (leaseId) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.accountCachesRelease,
+        leaseId,
+      ) as Promise<void>,
+    retiredBuckets: (names) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.accountCachesRetiredBuckets,
+        names,
+      ) as Promise<readonly string[]>,
+    readIdentity: (leaseId) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.accountCachesReadIdentity,
+        leaseId,
+      ) as Promise<string | null>,
+    writeIdentity: (leaseId, identity, validatedAt) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.accountCachesWriteIdentity,
+        leaseId,
+        identity,
+        validatedAt,
+      ) as Promise<void>,
+    forgetIdentity: (leaseId) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.accountCachesForgetIdentity,
+        leaseId,
+      ) as Promise<void>,
+    onRevoked: (listener) => {
+      const subscription = subscribe<string>(
+        RunnerHostEvent.accountCachesRevoked,
+        listener,
+      );
+      return () => {
+        subscription.dispose();
+      };
+    },
+    onAuthorityChanged: (listener) => {
+      const subscription = subscribe<null>(
+        RunnerHostEvent.accountCachesChanged,
+        () => {
+          listener();
+        },
+      );
+      return () => {
+        subscription.dispose();
+      };
+    },
+  };
 }
 
 export function buildAuthSessionBridge(): AuthSessionBridgeSurface {
   return {
+    accountCaches: buildAccountCachesBridge(),
     readAccountRetirements: () =>
       ipcRenderer.invoke(
         RunnerHostInvoke.authSessionReadAccountRetirements,

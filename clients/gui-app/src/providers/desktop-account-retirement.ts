@@ -9,16 +9,6 @@ import {
 } from "@/lib/persist/routed-preference-keys";
 import { publishWorktreeStagingScope } from "@/lib/worktree/worktree-staging-lifetime";
 import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
-import {
-  expectRetirementReceipts,
-  noteRetirementReceipts,
-  releaseAccountCacheWriters,
-} from "@/lib/auth/account-cache-lifetime";
-import {
-  browserChatPartCacheStorage,
-  sweepRetiredChatParts,
-} from "@/lib/chats/cloud-chat-part-cache";
-import { forgetEndedProfiles } from "@/stores/auth/verified-profile-cache-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const accountPrefixes = ACCOUNT_PREFERENCE_KEYS.map((key) => `${key}:`);
@@ -76,7 +66,6 @@ export function startDesktopAccountRetirements(options: {
   ) => Promise<void>;
   readonly failed: (error: unknown) => void;
 }): { hear(): void; dispose(): void } {
-  expectRetirementReceipts();
   const seen = new Map<string, string>();
   let disposed = false;
   let inFlight = false;
@@ -87,14 +76,6 @@ export function startDesktopAccountRetirements(options: {
   > => {
     const receipts = await options.read();
     if (disposed || receipts === null) return null;
-    // Account caches written before a receipt go before it is acknowledged,
-    // and on every read: a delete that failed or never ran after an earlier
-    // acknowledgement is retried here.
-    noteRetirementReceipts(receipts);
-    for (const receipt of receipts)
-      await forgetEndedProfiles(receipt.accountHash, receipt.id);
-    releaseAccountCacheWriters();
-    await sweepRetiredChatParts(browserChatPartCacheStorage(), receipts);
     const completed: RendererAccountRetirement[] = [];
     for (const receipt of receipts) {
       if (receipt.pending) {

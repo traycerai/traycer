@@ -140,6 +140,8 @@ import {
 } from "./soundtrack-recording-ipc";
 import { SessionRecordings } from "../soundtrack/session-recordings";
 import { registerAppUpdateIpc } from "./app-update-ipc";
+import type { AccountCacheIo } from "./account-cache-ipc";
+import { electronAccountCacheIo } from "../account-caches/electron-account-cache-io";
 import { registerGlobalShortcutsIpc } from "./global-shortcuts-ipc";
 import { registerUndeliveredSendsIpc } from "./undelivered-sends-ipc";
 import type { UndeliveredSendsStore } from "../desktop-state/undelivered-sends-store";
@@ -721,6 +723,10 @@ export class RunnerIpcBridge {
   readonly zoomController: IpcZoomController;
   readonly quitState: IpcShellQuitState;
   readonly disposeFns: Array<() => void> = [];
+  /** Read by `registerDesktopStateIpc`: the saved identity's folder and sealer. */
+  get accountCacheIo(): AccountCacheIo {
+    return electronAccountCacheIo(app.getPath("userData"));
+  }
   private readonly syncListeners: Array<{
     channel: string;
     listener: (event: IpcMainEvent, ...args: unknown[]) => void;

@@ -463,7 +463,7 @@ describe("AuthService provisional boot session", () => {
       expect(service.currentSubscriptionStatus()).toBe("PRO");
     });
 
-    it("A3: the provisional apply announces once, and a same-user valid verdict adds no further announcement", async () => {
+    it("A3: the provisional apply announces once, the first same-user verdict once more as it replaces the cached presentation, and an identical verdict after it not at all", async () => {
       const { service, host } = makeService();
       await signInStoredCredentials(host, "user-1", "persisted-token");
       seedSnapshot(host, validSnapshotEnvelope("user-1", "FREE"));
@@ -484,7 +484,17 @@ describe("AuthService provisional boot session", () => {
 
       deferred.resolve(await okWithUser("user-1", "PRO"));
       await flush();
-      expect(emissions).toBe(2);
+      // The provisional paint is a cached presentation, for local display
+      // only; the verdict replaces it with the verified identity.
+      expect(emissions).toBe(3);
+      expect(
+        useAuthStore.getState().profile?.displayCachedAvatar,
+      ).toBeUndefined();
+
+      restoreFetch();
+      restoreFetch = installFetch(() => okWithUser("user-1", "PRO"));
+      expect((await service.revalidateCurrentContext())?.kind).toBe("valid");
+      expect(emissions).toBe(3);
     });
 
     it("A4: a valid verdict naming a different user id re-signs-in as that identity, with a further announcement", async () => {
@@ -534,7 +544,7 @@ describe("AuthService provisional boot session", () => {
       expect(useAuthStore.getState().profile?.userName).toBe("New Name");
     });
 
-    it("A6: an identical same-user verdict leaves the store object untouched", async () => {
+    it("A6: the first verdict replaces the cached presentation with the same identity, and an identical verdict after it leaves the store object untouched", async () => {
       const { service, host } = makeService();
       await signInStoredCredentials(host, "user-1", "persisted-token");
       seedSnapshot(
@@ -546,13 +556,27 @@ describe("AuthService provisional boot session", () => {
       restoreFetch = installFetch(() => deferred.promise);
 
       await service.start();
+      const painted = useAuthStore.getState().profile;
+      expect(painted?.displayCachedAvatar).toBe(true);
+
+      // Same user, same name, same subscription tier: only the cached
+      // presentation marker moves.
+      deferred.resolve(await okWithUserNamed("user-1", "FREE", "Stable Name"));
+      await flush();
+      const { displayCachedAvatar: _marker, ...verified } = painted ?? {
+        userId: "",
+        userName: "",
+        email: "",
+      };
+      expect(useAuthStore.getState().profile).toEqual(verified);
       const before = useAuthStore.getState().profile;
       const teamsBefore = useAuthStore.getState().shareableTeams;
 
-      // Same user, same name, same subscription tier - nothing differs from
-      // what the provisional paint already committed.
-      deferred.resolve(await okWithUserNamed("user-1", "FREE", "Stable Name"));
-      await flush();
+      restoreFetch();
+      restoreFetch = installFetch(() =>
+        okWithUserNamed("user-1", "FREE", "Stable Name"),
+      );
+      expect((await service.revalidateCurrentContext())?.kind).toBe("valid");
 
       // `setSignedIn` always builds a fresh `safeProfile` object, so object
       // identity is the in-band observable for "the reducer did not run" -
@@ -581,6 +605,14 @@ describe("AuthService provisional boot session", () => {
       restoreFetch = installFetch(() => deferred.promise);
 
       await service.start();
+      // The first verdict replaces the cached presentation.
+      deferred.resolve(
+        await okWithUserTeams("user-1", "FREE", [
+          { id: "team-a", slug: "alpha" },
+          { id: "team-b", slug: "beta" },
+        ]),
+      );
+      await flush();
       const profileBefore = useAuthStore.getState().profile;
       const teamsBefore = useAuthStore.getState().shareableTeams;
       expect(teamsBefore.map((team) => team.teamId)).toEqual([
@@ -589,13 +621,14 @@ describe("AuthService provisional boot session", () => {
       ]);
 
       // Same two teams, reversed order, everything else identical.
-      deferred.resolve(
-        await okWithUserTeams("user-1", "FREE", [
+      restoreFetch();
+      restoreFetch = installFetch(() =>
+        okWithUserTeams("user-1", "FREE", [
           { id: "team-b", slug: "beta" },
           { id: "team-a", slug: "alpha" },
         ]),
       );
-      await flush();
+      expect((await service.revalidateCurrentContext())?.kind).toBe("valid");
 
       // Red today - the index compare finds index 0 and 1 both changed and
       // calls `setSignedIn`, replacing both objects even though the set is
@@ -767,7 +800,7 @@ describe("AuthService provisional boot session", () => {
   });
 
   describe("C - what happens after the verdict", () => {
-    it("C13: a network-error verdict leaves the provisional session live with entitlement unknown, and a later successful revalidation commits it without a second announcement", async () => {
+    it("C13: a network-error verdict leaves the provisional session live with entitlement unknown, and a later successful revalidation commits it, replacing the cached presentation with one announcement", async () => {
       vi.useFakeTimers();
       const { service, host } = makeService();
       await signInStoredCredentials(host, "user-1", "persisted-token");
@@ -799,9 +832,12 @@ describe("AuthService provisional boot session", () => {
       const outcome = await service.revalidateCurrentContext();
       expect(outcome?.kind).toBe("valid");
       expect(service.currentSubscriptionStatus()).toBe("PRO");
-      // Same-user valid revalidation commits entitlement only - no re-sign-in,
-      // so no further announcement.
-      expect(emissions).toBe(2);
+      // Same-user valid revalidation re-signs nothing in: it commits the
+      // entitlement and replaces the cached presentation, announced once.
+      expect(emissions).toBe(3);
+      expect(
+        useAuthStore.getState().profile?.displayCachedAvatar,
+      ).toBeUndefined();
     });
 
     // The defect this pins: rotating with the rejected session still installed
@@ -1087,7 +1123,10 @@ describe("AuthService provisional boot session", () => {
       );
 
       await service.start();
+      // The startup verdict replaces the cached presentation first.
+      await flush();
       const before = useAuthStore.getState().profile;
+      expect(before?.displayCachedAvatar).toBeUndefined();
 
       const outcome = await service.revalidateCurrentContext();
       expect(outcome?.kind).toBe("valid");

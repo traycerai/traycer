@@ -33,6 +33,10 @@ import type { RemovedAccountCredentials } from "@traycer/protocol/config/credent
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import type { DesktopAuthSession } from "../auth/desktop-auth-session";
 import type { FileTokenStore } from "../auth/file-token-store";
+import {
+  registerAccountCacheIpc,
+  type AccountCacheIo,
+} from "./account-cache-ipc";
 
 /** The main-process services used by the desktop state invokes. */
 export interface DesktopStateIpcBridge {
@@ -50,6 +54,8 @@ export interface DesktopStateIpcBridge {
     >
   >;
   readonly disposeFns: Array<() => void>;
+  /** Where account caches keep the saved identity; absent, none is kept. */
+  readonly accountCacheIo?: AccountCacheIo;
   readonly windowRegistry: {
     getRecordById(windowId: string): { readonly windowId: string } | null;
     getRecordByWebContentsId(id: number): { readonly windowId: string } | null;
@@ -212,6 +218,8 @@ export function registerDesktopStateIpc(
     (accountId) => service.accountRetirementReceipt(accountId),
     () => service.stagingCutoffs(),
   );
+  if (bridge.accountCacheIo !== undefined)
+    registerAccountCacheIpc(bridge, service, accounts, bridge.accountCacheIo);
   const windowOf = (event: IpcMainInvokeEvent): string | null =>
     bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)?.windowId ??
     null;

@@ -1,10 +1,10 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { InMemoryChatPartCache } from "@traycer-clients/shared/cloud-chat/part-cache";
 import {
   activeChatPartCache,
+  clearChatPartCache,
   createCacheApiChatPartCache,
-  retireAccountChatParts,
-  sweepRetiredChatParts,
+  resolveChatPartCache,
   type ChatPartCacheStorage,
   type ChatPartCacheStore,
 } from "@/lib/chats/cloud-chat-part-cache";
@@ -59,10 +59,6 @@ class FakeCacheStorage implements ChatPartCacheStorage {
     return Promise.resolve(created);
   }
 
-  keys(): Promise<readonly string[]> {
-    return Promise.resolve([...this.caches.keys()]);
-  }
-
   delete(name: string): Promise<boolean> {
     this.deleted.push(name);
     return Promise.resolve(this.caches.delete(name));
@@ -71,12 +67,11 @@ class FakeCacheStorage implements ChatPartCacheStorage {
 
 const DIGEST =
   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-const PART_STORE = "traycer-chat-parts-v1";
 
 describe("round trip", () => {
   it("returns exactly the bytes it stored", async () => {
     const fake = new FakeCacheStorage();
-    const cache = createCacheApiChatPartCache(fake, PART_STORE);
+    const cache = createCacheApiChatPartCache(fake);
     const bytes = new Uint8Array([0, 1, 254, 255]);
 
     await cache.put(DIGEST, bytes);
@@ -86,10 +81,7 @@ describe("round trip", () => {
 
   it("keys on the digest under a name that cannot leave the machine", async () => {
     const fake = new FakeCacheStorage();
-    await createCacheApiChatPartCache(fake, PART_STORE).put(
-      DIGEST,
-      new Uint8Array([1]),
-    );
+    await createCacheApiChatPartCache(fake).put(DIGEST, new Uint8Array([1]));
 
     const store = fake.caches.get("traycer-chat-parts-v1");
     expect(store).toBeDefined();
@@ -102,7 +94,7 @@ describe("round trip", () => {
 
   it("stores a VIEW's bytes, not the buffer it happens to sit in", async () => {
     const fake = new FakeCacheStorage();
-    const cache = createCacheApiChatPartCache(fake, PART_STORE);
+    const cache = createCacheApiChatPartCache(fake);
     const backing = new Uint8Array([9, 9, 1, 2, 3, 9, 9]);
 
     await cache.put(DIGEST, backing.subarray(2, 5));
@@ -114,14 +106,12 @@ describe("round trip", () => {
 
   it("answers null for a digest it does not hold", async () => {
     const fake = new FakeCacheStorage();
-    expect(
-      await createCacheApiChatPartCache(fake, PART_STORE).get(DIGEST),
-    ).toBeNull();
+    expect(await createCacheApiChatPartCache(fake).get(DIGEST)).toBeNull();
   });
 
   it("opens the store once across a burst of reads", async () => {
     const fake = new FakeCacheStorage();
-    const cache = createCacheApiChatPartCache(fake, PART_STORE);
+    const cache = createCacheApiChatPartCache(fake);
 
     // A p99 chat is ~165 parts fetched concurrently; each paying an `open`
     // would be 165 round trips through storage for one handle.
@@ -134,7 +124,7 @@ describe("round trip", () => {
 describe("failing softly", () => {
   it("swallows a quota failure - a read must not fail because a store did", async () => {
     const fake = new FakeCacheStorage();
-    const cache = createCacheApiChatPartCache(fake, PART_STORE);
+    const cache = createCacheApiChatPartCache(fake);
     const store = await fake.open("traycer-chat-parts-v1");
     store.failNextPut = true;
 
@@ -146,7 +136,7 @@ describe("failing softly", () => {
 
   it("treats a storage error on read as a miss, and recovers after it", async () => {
     const fake = new FakeCacheStorage();
-    const cache = createCacheApiChatPartCache(fake, PART_STORE);
+    const cache = createCacheApiChatPartCache(fake);
     await cache.put(DIGEST, new Uint8Array([5]));
     const store = await fake.open("traycer-chat-parts-v1");
     store.failNextMatch = true;
@@ -159,40 +149,32 @@ describe("failing softly", () => {
 });
 
 describe("choosing a store", () => {
-  afterEach(async () => {
-    vi.unstubAllGlobals();
-    await retireAccountChatParts(undefined, null);
-  });
-
   it("falls back to a session-scoped cache when there is no Cache API", () => {
-    expect(activeChatPartCache("user-1")).toBeInstanceOf(InMemoryChatPartCache);
+    expect(resolveChatPartCache(undefined)).toBeInstanceOf(
+      InMemoryChatPartCache,
+    );
   });
 
   it("uses the Cache API when there is one", async () => {
     const fake = new FakeCacheStorage();
-    vi.stubGlobal("caches", fake);
+    const cache = resolveChatPartCache(fake);
 
-    await activeChatPartCache("user-1").put(DIGEST, new Uint8Array([1]));
+    await cache.put(DIGEST, new Uint8Array([1]));
 
-    expect(fake.caches.get(PART_STORE)?.entries.size).toBe(1);
+    expect(fake.caches.get("traycer-chat-parts-v1")?.entries.size).toBe(1);
   });
 });
 
 describe("clearing", () => {
   it("drops the whole store, and is a no-op without one", async () => {
     const fake = new FakeCacheStorage();
-    await createCacheApiChatPartCache(fake, PART_STORE).put(
-      DIGEST,
-      new Uint8Array([1]),
-    );
+    await createCacheApiChatPartCache(fake).put(DIGEST, new Uint8Array([1]));
 
-    await retireAccountChatParts(fake, null);
+    await clearChatPartCache(fake);
 
-    expect(fake.deleted).toEqual([PART_STORE]);
-    expect(fake.caches.has(PART_STORE)).toBe(false);
-    await expect(
-      retireAccountChatParts(undefined, null),
-    ).resolves.toBeUndefined();
+    expect(fake.deleted).toEqual(["traycer-chat-parts-v1"]);
+    expect(fake.caches.has("traycer-chat-parts-v1")).toBe(false);
+    await expect(clearChatPartCache(undefined)).resolves.toBeUndefined();
   });
 
   it("drops the ADAPTER too, not just the storage entry", async () => {
@@ -205,42 +187,10 @@ describe("clearing", () => {
     await before.put(DIGEST, new Uint8Array([1]));
     expect(await before.get(DIGEST)).toEqual(new Uint8Array([1]));
 
-    await retireAccountChatParts(undefined, null);
+    await clearChatPartCache(undefined);
 
     const after = activeChatPartCache("user-1");
     expect(after).not.toBe(before);
     expect(await after.get(DIGEST)).toBeNull();
-  });
-});
-
-describe("desktop stores follow retirement receipts", () => {
-  it("deletes only stores a receipt ended, and the shared store from before", async () => {
-    const fake = new FakeCacheStorage();
-    const names = [
-      PART_STORE,
-      `${PART_STORE}:hash-a:none`,
-      `${PART_STORE}:hash-a:receipt-a`,
-      `${PART_STORE}:hash-b:none`,
-    ];
-    for (const name of names) await fake.open(name);
-
-    await sweepRetiredChatParts(fake, [
-      { accountHash: "hash-a", id: "receipt-a" },
-    ]);
-
-    expect([...fake.caches.keys()].sort()).toEqual([
-      `${PART_STORE}:hash-a:receipt-a`,
-      `${PART_STORE}:hash-b:none`,
-    ]);
-  });
-
-  it("rejects when a delete fails, so the receipt is kept", async () => {
-    const fake = new FakeCacheStorage();
-    await fake.open(`${PART_STORE}:hash-a:none`);
-    fake.delete = () => Promise.reject(new Error("quota"));
-
-    await expect(
-      sweepRetiredChatParts(fake, [{ accountHash: "hash-a", id: "receipt-a" }]),
-    ).rejects.toThrow("quota");
   });
 });

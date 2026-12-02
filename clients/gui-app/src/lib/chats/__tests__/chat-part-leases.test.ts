@@ -1,0 +1,145 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  chatPartBucketName,
+  LEGACY_CHAT_PART_BUCKET,
+} from "@traycer-clients/shared/auth/account-caches";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
+import {
+  activeChatPartCache,
+  clearChatPartCache,
+  startChatPartLeases,
+  type ChatPartCacheDirectory,
+  type ChatPartCacheStore,
+} from "@/lib/chats/cloud-chat-part-cache";
+import {
+  startAccountCacheMain,
+  type AccountCacheMain,
+} from "@/lib/auth/__tests__/account-cache-main.fixture";
+
+const ACCOUNT = "user-1";
+const HASH = credentialAccountHash(ACCOUNT);
+const DIGEST =
+  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/**
+ * `CacheStorage` as a window sees it. A bucket exists once `open` resolves,
+ * so an open that lands after a delete makes the name again - the way a late
+ * open would recreate a retired bucket. A test can hold the next open.
+ */
+class FakeCacheStorage implements ChatPartCacheDirectory {
+  readonly buckets = new Map<string, Map<string, Uint8Array>>();
+  readonly events: string[] = [];
+  holdNextOpen: Promise<void> | null = null;
+
+  async open(name: string): Promise<ChatPartCacheStore> {
+    const held = this.holdNextOpen;
+    this.holdNextOpen = null;
+    if (held !== null) await held;
+    this.events.push(`open ${name}`);
+    const entries = this.buckets.get(name) ?? new Map<string, Uint8Array>();
+    this.buckets.set(name, entries);
+    return {
+      match: (request) => {
+        const bytes = entries.get(request);
+        if (bytes === undefined) return Promise.resolve(undefined);
+        const body = new ArrayBuffer(bytes.byteLength);
+        new Uint8Array(body).set(bytes);
+        return Promise.resolve(new Response(body));
+      },
+      put: async (request, response) => {
+        entries.set(request, new Uint8Array(await response.arrayBuffer()));
+      },
+    };
+  }
+
+  keys(): Promise<readonly string[]> {
+    return Promise.resolve([...this.buckets.keys()]);
+  }
+
+  delete(name: string): Promise<boolean> {
+    this.events.push(`delete ${name}`);
+    return Promise.resolve(this.buckets.delete(name));
+  }
+}
+
+let main: AccountCacheMain | null = null;
+let stop: (() => void) | null = null;
+
+afterEach(async () => {
+  stop?.();
+  stop = null;
+  await main?.dispose();
+  main = null;
+});
+
+async function launch(storage: FakeCacheStorage): Promise<AccountCacheMain> {
+  main = await startAccountCacheMain(ACCOUNT, "user-1-token");
+  stop = startChatPartLeases(main.window("window-1"), storage);
+  return main;
+}
+
+describe("desktop chat parts under main's leases", () => {
+  it("stops answering from a bucket a receipt retired, and deletes it once released", async () => {
+    const storage = new FakeCacheStorage();
+    const running = await launch(storage);
+    const before = chatPartBucketName(HASH, 0);
+    await activeChatPartCache(ACCOUNT).put(DIGEST, new Uint8Array([1]));
+    expect(storage.buckets.get(before)?.size).toBe(1);
+
+    await running.retireByReceipt(ACCOUNT, "receipt-1");
+    await vi.waitFor(() => {
+      expect(storage.buckets.has(before)).toBe(false);
+    });
+    expect(await activeChatPartCache(ACCOUNT).get(DIGEST)).toBeNull();
+    expect([...storage.buckets.keys()]).toEqual([chatPartBucketName(HASH, 1)]);
+  });
+
+  it("lets an open held across the retirement finish before the bucket is deleted, so it cannot come back", async () => {
+    const storage = new FakeCacheStorage();
+    const running = await launch(storage);
+    const before = chatPartBucketName(HASH, 0);
+    const openGate = Promise.withResolvers<undefined>();
+    storage.holdNextOpen = openGate.promise;
+    const reading = activeChatPartCache(ACCOUNT).get(DIGEST);
+
+    await running.retireByReceipt(ACCOUNT, "receipt-1");
+    // The lease is revoked while its open is still out.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(storage.events).toEqual([]);
+    openGate.resolve(undefined);
+
+    expect(await reading).toBeNull();
+    await vi.waitFor(() => {
+      expect(storage.events).toEqual([`open ${before}`, `delete ${before}`]);
+    });
+    expect(storage.buckets.has(before)).toBe(false);
+  });
+
+  it("keeps the account's bucket when only this window signs out", async () => {
+    const storage = new FakeCacheStorage();
+    await launch(storage);
+    const current = chatPartBucketName(HASH, 0);
+    await activeChatPartCache(ACCOUNT).put(DIGEST, new Uint8Array([1]));
+
+    await clearChatPartCache(storage);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(storage.buckets.get(current)?.size).toBe(1);
+  });
+
+  it("deletes only what main proves retired when it starts", async () => {
+    const storage = new FakeCacheStorage();
+    const other = chatPartBucketName(credentialAccountHash("user-2"), 0);
+    const foreign = `${LEGACY_CHAT_PART_BUCKET}:unknown`;
+    for (const name of [LEGACY_CHAT_PART_BUCKET, other, foreign])
+      storage.buckets.set(name, new Map());
+
+    await launch(storage);
+
+    await vi.waitFor(() => {
+      expect([...storage.buckets.keys()].sort()).toEqual(
+        [foreign, other].sort(),
+      );
+    });
+  });
+});

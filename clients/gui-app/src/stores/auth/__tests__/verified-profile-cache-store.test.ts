@@ -20,7 +20,7 @@ describe("verified profile cache", () => {
     const lastLaunch = await loadStore();
     lastLaunch.useVerifiedProfileCacheStore
       .getState()
-      .remember("user-1", PROFILE, null);
+      .remember("user-1", PROFILE);
 
     vi.resetModules();
     const relaunched = await loadStore();
@@ -30,9 +30,7 @@ describe("verified profile cache", () => {
 
   it("takes another window's sign-out without holding the old entry", async () => {
     const store = await loadStore();
-    store.useVerifiedProfileCacheStore
-      .getState()
-      .remember("user-1", PROFILE, null);
+    store.useVerifiedProfileCacheStore.getState().remember("user-1", PROFILE);
 
     window.localStorage.setItem(
       PERSIST_KEY,

@@ -217,16 +217,13 @@ import {
 import {
   readVerifiedProfile,
   useVerifiedProfileCacheStore,
+  type VerifiedProfile,
 } from "@/stores/auth/verified-profile-cache-store";
 import { normalizeAvatarUrl } from "@/lib/avatar-url";
 import {
-  accountCacheLifetime,
-  expectRetirementReceipts,
-  whenAccountCacheLifetimesKnown,
-} from "@/lib/auth/account-cache-lifetime";
-import {
   browserChatPartCacheStorage,
-  retireAccountChatParts,
+  clearChatPartCache,
+  startChatPartLeases,
 } from "@/lib/chats/cloud-chat-part-cache";
 import {
   Analytics,
@@ -246,6 +243,7 @@ import {
   readProvisionalSessionSnapshot,
   writeProvisionalSessionSnapshot,
 } from "./provisional-session-snapshot";
+import { DesktopIdentityCache } from "./desktop-identity-cache";
 
 // Legacy encrypted-localStorage token slots (the old desktop store). Two
 // separate string slots — NOT one JSON blob — matching the retired
@@ -779,6 +777,11 @@ export class AuthService
     ProfileRecordColorClient
 {
   private readonly runnerHost: IRunnerHost;
+  /** The desktop's sealed identity record; `null` where secure storage keeps it. */
+  private readonly desktopIdentity: DesktopIdentityCache | null;
+  private readonly stopChatPartLeases: (() => void) | null;
+  /** When each validated identity's validation started, so a later one wins. */
+  private readonly validationStarts = new WeakMap<AuthenticatedUser, number>();
   private readonly tokenStore: AuthTokenStore;
   private readonly contextProvider: DefaultRequestContextProvider;
   private readonly listeners = new Set<AuthListener>();
@@ -1104,9 +1107,20 @@ export class AuthService
 
   constructor(options: AuthServiceOptions) {
     this.runnerHost = options.runnerHost;
+    const accountCaches = options.runnerHost.accountCaches;
+    this.desktopIdentity =
+      accountCaches === null ? null : new DesktopIdentityCache(accountCaches);
+    this.stopChatPartLeases =
+      accountCaches === null
+        ? null
+        : startChatPartLeases(accountCaches, browserChatPartCacheStorage());
+    if (accountCaches !== null) {
+      // Main keeps the identity now. What this window kept before cannot
+      // prove which sign-in it came from, so it is dropped, never read.
+      void clearProvisionalSessionSnapshot(options.runnerHost.secureStorage);
+      useVerifiedProfileCacheStore.persist.clearStorage();
+    }
     this.tokenStore = new AuthTokenStore(options.runnerHost.tokenStore);
-    // Main retires accounts here, so account caches wait for its receipts.
-    if (this.tokenStore.retiresAccountsInMain) expectRetirementReceipts();
     // A host-only token is minted only with a sign-in authn has confirmed.
     options.runnerHost.hostTokens.bindSignIn((userId) =>
       this.currentProfile?.userId === userId ? this.cloudBearer() : null,
@@ -1629,7 +1643,6 @@ export class AuthService
       if (stored === null || stored.token.length === 0) {
         return;
       }
-
       // PAINT BEFORE VALIDATING, when there is a validated identity to paint
       // with. The awaited `validateToken` below is a cloud round trip, and the
       // app shell renders `HostRuntimeBootFallback` until this method resolves
@@ -1733,6 +1746,13 @@ export class AuthService
     stored: StoredCredentials,
     startGeneration: number,
   ): Promise<AuthenticatedUser | null> {
+    // The identity main saved for this credential, read once: the
+    // provisional apply paints with it, and an unverified projection takes
+    // its name and picture.
+    const saved =
+      this.desktopIdentity === null
+        ? null
+        : await this.desktopIdentity.read(stored.user.id, stored.token);
     // An access token this client can already see is expired cannot open
     // anything: painting with it would move the wait from one round trip to a
     // cascade of host 401s. Fall through to the rotate path instead. The read
@@ -1742,10 +1762,13 @@ export class AuthService
     if (expiresAtMs !== null && expiresAtMs <= Date.now()) {
       return null;
     }
-    const snapshot = await readProvisionalSessionSnapshot(
-      this.runnerHost.secureStorage,
-      stored.user.id,
-    );
+    const snapshot =
+      this.desktopIdentity === null
+        ? await readProvisionalSessionSnapshot(
+            this.runnerHost.secureStorage,
+            stored.user.id,
+          )
+        : saved;
     if (snapshot === null || this.shouldStopStartFlow(startGeneration)) {
       return null;
     }
@@ -1820,7 +1843,7 @@ export class AuthService
       // else on this path ever corrected them - `commitSubscriptionStatus`
       // above writes the entitlement alone.
       this.reprojectSameUserIdentity(outcome.user);
-      this.cacheValidatedIdentity(outcome.user);
+      this.cacheValidatedIdentity(outcome.user, stored.token);
       return;
     }
 
@@ -4678,7 +4701,7 @@ export class AuthService
         // `reprojectSameUserIdentity`'s notion of "changed" would couple the
         // snapshot's contents to a comparison over the PROJECTED fields, which
         // is a strict subset of what the snapshot stores.
-        this.cacheValidatedIdentity(outcome.user);
+        this.cacheValidatedIdentity(outcome.user, currentToken);
       }
       return outcome;
     }
@@ -5962,6 +5985,8 @@ export class AuthService
     this.disposed = true;
     this.identityGeneration += 1;
     this.refreshScheduler.stop();
+    this.desktopIdentity?.dispose();
+    this.stopChatPartLeases?.();
     if (this.sessionRecoveryTimer !== null) {
       AuthService.cancelTimeout(this.sessionRecoveryTimer);
       this.sessionRecoveryTimer = null;
@@ -6097,10 +6122,13 @@ export class AuthService
    * what used to be the terminal loop lands a sample.
    */
   private async validateToken(token: string): Promise<ValidationOutcome> {
+    const startedAt = Date.now();
     const outcome = await this.runnerHost.validateAuthTokenIdentity(token);
     if (outcome.kind !== "network-error") {
       recordAuthServerTime(outcome.serverTime);
     }
+    if (outcome.kind === "valid")
+      this.validationStarts.set(outcome.user, startedAt);
     return outcome;
   }
 
@@ -6136,31 +6164,29 @@ export class AuthService
     // snapshot is current" cannot drift apart. Not awaited and unable to
     // fail - the write swallows its own errors by contract, and the cost of
     // losing one is a boot exactly as slow as it was before.
-    this.cacheValidatedIdentity(user);
+    this.cacheValidatedIdentity(user, bearerToken);
   }
 
   /**
    * What a validated identity leaves behind for a later launch: the snapshot
    * the provisional apply paints with, and the picture and name a restored
-   * session the file cannot name falls back on.
+   * session the file cannot name falls back on. On the desktop main keeps it,
+   * under a lease bound to `token`, the bearer that validated it.
    */
-  private cacheValidatedIdentity(user: AuthenticatedUser): void {
+  private cacheValidatedIdentity(user: AuthenticatedUser, token: string): void {
+    if (this.desktopIdentity !== null) {
+      this.desktopIdentity.remember(
+        user,
+        token,
+        this.validationStarts.get(user) ?? Date.now(),
+      );
+      return;
+    }
     void writeProvisionalSessionSnapshot(this.runnerHost.secureStorage, user);
     const profile = this.profileFromUser(user);
-    // Stamped with the lifetime it is written in, so a later receipt can
-    // tell it from what an earlier lifetime left.
-    whenAccountCacheLifetimesKnown(() => {
-      if (this.disposed || this.currentProfile?.userId !== profile.userId)
-        return;
-      const lifetime = accountCacheLifetime(profile.userId);
-      useVerifiedProfileCacheStore.getState().remember(
-        profile.userId,
-        {
-          avatarUrl: profile.avatarUrl ?? null,
-          displayName: profile.userName,
-        },
-        lifetime.kind === "account" ? lifetime.stamp : null,
-      );
+    useVerifiedProfileCacheStore.getState().remember(profile.userId, {
+      avatarUrl: profile.avatarUrl ?? null,
+      displayName: profile.userName,
     });
   }
 
@@ -6368,6 +6394,8 @@ export class AuthService
     if (this.disposed) {
       return;
     }
+    const outgoingAccountId = this.currentProfile?.userId ?? null;
+    const outgoingBearer = this.currentBearer;
     this.committedPresentation = null;
     this.setDeviceProgress(null);
     this.setLinkLoginProgress(null);
@@ -6402,8 +6430,15 @@ export class AuthService
     // `signOut()`, so the UI-only signed-out projection a dead credential
     // produces cannot leave a snapshot the next launch would paint with. A
     // recovery that gets the same user back re-writes it through
-    // `applySignedIn`, so the cost of clearing eagerly is one slow boot.
-    void clearProvisionalSessionSnapshot(this.runnerHost.secureStorage);
+    // `applySignedIn`, so the cost of clearing eagerly is one slow boot. On
+    // the desktop only what this credential saved goes, and only while main
+    // still holds it: a late sign-out of an older credential leaves a newer
+    // sign-in's identity alone.
+    if (this.desktopIdentity === null) {
+      void clearProvisionalSessionSnapshot(this.runnerHost.secureStorage);
+    } else if (outgoingAccountId !== null && outgoingBearer !== null) {
+      this.desktopIdentity.forget(outgoingAccountId, outgoingBearer);
+    }
   }
 
   /**
@@ -6521,15 +6556,12 @@ export class AuthService
     const previousUserId = this.localCacheOwnerId;
     if (previousUserId === currentUserId) return;
     this.localCacheOwnerId = currentUserId;
-    if (typeof previousUserId === "string")
+    if (typeof previousUserId === "string" && this.desktopIdentity === null)
       useVerifiedProfileCacheStore.getState().forget(previousUserId);
-    // Retiring the account drops its stored parts and the renderer's handle
-    // together.
+    // Published parts are content-addressed in shared storage. Retiring their
+    // account drops the storage and the renderer's handle together.
     if (typeof previousUserId === "string" || currentUserId === null)
-      void retireAccountChatParts(
-        browserChatPartCacheStorage(),
-        previousUserId ?? null,
-      );
+      void clearChatPartCache(browserChatPartCacheStorage());
   }
 
   /**
@@ -7011,13 +7043,25 @@ export class AuthService
       };
     }
     // The credentials file carries no avatar and can omit the display name.
-    const verified = readVerifiedProfile(user.id);
+    const verified = this.cachedProfile(user.id);
     return {
       userId: user.id,
       userName:
         user.name.length > 0 ? user.name : (verified?.displayName ?? user.name),
       email: user.email,
       avatarUrl: verified?.avatarUrl ?? null,
+    };
+  }
+
+  /** The name and picture a validation left for `userId`, where this shell keeps one. */
+  private cachedProfile(userId: string): VerifiedProfile | null {
+    if (this.desktopIdentity === null) return readVerifiedProfile(userId);
+    const saved = this.desktopIdentity.savedUser(userId);
+    if (saved === null) return null;
+    const profile = this.profileFromUser(saved);
+    return {
+      displayName: profile.userName,
+      avatarUrl: profile.avatarUrl ?? null,
     };
   }
 
