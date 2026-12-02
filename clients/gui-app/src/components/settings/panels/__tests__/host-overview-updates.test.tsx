@@ -437,6 +437,9 @@ afterEach(() => {
   sandboxListState.current = null;
   toastObservation.onToast = null;
   toastObservation.onErrorToast = null;
+  vi.mocked(toast).mockClear();
+  vi.mocked(toast.info).mockClear();
+  vi.mocked(toast.error).mockClear();
   vi.useRealTimers();
 });
 
@@ -4823,6 +4826,7 @@ describe("Settings picks refused by the update restart OPEN", () => {
     seedUpdateManifest(queryClient, hostId);
     const rendered = renderTransportUpdatesHook(requester, hostId, queryClient);
     const firstDial = dial.nextSocket();
+    const nextDial = dial.nextSocket();
     const unexpectedToast = observeAnySettingsToast().then((outcome) => ({
       kind: "unexpected toast" as const,
       message: outcome.message,
@@ -4849,7 +4853,6 @@ describe("Settings picks refused by the update restart OPEN", () => {
         kind: "request",
         method: "host.update.install",
       });
-      const nextDial = dial.nextSocket();
       first.fireMessage({
         kind: "fatalError",
         details: {
@@ -4874,23 +4877,31 @@ describe("Settings picks refused by the update restart OPEN", () => {
         details: UPDATE_RESTART_DETAILS,
       });
       failUnexpectedRetry(dial.nextSocket);
-      expect(retry.sentFrames.map((frame) => frame.kind)).toEqual(["open"]);
     });
 
     await waitFor(
       () => expectSettingsErrorToast("host-a is already installing an update."),
       { timeout: 3_000 },
     );
+    const [first, retry] = await Promise.all([firstDial, nextDial]);
+    expect(first.sentFrames.map((frame) => frame.kind)).toEqual([
+      "open",
+      "request",
+    ]);
+    expect(retry.sentFrames.map((frame) => frame.kind)).toEqual(["open"]);
     expect(retryPolicy.sleep).toHaveBeenCalledOnce();
     expect(dial.createdCount()).toBe(2);
   });
 
-  it("shows the busy sentence for a remote Settings Install refused at session OPEN", async () => {
+  it.each([
+    ["shows the busy sentence for a remote Settings Install", true],
+    ["keeps a remote Settings Install refusal reportable", false],
+  ] as const)("%s at session OPEN", async (_outcome, retryable) => {
     const hostId = "host-a";
     const relay = new FakeRelayHost();
     relay.decideOpen = () => ({
       kind: "fatal",
-      details: UPDATE_RESTART_DETAILS,
+      details: { ...UPDATE_RESTART_DETAILS, retryable },
     });
     const session = buildRestartRefusingRemoteSession(relay);
     const retryPolicy = settingsRetryPolicy();
@@ -4914,6 +4925,9 @@ describe("Settings picks refused by the update restart OPEN", () => {
     seedUpdateManifest(queryClient, hostId);
     const rendered = renderTransportUpdatesHook(requester, hostId, queryClient);
     vi.mocked(toast).mockClear();
+    vi.mocked(toast.error).mockClear();
+    useAppLocalNotificationsStore.getState().activateIdentity("user-1");
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
 
     try {
       act(() => {
@@ -4921,13 +4935,34 @@ describe("Settings picks refused by the update restart OPEN", () => {
       });
 
       await waitFor(
-        () =>
-          expectSettingsErrorToast("host-a is already installing an update."),
+        () => {
+          if (retryable) {
+            expectSettingsErrorToast("host-a is already installing an update.");
+          } else {
+            expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe(
+              UPDATE_RESTART_DETAILS.reason,
+            );
+          }
+        },
         { timeout: 3_000 },
       );
-      expect(retryPolicy.sleep).not.toHaveBeenCalled();
       expect(relay.unaryRequests).toEqual([]);
-      expect(relay.openGrants).toHaveLength(1);
+      if (retryable) {
+        expect(retryPolicy.sleep).not.toHaveBeenCalled();
+        expect(relay.openGrants).toHaveLength(1);
+      } else {
+        const notificationState = useAppLocalNotificationsStore.getState();
+        expect(
+          notificationState.orderedIds.map((id) => notificationState.byId[id]),
+        ).toEqual([
+          expect.objectContaining({ detail: UPDATE_RESTART_DETAILS.reason }),
+        ]);
+        expect(vi.mocked(toast.error).mock.calls[0]?.[1]?.cancel).toMatchObject(
+          {
+            label: "Report issue",
+          },
+        );
+      }
     } finally {
       session.close();
     }
