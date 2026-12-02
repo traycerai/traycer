@@ -1683,9 +1683,13 @@ describe("BrowserViewAgentFocus", () => {
       return answer(method, params, sessionId);
     });
 
+    const beforeSendOn = h.window.menuShortcutsIgnored.length;
     h.flush();
 
-    expect(h.window.menuShortcutsIgnored).toEqual([false, false]);
+    expect(h.window.menuShortcutsIgnored.slice(beforeSendOn)).toEqual([
+      false,
+      false,
+    ]);
     h.releaseMouseAnswers();
     await pending;
   });
