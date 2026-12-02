@@ -476,6 +476,27 @@ function queryTileGuestWrapper(): HTMLElement {
   return wrapper;
 }
 
+function waitForGuestState(expected: "presented"): Promise<void> {
+  const wrapper = queryTileGuestWrapper();
+  if (wrapper.getAttribute("data-browser-guest-state") === expected)
+    return Promise.resolve();
+  return new Promise((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (wrapper.getAttribute("data-browser-guest-state") !== expected) return;
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(wrapper, {
+      attributes: true,
+      attributeFilter: ["data-browser-guest-state"],
+    });
+    if (wrapper.getAttribute("data-browser-guest-state") === expected) {
+      observer.disconnect();
+      resolve();
+    }
+  });
+}
+
 function isVoidFunction(value: unknown): value is () => void {
   return typeof value === "function";
 }
@@ -752,11 +773,7 @@ describe("ElectronTabSurface", () => {
       state.visible = visible;
       view.rerender(surfaceElement(NODE, binding));
     };
-    await waitFor(() => {
-      expect(
-        queryTileGuestWrapper().getAttribute("data-browser-guest-state"),
-      ).toBe("presented");
-    });
+    await waitForGuestState("presented");
 
     act(() => {
       bridge.emitPagePromptChange({
@@ -793,11 +810,7 @@ describe("ElectronTabSurface", () => {
       issuer: "self-signed.example",
     };
     renderTile(createRecordingBinding());
-    await waitFor(() => {
-      expect(
-        queryTileGuestWrapper().getAttribute("data-browser-guest-state"),
-      ).toBe("presented");
-    });
+    await waitForGuestState("presented");
 
     const proceed = screen.getByRole("button", {
       name: "Proceed for this origin",

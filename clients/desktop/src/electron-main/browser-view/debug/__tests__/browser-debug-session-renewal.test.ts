@@ -77,14 +77,13 @@ describe("BrowserDebugSession attachment renewal", () => {
         attachmentGeneration: webContents.debugger.attachmentGeneration,
       });
     };
-    webContents.debugger.onSendCommand = (command) => {
-      if (command.method !== "Input.dispatchMouseEvent") return;
+    webContents.debugger.onInputEffect = (command, attachmentGeneration) => {
       const inputType = command.params.type;
       if (typeof inputType !== "string") return;
       deliveries.push({
         kind: "input",
         inputType,
-        attachmentGeneration: webContents.debugger.attachmentGeneration,
+        attachmentGeneration,
       });
     };
     webContents.debugger.deferResponse("Input.dispatchMouseEvent", undefined);
@@ -103,11 +102,6 @@ describe("BrowserDebugSession attachment renewal", () => {
       undefined,
     );
     expect(deliveries).toEqual([
-      {
-        kind: "input",
-        inputType: "mouseWheel",
-        attachmentGeneration: abandonedAttachment,
-      },
       {
         kind: "detach",
         attachmentGeneration: abandonedAttachment + 1,

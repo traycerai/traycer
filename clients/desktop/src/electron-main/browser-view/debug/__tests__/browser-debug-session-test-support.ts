@@ -42,6 +42,9 @@ export class FakeDebugger implements BrowserViewDebugger {
   readonly failures = new Map<string, Error>();
   detachBeforeFailure = false;
   onSendCommand: ((command: RecordedCommand) => void) | null = null;
+  onInputEffect:
+    | ((command: RecordedCommand, attachmentGeneration: number) => void)
+    | null = null;
   onAttach: (() => void) | null = null;
   private readonly events = new EventEmitter();
   private readonly changeWaiters: Array<() => void> = [];
@@ -49,10 +52,13 @@ export class FakeDebugger implements BrowserViewDebugger {
     string,
     {
       consumed: boolean;
+      readonly inputCommand: RecordedCommand | null;
+      readonly inputAttachmentGeneration: number | null;
       readonly resolve: (response: unknown) => void;
       readonly promise: Promise<unknown>;
     }
   >();
+  private readonly pendingInputEffects = new Set<RecordedCommand>();
 
   isAttached(): boolean {
     return this.attached;
@@ -70,6 +76,7 @@ export class FakeDebugger implements BrowserViewDebugger {
     // detaches we ask for too, so the listener-ordering invariant is only real
     // if the fake does the same.
     this.attached = false;
+    this.pendingInputEffects.clear();
     this.attachmentGeneration += 1;
     this.events.emit("detach", {}, "target closed");
     this.changed();
@@ -82,6 +89,8 @@ export class FakeDebugger implements BrowserViewDebugger {
     });
     this.deferredResponses.set(commandKey(method, sessionId), {
       consumed: false,
+      inputCommand: null,
+      inputAttachmentGeneration: null,
       promise,
       resolve,
     });
@@ -99,6 +108,15 @@ export class FakeDebugger implements BrowserViewDebugger {
       throw new Error(`No response pending for ${key}`);
     }
     this.deferredResponses.delete(key);
+    if (
+      deferred.inputCommand !== null &&
+      this.pendingInputEffects.delete(deferred.inputCommand)
+    ) {
+      this.onInputEffect?.(
+        deferred.inputCommand,
+        deferred.inputAttachmentGeneration ?? this.attachmentGeneration,
+      );
+    }
     deferred.resolve(response);
     this.changed();
   }
@@ -121,7 +139,19 @@ export class FakeDebugger implements BrowserViewDebugger {
     const deferred = this.deferredResponses.get(key);
     if (deferred !== undefined && !deferred.consumed) {
       deferred.consumed = true;
+      if (method === "Input.dispatchMouseEvent") {
+        const inputDeferred = {
+          ...deferred,
+          inputCommand: command,
+          inputAttachmentGeneration: this.attachmentGeneration,
+        };
+        this.deferredResponses.set(key, inputDeferred);
+        this.pendingInputEffects.add(command);
+      }
       return deferred.promise;
+    }
+    if (method === "Input.dispatchMouseEvent") {
+      this.onInputEffect?.(command, this.attachmentGeneration);
     }
     return Promise.resolve(
       this.responses.get(key) ?? this.responses.get(method) ?? {},

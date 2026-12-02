@@ -635,10 +635,15 @@ describe("a guest whose input is held", () => {
     // A card that goes with the focus in it raises no focus event, and the
     // page it hands focus back to may raise none either.
     field.focus();
-    field.remove();
-    await vi.waitFor(() => {
-      expect(focusReports()).toHaveLength(6);
+    const reported = Promise.withResolvers<void>();
+    const report = bridge.reportGuestHeldInput.bind(bridge);
+    vi.spyOn(bridge, "reportGuestHeldInput").mockImplementation((input) => {
+      const completion = report(input);
+      if (focusReports().length === 6) void completion.then(reported.resolve);
+      return completion;
     });
+    field.remove();
+    await reported.promise;
     expect(focusReports()).toEqual([
       "focused",
       "blurred",
@@ -852,18 +857,17 @@ describe("a guest whose input is held", () => {
     }
   });
 
-  it("keeps catching when another dialog is held before the hand-back", async () => {
+  it("keeps catching across synchronous focus handbacks", () => {
     const { bridge, webview } = mountedGuest();
-    const reported = Promise.withResolvers<void>();
     webview.focus();
+    expect(document.activeElement).toBe(webview);
     hold(bridge, true);
-    vi.spyOn(bridge, "reportGuestHeldInput").mockReturnValueOnce(
-      reported.promise,
-    );
+    const catcher = document.activeElement;
+    expect(catcher).not.toBe(webview);
     hold(bridge, false);
+    expect(document.activeElement).toBe(webview);
     hold(bridge, true);
-    reported.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(document.activeElement).toBe(catcher);
 
     type({ key: "a", code: "KeyA" });
 
