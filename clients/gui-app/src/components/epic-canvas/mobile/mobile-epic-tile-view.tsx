@@ -446,6 +446,7 @@ function MobileTilePane(props: {
       {children}
       <MobileCurrentTileBar
         epicId={epicId}
+        tabId={tabId}
         tile={selection.ref}
         onSwitch={form === "pane" ? openSheet : null}
         trailing={trailing}

@@ -23,6 +23,16 @@ import {
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
+import { isClaudeDefaultModel } from "@/lib/model-label";
+
+export function modelPickerLabel(
+  selection: HarnessModelSelection,
+  label: string,
+): string {
+  return isClaudeDefaultModel(selection.harnessId, selection.modelSlug)
+    ? "Claude’s choice"
+    : label;
+}
 
 interface HarnessModelPickerPresentationInput {
   readonly selection: HarnessModelSelection;
@@ -115,10 +125,12 @@ export function deriveHarnessModelPickerPresentation(
     stagedModelName,
   } = input;
 
-  const label =
+  const label = modelPickerLabel(
+    selection,
     stagedModelName.length > 0
       ? stagedModelName
-      : findModelLabel(models, selection);
+      : findModelLabel(models, selection),
+  );
   const reasoningLabel =
     reasoningFooter !== null && reasoningFooter.options.length > 0
       ? findReasoningLabel(reasoningFooter.value, reasoningFooter.options)

@@ -8,7 +8,9 @@ import {
   __setBeforeRecordOpenHookForTest,
   __setRecordOpenPlatformForTest,
   readRegularFileBytesNoFollow,
+  readRegularFileBytesNoFollowProvingAbsence,
   readRegularFileBytesNoFollowSync,
+  readRegularFileNoFollowProvingAbsence,
   readUpdateAttemptRecordAtPath,
 } from "../host-update-attempt-fs";
 
@@ -166,4 +168,56 @@ describe("record readers when the open sees ENOENT", () => {
       expect(read).toEqual({ kind: "absent" });
     },
   );
+
+  it.skipIf(isWindows)(
+    "proves a file appearing in the async open gap is present for absence decisions",
+    async () => {
+      const dir = await freshDir();
+      const path = join(dir, "record.json");
+      const staged = join(dir, "staged.json");
+      await writeFile(staged, "record text");
+      openGap.async = { path, step: () => rename(staged, path) };
+
+      const read = await readRegularFileNoFollowProvingAbsence(path);
+
+      expect(openGap.async).toBeNull();
+      expect(read).toEqual({
+        kind: "unreadable",
+        cause: "attempt-record-appeared-at-open",
+      });
+    },
+  );
+
+  it.skipIf(isWindows)(
+    "refuses a regular file appearing in the async bytes open gap for absence decisions",
+    async () => {
+      const dir = await freshDir();
+      const path = join(dir, "record.json");
+      const staged = join(dir, "staged.json");
+      await writeFile(staged, "record bytes");
+      openGap.async = { path, step: () => rename(staged, path) };
+
+      const read = await readRegularFileBytesNoFollowProvingAbsence(path);
+
+      expect(openGap.async).toBeNull();
+      expect(read).toEqual({ kind: "not-regular" });
+    },
+  );
+
+  it("proves a genuinely missing path absent", async () => {
+    const dir = await freshDir();
+    expect(
+      await readRegularFileNoFollowProvingAbsence(join(dir, "missing.json")),
+    ).toEqual({ kind: "absent" });
+  });
+
+  it("reads a regular file as text", async () => {
+    const dir = await freshDir();
+    const path = join(dir, "record.json");
+    await writeFile(path, "record text");
+    expect(await readRegularFileNoFollowProvingAbsence(path)).toEqual({
+      kind: "text",
+      text: "record text",
+    });
+  });
 });

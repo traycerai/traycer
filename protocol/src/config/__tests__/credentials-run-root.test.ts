@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createVitest, type Vitest } from "vitest/node";
+import { vitestRunTemp } from "../../../../scripts/vitest-run-temp";
 import type { RunRootObservations } from "./fixtures/credentials-run-root/observe-run-root.global-setup";
 import {
   createRunRoot,
@@ -118,18 +119,22 @@ describe("credentials test run root", () => {
     let vitest: Vitest | null = null;
     let root: string | null = null;
     try {
-      vitest = await createVitest("test", {
-        root: FIXTURE_ROOT,
-        config: false,
-        watch: false,
-        reporters: [],
-        include: ["case.fixture.ts"],
-        globalSetup: [OBSERVE_SETUP, GLOBAL_SETUP],
-        pool: "forks",
-        isolate: false,
-        maxWorkers: 1,
-        provide: { runRootExtraWorker: extraWorkerPid },
-      });
+      vitest = await createVitest(
+        "test",
+        {
+          root: FIXTURE_ROOT,
+          config: false,
+          watch: false,
+          reporters: [],
+          include: ["case.fixture.ts"],
+          globalSetup: [OBSERVE_SETUP, GLOBAL_SETUP],
+          pool: "forks",
+          isolate: false,
+          maxWorkers: 1,
+          provide: { runRootExtraWorker: extraWorkerPid },
+        },
+        { plugins: [vitestRunTemp()] },
+      );
       const { testModules, unhandledErrors } = await vitest.start();
       expect(unhandledErrors).toEqual([]);
       expect(testModules.map((module) => module.state())).toEqual(["passed"]);

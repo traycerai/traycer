@@ -8,7 +8,7 @@ import { useEpicWaitingReasons } from "@/hooks/epic/use-epic-activity-status";
 import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
 import { notificationEntityFromPayload } from "@/lib/notifications";
 import {
-  getEpicAgentActivity,
+  getEpicAgentActivityWithFleetCarry,
   useAgentActivityStore,
 } from "@/stores/agent-activity-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
@@ -108,7 +108,10 @@ export function useStripSections(
   const epicIds = useMemo(() => [...stripEpicIdsOf(stripItems)], [stripItems]);
   const activityByEpic = useAgentActivityStore(
     useShallow(
-      () => new Map(epicIds.map((id) => [id, getEpicAgentActivity(id)])),
+      () =>
+        new Map(
+          epicIds.map((id) => [id, getEpicAgentActivityWithFleetCarry(id)]),
+        ),
     ),
   );
   const waitingByEpic = useEpicWaitingReasons(epicIds);
