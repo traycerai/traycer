@@ -32,22 +32,36 @@ function decodedRecordId(key: string, prefix: string): string | null {
   }
 }
 
+function sendAccountHashes(key: string, value: string): readonly string[] {
+  const record = readSendEntry(value);
+  const retry = record?.retryRequest;
+  const userId = record?.userId ?? (isRecord(retry) ? retry.userId : null);
+  const hashes =
+    typeof userId === "string" ? [credentialAccountHash(userId)] : [];
+  // Initial-chat tombstones still name the account in the key.
+  const id = decodedRecordId(key, INITIAL_PREFIX);
+  const owner = id?.split("\x1f")[0];
+  if (owner !== undefined && id !== owner && owner !== userId)
+    hashes.push(credentialAccountHash(owner));
+  return hashes;
+}
+
 export function sendEntryOwnedBy(
   key: string,
   value: string,
   hash: string,
 ): boolean {
-  const record = readSendEntry(value);
-  const retry = record?.retryRequest;
-  const userId = record?.userId ?? (isRecord(retry) ? retry.userId : null);
-  if (typeof userId === "string" && credentialAccountHash(userId) === hash)
-    return true;
-  // Initial-chat tombstones still name the account in the key.
-  const id = decodedRecordId(key, INITIAL_PREFIX);
-  const owner = id?.split("\x1f")[0];
-  return (
-    owner !== undefined && id !== owner && credentialAccountHash(owner) === hash
-  );
+  return sendAccountHashes(key, value).includes(hash);
+}
+
+export function undeliveredSendAccountHashes(
+  entries: Iterable<readonly [string, string | null]>,
+): ReadonlySet<string> {
+  const hashes = new Set<string>();
+  for (const [key, value] of entries)
+    for (const hash of sendAccountHashes(key, value ?? "null"))
+      hashes.add(hash);
+  return hashes;
 }
 
 export function accountSendKeys(
@@ -57,8 +71,8 @@ export function accountSendKeys(
   const keys = new Set<string>();
   if (hashes.size === 0) return keys;
   for (const [key, value] of entries) {
-    const owned = [...hashes].some((hash) =>
-      sendEntryOwnedBy(key, value, hash),
+    const owned = sendAccountHashes(key, value).some((hash) =>
+      hashes.has(hash),
     );
     const stageId = decodedRecordId(key, STAGED_PREFIX);
     if (

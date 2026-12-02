@@ -1,4 +1,7 @@
-import { accountSendKeys } from "./undelivered-send-retirement";
+import {
+  accountSendKeys,
+  undeliveredSendAccountHashes,
+} from "./undelivered-send-retirement";
 import { randomUUID } from "node:crypto";
 import {
   credentialAccountHash as accountHash,
@@ -668,6 +671,10 @@ export class DesktopStateService {
   private loaded: Promise<void> | null = null;
   private loadDone = false;
   private tmpCounter = 0;
+  private readonly accountOwnerSources = new Set<
+    (cutoff: number) => ReadonlySet<string> | null
+  >();
+  private sharedGapCheckedThrough = 0;
   private readonly accountRetirementCleanups =
     new Set<AccountRetirementCleanup>();
   private readonly scopedDeletes: ScopedDelete[] = [];
@@ -699,7 +706,6 @@ export class DesktopStateService {
    */
   private pendingGap: PendingGap | null = null;
   /** The dropped-receipt watermark whose unproven accounts are already being retired. */
-  private unprovenRetiredThrough = 0;
   /** Credential removals naming a receipt while the ledger was not known, by account. */
   private readonly deferredNotices = new Map<
     string,
@@ -1994,6 +2000,13 @@ export class DesktopStateService {
     for (const resolve of this.clearProofWaiters.splice(0)) resolve(revision);
   }
 
+  onAccountOwnerDiscovery(
+    discover: (cutoff: number) => ReadonlySet<string> | null,
+  ): () => void {
+    this.accountOwnerSources.add(discover);
+    return () => this.accountOwnerSources.delete(discover);
+  }
+
   /** Shared files must finish their scoped cleanup before a WAL receipt is recorded. */
   onAccountRetirementCleanup(cleanup: AccountRetirementCleanup): () => void {
     this.accountRetirementCleanups.add(cleanup);
@@ -2087,13 +2100,19 @@ export class DesktopStateService {
     return this.accountCutoffsReadable() && this.accountFences.size === 0;
   }
 
-  /** Durable account lifetimes used to screen legacy shared records. */
-  sharedAccountRetirements(): ReadonlySet<string> {
+  /** Legacy sends can have arrived before either a known retirement or a WAL gap. */
+  legacySendAccountsToRetire(
+    entries: ReadonlyMap<string, string>,
+  ): ReadonlySet<string> {
     const { accountChoiceCutoffs, accountRetirements } = this.ledger.cutoffs;
-    return new Set([
+    const retired = new Set([
       ...accountChoiceCutoffs.keys(),
       ...accountRetirements.keys(),
     ]);
+    for (const hash of undeliveredSendAccountHashes(entries)) {
+      if (this.accountUnproven(hash)) retired.add(hash);
+    }
+    return retired;
   }
 
   private accountCutoffsReadable(): boolean {
@@ -2373,34 +2392,52 @@ export class DesktopStateService {
   private unprovenAccounts(
     history: CredentialRetirementHistory,
   ): readonly CredentialAccountRetirement[] | null {
-    if (
-      history.evictedThrough <=
-      Math.max(this.judgedThrough(), this.unprovenRetiredThrough)
-    )
-      return [];
-    if (this.accountsUndiscovered) return null;
-    this.unprovenRetiredThrough = history.evictedThrough;
-    // An account proven against this same drop, before a restart, stays
-    // proven: retiring it again would drop the choices it made since.
     const known = this.pendingGap ?? this.ledger.cutoffs.accountsProven;
+    const newGap =
+      history.evictedThrough >
+      Math.max(this.judgedThrough(), this.sharedGapCheckedThrough);
+    const through = newGap ? history.evictedThrough : (known?.through ?? 0);
+    if (through <= this.sharedGapCheckedThrough) return [];
+    if (newGap && this.accountsUndiscovered) return null;
+    const hashes = this.sharedAccountOwners();
+    if (hashes === null) return null;
+    if (newGap) {
+      for (const unit of this.records.values()) {
+        if (unit.route.scope === "account")
+          hashes.add(unit.stem.slice(unit.route.file.length + 1));
+      }
+    }
+    this.sharedGapCheckedThrough = through;
+    // Accounts already proven through this gap keep the records written later.
     const named = new Set(
-      known !== null && known.through >= history.evictedThrough
-        ? known.accounts
-        : [],
+      known !== null && known.through >= through ? known.accounts : [],
     );
     for (const receipt of history.receipts) named.add(receipt.accountHash);
-    this.pendingGap = { through: history.evictedThrough, accounts: named };
-    const hashes = new Set<string>();
-    for (const unit of this.records.values()) {
-      if (unit.route.scope !== "account") continue;
-      const hash = unit.stem.slice(unit.route.file.length + 1);
-      if (!named.has(hash)) hashes.add(hash);
-    }
+    for (const hash of named) hashes.delete(hash);
+    if (newGap || hashes.size > 0)
+      this.pendingGap = { through, accounts: named };
     return [...hashes].map((hash) => ({
       accountHash: hash,
       id: randomUUID(),
-      epoch: history.evictedThrough,
+      epoch: through,
     }));
+  }
+
+  private sharedAccountOwners(): Set<string> | null {
+    const hashes = new Set<string>();
+    for (const discover of this.accountOwnerSources) {
+      const owners = discover(this.ledger.cutoffs.clearCutoff);
+      if (owners === null) return null;
+      for (const hash of owners) hashes.add(hash);
+    }
+    const stage = this.legacyPending.get("sends")?.stage;
+    if (stage?.kind === "unread") return null;
+    if (stage?.kind === "read") {
+      const { entries } = legacyBatchSchemas.sends.parse(stage.batch);
+      for (const hash of undeliveredSendAccountHashes(Object.entries(entries)))
+        hashes.add(hash);
+    }
+    return hashes;
   }
 
   private judgedThrough(): number {
@@ -3001,7 +3038,9 @@ export class DesktopStateService {
     // What is staged is what a replay reads: the batch as its stage holds it.
     const body = stagedBatchBody(
       family === "sends"
-        ? withoutRetiredLegacySends(admitted, this.sharedAccountRetirements())
+        ? withoutRetiredLegacySends(admitted, (entries) =>
+            this.legacySendAccountsToRetire(entries),
+          )
         : admitted,
     );
     const batch = stagedBatch(body);
@@ -3140,7 +3179,7 @@ export class DesktopStateService {
     }
     const batch = withoutRetiredLegacySends(
       pending.stage.batch,
-      new Set([hash]),
+      () => new Set([hash]),
     );
     if (batch === pending.stage.batch) return;
     const outcome = await this.writeStemFile(
@@ -5425,13 +5464,12 @@ function envelopeGeneration(envelope: DesktopStateRecordValue): number {
 /** A stage's body: the batch as text, so its depth is the batch's own. */
 function withoutRetiredLegacySends(
   batch: JsonValue,
-  hashes: ReadonlySet<string>,
+  retire: (entries: ReadonlyMap<string, string>) => ReadonlySet<string>,
 ): JsonValue {
-  if (hashes.size === 0) return batch;
   const entries = new Map(
     Object.entries(legacyBatchSchemas.sends.parse(batch).entries),
   );
-  const removed = accountSendKeys(entries, hashes);
+  const removed = accountSendKeys(entries, retire(entries));
   if (removed.size === 0) return batch;
   for (const key of removed) entries.delete(key);
   return { entries: Object.fromEntries(entries) };

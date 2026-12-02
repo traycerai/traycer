@@ -20,11 +20,19 @@ export function bindDesktopAccountRetirement(
   },
 ): () => void {
   const ready = (): boolean => service.sharedAccountRecordsReady();
-  records.undelivered.setAccountRetirementEvidence(ready, () =>
-    service.sharedAccountRetirements(),
+  records.undelivered.setAccountRetirementEvidence(ready, (entries) =>
+    service.legacySendAccountsToRetire(entries),
   );
+  const stopOwners = service.onAccountOwnerDiscovery((cutoff) => {
+    const sends = records.undelivered.accountOwnerHashes(cutoff);
+    const landing = records.landing.accountOwnerHashes(cutoff);
+    const windows = records.windows.accountOwnerHashes();
+    if (sends === null || landing === null || windows === null) return null;
+    return new Set([...sends, ...landing, ...windows]);
+  });
   records.landing.setAccountRetirementEvidence(ready);
   records.windows.setAccountRetirementEvidence(ready);
+  let sessionChangedWhileHeld = false;
   const resume = (projection: VerifiedDesktopAuthSessionSnapshot): void => {
     if (
       !projection.verified ||
@@ -33,11 +41,15 @@ export function bindDesktopAccountRetirement(
     )
       return;
     const hash = credentialAccountHash(projection.profile.userId);
+    service.noteCachedAccount(hash);
+    if (!ready()) {
+      sessionChangedWhileHeld = true;
+      return;
+    }
     records.undelivered.resumeAccount(hash);
     records.landing.resumeAccount(hash);
     records.windows.resumeAccount(hash);
   };
-  let sessionChangedWhileHeld = false;
   let wasReady = ready();
   const stopEvidence = service.onRetirementLifetimeChanged(() => {
     const next = ready();
@@ -74,6 +86,7 @@ export function bindDesktopAccountRetirement(
   return () => {
     stop();
     stopEvidence();
+    stopOwners();
     session.off("change", change);
   };
 }

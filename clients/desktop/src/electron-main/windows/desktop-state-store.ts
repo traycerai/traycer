@@ -385,6 +385,27 @@ export class DesktopStateStore {
     return next;
   }
 
+  accountOwnerHashes(): ReadonlySet<string> | null {
+    if (this.unread !== null) {
+      // Use the normal read-and-merge path so edits made during the hold survive.
+      void this.scheduleWrite().catch(() => undefined);
+      return null;
+    }
+    const owners = new Set<string>();
+    for (const { tabStripLayout: layout } of Object.values(
+      this.payload.windows,
+    )) {
+      if (!isRecord(layout)) continue;
+      for (const field of ORGANIZATION_LAYOUT_FIELDS) {
+        for (const [, row] of layoutRows(layout[field])) {
+          const owner = organizationOwner(row);
+          if (owner !== null) owners.add(credentialAccountHash(owner));
+        }
+      }
+    }
+    return owners;
+  }
+
   async retireAccount(hash: string): Promise<void> {
     if (!this.retiredOrganizations.has(hash))
       this.organizationLayoutRevision += 1;

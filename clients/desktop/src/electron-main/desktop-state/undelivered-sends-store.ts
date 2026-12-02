@@ -41,6 +41,7 @@ import {
   accountSendKeys,
   failedHandoffExpiresAt,
   sendEntryOwnedBy,
+  undeliveredSendAccountHashes,
 } from "./undelivered-send-retirement";
 
 export const UNDELIVERED_SENDS_FILE_NAME = "undelivered-sends.json";
@@ -260,8 +261,9 @@ export class UndeliveredSendsStore {
   private expiry: DesktopStateTimer | null = null;
   private readonly retiredAccounts = new Set<string>();
   private accountEvidenceReady = (): boolean => true;
-  private legacyRetiredAccounts = (): ReadonlySet<string> =>
-    NO_RETIRED_ACCOUNTS;
+  private legacyRetiredAccounts: (
+    entries: ReadonlyMap<string, string>,
+  ) => ReadonlySet<string> = () => NO_RETIRED_ACCOUNTS;
   private retryAttempt = 0;
   private unreadableJournalReported = false;
   private writeFailures = 0;
@@ -366,7 +368,9 @@ export class UndeliveredSendsStore {
 
   setAccountRetirementEvidence(
     ready: () => boolean,
-    retiredAccounts: () => ReadonlySet<string>,
+    retiredAccounts: (
+      entries: ReadonlyMap<string, string>,
+    ) => ReadonlySet<string>,
   ): void {
     this.accountEvidenceReady = ready;
     this.legacyRetiredAccounts = retiredAccounts;
@@ -375,6 +379,35 @@ export class UndeliveredSendsStore {
   accountRetirementEvidenceChanged(): void {
     if (this.accountEvidenceReady() && this.state.kind !== "ready") this.load();
     else this.emitAll();
+  }
+
+  /** Read the owners before the account evidence lets the records load. */
+  accountOwnerHashes(cutoff: number): ReadonlySet<string> | null {
+    const read = this.readLive();
+    if (read.kind === "error") return null;
+    const parsed = parseFile(read.text, cutoff);
+    if (parsed.kind !== "ok") return null;
+    const hashes = new Set(undeliveredSendAccountHashes(parsed.entries));
+    let names: readonly string[];
+    try {
+      names = this.heldFileNames();
+    } catch {
+      return null;
+    }
+    for (const name of names) {
+      if (
+        !name.endsWith(".json") ||
+        parsed.replayed.includes(name) ||
+        this.options.ledger.clearOwes(name)
+      )
+        continue;
+      const read = this.readJournal(name);
+      if (read.kind === "error") return null;
+      if (read.kind !== "journal") continue;
+      for (const hash of undeliveredSendAccountHashes(read.journal.writes))
+        hashes.add(hash);
+    }
+    return hashes;
   }
 
   /** Read the file. Called once the service has loaded, before any window exists. */
@@ -559,7 +592,10 @@ export class UndeliveredSendsStore {
     offered: Readonly<Record<string, string>>,
   ): ReadonlyMap<string, string> {
     const entries = new Map(Object.entries(offered));
-    for (const key of accountSendKeys(entries, this.legacyRetiredAccounts()))
+    for (const key of accountSendKeys(
+      entries,
+      this.legacyRetiredAccounts(entries),
+    ))
       entries.delete(key);
     return entries;
   }
