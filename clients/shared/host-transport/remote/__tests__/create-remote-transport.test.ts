@@ -40,11 +40,11 @@ import type { OpenFrameBearerSource } from "../../../auth/bearer-source";
 import {
   createHostTokenSource,
   createMemoryHostTokenPersistence,
-  type HostToken,
   type HostTokenPersistence,
   type HostTokenMintOutcome,
   type HostTokenSource,
 } from "../../../auth/host-token-source";
+import type { HostToken } from "../../../auth/host-token-store";
 import {
   createRemoteHostTransport,
   type RemoteHostTransport,
@@ -749,7 +749,7 @@ describe("createRemoteHostTransport reports a TEAM_MEMBER_REMOVED session close"
   });
 
   function transportOnRelay(
-    relay: E17RemovalRelayHost,
+    relay: E17RelayHost,
     hostId: string,
     bearerSource: OpenFrameBearerSource,
   ) {
@@ -967,11 +967,11 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       rpcRegistry: emptyRpcRegistry,
       streamRegistry: emptyStreamRegistry,
       webSocketFactory: {
-        create: (url) => {
+        create: (url, priority) => {
           socketUrls.push(url);
           return relay === null
             ? new InertFakeSocket()
-            : relay.factory.create(url);
+            : relay.factory.create(url, priority);
         },
       },
       requestId: () => `req-${hostId}`,
