@@ -84,9 +84,9 @@ interface BrowserViewEntryFactoryOptions {
     entry: BrowserViewEntry,
     phase: BrowserViewGuestScrollPhase,
   ) => void;
-  /** The guest's top frame changing documents, for its captures. */
   /** `isRemoteDebuggingOn` in `app/remote-debugging-port.ts`. */
   readonly isRemoteDebuggingOn: () => boolean;
+  /** The guest's top frame changing documents, for its captures. */
   readonly observeNavigation: (
     entry: BrowserViewEntry,
     event: NativeCaptureNavigationEvent,
@@ -190,8 +190,8 @@ export class BrowserViewEntryFactory {
         },
         "input-event": (_event: Event, input: InputEvent): void => {
           this.agentFocus.handleGuestInput(entry, input);
-          // A tool on an open DevTools port or pipe can synthesize a wheel
-          // or a touch Chromium leaves unmarked.
+          // A tool on an open DevTools port or pipe can synthesize one
+          // unmarked.
           const trigger = personGesture(input);
           if (trigger !== null && !this.isRemoteDebuggingOn()) {
             this.observeDesktopInput(entry, trigger);
@@ -589,20 +589,17 @@ const BROWSER_ZOOM_FACTORS: readonly number[] = [
 ];
 
 /**
- * The takeover a wheel or a touch the person made begins, decided on that
- * event: Chromium marks one a DevTools client dispatched, and not the scroll
- * gesture either starts. A touch is a contact, as a press is.
+ * The takeover an unmarked wheel or touch begins (`isFromDebugger`). A touch
+ * is a contact, as a press is.
  */
 function personGesture(input: InputEvent): BrowserViewTakeoverTrigger | null {
-  if (isFromDebugger(input)) return null;
-  switch (input.type) {
-    case "mouseWheel":
-      return "wheel";
-    case "touchStart":
-      return "pointer";
-    default:
-      return null;
-  }
+  const trigger =
+    input.type === "mouseWheel"
+      ? "wheel"
+      : input.type === "touchStart"
+        ? "pointer"
+        : null;
+  return trigger === null || isFromDebugger(input) ? null : trigger;
 }
 
 /** A pinch moves the guest's content as a scroll does. */
