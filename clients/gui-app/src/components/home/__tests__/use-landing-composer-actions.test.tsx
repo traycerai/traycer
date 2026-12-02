@@ -248,6 +248,10 @@ const imageStoreMocks = vi.hoisted(() => ({
     Promise.resolve(),
   ),
   releaseSession: vi.fn(),
+  /** A recovery walk's verified write under its clear lifetime. */
+  putAtHash: vi.fn<(hash: string, bytes: Uint8Array) => Promise<boolean>>(() =>
+    Promise.resolve(true),
+  ),
   // The partition is EMPTY AND ALREADY ENUMERATED, which is one stand-in, not
   // five: `imageHashKeys` answering `[]` is only coherent alongside a hydration
   // that has finished and a presence set that agrees with it.
@@ -292,6 +296,7 @@ vi.mock("@/lib/composer/landing-image-store", () => ({
   sessionHashKeys: imageStoreMocks.sessionHashKeys,
   deleteImageBytesUnchecked: imageStoreMocks.deleteImageBytesUnchecked,
   releaseSession: imageStoreMocks.releaseSession,
+  startImageRestore: () => ({ putAtHash: imageStoreMocks.putAtHash }),
   ensureMeasuredImageSizes: imageStoreMocks.ensureMeasuredImageSizes,
   landingImageSizesHydrated: imageStoreMocks.landingImageSizesHydrated,
   measuredLandingImageSize: imageStoreMocks.measuredLandingImageSize,
@@ -1666,6 +1671,7 @@ describe("useLandingComposerActions", () => {
     expect(toast.error).not.toHaveBeenCalled();
     const sentAttrs = imageAttrsFromEpicCreate();
     expect(sentAttrs.b64content).toBe(HELLO_BASE64);
+    expect(imageStoreMocks.putAtHash).not.toHaveBeenCalled();
 
     filler.release();
     resetCloudDraftImageRecoveryForTests();
