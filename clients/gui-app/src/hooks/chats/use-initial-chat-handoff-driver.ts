@@ -1,4 +1,5 @@
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import { recordDesktopDraftDeliveries } from "@/lib/persist/landing-sends-port";
 import { pendingSandboxMessageOwnsAction } from "@/lib/sandboxes/pending-sandbox-send";
 import { useEffect, useMemo, useState } from "react";
 import { useStore } from "zustand";
@@ -16,6 +17,7 @@ import {
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
+  restoreComposerDraftIdentity,
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -368,6 +370,14 @@ export function composerDraftIsEmpty(address: ChatDraftAddress): boolean {
   return !contentIsSubmittable(draft.content);
 }
 
+function consumeConfirmedHandoff(
+  handoff: InitialChatHandoff | null,
+  scope: InitialChatHandoffScope,
+): void {
+  recordDesktopDraftDeliveries(handoff?.draftDeliveries);
+  useInitialChatHandoffStore.getState().consume(scope);
+}
+
 function applyInitialChatHandoffStep(
   input: ApplyInitialChatHandoffStepInput,
 ): void {
@@ -412,7 +422,7 @@ function applyInitialChatHandoffStep(
       return;
     }
     case "consume": {
-      useInitialChatHandoffStore.getState().consume(input.scope);
+      consumeConfirmedHandoff(input.handoff, input.scope);
       if (input.step.clientActionId !== null) {
         input.state.ackAcceptedAction(input.step.clientActionId);
       }
@@ -455,6 +465,11 @@ function applyInitialChatHandoffStep(
         composerDraftIsEmpty(input.draftAddress)
       ) {
         input.replaceDraftContent(input.draftAddress, input.step.content, null);
+        restoreComposerDraftIdentity(
+          input.draftAddress,
+          input.builtFrom,
+          input.profileUserId,
+        );
         useComposerDraftStore
           .getState()
           .restoreBrowserAnnotations(

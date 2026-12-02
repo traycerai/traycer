@@ -2,6 +2,11 @@ import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  desktopLandingDraftAdmission,
+  useLandingDraftRetirements,
+  type DesktopDraftDelivery,
+} from "@/lib/persist/landing-sends-port";
 import { deserializedEntries } from "@/lib/persist/serialized-entries";
 import {
   draftsServedByMainProcess,
@@ -947,6 +952,35 @@ export function readComposerDraftSnapshot(
   );
 }
 
+/** A refused send returns the same draft so a later send can retire its host row. */
+export function restoreComposerDraftIdentity(
+  address: ChatDraftAddress,
+  restore: {
+    readonly draftDeliveries?: readonly DesktopDraftDelivery[];
+  } | null,
+  accountId: string | null,
+): void {
+  const deliveries = restore?.draftDeliveries;
+  const original = deliveries?.find(({ target }) => target.retract !== true);
+  if (original === undefined || original.target.accountId !== accountId) return;
+  if (desktopLandingDraftAdmission(original.draftId) !== "allowed") return;
+  const key = writableChatDraftKey(address);
+  if (key === null) return;
+  const ancestor = deliveries?.find(({ target }) => target.retract === true);
+  useComposerDraftStore.setState((state) => ({
+    drafts: {
+      ...state.drafts,
+      [key]: {
+        ...ensureDraft(state.drafts, key),
+        draftId: original.draftId,
+        ownerHostId: original.target.hostId,
+        supersedes: ancestor?.draftId ?? null,
+      },
+    },
+  }));
+  notifyDraftLocalEdit(original.draftId);
+}
+
 function touchLocalComposerDraft(
   key: string,
   patch: {
@@ -1093,6 +1127,8 @@ export function composerDraftRememberSynced(
  */
 export function applyComposerHostDocument(document: DraftDocument): boolean {
   if (document.kind !== "chat-composer") return false;
+  if (desktopLandingDraftAdmission(document.draftId) !== "allowed")
+    return false;
   const { epicId, chatId } = document.target;
   // A row is its chat in its task: a document that names no task, or an
   // empty one, has no row to land on. A row saved under an empty task or chat
@@ -1367,6 +1403,18 @@ function normalizedNonNegative(value: unknown): number {
 if (draftHome.kind === "desktop") {
   hydrateWhenDraftRecordServed(COMPOSER_DRAFTS_KEY, () => {
     void useComposerDraftStore.persist.rehydrate();
+  });
+  useLandingDraftRetirements.subscribe(({ retiredIds }) => {
+    if (retiredIds === null) return;
+    const store = useComposerDraftStore.getState();
+    for (const [key, row] of Object.entries(store.drafts)) {
+      const id = row?.draftId ?? null;
+      if (id === null || !retiredIds.has(id)) continue;
+      const address = chatDraftAddressFromKey(key);
+      if (address === null) continue;
+      store.clearDraft(address);
+      store.fenceAndDetachSubmittedDraft(address, id, null);
+    }
   });
 }
 

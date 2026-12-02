@@ -1,4 +1,5 @@
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
+import { recordDesktopDraftDeliveries } from "@/lib/persist/landing-sends-port";
 import { SandboxRetryApplyingButton } from "@/components/sandboxes/sandbox-retry-applying-button";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { unnamedTeamCreditsRanOut } from "@/components/hosts/sandbox-card-model";
@@ -2236,6 +2237,7 @@ async function runPendingDispatch(
       refusePendingDispatch(send, dispatch);
       return;
     }
+    recordDesktopDraftDeliveries(send.draftDeliveries);
     // The agent's tile opens once its chat exists on the sandbox; until then
     // the pending send shows the setup line and the message.
     registerDispatchHandoff(send, dispatch);

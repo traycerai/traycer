@@ -1323,8 +1323,23 @@ export class DesktopStateService {
       pending = true;
       start();
     };
-    const stopRetirement = retirements.onRetirementChange(reconcile);
-    reconcile();
+    let mirroredDraftsHeld = false;
+    const reconcileRetirements = (): void => {
+      reconcile();
+      const ready = retirements.retirementReady();
+      const publish = mirroredDraftsHeld === ready;
+      mirroredDraftsHeld = !ready;
+      if (!ready && !publish) return;
+      this.runTurn(async () => {
+        for (const unit of this.records.values()) {
+          if (mirroredDraftField(unit) === null) continue;
+          if (ready) await this.writeRecord(unit);
+          if (publish) this.emitRecord(null, unit);
+        }
+      });
+    };
+    const stopRetirement = retirements.onRetirementChange(reconcileRetirements);
+    reconcileRetirements();
     return {
       reconcile,
       dispose: () => {
@@ -4215,6 +4230,18 @@ export class DesktopStateService {
     }
     this.applyHeldEdits(unit);
     this.reconcileStagingRecord(unit);
+    const current = unit.current.value;
+    if (!unit.blocked && current !== null) {
+      const kept = this.withoutUnadmittedMirroredDrafts(
+        unit,
+        current,
+        "persist",
+      );
+      if (kept !== current) {
+        this.applyOrdinary(unit, kept);
+        this.emitRecord(null, unit);
+      }
+    }
     if (!unit.dirty && !unit.unlinkOwed) return;
     const write = unit.current;
     const seq = unit.editSeq;
@@ -4931,7 +4958,10 @@ export class DesktopStateService {
     unit: RecordUnit,
     value: DesktopStateRecordValue,
   ): void {
-    unit.current = { value, revision: this.nextRevision() };
+    unit.current = {
+      value: this.withoutUnadmittedMirroredDrafts(unit, value, "persist"),
+      revision: this.nextRevision(),
+    };
     unit.editSeq += 1;
     unit.dirty = true;
     if (unit.batch !== null || unit.retry !== null) return;
@@ -5064,7 +5094,15 @@ export class DesktopStateService {
     unit: RecordUnit,
     record: DesktopStateRecord,
   ): DesktopStateRecord {
-    if (unit.route.file !== WORKTREE_INTENT_STAGING_FILE) return record;
+    if (unit.route.file !== WORKTREE_INTENT_STAGING_FILE) {
+      if (record.value === null) return record;
+      const visible = this.withoutUnadmittedMirroredDrafts(
+        unit,
+        record.value,
+        "serve",
+      );
+      return visible === record.value ? record : { ...record, value: visible };
+    }
     if (this.stagingHeld(unit)) return DEFAULT_RECORD;
     const { value } = record;
     if (value === null) return record;
@@ -5075,6 +5113,32 @@ export class DesktopStateService {
     return visible === value
       ? record
       : { value: visible, revision: record.revision };
+  }
+
+  private withoutUnadmittedMirroredDrafts(
+    unit: RecordUnit,
+    value: DesktopStateRecordValue,
+    purpose: "persist" | "serve",
+  ): DesktopStateRecordValue {
+    const field = mirroredDraftField(unit);
+    const retirements = this.landingStagingRetirements;
+    if (field === null || retirements === null) return value;
+    const state = asRecordValue(value.state ?? null);
+    if (state === null) return value;
+    const rows = asRecordValue(state[field] ?? null);
+    if (rows === null) return value;
+    const entries = Object.entries(rows).filter(([, raw]) => {
+      const id = serializedDraftId(raw);
+      if (id === null) return true;
+      const admission = retirements.retiredState(id);
+      return (
+        admission === "live" ||
+        (admission === "unknown" && purpose === "persist")
+      );
+    });
+    return entries.length === Object.keys(rows).length
+      ? value
+      : { ...value, state: { ...state, [field]: Object.fromEntries(entries) } };
   }
 
   private accountSnapshot(
@@ -5370,6 +5434,30 @@ function retryDelay(attempt: number): number {
   return (
     RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)] ?? 1_000
   );
+}
+
+function mirroredDraftField(unit: RecordUnit): string | null {
+  switch (unit.route.file) {
+    case "new-conversation-drafts":
+      return "draftPatchesByEpicId";
+    case "composer-drafts-by-task":
+    case "interview-drafts-by-task":
+      return "drafts";
+    default:
+      return null;
+  }
+}
+
+function serializedDraftId(raw: JsonValue): string | null {
+  if (typeof raw !== "string") return null;
+  try {
+    const row: unknown = JSON.parse(raw);
+    return isFieldRecord(row) && typeof row.draftId === "string"
+      ? row.draftId
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 function newRecordUnit(

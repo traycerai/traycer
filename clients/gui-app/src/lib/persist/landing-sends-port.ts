@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
+import { desktopDraftDeliverySchema } from "@traycer-clients/shared/landing-send-operations";
 import type {
   LandingDraftDeleteTarget,
   LandingDraftRetirementSnapshot,
@@ -268,6 +269,39 @@ export function importDesktopLandingDraftRetirement(
     );
   if (hostDeleted || ownsDelete) forgetStoredLandingDraftRetirement(draftId);
   return true;
+}
+
+export interface DesktopDraftDelivery {
+  readonly draftId: string;
+  readonly target: LandingDraftDeleteTarget;
+}
+
+/** Main retains and retries a confirmed delivery even while its ledger is held. */
+export function recordDesktopDraftDelivery({
+  draftId,
+  target,
+}: DesktopDraftDelivery): void {
+  if (bridge === null) return;
+  heard(
+    callLandingRetirement({
+      kind: "retire-draft",
+      draftId,
+      clearRevision: appliedDraftClear,
+      deleteTarget: target,
+      hostDeleted: false,
+      hostDelivered: true,
+    }),
+  );
+}
+
+export function recordDesktopDraftDeliveries(
+  deliveries: readonly DesktopDraftDelivery[] | undefined,
+): void {
+  if (deliveries === undefined || !Array.isArray(deliveries)) return;
+  for (const delivery of deliveries) {
+    const parsed = desktopDraftDeliverySchema.safeParse(delivery);
+    if (parsed.success) recordDesktopDraftDelivery(parsed.data);
+  }
 }
 
 function heard(response: LandingSendsResponse): void {

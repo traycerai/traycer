@@ -3,6 +3,10 @@ import {
   captureAccountWriteLifetime,
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
+import {
+  recordDesktopDraftDeliveries,
+  type DesktopDraftDelivery,
+} from "@/lib/persist/landing-sends-port";
 import { profileBindingsEqual } from "@traycer/protocol/host/provider-profile-inheritance";
 import { SendTimings } from "@traycer/protocol/host/agent/gui/send-timing";
 import {
@@ -179,7 +183,10 @@ import {
 } from "@/stores/auth/account-context-store";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
-import { useInterviewDraftStore } from "@/stores/composer/interview-draft-store";
+import {
+  settleInterviewDraft,
+  useInterviewDraftStore,
+} from "@/stores/composer/interview-draft-store";
 import {
   chatStreamErrorNotification,
   useAppLocalNotificationsStore,
@@ -627,6 +634,41 @@ type SendActionInput = {
 export interface ChatSendRestore {
   readonly content: JsonContent;
   readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
+  readonly draftDeliveries?: readonly DesktopDraftDelivery[];
+}
+
+function retireDeliveredComposerDrafts(restore: ChatSendRestore | null): void {
+  recordDesktopDraftDeliveries(restore?.draftDeliveries);
+}
+
+function retireObservedComposerSends(
+  state: Pick<ChatSessionState, "pendingActions" | "acceptedActions">,
+  present: (messageId: string) => boolean,
+): void {
+  for (const action of [
+    ...Object.values(state.pendingActions),
+    ...Object.values(state.acceptedActions),
+  ]) {
+    if (action.action !== "send" || action.messageId === null) continue;
+    if (
+      action.restore?.draftDeliveries !== undefined &&
+      present(action.messageId)
+    )
+      retireDeliveredComposerDrafts(action.restore);
+  }
+}
+
+function retireAcceptedQueueDraft(
+  state: ChatSessionState,
+  frame: ChatActionAckFrame,
+): void {
+  if (frame.status !== "accepted") return;
+  const edit = queueEditRecordForAction(
+    state.queueEditRecords,
+    frame.clientActionId,
+  );
+  if (edit?.editActionId === frame.clientActionId)
+    retireDeliveredComposerDrafts(edit.restore);
 }
 
 /**
@@ -881,7 +923,7 @@ export interface PendingChatAction {
  */
 export type PendingChatActionSeed = Omit<PendingChatAction, "connectionEpoch">;
 
-export interface FailedSendRestorationState {
+export interface FailedSendRestorationState extends ChatSendRestore {
   readonly clientActionId: string;
   /**
    * The message this prompt was sent as, or `null` when the slot's author has
@@ -890,8 +932,6 @@ export interface FailedSendRestorationState {
    * message's one restorer - see {@link ChatSessionState.messageDelivery}.
    */
   readonly messageId: string | null;
-  readonly content: JsonContent;
-  readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
   readonly reason: string;
   /**
    * Whether the path that created this slot ALREADY said the reason on a
@@ -3048,8 +3088,7 @@ function rejectionRestoration(input: {
   return {
     clientActionId: frame.clientActionId,
     messageId: pending.messageId,
-    content: pending.restore.content,
-    browserAnnotations: pending.restore.browserAnnotations,
+    ...pending.restore,
     reason: withAppWordsAfterReason(
       reason,
       input.account === null ? "" : deadSendAccountClauses(input.account, true),
@@ -3737,7 +3776,16 @@ export function createChatSessionStoreWithNotificationDependencies(
   const noteSendSnapshot = (
     messages: readonly { readonly messageId: string }[],
     queue: OpenChatQueueState,
+    state: Pick<ChatSessionState, "pendingActions" | "acceptedActions">,
   ): void => {
+    retireObservedComposerSends(
+      state,
+      (id) =>
+        messages.some((message) => message.messageId === id) ||
+        queue.items.some(
+          (item) => item.kind === "prompt" && item.messageId === id,
+        ),
+    );
     if (!sendTimings.enabled) return;
     for (const message of messages)
       sendTimings.mark(message.messageId, "transcript_received");
@@ -5469,6 +5517,9 @@ export function createChatSessionStoreWithNotificationDependencies(
               (interview) => interview.blockId,
             ),
           ),
+          options.userId === null
+            ? null
+            : { hostId: options.hostId, accountId: options.userId },
         );
     };
 
@@ -7447,6 +7498,8 @@ export function createChatSessionStoreWithNotificationDependencies(
     ): void => {
       if (delivery === null) return;
       const phase = delivery.state.phase;
+      if (phase === "started")
+        retireObservedComposerSends(get(), (id) => id === delivery.messageId);
       if (phase === "pending" || phase === "preparing") {
         watchedMessageDeliveryIds.add(delivery.messageId);
         return;
@@ -8550,7 +8603,11 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
-        noteSendSnapshot(frame.snapshot.tail.messages, frame.snapshot.queue);
+        noteSendSnapshot(
+          frame.snapshot.tail.messages,
+          frame.snapshot.queue,
+          get(),
+        );
         windowedLine = true;
         // NEITHER the dedup slot nor the ledger is cleared here, and both
         // decisions are deferred to below for the same reason. A snapshot is
@@ -9206,6 +9263,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           pendingActionForId(get().pendingActions, frame.clientActionId),
           frame.status,
         );
+        retireAcceptedQueueDraft(get(), frame);
         retireSweptEvidenceOnAck(frame);
         if (ackStatesItsRefusal(frame)) {
           suppressNoticeAfterDispatch(frame.clientActionId);
@@ -9527,6 +9585,10 @@ export function createChatSessionStoreWithNotificationDependencies(
           return;
         }
         sendTimings.mark(frame.message.messageId, "acceptance_received");
+        retireObservedComposerSends(
+          get(),
+          (id) => id === frame.message.messageId,
+        );
         flushBlockDeltas();
         set((state) => {
           const pendingUserMessages = state.pendingUserMessages.filter(
@@ -9613,12 +9675,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
-        if (sendTimings.enabled) {
-          for (const item of frame.queue.items) {
-            if (item.kind === "prompt")
-              sendTimings.mark(item.messageId, "queue_received");
-          }
-        }
+        noteSendSnapshot([], frame.queue, get());
         set((state) => {
           const now = Date.now();
           const patch = reconcileQueueChange({
@@ -10171,12 +10228,13 @@ export function createChatSessionStoreWithNotificationDependencies(
           ],
         }));
         if (resolvedPendingOwner) {
-          useInterviewDraftStore
-            .getState()
-            .clearDraft(
-              { epicId: options.epicId, chatId: options.chatId },
-              frame.blockId,
-            );
+          settleInterviewDraft(
+            { epicId: options.epicId, chatId: options.chatId },
+            frame.blockId,
+            options.userId === null
+              ? null
+              : { hostId: options.hostId, accountId: options.userId },
+          );
         }
       },
       onInterviewErrored: (frame) => {
@@ -10237,12 +10295,13 @@ export function createChatSessionStoreWithNotificationDependencies(
           ],
         }));
         if (resolvedPendingOwner) {
-          useInterviewDraftStore
-            .getState()
-            .clearDraft(
-              { epicId: options.epicId, chatId: options.chatId },
-              frame.blockId,
-            );
+          settleInterviewDraft(
+            { epicId: options.epicId, chatId: options.chatId },
+            frame.blockId,
+            options.userId === null
+              ? null
+              : { hostId: options.hostId, accountId: options.userId },
+          );
         }
       },
       onEventAppended: (frame) => {
@@ -10652,6 +10711,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             noteSendSnapshot(
               frame.snapshot.chat.messages,
               frame.snapshot.queue,
+              get(),
             );
           }
           callbacks.onSnapshot(frame);
@@ -13111,8 +13171,7 @@ function awardHandBackSlot(
       // A cancelled queue row: its prompt goes back as the user's own gesture,
       // never as a message the host's delivery view could name.
       messageId: null,
-      content: restore.content,
-      browserAnnotations: restore.browserAnnotations,
+      ...restore,
       reason: copy.reason,
       displacedReason: copy.displacedReason,
       // No notice of its own - this path is a direct answer to the user's own

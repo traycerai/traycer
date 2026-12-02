@@ -12,10 +12,9 @@ import { getHostBindingSnapshot } from "@/lib/host/runtime";
 export function HeldLandingSendsDriver(): ReactNode {
   useEffect(() => {
     if (!desktopLandingSends()) return undefined;
-    return startHeldLandingSends({
-      clientFor: (hostId) =>
-        resolveNamedHostClient(getHostBindingSnapshot(), hostId),
-    });
+    const clientFor = (hostId: string) =>
+      resolveNamedHostClient(getHostBindingSnapshot(), hostId);
+    return startHeldLandingSends({ clientFor, deleteClientFor: clientFor });
   }, []);
   return null;
 }

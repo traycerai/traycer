@@ -9,6 +9,8 @@ import {
   emptyBotMentionHostListsMock,
 } from "@/components/bots/__tests__/bot-mention-host-test-support";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { ReactNode } from "react";
 import type {
   BotConversationSendRequest,
@@ -296,6 +298,37 @@ it("withdraws a failed send offered for Restore before its window heard another 
   box.type("after");
   expect(box.kept()?.text).toBe("after");
   expect(box.offered()).toBeUndefined();
+});
+
+it("removes a bot box draft when the box closes in the same turn as Send", async () => {
+  const box = await openBox(({ OwnerBox }) => <OwnerBox initial={CHANNEL} />);
+  const desktop = main;
+  if (desktop === null) throw new Error("expected desktop preferences");
+  box.type("keep until sent");
+  const { BOT_BOX_DRAFT_WRITE_DEBOUNCE_MS } =
+    await import("@/lib/bots/bot-box-draft-storage");
+  await box.rtl.act(() =>
+    vi.advanceTimersByTimeAsync(BOT_BOX_DRAFT_WRITE_DEBOUNCE_MS),
+  );
+  await desktop.flush();
+  const path = join(desktop.directory, "bot-box-drafts-by-account.json");
+  expect(await readFile(path, "utf8")).toContain("keep until sent");
+
+  box.rtl.act(() => {
+    box.type("{Enter}");
+    cleanup();
+  });
+  expect(mocks.sends).toHaveLength(1);
+  mocks.sends[0].resolve({
+    messageId: "message",
+    requestId: "request",
+    delivery: "written",
+    threadId: "thread",
+  });
+  await mocks.sends[0].promise;
+  await vi.advanceTimersByTimeAsync(BOT_BOX_DRAFT_WRITE_DEBOUNCE_MS);
+  await desktop.flush();
+  expect(await readFile(path, "utf8")).not.toContain("keep until sent");
 });
 
 /** The box on the thread, with an image held for the channel's box, which has no editor yet. */

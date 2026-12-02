@@ -1,5 +1,9 @@
 import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
 import {
+  recordDesktopDraftDeliveries,
+  type DesktopDraftDelivery,
+} from "@/lib/persist/landing-sends-port";
+import {
   decodePendingSandboxObservation,
   pendingSandboxOperationResultCurrent,
   type PendingSandboxObservation,
@@ -136,6 +140,7 @@ export interface PendingSandboxSend {
   readonly epicId: string;
   readonly request: PendingSandboxSendRequest;
   readonly content: JsonContent;
+  readonly draftDeliveries?: readonly DesktopDraftDelivery[];
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
   /**
    * The setup draft's offer and sandbox, carried to the draft a given-back
@@ -974,6 +979,7 @@ export const usePendingSandboxSendStore =
             }).effects.includes("record-receipt")
           )
             return false;
+          recordDesktopDraftDeliveries(send.draftDeliveries);
           try {
             set({
               sends: withoutOldDeliveries({

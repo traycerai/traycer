@@ -640,8 +640,8 @@ export class DraftMirrorSession {
   }
 
   /** A delivered id cannot queue new writes. Let a dispatched upsert finish. */
-  async drainWrites(draftIds: readonly string[]): Promise<void> {
-    const writes = draftIds.flatMap((id) => {
+  async drainWrites(draftIds: readonly string[] | null): Promise<void> {
+    const writes = (draftIds ?? [...this.sendChain.keys()]).flatMap((id) => {
       const pending = this.sendChain.get(id);
       return pending === undefined ? [] : [pending.promise];
     });
@@ -729,11 +729,14 @@ export class DraftMirrorSession {
   deleteDeliveredOnHost(
     draftId: string,
     accountId: string,
+    retract: boolean,
   ): Promise<DraftDeleteOutcome> {
     if (this.sessionOwner !== accountId || this.sessionOwnerChanged())
       return Promise.resolve("failed");
     return this.removeOnHost(draftId, () =>
-      this.runDeleteOnHost(draftId, accountId),
+      retract
+        ? this.runRetractOnHost(draftId, accountId)
+        : this.runDeleteOnHost(draftId, accountId),
     );
   }
 
@@ -746,7 +749,9 @@ export class DraftMirrorSession {
    * the drafts capability itself is intact, so the session stays up.
    */
   async retractOnHostOutcome(draftId: string): Promise<DraftDeleteOutcome> {
-    return this.removeOnHost(draftId, () => this.runRetractOnHost(draftId));
+    return this.removeOnHost(draftId, () =>
+      this.runRetractOnHost(draftId, null),
+    );
   }
 
   private removeOnHost(
@@ -768,10 +773,17 @@ export class DraftMirrorSession {
     return removing;
   }
 
-  private async runRetractOnHost(draftId: string): Promise<DraftDeleteOutcome> {
+  private async runRetractOnHost(
+    draftId: string,
+    deliveryAccountId: string | null,
+  ): Promise<DraftDeleteOutcome> {
     this.clearTimer(draftId);
     await this.sendChain.get(draftId)?.promise;
-    if (this.closed) return "failed";
+    if (
+      this.closed ||
+      (deliveryAccountId !== null && this.sessionOwnerChanged())
+    )
+      return "failed";
     if (this.capabilityMissing) return "unsupported";
     try {
       const response = await this.rpc.retract(draftId);

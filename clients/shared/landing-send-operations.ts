@@ -21,6 +21,16 @@ export interface LandingSendStamp {
 }
 
 const idSchema = z.string().min(1).max(256);
+const deleteTargetSchema = z.strictObject({
+  hostId: idSchema,
+  accountId: idSchema,
+  retract: z.literal(true).optional(),
+});
+
+export const desktopDraftDeliverySchema = z.strictObject({
+  draftId: idSchema,
+  target: deleteTargetSchema,
+});
 
 const stampSchema = z.strictObject({
   epicId: idSchema,
@@ -39,11 +49,11 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     kind: z.literal("retire-draft"),
     draftId: idSchema,
     clearRevision: z.number().int().nonnegative(),
-    deleteTarget: z
-      .strictObject({ hostId: idSchema, accountId: idSchema })
-      .nullable(),
+    deleteTarget: deleteTargetSchema.nullable(),
     hostDeleted: z.boolean(),
     legacy: z.strictObject({ confirmedAt: z.number().nullable() }).optional(),
+    /** A confirmed delivery can finish across a device Clear. */
+    hostDelivered: z.literal(true).optional(),
   }),
   z.strictObject({ kind: z.literal("check-draft"), draftId: idSchema }),
   /**
@@ -95,6 +105,7 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     hostId: idSchema,
     accountId: idSchema,
     revision: z.number().int().positive(),
+    retract: z.literal(true).optional(),
   }),
 ]);
 
@@ -119,6 +130,8 @@ export interface LandingDelivery {
 export interface LandingDraftDeleteTarget {
   readonly hostId: string;
   readonly accountId: string;
+  /** Retract a superseded cloud row when its owner is unknown. */
+  readonly retract?: true | undefined;
 }
 
 /** What every window hears after each change. */

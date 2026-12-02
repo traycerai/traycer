@@ -4,6 +4,10 @@ import {
 } from "@traycer/protocol/persistence/epic/foundation";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  desktopLandingDraftAdmission,
+  useLandingDraftRetirements,
+} from "@/lib/persist/landing-sends-port";
 import type { DraftDocument } from "@traycer/protocol/host";
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
@@ -626,6 +630,19 @@ if (draftsOnDesktop) {
   hydrateWhenDraftRecordServed(NEW_CONVERSATION_DRAFTS_KEY, () => {
     void useNewConversationModalStore.persist.rehydrate();
   });
+  useLandingDraftRetirements.subscribe(({ retiredIds }) => {
+    if (retiredIds === null) return;
+    useNewConversationModalStore.setState((state) => {
+      const entries = Object.entries(state.draftPatchesByEpicId);
+      const kept = entries.filter(([, patch]) => {
+        const id = patch?.draftId ?? null;
+        return id === null || !retiredIds.has(id);
+      });
+      return kept.length === entries.length
+        ? state
+        : { draftPatchesByEpicId: Object.fromEntries(kept) };
+    });
+  });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -752,6 +769,8 @@ export function newChatDraftRememberSynced(
 /** @returns whether the patch took this document; see `applyHostDocument`. */
 export function applyNewChatHostDocument(document: DraftDocument): boolean {
   if (document.kind !== "new-chat") return false;
+  if (desktopLandingDraftAdmission(document.draftId) !== "allowed")
+    return false;
   // A document for an id this window already deleted is stale by
   // construction: applying it would re-attach the dead id to whatever patch
   // the epic holds now (see `retiredNewChatDraftIds`).

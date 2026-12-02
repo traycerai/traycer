@@ -607,14 +607,21 @@ export class LandingSendStore {
   ): LandingSendsAnswer {
     const { draftId, deleteTarget, hostDeleted, clearRevision, legacy } =
       request;
-    if (legacy === undefined && !this.accountEvidenceReady())
+    const confirmedDelivery =
+      request.hostDelivered === true && deleteTarget !== null;
+    if (
+      !confirmedDelivery &&
+      legacy === undefined &&
+      !this.accountEvidenceReady()
+    )
       return unchanged(ACCOUNT_EVIDENCE_UNAVAILABLE);
     const fence = this.options.ledger.clearFence();
     const retiredAccount =
       deleteTarget !== null && this.isRetiredAccount(deleteTarget.accountId);
     if (
       legacy === undefined &&
-      (fence === null || fence.revision !== clearRevision || retiredAccount)
+      (retiredAccount ||
+        (!confirmedDelivery && fence?.revision !== clearRevision))
     ) {
       return unchanged(
         fence === null
@@ -1002,6 +1009,7 @@ export class LandingSendStore {
     if (
       delivery?.deleteTarget?.hostId !== request.hostId ||
       delivery.deleteTarget.accountId !== request.accountId ||
+      delivery.deleteTarget.retract !== request.retract ||
       !this.final(delivery.revision)
     )
       return unchanged({ kind: "stale", view: this.viewOf(state) });
@@ -1526,6 +1534,10 @@ function parseDeleteTarget(value: unknown): LandingDraftDeleteTarget | null {
   return isRecord(value) &&
     typeof value.hostId === "string" &&
     typeof value.accountId === "string"
-    ? { hostId: value.hostId, accountId: value.accountId }
+    ? {
+        hostId: value.hostId,
+        accountId: value.accountId,
+        ...(value.retract === true ? { retract: true } : {}),
+      }
     : null;
 }

@@ -212,6 +212,14 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
       logger: quietLogger,
     });
     await service.load();
+    return LandingSendsTestMain.attach(service, folder, clock);
+  }
+
+  static async attach(
+    service: DesktopStateService,
+    folder: string,
+    clock: ManualSendsClock,
+  ): Promise<LandingSendsTestMain> {
     const disk = new DesktopStateStore({
       filePath: join(folder, "desktop-windows.json"),
       logger: { warn: () => undefined, error: () => undefined },

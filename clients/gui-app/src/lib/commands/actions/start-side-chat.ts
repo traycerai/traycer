@@ -20,6 +20,10 @@ import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { isMobileApp } from "@/lib/mobile-app";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
+import {
+  recordDesktopDraftDeliveries,
+  type DesktopDraftDelivery,
+} from "@/lib/persist/landing-sends-port";
 import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
 import { paneTabRefs } from "@/stores/epics/canvas/actions";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -82,6 +86,7 @@ export interface StartSideChatArgs {
   /** The prompt with the command stripped; empty for a bare `/btw`. */
   readonly content: JsonContent;
   readonly settings: ChatRunSettings;
+  readonly draftDeliveries?: readonly DesktopDraftDelivery[];
   readonly accountContext: CreateChatInitialMessageV14["accountContext"];
   /** The source chat's visible workspace, so the fork works in the same place. */
   readonly worktreeIntent: WorktreeIntent | null;
@@ -123,6 +128,9 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
       messageId,
       clientActionId,
       createdAt: now,
+      ...(args.draftDeliveries === undefined
+        ? {}
+        : { draftDeliveries: args.draftDeliveries }),
     })
   ) {
     return null;
@@ -163,6 +171,19 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
       },
       {
         onSuccess: (result) => {
+          if ("refusal" in result && result.refusal !== undefined) {
+            if (hasMessage) {
+              useInitialChatHandoffStore
+                .getState()
+                .markFailedByAction(
+                  scope,
+                  chatId,
+                  clientActionId,
+                  "Couldn't start the side chat.",
+                );
+            }
+            return;
+          }
           Analytics.getInstance().track(AnalyticsEvent.ChatForked, {
             source: "direct_ui",
             include_history: forkSource !== null,
@@ -172,12 +193,14 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
             // the host already started the turn from `initialMessage`, so the
             // tile's driver must not send it again.
             if (result.initialTurnStarted === true) {
+              recordDesktopDraftDeliveries(args.draftDeliveries);
               useInitialChatHandoffStore
                 .getState()
                 .markInitialTurnStarted(scope, chatId);
             }
             return;
           }
+          recordDesktopDraftDeliveries(args.draftDeliveries);
           if (cancelled) return;
           projectionCancel = openCreatedChatWhenProjected(
             openIntentForPlacement(args, result.chatId),

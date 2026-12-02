@@ -4,6 +4,10 @@ import type { ComposerPickerStore } from "@/components/chat/composer/picker/comp
 import { clearHostHeldImageHashes } from "@/lib/composer/host-held-image-hashes";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { submitComposerDraft } from "@/lib/drafts/draft-mirror-coordinator";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { isMobileApp } from "@/lib/mobile-app";
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 
@@ -17,8 +21,17 @@ export function clearChatComposerDraft(input: {
   readonly draftAddress: ChatDraftAddress;
   readonly pickerStore: ComposerPickerStore;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
+  readonly deferHostDelete: boolean;
 }): void {
-  void submitComposerDraft(input.draftAddress);
+  if (input.deferHostDelete) {
+    const id = readComposerDraftSnapshot(input.draftAddress).draftId;
+    const store = useComposerDraftStore.getState();
+    store.clearDraft(input.draftAddress);
+    if (id !== null)
+      store.fenceAndDetachSubmittedDraft(input.draftAddress, id, null);
+  } else {
+    void submitComposerDraft(input.draftAddress);
+  }
   input.pickerStore.getState().reset();
   // The inherited queue-edit document is gone with the send, so its
   // host-custody claim goes with it. Hygiene only - a stale entry would leave

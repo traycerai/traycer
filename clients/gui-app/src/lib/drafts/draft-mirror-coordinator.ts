@@ -11,8 +11,10 @@ import {
   releasePendingIngestImageHashes,
 } from "@/lib/composer/pending-ingest-image-roots";
 import {
+  desktopLandingDraftAdmission,
   desktopLandingDraftIsDelivered,
   desktopLandingSends,
+  type DesktopDraftDelivery,
   resolveDeliveredLandingDraftDelete,
   useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
@@ -164,6 +166,7 @@ type SessionEntry = {
 };
 
 const sessions = new Map<string, SessionEntry>();
+const closingWrites = new Set<Promise<void>>();
 const sessionClients = new Map<
   string,
   VersionedHostRequester<HostRpcRegistry>
@@ -610,7 +613,9 @@ const sink: DraftMirrorSink = {
   },
   isDeletePending(draftId) {
     return (
-      landingDraftIsRetired(draftId) ||
+      (desktopLandingSends()
+        ? desktopLandingDraftAdmission(draftId) !== "allowed"
+        : landingDraftIsRetired(draftId)) ||
       composerSubmittedDraftDeleteIsPending(draftId)
     );
   },
@@ -703,9 +708,10 @@ const sink: DraftMirrorSink = {
   },
 };
 
-function rejectRetiredLandingDocument(document: DraftDocument): boolean {
-  if (document.kind !== "landing" || landingDraftMayRestore(document.draftId))
-    return false;
+function rejectRetiredDraftDocument(document: DraftDocument): boolean {
+  if (document.kind === "stash-entry") return false;
+  if (document.kind !== "landing" && !desktopLandingSends()) return false;
+  if (landingDraftMayRestore(document.draftId)) return false;
   const retractHost = pendingLandingDraftRetractHostId(document.draftId);
   if (retractHost !== null) {
     void retractDraftThroughHost(retractHost, document.draftId);
@@ -723,6 +729,7 @@ function rejectRetiredLandingDocument(document: DraftDocument): boolean {
   // Desktop may restore content before it has recovered host adoption.
   // The first owner document supplies the missing delete destination, never
   // a replacement visible row. ACKed receipts cannot be rearmed here.
+  if (document.kind !== "landing") return true;
   resolveLandingDraftRetirementOwner(document.draftId, document.ownerHostId);
   if (pendingLandingDraftDeleteHostId(document.draftId) !== null) {
     routeLocalDelete(document.draftId);
@@ -982,7 +989,7 @@ async function applyHostDocument(
   // every side effect below rather than once here, because each of them is
   // past a different set of awaits.
   const applyOwner = currentDraftBlobOwnerId();
-  if (rejectRetiredLandingDocument(document)) return false;
+  if (rejectRetiredDraftDocument(document)) return false;
   if (composerSubmittedDraftDeleteIsPending(document.draftId)) {
     await retrySubmittedDraftDelete(document.draftId);
     return false;
@@ -996,6 +1003,7 @@ async function applyHostDocument(
   // A stash row WAS converted into a landing draft, so its hashes are rooted.
   if (prefetched === "ingested") return true;
   if (!applyStillOwned(applyOwner, document)) return false;
+  if (rejectRetiredDraftDocument(document)) return false;
   if (document.kind === "stash-entry") {
     return convertStashDocument(document, stashImages ?? new Map(), applyOwner);
   }
@@ -1004,9 +1012,6 @@ async function applyHostDocument(
     return true;
   }
   if (document.kind === "landing") {
-    // Re-checked after the blob reads: a delete routed meanwhile retired it.
-    if (rejectRetiredLandingDocument(document)) return false;
-    if (!applyStillOwned(applyOwner, document)) return false;
     // A re-key moves the row to this document's id; the row is live and its
     // hashes are rooted under the new identity.
     if (rekeyLandingTabInPlace(document)) return true;
@@ -1346,7 +1351,8 @@ function routeLocalDelete(draftId: string): void {
     }
     return;
   }
-  if (desktopLandingSends() && explicitHostId === null) return;
+  if (desktopLandingSends() && explicitHostId === null && landing !== undefined)
+    return;
   const hostId = explicitHostId ?? hostIdForDraft(draftId);
   if (hostId === null) return;
   const session = sessions.get(hostId)?.session;
@@ -1439,21 +1445,80 @@ setLandingPlacementHostReader(() => landingAdoptionHostId);
 export async function drainDeliveredDraftWrites(
   draftIds: readonly string[],
 ): Promise<void> {
-  await Promise.all(
-    [...sessions.values()].map(({ session }) => session.drainWrites(draftIds)),
-  );
+  await Promise.all([
+    ...closingWrites,
+    ...[...sessions.values()].map(({ session }) =>
+      session.drainWrites(draftIds),
+    ),
+  ]);
 }
 
-export function deleteDeliveredLandingDraft(
+export function captureMirroredDraftDelivery(
+  draftId: string | null,
+  hostId: string | null,
+): DesktopDraftDelivery | null {
+  if (!desktopLandingSends() || draftId === null || hostId === null)
+    return null;
+  const accountId = currentDraftBlobOwnerId();
+  return accountId === null ? null : { draftId, target: { hostId, accountId } };
+}
+
+export function captureComposerDraftDeliveries(
+  address: ChatDraftAddress,
+  hostId: string | null,
+): { readonly draftDeliveries?: readonly DesktopDraftDelivery[] } {
+  const row = readComposerDraftSnapshot(address);
+  const delivery = captureMirroredDraftDelivery(
+    row.draftId,
+    row.ownerHostId ?? hostId,
+  );
+  const ancestor = captureMirroredDraftDelivery(row.supersedes, hostId);
+  const draftDeliveries = [
+    ...(delivery === null ? [] : [delivery]),
+    ...(ancestor === null
+      ? []
+      : [
+          {
+            ...ancestor,
+            target: { ...ancestor.target, retract: true as const },
+          },
+        ]),
+  ];
+  return draftDeliveries.length === 0 ? {} : { draftDeliveries };
+}
+
+export async function deleteDeliveredLandingDraft(
   target: LandingDraftDeleteTarget,
   draftId: string,
+  client: VersionedHostRequester<HostRpcRegistry> | null,
 ): Promise<DraftDeleteOutcome> {
-  return (
-    sessions
-      .get(target.hostId)
-      ?.session.deleteDeliveredOnHost(draftId, target.accountId) ??
-    Promise.resolve("failed")
-  );
+  const session = sessions.get(target.hostId)?.session;
+  if (session !== undefined)
+    return session.deleteDeliveredOnHost(
+      draftId,
+      target.accountId,
+      target.retract === true,
+    );
+  if (client === null || client.getRequestContextUserId() !== target.accountId)
+    return "failed";
+  try {
+    const options = RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS;
+    const removed =
+      target.retract === true
+        ? (
+            await client.requestAsVersion(
+              "drafts.retract",
+              { draftId },
+              options,
+            )
+          ).retracted
+        : (await client.requestAsVersion("drafts.delete", { draftId }, options))
+            .deleted;
+    return removed ? "deleted" : "absent";
+  } catch (error) {
+    if (isDraftsCapabilityMissing(error)) return "unsupported";
+    return "failed";
+  }
 }
 
 useLandingSendStamps.subscribe(({ view }, previous) => {
@@ -1556,6 +1621,9 @@ export function releaseDraftMirrorSession(hostId: string): void {
   if (existing === undefined) return;
   existing.refCount -= 1;
   if (existing.refCount > 0) return;
+  const drained = existing.session.drainWrites(null).catch(() => undefined);
+  closingWrites.add(drained);
+  void drained.then(() => closingWrites.delete(drained));
   existing.session.close();
   sessions.delete(hostId);
   sessionClients.delete(hostId);
