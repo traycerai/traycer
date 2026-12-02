@@ -4,6 +4,7 @@ import { Expand } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
 import {
   EXPAND_TOGGLE_ATTRIBUTE,
@@ -16,12 +17,14 @@ import {
  * has a Close of its own then, and this button rides up with it.
  *
  * Nothing is rendered without an expansion above, so a surface shown somewhere
- * that cannot raise one has no dead control.
+ * that cannot raise one has no dead control. The mobile layout is one such
+ * place.
  */
 export function ArtifactExpandButton(): ReactNode {
   const expansion = useArtifactExpansion();
   const coarsePointer = useCoarsePointer();
-  if (expansion === null || expansion.expanded) return null;
+  const mobileViewport = useIsMobileViewport();
+  if (expansion === null || expansion.expanded || mobileViewport) return null;
   return (
     <TooltipWrapper
       label="Expand"

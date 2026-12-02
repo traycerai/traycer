@@ -9,7 +9,7 @@ import {
   useRegisteredEpicLiveAgents,
 } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
-import { useEpicAgentActivity } from "@/stores/agent-activity-store";
+import { useEpicAgentActivityWithFleetCarry } from "@/stores/agent-activity-store";
 import type { SideTabLiveAgents } from "./agent-meter";
 import { sideTabAgentCounts } from "./side-tab-live-agents";
 import { RAIL_BADGE_TONE, type RailBadgeKind } from "./rail-badge-kind";
@@ -146,7 +146,9 @@ function HoverCardState(props: {
  */
 function WarmAgentList(props: { readonly epicId: string }): ReactNode {
   const liveAgentIds = useRegisteredEpicLiveAgentIds(props.epicId);
-  const tiers = agentActivityTiers(useEpicAgentActivity(props.epicId));
+  const tiers = agentActivityTiers(
+    useEpicAgentActivityWithFleetCarry(props.epicId),
+  );
   const working = useMemo(
     () =>
       // Turns first, the meter's order.

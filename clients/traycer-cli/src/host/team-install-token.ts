@@ -22,6 +22,7 @@ import { hostTeamInstallTokenPath } from "../store/paths";
 export const MAX_INSTALL_TOKEN_LENGTH = 4096;
 
 const INSTALL_TOKEN_SHAPE = /^[A-Za-z0-9._~+/=-]+$/;
+const INSTALL_REFUSAL_FILE = "team-install-refused.json";
 
 async function acquireInstallLock(
   lockPath: string,
@@ -70,6 +71,8 @@ async function stageTeamInstallToken(
       );
       // The creation mode is filtered by the umask; this is not.
       await chmod(temporary, 0o600);
+      // A retry can carry the very same token and selector.
+      await rm(join(dirname(path), INSTALL_REFUSAL_FILE), { force: true });
       await rename(temporary, path);
     } catch (error) {
       await rm(temporary, { force: true });
@@ -269,6 +272,11 @@ const completedInstallSchema = z.strictObject({
   environmentId: z.string().min(1),
   hostId: z.uuid(),
 });
+const refusedInstallSchema = completedInstallSchema
+  .omit({ hostId: true })
+  .extend({
+    reason: z.literal("already-registered"),
+  });
 
 /**
  * Allow 60 s to redeem the token, 45 s for the supervised restart and boot
@@ -277,16 +285,16 @@ const completedInstallSchema = z.strictObject({
  */
 export const TEAM_INSTALL_RECEIPT_WAIT_MS = 60_000 + 45_000 + 15_000;
 
-/** Success is a target-bound adoption receipt, never the token file's absence. */
+/** Only the host's receipt for this exact attempt settles the wait early. */
 export async function waitForTeamTokenInstall(
   environment: Environment,
   prepared: PreparedTeamTokenInstall,
   timeoutMs: number,
+  teamSelector: string,
 ): Promise<{ readonly hostId: string; readonly environmentId: string }> {
-  const path = join(
-    dirname(hostTeamInstallTokenPath(environment)),
-    "team-install-completed.json",
-  );
+  const identityDir = dirname(hostTeamInstallTokenPath(environment));
+  const path = join(identityDir, "team-install-completed.json");
+  const refusalPath = join(identityDir, INSTALL_REFUSAL_FILE);
   const deadline = Date.now() + timeoutMs;
   const abort = new AbortController();
   const timeout = setTimeout(() => abort.abort(), Math.max(0, timeoutMs));
@@ -311,6 +319,28 @@ export async function waitForTeamTokenInstall(
         }
       } catch {
         // Neither filesystem diagnostics nor malformed file contents escape.
+      }
+      const refusal = refusedInstallSchema.safeParse(
+        await readFile(refusalPath, { encoding: "utf8", signal: abort.signal })
+          .then((raw): unknown => JSON.parse(raw))
+          .catch(() => null),
+      );
+      if (
+        !abort.signal.aborted &&
+        Date.now() < deadline &&
+        refusal.success &&
+        refusal.data.tokenHash === prepared.tokenHash &&
+        refusal.data.environmentId === prepared.environmentId
+      ) {
+        const selector = /^[A-Za-z0-9_/-]+$/.test(teamSelector)
+          ? teamSelector
+          : `'${teamSelector.replaceAll("'", process.platform === "win32" ? "''" : "'\\''")}'`;
+        throw cliError({
+          code: CLI_ERROR_CODES.AUTH_REJECTED,
+          message: `This computer is already registered. To give it to the team, run \`traycer host use ${selector}\` on this computer.`,
+          details: null,
+          exitCode: 1,
+        });
       }
       const remaining = deadline - Date.now();
       if (abort.signal.aborted || remaining <= 0) {

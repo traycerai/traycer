@@ -590,7 +590,7 @@ describe("envelope refusals", () => {
     };
     const ticketWithBadStatus = {
       ...baseEnvelope(),
-      scalars: { kind: "ticket", title: "T", assignee: "alice", status: 3 },
+      scalars: { kind: "ticket", title: "T", assignee: "alice", status: 4 },
     };
 
     for (const candidate of [

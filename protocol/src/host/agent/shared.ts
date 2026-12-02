@@ -762,6 +762,15 @@ export const createAgentRequestSchemaV32 = lazySchema(() =>
 );
 export type CreateAgentRequestV32 = z.infer<typeof createAgentRequestSchemaV32>;
 
+// The sender's own host resolves the selector and routes the create.
+export const createAgentRequestSchemaV33 = lazySchema(() =>
+  createAgentRequestSchemaV32.extend({
+    targetHost: z.string().min(1).optional(),
+    targetDefaultProfile: z.literal(true).optional(),
+  }),
+);
+export type CreateAgentRequestV33 = z.infer<typeof createAgentRequestSchemaV33>;
+
 export const agentSelectionGuideRequestSchema = lazySchema(() =>
   z.object({
     epicId: z.string(),
@@ -908,9 +917,17 @@ export const listHarnessModelsRequestSchemaV20 = lazySchema(() =>
   }),
 );
 /** `agent.listHarnessModels@2.1`: null selects the ambient login. */
-export const listHarnessModelsRequestSchema = lazySchema(() =>
+export const listHarnessModelsRequestSchemaV21 = lazySchema(() =>
   listHarnessModelsRequestSchemaV20.extend({
     profileId: z.string().nullable().optional(),
+  }),
+);
+export const listHarnessModelsRequestSchema = lazySchema(() =>
+  listHarnessModelsRequestSchemaV21.extend({
+    targetHost: z.string().min(1).optional(),
+    defaultModelFor: z
+      .object({ workingDirectory: z.string().min(1).nullable() })
+      .optional(),
   }),
 );
 export type ListHarnessModelsRequest = z.infer<
@@ -953,9 +970,14 @@ export const listHarnessModelsResponseSchemaV21 = lazySchema(() =>
     models: z.array(harnessModelSummarySchemaV21),
   }),
 );
-export const listHarnessModelsResponseSchema = lazySchema(() =>
+export const listHarnessModelsResponseSchemaV22 = lazySchema(() =>
   listHarnessModelsResponseSchemaV21.extend({
     models: z.array(harnessModelSummarySchema),
+  }),
+);
+export const listHarnessModelsResponseSchema = lazySchema(() =>
+  listHarnessModelsResponseSchemaV22.extend({
+    defaultModel: z.string().min(1).optional(),
   }),
 );
 export type ListHarnessModelsResponse = z.infer<

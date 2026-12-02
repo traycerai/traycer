@@ -643,7 +643,7 @@ export type LiveRevalidationOutcome =
  *  - `signed-out`     - the UI session was cleared; the request cannot proceed.
  *                       The credentials file is kept: only explicit user intent
  *                       destroys it, and every automatic path clears the UI
- *                       session alone - see `clearUiSession`.
+ *                       session alone.
  *  - `credential-dead`- the refresh token is terminally rejected, so the request
  *                       cannot proceed EITHER, but the session was demoted to
  *                       `unverified` rather than cleared and the local plane is
@@ -805,6 +805,10 @@ export class AuthService
     readonly request: Promise<HostListResponse | null>;
   } | null = null;
   private currentProfile: AuthProfile | null = null;
+  // The last confirmed owner survives a temporary withdrawal of the live
+  // profile. Undefined means this service has yet to confirm an owner or
+  // complete a retirement.
+  private localCacheOwnerId: string | null | undefined = undefined;
   /**
    * The signed-in account's subscription tier, as of the last session commit
    * or revalidation — the SAME value projected into the auth store beside every
@@ -1205,7 +1209,7 @@ export class AuthService
         this.currentBearer !== null ||
         useAuthStore.getState().status !== "signed-out"
       ) {
-        this.applySignedOut("retired");
+        this.applySignedOut("attempt-failed");
       }
       return;
     }
@@ -1555,7 +1559,7 @@ export class AuthService
     appLogger.warn("[auth] provisional session rejected at startup", {
       outcome: outcome.kind,
     });
-    this.clearUiSessionIfSignedIn();
+    if (this.hasProjectedSession()) this.applySignedOut("attempt-failed");
     await this.rotateStoredSession(
       stored,
       () => !this.shouldStopStartFlow(startGeneration),
@@ -1840,7 +1844,7 @@ export class AuthService
         // main-process mutation store and on corroborating evidence - a parsed
         // `UserNotFoundError` from the refresh spend - not on a status code from
         // the validate.
-        this.clearUiSessionIfSignedIn();
+        this.retireMissingStoredSession();
         this.settleSessionRecovery(outcome);
         return;
       case "lock-busy":
@@ -2135,7 +2139,7 @@ export class AuthService
       // left to hold the local plane for and it must not outlive the file.
       // Without this the offline session would persist indefinitely: this tick
       // settles the loop, so no later tick would revisit it.
-      this.clearUiSessionIfSignedIn();
+      this.retireMissingStoredSession();
       this.settleSessionRecovery("no-stored-session");
       return;
     }
@@ -2491,25 +2495,6 @@ export class AuthService
     }
     this.setLastError(null);
     this.applySignedOut("retired");
-    // Published chat bytes do not survive leaving the account.
-    //
-    // The part store is shared across every viewer on the installation, which
-    // is sound while they are signed in - a part is named by the sha256 of its
-    // own bytes, so the only way to learn an address is to resolve a head the
-    // server authorized you for. It is not sound as a residue: "leave the
-    // account" reasonably means "leave the content", and the cost of honoring
-    // that is one cold read next time.
-    //
-    // HERE and not in `applySignedOut`, which also runs for the UI-only
-    // signed-out projection a dead credential produces (the file is kept, and
-    // the same user is one refresh from being back). This is the deliberate
-    // path, and it runs only after the delete actually landed.
-    //
-    // Not awaited into the sign-out's critical path and unable to fail it: the
-    // clear swallows its own errors by contract, and a sign-out that stalled on
-    // a storage quirk would be a worse outcome than a cache that outlives it by
-    // a moment.
-    void clearChatPartCache(browserChatPartCacheStorage());
     // Drop any in-flight reconcile that raced the delete chain (a superseded
     // finalization's signIn may have re-written the file and notified before
     // delete landed; its adopt must not resurrect signed-in after we cleared).
@@ -4454,7 +4439,7 @@ export class AuthService
       case "deleted":
       case "tombstoned":
         // The shared file moved to another account or was signed out - UI-only.
-        this.clearUiSession();
+        this.applySignedOut("retired");
         return { status: "signed-out" };
       case "refresh-rejected-account":
       case "refresh-rejected-credential":
@@ -4475,7 +4460,7 @@ export class AuthService
   /**
    * The ordinary mid-session expiry: a signed-in user editing local work whose
    * refresh authn rejects with a verdict about the TOKEN. This arm used to
-   * `clearUiSession()` - it produced a real
+   * a signed-out projection - it produced a real
    * `signed-out`, redirecting the shell out from under the work and firing
    * `useAuthIdentityTransition`'s destructive arm (which PURGES account-scoped
    * persisted state; reading positions are deleted from disk). The
@@ -4527,23 +4512,13 @@ export class AuthService
     ) {
       // No live identity to hold a plane FOR. Nothing to demote, so take the
       // old behaviour rather than inventing a session.
-      this.clearUiSession();
+      this.applySignedOut("attempt-failed");
       return { status: "signed-out" };
     }
     // NOT `signed-out` (the session was demoted, not cleared) and NOT
     // `transient` (callers read that as retriable, and re-driving a dead
     // refresh is the spend this whole path avoids).
     return { status: "credential-dead" };
-  }
-
-  /**
-   * UI-only sign-out: abort the live context + project signed-out WITHOUT
-   * touching the shared credentials file (only explicit user intent destroys it,
-   * settled decision). Used by every automatic failure path; the watch
-   * re-adopts if a sibling rotation later lands.
-   */
-  private clearUiSession(): void {
-    this.applySignedOut("retired");
   }
 
   private hasProjectedSession(): boolean {
@@ -4554,11 +4529,14 @@ export class AuthService
     );
   }
 
-  // Clear the UI session only when one is actually projected — avoids a redundant
-  // signed-out emit when reconcile just confirms an already-absent session.
-  private clearUiSessionIfSignedIn(): void {
-    if (this.hasProjectedSession()) {
-      this.clearUiSession();
+  private retireMissingStoredSession(): void {
+    if (
+      this.hasProjectedSession() ||
+      typeof this.localCacheOwnerId === "string"
+    ) {
+      this.applySignedOut("retired");
+    } else {
+      this.retireLocalAuthCache(null);
     }
   }
 
@@ -4573,7 +4551,7 @@ export class AuthService
       error: describeLogError(error),
     });
     this.setLastError(AUTH_ERROR_STORE_UNAVAILABLE);
-    this.clearUiSession();
+    this.applySignedOut("attempt-failed");
     // Every store fault is transient from the session's point of view, so the
     // signed-out projection must never latch: arm the recovery loop here, at
     // the one seam every fault path passes through (the loop's own store read
@@ -4650,7 +4628,7 @@ export class AuthService
     }
 
     if (stored === null || stored.token.length === 0) {
-      this.clearUiSessionIfSignedIn();
+      this.retireMissingStoredSession();
       return;
     }
 
@@ -4783,13 +4761,8 @@ export class AuthService
     // locked rotate - never latch a dead state over a file that is one refresh
     // call away from a live session.
     //
-    // HOLDS rather than clears, and this arm used to call
-    // `clearUiSessionIfSignedIn()`. That guard fires on a non-null bearer or
-    // context, both of which an `unverified` session has - so a window working
-    // offline on T1 was signed out the moment a sibling wrote a same-user T2
-    // whose validation happened to reject: route unmounted, every destructive
-    // identity-transition consumer fired, local work gone. The rejection is a
-    // verdict about the FILE's token, and this window was not using it.
+    // The rejection concerns the file's new token. This window can still
+    // hold a different bearer and an unverified local session for that account.
     //
     // `stored` is non-null here, so an identity to hold the plane for exists by
     // construction - the same identity the network-error arm above holds on.
@@ -5894,14 +5867,9 @@ export class AuthService
    * state. Idempotent - a second call while already signed-out is a
    * no-op for the provider.
    *
-   * `cause` is what the projection cannot say on its own and what
-   * `useAuthIdentityTransition` needs: every caller but one has retired the
-   * identity (the file is gone, or another window says so), and that one -
-   * `applyInteractiveFailure` - has not touched the file. A `signed-out` that
-   * ends a held attempt is a retirement in the first case and a hold in the
-   * second, and the two arrive through the identical `unverified ->
-   * signing-in -> signed-out` sequence when an explicit `signOut()`'s delete
-   * lands after a sign-in began.
+   * Only a confirmed departure retires account caches. The failure
+   * projection is also used when a store fault or a cloud verdict withdraws
+   * the live session while the stored account may still be present.
    */
   private applySignedOut(cause: SignedOutCause): void {
     if (this.disposed) {
@@ -5910,13 +5878,7 @@ export class AuthService
     this.setDeviceProgress(null);
     this.setLinkLoginProgress(null);
     this.refreshScheduler.stop();
-    // `retired` means the identity is gone from this machine, so its picture
-    // and name go with it. `attempt-failed` leaves the account where it was.
-    if (cause === "retired" && this.currentProfile !== null) {
-      useVerifiedProfileCacheStore
-        .getState()
-        .forget(this.currentProfile.userId);
-    }
+    if (cause === "retired") this.retireLocalAuthCache(null);
     // COMMIT BEFORE EMIT (see `applySignedIn`). `signOut()` announces the
     // null context synchronously and the runtime refreshes the directory
     // inside that announcement; a bearer still readable here would be sent on
@@ -6018,6 +5980,8 @@ export class AuthService
     profile: AuthProfile | null,
   ): void {
     const outgoingUserId = this.currentProfile?.userId ?? null;
+    if (!this.disposed && profile !== null)
+      this.retireLocalAuthCache(profile.userId);
     if ((profile?.userId ?? null) !== outgoingUserId) {
       if (
         !this.disposed &&
@@ -6031,6 +5995,18 @@ export class AuthService
     }
     this.currentBearer = bearer;
     this.currentProfile = profile;
+  }
+
+  private retireLocalAuthCache(currentUserId: string | null): void {
+    const previousUserId = this.localCacheOwnerId;
+    if (previousUserId === currentUserId) return;
+    this.localCacheOwnerId = currentUserId;
+    if (typeof previousUserId === "string")
+      useVerifiedProfileCacheStore.getState().forget(previousUserId);
+    // Published parts are content-addressed in shared storage. Retiring their
+    // account drops the storage and the renderer's handle together.
+    if (typeof previousUserId === "string" || currentUserId === null)
+      void clearChatPartCache(browserChatPartCacheStorage());
   }
 
   /**
@@ -6337,7 +6313,7 @@ export class AuthService
    * `refresh-rejected-credential`):
    * authn has said this refresh token is dead, which is a fact about the token
    * and not about the person or their disk. Before this existed that arm called
-   * `clearUiSession()`, producing a real `signed-out` - which redirected the
+   * a signed-out projection, producing a real `signed-out` - which redirected the
    * shell out from under someone editing local work AND made
    * `useAuthIdentityTransition` run its destructive arm, purging account-scoped
    * persisted state (reading positions are deleted from disk outright). That
@@ -6400,13 +6376,8 @@ export class AuthService
     // a local plane to hold it open FOR; a shell without one lands in an app
     // with neither plane, which is worse than the auth surface.
     //
-    // `attempt-failed`, deliberately NOT the `retired` that `clearUiSession`
-    // projects: `retired` means the identity is gone and PURGES account-scoped
-    // state (reading positions are deleted from disk). Nothing about a refused
-    // refresh token says the account is gone, and the person may sign straight
-    // back in. This keeps the ruling - a server verdict must not
-    // destroy local state - on the shell where the rest of that fix (holding
-    // the plane) has nothing to act on.
+    // A refused refresh can withdraw the live session while the stored
+    // account still owns its caches and any pending route restore.
     const projected = this.shellServesLocalPlane()
       ? this.projectUnverifiedSession(session)
       : this.projectSignedOutOnVerdictLossWithoutLocalPlane();

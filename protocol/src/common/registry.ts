@@ -16,6 +16,7 @@ import {
   markdownArtifactKindSchema,
   permissionRoleSchema,
   ticketStatusSchema,
+  ticketStatusSchemaPreCancelled,
 } from "@traycer/protocol/common/_internal/schemas";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
@@ -102,7 +103,38 @@ export const permissionRoleRecordV100 = defineRecordContract({
 export const ticketStatusRecordV100 = defineRecordContract({
   name: "ticket-status",
   schemaVersion: { major: 1, minor: 0 } as const,
+  schema: ticketStatusSchemaPreCancelled,
+});
+
+// Frozen copy for every released line. New lines read the latest record.
+export const TicketStatusSchemaPreCancelled = ticketStatusRecordV100.schema;
+
+export const ticketStatusRecordV200 = defineRecordContract({
+  name: "ticket-status",
+  schemaVersion: { major: 2, minor: 0 } as const,
   schema: ticketStatusSchema,
+});
+
+const ticketStatusUpgradeV100ToV200 = defineRecordUpgradePath<
+  typeof ticketStatusRecordV100,
+  typeof ticketStatusRecordV200
+>({
+  from: ticketStatusRecordV100.schemaVersion,
+  to: ticketStatusRecordV200.schemaVersion,
+  upgradeRecord: (record) => record,
+});
+
+// A 1.0 reader has one closed status, so cancelled reads as complete there.
+const ticketStatusDowngradeV200ToV100 = defineRecordDowngradePath<
+  typeof ticketStatusRecordV200,
+  typeof ticketStatusRecordV100
+>({
+  from: ticketStatusRecordV200.schemaVersion,
+  to: ticketStatusRecordV100.schemaVersion,
+  downgradeRecord: (record) => ({
+    ok: true as const,
+    value: record === 3 ? 2 : record,
+  }),
 });
 
 export const epicArtifactKindRecordV100 = defineRecordContract({
@@ -261,6 +293,16 @@ export const commonRecordRegistry = defineVersionedRecordRegistry({
         },
       },
       downgradePathsFromLatest: {},
+    },
+    2: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: ticketStatusRecordV200,
+          upgradeFromPreviousVersion: ticketStatusUpgradeV100ToV200,
+        },
+      },
+      downgradePathsFromLatest: { 1: ticketStatusDowngradeV200ToV100 },
     },
   },
   "epic-artifact-kind": {

@@ -17,6 +17,7 @@ import {
 } from "@traycer/protocol/persistence/draft/version";
 import {
   epicSchema,
+  epicSchemaPreCancelled,
   epicSchemaPreHtml,
   epicSchemaPreReasonix,
 } from "@traycer/protocol/persistence/_internal/epic-schemas";
@@ -102,7 +103,7 @@ const epicDowngradeV300ToV200 = defineRecordDowngradePath<
 export const epicRecordV400 = defineRecordContract({
   name: "epic",
   schemaVersion: { major: 4, minor: 0 } as const,
-  schema: epicSchema,
+  schema: epicSchemaPreCancelled,
 });
 
 const epicUpgradeV300ToV400 = defineRecordUpgradePath<
@@ -150,6 +151,81 @@ const epicDowngradeV400ToV200 = defineRecordDowngradePath<
         code: "DOWNGRADE_UNSUPPORTED" as const,
         message:
           "Epic contains artifact kinds or harness state the 2.0 record contract cannot represent",
+      },
+    };
+  },
+});
+
+export const epicRecordV500 = defineRecordContract({
+  name: "epic",
+  schemaVersion: { major: 5, minor: 0 } as const,
+  schema: epicSchema,
+});
+
+const epicUpgradeV400ToV500 = defineRecordUpgradePath<
+  typeof epicRecordV400,
+  typeof epicRecordV500
+>({
+  from: epicRecordV400.schemaVersion,
+  to: epicRecordV500.schemaVersion,
+  upgradeRecord: (record) => epicRecordV500.schema.parse(record),
+});
+
+const epicDowngradeV500ToV400 = defineRecordDowngradePath<
+  typeof epicRecordV500,
+  typeof epicRecordV400
+>({
+  from: epicRecordV500.schemaVersion,
+  to: epicRecordV400.schemaVersion,
+  downgradeRecord: (record) => {
+    const parsed = epicRecordV400.schema.safeParse(record);
+    if (parsed.success) return { ok: true as const, value: parsed.data };
+    return {
+      ok: false as const,
+      error: {
+        code: "DOWNGRADE_UNSUPPORTED" as const,
+        message:
+          "Epic contains a ticket status the 4.0 record contract cannot represent",
+      },
+    };
+  },
+});
+
+const epicDowngradeV500ToV300 = defineRecordDowngradePath<
+  typeof epicRecordV500,
+  typeof epicRecordV300
+>({
+  from: epicRecordV500.schemaVersion,
+  to: epicRecordV300.schemaVersion,
+  downgradeRecord: (record) => {
+    const parsed = epicRecordV300.schema.safeParse(record);
+    if (parsed.success) return { ok: true as const, value: parsed.data };
+    return {
+      ok: false as const,
+      error: {
+        code: "DOWNGRADE_UNSUPPORTED" as const,
+        message:
+          "Epic contains artifact kinds or a ticket status the 3.0 record contract cannot represent",
+      },
+    };
+  },
+});
+
+const epicDowngradeV500ToV200 = defineRecordDowngradePath<
+  typeof epicRecordV500,
+  typeof epicRecordV200
+>({
+  from: epicRecordV500.schemaVersion,
+  to: epicRecordV200.schemaVersion,
+  downgradeRecord: (record) => {
+    const parsed = epicRecordV200.schema.safeParse(record);
+    if (parsed.success) return { ok: true as const, value: parsed.data };
+    return {
+      ok: false as const,
+      error: {
+        code: "DOWNGRADE_UNSUPPORTED" as const,
+        message:
+          "Epic contains artifact kinds, a ticket status or harness state the 2.0 record contract cannot represent",
       },
     };
   },
@@ -210,6 +286,20 @@ export const persistenceRecordRegistry = defineVersionedRecordRegistry({
       downgradePathsFromLatest: {
         3: epicDowngradeV400ToV300,
         2: epicDowngradeV400ToV200,
+      },
+    },
+    5: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicRecordV500,
+          upgradeFromPreviousVersion: epicUpgradeV400ToV500,
+        },
+      },
+      downgradePathsFromLatest: {
+        4: epicDowngradeV500ToV400,
+        3: epicDowngradeV500ToV300,
+        2: epicDowngradeV500ToV200,
       },
     },
   },

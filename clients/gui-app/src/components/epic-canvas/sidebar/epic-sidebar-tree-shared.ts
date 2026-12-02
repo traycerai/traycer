@@ -5,6 +5,7 @@
 
 import type { CSSProperties } from "react";
 import type { TargetAndTransition, Transition } from "motion/react";
+import type { TicketStatus } from "@traycer/protocol/common/registry";
 import type { EpicNodeKind } from "@/lib/artifacts/node-display";
 import { useReducedMotion } from "@/lib/animation/status-animation-clock";
 import { cn } from "@/lib/utils";
@@ -129,17 +130,24 @@ export function rowAddControlRevealClass(addChildIsPending: boolean): string {
   return "opacity-0 transition-opacity disabled:opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100 aria-expanded:opacity-100 disabled:group-hover/tree-item:opacity-50";
 }
 
-export const STATUS_DOT_CLASSES: Record<number, string> = {
+const TICKET_STATUS_DOT_CLASSES: Record<TicketStatus, string> = {
   0: "bg-muted-foreground",
   1: "bg-warning",
   2: "bg-success",
+  3: "bg-muted-foreground/40",
 };
 
-export const STATUS_LABELS: Record<number, string> = {
+const TICKET_STATUS_LABELS: Record<TicketStatus, string> = {
   0: "Todo",
   1: "In Progress",
   2: "Done",
+  3: "Cancelled",
 };
+
+// Read by the stored number: a later release may hold one that is not here.
+export const STATUS_DOT_CLASSES: Record<number, string> =
+  TICKET_STATUS_DOT_CLASSES;
+export const STATUS_LABELS: Record<number, string> = TICKET_STATUS_LABELS;
 
 export function computeArtifactNodeStatusDot(
   artifactType: EpicNodeKind,
