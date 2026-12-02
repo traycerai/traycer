@@ -524,6 +524,16 @@ describe("BrowserViewEntryFactory userActivated", () => {
     expect(h.reports).toEqual([false, false]);
   });
 
+  it("marks only the first of two navigations one press is followed by", () => {
+    const h = activationHarness({ on: false });
+    h.press(LOCAL);
+    h.navigate("https://example.test/first");
+    h.clock.now += 200;
+    h.navigate("https://example.test/second");
+
+    expect(h.reports).toEqual([true, false]);
+  });
+
   it("marks one commit for each activated start, and no later report", () => {
     const h = activationHarness({ on: false });
     h.press(LOCAL);

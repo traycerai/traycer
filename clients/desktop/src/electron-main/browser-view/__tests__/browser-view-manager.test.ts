@@ -3358,8 +3358,41 @@ describe("BrowserViewManager native tab lifecycle", () => {
     },
   );
 
-  describe("a host-relayed command after the person's press", () => {
-    async function pressThenRelay(command: BrowserCdpCommand | null) {
+  it("reports a tileChrome navigate unmarked while remote debugging is on", async () => {
+    const harness = createHarnessWithOptions({ isRemoteDebuggingOn: true });
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+
+    await harness.manager.controlElectronTab("window-1", {
+      ...capability,
+      action: { kind: "navigate", url: "https://example.com/next" },
+      origin: "tileChrome",
+    });
+    view.emit(
+      "did-start-navigation",
+      {},
+      "https://example.com/next",
+      false,
+      true,
+      1,
+      2,
+    );
+    view.emit("did-navigate", {}, "https://example.com/next", 200, "OK");
+
+    expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
+      url: "https://example.com/next",
+      userActivated: false,
+    });
+  });
+
+  describe("a command from anywhere but the person after their press", () => {
+    async function pressThenRelay(
+      command: BrowserCdpCommand | "appNavigate" | null,
+    ) {
       const harness = createHarness();
       const { capability, view } = await attachNativeTab(
         harness,
@@ -3378,7 +3411,13 @@ describe("BrowserViewManager native tab lifecycle", () => {
         { preventDefault: () => undefined },
         { type: "mouseDown", x: 1, y: 2, button: "left" },
       );
-      if (command !== null) {
+      if (command === "appNavigate") {
+        await harness.manager.controlElectronTab("window-1", {
+          ...capability,
+          action: { kind: "navigate", url: "https://example.com/next" },
+          origin: "app",
+        });
+      } else if (command !== null) {
         await harness.manager.dispatchElectronTabCdp({
           refusal: noRefusal,
           ...capability,
@@ -3411,6 +3450,10 @@ describe("BrowserViewManager native tab lifecycle", () => {
       await expect(
         pressThenRelay({ kind: "cdpNavigate", url: "https://example.com/x" }),
       ).resolves.toBe(false);
+    });
+
+    it("leaves the commit unmarked after an app-origin navigate", async () => {
+      await expect(pressThenRelay("appNavigate")).resolves.toBe(false);
     });
 
     it("keeps the mark across a command that only reads", async () => {
