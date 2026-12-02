@@ -61,13 +61,17 @@ import {
 } from "../negotiated-manifest-registry";
 import { createAuthAwareMessenger } from "../auth-aware-messenger";
 import { createRetryingMessenger } from "../retrying-messenger";
-import type {
-  ClientFrame,
-  ClientOpenFrame,
-  ClientRequestFrame,
-  ClientFatalErrorFrame,
-  HostFrame,
-  HostOpenAckFrame,
+import { localShutdownRefusalSource } from "../local-shutdown-refusal";
+import {
+  UNARY_CAPABILITY_PERSISTENT_SESSION,
+  UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
+  type ClientFrame,
+  type ClientOpenFrame,
+  type ClientRequestFrame,
+  type ClientFatalErrorFrame,
+  type HostFrame,
+  type HostResponseFrame,
+  type HostOpenAckFrame,
 } from "@traycer/protocol/framework/ws-protocol";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
@@ -5307,6 +5311,587 @@ describe("WsRpcClient update-restart refusal provenance", () => {
     expect(wasUpdateRestartRefusedBeforeEntry(failure)).toBe(false);
     expect(previous.sent.map(({ kind }) => kind)).toEqual(["open"]);
     expect(successor.sent).toEqual([]);
+  });
+});
+
+function correlatedResponse(
+  request: ClientRequestFrame,
+  result: unknown | null,
+  error: HostResponseFrame["error"],
+): HostResponseFrame {
+  return {
+    kind: "response",
+    requestId: request.requestId,
+    method: request.method,
+    schemaVersion: request.schemaVersion,
+    result,
+    error,
+  };
+}
+
+async function openEchoRequest(
+  recorded: RecordedSocket,
+  ackCapabilities: readonly string[],
+): Promise<{
+  readonly open: ClientOpenFrame;
+  readonly request: ClientRequestFrame;
+}> {
+  const openSent = recorded.socket.nextSend();
+  recorded.socket.fireOpen();
+  await openSent;
+  const open = expectOpenFrame(recorded.sent[0]);
+  const requestSent = recorded.socket.nextSend();
+  recorded.socket.fireMessage(
+    openAckWithOptionalHostEchoAndCapabilities(
+      { major: 1, minor: 0 },
+      ackCapabilities,
+    ),
+  );
+  await requestSent;
+  const request = expectRequestFrame(recorded.sent[1]);
+  return { open, request };
+}
+
+describe("WsRpcClient local shutdown response refusals", () => {
+  it.each([
+    { label: "persistent", persistent: true },
+    { label: "one-shot", persistent: false },
+  ])(
+    "offers shutdown refusal on a $label OPEN and classifies its response",
+    async (mode) => {
+      const { factory, sockets, nextSocket } = makeFactory();
+      let requestNumber = 0;
+      const client = new WsRpcClient<typeof testRegistry>({
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        registry: testRegistry,
+        requestId: () => `req-shutdown-${(requestNumber += 1)}`,
+        webSocketFactory: factory,
+        dialTimeoutMs: 1_000,
+        frameTimeoutMs: 1_000,
+        hostAttestationWindowMs: 0,
+        evidence: NO_TRANSPORT_EVIDENCE,
+      });
+      const authority = authorityForToken("token-abc");
+
+      let refusalSocket: RecordedSocket;
+      let refusalRequest: ClientRequestFrame;
+      let refusalOpen: ClientOpenFrame;
+      if (mode.persistent) {
+        const socketReady = nextSocket();
+        const result = client
+          .request(
+            "host.echo",
+            { message: "hi" },
+            {
+              idempotencyKey: null,
+              authority,
+              replayMustBeKeyed: false,
+              requiredHostMethodVersion: null,
+            },
+          )
+          .then(
+            () => null,
+            (error: unknown) => error,
+          );
+        await socketReady;
+        refusalSocket = sockets[0];
+        if (refusalSocket === undefined) throw new Error("expected the socket");
+        const opened = await openEchoRequest(refusalSocket, [
+          UNARY_CAPABILITY_PERSISTENT_SESSION,
+        ]);
+        refusalOpen = opened.open;
+        refusalRequest = opened.request;
+        refusalSocket.socket.fireMessage(
+          correlatedResponse(refusalRequest, null, {
+            code: "HOST_RESTARTING",
+            message: "Host is restarting for an update",
+            retryable: true,
+            restartIntent: {
+              tombstoneId: "persistent-update-stop",
+              expiresAt: null,
+              cause: "update",
+            },
+          }),
+        );
+        const error = await result;
+        expect(error).toBeInstanceOf(RetryableTransportError);
+        expect(localShutdownRefusalSource(error)).toBe("response");
+        expect(wasUpdateRestartRefusedBeforeEntry(error)).toBe(true);
+        expect(mayHaveReachedHost(error)).toBe(false);
+      } else {
+        const firstReady = nextSocket();
+        const first = client.request(
+          "host.echo",
+          { message: "prime the legacy peer" },
+          {
+            idempotencyKey: null,
+            authority,
+            replayMustBeKeyed: false,
+            requiredHostMethodVersion: null,
+          },
+        );
+        await firstReady;
+        const firstSocket = sockets[0];
+        if (firstSocket === undefined)
+          throw new Error("expected the first socket");
+        const firstOpen = await openEchoRequest(firstSocket, []);
+        expect(firstOpen.open.capabilities).toContain(
+          UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
+        );
+        firstSocket.socket.fireMessage(
+          correlatedResponse(
+            firstOpen.request,
+            { echoed: "PRIME THE LEGACY PEER" },
+            null,
+          ),
+        );
+        await expect(first).resolves.toEqual({
+          echoed: "PRIME THE LEGACY PEER",
+        });
+
+        const secondReady = nextSocket();
+        const result = client
+          .request(
+            "host.echo",
+            { message: "hi" },
+            {
+              idempotencyKey: null,
+              authority,
+              replayMustBeKeyed: false,
+              requiredHostMethodVersion: null,
+            },
+          )
+          .then(
+            () => null,
+            (error: unknown) => error,
+          );
+        await secondReady;
+        refusalSocket = sockets[1];
+        if (refusalSocket === undefined)
+          throw new Error("expected the one-shot socket");
+        const opened = await openEchoRequest(refusalSocket, []);
+        refusalOpen = opened.open;
+        refusalRequest = opened.request;
+        refusalSocket.socket.fireMessage(
+          correlatedResponse(refusalRequest, null, {
+            code: "HOST_RESTARTING",
+            message: "Host is restarting for an update",
+            retryable: true,
+            restartIntent: {
+              tombstoneId: "one-shot-update-stop",
+              expiresAt: null,
+              cause: "update",
+            },
+          }),
+        );
+        const error = await result;
+        expect(error).toBeInstanceOf(RetryableTransportError);
+        expect(localShutdownRefusalSource(error)).toBe("response");
+        expect(wasUpdateRestartRefusedBeforeEntry(error)).toBe(true);
+        expect(mayHaveReachedHost(error)).toBe(false);
+      }
+
+      expect(refusalOpen.capabilities).toContain(
+        UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
+      );
+      expect(refusalOpen.capabilities).toContain(
+        mode.persistent
+          ? UNARY_CAPABILITY_PERSISTENT_SESSION
+          : UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
+      );
+      if (!mode.persistent) {
+        expect(refusalOpen.capabilities).not.toContain(
+          UNARY_CAPABILITY_PERSISTENT_SESSION,
+        );
+      }
+      expect(refusalSocket.sent.map(({ kind }) => kind)).toEqual([
+        "open",
+        "request",
+      ]);
+      expect(refusalRequest.method).toBe("host.echo");
+    },
+  );
+
+  it.each([
+    {
+      label: "response arrives while A is current",
+      replaceBeforeResponse: false,
+      hasReceipt: true,
+    },
+    {
+      label: "B is published before A's response arrives",
+      replaceBeforeResponse: true,
+      hasReceipt: false,
+    },
+  ])(
+    "keeps the refusal scoped to the process that answered: $label",
+    async (order) => {
+      const { factory, sockets, nextSocket } = makeFactory();
+      let requestNumber = 0;
+      const authority = authorityForToken("token-abc");
+      const hostId = authority.endpoint.hostId;
+      const releasedHosts = createReleasedHostMemory();
+      releasedHosts.observeInstance(hostId, "process-a");
+      const client = new WsRpcClient<typeof testRegistry>({
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        registry: testRegistry,
+        requestId: () => `req-host-order-${(requestNumber += 1)}`,
+        webSocketFactory: factory,
+        dialTimeoutMs: 1_000,
+        frameTimeoutMs: 1_000,
+        hostAttestationWindowMs: 0,
+        evidence: NO_TRANSPORT_EVIDENCE,
+        releasedHosts,
+      });
+
+      const firstDial = nextSocket();
+      const firstAttempt = client
+        .request(
+          "host.echo",
+          { message: "the update pick" },
+          {
+            idempotencyKey: null,
+            authority,
+            replayMustBeKeyed: false,
+            requiredHostMethodVersion: null,
+          },
+        )
+        .then(
+          () => null,
+          (error: unknown) => error,
+        );
+      await firstDial;
+      const predecessor = sockets[0];
+      if (predecessor === undefined)
+        throw new Error("expected process A's socket");
+      const opened = await openEchoRequest(predecessor, [
+        UNARY_CAPABILITY_PERSISTENT_SESSION,
+      ]);
+      const refusal = correlatedResponse(opened.request, null, {
+        code: "HOST_RESTARTING",
+        message: "Host is restarting for an update",
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "process-order-update",
+          expiresAt: null,
+          cause: "update",
+        },
+      });
+
+      if (order.replaceBeforeResponse) {
+        releasedHosts.observeInstance(hostId, "process-b");
+      }
+      predecessor.socket.fireMessage(refusal);
+      if (!order.replaceBeforeResponse) {
+        releasedHosts.observeInstance(hostId, "process-b");
+      }
+
+      const firstOutcome = await firstAttempt;
+      if (order.hasReceipt) {
+        expect(firstOutcome).toBeInstanceOf(RetryableTransportError);
+        expect(localShutdownRefusalSource(firstOutcome)).toBe("response");
+        expect(wasUpdateRestartRefusedBeforeEntry(firstOutcome)).toBe(true);
+        expect(mayHaveReachedHost(firstOutcome)).toBe(false);
+      } else {
+        expect(firstOutcome).toBeInstanceOf(HostTransportFailureError);
+        expect(localShutdownRefusalSource(firstOutcome)).toBeNull();
+        expect(wasUpdateRestartRefusedBeforeEntry(firstOutcome)).toBe(false);
+        expect(mayHaveReachedHost(firstOutcome)).toBe(true);
+      }
+      expect(sockets).toHaveLength(1);
+      expect(predecessor.sent.map(({ kind }) => kind)).toEqual([
+        "open",
+        "request",
+      ]);
+
+      const successorDial = nextSocket();
+      const successorStatus = client.request(
+        "host.status",
+        {},
+        {
+          idempotencyKey: null,
+          authority,
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      );
+      await successorDial;
+      const successor = sockets[1];
+      if (successor === undefined)
+        throw new Error("expected process B's socket");
+      const successorOpenSent = successor.socket.nextSend();
+      successor.socket.fireOpen();
+      await successorOpenSent;
+      const successorRequestSent = successor.socket.nextSend();
+      successor.socket.fireMessage(
+        openAckWithOptionalHostEchoAndCapabilities({ major: 1, minor: 0 }, [
+          UNARY_CAPABILITY_PERSISTENT_SESSION,
+        ]),
+      );
+      await successorRequestSent;
+      const status = expectRequestFrame(successor.sent[1]);
+      expect(status.method).toBe("host.status");
+      successor.socket.fireMessage({
+        kind: "response",
+        requestId: status.requestId,
+        method: status.method,
+        schemaVersion: status.schemaVersion,
+        result: { ready: true },
+        error: null,
+      });
+      await expect(successorStatus).resolves.toEqual({ ready: true });
+      expect(successor.sent.map(({ kind }) => kind)).toEqual([
+        "open",
+        "request",
+      ]);
+      expect(
+        successor.sent.filter((frame) => frame.kind === "request"),
+      ).toHaveLength(1);
+    },
+  );
+
+  it("ignores an update response for another request and refuses a mismatched method as an ordinary written failure", async () => {
+    const { factory, sockets, nextSocket } = makeFactory();
+    const client = new WsRpcClient<typeof testRegistry>({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: testRegistry,
+      requestId: () => "req-correlated-shutdown-response",
+      webSocketFactory: factory,
+      dialTimeoutMs: 1_000,
+      frameTimeoutMs: 1_000,
+      hostAttestationWindowMs: 0,
+      evidence: NO_TRANSPORT_EVIDENCE,
+    });
+    const authority = authorityForToken("token-abc");
+    const dialed = nextSocket();
+    const outcome = client
+      .request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: null,
+          authority,
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      )
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    await dialed;
+    const recorded = sockets[0];
+    if (recorded === undefined) throw new Error("expected the socket");
+    const opened = await openEchoRequest(recorded, [
+      UNARY_CAPABILITY_PERSISTENT_SESSION,
+    ]);
+    recorded.socket.fireMessage({
+      ...correlatedResponse(opened.request, null, {
+        code: "HOST_RESTARTING",
+        message: "Host is restarting for an update",
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "wrong-request-update",
+          expiresAt: null,
+          cause: "update",
+        },
+      }),
+      requestId: "different-request",
+    });
+    recorded.socket.fireMessage({
+      ...correlatedResponse(opened.request, null, {
+        code: "HOST_RESTARTING",
+        message: "Host is restarting for an update",
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "wrong-method-update",
+          expiresAt: null,
+          cause: "update",
+        },
+      }),
+      method: "host.status",
+    });
+    const error = await outcome;
+    expect(error).toBeInstanceOf(HostRpcError);
+    expect(error).not.toBeInstanceOf(RetryableTransportError);
+    expect(localShutdownRefusalSource(error)).toBeNull();
+    expect(wasUpdateRestartRefusedBeforeEntry(error)).toBe(false);
+    expect(mayHaveReachedHost(error)).toBe(true);
+  });
+
+  it.each([
+    {
+      label: "restart without an update cause",
+      error: {
+        code: "HOST_RESTARTING",
+        message: "Host is restarting",
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "plain-restart-response",
+          expiresAt: null,
+        },
+      },
+      source: "response",
+      marked: false,
+    },
+    {
+      label: "shutdown even with an update cause",
+      error: {
+        code: "HOST_SHUTTING_DOWN",
+        message: "Host is shutting down",
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "shutdown-with-update-cause",
+          expiresAt: null,
+          cause: "update",
+        },
+      },
+      source: "response",
+      marked: false,
+    },
+    {
+      label: "a credential door refusal carrying update intent",
+      error: {
+        code: "HOST_RESTARTING",
+        message: "Host is restarting for an update",
+        retryable: true,
+        doorReason: "token_expired",
+        restartIntent: {
+          tombstoneId: "credential-with-update-cause",
+          expiresAt: null,
+          cause: "update",
+        },
+      },
+      source: null,
+      marked: false,
+    },
+    {
+      label: "a non-retryable restart response carrying update intent",
+      error: {
+        code: "HOST_RESTARTING",
+        message: "Host is restarting for an update",
+        retryable: false,
+        restartIntent: {
+          tombstoneId: "non-retryable-update",
+          expiresAt: null,
+          cause: "update",
+        },
+      },
+      source: null,
+      marked: false,
+    },
+    {
+      label: "a restart error paired with a non-null result",
+      result: { echoed: "not a refusal" },
+      error: {
+        code: "HOST_RESTARTING",
+        message: "Host is restarting for an update",
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "update-with-result",
+          expiresAt: null,
+          cause: "update",
+        },
+      },
+      source: null,
+      marked: false,
+    },
+  ] as const)("does not over-classify $label", async (row) => {
+    const { factory, sockets, nextSocket } = makeFactory();
+    const client = new WsRpcClient<typeof testRegistry>({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: testRegistry,
+      requestId: () => "req-shutdown-control",
+      webSocketFactory: factory,
+      dialTimeoutMs: 1_000,
+      frameTimeoutMs: 1_000,
+      hostAttestationWindowMs: 0,
+      evidence: NO_TRANSPORT_EVIDENCE,
+    });
+    const authority = authorityForToken("token-abc");
+    const dialed = nextSocket();
+    const outcome = client
+      .request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: null,
+          authority,
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      )
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    await dialed;
+    const recorded = sockets[0];
+    if (recorded === undefined) throw new Error("expected the socket");
+    const opened = await openEchoRequest(recorded, [
+      UNARY_CAPABILITY_PERSISTENT_SESSION,
+    ]);
+    recorded.socket.fireMessage(
+      correlatedResponse(opened.request, row.result ?? null, row.error),
+    );
+    const error = await outcome;
+
+    expect(error).toBeInstanceOf(HostRpcError);
+    expect(error instanceof RetryableTransportError).toBe(row.error.retryable);
+    expect(localShutdownRefusalSource(error)).toBe(row.source);
+    expect(wasUpdateRestartRefusedBeforeEntry(error)).toBe(row.marked);
+    expect(mayHaveReachedHost(error)).toBe(false);
+  });
+
+  it("ignores a correlated update refusal with the wrong request id", async () => {
+    const { factory, sockets, nextSocket } = makeFactory();
+    const client = new WsRpcClient<typeof testRegistry>({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: testRegistry,
+      requestId: () => "req-wrong-id-is-ignored",
+      webSocketFactory: factory,
+      dialTimeoutMs: 1_000,
+      frameTimeoutMs: 1_000,
+      hostAttestationWindowMs: 0,
+      evidence: NO_TRANSPORT_EVIDENCE,
+    });
+    const authority = authorityForToken("token-abc");
+    const dialed = nextSocket();
+    const pending = client.request(
+      "host.echo",
+      { message: "hi" },
+      {
+        idempotencyKey: null,
+        authority,
+        replayMustBeKeyed: false,
+        requiredHostMethodVersion: null,
+      },
+    );
+    await dialed;
+    const recorded = sockets[0];
+    if (recorded === undefined) throw new Error("expected the socket");
+    const opened = await openEchoRequest(recorded, [
+      UNARY_CAPABILITY_PERSISTENT_SESSION,
+    ]);
+    recorded.socket.fireMessage({
+      ...correlatedResponse(opened.request, null, {
+        code: "HOST_RESTARTING",
+        message: "Host is restarting for an update",
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "not-the-pending-request",
+          expiresAt: null,
+          cause: "update",
+        },
+      }),
+      requestId: "another-request",
+    });
+    recorded.socket.fireMessage(
+      correlatedResponse(opened.request, { echoed: "HI" }, null),
+    );
+
+    await expect(pending).resolves.toEqual({ echoed: "HI" });
+    expect(recorded.sent.map(({ kind }) => kind)).toEqual(["open", "request"]);
   });
 });
 

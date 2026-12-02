@@ -118,9 +118,11 @@ describe("the task's sandbox placement", () => {
       configuration: { kind: "personal" },
       verb: "resume",
     };
-    const { rerender } = renderHook<void, { host: HostScopeOption | null }>(
-      ({ host }) => useStageTaskSandboxDefault(SURFACE, host),
-      { initialProps: { host: STOPPED } },
+    const initialProps: { host: HostScopeOption | null } = { host: STOPPED };
+    const { rerender } = renderHook(
+      ({ host }: { host: HostScopeOption | null }) =>
+        useStageTaskSandboxDefault(SURFACE, host),
+      { initialProps },
     );
     act(() => useStagedSandboxStore.getState().stage(SURFACE, explicit));
     rerender({ host: null });
