@@ -18,6 +18,8 @@ import { TeamOwnedLine } from "@/components/settings/host-scope/team-owned-line"
 import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { HostMinimumVersionGate } from "@/components/settings/host-scope/host-scope-gate";
 import {
+  PERMISSIONS_HELD_KINDS,
+  personalPageHeldKinds,
   personalPageItemKinds,
   UPDATE_HOST_TEXT,
   type PersonalHostState,
@@ -305,6 +307,12 @@ function HostPageContents(props: {
     props.section !== "members"
   )
     return props.children;
+  if (kinds === null && props.section === "permissions")
+    return (
+      <PermissionsHeldFrame section={props.section}>
+        {props.children}
+      </PermissionsHeldFrame>
+    );
   if (kinds === null)
     return (
       <PersonalPageContext.Provider
@@ -327,6 +335,36 @@ function HostPageContents(props: {
     <PersonalPageFrameForKinds section={props.section} kinds={kinds}>
       {props.children}
     </PersonalPageFrameForKinds>
+  );
+}
+
+/**
+ * Permissions through the window's host: it edits no item kind of the page
+ * frame's, so nothing is read-only here, but its Browser tab's holds are
+ * listed as any page's.
+ */
+function PermissionsHeldFrame(props: {
+  readonly section: SettingsSectionId;
+  readonly children: ReactNode;
+}): ReactNode {
+  const pick = useEnvironmentPick();
+  const environment = useWindowHostEnvironmentState(PERMISSIONS_HELD_KINDS);
+  return (
+    <PersonalPageContext.Provider
+      value={{
+        section: props.section,
+        pick,
+        state: { kind: "unknown" },
+        hostName: environment.hostName,
+        hostId: environment.hostId,
+        client: environment.client,
+        localOverrides: NO_OVERRIDES,
+        notices: NO_NOTICES,
+        review: environment.review,
+      }}
+    >
+      {props.children}
+    </PersonalPageContext.Provider>
   );
 }
 
@@ -360,10 +398,11 @@ function TeamPageFrame(props: {
   const scope = useTeamViewingHost();
   const source = useConfigurationSource();
   const environmentId = source.kind === "pool" ? source.environmentId : null;
-  const kinds = personalPageItemKinds(props.section);
-  const reviewsTeam = source.kind === "pool" && source.configuration === "team";
+  const kinds = personalPageHeldKinds(props.section);
+  // Personal's holds as a team's: a page read from the cloud shows every hold
+  // of its configuration, whichever computer proposed it.
   const review = useTeamEnvironmentReviewRead(
-    reviewsTeam ? environmentId : null,
+    environmentId,
     props.section === "secrets" ||
       (kinds !== null && props.section !== "skills"),
   );

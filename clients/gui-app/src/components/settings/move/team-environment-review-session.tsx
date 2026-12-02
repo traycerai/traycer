@@ -52,14 +52,16 @@ interface RefusedRevision {
 
 const NO_ENTRIES: readonly TeamReviewEntry[] = [];
 
-/** Only a settled directory read can authorize this organization target. */
+/**
+ * Only a settled directory read can authorize the target: a team's Admin or
+ * Editor, or Personal's owner.
+ */
 function mayEditReview(
   directory: UseQueryResult<EnvironmentListResponseV11, HostRpcError>,
   environmentId: string,
 ): boolean {
   const environment = environmentReadData(directory)?.environments.find(
-    (row) =>
-      row.environmentId === environmentId && row.ownerKind === "organization",
+    (row) => row.environmentId === environmentId,
   );
   return (
     directory.isFetchedAfterMount &&

@@ -42,8 +42,10 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 export function PersonalPageNotices(): ReactNode {
   const value = useContext(PersonalPageContext);
   const source = useConfigurationSource();
-  const team = source.kind === "pool" && source.configuration === "team";
-  if (value === null || (value.client === null && !team)) return null;
+  // A page read from the cloud, Personal's or a team's, needs no host for its
+  // rows: its Review goes to the configuration's own review.
+  const readsCloud = source.kind === "pool";
+  if (value === null || (value.client === null && !readsCloud)) return null;
   if (value.notices.length === 0 && value.review.length === 0) return null;
   const { client } = value;
   return (
@@ -239,9 +241,10 @@ function useCurrentValue(
 }
 
 /**
- * A "needs you" row: a hold. Its `Review` opens the retrospective sheet for
- * the host this page reads, where its Approve and Discard are; with no host
- * to read, Secrets.
+ * A "needs you" row: a hold. On a page read from the cloud, Personal's or a
+ * team's, its `Review` opens the configuration's own review; else the
+ * retrospective sheet for the host this page reads, where its Approve and
+ * Discard are, and with no host to read, Secrets.
  */
 function ReviewRow(props: {
   readonly entry: ReviewHeldEntry;
@@ -249,7 +252,7 @@ function ReviewRow(props: {
   readonly hostName: string;
 }): ReactNode {
   const source = useConfigurationSource();
-  if (source.kind === "pool" && source.configuration === "team") {
+  if (source.kind === "pool") {
     return (
       <TeamReviewRow entry={props.entry} environmentId={source.environmentId} />
     );

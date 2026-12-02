@@ -14,6 +14,7 @@ const PAGE_ITEM_KINDS: Readonly<
   "mcp-servers": new Set(["mcp_server"]),
   skills: new Set(["skill"]),
   "machine-setup": new Set(["setup_script"]),
+  "agent-memories": new Set(["agent_memory"]),
 };
 
 /** The item kinds `section` edits, or `null` for a page with none. */
@@ -21,6 +22,23 @@ export function personalPageItemKinds(
   section: SettingsSectionId,
 ): ReadonlySet<string> | null {
   return PAGE_ITEM_KINDS[section] ?? null;
+}
+
+/** Browser agent access is the Browser tab of Permissions, which edits no other item. */
+export const PERMISSIONS_HELD_KINDS: ReadonlySet<string> = new Set([
+  "browser_agent_access",
+]);
+
+/**
+ * The kinds whose holds `section` lists: the kinds it edits, and on
+ * Permissions its Browser tab's. `null` for a page that lists none.
+ */
+export function personalPageHeldKinds(
+  section: SettingsSectionId,
+): ReadonlySet<string> | null {
+  return section === "permissions"
+    ? PERMISSIONS_HELD_KINDS
+    : personalPageItemKinds(section);
 }
 
 /**

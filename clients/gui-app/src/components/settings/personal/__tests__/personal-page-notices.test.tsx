@@ -62,6 +62,7 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import {
+  recordNegotiatedHostManifest,
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -97,6 +98,7 @@ import { useHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useScopedHostBinding } from "@/components/settings/host-scope/use-scoped-host-binding";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { EnvironmentSheetsHost } from "@/components/settings/move/environment-sheets-host";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { provider } from "@/components/settings/panels/permissions/__tests__/judge-test-support";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
@@ -133,6 +135,8 @@ function FakePanel(): ReactNode {
 
 interface FrameOptions {
   readonly section: SettingsSectionId;
+  /** Which source the page is read from: a Local row's computer, or Personal. */
+  readonly pick: "local" | "personal";
   readonly methods: readonly string[];
   /** The host id the window addresses; the notice's host id is compared to it. */
   readonly windowHostId: string;
@@ -146,6 +150,7 @@ interface FrameOptions {
 
 const SHELL_PAGE: FrameOptions = {
   section: "shell",
+  pick: "local",
   methods: ACCESS_METHODS,
   windowHostId: ACCESS_HOST_ID,
   runnerHost: null,
@@ -302,7 +307,21 @@ function renderPage(host: AccessHost, options: FrameOptions): AuthnLog {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const log = authnLog(queryClient);
-  recordNegotiatedHostMethods(options.windowHostId, options.methods);
+  if (options.pick === "personal") {
+    // Which source Personal reads waits on the window host's negotiated
+    // `environment.status` version, which a bare method list does not carry.
+    recordNegotiatedHostManifest(
+      options.windowHostId,
+      Object.fromEntries(
+        options.methods.map((method) => [
+          method,
+          { major: 1, minor: method === "environment.status" ? 1 : 0 },
+        ]),
+      ),
+    );
+  } else {
+    recordNegotiatedHostMethods(options.windowHostId, options.methods);
+  }
   const { auth } = createFakeEnvironmentCloudServices({
     listEnvironments: () =>
       Promise.resolve({
@@ -327,13 +346,15 @@ function renderPage(host: AccessHost, options: FrameOptions): AuthnLog {
     status: "signed-in",
     contextMetadata: { userId: "user-me", username: "user-me" },
   });
-  // These cases are about a host's own pages, which a Local row reads.
   useSettingsEnvironmentPickStore.setState({
-    pick: {
-      kind: "local",
-      hostId: options.windowHostId,
-      hostName: ACCESS_HOST_NAME,
-    },
+    pick:
+      options.pick === "personal"
+        ? { kind: "personal" }
+        : {
+            kind: "local",
+            hostId: options.windowHostId,
+            hostName: ACCESS_HOST_NAME,
+          },
   });
   scopeOverrides.current = {
     host: hostScopeOptionFixture({
@@ -345,9 +366,12 @@ function renderPage(host: AccessHost, options: FrameOptions): AuthnLog {
     client: host.client,
   };
   const page: ReactNode = (
-    <PersonalPageFrame section={options.section}>
-      <FakePanel />
-    </PersonalPageFrame>
+    <>
+      <PersonalPageFrame section={options.section}>
+        <FakePanel />
+      </PersonalPageFrame>
+      <EnvironmentSheetsHost />
+    </>
   );
   render(
     <QueryClientProvider client={queryClient}>
@@ -977,5 +1001,247 @@ describe("a team's host on a Personal page", () => {
     await settled(log);
     expect(edit.closest("[inert]")).toBeNull();
     expect(screen.queryByTestId("team-owned-line")).toBeNull();
+  });
+});
+
+const PERSONAL_ID = PERSONAL_ENVIRONMENTS[0].environmentId;
+const REVIEW_PATH = `/api/v3/environments/${PERSONAL_ID}/review`;
+const PERSONAL_CLOUD_PAGE: FrameOptions = { ...SHELL_PAGE, pick: "personal" };
+
+/** A hold at authn that another computer (not this window's) proposed. */
+function cloudHold(input: {
+  readonly id: string;
+  readonly kind: string;
+  readonly key: string;
+  readonly proposed: unknown;
+}): Record<string, unknown> {
+  return {
+    type: "held",
+    heldId: input.id,
+    revision: 8,
+    kind: input.kind,
+    key: input.key,
+    os: null,
+    hostId: "host-b",
+    sharingGeneration: null,
+    hostName: "Old laptop",
+    heldAt: 1,
+    op: "put",
+    value: input.proposed,
+    live: null,
+  };
+}
+
+/** authn's review of Personal holding `holds`; a choice on one removes it. */
+function authnHolding(
+  holds: Record<string, unknown>[],
+): (request: EnvironmentTransportRequest) => EnvironmentTransportAnswer | null {
+  return (request) => {
+    const { pathname } = new URL(request.url);
+    if (request.method === "GET" && pathname === REVIEW_PATH) {
+      return jsonEnvironmentAnswer({
+        review: { hosts: [], needsYou: holds },
+      });
+    }
+    const choice = new RegExp(`^${REVIEW_PATH}/held/([^/]+)/`).exec(pathname);
+    if (request.method === "POST" && choice !== null) {
+      const index = holds.findIndex((hold) => hold.heldId === choice[1]);
+      if (index >= 0) holds.splice(index, 1);
+      return jsonEnvironmentAnswer({});
+    }
+    return null;
+  };
+}
+
+const WALK_OUTAGE = cloudHold({
+  id: "hold-walk",
+  kind: "variable",
+  key: "WALK_OUTAGE",
+  proposed: { value: "outage-1" },
+});
+
+describe("a Personal page read from the cloud, with a hold another computer proposed", () => {
+  // The window's computer does not run Personal: its page reads authn.
+  function notRunningPersonal(): AccessHost {
+    return hostWith({ principal: null }, {});
+  }
+
+  it("shows the hold and opens Personal's cloud review, not the host's retrospective sheet", async () => {
+    renderPage(notRunningPersonal(), {
+      ...PERSONAL_CLOUD_PAGE,
+      onAuthnRequest: authnHolding([WALK_OUTAGE]),
+    });
+
+    const rows = await screen.findAllByTestId("personal-review-row");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain("WALK_OUTAGE");
+
+    fireEvent.click(within(rows[0]).getByRole("button", { name: "Review" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Personal")).toBeTruthy();
+    expect(
+      within(dialog).getByTestId("retrospective-held-hold-walk"),
+    ).toBeTruthy();
+    expect(useRetrospectiveSheetStore.getState().target).toMatchObject({
+      environmentId: PERSONAL_ID,
+      environmentName: "Personal",
+    });
+  });
+
+  it.each(["apply", "discard"] as const)(
+    "sends %s to authn for Personal's environment",
+    async (verb) => {
+      const log = renderPage(notRunningPersonal(), {
+        ...PERSONAL_CLOUD_PAGE,
+        onAuthnRequest: authnHolding([WALK_OUTAGE]),
+      });
+      const [row] = await screen.findAllByTestId("personal-review-row");
+      fireEvent.click(within(row).getByRole("button", { name: "Review" }));
+      const dialog = await screen.findByRole("dialog");
+
+      fireEvent.click(
+        await within(dialog).findByTestId(
+          `retrospective-held-hold-walk-${verb === "apply" ? "approve" : "discard"}`,
+        ),
+      );
+
+      await waitFor(() => {
+        expect(
+          log.requests
+            .filter((request) => request.method === "POST")
+            .map((request) => new URL(request.url).pathname),
+        ).toEqual([`${REVIEW_PATH}/held/hold-walk/${verb}`]);
+      });
+    },
+  );
+
+  it("shows a held MCP server on Personal's MCP servers page, which always reads the cloud", async () => {
+    renderPage(hostWith({}, {}), {
+      ...PERSONAL_CLOUD_PAGE,
+      section: "mcp-servers",
+      onAuthnRequest: authnHolding([
+        cloudHold({
+          id: "hold-linear",
+          kind: "mcp_server",
+          key: "linear",
+          proposed: {
+            mcpServerId: "server-new",
+            toolToggles: {},
+            offFor: [],
+          },
+        }),
+      ]),
+    });
+
+    const rows = await screen.findAllByTestId("personal-review-row");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain("linear");
+  });
+
+  it("sends a hold from the window's own computer to the host's retrospective sheet when it runs Personal", async () => {
+    const host = hostWith(
+      {},
+      { review: [reviewEntryFixture({ key: "WALK_OUTAGE" })] },
+    );
+    renderPage(host, PERSONAL_CLOUD_PAGE);
+
+    const [row] = await screen.findAllByTestId("personal-review-row");
+    fireEvent.click(within(row).getByRole("button", { name: "Review" }));
+
+    expect(useRetrospectiveSheetStore.getState()).toMatchObject({
+      open: true,
+      target: { hostId: ACCESS_HOST_ID, hostName: ACCESS_HOST_NAME },
+    });
+    expect(useRetrospectiveSheetStore.getState().target).not.toHaveProperty(
+      "environmentId",
+    );
+  });
+});
+
+describe("a Personal page's holds of kinds beyond its edited ones", () => {
+  const MEMORY_HOLD = cloudHold({
+    id: "hold-memory",
+    kind: "agent_memory",
+    key: "memory",
+    proposed: { text: "remember the staging URL" },
+  });
+  const BROWSER_HOLD = cloudHold({
+    id: "hold-browser",
+    kind: "browser_agent_access",
+    key: "browser",
+    proposed: { enabled: true },
+  });
+
+  it("shows a held agent memory on Memories read from the cloud, and opens Personal's cloud review", async () => {
+    renderPage(hostWith({ principal: null }, {}), {
+      ...PERSONAL_CLOUD_PAGE,
+      section: "agent-memories",
+      onAuthnRequest: authnHolding([MEMORY_HOLD]),
+    });
+
+    const rows = await screen.findAllByTestId("personal-review-row");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain("memory");
+
+    fireEvent.click(within(rows[0]).getByRole("button", { name: "Review" }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    expect(useRetrospectiveSheetStore.getState().target).toMatchObject({
+      environmentId: PERSONAL_ID,
+      environmentName: "Personal",
+    });
+  });
+
+  it("shows a held agent memory on Memories read through the window's computer, and opens its retrospective sheet", async () => {
+    const host = hostWith(
+      {},
+      {
+        review: [reviewEntryFixture({ kind: "agent_memory", key: "memory" })],
+      },
+    );
+    renderPage(host, { ...PERSONAL_CLOUD_PAGE, section: "agent-memories" });
+
+    const rows = await screen.findAllByTestId("personal-review-row");
+    expect(rows).toHaveLength(1);
+
+    fireEvent.click(within(rows[0]).getByRole("button", { name: "Review" }));
+    expect(useRetrospectiveSheetStore.getState()).toMatchObject({
+      open: true,
+      target: { hostId: ACCESS_HOST_ID, hostName: ACCESS_HOST_NAME },
+    });
+  });
+
+  it("shows a held browser agent access, and no held variable, on Permissions read from the cloud", async () => {
+    renderPage(hostWith({ principal: null }, {}), {
+      ...PERSONAL_CLOUD_PAGE,
+      section: "permissions",
+      onAuthnRequest: authnHolding([WALK_OUTAGE, BROWSER_HOLD]),
+    });
+
+    const rows = await screen.findAllByTestId("personal-review-row");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain("browser");
+    expect(rows[0].textContent).not.toContain("WALK_OUTAGE");
+  });
+
+  it("shows a held browser agent access, and no held variable, on Permissions read through the window's computer", async () => {
+    const host = hostWith(
+      {},
+      {
+        review: [
+          reviewEntryFixture({
+            entryId: "entry-browser",
+            kind: "browser_agent_access",
+            key: "browser",
+          }),
+          reviewEntryFixture({ entryId: "entry-var", key: "WALK_OUTAGE" }),
+        ],
+      },
+    );
+    renderPage(host, { ...PERSONAL_CLOUD_PAGE, section: "permissions" });
+
+    const rows = await screen.findAllByTestId("personal-review-row");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain("browser");
+    expect(rows[0].textContent).not.toContain("WALK_OUTAGE");
   });
 });
