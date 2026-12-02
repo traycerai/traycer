@@ -36,6 +36,7 @@ const storeFs = vi.hoisted(() => ({
   holdOpen: null as ((path: string) => Promise<void> | null) | null,
   /** Holds a read's answer after it has the bytes. */
   holdRead: null as ((path: string) => Promise<void> | null) | null,
+  holdUnlink: null as ((path: string) => Promise<void> | null) | null,
   failUnlink: null as ((path: string) => boolean) | null,
 }));
 
@@ -55,6 +56,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       return found;
     },
     unlink: async (path: Parameters<typeof actual.unlink>[0]) => {
+      await storeFs.holdUnlink?.(String(path));
       if (storeFs.failUnlink?.(String(path)) === true) {
         throw Object.assign(new Error("resource busy"), { code: "EBUSY" });
       }
@@ -157,6 +159,7 @@ beforeEach(async () => {
   control = new FsControl();
   storeFs.holdOpen = null;
   storeFs.holdRead = null;
+  storeFs.holdUnlink = null;
   storeFs.failUnlink = null;
 });
 
@@ -239,13 +242,20 @@ describe("draft images across a Clear", () => {
     const after = image("pasted after the clear");
     const first = await launch();
     await first.images.put(stuck.hash, stuck.bytes, revisionOf(first.service));
+    const releaseUnlink = Promise.withResolvers<void>();
+    storeFs.holdUnlink = (path) =>
+      basename(path) === stuck.hash ? releaseUnlink.promise : null;
     storeFs.failUnlink = (path) => basename(path) === stuck.hash;
 
     await first.service.clear({ requestId: "clear-1" });
-    await expect(first.images.clearCompleted()).rejects.toMatchObject({
+    const deletion = expect(
+      first.images.clearCompleted(),
+    ).rejects.toMatchObject({
       code: "EBUSY",
       message: "resource busy",
     });
+    releaseUnlink.resolve();
+    await deletion;
     const write = first.images.put(
       after.hash,
       after.bytes,
@@ -398,8 +408,9 @@ describe("draft images across a Clear", () => {
     control.readFileError = () => null;
     storeFs.failUnlink = (path) => basename(path) === pasted.hash;
 
+    const deletion = expect(upgraded.images.clearCompleted()).rejects.toThrow();
     await upgraded.service.clear({ requestId: "clear-1" });
-    await expect(upgraded.images.clearCompleted()).rejects.toThrow();
+    await deletion;
     upgraded.images.dispose();
     storeFs.failUnlink = null;
     const next = await launch();
