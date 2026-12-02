@@ -5,7 +5,11 @@
  * the window has heard by the time it is sent.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DesktopStateTestMain } from "./desktop-state-test-bridge";
+import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import {
+  DesktopStateTestAuthSession,
+  DesktopStateTestMain,
+} from "./desktop-state-test-bridge";
 
 const THEME_KEY = "traycer-gui-app:theme-library";
 const SEEN_KEY = "traycer-gui-app:team-host-disclosure-seen";
@@ -106,6 +110,69 @@ describe("a write sent later than it was made", () => {
     vi.useRealTimers();
     expect(await reopenedRecord(main, THEME_KEY)).toBeNull();
     bridge.releaseCleared();
+  });
+
+  it("a held reply cannot restore an edit main dropped during Clear", async () => {
+    const key = "traycer-gui-app:settings";
+    let ledgerReadable = false;
+    const main = await DesktopStateTestMain.createWithSessionAndFs(
+      new DesktopStateTestAuthSession(),
+      {
+        ...nodeDesktopStateFs,
+        readFile: (path) =>
+          !ledgerReadable && path.endsWith("/import.json")
+            ? Promise.reject(
+                Object.assign(new Error("ledger unreadable"), { code: "EIO" }),
+              )
+            : nodeDesktopStateFs.readFile(path),
+      },
+    );
+    mains.push(main);
+    vi.resetModules();
+    const { preferenceStorage, openDesktopPreferences } =
+      await import("@/lib/persist/preference-storage");
+    const bridge = main.bridge;
+    await openDesktopPreferences(bridge);
+
+    bridge.holdReplies = true;
+    const asked = vi.spyOn(bridge, "setItem");
+    const parked = bridge.replyParked();
+    const sent = preferenceStorage.sendEdit(
+      key,
+      {
+        version: 1,
+        fields: [{ kind: "set", path: ["showGreeting"], value: false }],
+      },
+      preferenceStorage.editClearRevision(),
+    );
+    await parked;
+
+    ledgerReadable = true;
+    const { revision } = await main.service.clear({
+      requestId: "clear-while-held",
+    });
+    expect(preferenceStorage.getItem(key)).toBeNull();
+
+    bridge.holdReplies = false;
+    bridge.releaseReplies();
+    const heldReply: unknown = asked.mock.results[0]?.value;
+    await expect(heldReply).resolves.toMatchObject({ outcome: "held" });
+    await expect(sent).resolves.toEqual({
+      outcome: "refused",
+      refusal: "dropped",
+    });
+
+    const postClear = { version: 1, state: { theme: "dark" } };
+    await main.service.setItem({
+      requestId: "post-clear-edit",
+      id: { key, accountId: null },
+      value: postClear,
+      clearRevision: revision,
+    });
+    expect(await reopenedRecord(main, key)).toEqual(postClear);
+    expect(JSON.parse(preferenceStorage.getItem(key) ?? "null")).toEqual(
+      postClear,
+    );
   });
 
   it("a seen mark held until the open answers does not land after a Clear main accepted meanwhile", async () => {

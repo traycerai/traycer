@@ -2634,8 +2634,12 @@ class DesktopPreferences implements PreferenceBackend {
       copy.sentEdits.set(requestId, local);
       return call(requestId).then(
         (result) => {
-          copy.sentEdits.delete(requestId);
-          if (result.outcome === "held") {
+          // A clear applied since retired it: main dropped or refused it then,
+          // whatever this reply, sent before that, says.
+          const retired = !copy.sentEdits.delete(requestId);
+          if (retired) {
+            this.reportOutcome(key, edit, DROPPED, listener);
+          } else if (result.outcome === "held") {
             copy.heldEdits.set(requestId, local);
             this.outcomeWaiters.set(requestId, write);
           } else {
