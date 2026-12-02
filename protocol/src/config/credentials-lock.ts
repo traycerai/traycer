@@ -109,12 +109,25 @@ export async function acquireCredentialsLock(
   const serialized = JSON.stringify(content, null, 2);
   const pollMs = Math.max(MIN_POLL_MS, opts.pollIntervalMs);
   const deadline = Date.now() + Math.max(0, opts.waitMs);
+  const recoveryDeadline =
+    opts.waitMs > 0 && Number.isFinite(deadline) ? deadline : null;
   while (true) {
     if (aborted(opts.signal)) return { acquired: false };
     const unfinished = unfinishedReleases.get(opts.lockPath);
     if (unfinished !== undefined) {
-      for (const handle of [...unfinished]) await handle.release();
-      if (aborted(opts.signal)) return { acquired: false };
+      const recovery = Promise.all(
+        [...unfinished].map((handle) => handle.release()),
+      );
+      if (
+        !(await waitForReleaseRecovery(
+          recovery,
+          recoveryDeadline,
+          opts.signal,
+        )) ||
+        aborted(opts.signal) ||
+        (recoveryDeadline !== null && Date.now() >= recoveryDeadline)
+      )
+        return { acquired: false };
     }
     if (await tryLink(opts.lockPath, serialized)) {
       return { acquired: true, handle: makeHandle(opts.lockPath, content) };
@@ -336,6 +349,51 @@ export async function breakStaleLock(
  * finishes the release first.
  */
 const unfinishedReleases = new Map<string, Set<CredentialsLockHandle>>();
+
+// Recovery belongs to the release handle. Cancelling an acquire stops only
+// its wait; another caller can still join the same release.
+function waitForReleaseRecovery(
+  recovery: Promise<void[]>,
+  deadline: number | null,
+  signal: AbortSignal | null,
+): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    let timer: NodeJS.Timeout | null = null;
+
+    function cleanup(): void {
+      if (timer !== null) clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+    }
+
+    function cancel(): void {
+      cleanup();
+      resolve(false);
+    }
+
+    function checkDeadline(): void {
+      if (deadline === null) return;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) cancel();
+      else
+        timer = setTimeout(checkDeadline, Math.min(remaining, 2_147_483_647));
+    }
+
+    signal?.addEventListener("abort", cancel, { once: true });
+    if (aborted(signal)) cancel();
+    else checkDeadline();
+
+    void recovery.then(
+      () => {
+        cleanup();
+        resolve(true);
+      },
+      (error: unknown) => {
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
 
 function settleRelease(
   lockPath: string,
