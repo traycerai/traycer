@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { EnvironmentInvitation } from "@traycer/protocol/host/environment/contracts";
 import { ChevronDown } from "lucide-react";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
@@ -17,7 +17,7 @@ import {
   type HostsRunningConfiguration,
 } from "@/components/settings/environment/hosts-running-configuration-model";
 import {
-  useHostsRunningConfiguration,
+  useHostsRunningConfigurationRead,
   useHostsRunningPersonal,
 } from "@/components/settings/environment/use-hosts-running-configuration";
 import { EnvironmentPickerRow } from "@/components/settings/environment/environment-picker-row";
@@ -54,7 +54,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   environmentPickValue,
+  leavesWithConfiguration,
   PERSONAL_PICK,
+  type ConfigurationPick,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
@@ -183,17 +185,12 @@ export function EnvironmentPickUpkeep(): ReactNode {
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const pick = useEnvironmentPick();
   const pickEnvironment = environmentPickValue(pick);
-  const leftHostId = useComputerThatLeftConfiguration(
-    pick,
-    chosen[pickEnvironment]?.hostId ?? null,
-  );
+  const pickHostId = chosen[pickEnvironment]?.hostId ?? null;
   useEffect(() => {
+    if (!listsResolved || listsFailed) return;
     const listed = new Set(hosts.map((host) => host.hostId));
     const removed = Object.entries(chosen).filter(
-      ([environment, host]) =>
-        host !== undefined &&
-        ((listsResolved && !listsFailed && !listed.has(host.hostId)) ||
-          (environment === pickEnvironment && host.hostId === leftHostId)),
+      ([, host]) => host !== undefined && !listed.has(host.hostId),
     );
     if (removed.length === 0) return;
     // These lists judge this account's choices, as they stood when rendered:
@@ -210,49 +207,56 @@ export function EnvironmentPickUpkeep(): ReactNode {
       }
       return { hostByEnvironment };
     });
-  }, [
-    hosts,
-    listsResolved,
-    listsFailed,
-    chosen,
-    userId,
-    pickEnvironment,
-    leftHostId,
-  ]);
+  }, [hosts, listsResolved, listsFailed, chosen, userId]);
+  return leavesWithConfiguration(pick) && pickHostId !== null ? (
+    <LeftConfigurationUpkeep
+      key={JSON.stringify([pickEnvironment, pickHostId])}
+      configuration={pick}
+      environment={pickEnvironment}
+      hostId={pickHostId}
+    />
+  ) : null;
+}
+
+/**
+ * Drops the computer chosen inside `configuration` (`hostId`, kept under
+ * `environment`) once the configuration's own list has answered without it.
+ * Only an answer read after this began counts: a cached one may predate the
+ * computer coming back, so the list is read again at once. A list still
+ * reading, or one whose last read failed, keeps the choice. Mounted only while
+ * such a computer is chosen, so nothing is read otherwise.
+ */
+function LeftConfigurationUpkeep(props: {
+  readonly configuration: ConfigurationPick;
+  readonly environment: string;
+  readonly hostId: string;
+}): ReactNode {
+  const { environment, hostId } = props;
+  const read = useHostsRunningConfigurationRead(props.configuration, true);
+  const { retry } = read.membership;
+  const { settledAt } = read;
+  const member = read.membership.hosts.some((host) => host.hostId === hostId);
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const since = useRef<number | null>(null);
+  useEffect(() => {
+    since.current = Date.now();
+    retry();
+  }, [retry]);
+  useEffect(() => {
+    if (member || settledAt === null || since.current === null) return;
+    if (settledAt < since.current) return;
+    // This answer judges this account's choice as it stands now.
+    if ((useAuthStore.getState().contextMetadata?.userId ?? null) !== userId) {
+      return;
+    }
+    useSettingsHostScopeStore.setState((state) => {
+      if (state.hostByEnvironment[environment]?.hostId !== hostId) return state;
+      const hostByEnvironment = { ...state.hostByEnvironment };
+      delete hostByEnvironment[environment];
+      return { hostByEnvironment };
+    });
+  }, [member, settledAt, userId, environment, hostId]);
   return null;
-}
-
-/**
- * Whether a computer chosen inside this configuration is dropped once the
- * configuration's own list has answered without it, while the account still
- * lists it: a team's page then shows the team. Personal keeps "<name> is no
- * longer here." with its Forget.
- */
-function leavesWithConfiguration(pick: EnvironmentPick): boolean {
-  return pick.kind === "team";
-}
-
-/**
- * The id of the computer chosen inside `pick` (`chosenHostId`) once the
- * configuration's own list has answered without it, where
- * `leavesWithConfiguration`; else `null`. The list is read only while such a
- * configuration has a computer chosen, and only an answer decides: a list
- * still on its first read, or one that failed it, keeps the computer. The
- * Host pages' `vanished` verdict reads the same answer (`useHostScope`).
- */
-function useComputerThatLeftConfiguration(
-  pick: EnvironmentPick,
-  chosenHostId: string | null,
-): string | null {
-  const reads = leavesWithConfiguration(pick) && chosenHostId !== null;
-  const membership = useHostsRunningConfiguration(
-    pick.kind === "team" ? pick : { kind: "personal" },
-    reads,
-  );
-  if (!reads || membership.state !== "ready") return null;
-  return membership.hosts.some((member) => member.hostId === chosenHostId)
-    ? null
-    : chosenHostId;
 }
 
 /**

@@ -1482,10 +1482,12 @@ host options through `useHostsRunningConfiguration` membership (or the one
 Local host), defaulting to the first member only when no selection exists.
 An explicit selection that leaves membership stays vanished, with its picked
 name and a Forget control; loading or failed membership selects nothing. On a
-team that selection is dropped instead, live or restored after a reload, so
-the page stays on the team and shows its first member, or none
-(`EnvironmentPickUpkeep`, `leavesWithConfiguration`). A selection the account's
-host lists no longer name is dropped on every configuration.
+team it is never vanished: the page shows the team's first member, or none, at
+once, and the selection is dropped, live or restored after a reload, once an
+answer the team's list gives after that is seen also leaves it out
+(`EnvironmentPickUpkeep`, `leavesWithConfiguration`). If that answer names it
+again, the page shows it again. A selection the account's host lists no longer
+name is dropped on every configuration.
 Named entry points share `carryViewedHostIntoSettingsScope`: hold the target
 pending, resolve its Local row or confirm Personal/team membership, then set
 the environment pick and its host selection. This never activates a host.

@@ -50,6 +50,27 @@ export function useHostsRunningConfiguration(
     | { readonly kind: "team"; readonly environmentId: string },
   enabled: boolean,
 ): HostsRunningConfiguration {
+  return useHostsRunningConfigurationRead(target, enabled).membership;
+}
+
+/** A configuration's members, with when its host list's answer settled. */
+export interface HostsRunningConfigurationRead {
+  readonly membership: HostsRunningConfiguration;
+  /**
+   * When the host list last answered, while no read of it is under way and
+   * the last one did not fail; `null` otherwise. A reader that must not act
+   * on a cached answer compares it with when it began to read.
+   */
+  readonly settledAt: number | null;
+}
+
+/** {@link useHostsRunningConfiguration}, with when its answer settled. */
+export function useHostsRunningConfigurationRead(
+  target:
+    | { readonly kind: "personal" }
+    | { readonly kind: "team"; readonly environmentId: string },
+  enabled: boolean,
+): HostsRunningConfigurationRead {
   const personalTarget = target.kind === "personal";
   const personal = usePersonalEnvironment(personalTarget);
   const environmentId =
@@ -113,11 +134,14 @@ export function useHostsRunningConfiguration(
   )
     state = "failed";
   return {
-    hosts: model.hosts,
-    thisComputerUnread: unreadHostIds.size > 0,
-    collisions: model.collisions,
-    state,
-    retry,
+    membership: {
+      hosts: model.hosts,
+      thisComputerUnread: unreadHostIds.size > 0,
+      collisions: model.collisions,
+      state,
+      retry,
+    },
+    settledAt: list.isSuccess && !list.isFetching ? list.dataUpdatedAt : null,
   };
 }
 

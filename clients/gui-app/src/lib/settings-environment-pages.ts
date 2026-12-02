@@ -49,6 +49,26 @@ export type EnvironmentPick =
     }
   | { readonly kind: "team"; readonly environmentId: string };
 
+/** A configuration a computer runs: Personal or a team. */
+export type ConfigurationPick = Extract<
+  EnvironmentPick,
+  { readonly kind: "personal" | "team" }
+>;
+
+/**
+ * Whether a computer chosen inside this configuration goes with it once the
+ * configuration's own list stops naming it, while the account still lists it:
+ * the Host pages show the configuration as if none were chosen, and the
+ * choice is dropped once a fresh answer confirms it (`EnvironmentPickUpkeep`).
+ * A team's page so stays on the team. Personal keeps "<name> is no longer
+ * here." with its Forget.
+ */
+export function leavesWithConfiguration(
+  pick: EnvironmentPick,
+): pick is ConfigurationPick {
+  return pick.kind === "team";
+}
+
 export const UNRESOLVED_PICK: EnvironmentPick = { kind: "unresolved" };
 
 export const PERSONAL_PICK: EnvironmentPick = { kind: "personal" };
