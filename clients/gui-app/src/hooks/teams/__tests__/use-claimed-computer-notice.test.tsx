@@ -30,8 +30,10 @@ import { authQueryKeys } from "@/lib/query-keys/auth-query-keys";
 const mocks = vi.hoisted(() => {
   const read =
     vi.fn<
-      (environmentId: string, signal: AbortSignal | null) =>
-        Promise<ClaimedComputersResult>
+      (
+        environmentId: string,
+        signal: AbortSignal | null,
+      ) => Promise<ClaimedComputersResult>
     >();
   let era: AuthEra = { identity: "user-a", credentialGeneration: 1 };
   const changes = new Set<RequestContextListener>();
@@ -60,7 +62,10 @@ const mocks = vi.hoisted(() => {
       listClaimedComputers: read,
       currentAuthEra,
       getRequestContextProvider: () => requestContextProvider,
-    }) satisfies Pick<AuthService, "listClaimedComputers" | "currentAuthEra"> & {
+    }) satisfies Pick<
+      AuthService,
+      "listClaimedComputers" | "currentAuthEra"
+    > & {
       getRequestContextProvider: () => Pick<
         RequestContextProvider,
         "onChange" | "onBearerRotated" | "onSessionVerified"

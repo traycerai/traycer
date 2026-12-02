@@ -138,9 +138,7 @@ describe("sign-in read re-asking", () => {
       meta: signInReadMeta("viewer", null),
       queryFn: () => {
         reads += 1;
-        return reads === 1
-          ? firstRead.promise
-          : Promise.resolve("new sign-in");
+        return reads === 1 ? firstRead.promise : Promise.resolve("new sign-in");
       },
     });
 
