@@ -1,3 +1,4 @@
+import { HOST_RESTARTING_FATAL_CODE } from "../../framework/ws-protocol";
 import {
   CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
   CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1,
@@ -50,6 +51,10 @@ import type {
 } from "../stream-session";
 import { isRetryableSessionLifecycleFatal } from "../stream-session";
 import { isCredentialRefusal } from "../door-refusal";
+import {
+  HOST_UPDATE_RESUME_ACTIVATION_WHEN_IDLE,
+  noteHostUpdateIdleCapability,
+} from "../../framework/host-update-idle-capability";
 import type { TimerHandle } from "../timers";
 import {
   HostMethodVersionUnsatisfiedError,
@@ -57,6 +62,7 @@ import {
   HostRpcError,
   HostTransportFailureError,
   markMayHaveReachedHost,
+  markUpdateRestartRefusedBeforeEntry,
   markTargetAnswer,
   negotiatedVersionMeetsRequirement,
   selectUnaryPeerVersion,
@@ -250,9 +256,10 @@ function qosForStreamMethod(method: string): QosClassValue {
  * session and both peers resend what the other missed (see
  * {@link ResumeExchange}). Any other host discarded its Noise state, so the
  * frame is proof this session's responder is gone, whether or not the matching
- * detach was ever delivered here, and the session REBUILDS. A socket drop, a
- * `peer_gone`, a proven session silence and a failed resume all reach the same
- * full attach.
+ * detach was ever delivered here, and the session REBUILDS at once, on the
+ * backoff rung it already stands on: the host coming back is not a failure.
+ * A socket drop, a `peer_gone`, a proven session silence and a failed resume
+ * reach the same full attach, from the backoff ladder.
  *
  * The states of a session that negotiated resume, read off the connection:
  *   live:     `hostAttached`, no exchange.
@@ -1014,6 +1021,7 @@ interface ActiveConnection {
    * reads the raw floor.
    */
   hostRpcMerged: ConnectionManifest | null;
+  hostUpdateIdleActivationSupported: boolean;
   credentialUpdateSupported: boolean;
   /**
    * The bearer each `open` and credential-update frame of this connection
@@ -1163,6 +1171,15 @@ const UNSUPPORTED_STREAM_METHOD_CAPABILITY: StreamMethodCapability = {
   support: "unsupported",
   schemaVersion: null,
 };
+
+interface ReadyWaiter {
+  readonly requestId: string;
+  readonly method: string;
+  readonly resolve: () => void;
+  readonly reject: (error: HostRpcError) => void;
+  /** Detaches this waiter's abort listener. Called on EVERY settle path. */
+  readonly dispose: () => void;
+}
 
 export class RemoteSession<
   RpcRegistry extends VersionedRpcRegistry,
@@ -1364,14 +1381,7 @@ export class RemoteSession<
    * query, so every phase transition out of pre-ready must keep settling
    * this set.
    */
-  private readonly readyWaiters = new Set<{
-    readonly requestId: string;
-    readonly method: string;
-    readonly resolve: () => void;
-    readonly reject: (error: HostRpcError) => void;
-    /** Detaches this waiter's abort listener. Called on EVERY settle path. */
-    readonly dispose: () => void;
-  }>();
+  private readonly readyWaiters = new Set<ReadyWaiter>();
   private nextStreamId = 1;
   private readyBoundaryGeneration: number | null = null;
   /**
@@ -1977,7 +1987,7 @@ export class RemoteSession<
       );
     }
 
-    return this.dispatchNegotiatedUnary(
+    const response = await this.dispatchNegotiatedUnary(
       connection,
       method,
       methodRegistry,
@@ -1990,6 +2000,13 @@ export class RemoteSession<
       idempotencyKey,
       replayMustBeKeyed,
     );
+    noteHostUpdateIdleCapability(
+      method,
+      response,
+      this.connection === connection &&
+        connection.hostUpdateIdleActivationSupported,
+    );
+    return response;
   }
 
   /**
@@ -2060,13 +2077,19 @@ export class RemoteSession<
    * `close()` has already set `phase = "closed"` and therefore yields the
    * non-retryable `HostTransportFailureError` carrying the verdict.
    */
-  private settleReadyWaiters(ready: boolean): void {
+  private settleReadyWaiters(
+    ready: boolean,
+    updateRefusedWaiters: ReadonlySet<ReadyWaiter> | null,
+  ): void {
     this.drainReadyWaiters((waiter) => {
       if (ready) {
         waiter.resolve();
         return;
       }
-      waiter.reject(this.notReadyRejection(waiter.requestId, waiter.method));
+      const error = this.notReadyRejection(waiter.requestId, waiter.method);
+      if (updateRefusedWaiters?.has(waiter) === true)
+        markUpdateRestartRefusedBeforeEntry(error);
+      waiter.reject(error);
     });
   }
 
@@ -2084,14 +2107,7 @@ export class RemoteSession<
     });
   }
 
-  private drainReadyWaiters(
-    settle: (waiter: {
-      readonly requestId: string;
-      readonly method: string;
-      readonly resolve: () => void;
-      readonly reject: (error: HostRpcError) => void;
-    }) => void,
-  ): void {
+  private drainReadyWaiters(settle: (waiter: ReadyWaiter) => void): void {
     if (this.readyWaiters.size === 0) {
       return;
     }
@@ -2592,7 +2608,7 @@ export class RemoteSession<
           fatalDetails: null,
         }),
     );
-    this.settleReadyWaiters(false);
+    this.settleReadyWaiters(false, null);
     this.emitClosed();
   }
 
@@ -2816,7 +2832,7 @@ export class RemoteSession<
     // This attach attempt is over before it dialed, so parked `sendUnary`
     // callers settle here rather than riding an unbounded number of further
     // mint attempts inside one call.
-    this.settleReadyWaiters(false);
+    this.settleReadyWaiters(false, null);
     // INDETERMINATE, never a refusal. Every arm folded into `unavailable` -
     // signed out, a rejected bearer, a revoked host, an authn 5xx, a
     // malformed body - is a CREDENTIAL/AUTHN-plane failure: the host was
@@ -3078,6 +3094,7 @@ export class RemoteSession<
       inboundCredits: new InboundCreditTracker(),
       hostManifest: null,
       hostRpcMerged: null,
+      hostUpdateIdleActivationSupported: false,
       credentialUpdateSupported: false,
       unsentBearers: new Map(),
       writtenChunkBearers: new Map(),
@@ -3902,6 +3919,10 @@ export class RemoteSession<
     }
     connection.hostManifest = parsed.data.manifest;
     connection.hostRpcMerged = hostRpcMerged;
+    connection.hostUpdateIdleActivationSupported =
+      parsed.data.capabilities.includes(
+        HOST_UPDATE_RESUME_ACTIVATION_WHEN_IDLE,
+      );
     // This is the first moment a remote session can answer a stream
     // capability pre-check. Publish before re-opening streams: callers such as
     // notification-feed selection deliberately need the prediction that lets
@@ -4015,7 +4036,7 @@ export class RemoteSession<
     this.armRestoreStallTimer(generation);
     // The session can carry frames from here: release every `sendUnary`
     // caller parked through this attach.
-    this.settleReadyWaiters(true);
+    this.settleReadyWaiters(true, null);
   }
 
   /**
@@ -4968,11 +4989,10 @@ export class RemoteSession<
     //
     // The probation timer especially: it is a claim about SUSTAINED HEALTH,
     // and a host that is absent is not healthy. Left armed it would fire mid
-    // detach, reset the ladder to rung 0, and hand the full reconnect that
-    // `onHostAttached` triggers the immediate rung - so a host whose uplink
-    // flaps on a period longer than the probation window gets redialled
-    // immediately every time, which is the exact behaviour the window exists
-    // to prevent.
+    // detach and reset the ladder to rung 0 - so a host whose uplink flaps on
+    // a period longer than the probation window would have every failure
+    // after its return redialled immediately, which is the exact behaviour the
+    // window exists to prevent.
     this.clearStableResetTimer();
     // The stall diagnostic reads "no restore evidence" as a fact about the
     // stream; with the host absent that silence is the HOST's, so the line
@@ -5375,23 +5395,46 @@ export class RemoteSession<
     //
     // So there is no "still attached, nothing to do" case, and no
     // `armStandingTimer()` here: the drop below clears that timer through
-    // `teardownConnection` and the redial's open-ack arms a fresh one.
-    // `handleConnectionLost` no-ops for a closed session, and a rebuild during
-    // `handshaking`/`opening` replaces that phase's 15s timeout - which lands
-    // as a REFUSAL today - with an immediate, honest re-attach.
-    //
-    // Reported `not-host-evidence`: the frame says the host is ATTACHED. The
-    // redial's own outcome is what speaks about the host - a handshake timeout
-    // is a refusal, a ready boundary clears the streak.
+    // `teardownConnection` and the redial's open-ack arms a fresh one. A
+    // rebuild during `handshaking`/`opening` replaces that phase's 15s
+    // timeout - which lands as a REFUSAL - with an immediate, honest re-attach.
     console.info(
       `[remote-session] remote session (host ${this.options.hostId}) rebuilding on relay host_attached ` +
         `(interrupted phase ${this.phase})`,
     );
-    this.handleConnectionLost(
-      generation,
-      "host-reattached",
-      "not-host-evidence",
-    );
+    this.rebuildForAttachedHost(generation);
+  }
+
+  /**
+   * The rebuild a `host_attached` asks for: the connection goes the way every
+   * loss does, and the next dial starts now, on the rung the session already
+   * stands on.
+   *
+   * Not the loss funnel, whose redial waits out the next backoff rung: nothing
+   * failed here. The frame is the relay saying the host's leg is there, so a
+   * wait could only delay the attach it announces, and a rung spent on it
+   * would charge the outage the frame ends to the next real failure. The dial
+   * this starts is an ordinary attach: if it fails, its failure arms the rung
+   * as any other.
+   *
+   * The same in every phase that reaches it. Whether the relay's "no host"
+   * answer to this dial's attach landed before the host came back (a park) or
+   * the host came back first (a handshake it interrupts) is a race on the
+   * relay, and the host is there either way.
+   *
+   * Reported `not-host-evidence`, as the funnel would: the frame says the host
+   * is ATTACHED, and the redial's own outcome is what speaks about the host -
+   * a handshake timeout is a refusal, a ready boundary clears the streak.
+   */
+  private rebuildForAttachedHost(generation: number): void {
+    const lostAttempt = `${this.dialAttemptId(generation)}-lost`;
+    const endedPark = this.takeReportedPark();
+    this.dropConnection("host-reattached", null, false, null);
+    this.syncReadinessLatch();
+    this.reportEvidenceOutcome(lostAttempt, "indeterminate");
+    this.endPark(endedPark);
+    // `beginConnect` returns at once for a session either report above closed.
+    this.beginConnectGuarded();
   }
 
   private onPeerGone(generation: number, reason: RelayKillReason): void {
@@ -5448,6 +5491,7 @@ export class RemoteSession<
       cause,
       provenance,
       null,
+      null,
     );
   }
 
@@ -5463,6 +5507,7 @@ export class RemoteSession<
     cause: string,
     provenance: ConnectionLossProvenance,
     retryCause: FatalErrorDetails | null,
+    updateRefusedWaiters: ReadonlySet<ReadyWaiter> | null,
   ): void {
     if (!this.isCurrent(generation) || this.phase === "closed") {
       return;
@@ -5476,7 +5521,7 @@ export class RemoteSession<
         ? "admitted-loss"
         : "failed-dial";
     const endedPark = this.takeReportedPark();
-    this.dropConnection(cause, retryCause, false);
+    this.dropConnection(cause, retryCause, false, updateRefusedWaiters);
     this.syncReadinessLatch();
     this.redialAfterLoss(generation, lostAttempt, cause, provenance, armedBy);
     this.endPark(endedPark);
@@ -5738,7 +5783,7 @@ export class RemoteSession<
     console.info(
       `[remote-session] remote session (host ${this.options.hostId}) rebuilding: the relay no longer holds this session`,
     );
-    this.dropConnection("relink-fresh-session", null, true);
+    this.dropConnection("relink-fresh-session", null, true, null);
     // The rejections and status changes above reach consumers, who may close.
     if (this.isClosed()) {
       socket.close(1000, "closed-by-caller");
@@ -5809,6 +5854,7 @@ export class RemoteSession<
     cause: string,
     retryCause: FatalErrorDetails | null,
     keepLeg: boolean,
+    updateRefusedWaiters: ReadonlySet<ReadyWaiter> | null,
   ): void {
     if (
       !keepLeg &&
@@ -5845,7 +5891,7 @@ export class RemoteSession<
     // Callers parked awaiting THIS attach are still pre-send, so they keep
     // their retry license - but they must be released rather than left to
     // ride an unbounded number of further attempts inside one call.
-    this.settleReadyWaiters(false);
+    this.settleReadyWaiters(false, updateRefusedWaiters);
     this.markStreamsReconnecting(retryCause);
     // The DOWN edge, from the funnel every drop passes through. `isReady()`
     // is false the moment `connection` is nulled above; publishing that here
@@ -5876,6 +5922,16 @@ export class RemoteSession<
     generation: number,
     details: FatalErrorDetails,
   ): void {
+    // An observer may start a new request synchronously on this refusal.
+    // Only callers already waiting at ingress own this OPEN.
+    const updateRefusedWaiters =
+      this.phase === "opening" &&
+      details.retryable === true &&
+      details.code === HOST_RESTARTING_FATAL_CODE &&
+      details.restartIntent?.cause === "update" &&
+      !isCredentialRefusal(details)
+        ? new Set(this.readyWaiters)
+        : null;
     // The restart tombstone (P1.4 / D5 / M1), reported BEFORE the teardown it
     // announces. This is the ingress by which a restart issued from ANY
     // client - a GUI on the user's other machine, a CLI on the box, an update
@@ -5916,6 +5972,7 @@ export class RemoteSession<
         "session-fatal-retryable",
         provenance,
         details,
+        updateRefusedWaiters,
       );
       return;
     }
@@ -5957,7 +6014,7 @@ export class RemoteSession<
     // after revalidation we can tell whether the next attach would present a
     // DIFFERENT token (progress) or the same rejected one (no progress).
     const rejectedBearer = this.openFrameBearer;
-    this.dropConnection("session-fatal-unauthorized", null, false);
+    this.dropConnection("session-fatal-unauthorized", null, false, null);
     // A claim dial waiting out its rung went with the session. The redial below
     // has to wait for the credential.
     if (this.backoffTimer !== null) {
@@ -6299,7 +6356,7 @@ export class RemoteSession<
     );
     // Phase is already "closed", so parked callers settle as NON-retryable
     // and carry this verdict - waiting cannot help a terminal session.
-    this.settleReadyWaiters(false);
+    this.settleReadyWaiters(false, null);
     this.emitClosed();
   }
 
@@ -6715,7 +6772,7 @@ export class RemoteSession<
     if (this.phase === "closed" || generation !== this.connectGeneration) {
       return;
     }
-    this.dropConnection("connect-path-threw", null, false);
+    this.dropConnection("connect-path-threw", null, false, null);
     const retryInMs = this.scheduleReconnectForFailedGeneration(
       generation,
       "backoff",
