@@ -234,46 +234,51 @@ describe("stopServiceBeforeRuntimePurge", () => {
 });
 
 describe("runHostUninstall", () => {
-  it("refuses an over-park uninstall when a supervisor record lands after ENOENT", async () => {
-    const hostHomeDir = await freshHostHome();
-    hostHomeState.current = hostHomeDir;
-    await writeParkedAttempt(hostHomeDir);
-    const receivedOptions: UninstallHostOptions[] = [];
-    const deps = commandDeps({
-      stop: async () => undefined,
-      receivedOptions,
-      status: async () => NOT_INSTALLED_STATUS,
-      liveness: "unpublished",
-      successorAfterTeardown: null,
-      publishedPid: null,
-    });
-    supervisorOpenGap.path = supervisorRecordPath(hostHomeDir);
-    supervisorOpenGap.step = () => writeSupervisorFixture("dev");
+  // Windows has no open gap: without O_NOFOLLOW the reader looks first and
+  // answers absent before it opens.
+  it.skipIf(process.platform === "win32")(
+    "refuses an over-park uninstall when a supervisor record lands after ENOENT",
+    async () => {
+      const hostHomeDir = await freshHostHome();
+      hostHomeState.current = hostHomeDir;
+      await writeParkedAttempt(hostHomeDir);
+      const receivedOptions: UninstallHostOptions[] = [];
+      const deps = commandDeps({
+        stop: async () => undefined,
+        receivedOptions,
+        status: async () => NOT_INSTALLED_STATUS,
+        liveness: "unpublished",
+        successorAfterTeardown: null,
+        publishedPid: null,
+      });
+      supervisorOpenGap.path = supervisorRecordPath(hostHomeDir);
+      supervisorOpenGap.step = () => writeSupervisorFixture("dev");
 
-    await expect(
-      withUpdateContender(
-        {
-          hostHomeDir,
-          reason: "host-uninstall",
-          waitMs: 0,
-          pollIntervalMs: 10,
-          admission: "host-uninstall-maintenance",
-        },
-        (capability) =>
-          runHostUninstallWithAttempt(
-            { all: false, force: false },
-            COMMAND_CONTEXT,
-            deps,
-            capability,
-          ),
-      ),
-    ).rejects.toMatchObject({
-      code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
-    });
+      await expect(
+        withUpdateContender(
+          {
+            hostHomeDir,
+            reason: "host-uninstall",
+            waitMs: 0,
+            pollIntervalMs: 10,
+            admission: "host-uninstall-maintenance",
+          },
+          (capability) =>
+            runHostUninstallWithAttempt(
+              { all: false, force: false },
+              COMMAND_CONTEXT,
+              deps,
+              capability,
+            ),
+        ),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+      });
 
-    expect(supervisorOpenGap.path).toBeNull();
-    expect(receivedOptions).toEqual([]);
-  });
+      expect(supervisorOpenGap.path).toBeNull();
+      expect(receivedOptions).toEqual([]);
+    },
+  );
 
   // The runtime purge is withheld UNCONDITIONALLY, even on the cleanest
   // possible teardown. Proving the captured child is dead does not prove

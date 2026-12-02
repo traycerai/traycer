@@ -4284,30 +4284,35 @@ describe("idle activation monitor attempt-record absence gap", () => {
     });
   }
 
-  it("keeps the bound retry armed when the parked record lands after ENOENT", async () => {
-    writeInstallRecord("production", { version: "1.7.0" });
-    const controller = newController("production");
-    const monitor = createMonitor(controller);
-    const recordPath = updateAttemptRecordPath(
-      getHostFsLayout("production").rootDir,
-    );
-    attemptOpenGap.path = recordPath;
-    attemptOpenGap.step = () =>
-      writeActivationPark({
-        attemptId: target.attemptId,
-        generation: target.generation,
-        sequence: target.sequence,
-      });
+  // Windows has no open gap: without O_NOFOLLOW the reader looks first and
+  // answers absent before it opens.
+  it.skipIf(process.platform === "win32")(
+    "keeps the bound retry armed when the parked record lands after ENOENT",
+    async () => {
+      writeInstallRecord("production", { version: "1.7.0" });
+      const controller = newController("production");
+      const monitor = createMonitor(controller);
+      const recordPath = updateAttemptRecordPath(
+        getHostFsLayout("production").rootDir,
+      );
+      attemptOpenGap.path = recordPath;
+      attemptOpenGap.step = () =>
+        writeActivationPark({
+          attemptId: target.attemptId,
+          generation: target.generation,
+          sequence: target.sequence,
+        });
 
-    try {
-      const outcome = await monitor.armExisting(target);
+      try {
+        const outcome = await monitor.armExisting(target);
 
-      expect(attemptOpenGap.path).toBeNull();
-      expect(outcome).toBe(IDLE_ACTIVATION_ARMED);
-    } finally {
-      monitor.dispose();
-    }
-  });
+        expect(attemptOpenGap.path).toBeNull();
+        expect(outcome).toBe(IDLE_ACTIVATION_ARMED);
+      } finally {
+        monitor.dispose();
+      }
+    },
+  );
 
   it("ends the bound retry when the attempt record is absent at both looks", async () => {
     const controller = newController("production");

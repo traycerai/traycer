@@ -1043,44 +1043,49 @@ describe("stopHostServiceWithAttempt busy gate", () => {
 });
 
 describe("withParkPreservingServiceTeardown supervisor open gap", () => {
-  it("refuses before teardown or park advancement when a supervisor record lands after ENOENT", async () => {
-    const hostHomeDir = await freshHome();
-    homeRef.current = hostHomeDir;
-    await writeParkedAttempt(hostHomeDir);
-    const parkedBefore = await readUpdateAttemptRecord(hostHomeDir);
-    const teardown = vi.fn(async () => undefined);
-    supervisorOpenGap.path = supervisorRecordPath(hostHomeDir);
-    supervisorOpenGap.step = () => writeSupervisorFixture("production");
+  // Windows has no open gap: without O_NOFOLLOW the reader looks first and
+  // answers absent before it opens.
+  it.skipIf(process.platform === "win32")(
+    "refuses before teardown or park advancement when a supervisor record lands after ENOENT",
+    async () => {
+      const hostHomeDir = await freshHome();
+      homeRef.current = hostHomeDir;
+      await writeParkedAttempt(hostHomeDir);
+      const parkedBefore = await readUpdateAttemptRecord(hostHomeDir);
+      const teardown = vi.fn(async () => undefined);
+      supervisorOpenGap.path = supervisorRecordPath(hostHomeDir);
+      supervisorOpenGap.step = () => writeSupervisorFixture("production");
 
-    await expect(
-      withLifecycleTeardownContender(
-        {
-          hostHomeDir,
-          reason: contenderOptions.reason,
-          waitMs: 0,
-          pollIntervalMs: 10,
-          readInstalledIdentity: async () => null,
-        },
-        (capability) =>
-          withParkPreservingServiceTeardown(
-            capability,
-            contenderOptions,
-            serviceOptions.label,
-            "disable",
-            null,
-            "unconditional",
-            false,
-            teardown,
-          ),
-      ),
-    ).rejects.toMatchObject({
-      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    });
+      await expect(
+        withLifecycleTeardownContender(
+          {
+            hostHomeDir,
+            reason: contenderOptions.reason,
+            waitMs: 0,
+            pollIntervalMs: 10,
+            readInstalledIdentity: async () => null,
+          },
+          (capability) =>
+            withParkPreservingServiceTeardown(
+              capability,
+              contenderOptions,
+              serviceOptions.label,
+              "disable",
+              null,
+              "unconditional",
+              false,
+              teardown,
+            ),
+        ),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      });
 
-    expect(supervisorOpenGap.path).toBeNull();
-    expect(teardown).not.toHaveBeenCalled();
-    await expect(readUpdateAttemptRecord(hostHomeDir)).resolves.toEqual(
-      parkedBefore,
-    );
-  });
+      expect(supervisorOpenGap.path).toBeNull();
+      expect(teardown).not.toHaveBeenCalled();
+      await expect(readUpdateAttemptRecord(hostHomeDir)).resolves.toEqual(
+        parkedBefore,
+      );
+    },
+  );
 });
