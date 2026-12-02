@@ -14,13 +14,18 @@ import {
   readUpdateAttemptRecordAtPath,
 } from "../host-update-attempt-fs";
 
-const openGap = vi.hoisted(() => ({
-  sync: null as { readonly path: string; readonly step: () => void } | null,
-  async: null as {
-    readonly path: string;
-    readonly step: () => Promise<void>;
-  } | null,
-}));
+const openGap = vi.hoisted(() => {
+  // The shared worker may already have loaded host-update-attempt-fs with the
+  // real `open` and `openSync`, and the steps below would never run.
+  vi.resetModules();
+  return {
+    sync: null as { readonly path: string; readonly step: () => void } | null,
+    async: null as {
+      readonly path: string;
+      readonly step: () => Promise<void>;
+    } | null,
+  };
+});
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -98,9 +103,10 @@ describe("record readers when the open sees ENOENT", () => {
         step: () => renameSync(staged, path),
       };
 
-      expect(readRegularFileBytesNoFollowSync(path)).toEqual({
-        kind: "absent",
-      });
+      const read = readRegularFileBytesNoFollowSync(path);
+
+      expect(openGap.sync).toBeNull();
+      expect(read).toEqual({ kind: "absent" });
     },
   );
 
@@ -116,9 +122,10 @@ describe("record readers when the open sees ENOENT", () => {
         step: () => symlinkSync(target, path),
       };
 
-      expect(readRegularFileBytesNoFollowSync(path)).toEqual({
-        kind: "not-regular",
-      });
+      const read = readRegularFileBytesNoFollowSync(path);
+
+      expect(openGap.sync).toBeNull();
+      expect(read).toEqual({ kind: "not-regular" });
     },
   );
 
@@ -137,9 +144,10 @@ describe("record readers when the open sees ENOENT", () => {
       step: () => rename(staged, path),
     };
 
-    expect(await readRegularFileBytesNoFollow(path)).toEqual({
-      kind: "not-regular",
-    });
+    const read = await readRegularFileBytesNoFollow(path);
+
+    expect(openGap.async).toBeNull();
+    expect(read).toEqual({ kind: "not-regular" });
   });
 
   it.skipIf(isWindows)(
@@ -154,9 +162,10 @@ describe("record readers when the open sees ENOENT", () => {
         step: () => rename(staged, path),
       };
 
-      expect(await readUpdateAttemptRecordAtPath(path)).toEqual({
-        kind: "absent",
-      });
+      const read = await readUpdateAttemptRecordAtPath(path);
+
+      expect(openGap.async).toBeNull();
+      expect(read).toEqual({ kind: "absent" });
     },
   );
 
