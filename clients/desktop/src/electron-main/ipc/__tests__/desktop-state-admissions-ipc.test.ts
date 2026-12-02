@@ -1720,8 +1720,7 @@ describe("desktop state account ipc", () => {
             value: record("seeded"),
           },
         );
-        harness.clock.advance(BATCH_MS);
-        await harness.fs.settled();
+        await harness.service.flush();
         expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
           "seeded",
         );
@@ -1729,7 +1728,9 @@ describe("desktop state account ipc", () => {
         // The remove passes the sender check while the window is registered.
         // The first write of that turn is held, the window closes, then the
         // turn finishes and deletes the file.
-        const hold = holdFirstWrite(control, () => true);
+        const hold = holdFirstWrite(control, (path) =>
+          isStoreTemp(path, "import"),
+        );
         harness.bridge.sent.splice(0);
         const removing = invoke(
           harness.bridge,
@@ -1742,13 +1743,19 @@ describe("desktop state account ipc", () => {
             id: { key: RUN_KEY, accountId: ACCOUNT_A },
           },
         );
-        held = await hold.wait();
+        held = await Promise.race([
+          hold.wait(),
+          removing.then(() => {
+            throw new Error(
+              "remove finished without writing the import ledger",
+            );
+          }),
+        ]);
         harness.bridge.closeWindow(CONTENTS_1);
         held.finish(null);
         held = null;
         expect(isRemoveResult(await removing)).toBe(true);
-        harness.clock.advance(BATCH_MS);
-        await harness.fs.settled();
+        await harness.service.flush();
         expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
 
         const writing = invoke(
@@ -1774,8 +1781,7 @@ describe("desktop state account ipc", () => {
           },
         );
         await Promise.allSettled([writing, removingLate]);
-        harness.clock.advance(BATCH_MS);
-        await harness.fs.settled();
+        await harness.service.flush();
         await expect(writing).rejects.toThrow(/IPC sender not trusted/);
         await expect(removingLate).rejects.toThrow(/IPC sender not trusted/);
         expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
