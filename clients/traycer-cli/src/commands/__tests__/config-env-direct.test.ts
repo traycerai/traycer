@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
 import { defaultShellArgs } from "@traycer/protocol/config/store";
 import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   home: "",
@@ -18,6 +18,16 @@ const h = vi.hoisted(() => ({
 vi.mock("node:os", async (importActual) => {
   const actual = await importActual<typeof import("node:os")>();
   return { ...actual, homedir: () => h.home };
+});
+// Directory order is the filesystem's; sort it so a pool's records are read in
+// name order on every machine.
+vi.mock("node:fs/promises", async (importActual) => {
+  const actual = await importActual<typeof import("node:fs/promises")>();
+  const readdir = async (...args: unknown[]): Promise<unknown> => {
+    const names: unknown = await Reflect.apply(actual.readdir, actual, args);
+    return Array.isArray(names) ? names.toSorted() : names;
+  };
+  return { ...actual, readdir };
 });
 vi.mock("../../agent-worktree-create", async (importActual) => {
   const actual =
@@ -44,7 +54,9 @@ vi.mock("../../internal/host-rpc", async (importActual) => {
 });
 
 import { cliConfigPath } from "@traycer/protocol/config/paths";
+import { DEV_DESKTOP_SLOT_ENV } from "@traycer-clients/shared/platform/dev-desktop-slot";
 import {
+  hostDevIdentityEnrollmentRecordPath,
   hostEnrollmentRecordPath,
   cliCredentialsPath,
 } from "../../store/paths";
@@ -226,16 +238,59 @@ beforeEach(async () => {
   );
 });
 
-async function signInAndEnroll(): Promise<void> {
+async function signIn(): Promise<void> {
   const credentialsPath = cliCredentialsPath(config.environment);
   await mkdir(dirname(credentialsPath), { recursive: true });
   await writeCredentialsFile(credentialsPath, signedInCredentials, 0);
-  const enrollmentPath = hostEnrollmentRecordPath(config.environment);
-  await mkdir(dirname(enrollmentPath), { recursive: true });
-  await writeFile(
-    enrollmentPath,
+}
+
+async function writeEnrollmentRecord(
+  path: string,
+  contents: string,
+): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, contents, "utf8");
+}
+
+async function signInAndEnroll(): Promise<void> {
+  await signIn();
+  await writeEnrollmentRecord(
+    hostEnrollmentRecordPath(config.environment),
     JSON.stringify({ hostId: "host-test-1" }),
-    "utf8",
+  );
+}
+
+/** A host is running and answers each method with its entry in `answers`. */
+function runHost(
+  hostId: string,
+  answers: Readonly<Record<string, unknown>>,
+): void {
+  h.resolveHostAuth.mockResolvedValue({
+    token: "host-test-token",
+    authnBaseUrl: "https://authn.test.invalid",
+    userId: "user-test-1",
+  });
+  h.resolveEndpoint.mockResolvedValue({
+    hostId,
+    websocketUrl: "ws://127.0.0.1:4321/rpc",
+  });
+  h.callHostRpcAtResolvedEndpoint.mockImplementation(
+    async (method: string) => answers[method],
+  );
+}
+
+function hostMethodsAsked(): string[] {
+  return h.callHostRpcAtResolvedEndpoint.mock.calls.map((call: unknown[]) =>
+    String(call[0]),
+  );
+}
+
+function failFetch(): void {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => {
+      throw new Error("offline");
+    }),
   );
 }
 
@@ -368,8 +423,12 @@ describe("config env direct environment storage", () => {
     ];
     await setEnvOverride("SHARED", "file-wins");
     await setEnvOverride("FILE_ONLY", "file-only");
+    runHost("host-test-1", {
+      "config.env.list": { entries: [{ key: "HOST_ONLY", value: "host" }] },
+    });
     const result = await buildConfigEnvListCommand()(makeCtx());
     expect(lastCall("GET", VARIABLE_ROWS_PATH)).toBeDefined();
+    expect(hostMethodsAsked()).toEqual([]);
     expect(result.data).toEqual([
       { key: "ENV_ONLY", value: "environment-only" },
       { key: "FILE_ONLY", value: "file-only" },
@@ -1172,23 +1231,93 @@ describe("config env direct environment storage", () => {
     expect(await configFileContents()).toBeNull();
   });
 
-  it("lists file values when authn is unreachable and a host is running", async () => {
+  it("lists the running host's variables, not the file's, when authn is unreachable", async () => {
     await signInAndEnroll();
-    await setEnvOverride("FILE_VALUE", "local-value");
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => {
-        throw new Error("offline");
-      }),
-    );
-    h.resolveEndpoint.mockResolvedValue({
-      hostId: "host-test-1",
-      websocketUrl: "ws://127.0.0.1:4321/rpc",
+    await setEnvOverride("FILE_VALUE", "file-value");
+    failFetch();
+    runHost("host-test-1", {
+      "config.env.list": {
+        entries: [
+          { key: "FILE_VALUE", value: "host-value" },
+          { key: "HOST_ONLY", value: "host-only" },
+        ],
+      },
     });
 
     const result = await buildConfigEnvListCommand()(makeCtx());
 
-    expect(result.data).toEqual([{ key: "FILE_VALUE", value: "local-value" }]);
+    expect(result.data).toEqual([
+      { key: "FILE_VALUE", value: "host-value" },
+      { key: "HOST_ONLY", value: "host-only" },
+    ]);
+    expect(hostMethodsAsked()).toEqual(["config.env.list"]);
+  });
+
+  it("lists the running host's variables, not the file's, when the enrollment record cannot be parsed", async () => {
+    await signInAndEnroll();
+    await writeEnrollmentRecord(
+      hostEnrollmentRecordPath(config.environment),
+      '{"hostId":',
+    );
+    await setEnvOverride("FILE_VALUE", "file-value");
+    runHost("host-test-1", {
+      "config.env.list": {
+        entries: [{ key: "FILE_VALUE", value: "host-value" }],
+      },
+    });
+
+    const result = await buildConfigEnvListCommand()(makeCtx());
+
+    expect(result.data).toEqual([{ key: "FILE_VALUE", value: "host-value" }]);
+    expect(calls).toEqual([]);
+  });
+
+  it("lists the running host's variables when authn confirms the host is Local", async () => {
+    await signInAndEnroll();
+    hostPlacements = [{ hostId: "host-test-1", environmentId: null }];
+    await setEnvOverride("FILE_VALUE", "file-value");
+    runHost("host-test-1", {
+      "config.env.list": {
+        entries: [{ key: "FILE_VALUE", value: "host-value" }],
+      },
+    });
+
+    const result = await buildConfigEnvListCommand()(makeCtx());
+
+    expect(result.data).toEqual([{ key: "FILE_VALUE", value: "host-value" }]);
+  });
+
+  it("lists the file when no host is running and nobody is signed in or authn confirms Local", async () => {
+    await setEnvOverride("FILE_VALUE", "file-value");
+    const signedOut = await buildConfigEnvListCommand()(makeCtx());
+    expect(signedOut.data).toEqual([
+      { key: "FILE_VALUE", value: "file-value" },
+    ]);
+    expect(calls).toEqual([]);
+
+    await signInAndEnroll();
+    hostPlacements = [{ hostId: "host-test-1", environmentId: null }];
+    const local = await buildConfigEnvListCommand()(makeCtx());
+    expect(local.data).toEqual([{ key: "FILE_VALUE", value: "file-value" }]);
+    expect(calls.map((call) => call.path)).toEqual([HOSTS_PATH]);
+  });
+
+  it("fails to list when the enrollment record cannot be parsed and no host is running", async () => {
+    await signInAndEnroll();
+    await writeEnrollmentRecord(
+      hostEnrollmentRecordPath(config.environment),
+      '{"hostId":',
+    );
+    await setEnvOverride("FILE_VALUE", "file-value");
+
+    const error = await buildConfigEnvListCommand()(makeCtx()).catch(
+      (value: unknown) => value,
+    );
+
+    expect(error).toMatchObject({
+      code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
+      message: "This computer's ownership could not be confirmed. Try again.",
+    });
   });
 
   it("fails to list file values when authn is unreachable and no host is running", async () => {
@@ -1266,6 +1395,166 @@ describe("config env direct environment storage", () => {
       );
     }
     expect(await configFileContents()).toBeNull();
+  });
+});
+
+describe("config env on a dev slot whose host runs under a pooled identity", () => {
+  const POOL_IDENTITY = "pool-identity-a";
+  const HOST_ANSWERS = {
+    "config.env.list": {
+      entries: [{ key: "HOST_ONLY", value: "host-value" }],
+    },
+    "config.env.set": { key: "SLOT_KEY", value: "requested" },
+    "config.env.delete": { key: "SLOT_KEY", deleted: true },
+  };
+
+  beforeEach(() => {
+    vi.stubEnv(DEV_DESKTOP_SLOT_ENV, "slot-a");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  async function enrollPooledIdentity(hostId: string): Promise<void> {
+    await writeEnrollmentRecord(
+      hostDevIdentityEnrollmentRecordPath(POOL_IDENTITY),
+      JSON.stringify({ hostId }),
+    );
+  }
+
+  it("reaches authn for set, delete and list as an installed build does", async () => {
+    await signIn();
+    await enrollPooledIdentity("host-test-1");
+    runHost("host-test-1", HOST_ANSWERS);
+    variableRows = [
+      { key: "SLOT_KEY", os: "any", value: { value: "old" }, revision: 3 },
+    ];
+
+    await buildConfigEnvSetCommand({ key: "SLOT_KEY", value: "requested" })(
+      makeCtx(),
+    );
+    expect(lastCall("PUT", VARIABLE_ITEM_PATH)?.body).toMatchObject({
+      key: "SLOT_KEY",
+      value: { value: "requested" },
+      revision: 3,
+    });
+
+    variableRows = [
+      { key: "SLOT_KEY", os: "any", value: { value: "old" }, revision: 4 },
+    ];
+    await buildConfigEnvDeleteCommand({ key: "SLOT_KEY" })(makeCtx());
+    expect(lastCall("DELETE", VARIABLE_ITEM_PATH)?.body).toMatchObject({
+      key: "SLOT_KEY",
+    });
+
+    variableRows = [
+      {
+        key: "ENV_ONLY",
+        os: null,
+        value: { value: "environment" },
+        revision: 1,
+      },
+    ];
+    const listed = await buildConfigEnvListCommand()(makeCtx());
+    expect(listed.data).toEqual([{ key: "ENV_ONLY", value: "environment" }]);
+
+    expect(hostMethodsAsked()).toEqual([]);
+    expect(await configFileContents()).toBeNull();
+  });
+
+  it("reaches authn when another pooled record is unparseable", async () => {
+    await signIn();
+    await writeEnrollmentRecord(
+      hostDevIdentityEnrollmentRecordPath("pool-identity-a-broken"),
+      '{"hostId":',
+    );
+    await writeEnrollmentRecord(
+      hostDevIdentityEnrollmentRecordPath("pool-identity-b-valid"),
+      JSON.stringify({ hostId: "host-test-1" }),
+    );
+    runHost("host-test-1", HOST_ANSWERS);
+    variableRows = [
+      {
+        key: "ENV_ONLY",
+        os: null,
+        value: { value: "environment" },
+        revision: 1,
+      },
+    ];
+
+    await buildConfigEnvSetCommand({ key: "SLOT_KEY", value: "requested" })(
+      makeCtx(),
+    );
+    const listed = await buildConfigEnvListCommand()(makeCtx());
+
+    expect(lastCall("PUT", VARIABLE_ITEM_PATH)?.body).toMatchObject({
+      key: "SLOT_KEY",
+      value: { value: "requested" },
+    });
+    expect(listed.data).toEqual([
+      { key: "ENV_ONLY", value: "environment" },
+      { key: "SLOT_KEY", value: "requested" },
+    ]);
+    expect(hostMethodsAsked()).toEqual([]);
+  });
+
+  it("refuses set and lists from the host when the only pooled record is unparseable", async () => {
+    await signIn();
+    await writeEnrollmentRecord(
+      hostDevIdentityEnrollmentRecordPath(POOL_IDENTITY),
+      '{"hostId":',
+    );
+    runHost("host-test-1", HOST_ANSWERS);
+
+    const error = await buildConfigEnvSetCommand({
+      key: "SLOT_KEY",
+      value: "requested",
+    })(makeCtx()).catch((value: unknown) => value);
+    expect(error).toMatchObject({
+      code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
+      message: "This computer's ownership could not be confirmed. Try again.",
+    });
+    expect(hostMethodsAsked()).toEqual([]);
+    expect(await configFileContents()).toBeNull();
+
+    const listed = await buildConfigEnvListCommand()(makeCtx());
+    expect(listed.data).toEqual([{ key: "HOST_ONLY", value: "host-value" }]);
+    expect(hostMethodsAsked()).toEqual(["config.env.list"]);
+  });
+
+  it("goes to the host when the pooled record names another host", async () => {
+    await signIn();
+    await enrollPooledIdentity("another-host");
+    runHost("host-test-1", HOST_ANSWERS);
+
+    await buildConfigEnvSetCommand({ key: "SLOT_KEY", value: "requested" })(
+      makeCtx(),
+    );
+    await buildConfigEnvDeleteCommand({ key: "SLOT_KEY" })(makeCtx());
+    const listed = await buildConfigEnvListCommand()(makeCtx());
+
+    expect(hostMethodsAsked()).toEqual([
+      "config.env.set",
+      "config.env.delete",
+      "config.env.list",
+    ]);
+    expect(listed.data).toEqual([{ key: "HOST_ONLY", value: "host-value" }]);
+    expect(calls.some((call) => call.path.includes("/items"))).toBe(false);
+  });
+
+  it("reads and writes the file when no host is running", async () => {
+    await signIn();
+    await enrollPooledIdentity("host-test-1");
+
+    await buildConfigEnvSetCommand({ key: "SLOT_KEY", value: "requested" })(
+      makeCtx(),
+    );
+    const listed = await buildConfigEnvListCommand()(makeCtx());
+
+    expect(await getEnvOverride("SLOT_KEY")).toBe("requested");
+    expect(listed.data).toEqual([{ key: "SLOT_KEY", value: "requested" }]);
+    expect(calls.some((call) => call.path.includes("/items"))).toBe(false);
   });
 });
 

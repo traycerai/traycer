@@ -560,11 +560,14 @@ describe("config write commands use the running host", () => {
     );
   });
 
-  it("keeps shell and environment reads file-backed when signed in", async () => {
+  it("keeps shell and environment gets file-backed and lists environment variables from the running host", async () => {
     const shellPath = await makeExecutable("file-shell");
     await setShell(shellPath, ["--file"]);
     await setEnvOverride("CONFIG_TEST", "file-value");
     h.resolveHostAuth.mockResolvedValue(HOST_AUTH);
+    h.callHostRpcAtResolvedEndpoint.mockResolvedValue({
+      entries: [{ key: "HOST_ONLY", value: "host-value" }],
+    });
 
     const shell = await configShellGetCommand(makeCtx());
     const shells = await configShellListCommand(makeCtx());
@@ -578,13 +581,13 @@ describe("config write commands use the running host", () => {
       expect.objectContaining({ path: shellPath }),
     );
     expect(env.data).toEqual({ key: "CONFIG_TEST", value: "file-value" });
-    expect(environment.data).toContainEqual({
-      key: "CONFIG_TEST",
-      value: "file-value",
-    });
-    expect(h.resolveHostAuth).not.toHaveBeenCalled();
-    expect(h.resolveEndpoint).not.toHaveBeenCalled();
-    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+    expect(environment.data).toEqual([
+      { key: "HOST_ONLY", value: "host-value" },
+    ]);
+    expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
+    expect(h.callHostRpcAtResolvedEndpoint.mock.calls[0]?.[0]).toBe(
+      "config.env.list",
+    );
   });
 
   it("preserves the bare viewer refusal and never falls back to the file", async () => {

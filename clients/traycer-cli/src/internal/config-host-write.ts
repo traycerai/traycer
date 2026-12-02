@@ -35,6 +35,27 @@ export async function writeConfigViaRunningHost<
   params: RequestOfMethod<HostRpcRegistry, Method>,
   signIn: HostAuth | null,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method> | null> {
+  return askRunningHost(method, params, signIn);
+}
+
+/**
+ * The variables the running host has in force, or null where the shared file
+ * is read instead (no host, Desktop, an agent session), only before any
+ * request is sent.
+ */
+export async function listEnvViaRunningHost(
+  signIn: HostAuth | null,
+): Promise<ResponseOfMethod<HostRpcRegistry, "config.env.list"> | null> {
+  return askRunningHost("config.env.list", {}, signIn);
+}
+
+async function askRunningHost<
+  Method extends ConfigWriteMethod | "config.env.list",
+>(
+  method: Method,
+  params: RequestOfMethod<HostRpcRegistry, Method>,
+  signIn: HostAuth | null,
+): Promise<ResponseOfMethod<HostRpcRegistry, Method> | null> {
   // Desktop's local fallback and agent commands still edit the shared file.
   if (isAgentSession(process.env) || runByDesktop()) return null;
   const auth = signIn ?? (await resolveHostAuth());
@@ -59,7 +80,8 @@ export async function writeConfigViaRunningHost<
       PLAIN_DISPATCH,
     );
   } catch (error) {
-    // A refusal or lost answer cannot authorize a second write to the file.
+    // A refusal or lost answer cannot authorize a second write to the file,
+    // nor stand in for the host's answer.
     throw hostRpcToCliError(error);
   }
 }

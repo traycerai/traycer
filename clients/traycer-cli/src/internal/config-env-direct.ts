@@ -4,7 +4,7 @@
 // agent session, a computer authn confirms is Local, one never enrolled, and a
 // command line never signed in keep today's way (the host, else the shared
 // file).
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { defaultShellPath } from "@traycer/protocol/config/store";
 import {
   hostOsOfPlatform,
@@ -38,7 +38,11 @@ import {
   type CliConfig,
 } from "../store/config-store";
 import { readCredentials } from "../store/credentials";
-import { hostEnrollmentRecordPath } from "../store/paths";
+import {
+  hostDevIdentityEnrollmentRecordPath,
+  hostDevIdentityPoolRoot,
+  hostEnrollmentRecordPath,
+} from "../store/paths";
 import {
   createCliEnvironmentCloud,
   type CliEnvironmentCloud,
@@ -245,17 +249,16 @@ function parseAnswer<T>(
   return parsed.data;
 }
 
-/** True when a host is up; an error other than "not running" is the command's. */
-async function hostIsRunning(): Promise<boolean> {
+/** The running host's id, or null when none is up; another error is the command's. */
+async function runningHostId(): Promise<string | null> {
   try {
-    await resolveEndpoint();
-    return true;
+    return (await resolveEndpoint()).hostId;
   } catch (error) {
     if (
       error instanceof CliError &&
       error.code === CLI_ERROR_CODES.HOST_NOT_RUNNING
     )
-      return false;
+      return null;
     throw error;
   }
 }
@@ -264,24 +267,79 @@ async function hostIsRunning(): Promise<boolean> {
  * This install's host id, or null when the computer was never enrolled. A
  * record that cannot be read or parsed saves nothing: writing the shared file
  * would hide whichever environment the computer is in.
+ *
+ * A dev host may run under an identity from the dev pool instead of its own
+ * home's (`hostDevIdentityPoolRoot`). Which one exists only in that process,
+ * but the host id it runs under is in its pid record, so the pooled record
+ * naming that id is its enrollment. With no host running, nothing here names
+ * the identity, and the computer reads as never enrolled, as before.
  */
 async function enrolledHostId(): Promise<string | null> {
-  let text: string;
+  const own = await enrollmentRecordHostId(
+    hostEnrollmentRecordPath(config.environment),
+  );
+  if (own !== null || config.environment !== "dev") return own;
+  return pooledEnrolledHostId();
+}
+
+async function pooledEnrolledHostId(): Promise<string | null> {
+  const hostId = await runningHostId();
+  if (hostId === null) return null;
+  let identities: readonly string[];
   try {
-    text = await readFile(hostEnrollmentRecordPath(config.environment), "utf8");
+    identities = await readdir(hostDevIdentityPoolRoot());
   } catch (error) {
     if (isErrnoException(error) && error.code === "ENOENT") return null;
-    throw ownershipUnconfirmedCliError();
+    throw unreadablePlacement();
+  }
+  // A record that names the running host is its enrollment, whatever else the
+  // pool holds. Failing that, one that cannot be read may be the host's own.
+  let unreadable: CliError | null = null;
+  for (const identity of identities) {
+    try {
+      const enrolled = await enrollmentRecordHostId(
+        hostDevIdentityEnrollmentRecordPath(identity),
+      );
+      if (enrolled === hostId) return hostId;
+    } catch (error) {
+      if (!(error instanceof CliError)) throw error;
+      unreadable = error;
+    }
+  }
+  if (unreadable !== null) throw unreadable;
+  return null;
+}
+
+/** The record's host id, or null when there is no record at `path`. */
+async function enrollmentRecordHostId(path: string): Promise<string | null> {
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if (isErrnoException(error) && error.code === "ENOENT") return null;
+    throw unreadablePlacement();
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw ownershipUnconfirmedCliError();
+    throw unreadablePlacement();
   }
   const record = enrollmentHostSchema.safeParse(parsed);
-  if (!record.success) throw ownershipUnconfirmedCliError();
+  if (!record.success) throw unreadablePlacement();
   return record.data.hostId;
+}
+
+/**
+ * The enrollment record is there and cannot be read: nothing is saved, and a
+ * read asks a running host instead (`readConfig`).
+ */
+const unreadablePlacements = new WeakSet<CliError>();
+
+function unreadablePlacement(): CliError {
+  const error = ownershipUnconfirmedCliError();
+  unreadablePlacements.add(error);
+  return error;
 }
 
 /**
@@ -434,11 +492,48 @@ export async function readEnvironment<T>(
     if (
       error instanceof CliError &&
       unreachableBeforeChange.has(error) &&
-      (await hostIsRunning())
+      (await runningHostId()) !== null
     )
       return null;
     throw error;
   }
+}
+
+/**
+ * A read of what is in force. In an environment it is read at authn
+ * (`inEnvironment`). Everywhere else, a running host answers (`viaHost`, null
+ * when none does), else the shared file (`fromFile`): a host no longer copies
+ * its environment's values into that file, so the file alone answers only
+ * where no host does. That includes a placement this command cannot read: no
+ * sign-in held, an enrollment record that cannot be read, authn unreachable.
+ * With no host there, an unreadable record or unreachable authn stays the
+ * command's error.
+ */
+export async function readConfig<T>(read: {
+  readonly inEnvironment: (target: EnvironmentTarget) => Promise<T>;
+  readonly viaHost: (signIn: HostAuth | null) => Promise<T | null>;
+  readonly fromFile: () => Promise<T>;
+}): Promise<T> {
+  const signIn = await commandSignIn();
+  if (signIn === null)
+    return (await read.viaHost(null)) ?? (await read.fromFile());
+  try {
+    const placement = await environmentPlacement(signIn);
+    if (placement.kind === "environment")
+      return await read.inEnvironment(placement);
+  } catch (error) {
+    if (
+      !(error instanceof CliError) ||
+      !(unreachableBeforeChange.has(error) || unreadablePlacements.has(error))
+    )
+      throw error;
+    const answered = await read.viaHost(pinnedHostAuth(signIn));
+    if (answered === null) throw error;
+    return answered;
+  }
+  return (
+    (await read.viaHost(pinnedHostAuth(signIn))) ?? (await read.fromFile())
+  );
 }
 
 function itemPath(environmentId: string, kind: ItemKind): string {
