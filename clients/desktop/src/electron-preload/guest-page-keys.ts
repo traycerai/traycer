@@ -18,7 +18,8 @@ import type { GuestPageKeyReport } from "../ipc-contracts/guest-page-channels";
  * A same-origin frame inside the page may hear nothing of its own: an
  * `about:blank` one runs no preload, and one sandboxed without scripts runs
  * it but may run none of its listeners. This one covers every such frame as
- * it loads, before a key can reach it, and each key is reported once.
+ * it loads, before a key can reach it, and each key is reported once. The
+ * document it runs in carries `Symbol.for(coveredMark)`, for main to read.
  * The page's answer is read in a later task: for a key the browser
  * dispatches, microtasks run after each listener, so a microtask would read
  * it before the page's own listeners have run.
@@ -28,6 +29,7 @@ import type { GuestPageKeyReport } from "../ipc-contracts/guest-page-channels";
  */
 export function installPageKeyCheck(
   report: (report: GuestPageKeyReport) => void,
+  coveredMark: string,
 ): void {
   // What it reads, it reads through the browser's own accessors, taken
   // before any page script can redefine them: a page's redefined `key`
@@ -44,7 +46,8 @@ export function installPageKeyCheck(
   );
   // Marks a key one of the checks, in any frame, has reported.
   const reported = Symbol.for("traycer.guestPageKeyCheck");
-  const covered = new WeakSet<Window>();
+  // A frame keeps its window for every document it loads.
+  const covered = new WeakSet<Document>();
   const isCovered = WeakSet.prototype.has.bind(covered);
   const cover = WeakSet.prototype.add.bind(covered);
   const accessor = (
@@ -78,12 +81,12 @@ export function installPageKeyCheck(
   };
   /** Checks the keys typed in `page`, this frame's or one of its origin. */
   const check = (page: Window): void => {
-    if (isCovered(page)) return;
+    if (isCovered(page.document)) return;
     // The page's own `Event` global may be redefined already.
     const eventPrototype: object = prototypeOf(
       apply(createEvent, page.document, ["Event"]),
     );
-    cover(page);
+    cover(page.document);
     // `isTrusted` is the event's own, and no page can redefine it; a
     // trusted key-down is always a `KeyboardEvent`.
     const onKey = (event: Event): void => {
@@ -115,6 +118,9 @@ export function installPageKeyCheck(
     // A frame's document loading inside this one. Its `load` reaches this
     // frame's document, not its window; so does every image's.
     const onLoad = (event: Event): void => {
+      // A page may fire its own `load` at anything; the browser's reaches
+      // here only from an element.
+      if (!event.isTrusted) return;
       const element = read.target(event);
       const name = localName(element);
       if (name !== "iframe" && name !== "frame") return;
@@ -143,5 +149,6 @@ export function installPageKeyCheck(
       },
     );
   };
+  Reflect.defineProperty(document, Symbol.for(coveredMark), { value: true });
   check(window);
 }

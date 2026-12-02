@@ -9,6 +9,7 @@ import {
   keyTypesChord,
   type BrowserViewKeyInput,
 } from "../browser-view/manager/browser-view-chords";
+import { GUEST_PAGE_COVERED_MARK } from "../../ipc-contracts/guest-page-channels";
 import { browserViewIpcPayload } from "../ipc/browser-view-ipc-payload";
 import { viewReloadItems, type ViewReloadItem } from "./menu-builder";
 
@@ -63,7 +64,8 @@ function guestFocusedFrame(
 
 /**
  * The frame above `frame` whose page's check covers it too: one of its own
- * origin, which reaches into it. An opaque origin reaches no other frame.
+ * origin, which reaches into it. Opaque origins all read "null", so none
+ * is taken for another's.
  */
 function coveringParent(frame: WebFrameMain): WebFrameMain | null {
   const parent = frame.parent;
@@ -73,6 +75,9 @@ function coveringParent(frame: WebFrameMain): WebFrameMain | null {
     ? parent
     : null;
 }
+
+/** Run in a page's own world: whether a check covers its document. */
+const DOCUMENT_COVERED = `Reflect.has(document, Symbol.for(${JSON.stringify(GUEST_PAGE_COVERED_MARK)}))`;
 
 function runReloadItem(item: ViewReloadItem, window: BrowserWindow): void {
   Menu.getApplicationMenu()
@@ -84,9 +89,11 @@ function runReloadItem(item: ViewReloadItem, window: BrowserWindow): void {
  * A key-down going to `guest`'s page, in the window `tileWindow(guest)`
  * holds it in as a tile's guest. A reload key is answered for by its frame's
  * report (`runGuestPageKeyReport`), or, for the person's own key where no
- * page script can hear it, here: it runs its View reload item. That is when
- * the highest frame covering the focused one may not run script, which is
- * Chromium's own answer; a frame below one that may not runs none either.
+ * check hears it, here: it runs its View reload item. That is when the
+ * highest frame covering the focused one may not run script, which is
+ * Chromium's own answer (a frame below one that may not runs none either),
+ * or when no check covers that frame's document, which no page script can
+ * reach either.
  */
 export function noteGuestReloadKey<Guest extends object>(
   input: BrowserViewKeyInput,
@@ -109,17 +116,18 @@ export function noteGuestReloadKey<Guest extends object>(
   for (let up = coveringParent(highest); up !== null; up = coveringParent(up)) {
     highest = up;
   }
-  // Main's world, honouring the page's script settings: a frame whose
-  // document may not run script refuses it.
-  highest.executeJavaScript("0").then(
-    () => undefined,
-    () => {
+  // Honouring the page's script settings: a frame whose document may not
+  // run script refuses it.
+  void highest
+    .executeJavaScript(DOCUMENT_COVERED)
+    .catch(() => false)
+    .then((covered) => {
+      if (covered === true) return;
       // A frame that went away refuses too, and is no one's to reload.
       if (window.isDestroyed() || highest.detached) return;
       if (guestFocusedFrame(window, guest) !== focused) return;
       if (answerGuestKeys(guest, key)) runReloadItem(item, window);
-    },
-  );
+    });
 }
 
 /**

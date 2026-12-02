@@ -19,6 +19,12 @@ export const GUEST_PROMPT_RELAYED_CHANNEL = "traycer:guest:prompt:relayed";
  */
 export const GUEST_PAGE_KEY_CHANNEL = "traycer:guest:page-key";
 
+/**
+ * The global symbol key the preload's check marks each document it covers
+ * with, which main's probe reads in the page's own world.
+ */
+export const GUEST_PAGE_COVERED_MARK = "traycer.guestPageKeyCheck.covers";
+
 /** A message on `GUEST_PAGE_KEY_CHANNEL`. */
 export interface GuestPageKeyReport {
   readonly key: BrowserViewGuestHeldKey;

@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webFrame } from "electron";
 import {
+  GUEST_PAGE_COVERED_MARK,
   GUEST_PAGE_KEY_CHANNEL,
   GUEST_PROMPT_RELAYED_CHANNEL,
 } from "../ipc-contracts/guest-page-channels";
@@ -14,6 +15,7 @@ contextBridge.executeInMainWorld({
     (report: unknown) => {
       ipcRenderer.send(GUEST_PAGE_KEY_CHANNEL, report);
     },
+    GUEST_PAGE_COVERED_MARK,
   ],
 });
 

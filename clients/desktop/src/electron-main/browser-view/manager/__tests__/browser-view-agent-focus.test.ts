@@ -2935,7 +2935,7 @@ describe("BrowserViewAgentFocus", () => {
     expect(h.focus.takePersonsKey(h.ownerContents, arrivingCtrlR)).toBe(false);
   });
 
-  it("vouches only for the held key it sends on, not another marked key", async () => {
+  it("vouches only for the held key it sends on, and for none once its dispatch is answered untaken", async () => {
     // Without Ctrl: Chromium drops the send, and no `before-input-event`
     // takes the vouch.
     const { h, during } = await personsKeyWhileSending(
@@ -2943,6 +2943,7 @@ describe("BrowserViewAgentFocus", () => {
     );
 
     expect(during).toEqual([false]);
+    expect(h.focus.takePersonsKey(h.ownerContents, arrivingCtrlR)).toBe(false);
   });
 
   it("lets a key through on the app page before a take-back starts, and the answer leaves the old tile", async () => {

@@ -199,7 +199,10 @@ import {
 } from "../../app/held-guest-focus";
 import { noteGuestReloadKey, runGuestPageKeyReport } from "../reload-keys";
 import type { BrowserViewKeyInput } from "../../browser-view/manager/browser-view-chords";
-import type { GuestPageKeyReport } from "../../../ipc-contracts/guest-page-channels";
+import {
+  GUEST_PAGE_COVERED_MARK,
+  type GuestPageKeyReport,
+} from "../../../ipc-contracts/guest-page-channels";
 import { installPageKeyCheck } from "../../../electron-preload/guest-page-keys";
 import { JSDOM } from "jsdom";
 import type { BrowserViewGuestHeldKey } from "@traycer-clients/shared/platform/browser-view";
@@ -861,18 +864,22 @@ function giveFrameKeyCheck(
   frame: object,
   report: (report: GuestPageKeyReport) => void,
 ): void {
-  const run: unknown = Reflect.get(frame, "eval");
-  if (typeof run !== "function") throw new Error("expected a script frame");
-  const install: unknown = Reflect.apply(run, frame, [
-    `(${installPageKeyCheck.toString()})`,
-  ]);
+  const install = runInPage(frame, `(${installPageKeyCheck.toString()})`);
   if (typeof install !== "function") throw new Error("expected a function");
-  Reflect.apply(install, undefined, [report]);
+  Reflect.apply(install, undefined, [report, GUEST_PAGE_COVERED_MARK]);
+}
+
+/** Runs `code` in `page`'s own world, as a script of its own. */
+function runInPage(page: object, code: string): unknown {
+  const run: unknown = Reflect.get(page, "eval");
+  if (typeof run !== "function") throw new Error("expected a script page");
+  return Reflect.apply(run, page, [code]);
 }
 
 /**
- * A frame of a guest's page as main sees it. `executeJavaScript` answers as
- * Chromium does: it refuses in a frame whose document may not run script.
+ * A frame of a guest's page as main sees it. `executeJavaScript` runs in
+ * `page`, the frame's window, and refuses as Chromium does where the
+ * document may not run script: `page` null.
  */
 interface FakeFrame {
   readonly parent: FakeFrame | null;
@@ -884,14 +891,16 @@ interface FakeFrame {
 function fakeFrame(
   parent: FakeFrame | null,
   origin: string,
-  runsScript: boolean,
+  page: object | null,
 ): FakeFrame {
   return {
     parent,
     origin,
     detached: false,
-    executeJavaScript: vi.fn(() =>
-      runsScript ? Promise.resolve(0) : Promise.reject(new Error("refused")),
+    executeJavaScript: vi.fn((code: string) =>
+      page === null
+        ? Promise.reject(new Error("refused"))
+        : Promise.resolve(runInPage(page, code)),
     ),
   };
 }
@@ -904,23 +913,44 @@ const PAGE_ORIGIN = "https://page.example";
 
 /**
  * The page's iframe: of its origin with the preload's check, an `about:blank`
- * one with none, one of another origin with its own, or one sandboxed without
- * scripts, of an opaque origin or of the page's own. A sandboxed one runs the
- * preload too, and Chromium runs none of that check's listeners.
+ * one with none, one of another origin with its own, one sandboxed without
+ * scripts, of an opaque origin or of the page's own, or an `about:blank` one
+ * of its own opaque origin, which only a sandboxed page's frame is. A
+ * sandboxed one runs the preload too, and Chromium runs none of that check's
+ * listeners.
  */
 type IframeKind =
   | "same-origin"
   | "about-blank"
   | "cross-origin"
   | "sandboxed"
-  | "sandboxed-same-origin";
+  | "sandboxed-same-origin"
+  | "opaque-about-blank";
 
-const IFRAME_ORIGIN: Readonly<Record<IframeKind, string>> = {
-  "same-origin": PAGE_ORIGIN,
-  "about-blank": PAGE_ORIGIN,
-  "cross-origin": "https://other.example",
-  sandboxed: "null",
-  "sandboxed-same-origin": PAGE_ORIGIN,
+const IFRAMES: Readonly<
+  Record<
+    IframeKind,
+    {
+      readonly origin: string;
+      readonly runsScript: boolean;
+      readonly runsCheck: boolean;
+    }
+  >
+> = {
+  "same-origin": { origin: PAGE_ORIGIN, runsScript: true, runsCheck: true },
+  "about-blank": { origin: PAGE_ORIGIN, runsScript: true, runsCheck: false },
+  "cross-origin": {
+    origin: "https://other.example",
+    runsScript: true,
+    runsCheck: true,
+  },
+  sandboxed: { origin: "null", runsScript: false, runsCheck: false },
+  "sandboxed-same-origin": {
+    origin: PAGE_ORIGIN,
+    runsScript: false,
+    runsCheck: false,
+  },
+  "opaque-about-blank": { origin: "null", runsScript: true, runsCheck: false },
 };
 
 interface GuestPage {
@@ -956,18 +986,14 @@ async function guestPage(
 ): Promise<GuestPage> {
   const { window, guest, controller } = heldGuestWindows(platform);
   noteHeldGuestFocus(guest, false);
-  const mainFrame = fakeFrame(null, PAGE_ORIGIN, true);
-  const iframeFrame = fakeFrame(
-    mainFrame,
-    IFRAME_ORIGIN[kind],
-    kind !== "sandboxed" && kind !== "sandboxed-same-origin",
-  );
-  focusGuestFrame(window, guest, mainFrame);
+  const iframeOf = IFRAMES[kind];
   const tileWindow = (sender: object): BrowserWindow | null =>
     sender === guest ? (window as never) : null;
   const page = new JSDOM(`<input id="field">`, {
     runScripts: "outside-only",
   }).window;
+  const mainFrame = fakeFrame(null, PAGE_ORIGIN, page);
+  focusGuestFrame(window, guest, mainFrame);
   // The check adds its listeners through the realm's own method.
   const listening = vi.spyOn(page.EventTarget.prototype, "addEventListener");
   const reports: GuestPageKeyReport[] = [];
@@ -978,9 +1004,18 @@ async function guestPage(
       runGuestPageKeyReport(report, guest, frame, platform, tileWindow);
     };
   giveFrameKeyCheck(page, reportFrom(mainFrame));
-  const runsCheck = kind === "same-origin" || kind === "cross-origin";
+  const framed = (inner: object): FakeFrame => {
+    const frame = fakeFrame(
+      mainFrame,
+      iframeOf.origin,
+      iframeOf.runsScript ? inner : null,
+    );
+    if (iframeOf.runsCheck) giveFrameKeyCheck(inner, reportFrom(frame));
+    return frame;
+  };
   let iframe: { readonly document: Document };
-  if (iframeFrame.origin === PAGE_ORIGIN) {
+  let iframeFrame: FakeFrame;
+  if (iframeOf.origin === PAGE_ORIGIN) {
     const element = page.document.createElement("iframe");
     const loaded = new Promise((resolve) => {
       element.addEventListener("load", resolve, { once: true });
@@ -989,13 +1024,13 @@ async function guestPage(
     if (element.contentWindow === null) throw new Error("expected an iframe");
     iframe = element.contentWindow;
     iframe.document.body.innerHTML = `<input id="field">`;
-    if (runsCheck) giveFrameKeyCheck(iframe, reportFrom(iframeFrame));
+    iframeFrame = framed(iframe);
     await loaded;
   } else {
     iframe = new JSDOM(`<input id="field">`, {
       runScripts: "outside-only",
     }).window;
-    if (runsCheck) giveFrameKeyCheck(iframe, reportFrom(iframeFrame));
+    iframeFrame = framed(iframe);
   }
   const mainSide = (input: BrowserViewKeyInput, byPerson: boolean): void => {
     noteGuestReloadKey(input, byPerson, platform, guest, tileWindow);
@@ -1487,7 +1522,7 @@ describe("MenuController", () => {
     // The reload dismissed the card, and focus is in the page, which
     // leaves the key to the browser.
     noteHeldGuestFocus(guest, false);
-    const guestFrame = fakeFrame(null, PAGE_ORIGIN, true);
+    const guestFrame = fakeFrame(null, PAGE_ORIGIN, null);
     focusGuestFrame(window, guest, guestFrame);
     noteGuestReloadKey(ctrlR, true, "linux", guest, () => window as never);
     runGuestPageKeyReport(
@@ -1831,6 +1866,38 @@ describe("MenuController", () => {
       controller.dispose();
     },
   );
+
+  it("reloads a page for the person's Ctrl+R in a frame no check covers, which no page script can reach", async () => {
+    const {
+      guest,
+      iframeFrame,
+      iframeField,
+      focusIframe,
+      reports,
+      controller,
+    } = await guestPage("linux", "opaque-about-blank");
+    focusIframe();
+
+    await typeInPage(iframeField, pageCtrlR, "person");
+
+    expect(iframeFrame.executeJavaScript).toHaveBeenCalledOnce();
+    expect(reports).toEqual([]);
+    expect(guest.reload).toHaveBeenCalledOnce();
+    controller.dispose();
+  });
+
+  it("adds nothing a page can see for a load it fires at its own document", async () => {
+    const { field, controller } = await focusedGuestPage("linux");
+    const page = field.ownerDocument.defaultView;
+    if (page === null) throw new Error("expected a page window");
+    const errors = vi.fn();
+    page.addEventListener("error", errors);
+
+    page.document.dispatchEvent(new page.Event("load"));
+
+    expect(errors).not.toHaveBeenCalled();
+    controller.dispose();
+  });
 
   /** A focused guest page whose iframe, sandboxed, may run no script. */
   async function scriptlessIframe(): Promise<GuestPage> {

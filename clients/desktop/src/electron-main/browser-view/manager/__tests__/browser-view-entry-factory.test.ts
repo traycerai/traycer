@@ -165,6 +165,24 @@ describe("BrowserViewEntryFactory", () => {
     expect(pass.preventDefault).not.toHaveBeenCalled();
   });
 
+  it("passes on as the person's a marked key the agent focus guard vouches it is sending on for them", () => {
+    const { agentFocus, contents, keys } = createHarness(
+      { now: 0 },
+      { on: false },
+    );
+    const sentOn = { ...debuggerKey("r", "KeyR"), control: true };
+    // The guard's own vouching, through `sendHeldKeys`, is
+    // `browser-view-agent-focus.test.ts`'s.
+    const vouches = vi
+      .spyOn(agentFocus, "takePersonsKey")
+      .mockReturnValueOnce(true);
+
+    contents.emit("before-input-event", { preventDefault: vi.fn() }, sentOn);
+
+    expect(vouches).toHaveBeenCalledWith(contents, sentOn);
+    expect(keys).toEqual([["r", "person"]]);
+  });
+
   it("calls preventDefault exactly when handleGuestMouse drops the press", () => {
     const { agentFocus, contents, observed } = createHarness(
       { now: 0 },
