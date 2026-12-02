@@ -16,7 +16,10 @@ import {
   type HostNameCollision,
   type HostsRunningConfiguration,
 } from "@/components/settings/environment/hosts-running-configuration-model";
-import { useHostsRunningPersonal } from "@/components/settings/environment/use-hosts-running-configuration";
+import {
+  useHostsRunningConfiguration,
+  useHostsRunningPersonal,
+} from "@/components/settings/environment/use-hosts-running-configuration";
 import { EnvironmentPickerRow } from "@/components/settings/environment/environment-picker-row";
 import {
   useInvitedTeamName,
@@ -55,7 +58,10 @@ import {
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import {
+  useEnvironmentPick,
+  useSettingsEnvironmentPickStore,
+} from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
@@ -156,8 +162,10 @@ function awayPickerRows(input: {
  * computer the account's host lists, both read, no longer name is Personal on
  * the same page, and a computer chosen inside a configuration that they no
  * longer name is dropped, so the configuration opens with none chosen. This
- * holds for a pick or a computer restored after a reload too. An offline
- * computer, or a list that failed, keeps both.
+ * holds for a pick or a computer restored after a reload too. On a team, a
+ * computer chosen inside it is dropped too once the team's own list answers
+ * without it, so the page shows the team (`leavesWithConfiguration`). An
+ * offline computer, or a list that failed, keeps both.
  */
 export function EnvironmentPickUpkeep(): ReactNode {
   useEnvironmentPickerModel(useHostScopeFor(WINDOW_HOST_SELECTION));
@@ -173,11 +181,19 @@ export function EnvironmentPickUpkeep(): ReactNode {
   const { hosts, listsResolved, listsFailed } = useHostOptions();
   const chosen = useSettingsHostScopeStore((state) => state.hostByEnvironment);
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const pick = useEnvironmentPick();
+  const pickEnvironment = environmentPickValue(pick);
+  const leftHostId = useComputerThatLeftConfiguration(
+    pick,
+    chosen[pickEnvironment]?.hostId ?? null,
+  );
   useEffect(() => {
-    if (!listsResolved || listsFailed) return;
     const listed = new Set(hosts.map((host) => host.hostId));
     const removed = Object.entries(chosen).filter(
-      ([, host]) => host !== undefined && !listed.has(host.hostId),
+      ([environment, host]) =>
+        host !== undefined &&
+        ((listsResolved && !listsFailed && !listed.has(host.hostId)) ||
+          (environment === pickEnvironment && host.hostId === leftHostId)),
     );
     if (removed.length === 0) return;
     // These lists judge this account's choices, as they stood when rendered:
@@ -194,8 +210,49 @@ export function EnvironmentPickUpkeep(): ReactNode {
       }
       return { hostByEnvironment };
     });
-  }, [hosts, listsResolved, listsFailed, chosen, userId]);
+  }, [
+    hosts,
+    listsResolved,
+    listsFailed,
+    chosen,
+    userId,
+    pickEnvironment,
+    leftHostId,
+  ]);
   return null;
+}
+
+/**
+ * Whether a computer chosen inside this configuration is dropped once the
+ * configuration's own list has answered without it, while the account still
+ * lists it: a team's page then shows the team. Personal keeps "<name> is no
+ * longer here." with its Forget.
+ */
+function leavesWithConfiguration(pick: EnvironmentPick): boolean {
+  return pick.kind === "team";
+}
+
+/**
+ * The id of the computer chosen inside `pick` (`chosenHostId`) once the
+ * configuration's own list has answered without it, where
+ * `leavesWithConfiguration`; else `null`. The list is read only while such a
+ * configuration has a computer chosen, and only an answer decides: a list
+ * still on its first read, or one that failed it, keeps the computer. The
+ * Host pages' `vanished` verdict reads the same answer (`useHostScope`).
+ */
+function useComputerThatLeftConfiguration(
+  pick: EnvironmentPick,
+  chosenHostId: string | null,
+): string | null {
+  const reads = leavesWithConfiguration(pick) && chosenHostId !== null;
+  const membership = useHostsRunningConfiguration(
+    pick.kind === "team" ? pick : { kind: "personal" },
+    reads,
+  );
+  if (!reads || membership.state !== "ready") return null;
+  return membership.hosts.some((member) => member.hostId === chosenHostId)
+    ? null
+    : chosenHostId;
 }
 
 /**

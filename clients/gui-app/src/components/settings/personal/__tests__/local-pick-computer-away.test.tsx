@@ -11,7 +11,12 @@ vi.mock("@/lib/analytics", () => ({
 }));
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
-  () => ({
+  async (importOriginal) => ({
+    // A team pick reads its members through the real hook and the cloud
+    // `environment.host.list`; Personal's own list stays stood in.
+    ...(await importOriginal<
+      typeof import("@/components/settings/environment/use-hosts-running-configuration")
+    >()),
     useHostsRunningPersonal: () => ({
       hosts: [],
       state: "ready",
@@ -181,6 +186,11 @@ import {
   teamHostBoundary,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
+import {
+  reachableHost,
+  teamEnvironments,
+} from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
@@ -189,6 +199,7 @@ import { buildConfigHostFixture } from "@/components/settings/panels/__tests__/h
 import { secretRowFixture } from "@/components/settings/secrets/__tests__/secret-row-test-support";
 import { hostLeaseFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import {
+  useHostScope,
   useHostScopeFor,
   usePersonalHostScope,
 } from "@/components/settings/host-scope/use-host-scope";
@@ -1478,5 +1489,299 @@ describe("A computer chosen inside a configuration that left the account: Machin
       personal: AWAY_CHOICE,
       [TEAM]: AWAY_CHOICE,
     });
+  });
+});
+
+describe("A computer chosen inside a configuration that stops running it: Host page", () => {
+  const TEAM_ID = "env-team-t";
+  const TEAM_KEY = environmentPickValue({
+    kind: "team",
+    environmentId: TEAM_ID,
+  });
+  const TEAM_PICK = { kind: "team", environmentId: TEAM_ID } as const;
+  const OTHER_HOST_ID = "host-d";
+  const OTHER_HOST_NAME = "D name";
+  const CHOICE = { hostId: AWAY_HOST_ID, name: AWAY_HOST_NAME };
+
+  interface ListAnswer {
+    members: ReadonlySet<string>;
+    failure: Error | null;
+    pending: boolean;
+  }
+
+  /** What the cloud's `environment.host.list` answers for the picked configuration. */
+  const listAnswer: ListAnswer = {
+    members: new Set(),
+    failure: null,
+    pending: false,
+  };
+
+  afterEach(() => {
+    listAnswer.members = new Set();
+    listAnswer.failure = null;
+    listAnswer.pending = false;
+  });
+
+  /**
+   * The account's computers: the window's own, D, and G when `awayListed`,
+   * listed in `awayConnectivity`.
+   */
+  function setAccountComputers(input: {
+    readonly awayListed: boolean;
+    readonly awayConnectivity: HostListItem["status"]["connectivity"];
+  }): void {
+    const other = {
+      ...listItem(OTHER_HOST_ID, "connectable"),
+      displayName: OTHER_HOST_NAME,
+    };
+    const listed = input.awayListed
+      ? [listItem(AWAY_HOST_ID, input.awayConnectivity), other]
+      : [other];
+    world.registry = [listItem(WINDOW_HOST_ID, "connectable"), ...listed];
+    world.directory = [
+      mockLocalHostEntry,
+      ...listed.map((item) =>
+        hostListItemToDirectoryEntry(item, RELAY_BASE_URL),
+      ),
+    ];
+    world.activeHostId = WINDOW_HOST_ID;
+    world.options = null;
+  }
+
+  function answerMembers(...hostIds: readonly string[]): void {
+    listAnswer.members = new Set(hostIds);
+  }
+
+  function ScopeHostProbe(): ReactNode {
+    return (
+      <span data-testid="scope-host">{useHostScope().hostId ?? "none"}</span>
+    );
+  }
+
+  function mountHostPage(reloaded: boolean): {
+    readonly harness: TeamPageHarness;
+    readonly tree: () => ReactNode;
+  } {
+    const harness = mountWindowHost({
+      ...personalStatusHandler("moved"),
+      "environment.list": () => ({
+        environments: [
+          PERSONAL_ENVIRONMENT,
+          ...teamEnvironments.environments.map((team) => ({
+            ...team,
+            environmentId: TEAM_ID,
+          })),
+        ],
+      }),
+      "environment.host.list": async () => {
+        if (listAnswer.failure !== null) throw listAnswer.failure;
+        if (listAnswer.pending) await new Promise<never>(() => undefined);
+        return {
+          hosts: [...listAnswer.members].map((hostId) => ({
+            ...reachableHost,
+            hostId,
+            hostLabel: hostId,
+          })),
+        };
+      },
+    });
+    return {
+      harness,
+      tree: () => (
+        <harness.Wrapper>
+          <RunnerHostProvider runnerHost={harness.runnerHost}>
+            <TooltipProvider>
+              {reloaded ? (
+                <SettingsEnvironmentPickPersistLifecycleBridge />
+              ) : null}
+              <ScopeHostProbe />
+              <SettingsPanelForSection section="host" />
+            </TooltipProvider>
+          </RunnerHostProvider>
+        </harness.Wrapper>
+      ),
+    };
+  }
+
+  function chosenInside(): Readonly<Record<string, unknown>> {
+    return useSettingsHostScopeStore.getState().hostByEnvironment;
+  }
+
+  function pickTeamShowing(choice: typeof CHOICE): void {
+    useSettingsEnvironmentPickStore.getState().setPick(TEAM_PICK);
+    useSettingsHostScopeStore.setState({
+      hostByEnvironment: { [TEAM_KEY]: choice },
+    });
+  }
+
+  function saveRestorableChoice(environment: string, pick: unknown): void {
+    const userId = useAuthStore.getState().contextMetadata?.userId ?? null;
+    window.localStorage.setItem(
+      settingsEnvironmentPickKey(userId, browserTabId()),
+      JSON.stringify({
+        state: { pick, host: { environment, ...CHOICE } },
+        version: 1,
+      }),
+    );
+  }
+
+  function expectTeamWithNoChoiceShowing(hostId: string): void {
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(TEAM_PICK);
+    expect(chosenInside()[TEAM_KEY]).toBeUndefined();
+    expect(screen.getByTestId("scope-host").textContent).toBe(hostId);
+    expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
+  }
+
+  async function showsAway(): Promise<void> {
+    await waitFor(() => {
+      expect(screen.getByTestId("scope-host").textContent).toBe(AWAY_HOST_ID);
+    });
+  }
+
+  it("stays on the team and shows its remaining computer when the one it showed leaves the account", async () => {
+    recordRegionManifests();
+    answerMembers(AWAY_HOST_ID, OTHER_HOST_ID);
+    setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
+    pickTeamShowing(CHOICE);
+    const { tree } = mountHostPage(false);
+    const view = render(tree());
+    await showsAway();
+
+    // The team still names it: only the account's lists decide here.
+    setAccountComputers({ awayListed: false, awayConnectivity: "offline" });
+    view.rerender(tree());
+
+    await waitFor(() => {
+      expectTeamWithNoChoiceShowing(OTHER_HOST_ID);
+    });
+  });
+
+  it("does the same when a reload restored the computer that left the account", async () => {
+    recordRegionManifests();
+    answerMembers(AWAY_HOST_ID, OTHER_HOST_ID);
+    setAccountComputers({ awayListed: false, awayConnectivity: "offline" });
+    saveRestorableChoice(TEAM_KEY, TEAM_PICK);
+    const { tree } = mountHostPage(true);
+    render(tree());
+
+    await waitFor(() => {
+      expectTeamWithNoChoiceShowing(OTHER_HOST_ID);
+    });
+  });
+
+  it("keeps the choice, and stays on that computer, while it is listed offline", async () => {
+    recordRegionManifests();
+    answerMembers(AWAY_HOST_ID, OTHER_HOST_ID);
+    setAccountComputers({ awayListed: true, awayConnectivity: "offline" });
+    pickTeamShowing(CHOICE);
+    const { harness, tree } = mountHostPage(false);
+    render(tree());
+
+    await showsAway();
+    await waitFor(() => {
+      expect(harness.paramsOf("environment.host.list")).not.toEqual([]);
+    });
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(TEAM_PICK);
+    expect(chosenInside()).toEqual({ [TEAM_KEY]: CHOICE });
+    expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
+  });
+
+  it("stays on the team and shows its remaining computer when the team stops running it but the account still lists it", async () => {
+    recordRegionManifests();
+    answerMembers(AWAY_HOST_ID, OTHER_HOST_ID);
+    setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
+    pickTeamShowing(CHOICE);
+    const { harness, tree } = mountHostPage(false);
+    render(tree());
+    await showsAway();
+
+    answerMembers(OTHER_HOST_ID);
+    await act(() =>
+      invalidateEnvironmentReads(harness.queryClient, [
+        "environment.host.list",
+      ]),
+    );
+
+    await waitFor(() => {
+      expectTeamWithNoChoiceShowing(OTHER_HOST_ID);
+    });
+  });
+
+  it("does the same after a reload when the account still lists the computer the team stopped running", async () => {
+    recordRegionManifests();
+    answerMembers(OTHER_HOST_ID);
+    setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
+    saveRestorableChoice(TEAM_KEY, TEAM_PICK);
+    const { tree } = mountHostPage(true);
+    render(tree());
+
+    await waitFor(() => {
+      expectTeamWithNoChoiceShowing(OTHER_HOST_ID);
+    });
+  });
+
+  it("shows no computer, and stays on the team, when the team's only computer stops running it", async () => {
+    recordRegionManifests();
+    answerMembers();
+    setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
+    pickTeamShowing(CHOICE);
+    const { tree } = mountHostPage(false);
+    render(tree());
+
+    await waitFor(() => {
+      expect(chosenInside()[TEAM_KEY]).toBeUndefined();
+    });
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(TEAM_PICK);
+    expect(screen.getByTestId("scope-host").textContent).toBe("none");
+    expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
+  });
+
+  it("keeps the choice while the team's list is still loading", async () => {
+    recordRegionManifests();
+    answerMembers(OTHER_HOST_ID);
+    listAnswer.pending = true;
+    setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
+    pickTeamShowing(CHOICE);
+    const { harness, tree } = mountHostPage(false);
+    render(tree());
+
+    await waitFor(() => {
+      expect(harness.paramsOf("environment.host.list")).not.toEqual([]);
+    });
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(TEAM_PICK);
+    expect(chosenInside()).toEqual({ [TEAM_KEY]: CHOICE });
+  });
+
+  it("keeps the choice when the team's list could not be read", async () => {
+    recordRegionManifests();
+    answerMembers(OTHER_HOST_ID);
+    listAnswer.failure = new Error("The cloud did not answer.");
+    setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
+    pickTeamShowing(CHOICE);
+    const { tree } = mountHostPage(false);
+    render(tree());
+
+    await screen.findByTestId("host-scope-lists-failed");
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(TEAM_PICK);
+    expect(chosenInside()).toEqual({ [TEAM_KEY]: CHOICE });
+  });
+
+  it("Personal keeps its page, its notice and its choice when the computer leaves Personal but stays in the account", async () => {
+    recordRegionManifests();
+    answerMembers(OTHER_HOST_ID);
+    setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
+    useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
+    useSettingsHostScopeStore.setState({
+      hostByEnvironment: { personal: CHOICE },
+    });
+    const { tree } = mountHostPage(false);
+    render(tree());
+
+    const notice = await screen.findByTestId("host-scope-vanished");
+    expect(
+      within(notice).getByText(`${AWAY_HOST_NAME} is no longer here.`),
+    ).not.toBeNull();
+    expect(screen.getByTestId("host-scope-forget-vanished")).not.toBeNull();
+    expect(chosenInside()).toEqual({ personal: CHOICE });
   });
 });
