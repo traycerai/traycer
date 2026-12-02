@@ -29,6 +29,7 @@ import {
   type ResponseOfMethod,
 } from "./host-messenger";
 import { asHostAnswer } from "./host-door-state";
+import { localShutdownResponseRefusal } from "./local-shutdown-refusal";
 import type { TimerHandle } from "./timer-handle";
 import {
   decodeResponsePayloadWithContext,
@@ -636,6 +637,11 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
       return;
     }
     if (frame.error !== null) {
+      const shutdown = localShutdownResponseRefusal(frame, entry.method);
+      if (shutdown !== null) {
+        this.rejectInFlight(entry, shutdown);
+        return;
+      }
       // A transient bearer check is this call's no-dispatch attestation.
       // It must not read as a host answer that might have run, and it must
       // not send the caller through credential recovery.
