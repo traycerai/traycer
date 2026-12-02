@@ -2466,8 +2466,35 @@ const browserScreencastKeyboardTypeSchema = lazySchema(() =>
   z.enum(["rawKeyDown", "keyUp", "char"]),
 );
 
-export const browserScreencastClientFrameSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
+const browserScreencastKeyboardV21Schema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("keyboard"),
+      ...textFrameFields,
+      ...browserScreencastControlIdentitySchema,
+      type: browserScreencastKeyboardTypeSchema,
+      code: z.string(),
+      key: z.string(),
+      modifiers: z.number().int().min(0).max(15),
+      // DOM event.repeat.
+      autoRepeat: z.boolean(),
+    })
+    .strict(),
+);
+
+const browserScreencastInsertTextV21Schema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("insertText"),
+      ...textFrameFields,
+      ...browserScreencastControlIdentitySchema,
+      text: z.string(),
+    })
+    .strict(),
+);
+
+const browserScreencastOtherClientFrameSchemas = () =>
+  [
     z
       .object({
         kind: z.literal("ack"),
@@ -2538,27 +2565,6 @@ export const browserScreencastClientFrameSchema = lazySchema(() =>
         clickCount: z.number().int().min(0).max(8),
         deltaX: z.number(),
         deltaY: z.number(),
-      })
-      .strict(),
-    z
-      .object({
-        kind: z.literal("keyboard"),
-        ...textFrameFields,
-        ...browserScreencastControlIdentitySchema,
-        type: browserScreencastKeyboardTypeSchema,
-        code: z.string(),
-        key: z.string(),
-        modifiers: z.number().int().min(0).max(15),
-        // DOM event.repeat.
-        autoRepeat: z.boolean(),
-      })
-      .strict(),
-    z
-      .object({
-        kind: z.literal("insertText"),
-        ...textFrameFields,
-        ...browserScreencastControlIdentitySchema,
-        text: z.string(),
       })
       .strict(),
     z
@@ -2691,11 +2697,50 @@ export const browserScreencastClientFrameSchema = lazySchema(() =>
         probeId: z.number().int().nonnegative(),
       })
       .strict(),
+  ] as const;
+
+export const browserScreencastClientFrameV21Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastOtherClientFrameSchemas(),
+    browserScreencastKeyboardV21Schema,
+    browserScreencastInsertTextV21Schema,
   ]),
 );
+
+export const browserScreencastClientFrameSchema = lazySchema(() => {
+  // Native JPEG input names what the viewer painted. Absence is legacy;
+  // explicit null means the viewer had no painted frame for the press.
+  const castSequence = z.number().int().nonnegative().nullable().optional();
+  return z.discriminatedUnion("kind", [
+    ...browserScreencastOtherClientFrameSchemas(),
+    browserScreencastKeyboardV21Schema
+      .extend({ castSequence })
+      .refine(
+        (frame) => frame.type !== "keyUp" || frame.castSequence === undefined,
+        {
+          path: ["castSequence"],
+          message: "A key release follows its press and does not name a frame.",
+        },
+      ),
+    browserScreencastInsertTextV21Schema.extend({ castSequence }),
+  ]);
+});
 export type BrowserScreencastClientFrame = z.infer<
   typeof browserScreencastClientFrameSchema
 >;
+
+export function projectBrowserScreencastClientFrameToV21(
+  frame: BrowserScreencastClientFrame,
+): BrowserScreencastClientFrame {
+  if (
+    (frame.kind !== "keyboard" && frame.kind !== "insertText") ||
+    !("castSequence" in frame)
+  ) {
+    return frame;
+  }
+  const { castSequence: _castSequence, ...legacy } = frame;
+  return legacy;
+}
 
 /** The live screencast line; `@1.0` is frozen in `contracts-v1.ts`. */
 export const browserScreencastV20 = defineStreamRpcContract({
@@ -2703,13 +2748,22 @@ export const browserScreencastV20 = defineStreamRpcContract({
   schemaVersion: { major: 2, minor: 0 } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
   serverFrameSchema: browserScreencastServerFrameV20Schema,
-  clientFrameSchema: browserScreencastClientFrameSchema,
+  clientFrameSchema: browserScreencastClientFrameV21Schema,
 });
 
 /** Exact logical capture geometry, independent of physical video padding. */
 export const browserScreencastV21 = defineStreamRpcContract({
   method: "browser.screencast",
   schemaVersion: { major: 2, minor: 1 } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameSchema,
+  clientFrameSchema: browserScreencastClientFrameV21Schema,
+});
+
+/** Typed input is correlated to the JPEG the viewer actually presented. */
+export const browserScreencastV22 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: { major: 2, minor: 2 } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
   serverFrameSchema: browserScreencastServerFrameSchema,
   clientFrameSchema: browserScreencastClientFrameSchema,

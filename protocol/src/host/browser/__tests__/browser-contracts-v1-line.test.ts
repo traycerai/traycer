@@ -3,6 +3,7 @@ import {
   browserScreencastOpenRequestSchema,
   browserScreencastV20,
   browserScreencastV21,
+  browserScreencastV22,
   browserSessionsClientFrameSchema,
   browserSessionsOpenRequestSchema,
   browserSessionsServerFrameSchema,
@@ -86,8 +87,9 @@ describe("browser stream majors", () => {
     expect(sessions[2].versions[3]?.contract).toBe(browserSessionsV23);
     expect(screencast[1].versions[0]?.contract).toBe(browserScreencastV10);
     expect(screencast[2].versions[0]?.contract).toBe(browserScreencastV20);
-    expect(screencast[2].latestMinor).toBe(1);
+    expect(screencast[2].latestMinor).toBe(2);
     expect(screencast[2].versions[1]?.contract).toBe(browserScreencastV21);
+    expect(screencast[2].versions[2]?.contract).toBe(browserScreencastV22);
   });
 
   it("addresses the sessions open by epicId at 1.0 and by scope at 2.0", () => {
