@@ -591,6 +591,76 @@ describe("downloadAndStageHost", () => {
     expect((await readHostStagedRecord(ENV))?.version).toBe("1.5.0");
   });
 
+  it.each([
+    {
+      name: "a resumable activation: the target installed, the old version running",
+      installed: "1.2.0",
+      running: "1.0.0",
+    },
+    {
+      name: "evidence that proves no continuation: the old version installed and running",
+      installed: "1.0.0",
+      running: "1.0.0",
+    },
+  ])(
+    "leaves an undelivered restarting attempt byte-identical and yields to it ($name)",
+    async ({ installed, running }) => {
+      await writeInstall("1.0.0", {});
+      writeAttemptRecord({
+        attemptId: "undelivered-attempt",
+        targetVersion: "1.2.0",
+        phase: "restarting",
+        execution: "active",
+        continuation: "activate",
+      });
+      const path = updateAttemptRecordPath(hostHomeFor(ENV));
+      const before = readFileSync(path, "utf8");
+      recoveryEvidenceMock.observe.mockResolvedValue({
+        evidence: {
+          installed: { kind: "verified", version: installed },
+          staged: { kind: "absent" },
+          running: {
+            kind: "verified",
+            version: running,
+            owner: "host-home-bound",
+          },
+        },
+        fingerprint: `installed-${installed}-running-${running}`,
+        runningDiagnosis: "classified",
+        runningRefusal: null,
+        identityCompared: true,
+        installIdentity: null,
+        stageFingerprint: null,
+      } satisfies AttemptRecoveryEvidenceObservation);
+
+      await expect(
+        downloadAndStageHost({
+          environment: ENV,
+          versionRequest: "1.5.0",
+          automatic: false,
+          onProgress: noopProgress,
+          registryClient: fakeRegistryClient({
+            latest: "1.5.0",
+            versions: [
+              { version: "1.0.0", yanked: false },
+              { version: "1.5.0", yanked: false },
+            ],
+            downloadGate: null,
+            onDownloadStart: null,
+          }),
+          onWillDownload: null,
+          beforeExtract: async () => {},
+          ownAttempt: null,
+        }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      });
+
+      expect(readFileSync(path, "utf8")).toBe(before);
+      expect(await readHostStagedRecord(ENV)).toBeNull();
+    },
+  );
+
   it("admits a download after a refused restarting attempt is terminal failed", async () => {
     await writeInstall("1.0.0", {});
     writeAttemptRecord({

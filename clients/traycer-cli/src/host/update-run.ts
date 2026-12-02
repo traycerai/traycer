@@ -516,6 +516,7 @@ export async function runHostUpdate(
         // A dispatcher that named a target still wants it: an interrupted A
         // followed by a request for B completes A and then starts B.
         afterRecovery: "reselect",
+        recoveryConclusions: "any",
         nowIso: () => new Date().toISOString(),
         faults: NO_UPDATE_EXECUTOR_FAULTS,
       },
