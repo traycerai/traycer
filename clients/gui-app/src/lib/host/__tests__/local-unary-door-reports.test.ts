@@ -63,6 +63,39 @@ function frameOf(raw: string): object {
   return parsed;
 }
 
+function waitForSentFrame(
+  socket: FakeNativeWebSocket,
+  matches: (frame: object) => boolean,
+): Promise<object> {
+  return new Promise((resolve) => {
+    const send = socket.send.bind(socket);
+    socket.send = (raw) => {
+      send(raw);
+      const frame = frameOf(raw);
+      if (!matches(frame)) return;
+      socket.send = send;
+      resolve(frame);
+    };
+  });
+}
+
+function answerStatus(socket: FakeNativeWebSocket, request: object): void {
+  socket.fireMessage(
+    JSON.stringify({
+      kind: "response",
+      requestId: fieldOf(request, "requestId"),
+      method: fieldOf(request, "method"),
+      schemaVersion: fieldOf(request, "schemaVersion"),
+      result: {
+        ready: true,
+        hostVersion: "1.0.0",
+        protocolVersion: { major: 1, minor: 0 },
+      },
+      error: null,
+    }),
+  );
+}
+
 const NO_HOST_TOKEN_MESSAGE = "No host-only token is held for this host";
 
 const echoV10 = defineRpcContract({
@@ -420,6 +453,10 @@ describe("a unary call's reports to the app's door", () => {
     );
     disposers.push(session.dispose);
 
+    const renewedProbeSent = waitForSentFrame(
+      session.socket,
+      (frame) => fieldOf(frame, "token") === "renewed-host-token",
+    );
     await tokens.adopt(
       USER_A,
       hostId,
@@ -430,11 +467,12 @@ describe("a unary call's reports to the app's door", () => {
       tokens.era(USER_A),
       () => true,
     );
-    await vi.waitFor(() => expect(session.socket.sent).toHaveLength(3));
-    const renewedRequest = frameOf(session.socket.sent[2]);
+    const renewedRequest = await renewedProbeSent;
     expect(fieldOf(renewedRequest, "kind")).toBe("request");
     expect(fieldOf(renewedRequest, "method")).toBe("host.status");
     expect(fieldOf(renewedRequest, "token")).toBe("renewed-host-token");
+    answerStatus(session.socket, renewedRequest);
+    expect(session.socket.sent).toHaveLength(3);
     expect(FakeNativeWebSocket.instances).toHaveLength(1);
     expect(session.socket.closed).toBeNull();
     expect(

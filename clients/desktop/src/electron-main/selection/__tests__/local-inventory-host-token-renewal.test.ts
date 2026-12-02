@@ -188,7 +188,8 @@ describe("main's host-token renewal ahead of exp", () => {
       () => true,
     );
 
-    // `vi.waitFor` advances fake time while the stream opens.
+    // The initial stream setup has finished; the deadline check below must
+    // observe only time explicitly advanced by this test.
     await vi.advanceTimersByTimeAsync(
       main.heldEndsAt - LEAD_MS - Date.now() - 1,
     );
@@ -196,9 +197,8 @@ describe("main's host-token renewal ahead of exp", () => {
     expect(credentialUpdates(main.socket)).toEqual([]);
 
     await vi.advanceTimersByTimeAsync(1);
-    await vi.waitFor(() =>
-      expect(credentialUpdates(main.socket)).toEqual(["renewed-host-token-1"]),
-    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(credentialUpdates(main.socket)).toEqual(["renewed-host-token-1"]);
     expect(main.mintedFor).toEqual([HOST.hostId]);
     expect(main.socket.closed).toBeNull();
     expect(FakeNativeWebSocket.instances).toHaveLength(1);
@@ -209,12 +209,11 @@ describe("main's host-token renewal ahead of exp", () => {
     // this asserts.)
     vi.setSystemTime(Date.now() + 60 * 60_000 - LEAD_MS + 1);
     main.wake();
-    await vi.waitFor(() =>
-      expect(credentialUpdates(main.socket)).toEqual([
-        "renewed-host-token-1",
-        "renewed-host-token-2",
-      ]),
-    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(credentialUpdates(main.socket)).toEqual([
+      "renewed-host-token-1",
+      "renewed-host-token-2",
+    ]);
 
     expect(main.mintedFor).toEqual([HOST.hostId, HOST.hostId]);
   });
