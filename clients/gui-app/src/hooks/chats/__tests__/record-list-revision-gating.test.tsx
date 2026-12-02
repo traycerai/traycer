@@ -525,6 +525,14 @@ function tuiCalls(
 
 let fixture: Fixture;
 
+/** How many list requests arrive in a bounded window: nothing signals "no further request". */
+async function askedInTheWindowAfter(step: () => void): Promise<number> {
+  const before = chatCalls(fixture.messenger).length;
+  step();
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  return chatCalls(fixture.messenger).length - before;
+}
+
 function useFixturePublicationTargets() {
   const handle = useOpenEpicHandle();
   const chatIds = useEpicChatIds();
@@ -3961,6 +3969,7 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
           arrive: () => arrived.resolve(),
           arrived: arrived.promise,
           response: response.promise,
+          refuse: () => response.reject(listUnsupported()),
           reply: (publicId: string) =>
             response.resolve({
               kind: "snapshot",
@@ -4094,6 +4103,81 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
       },
     );
 
+    /** What a host without the method answers: an error, which is not retried. */
+    function listUnsupported(): HostRpcError {
+      return new HostRpcError({
+        code: "E_HOST_UNSUPPORTED",
+        message: "The record list is unsupported.",
+        requestId: "req-unsupported",
+        method: "epic.listChatRecords",
+        fatalDetails: null,
+      });
+    }
+
+    it("asks once more when a host that gained the list while the first request was out refuses that request as unsupported, and applies the answer", async () => {
+      fixture.handle.store.setState({ hostTransportStatus: "open" });
+      resetNegotiatedManifests();
+      const { first, second } = holdDispatches();
+      const view = renderHook(useBothRecordSyncHooks, {
+        wrapper: fixture.Wrapper,
+      });
+      await first.arrived;
+      act(() => {
+        negotiateList(7);
+      });
+      expect(chatCalls(fixture.messenger)).toHaveLength(1);
+
+      const refused = whenStore((state) => state.chatRecordListAuthoritative);
+      first.refuse();
+      await refused;
+      expect(listFetches()).toBe(1);
+      await second.arrived;
+      const applied = whenStore(
+        (state) => state.chatRecordRefs.byKey[key]?.publicId === "pub-2",
+      );
+      second.reply("pub-2");
+      await applied;
+
+      expect(listFetches()).toBe(0);
+      expect(chatCalls(fixture.messenger)).toHaveLength(2);
+
+      view.unmount();
+    });
+
+    it.each([{ tabs: 1 }, { tabs: 2 }])(
+      "asks exactly once more after an edge during a first request, with a host that fails every call and $tabs tab(s) open",
+      async ({ tabs }) => {
+        fixture.handle.store.setState({ hostTransportStatus: "open" });
+        const arrived = Promise.withResolvers<void>();
+        const failing = Promise.withResolvers<ChatListResponse>();
+        fixture.chatHandler.impl = () => {
+          arrived.resolve();
+          return failing.promise;
+        };
+        const views = Array.from({ length: tabs }, () =>
+          renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
+            wrapper: fixture.Wrapper,
+          }),
+        );
+        await arrived.promise;
+        act(() => {
+          fixture.handle.store.setState({
+            hostTransportStatus: "reconnecting",
+          });
+          fixture.handle.store.setState({ hostTransportStatus: "open" });
+        });
+        expect(chatCalls(fixture.messenger)).toHaveLength(1);
+
+        const asked = await askedInTheWindowAfter(() => {
+          failing.reject(listUnsupported());
+        });
+
+        expect(asked).toBe(1);
+        expect(listFetches()).toBe(0);
+        for (const view of views) view.unmount();
+      },
+    );
+
     it("asks exactly once when nothing changed while the first request was out", async () => {
       const { first, view } = await mountWithFirstRequestOut(7);
 
@@ -4215,14 +4299,6 @@ describe("two tabs of one task, which share the session and the list's cache ent
       expect(chatCalls(fixture.messenger)).toHaveLength(before + 1);
       expect(fixture.queryClient.isFetching()).toBe(0);
     });
-  }
-
-  /** How many list requests arrive in a bounded window: nothing signals "no further request". */
-  async function askedInTheWindowAfter(step: () => void): Promise<number> {
-    const before = chatCalls(fixture.messenger).length;
-    step();
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    return chatCalls(fixture.messenger).length - before;
   }
 
   it.each([

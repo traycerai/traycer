@@ -1,6 +1,7 @@
 import { useNavigate } from "@tanstack/react-router";
 import {
   useCallback,
+  useEffect,
   useRef,
   useSyncExternalStore,
   type MouseEvent,
@@ -114,6 +115,18 @@ export function useAgentAddressOpen(args: {
   // One click at a time: a second press while the first is asking again
   // would open the tile twice.
   const asking = useRef(false);
+  // A pending click dies with its chip: every click gets its own abort
+  // signal, all of them fire when the chip unmounts (a tie, a row gone, a
+  // message scrolled away), and the signal is checked right before any open.
+  // A chip that is no longer drawn has nothing left to stand for.
+  const pendingClicks = useRef(new Set<AbortController>());
+  useEffect(() => {
+    const pending = pendingClicks.current;
+    return () => {
+      for (const click of pending) click.abort();
+      pending.clear();
+    };
+  }, []);
 
   return useCallback(
     (event: MouseEvent<HTMLButtonElement>, shown: ReferencedAgent): void => {
@@ -121,7 +134,9 @@ export function useAgentAddressOpen(args: {
       event.stopPropagation();
       if (asking.current) return;
       const modifiers = modifiersFromMouseEvent(event);
+      const click = new AbortController();
       const act = (verdict: AgentOpenVerdict): void => {
+        if (click.signal.aborted) return;
         switch (verdict.kind) {
           case "not-identified":
             toast.error(AGENT_NOT_IDENTIFIED_NOTICE);
@@ -210,10 +225,12 @@ export function useAgentAddressOpen(args: {
         return;
       }
       asking.current = true;
+      pendingClicks.current.add(click);
       // Once started, a re-check that cannot answer opens nothing: there is
       // no second, unpinned attempt.
-      void reaskAgentReference(askClient, askedTaskId, askedText)
+      void reaskAgentReference(askClient, askedTaskId, askedText, click.signal)
         .then((reask) => {
+          if (click.signal.aborted) return;
           if (reask.kind === "fault") {
             toastFromHostError(reask.error, AGENT_NOT_CHECKED_NOTICE);
             return;
@@ -265,6 +282,7 @@ export function useAgentAddressOpen(args: {
           );
         })
         .finally(() => {
+          pendingClicks.current.delete(click);
           asking.current = false;
         });
     },

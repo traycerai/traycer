@@ -790,6 +790,45 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
     return announced;
   }
 
+  /** One frame of each kind a stamp can ride on, each announcing its own revision. */
+  function emitEveryFrameKind(): readonly RecordListRevision[] {
+    const stamps: readonly RecordListRevision[] = [
+      { epoch: "E", revision: 5 },
+      { epoch: "E", revision: 6 },
+      { epoch: "E", revision: 7 },
+    ];
+    emit(upsert("chat-pushed"), stamps[0]);
+    emit(
+      {
+        kind: "tuiUpsert",
+        sessionFacet: null,
+        epicId: "epic-1",
+        record: tuiRecord({ tuiAgentId: "tui-pushed" }),
+      },
+      stamps[1],
+    );
+    emit(
+      {
+        kind: "tuiRemove",
+        epicId: "epic-1",
+        tuiAgentId: "tui-pushed",
+        reason: "deleted",
+      },
+      stamps[2],
+    );
+    return stamps;
+  }
+
+  it("announces the stamp of a chat, a terminal-agent and a terminal-removal frame from a client built for the signed-in viewer", () => {
+    openEpic("epic-1", "host-A");
+    const announced = announcedStamps();
+    render(<ChatRecordsStreamMount />);
+
+    const stamps = emitEveryFrameKind();
+
+    expect(announced).toEqual(stamps);
+  });
+
   it("takes a frame while that viewer is signed in, and after an account switch drops the next one and announces no stamp for it", () => {
     const handle = openEpic("epic-1", "host-A");
     const announced = announcedStamps();
@@ -822,7 +861,7 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
       },
     },
   ])(
-    "changes no chat reference and announces no stamp for a frame from a client $client",
+    "changes no chat reference and announces no stamp for a chat, terminal-agent or terminal-removal frame from a client $client",
     ({ arrange }) => {
       arrange();
       const handle = openEpic("epic-1", "host-A");
@@ -830,7 +869,7 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
       render(<ChatRecordsStreamMount />);
       const before = handle.store.getState().chatRecordRefs;
 
-      emit(upsert("refused"), STAMP);
+      emitEveryFrameKind();
 
       expect(handle.store.getState().chatRecordRefs).toBe(before);
       expect(announced).toEqual([]);

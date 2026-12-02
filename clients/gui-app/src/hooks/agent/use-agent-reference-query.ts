@@ -163,6 +163,7 @@ export async function reaskAgentReference(
   client: HostClient<HostRpcRegistry>,
   taskId: string,
   text: string,
+  signal: AbortSignal,
 ): Promise<AgentReferenceReask> {
   try {
     cloudVerdictPreflight(METHOD)();
@@ -170,7 +171,11 @@ export async function reaskAgentReference(
     return { kind: "unchecked" };
   }
   try {
-    const response = await client.request(METHOD, { taskId, text });
+    const response = await client.requestWithSignal(
+      METHOD,
+      { taskId, text },
+      signal,
+    );
     return { kind: "answered", response };
   } catch (error) {
     if (!(error instanceof HostRpcError)) return { kind: "unchecked" };

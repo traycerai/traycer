@@ -173,13 +173,9 @@ export function ChatRecordsStreamMount(): ReactNode {
         handle.store.getState().applyTuiAgentRecordDelta(delta);
       } else {
         handle.store.getState().applyChatRecordDelta(delta);
-        // A frame the chat-reference plane refused (answered for an unknown
-        // or another viewer) announces no stamp: the held revision may only
-        // advance past rows this viewer's plane took.
-        const applied = handle.store
+        handle.store
           .getState()
           .applyChatRecordRefDelta(delta, answeredForViewer);
-        if (!applied) return;
       }
       // AFTER the rows are dispatched, and only on the paths that dispatched
       // them: the stamp announces "this client now holds the list at that
@@ -193,6 +189,17 @@ export function ChatRecordsStreamMount(): ReactNode {
       // rows, because one composite revision covers both lists - see
       // `record-list-delta-stamps.ts`.
       if (listRevision === null) return;
+      // The one place a frame reaches the shared stamp, for every frame kind:
+      // a frame answered for an unknown viewer, or for one who is no longer
+      // signed in, announces nothing, since the held revision may only
+      // advance past rows answered for this viewer.
+      if (
+        answeredForViewer === null ||
+        answeredForViewer !==
+          (useAuthStore.getState().contextMetadata?.userId ?? null)
+      ) {
+        return;
+      }
       publishRecordListDeltaStamp(delta.epicId, listRevision);
     };
     const hostConnection = acquireHostConnection(hostId);

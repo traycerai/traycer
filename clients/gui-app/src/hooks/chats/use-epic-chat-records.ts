@@ -72,6 +72,13 @@ function reconnectCounter(store: StoreApi<OpenEpicState>): {
   return counter;
 }
 
+// The facts the list's latest request left under, per store, or the facts a
+// follow-up already consumed. A first request that settles in an error
+// carries no answer to compare, so an edge it joined is read from here: one
+// follow-up under the facts now, and the edge is consumed by it, so a host
+// that keeps failing is not asked again until the facts move.
+const dispatchedFactsByStore = new WeakMap<StoreApi<OpenEpicState>, string>();
+
 /**
  * Whether a list asked at the host's negotiated version states `publicId` on
  * its rows. Below the minor the upgraded rows carry `null` for a host that
@@ -422,6 +429,8 @@ export function useEpicSyncChatRecords(epicId: string): void {
     captureRequestContext: () => {
       if (store === null) return null;
       const state = store.getState();
+      const snapshotFacts = readSnapshotFacts();
+      dispatchedFactsByStore.set(store, snapshotFacts);
       return {
         seq: state.peekChatIngestSeq(),
         // Read here, in the same statement as the fence, because the two are
@@ -429,7 +438,7 @@ export function useEpicSyncChatRecords(epicId: string): void {
         // `ChatRecordListAnswer.snapshotIncompleteSeqAtDispatch`.
         snapshotIncompleteSeq: state.chatSnapshotIncompleteSeq,
         refsSeq: state.chatRecordRefs.seq,
-        snapshotFacts: readSnapshotFacts(),
+        snapshotFacts,
         publicIdStated: listStatesPublicIds(hostId),
         viewerUserId,
       };
@@ -480,6 +489,15 @@ export function useEpicSyncChatRecords(epicId: string): void {
   );
 
   const answer = query.data ?? null;
+  const erroredAt = query.isError ? query.errorUpdatedAt : null;
+  useEffect(() => {
+    if (erroredAt === null || store === null) return;
+    const dispatched = dispatchedFactsByStore.get(store);
+    const now = readSnapshotFacts();
+    if (dispatched === undefined || dispatched === now) return;
+    dispatchedFactsByStore.set(store, now);
+    void refetchOnEdge.current?.();
+  }, [erroredAt, readSnapshotFacts, store]);
   const recordListUnsupported =
     query.isError && query.error.code === "E_HOST_UNSUPPORTED";
   const recordListAuthoritative = query.isSuccess || recordListUnsupported;

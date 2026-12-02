@@ -463,18 +463,10 @@ describe("the open-epic store's chat references", () => {
       const { store } = openStore();
       signInAs("viewer-b");
 
-      expect(
-        store
-          .getState()
-          .applyChatRecordRefDelta(upsertOf("chat-a"), "viewer-a"),
-      ).toBe(false);
+      store.getState().applyChatRecordRefDelta(upsertOf("chat-a"), "viewer-a");
       expect(store.getState().chatRecordRefs.byKey).toEqual({});
 
-      expect(
-        store
-          .getState()
-          .applyChatRecordRefDelta(upsertOf("chat-b"), "viewer-b"),
-      ).toBe(true);
+      store.getState().applyChatRecordRefDelta(upsertOf("chat-b"), "viewer-b");
       expect(Object.keys(store.getState().chatRecordRefs.byKey)).toEqual([
         chatRecordKey("owner-1", "chat-b"),
       ]);
@@ -496,9 +488,7 @@ describe("the open-epic store's chat references", () => {
       const { store } = openStore();
       const before = store.getState().chatRecordRefs;
 
-      expect(
-        store.getState().applyChatRecordRefDelta(upsertOf("chat-a"), null),
-      ).toBe(false);
+      store.getState().applyChatRecordRefDelta(upsertOf("chat-a"), null);
       expect(store.getState().chatRecordRefs).toBe(before);
     },
   );

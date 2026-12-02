@@ -74,14 +74,23 @@ const NOTHING_ID = "9f9f9f9f-8888-4777-8666-555544443333";
 const mocks = vi.hoisted(() => {
   const request =
     vi.fn<(method: string, params: unknown) => Promise<unknown>>();
+  // The same host, recording the signal each request was handed.
+  const requestWithSignal = vi.fn<
+    (
+      method: string,
+      params: unknown,
+      signal: AbortSignal | undefined,
+    ) => Promise<unknown>
+  >((method, params) => request(method, params));
   return {
     request,
+    requestWithSignal,
     client: {
       getActiveHostId: () => "host-test",
       getRequestContextUserId: () => "user-test",
       onChange: () => () => undefined,
       request,
-      requestWithSignal: request,
+      requestWithSignal,
     },
     openTile: vi.fn<(intent: unknown, source: unknown) => void>(),
     navigateToTabIntent:
@@ -844,39 +853,56 @@ describe("a click reads the list's rows as they stand then", () => {
     return handle;
   }
 
-  it("opens nothing, and says the agent could not be identified, once the list no longer states the public id the chip was drawn with", async () => {
-    answerReference(
-      referencedAgent({
-        taskId: OPEN_TASK_ID,
-        chatId: CHAT_A_ID,
-        publicId: null,
-      }),
-      {},
-    );
-    const handle = listedByPublicId();
-    renderMarkdown(handle, `Ask ${PUBLIC_A} now.`);
-    const chip = await chipOfChatA();
-
-    act(() => {
-      answerListWith(handle, [
-        listedRefRow({
+  it.each([
+    {
+      asked: "its storage id, which still names it",
+      text: CHAT_A_ID,
+      goes: false,
+      says: [["This agent could not be identified"]],
+    },
+    // The text names nothing any more, so the chip and its pending click go.
+    {
+      asked: "that public id, so the chip goes",
+      text: PUBLIC_A,
+      goes: true,
+      says: [],
+    },
+  ])(
+    "opens nothing once the list no longer states the public id the chip was drawn with, for a chip asked by $asked",
+    async ({ text, goes, says }) => {
+      answerReference(
+        referencedAgent({
+          taskId: OPEN_TASK_ID,
           chatId: CHAT_A_ID,
-          ownerUserId: OWNER_KEY,
           publicId: null,
-          title: "Fix the build",
         }),
-      ]);
-      fireEvent.click(chip);
-    });
-
-    await waitFor(() => {
-      expect(toastError).toHaveBeenCalledWith(
-        "This agent could not be identified",
+        {},
       );
-    });
-    expect(mocks.openTile).not.toHaveBeenCalled();
-    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
-  });
+      const handle = listedByPublicId();
+      const answered = holdReCheck();
+      renderMarkdown(handle, `Ask ${text} now.`);
+      const chip = await chipOfChatA();
+
+      act(() => {
+        answerListWith(handle, [
+          listedRefRow({
+            chatId: CHAT_A_ID,
+            ownerUserId: OWNER_KEY,
+            publicId: null,
+            title: "Fix the build",
+          }),
+        ]);
+        fireEvent.click(chip);
+      });
+      // The click's own request, dispatched before the list change redraws.
+      expect(reCheckSignal().aborted).toBe(goes);
+      await answered.releaseAndSettle();
+
+      expect(toastError.mock.calls).toEqual(says);
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+    },
+  );
 
   it("does not open a chip drawn from an owned row directly, or ask the host, once the chat lost its owner", async () => {
     const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
@@ -1192,73 +1218,117 @@ describe("a chat recreated under another owner while the list was in flight", ()
   });
 });
 
-describe("a click when the serving host's chat.subscribe is below the open expectation", () => {
-  const PREFIX = CHAT_A_ID.slice(0, 8);
+const PREFIX = CHAT_A_ID.slice(0, 8);
+const BELOW_EXPECTATION = CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR - 1;
 
-  function servingAnOlderSubscribe(): void {
-    recordNegotiatedHostManifest(HOST_ID, {
-      "agent.resolveReference": { major: 1, minor: 0 },
-      "chat.subscribe": {
-        major: 1,
-        minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR - 1,
-      },
-    });
-  }
+function servingChatSubscribe(minor: number): void {
+  recordNegotiatedHostManifest(HOST_ID, {
+    "agent.resolveReference": { major: 1, minor: 0 },
+    "chat.subscribe": { major: 1, minor },
+  });
+}
 
-  /** The re-check is asked at once and answered only on `release`. */
-  function holdReCheck(): { readonly release: () => void } {
-    const answer = mocks.request.getMockImplementation();
-    if (answer === undefined) throw new Error("the host answers nothing");
-    const gate = Promise.withResolvers<void>();
-    mocks.request.mockImplementation(async (method, params) => {
-      if (method === "agent.resolveReference") await gate.promise;
-      return answer(method, params);
-    });
-    return { release: () => gate.resolve() };
-  }
-
-  function answerWithPublicId(): void {
-    answerReference(
-      referencedAgent({
-        taskId: OPEN_TASK_ID,
-        chatId: CHAT_A_ID,
-        ownerUserId: OWNER_KEY,
-        publicId: PUBLIC_A,
-      }),
-      {},
+/**
+ * The re-check is asked at once and answered only on release.
+ * `releaseAndSettle` returns once the click has had the answer: the host's own
+ * reply has settled and a macrotask has run every continuation of it.
+ */
+function holdReCheck(): { readonly releaseAndSettle: () => Promise<void> } {
+  const answer = mocks.request.getMockImplementation();
+  if (answer === undefined) throw new Error("the host answers nothing");
+  const gate = Promise.withResolvers<void>();
+  const replied = Promise.withResolvers<void>();
+  mocks.request.mockImplementation(async (method, params) => {
+    if (method !== "agent.resolveReference") return answer(method, params);
+    await gate.promise;
+    const reply = answer(method, params);
+    void reply.then(
+      () => replied.resolve(),
+      () => replied.resolve(),
     );
-  }
+    return reply;
+  });
+  return {
+    releaseAndSettle: () =>
+      act(async () => {
+        gate.resolve();
+        await replied.promise;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }),
+  };
+}
 
-  async function clickAndHold(
-    handle: OpenEpicStoreHandle,
-    text: string,
-  ): Promise<{ readonly release: () => void }> {
-    servingAnOlderSubscribe();
-    answerWithPublicId();
-    const held = holdReCheck();
-    renderMarkdown(handle, `Ask ${text} now.`);
-    fireEvent.click(await chipOfChatA());
-    await waitFor(() => {
-      expect(resolveCalls(mocks.request)).toBe(1);
+function answerWithPublicId(): void {
+  answerReference(
+    referencedAgent({
+      taskId: OPEN_TASK_ID,
+      chatId: CHAT_A_ID,
+      ownerUserId: OWNER_KEY,
+      publicId: PUBLIC_A,
+    }),
+    {},
+  );
+}
+
+/** Clicks the chip `text` draws for chat A, and holds the re-check it asks. */
+async function clickAndHold(
+  handle: OpenEpicStoreHandle,
+  text: string,
+  subscribeMinor: number,
+) {
+  servingChatSubscribe(subscribeMinor);
+  answerWithPublicId();
+  const held = holdReCheck();
+  const view = renderMarkdown(handle, `Ask ${text} now.`);
+  fireEvent.click(await chipOfChatA());
+  await waitFor(() => {
+    expect(resolveCalls(mocks.request)).toBe(1);
+  });
+  return { ...held, view };
+}
+
+/**
+ * The signal the click's re-check was handed to the host client with: the
+ * first reference request, for a chip drawn from the list, which asks nothing.
+ */
+function reCheckSignal(): AbortSignal {
+  const call = mocks.requestWithSignal.mock.calls.find(
+    ([method]) => method === "agent.resolveReference",
+  );
+  const signal = call?.[2];
+  if (signal === undefined) throw new Error("the re-check carried no signal");
+  return signal;
+}
+
+describe("a click when the serving host's chat.subscribe is below the open expectation", () => {
+  it("opens nothing when agent roles turned on during the re-check make the token a tie, drawn as written before the answer lands", async () => {
+    // Roles off: the prefix names chat A alone. Another chat's role claim
+    // shares it, which counts once roles are on.
+    mocks.agentRoles.enabled = false;
+    mocks.roleClaims.current = {
+      [CHAT_B_ID]: [roleClaim(`${PREFIX}${CLAIM_SUFFIX}`, CHAT_B_ID)],
+    };
+    const handle = openEpicListing({
+      chats: [CHAT_A, chatProjection(CHAT_B_ID, "Review it")],
+      tuiAgents: [],
     });
-    return held;
-  }
+    const held = await clickAndHold(handle, PREFIX, BELOW_EXPECTATION);
 
-  it("opens the old lookup's winner unpinned when nothing changed while the re-check was pending", async () => {
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
-    const held = await clickAndHold(handle, CHAT_A_ID);
-
-    held.release();
-
-    await waitFor(() => {
-      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    act(() => {
+      setAgentRolesEnabled(true);
     });
+    expect(held.view.container.querySelector("button")).toBeNull();
+    expect(held.view.container.textContent).toContain(`Ask ${PREFIX} now.`);
+    await held.releaseAndSettle();
+
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
   });
 
   it("opens nothing when the chat was removed and listed again with a public id while the re-check was pending", async () => {
     const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
-    const held = await clickAndHold(handle, CHAT_A_ID);
+    const held = await clickAndHold(handle, CHAT_A_ID, BELOW_EXPECTATION);
     act(() => {
       handle.store.setState({ chats: { allIds: [], byId: {} } });
       handle.store.getState().applyChatRecordRefDelta(
@@ -1274,7 +1344,7 @@ describe("a click when the serving host's chat.subscribe is below the open expec
       );
     });
 
-    held.release();
+    await held.releaseAndSettle();
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
@@ -1285,12 +1355,12 @@ describe("a click when the serving host's chat.subscribe is below the open expec
 
   it("opens nothing when agent roles were turned off while the re-check was pending", async () => {
     const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
-    const held = await clickAndHold(handle, CHAT_A_ID);
+    const held = await clickAndHold(handle, CHAT_A_ID, BELOW_EXPECTATION);
     act(() => {
       setAgentRolesEnabled(false);
     });
 
-    held.release();
+    await held.releaseAndSettle();
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
@@ -1299,9 +1369,9 @@ describe("a click when the serving host's chat.subscribe is below the open expec
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
   });
 
-  it("opens nothing when a second chat sharing the typed prefix was listed while the re-check was pending", async () => {
+  it("opens nothing, and says nothing, when a second chat sharing the typed prefix turns the chip into a tie while the re-check is pending", async () => {
     const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
-    const held = await clickAndHold(handle, PREFIX);
+    const held = await clickAndHold(handle, PREFIX, BELOW_EXPECTATION);
     act(() => {
       const second = chatProjection(
         `${PREFIX}-9999-4888-8777-666655554444`,
@@ -1315,11 +1385,87 @@ describe("a click when the serving host's chat.subscribe is below the open expec
       });
     });
 
-    held.release();
+    expect(held.view.container.querySelector("button")).toBeNull();
+    await held.releaseAndSettle();
 
-    await waitFor(() => {
-      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
-    });
+    expect(toastError).not.toHaveBeenCalled();
     expect(mocks.openTile).not.toHaveBeenCalled();
+  });
+});
+
+describe("a pending re-check and the chip that asked it", () => {
+  const SERVING = [
+    { minor: BELOW_EXPECTATION, expectation: "none" },
+    { minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR, expectation: "filed" },
+  ] as const;
+
+  it.each(SERVING)(
+    "opens once the answer lands while the chip is still drawn (chat.subscribe 1.$minor, expectation $expectation)",
+    async ({ minor, expectation }) => {
+      const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+      const held = await clickAndHold(handle, CHAT_A_ID, minor);
+
+      await held.releaseAndSettle();
+
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      expect(
+        readChatOpenExpectation(addressOf(CHAT_A_ID)) === null
+          ? "none"
+          : "filed",
+      ).toBe(expectation);
+    },
+  );
+
+  it.each(SERVING)(
+    "cancels the request and opens nothing once the chip is unmounted (chat.subscribe 1.$minor)",
+    async ({ minor }) => {
+      const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+      const held = await clickAndHold(handle, CHAT_A_ID, minor);
+      const signal = reCheckSignal();
+      expect(signal.aborted).toBe(false);
+
+      held.view.unmount();
+      expect(signal.aborted).toBe(true);
+      await held.releaseAndSettle();
+
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(toastError).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+    },
+  );
+
+  it("says nothing for a host refusal that lands after the chip is unmounted", async () => {
+    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const held = await clickAndHold(
+      handle,
+      CHAT_A_ID,
+      CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
+    );
+    reference.current = "unauthorized";
+
+    held.view.unmount();
+    await held.releaseAndSettle();
+
+    expect(toastError).not.toHaveBeenCalled();
+    expect(mocks.openTile).not.toHaveBeenCalled();
+  });
+
+  it("opens nothing, and says nothing, once the chat's row is removed while the re-check is pending", async () => {
+    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const held = await clickAndHold(
+      handle,
+      CHAT_A_ID,
+      CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
+    );
+
+    act(() => {
+      handle.store.setState({ chats: { allIds: [], byId: {} } });
+    });
+    expect(screen.queryByRole("button", { name: "Fix the build" })).toBeNull();
+    await held.releaseAndSettle();
+
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
   });
 });
