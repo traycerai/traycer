@@ -984,6 +984,82 @@ describe("a landing Send on the desktop", () => {
     expect(textOf(reopened, DRAFT)).toEqual(doc("ship it, and the docs"));
   });
 
+  it("keeps a sibling's edit that was on its way to main when the Send landed, after a relaunch and in its reopened window, while the text as sent stays out", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const open = main.openWindow.bind(main);
+    const editArrives = Promise.withResolvers<void>();
+    let holdEdits = false;
+    vi.spyOn(main, "openWindow").mockImplementation((id) => {
+      const preload = open(id);
+      if (id !== "w2") return preload;
+      return {
+        ...preload,
+        // The sibling's edit is on its way to main.
+        updateWindowState: async (patch) => {
+          if (
+            holdEdits &&
+            (patch.landingDraftEdits ?? []).some(({ kind }) => kind === "set")
+          )
+            await editArrives.promise;
+          return preload.updateWindowState(patch);
+        },
+      };
+    });
+    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
+    await writeDraft(sender, DRAFT, "ship it");
+    await writeDraft(sibling, DRAFT, "ship it");
+    const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send") throw new Error(sent.reason);
+    sender.drive();
+    main.hold("w2");
+    holdEdits = true;
+    sibling.drafts.useLandingDraftStore
+      .getState()
+      .setDraftContent(DRAFT, doc("ship it, and the docs"), null);
+    await elapse(0);
+    expect(textOf(sibling, DRAFT)).toEqual(doc("ship it, and the docs"));
+    const asSent = main.windows.get("w2").landingDrafts.at(0);
+    if (asSent === undefined) throw new Error("no row");
+    expect(asSent.content).toEqual(doc("ship it"));
+
+    expect(await sent.send.settle("landed")).toBe("settled");
+    sent.send.dropAsSent();
+    expect(main.draftIds("w2")).toEqual([]);
+    editArrives.resolve();
+    await landed(sibling.drafts.flushLandingDraftProjection());
+    expect(main.windows.get("w2").landingDrafts).toMatchObject([
+      { id: DRAFT, content: doc("ship it, and the docs") },
+    ]);
+    // The sibling has not acknowledged: nothing retired the id meanwhile.
+    await landed(main.disk.flush());
+    await elapse(0);
+    expect(sender.retirement.landingDraftIsRetired(DRAFT)).toBe(false);
+    // A write of the text as sent is still refused.
+    await landed(
+      main.windows.update("w3", {
+        landingDraftEdits: [
+          { kind: "create", draft: asSent, clearRevision: 0 },
+        ],
+      }),
+    );
+    expect(main.draftIds("w3")).toEqual([]);
+
+    await landed(main.close());
+    mains.splice(mains.indexOf(main), 1);
+    const relaunched = await startMain(main.directory);
+    expect(relaunched.windows.get("w2").landingDrafts).toMatchObject([
+      { id: DRAFT, content: doc("ship it, and the docs") },
+    ]);
+    const reopened = await openWindow(relaunched, {
+      id: "w2",
+      userId: ALICE,
+      host,
+    });
+    expect(textOf(reopened, DRAFT)).toEqual(doc("ship it, and the docs"));
+  });
+
   it("opens no epic in another account's session when the deadline's landing is saved on a retry after the account changed", async () => {
     const host = new FakeHost();
     host.epics.add("epic-a");

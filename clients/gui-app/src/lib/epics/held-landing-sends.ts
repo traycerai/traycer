@@ -28,6 +28,7 @@ import { probeEpicExistence } from "@/lib/epics/epic-existence-poll";
 import { markEpicCreatedThisSession } from "@/lib/epics/session-created-epics";
 import {
   acknowledgeLandingDeliveries,
+  reportLandingDeliveriesRetired,
   desktopLandingSends,
   readLandingSendStamps,
   selectLandingSendStamp,
@@ -39,6 +40,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import {
+  deliveredCopyHost,
   dropSentLandingDraft,
   flushLandingDraftProjection,
   landingDraftFingerprint,
@@ -96,6 +98,12 @@ export interface LandingSend {
    * is its caller's to place, or to {@link LandingSend.dropAsSent}.
    */
   settle(outcome: LandingSendOutcome): Promise<"settled" | "stale">;
+  /**
+   * {@link LandingSend.settle} the landing, then `apply` its result: this
+   * window acknowledges no delivery until `apply` has run, so main still
+   * tells it what it delivered while it places the epic.
+   */
+  land(apply: (settled: "settled" | "stale") => void): Promise<void>;
   /** This window's copy goes if it still holds the content as sent. */
   dropAsSent(): void;
 }
@@ -115,6 +123,10 @@ const UNSTAMPED: LandingSendStart = {
     stamp: null,
     pastDeadline: () => false,
     settle: () => Promise.resolve("settled"),
+    land: (apply) => {
+      apply("settled");
+      return Promise.resolve();
+    },
     dropAsSent: () => undefined,
   },
 };
@@ -146,22 +158,33 @@ export function beginLandingSend(input: {
   const result = stampLandingSend(input.draftId, stamp);
   if (result !== "stamped") return { kind: "refused", reason: result };
   const disarm = armLandingSendDeadline(input.draftId, stamp);
+  // Under the draft's lock, the one the deadline settles under: an outcome
+  // this window has is saved, retries and all, before the deadline can look.
+  const settle = async (
+    outcome: LandingSendOutcome,
+    apply: (settled: "settled" | "stale") => void,
+  ): Promise<"settled" | "stale"> => {
+    const release = outcome === "landed" ? holdLandingAcks() : null;
+    try {
+      const result = await withLock(landingSendLock(input.draftId), null, () =>
+        settleLandingSendOnce(input.draftId, stamp, outcome, null),
+      );
+      disarm();
+      const settled = result === "settled" ? "settled" : "stale";
+      apply(settled);
+      return settled;
+    } finally {
+      release?.();
+    }
+  };
   return {
     kind: "send",
     send: {
       stamp,
       pastDeadline: () => Date.now() >= deadlineOf(stamp),
-      // Under the draft's lock, the one the deadline settles under: an
-      // outcome this window has is saved, retries and all, before the
-      // deadline can look.
-      settle: async (outcome) => {
-        const settled = await withLock(
-          landingSendLock(input.draftId),
-          null,
-          () => settleLandingSendOnce(input.draftId, stamp, outcome, null),
-        );
-        disarm();
-        return settled === "settled" ? "settled" : "stale";
+      settle: (outcome) => settle(outcome, () => undefined),
+      land: async (apply) => {
+        await settle("landed", apply);
       },
       dropAsSent: () => {
         dropSentLandingDraft(input.draftId, stamp.fingerprint);
@@ -217,24 +240,30 @@ export async function settleLandingSendOnce(
   outcome: LandingSendOutcome,
   signal: AbortSignal | null,
 ): Promise<"settled" | "stale" | "stopped"> {
-  // While a landing is retried, its answer may have been lost after main
-  // saved it: main keeps the delivery, to answer the retry, until this
-  // window acknowledges it.
-  if (outcome === "landed") landingsSettling += 1;
-  try {
-    for (;;) {
-      if (signal?.aborted === true) return "stopped";
-      const result = settleLandingSend({ draftId, stamp, outcome });
-      if (result !== "unavailable") return result;
-      await waitFor(SETTLE_RETRY_MS, signal);
-    }
-  } finally {
-    if (outcome === "landed") {
-      landingsSettling -= 1;
-      if (landingsSettling === 0)
-        for (const listener of [...landingsSettled]) listener();
-    }
+  for (;;) {
+    if (signal?.aborted === true) return "stopped";
+    const result = settleLandingSend({ draftId, stamp, outcome });
+    if (result !== "unavailable") return result;
+    await waitFor(SETTLE_RETRY_MS, signal);
   }
+}
+
+/**
+ * Hold this window's acknowledgements until the returned release. While a
+ * landing is retried, its answer may have been lost after main saved it:
+ * main keeps the delivery, to answer the retry and to tell this window what
+ * it delivered, until this window acknowledges it.
+ */
+function holdLandingAcks(): () => void {
+  landingsSettling += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    landingsSettling -= 1;
+    if (landingsSettling === 0)
+      for (const listener of [...landingsSettled]) listener();
+  };
 }
 
 /**
@@ -248,41 +277,52 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   >();
   const driver = new AbortController();
   let acknowledged = 0;
+  let reportedRetired = 0;
   let retryingUnsaved = false;
 
-  // Each delivery main still keeps: retired here unless a window keeps an
-  // edited copy, so a host that offers the draft back has it deleted; then
-  // acknowledged once storage holds the receipts and main holds every write
-  // this window made before.
+  // Each delivery main still keeps is acknowledged once main holds every
+  // write this window made before it. Once every live window has (final),
+  // whether a copy is kept is settled: one no window keeps is retired here,
+  // so a host that offers the draft back has it deleted.
   const followDeliveries = (view: LandingSendsView): void => {
-    let saved = true;
-    for (const delivery of view.deliveries) {
-      if (delivery.kept) continue;
-      retireLandingDraft(delivery.draftId, null);
-      saved = landingDraftRetirementIsSaved(delivery.draftId) && saved;
-    }
-    if (!saved) {
-      // Kept only in memory: main keeps the delivery until storage holds it.
-      if (!retryingUnsaved) {
-        retryingUnsaved = true;
-        void waitFor(SETTLE_RETRY_MS, driver.signal).then(() => {
-          retryingUnsaved = false;
-          reconcile();
-        });
-      }
-      return;
-    }
     const revision = view.deliveryRevision;
-    if (revision <= acknowledged || landingsSettling > 0) return;
-    acknowledged = revision;
-    flushLandingDraftProjection().then(
-      () => {
-        if (!driver.signal.aborted) acknowledgeLandingDeliveries(revision);
-      },
-      () => {
-        acknowledged = Math.min(acknowledged, revision - 1);
-      },
-    );
+    if (revision > acknowledged && landingsSettling === 0) {
+      acknowledged = revision;
+      flushLandingDraftProjection().then(
+        () => {
+          if (!driver.signal.aborted) acknowledgeLandingDeliveries(revision);
+        },
+        () => {
+          acknowledged = Math.min(acknowledged, revision - 1);
+        },
+      );
+    }
+    let retiredUpTo = revision;
+    let unsaved = false;
+    for (const delivery of view.deliveries) {
+      if (delivery.final && delivery.kept) continue;
+      if (delivery.final) {
+        retireLandingDraft(
+          delivery.draftId,
+          deliveredCopyHost(delivery.draftId),
+        );
+        if (landingDraftRetirementIsSaved(delivery.draftId)) continue;
+        unsaved = true;
+      }
+      retiredUpTo = Math.min(retiredUpTo, delivery.revision - 1);
+    }
+    if (retiredUpTo > reportedRetired) {
+      reportedRetired = retiredUpTo;
+      reportLandingDeliveriesRetired(retiredUpTo);
+    }
+    if (unsaved && !retryingUnsaved) {
+      // Kept only in memory: main keeps the delivery until storage holds it.
+      retryingUnsaved = true;
+      void waitFor(SETTLE_RETRY_MS, driver.signal).then(() => {
+        retryingUnsaved = false;
+        reconcile();
+      });
+    }
   };
 
   const reconcile = (): void => {
@@ -352,13 +392,18 @@ async function settleAtDeadline(
         if (!sameStamp(live[draftId] ?? null, stamp)) return "done";
         const decided = await decideAtDeadline(stamp, deps);
         if (decided === "retry") return "retry";
-        const settled = await settleLandingSendOnce(
-          draftId,
-          stamp,
-          decided,
-          signals.driver,
-        );
-        if (settled === "settled") applySettled(draftId, stamp, decided);
+        const release = decided === "landed" ? holdLandingAcks() : null;
+        try {
+          const settled = await settleLandingSendOnce(
+            draftId,
+            stamp,
+            decided,
+            signals.driver,
+          );
+          if (settled === "settled") applySettled(draftId, stamp, decided);
+        } finally {
+          release?.();
+        }
         return "done";
       },
     );

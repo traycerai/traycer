@@ -128,3 +128,11 @@ export function settleLandingSend(input: {
 export function acknowledgeLandingDeliveries(revision: number): void {
   heard(requireBridge().call({ kind: "ack", revision }));
 }
+
+/**
+ * Storage holds a retirement receipt for every final delivery up to
+ * `revision` that no window keeps: main may forget them.
+ */
+export function reportLandingDeliveriesRetired(revision: number): void {
+  heard(requireBridge().call({ kind: "retired", revision }));
+}

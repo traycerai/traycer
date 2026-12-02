@@ -5098,6 +5098,73 @@ describe("useLandingComposerActions", () => {
       queryClient.clear();
     }, 15_000);
 
+    it("keeps another window's edited copy when the epic is placed after a lost answer and every window acknowledged", async () => {
+      const desktop = await openDesktopWindow();
+      openDraftTab("draft-answered");
+      const reply = deferred<unknown>();
+      landingMocks.request.mockImplementation((method) =>
+        method === "epic.create" ? reply.promise : Promise.resolve({}),
+      );
+      await waitFor(() => {
+        expect(desktop.draftIds("w1")).toEqual(["draft-answered"]);
+      });
+      const sibling = desktop.openWindow("w2");
+      const row = desktop.windows
+        .get("w1")
+        .landingDrafts.find(({ id }) => id === "draft-answered");
+      if (row === undefined) throw new Error("not in main");
+      await sibling.updateWindowState({
+        landingDraftEdits: [
+          {
+            kind: "create",
+            draft: { ...row, content: { type: "doc", content: [] } },
+            clearRevision: 0,
+          },
+        ],
+      });
+      const stop = startHeldLandingSends({ clientFor: () => null });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderHook(
+        () => useLandingComposerActions(useTestPlacementTarget()),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+
+      submitDraft(result, "draft-answered");
+      await waitFor(() => {
+        expect(createCalls()).toHaveLength(1);
+      });
+      desktop.loseNextReply("w1");
+      await act(async () => {
+        reply.resolve({ roomInfo: null, initialTurnStarted: true });
+        await reply.promise;
+      });
+      await waitFor(() => {
+        expect(desktop.stamps()).toEqual({});
+      });
+      // The removal is on disk and the other window acknowledged.
+      await desktop.disk.flush();
+      sibling.landingSends.call({
+        kind: "ack",
+        revision: desktop.view().deliveryRevision,
+      });
+
+      await waitFor(
+        () => {
+          expect(useLandingDraftStore.getState().drafts).toEqual([]);
+        },
+        { timeout: 8_000 },
+      );
+      await waitFor(() => {
+        expect(desktop.view().deliveries).toEqual([]);
+      });
+      stop();
+      expect(desktop.draftIds("w2")).toEqual(["draft-answered"]);
+      expect(landingDraftIsRetired("draft-answered")).toBe(false);
+      queryClient.clear();
+    }, 15_000);
+
     it("places the epic without retiring the draft's id while another window keeps an edited copy", async () => {
       const desktop = await openDesktopWindow();
       openDraftTab("draft-answered");

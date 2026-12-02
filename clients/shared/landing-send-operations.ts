@@ -52,11 +52,19 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     outcome: z.enum(["landed", "given-up"]),
   }),
   /**
-   * This window has heard of every delivery up to `revision`, and main holds
-   * every write it made before: deliveries it no longer needs can go.
+   * Main holds every write this window made before it heard of the
+   * deliveries up to `revision`.
    */
   z.strictObject({
     kind: z.literal("ack"),
+    revision: z.number().int().nonnegative(),
+  }),
+  /**
+   * Storage holds a retirement receipt for every final delivery up to
+   * `revision` that no window keeps.
+   */
+  z.strictObject({
+    kind: z.literal("retired"),
     revision: z.number().int().nonnegative(),
   }),
 ]);
@@ -69,8 +77,15 @@ export type LandingSendStamps = Readonly<Record<string, LandingSendStamp>>;
 export interface LandingDelivery {
   readonly draftId: string;
   readonly fingerprint: string;
+  /** The delivery revision it raised main to. */
+  readonly revision: number;
   /** Some window still holds a copy of the draft: an edited one. */
   readonly kept: boolean;
+  /**
+   * Every live window has acknowledged it: no write from before it can still
+   * arrive, so whether a copy is kept is settled.
+   */
+  readonly final: boolean;
 }
 
 /** What every window hears after each change. */
@@ -93,7 +108,8 @@ export type LandingSendsResponse =
         | "settled"
         /** The stamp named is not the draft's: a Clear or another settlement took it. */
         | "stale"
-        | "acknowledged";
+        | "acknowledged"
+        | "retired";
       readonly view: LandingSendsView;
     }
   /** Nothing was saved; the same request may be sent again. */

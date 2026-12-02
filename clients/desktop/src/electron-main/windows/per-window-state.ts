@@ -108,6 +108,15 @@ export class PerWindowState {
   /** The last clear of local app state applied to the landing drafts. */
   private landingClearRevision = 0;
   private delivered: DeliveredLandingDrafts | null = null;
+  /**
+   * Each window's rows a delivery took, by draft id: the base its edits
+   * already on their way apply to. An edit away from the content sent brings
+   * the row back; one still as sent is filtered out with it.
+   */
+  private readonly deliveredRows = new Map<
+    string,
+    Map<string, PerWindowLandingDraft>
+  >();
 
   constructor(store: DesktopStateStore | null) {
     this.store = store;
@@ -417,7 +426,11 @@ export class PerWindowState {
           rows.set(id, { ...edit.draft, settings: null });
         continue;
       }
-      const row = rows.get(edit.draftId);
+      const row =
+        rows.get(edit.draftId) ??
+        (edit.kind === "remove"
+          ? undefined
+          : this.deliveredRows.get(windowId)?.get(edit.draftId));
       if (
         row === undefined ||
         (row.ownershipEpoch ?? null) !== edit.ownershipEpoch ||
@@ -594,6 +607,11 @@ export class PerWindowState {
   ): Promise<void> {
     const source = this.delivered;
     const revision = source?.deliveryRevision() ?? 0;
+    // A row whose delivery main no longer keeps has no edit left to take.
+    for (const taken of this.deliveredRows.values())
+      for (const draftId of taken.keys())
+        if ((source?.deliveredFingerprints(draftId).size ?? 0) === 0)
+          taken.delete(draftId);
     const changes: Record<string, PerWindowSnapshot> = {};
     const removed = new Map<string, DeliveredCopy>();
     if (delivered !== null)
@@ -603,8 +621,11 @@ export class PerWindowState {
       if (kept === snapshot) continue;
       changes[windowId] = kept;
       this.snapshots.set(windowId, kept);
+      const taken = this.deliveredRows.get(windowId) ?? new Map();
+      this.deliveredRows.set(windowId, taken);
       for (const draft of snapshot.landingDrafts) {
         if (kept.landingDrafts.includes(draft)) continue;
+        taken.set(draft.id, draft);
         const fingerprint = landingDraftContentFingerprint(draft.content);
         removed.set(`${draft.id}\0${fingerprint}`, {
           draftId: draft.id,
@@ -619,10 +640,7 @@ export class PerWindowState {
           windowId,
           snapshot: {
             ...this.landingProjection(windowId),
-            landingDraftsRemoved: [...removed.values()].map((copy) => ({
-              ...copy,
-              kept: this.holdsLandingDraft(copy.draftId),
-            })),
+            landingDraftsRemoved: [...removed.values()],
           },
           origin: "landing-delivered",
         });

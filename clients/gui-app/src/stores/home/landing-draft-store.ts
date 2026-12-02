@@ -655,31 +655,23 @@ function applyLandingDraftsRemoved(
 
 /**
  * A Send of each draft was confirmed delivered: this window's copy goes when
- * it still holds the content sent, as a delete of the draft, so an adopted
- * draft's host row goes with it. A copy edited since stays, and while one is
- * kept anywhere, this copy goes alone.
+ * it still holds the content sent. A copy edited since stays. Only this copy
+ * goes: whether the draft lives on in another window is settled once the
+ * delivery is final, and only then is it retired.
  */
 export function dropDeliveredLandingDrafts(
   removed: NonNullable<DesktopPerWindowSnapshot["landingDraftsRemoved"]>,
 ): void {
-  for (const { draftId, fingerprint, kept } of removed) {
-    if (!holdsAsSent(draftId, fingerprint)) continue;
-    if (kept) removeDeliveredCopy(draftId);
-    else useLandingDraftStore.getState().deleteDraft(draftId);
-  }
+  for (const { draftId, fingerprint } of removed)
+    dropSentLandingDraft(draftId, fingerprint);
 }
 
-/**
- * This window settled a Send of `draftId` as landed: its copy goes when it
- * still holds the content sent. While main tells of an edited copy kept
- * elsewhere, the delete takes this copy alone.
- */
+/** As {@link dropDeliveredLandingDrafts}, for this window's own Send. */
 export function dropSentLandingDraft(
   draftId: string,
   fingerprint: string,
 ): void {
-  if (holdsAsSent(draftId, fingerprint))
-    useLandingDraftStore.getState().deleteDraft(draftId);
+  if (holdsAsSent(draftId, fingerprint)) removeDeliveredCopy(draftId);
 }
 
 function holdsAsSent(draftId: string, fingerprint: string): boolean {
@@ -689,9 +681,27 @@ function holdsAsSent(draftId: string, fingerprint: string): boolean {
   return draft !== undefined && landingDraftFingerprint(draft) === fingerprint;
 }
 
+/**
+ * The adoption host of each delivered copy this window removed, by draft id:
+ * named when the delivery, once final and kept nowhere, is retired.
+ */
+const deliveredCopyHosts = new Map<string, string>();
+
+/** The host that held this window's delivered copy of `draftId`, if any. */
+export function deliveredCopyHost(draftId: string): string | null {
+  return deliveredCopyHosts.get(draftId) ?? null;
+}
+
 /** This window's copy alone goes: no receipt, no host delete for its id. */
 function removeDeliveredCopy(id: string): void {
   const { drafts, activeDraftId } = useLandingDraftStore.getState();
+  const copy = drafts.find((d) => d.id === id);
+  if (
+    copy !== undefined &&
+    copy.adoption.state === "adopted" &&
+    !landingRowIsForeign(copy)
+  )
+    deliveredCopyHosts.set(id, copy.adoption.hostId);
   draftRuntimeRegistry.close(id);
   useLandingDraftStore.setState({
     drafts: drafts.filter((d) => d.id !== id),
@@ -707,14 +717,14 @@ export function landingDraftFingerprint(draft: LandingDraftTab): string {
   );
 }
 
-/** Main delivered `draft` as it is, and another copy of its id is kept. */
-function deliveredWhileKept(draft: LandingDraftTab): boolean {
-  const kept = (useLandingSendStamps.getState().view?.deliveries ?? []).filter(
-    (delivery) => delivery.draftId === draft.id && delivery.kept,
+/** Main delivered `draft` as it is now. */
+function deliveredAsSent(draft: LandingDraftTab): boolean {
+  const sent = (useLandingSendStamps.getState().view?.deliveries ?? []).filter(
+    (delivery) => delivery.draftId === draft.id,
   );
-  if (kept.length === 0) return false;
+  if (sent.length === 0) return false;
   const fingerprint = landingDraftFingerprint(draft);
-  return kept.some((delivery) => delivery.fingerprint === fingerprint);
+  return sent.some((delivery) => delivery.fingerprint === fingerprint);
 }
 
 function applyLandingDraftOwnershipChange(
@@ -1345,11 +1355,10 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       },
 
       deleteDraft: (id) => {
-        // The copy a Send delivered, while another window keeps an edited
-        // one: the draft lives on there, so only this copy goes, with no
-        // receipt and no host delete for its id.
+        // The copy a Send delivered (placing its epic deletes it): only this
+        // copy goes, as a delivery takes it.
         const draft = get().drafts.find((d) => d.id === id);
-        if (draft !== undefined && deliveredWhileKept(draft)) {
+        if (draft !== undefined && deliveredAsSent(draft)) {
           removeDeliveredCopy(id);
           return;
         }

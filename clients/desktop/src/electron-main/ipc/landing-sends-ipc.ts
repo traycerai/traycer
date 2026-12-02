@@ -64,8 +64,9 @@ export function registerLandingSendsIpc(
     const view = store.view(copies);
     if (view !== null) bridge.fanOut(RunnerHostEvent.landingSendsChange, view);
   };
-  store.setLiveWindows(() =>
-    bridge.windowRegistry.records().map(({ windowId }) => windowId),
+  store.attachWindows(
+    () => bridge.windowRegistry.records().map(({ windowId }) => windowId),
+    copies,
   );
   bridge.handleSync(
     RunnerHostSync.landingSends,

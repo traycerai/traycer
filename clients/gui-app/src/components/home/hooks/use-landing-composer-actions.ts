@@ -972,7 +972,7 @@ export function useLandingComposerActions(
           draftRuntimeRegistry.complete(attempt);
           return;
         }
-        void landingSend.settle("landed").then((settled) => {
+        void landingSend.land((settled) => {
           const current = draftRuntimeRegistry.settlement(attempt);
           if (settled === "settled" && current.kind === "retired") {
             discardRetiredLandingEpic({ epicId, chatId });

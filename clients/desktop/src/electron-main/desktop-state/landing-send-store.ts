@@ -95,8 +95,10 @@ const EMPTY_STATE: LandingSendsState = {
  *
  * A delivery is kept as long as a write from before it could still arrive:
  * until main's window file no longer holds a copy as sent, and every live
- * window has acknowledged it after sending main all it had. A file this
- * store cannot read is retried, never served as empty.
+ * window has acknowledged it after sending main all it had. It is then
+ * final: whether a copy is kept is settled, and one no window keeps goes
+ * once a window has stored its retirement. A file this store cannot read is
+ * retried, never served as empty.
  */
 export class LandingSendStore {
   private readonly path: string;
@@ -108,13 +110,18 @@ export class LandingSendStore {
   private retry: DesktopStateTimer | null = null;
   private retryAttempt = 0;
   /**
-   * Each renderer's acknowledged delivery revision, by its window: it has
-   * retired the deliveries no window keeps, and main holds its writes.
+   * Each renderer's acknowledged delivery revision, by its window: main
+   * holds every write it made before it heard of them.
    */
   private readonly acks = new Map<string, number>();
   /** Every delivery up to this revision is gone from the window file. */
   private removalsWrittenUpTo = 0;
-  private liveWindows: (() => readonly string[]) | null = null;
+  /** Every final delivery up to this revision no window keeps is retired. */
+  private retiredUpTo = 0;
+  private windows: {
+    readonly live: () => readonly string[];
+    readonly copies: LandingDraftCopies;
+  } | null = null;
 
   constructor(
     private readonly options: {
@@ -207,9 +214,15 @@ export class LandingSendStore {
     };
   }
 
-  /** The windows whose renderers can still write; until set, nothing is pruned. */
-  setLiveWindows(liveWindows: () => readonly string[]): void {
-    this.liveWindows = liveWindows;
+  /**
+   * The windows whose renderers can still write, and main's copies of their
+   * drafts; until attached, no delivery is final.
+   */
+  attachWindows(
+    live: () => readonly string[],
+    copies: LandingDraftCopies,
+  ): void {
+    this.windows = { live, copies };
   }
 
   /** The content fingerprints of `draftId` a confirmed landing delivered. */
@@ -239,7 +252,7 @@ export class LandingSendStore {
   /** What every window hears: the stamps, and the deliveries still kept. */
   view(copies: LandingDraftCopies): LandingSendsView | null {
     if (this.status.kind !== "ready") return null;
-    return viewOf(this.status.state, copies);
+    return this.viewOf(this.status.state, copies);
   }
 
   call(
@@ -259,7 +272,7 @@ export class LandingSendStore {
     const { state } = status;
     switch (request.kind) {
       case "list":
-        return unchanged({ kind: "listed", view: viewOf(state, copies) });
+        return unchanged({ kind: "listed", view: this.viewOf(state, copies) });
       case "ack":
         if (windowId !== null)
           this.acks.set(
@@ -272,7 +285,17 @@ export class LandingSendStore {
         this.prune();
         return unchanged({
           kind: "acknowledged",
-          view: viewOf(this.readyState(), copies),
+          view: this.viewOf(this.readyState(), copies),
+        });
+      case "retired":
+        this.retiredUpTo = Math.max(
+          this.retiredUpTo,
+          Math.min(request.revision, state.deliveryRevision),
+        );
+        this.prune();
+        return unchanged({
+          kind: "retired",
+          view: this.viewOf(this.readyState(), copies),
         });
       case "stamp":
         return this.stamp(request, windowId, copies, state);
@@ -288,13 +311,13 @@ export class LandingSendStore {
     state: LandingSendsState,
   ): LandingSendsAnswer {
     if (state.stamps.has(request.draftId))
-      return unchanged({ kind: "sending", view: viewOf(state, copies) });
+      return unchanged({ kind: "sending", view: this.viewOf(state, copies) });
     if (
       windowId === null ||
       copies.fingerprint(windowId, request.draftId) !==
         request.stamp.fingerprint
     )
-      return unchanged({ kind: "changed", view: viewOf(state, copies) });
+      return unchanged({ kind: "changed", view: this.viewOf(state, copies) });
     const next: LandingSendsState = {
       ...state,
       stamps: new Map([...state.stamps, [request.draftId, request.stamp]]),
@@ -302,7 +325,7 @@ export class LandingSendStore {
     if (!this.commit(next, "stamp"))
       return unchanged({ kind: "unavailable", reason: "not saved" });
     return {
-      response: { kind: "stamped", view: viewOf(next, copies) },
+      response: { kind: "stamped", view: this.viewOf(next, copies) },
       changed: true,
       delivered: null,
     };
@@ -329,7 +352,7 @@ export class LandingSendStore {
         );
       return unchanged({
         kind: repeated ? "settled" : "stale",
-        view: viewOf(state, copies),
+        view: this.viewOf(state, copies),
       });
     }
     const rest = new Map(state.stamps);
@@ -354,7 +377,7 @@ export class LandingSendStore {
     if (!this.commit(next, "settle"))
       return unchanged({ kind: "unavailable", reason: "not saved" });
     return {
-      response: { kind: "settled", view: viewOf(next, copies) },
+      response: { kind: "settled", view: this.viewOf(next, copies) },
       changed: true,
       delivered: landed
         ? { draftId: request.draftId, fingerprint: stamp.fingerprint }
@@ -363,26 +386,55 @@ export class LandingSendStore {
   }
 
   /**
+   * Whether every live window has acknowledged deliveries up to `revision`.
+   * A live window that has not, whatever it read, holds every delivery open.
+   */
+  private final(revision: number): boolean {
+    if (this.windows === null) return false;
+    const live = this.windows.live();
+    return (
+      live.length > 0 &&
+      live.every((windowId) => (this.acks.get(windowId) ?? 0) >= revision)
+    );
+  }
+
+  /**
    * Drop the deliveries no write can still undo and nothing still needs:
-   * their copies are gone from the window file, every live renderer has
-   * acknowledged them, and a renderer of this process retired them, so a
-   * host that offers one back has it deleted. A live window that has not
-   * acknowledged, whatever it read, holds every delivery.
+   * their copies are gone from the window file, they are final, and either
+   * a window keeps an edited copy or a window stored the retirement, so a
+   * host that offers the draft back has it deleted.
    */
   private prune(): void {
-    if (this.status.kind !== "ready" || this.liveWindows === null) return;
-    let bound = Math.min(
-      this.removalsWrittenUpTo,
-      Math.max(0, ...this.acks.values()),
-    );
-    for (const windowId of this.liveWindows())
-      bound = Math.min(bound, this.acks.get(windowId) ?? 0);
+    if (this.status.kind !== "ready" || this.windows === null) return;
+    const { copies } = this.windows;
     const { state } = this.status;
     const deliveries = state.deliveries.filter(
-      (delivery) => delivery.revision > bound,
+      ({ draftId, revision }) =>
+        revision > this.removalsWrittenUpTo ||
+        !this.final(revision) ||
+        (!copies.kept(draftId) && revision > this.retiredUpTo),
     );
     if (deliveries.length === state.deliveries.length) return;
     this.commit({ ...state, deliveries }, "prune");
+  }
+
+  private viewOf(
+    state: LandingSendsState,
+    copies: LandingDraftCopies,
+  ): LandingSendsView {
+    return {
+      stamps: Object.fromEntries(state.stamps),
+      deliveryRevision: state.deliveryRevision,
+      deliveries: state.deliveries.map(
+        ({ draftId, fingerprint, revision }) => ({
+          draftId,
+          fingerprint,
+          revision,
+          kept: copies.kept(draftId),
+          final: this.final(revision),
+        }),
+      ),
+    };
   }
 
   private readyState(): LandingSendsState {
@@ -450,21 +502,6 @@ const NO_FINGERPRINTS: ReadonlySet<string> = new Set();
 
 function unchanged(response: LandingSendsResponse): LandingSendsAnswer {
   return { response, changed: false, delivered: null };
-}
-
-function viewOf(
-  state: LandingSendsState,
-  copies: LandingDraftCopies,
-): LandingSendsView {
-  return {
-    stamps: Object.fromEntries(state.stamps),
-    deliveryRevision: state.deliveryRevision,
-    deliveries: state.deliveries.map(({ draftId, fingerprint }) => ({
-      draftId,
-      fingerprint,
-      kept: copies.kept(draftId),
-    })),
-  };
 }
 
 function isMissing(error: unknown): boolean {
