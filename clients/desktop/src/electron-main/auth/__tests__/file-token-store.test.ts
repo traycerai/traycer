@@ -310,6 +310,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       },
       state,
       admissions,
+      null,
     );
 
     const authBridge = {

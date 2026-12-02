@@ -26,7 +26,9 @@ import { PerWindowState } from "../../../../../desktop/src/electron-main/windows
 const ACCOUNT = shared.ACCOUNT_A.id;
 const LANDING = shared.MOUNTED_STAGING_SLOT;
 
-function landingDraft(draftId: string): WorktreeStagingKey {
+function landingDraft(
+  draftId: string,
+): Extract<WorktreeStagingKey, { surface: "landing" }> {
   return { surface: "landing", hostId: LANDING.hostId, draftId };
 }
 
@@ -406,11 +408,11 @@ interface SharedStagedDraft {
   readonly windows: PerWindowState;
   readonly pinned: StagingWindow;
   readonly following: StagingWindow;
-  readonly slot: WorktreeStagingKey;
+  readonly slot: Extract<WorktreeStagingKey, { surface: "landing" }>;
   readonly pinKey: string;
   readonly storedPinKey: string;
   /** The following window lets go of the slot; returns what it narrated. */
-  readonly release: () => string[];
+  readonly release: (nextHostId: string) => string[];
 }
 
 describe("worktree staging across windows on main's record", () => {
@@ -481,17 +483,19 @@ describe("worktree staging across windows on main's record", () => {
       slot,
       pinKey,
       storedPinKey,
-      release: () => {
+      release: (nextHostId) => {
         following.opened.staging.useWorktreeIntentStagingStore
           .getState()
-          .clearObserved(slot, () => narrated.push("following"));
+          .releaseRepointedLandingDraft(slot, nextHostId, () =>
+            narrated.push("following"),
+          );
         return narrated;
       },
     };
   }
 
   async function expectReleased(draft: SharedStagedDraft): Promise<void> {
-    const narrated = draft.release();
+    const narrated = draft.release("following-host");
     await vi.waitFor(() => {
       expect(narrated).toEqual(["following"]);
     });
@@ -506,7 +510,7 @@ describe("worktree staging across windows on main's record", () => {
     async () => {
       try {
         const draft = await shareStagedDraft(undefined);
-        const narrated = draft.release();
+        const narrated = draft.release("following-host");
         await vi.waitFor(() => {
           expect(shown(draft.following, draft.slot)).toContain("/pinned-pick");
         });
@@ -544,10 +548,15 @@ describe("worktree staging across windows on main's record", () => {
   );
 
   it(
-    "lets go of the pick when the other window has closed that draft to History",
+    "revisits a retained slot on the next repoint after the pinned window closed its draft",
     async () => {
       try {
         const draft = await shareStagedDraft(undefined);
+        const firstRepoint = draft.release("middle-host");
+        await vi.waitFor(() =>
+          expect(shown(draft.following, draft.slot)).toContain("/pinned-pick"),
+        );
+        expect(firstRepoint).toEqual([]);
         await draft.windows.update("staging-pinned", {
           landingDraftEdits: [
             {
@@ -559,6 +568,43 @@ describe("worktree staging across windows on main's record", () => {
             },
           ],
         });
+        const oldHost = draft.slot.hostId;
+        if (oldHost === null) throw new Error("the slot names its host");
+        draft.pair.main.setLandingSelection({
+          contractVersion: 1,
+          revision: 1,
+          preferredHostId: oldHost,
+          targetHostId: oldHost,
+          effectiveHostId: oldHost,
+          leases: [],
+        });
+        await draft.pair.main.service.flush();
+        expect(await onDisk(draft.pair)).toContain("/pinned-pick");
+        const receive = draft.following.bridge.receive.bind(
+          draft.following.bridge,
+        );
+        const inTransit = vi
+          .spyOn(draft.following.bridge, "receive")
+          .mockImplementation((change) => {
+            if (
+              change.kind !== "record" ||
+              change.id.key !== "traycer-gui-app:worktree-intent-staging"
+            )
+              receive(change);
+          });
+        draft.pair.main.setLandingSelection({
+          contractVersion: 1,
+          revision: 2,
+          preferredHostId: "following-host",
+          targetHostId: "following-host",
+          effectiveHostId: "following-host",
+          leases: [],
+        });
+        await vi.waitFor(async () =>
+          expect(await onDisk(draft.pair)).not.toContain("/pinned-pick"),
+        );
+        inTransit.mockRestore();
+        expect(shown(draft.following, draft.slot)).toContain("/pinned-pick");
         await expectReleased(draft);
       } finally {
         await closeWindows();
@@ -588,7 +634,7 @@ describe("worktree staging across windows on main's record", () => {
         const draft = await shareStagedDraft(undefined);
         const pinnedHost = draft.slot.hostId;
         if (pinnedHost === null) throw new Error("the slot names its host");
-        draft.following.bridge.selection = {
+        draft.pair.main.setLandingSelection({
           contractVersion: 1,
           revision: 1,
           preferredHostId: "host-following",
@@ -602,7 +648,7 @@ describe("worktree staging across windows on main's record", () => {
               dead: { reason: "offline" },
             },
           ],
-        };
+        });
         await expectReleased(draft);
       } finally {
         await closeWindows();
@@ -800,7 +846,9 @@ describe("worktree staging across windows on main's record", () => {
         const narrated: string[] = [];
         window.opened.staging.useWorktreeIntentStagingStore
           .getState()
-          .clearObserved(LANDING, () => narrated.push("released"));
+          .releaseRepointedLandingDraft(LANDING, "host-next", () =>
+            narrated.push("released"),
+          );
         await vi.waitFor(() => {
           expect(narrated).toEqual(["released"]);
         });
@@ -961,6 +1009,125 @@ describe("worktree staging across windows on main's record", () => {
           expect(shown(reopened, SIBLING)).toContain("/after-clear");
         });
         expect(shown(reopened, LANDING)).toBe("null");
+      } finally {
+        await closeWindows();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "applies the proven Clear before a suspended window can load the next account admission",
+    async () => {
+      const pair = await bootOnAAlone();
+      await openOnMain(pair, "clear-initiator", ready);
+      const resumed = await openOnMain(pair, "clear-suspended", ready);
+      const preferences = await import("@/lib/persist/preference-storage");
+      let applied = 0;
+      const stop = preferences.subscribeDraftsClear((revision) => {
+        applied = revision;
+      });
+      try {
+        stage(resumed, LANDING, "/pre-clear-pick");
+        await vi.waitFor(async () =>
+          expect(await onDisk(pair)).toContain("/pre-clear-pick"),
+        );
+        resumed.bridge.holdCleared = true;
+        const load = resumed.bridge.loadAccount.bind(resumed.bridge);
+        const loaded = Promise.withResolvers<number>();
+        vi.spyOn(resumed.bridge, "loadAccount").mockImplementation(
+          async (request) => {
+            const appliedAtRequest = applied;
+            const result = await load(request);
+            if (result.kind === "loaded") loaded.resolve(appliedAtRequest);
+            return result;
+          },
+        );
+
+        // Main's admission reaches this window while its Clear event is queued.
+        const { revision } = await pair.main.service.clear({
+          requestId: "clear-suspended",
+        });
+        expect(await loaded.promise).toBe(revision);
+        expect(shown(resumed, LANDING)).toBe("null");
+        stage(resumed, SIBLING, "/post-clear-pick");
+        resumed.bridge.releaseCleared();
+        await vi.waitFor(async () =>
+          expect(await onDisk(pair)).toContain("/post-clear-pick"),
+        );
+        expect(await onDisk(pair)).not.toContain("/pre-clear-pick");
+        expect(preferences.appliedClearCount()).toBe(1);
+      } finally {
+        stop();
+        await closeWindows();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it.each(["draft close", "window detach"])(
+    "releases live staging when the last sibling placement leaves through %s",
+    async (placementChange) => {
+      const pair = await bootOnAAlone();
+      const window = await openOnMain(pair, "ending-draft", ready);
+      pair.main.openWindow("retained-copy");
+      const windows = new PerWindowState(null);
+      pair.main.attachSavedLandingWindows(windows);
+      const draftId = "finished";
+      try {
+        for (const windowId of ["ending-draft", "retained-copy"]) {
+          await windows.update(windowId, {
+            landingDraftEdits: [
+              {
+                kind: "create",
+                clearRevision: 0,
+                draft: {
+                  id: draftId,
+                  namedHostId: LANDING.hostId,
+                  content: { type: "doc" },
+                  selection: null,
+                  lastTouchedAt: 0,
+                  settings: null,
+                  composerMode: null,
+                  workspace: null,
+                  closed: false,
+                },
+              },
+            ],
+          });
+        }
+        stage(window, landingDraft(draftId), "/ending-pick");
+        stage(window, SIBLING, "/unrelated-pick");
+        await vi.waitFor(async () =>
+          expect(await onDisk(pair)).toContain("/ending-pick"),
+        );
+
+        await windows.update("ending-draft", {
+          landingDraftEdits: [
+            { kind: "remove", draftId, ownershipEpoch: null },
+          ],
+        });
+        expect(await onDisk(pair)).toContain("/ending-pick");
+        if (placementChange === "draft close") {
+          await windows.update("retained-copy", {
+            landingDraftEdits: [
+              {
+                kind: "set",
+                draftId,
+                ownershipEpoch: null,
+                clearRevision: 0,
+                fields: { closed: true },
+              },
+            ],
+          });
+        } else {
+          pair.main.closeWindow("retained-copy");
+        }
+        await vi.waitFor(async () => {
+          const saved = await onDisk(pair);
+          expect(saved).not.toContain("/ending-pick");
+          expect(saved).toContain("/unrelated-pick");
+        });
       } finally {
         await closeWindows();
       }

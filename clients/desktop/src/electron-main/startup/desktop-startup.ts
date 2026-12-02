@@ -1127,7 +1127,11 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   bridge.disposeFns.push(() => {
     desktopStateAdmissions.dispose();
   });
-  bridge.installDesktopState(desktopStateService, desktopStateAdmissions);
+  bridge.installDesktopState(
+    desktopStateService,
+    desktopStateAdmissions,
+    landingSends,
+  );
   bridge.installDraftImages(draftImageStore);
   bridge.installUndeliveredSends(undeliveredSends);
   bridge.installLandingSends(landingSends, perWindowState);

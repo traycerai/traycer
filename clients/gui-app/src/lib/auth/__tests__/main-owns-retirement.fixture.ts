@@ -1048,11 +1048,11 @@ export function stage(accountId: string, label: string): string {
   return key;
 }
 
-export const MOUNTED_STAGING_SLOT: WorktreeStagingKey = {
+export const MOUNTED_STAGING_SLOT = {
   surface: "landing",
   hostId: "round-six-host",
   draftId: "account-retirement",
-};
+} as const satisfies WorktreeStagingKey;
 
 export function stageMounted(
   window: OpenedWindow,
@@ -1402,7 +1402,7 @@ export function registerDesktopStateRemovalIpcFor(
     },
     safeSendToWindow: () => false,
   };
-  registerDesktopStateIpc(bridge, args.service, args.admissions);
+  registerDesktopStateIpc(bridge, args.service, args.admissions, null);
   args.captureInvoke?.((channel, ...payload) =>
     Promise.resolve().then(() =>
       invokeHandlers.get(channel)?.(
