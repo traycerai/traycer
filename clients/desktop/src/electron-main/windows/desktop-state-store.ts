@@ -19,7 +19,10 @@ import {
   parseLandingDrafts,
 } from "../../ipc-contracts/window-state-parsers";
 import { syncDirectory, writeFileDurably } from "../app/durable-file-write";
-import { loggableError } from "../desktop-state/loggable-error";
+import {
+  DESKTOP_STATE_FAULT_LOG_EVERY,
+  loggableError,
+} from "@traycer-clients/shared/platform/desktop-state-fault";
 import { environmentSubdir } from "../host/host-paths";
 
 const DESKTOP_STATE_VERSION = 2;
@@ -27,8 +30,6 @@ const DESKTOP_STATE_VERSION = 2;
 const RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 30_000];
 /** Changes within one batch share one write: at most ten writes a second. */
 const WRITE_BATCH_MS = 100;
-/** While the file cannot be read, one line per this many failed rereads. */
-const STILL_UNREADABLE_LOG_EVERY = 10;
 
 /**
  * The state file exists but cannot be read, so nothing is written over it.
@@ -36,12 +37,13 @@ const STILL_UNREADABLE_LOG_EVERY = 10;
  */
 export class DesktopStateFileUnreadableError extends Error {
   constructor(cause: unknown) {
-    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    super("The state file could not be read", { cause });
     this.name = "DesktopStateFileUnreadableError";
   }
 }
 
 interface DesktopStateStoreLogger {
+  info?(message: string, meta: unknown): void;
   warn(message: string, meta: unknown): void;
   error(message: string, meta: unknown): void;
 }
@@ -505,6 +507,8 @@ export class DesktopStateStore {
     this.dirty = false;
     this.inFlight = this.persist().then(
       () => {
+        if (this.retryAttempt > 0)
+          this.logger.info?.("[desktop-state] state file saved again", null);
         this.retryAttempt = 0;
         this.unreadable = null;
         for (const waiter of waiters) waiter.resolve();
@@ -523,17 +527,13 @@ export class DesktopStateStore {
             "[desktop-state] could not save the state file; will retry",
             {
               err: loggableError(err),
-              file: basename(this.filePath),
             },
           );
-        } else if (
-          this.unreadable !== null &&
-          this.retryAttempt % STILL_UNREADABLE_LOG_EVERY === 0
-        ) {
-          this.logger.error(
-            "[desktop-state] still cannot read the state file; keeping this launch's changes",
-            { attempts: this.retryAttempt, file: basename(this.filePath) },
-          );
+        } else if (this.retryAttempt % DESKTOP_STATE_FAULT_LOG_EVERY === 0) {
+          this.logger.error("[desktop-state] state file write still held", {
+            retries: this.retryAttempt,
+            err: loggableError(err),
+          });
         }
         this.scheduleRetry();
         for (const waiter of waiters) waiter.reject(err);

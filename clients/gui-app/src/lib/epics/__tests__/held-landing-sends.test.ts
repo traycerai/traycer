@@ -934,7 +934,15 @@ describe("a landing Send on the desktop", () => {
     await elapse(0);
     expect(main.stamps()[DRAFT]).toBeDefined();
     host.reachable = false;
-    await elapse(SETTLE_RETRY_MS);
+    for (const delay of [5_000, 10_000, 20_000, 30_000, 30_000]) {
+      main.fs.failNext = "rename";
+      await elapse(delay - 1);
+      expect(main.fs.failNext).toBe("rename");
+      await elapse(1);
+      expect(main.fs.failNext).toBe(null);
+      expect(main.stamps()[DRAFT]).toBeDefined();
+    }
+    await elapse(30_000);
 
     expect(await confirmed).toBe("settled");
     expect(main.stamps()).toEqual({});

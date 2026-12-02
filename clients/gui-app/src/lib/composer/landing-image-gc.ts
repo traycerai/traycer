@@ -1,3 +1,4 @@
+import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 /**
  * Garbage collection for the landing / new-epic composer's content-addressed
  * image bytes (`landing-image-store`). Reclaims IndexedDB bytes + session
@@ -40,7 +41,7 @@ import {
 } from "@/lib/composer/landing-image-store";
 import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
 import { addStoredImageHashes } from "@/lib/composer/stored-image-hashes";
-import { appLogger, describeLogError } from "@/lib/logger";
+import { appLogger } from "@/lib/logger";
 
 const RECONCILE_DEBOUNCE_MS = 250;
 
@@ -125,7 +126,7 @@ export function markLandingDraftsReady(): void {
   // next trigger to reclaim; it must never surface as an unhandled rejection.
   void reconcile().catch((error: unknown) => {
     appLogger.warn("[landing-image-gc] startup reconcile failed", {
-      error: describeLogError(error),
+      error: loggableDesktopStateIpcError(error),
     });
   });
 }
@@ -309,7 +310,7 @@ export function scheduleLandingImageReconcile(): void {
     // background sweep must never surface as an unhandled rejection.
     void reconcile().catch((error: unknown) => {
       appLogger.warn("[landing-image-gc] scheduled reconcile failed", {
-        error: describeLogError(error),
+        error: loggableDesktopStateIpcError(error),
       });
     });
   }, RECONCILE_DEBOUNCE_MS);

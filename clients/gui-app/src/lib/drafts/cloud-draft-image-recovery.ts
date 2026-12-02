@@ -1,3 +1,4 @@
+import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 /**
  * The third and last byte source for a draft image: the cloud
  * `image-attachment` blob the owning host already published.
@@ -570,8 +571,7 @@ async function readLocalImageBytes(hash: string): Promise<ImageBytes | null> {
     // A broken IndexedDB reads as "not here", which is the case this whole
     // module exists for - never as a reason to skip the fetch.
     appLogger.warn("[cloud-draft-image] local image read failed", {
-      hash,
-      error: describeLogError(error),
+      error: loggableDesktopStateIpcError(error),
     });
     return null;
   }

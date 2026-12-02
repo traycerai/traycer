@@ -21,7 +21,10 @@ import type {
   DesktopStateClock,
   DesktopStateTimer,
 } from "../desktop-state/desktop-state-service";
-import { loggableError } from "../desktop-state/loggable-error";
+import {
+  DESKTOP_STATE_FAULT_LOG_EVERY,
+  loggableError,
+} from "@traycer-clients/shared/platform/desktop-state-fault";
 
 /**
  * The folder, inside `<userData>/desktop-state`, holding the bytes of the
@@ -207,6 +210,7 @@ export class DraftImageStore {
   private reconciling = false;
   private retry: DesktopStateTimer | null = null;
   private retryAttempt = 0;
+  private rootFailures = 0;
   private readonly stopLedger: () => void;
 
   constructor(options: DraftImageStoreOptions) {
@@ -549,15 +553,26 @@ export class DraftImageStore {
       .then(
         () => {
           this.reconciling = false;
+          if (this.retryAttempt > 0)
+            this.logger.info("[draft-images] image store reconciled", null);
           this.retryAttempt = 0;
           this.releaseWaiters();
         },
         (error: unknown) => {
           this.reconciling = false;
-          this.logger.warn(
-            "[draft-images] could not delete the images a clear retired; retrying",
-            { error: loggableError(error) },
-          );
+          if (this.retryAttempt === 0)
+            this.logger.warn(
+              "[draft-images] could not reconcile the image store; retrying",
+              { error: loggableError(error) },
+            );
+          else if (this.retryAttempt % DESKTOP_STATE_FAULT_LOG_EVERY === 0)
+            this.logger.warn(
+              "[draft-images] image store reconciliation still held",
+              {
+                retries: this.retryAttempt,
+                error: loggableError(error),
+              },
+            );
           for (let index = this.waiters.length - 1; index >= 0; index -= 1) {
             const waiter = this.waiters[index];
             if (waiter === undefined || waiter.reject === null) continue;
@@ -599,23 +614,18 @@ export class DraftImageStore {
       return;
     }
     this.clears += 1;
-    let failed = 0;
+    let failure: { readonly error: unknown } | null = null;
     for (const name of await readdir(this.directory)) {
       if (name === CLEARED_FILE_NAME) continue;
       try {
         await unlink(join(this.directory, name));
       } catch (error) {
         if (errorCode(error) === "ENOENT") continue;
-        failed += 1;
-        this.logger.warn("[draft-images] could not delete an entry", {
-          error: loggableError(error),
-        });
+        failure ??= { error };
       }
     }
     await syncDirectory(this.directory);
-    if (failed > 0) {
-      throw new Error(`${failed} draft image entries could not be deleted`);
-    }
+    if (failure !== null) throw failure.error;
     await this.saveCutoff(fence.cutoff);
   }
 
@@ -715,10 +725,22 @@ export class DraftImageStore {
         for (const hash of source()) roots.add(hash);
       }
     } catch (error) {
-      this.logger.warn("[draft-images] persisted roots unreadable", {
-        error: loggableError(error),
-      });
+      const retries = this.rootFailures;
+      this.rootFailures += 1;
+      if (retries === 0)
+        this.logger.warn("[draft-images] persisted roots unreadable", {
+          error: loggableError(error),
+        });
+      else if (retries % DESKTOP_STATE_FAULT_LOG_EVERY === 0)
+        this.logger.warn("[draft-images] persisted roots still unreadable", {
+          retries,
+          error: loggableError(error),
+        });
       return null;
+    }
+    if (this.rootFailures > 0) {
+      this.rootFailures = 0;
+      this.logger.info("[draft-images] persisted roots readable again", null);
     }
     return roots;
   }

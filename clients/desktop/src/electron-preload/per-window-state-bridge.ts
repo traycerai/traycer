@@ -1,5 +1,9 @@
 import { ipcRenderer } from "electron";
 import {
+  desktopStateFaultMessage,
+  parseDesktopStateFault,
+} from "../ipc-contracts/desktop-state-fault";
+import {
   RunnerHostEvent,
   RunnerHostInvoke,
 } from "../ipc-contracts/ipc-channels";
@@ -20,8 +24,13 @@ function rejectUnwritten(answer: unknown): unknown {
     "unwritten" in answer &&
     answer.unwritten === true
   ) {
-    const reason = "reason" in answer ? String(answer.reason) : "not written";
-    throw new Error(`the window state was not saved: ${reason}`);
+    const fault =
+      "reason" in answer && typeof answer.reason === "string"
+        ? parseDesktopStateFault(answer.reason)
+        : null;
+    throw new Error(
+      desktopStateFaultMessage(fault ?? { code: null, name: null }),
+    );
   }
   return answer;
 }
