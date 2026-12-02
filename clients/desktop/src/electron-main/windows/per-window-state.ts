@@ -36,6 +36,8 @@ export interface PerWindowStateChange {
 /** The landing drafts a confirmed Send delivered, by content as sent. */
 export interface DeliveredLandingDrafts {
   deliveredFingerprints(draftId: string): ReadonlySet<string>;
+  /** Main decided to retire `draftId`: no copy of it is admitted. */
+  retiringDraft(draftId: string): boolean;
   deliveryRevision(): number;
   /** The window file no longer holds a delivered copy up to `revision`. */
   removalsWritten(revision: number): void;
@@ -679,6 +681,7 @@ export class PerWindowState {
     const delivered = this.delivered;
     if (delivered === null) return drafts;
     const kept = drafts.filter((draft) => {
+      if (delivered.retiringDraft(draft.id)) return false;
       const sent = delivered.deliveredFingerprints(draft.id);
       return (
         sent.size === 0 ||

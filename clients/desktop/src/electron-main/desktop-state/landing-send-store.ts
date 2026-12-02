@@ -42,6 +42,22 @@ interface LandingSendsState {
   readonly stamps: ReadonlyMap<string, LandingSendStamp>;
   readonly deliveries: readonly StoredDelivery[];
   readonly deliveryRevision: number;
+  /**
+   * Each draft id main decided to retire. No copy of it is admitted while
+   * its deliveries are kept.
+   */
+  readonly retiring: ReadonlyMap<string, RetirementDecision>;
+}
+
+interface RetirementDecision {
+  /** The id's latest delivery, decided on. */
+  readonly revision: number;
+  /**
+   * The delivery revision the decision raised main to: once every live
+   * window acknowledged it, each heard it and retired the id, so none
+   * writes a copy again.
+   */
+  readonly decidedAt: number;
 }
 
 type StoreStatus =
@@ -82,6 +98,7 @@ const EMPTY_STATE: LandingSendsState = {
   stamps: new Map(),
   deliveries: [],
   deliveryRevision: 0,
+  retiring: new Map(),
 };
 
 /**
@@ -117,8 +134,8 @@ export class LandingSendStore {
   /** Every delivery up to this revision is gone from the window file. */
   private removalsWrittenUpTo = 0;
   /**
-   * Each draft id a window stored a retirement for, at the latest delivery
-   * revision it was decided on.
+   * Each draft id a window stored the decided retirement of, at the
+   * revision decided.
    */
   private readonly retired = new Map<string, number>();
   private windows: {
@@ -247,6 +264,13 @@ export class LandingSendStore {
       : new Set(found.map(({ fingerprint }) => fingerprint));
   }
 
+  /** Whether main decided to retire `draftId`: no copy of it is admitted. */
+  retiringDraft(draftId: string): boolean {
+    return (
+      this.status.kind === "ready" && this.status.state.retiring.has(draftId)
+    );
+  }
+
   deliveryRevision(): number {
     return this.status.kind === "ready"
       ? this.status.state.deliveryRevision
@@ -298,6 +322,8 @@ export class LandingSendStore {
           kind: "acknowledged",
           view: this.viewOf(this.readyState(), copies),
         });
+      case "retire":
+        return this.retire(request, copies, state);
       case "retired":
         this.retired.set(
           request.draftId,
@@ -374,6 +400,7 @@ export class LandingSendStore {
     const landed = request.outcome === "landed";
     const revision = state.deliveryRevision + (landed ? 1 : 0);
     const next: LandingSendsState = {
+      ...state,
       stamps: rest,
       deliveryRevision: revision,
       deliveries: landed
@@ -400,6 +427,55 @@ export class LandingSendStore {
   }
 
   /**
+   * Decide `draftId`'s retirement against main's live copies, in this one
+   * synchronous turn: only while its latest delivery is final, with no Send
+   * in flight and no copy in any window. Saved before it is
+   * answered; from then on no copy of the id is admitted, so a copy main
+   * took first keeps the id, and one after is refused.
+   */
+  private retire(
+    request: Extract<LandingSendsRequest, { readonly kind: "retire" }>,
+    copies: LandingDraftCopies,
+    state: LandingSendsState,
+  ): LandingSendsAnswer {
+    const { draftId, revision } = request;
+    if (
+      (state.retiring.get(draftId)?.revision ?? 0) >= revision &&
+      revision > 0
+    )
+      return unchanged({ kind: "retiring", view: this.viewOf(state, copies) });
+    const latest = Math.max(
+      0,
+      ...state.deliveries
+        .filter((delivery) => delivery.draftId === draftId)
+        .map((delivery) => delivery.revision),
+    );
+    if (
+      latest === 0 ||
+      !this.final(latest) ||
+      state.stamps.has(draftId) ||
+      copies.kept(draftId)
+    )
+      return unchanged({ kind: "kept", view: this.viewOf(state, copies) });
+    const decidedAt = state.deliveryRevision + 1;
+    const next: LandingSendsState = {
+      ...state,
+      deliveryRevision: decidedAt,
+      retiring: new Map([
+        ...state.retiring,
+        [draftId, { revision: latest, decidedAt }],
+      ]),
+    };
+    if (!this.commit(next, "retire"))
+      return unchanged({ kind: "unavailable", reason: "not saved" });
+    return {
+      response: { kind: "retiring", view: this.viewOf(next, copies) },
+      changed: true,
+      delivered: null,
+    };
+  }
+
+  /**
    * Whether every live window has acknowledged deliveries up to `revision`.
    * A live window that has not, whatever it read, holds every delivery open.
    */
@@ -414,24 +490,34 @@ export class LandingSendStore {
 
   /**
    * Drop the deliveries no write can still undo and nothing still needs:
-   * their copies are gone from the window file, they are final, and a
-   * window stored the retirement of their draft id at or after them, so a
-   * host that offers the draft back has it deleted. A window retires an id
-   * only once no window keeps an edited copy, so while one is kept the
+   * their copies are gone from the window file; main decided their draft
+   * id's retirement at or after them, and every live window has heard the
+   * decision, so none writes a copy of the id again; and a window stored
+   * the receipt, so a host that offers the draft back has it deleted. Main
+   * decides only while no window keeps a copy, so while one is kept the
    * delivery stays: the id lives on, and only its content as sent is fenced.
    */
   private prune(): void {
     if (this.status.kind !== "ready" || this.windows === null) return;
     const { state } = this.status;
-    const deliveries = state.deliveries.filter(
-      ({ draftId, revision }) =>
+    const deliveries = state.deliveries.filter(({ draftId, revision }) => {
+      const decided = state.retiring.get(draftId);
+      return (
         revision > this.removalsWrittenUpTo ||
-        !this.final(revision) ||
-        revision > (this.retired.get(draftId) ?? 0),
-    );
+        decided === undefined ||
+        revision > decided.revision ||
+        !this.final(decided.decidedAt) ||
+        revision > (this.retired.get(draftId) ?? 0)
+      );
+    });
     if (deliveries.length === state.deliveries.length) return;
-    if (!this.commit({ ...state, deliveries }, "prune")) return;
+    // An id's decision goes with its last delivery: renderers' receipts keep
+    // it retired from then on.
     const remaining = new Set(deliveries.map(({ draftId }) => draftId));
+    const retiring = new Map(
+      [...state.retiring].filter(([draftId]) => remaining.has(draftId)),
+    );
+    if (!this.commit({ ...state, deliveries, retiring }, "prune")) return;
     for (const draftId of this.retired.keys())
       if (!remaining.has(draftId)) this.retired.delete(draftId);
   }
@@ -534,6 +620,7 @@ function fileText(state: LandingSendsState, generation: number): string {
       stamps: Object.fromEntries(state.stamps),
       deliveries: state.deliveries,
       deliveryRevision: state.deliveryRevision,
+      retiring: Object.fromEntries(state.retiring),
     },
   })}\n`;
 }
@@ -584,7 +671,29 @@ function parseFile(text: string | null, cutoff: number): ParsedFile {
     const delivery = parseDelivery(value);
     return delivery === null ? [] : [delivery];
   });
-  return { kind: "ok", state: { stamps, deliveries, deliveryRevision } };
+  const retiring = new Map<string, RetirementDecision>();
+  if (isRecord(body.retiring))
+    for (const [draftId, value] of Object.entries(body.retiring)) {
+      const decision = parseDecision(value);
+      if (decision !== null) retiring.set(draftId, decision);
+    }
+  return {
+    kind: "ok",
+    state: { stamps, deliveries, deliveryRevision, retiring },
+  };
+}
+
+function parseDecision(value: unknown): RetirementDecision | null {
+  if (!isRecord(value)) return null;
+  const { revision, decidedAt } = value;
+  return typeof revision === "number" &&
+    Number.isSafeInteger(revision) &&
+    revision > 0 &&
+    typeof decidedAt === "number" &&
+    Number.isSafeInteger(decidedAt) &&
+    decidedAt > revision
+    ? { revision, decidedAt }
+    : null;
 }
 
 function parseStamp(value: unknown): LandingSendStamp | null {

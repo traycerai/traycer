@@ -130,9 +130,24 @@ export function acknowledgeLandingDeliveries(revision: number): void {
 }
 
 /**
- * Storage holds a retirement receipt for `draftId`, decided once its
- * deliveries up to `revision`, its latest, were final and no window kept a
- * copy: main may forget them.
+ * Ask main to retire `draftId`, delivered at `revision`. Only on
+ * `retiring` may this window store a receipt or delete the draft on a host:
+ * main decided against its live copies, and admits no copy of it after.
+ */
+export function decideLandingDraftRetirement(
+  draftId: string,
+  revision: number,
+): "retiring" | "kept" | "unavailable" {
+  const answer = requireBridge().call({ kind: "retire", draftId, revision });
+  heard(answer);
+  return answer.kind === "retiring" || answer.kind === "kept"
+    ? answer.kind
+    : "unavailable";
+}
+
+/**
+ * Storage holds the retirement receipt main decided for `draftId` at
+ * `revision`: main may forget its deliveries.
  */
 export function reportLandingDraftRetired(
   draftId: string,

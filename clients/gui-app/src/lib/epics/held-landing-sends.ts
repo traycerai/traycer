@@ -20,7 +20,6 @@
 import { toast } from "sonner";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type {
-  LandingDelivery,
   LandingSendStamp,
   LandingSendsView,
 } from "@traycer-clients/shared/landing-send-operations";
@@ -29,6 +28,7 @@ import { probeEpicExistence } from "@/lib/epics/epic-existence-poll";
 import { markEpicCreatedThisSession } from "@/lib/epics/session-created-epics";
 import {
   acknowledgeLandingDeliveries,
+  decideLandingDraftRetirement,
   reportLandingDraftRetired,
   desktopLandingSends,
   readLandingSendStamps,
@@ -42,6 +42,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import {
   deliveredCopyHost,
+  dropRetiredLandingDrafts,
   dropSentLandingDraft,
   flushLandingDraftProjection,
   landingDraftFingerprint,
@@ -49,6 +50,7 @@ import {
 } from "@/stores/home/landing-draft-store";
 import {
   landingDraftRetirementIsSaved,
+  resolveLandingDraftRetirementOwner,
   retireLandingDraft,
 } from "@/lib/drafts/landing-draft-retirement";
 
@@ -280,13 +282,36 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   let acknowledged = 0;
   /** Each draft id's latest delivery revision whose retirement main heard. */
   const reportedRetired = new Map<string, number>();
+  const deciding = new Set<string>();
   let retryingUnsaved = false;
 
+  // Retiring a draft id is decided for the whole id, by main against its
+  // live copies: this window's view may be older than a copy main has since
+  // admitted. Main decides on the id's latest delivery, and answers a
+  // decision it already made again, so every window that hears it retires
+  // the id too. Only then is the receipt stored, so none writes a copy again
+  // and a host that offers the draft back has it deleted. Whether main still
+  // needs this window to try again: storage or main did not save it.
+  const retireDelivered = (draftId: string, revision: number): boolean => {
+    // Main's answer brings its view, and with it a follow of its own.
+    deciding.add(draftId);
+    const decided = decideLandingDraftRetirement(draftId, revision);
+    deciding.delete(draftId);
+    if (decided !== "retiring") return decided === "unavailable";
+    const host = deliveredCopyHost(draftId);
+    retireLandingDraft(draftId, host);
+    if (host !== null) resolveLandingDraftRetirementOwner(draftId, host);
+    // A copy main refused once it decided goes here too.
+    dropRetiredLandingDrafts();
+    if (!landingDraftRetirementIsSaved(draftId)) return true;
+    reportedRetired.set(draftId, revision);
+    reportLandingDraftRetired(draftId, revision);
+    return false;
+  };
+
   // Each delivery main still keeps is acknowledged once main holds every
-  // write this window made before it. Retiring a draft id is decided for the
-  // whole id: only once its latest delivery is final, so no window still has
-  // an edit of it on its way to main, and no window keeps a copy. Then a host
-  // that offers the draft back has it deleted.
+  // write this window made before it; once final, one no window keeps is
+  // retired.
   const followDeliveries = (view: LandingSendsView): void => {
     const revision = view.deliveryRevision;
     if (revision > acknowledged && landingsSettling === 0) {
@@ -300,28 +325,23 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
         },
       );
     }
-    const latest = new Map<string, LandingDelivery>();
-    for (const delivery of view.deliveries) {
-      const prior = latest.get(delivery.draftId);
-      if (prior === undefined || delivery.revision > prior.revision)
-        latest.set(delivery.draftId, delivery);
-    }
+    const present = new Set(view.deliveries.map(({ draftId }) => draftId));
     for (const draftId of reportedRetired.keys())
-      if (!latest.has(draftId)) reportedRetired.delete(draftId);
+      if (!present.has(draftId)) reportedRetired.delete(draftId);
     let unsaved = false;
-    for (const { draftId, revision: last, final, kept } of latest.values()) {
-      if (!final || kept || (reportedRetired.get(draftId) ?? 0) >= last)
+    for (const { draftId, revision: last, final, kept } of view.deliveries) {
+      if (
+        !final ||
+        kept ||
+        deciding.has(draftId) ||
+        (reportedRetired.get(draftId) ?? 0) >= last
+      )
         continue;
-      retireLandingDraft(draftId, deliveredCopyHost(draftId));
-      if (!landingDraftRetirementIsSaved(draftId)) {
-        unsaved = true;
-        continue;
-      }
-      reportedRetired.set(draftId, last);
-      reportLandingDraftRetired(draftId, last);
+      if (retireDelivered(draftId, last)) unsaved = true;
     }
     if (unsaved && !retryingUnsaved) {
-      // Kept only in memory: main keeps the delivery until storage holds it.
+      // Kept only in memory, or main could not save its decision: main
+      // keeps the delivery until storage holds the receipt.
       retryingUnsaved = true;
       void waitFor(SETTLE_RETRY_MS, driver.signal).then(() => {
         retryingUnsaved = false;

@@ -323,6 +323,22 @@ async function elapse(ms: number): Promise<void> {
   await vi.advanceTimersByTimeAsync(ms);
 }
 
+/**
+ * Let main and the windows run until main's view stops changing: each
+ * retirement main decides is heard and acknowledged in a further round.
+ */
+async function quiet(main: LandingSendsTestMain): Promise<void> {
+  let before = "";
+  for (let round = 0; round < 20; round += 1) {
+    await landed(main.disk.flush());
+    await elapse(0);
+    const now = JSON.stringify(main.view());
+    if (now === before) return;
+    before = now;
+  }
+  throw new Error("main's view never settled");
+}
+
 async function startMain(directory: string | null) {
   const main = await LandingSendsTestMain.start(directory);
   mains.push(main);
@@ -592,8 +608,13 @@ describe("a landing Send on the desktop", () => {
     // It wakes, hears of them, and acknowledges once main holds its writes.
     main.deliver("w2");
     suspended.drive();
-    await landed(main.disk.flush());
-    await elapse(0);
+    await quiet(main);
+    // The busy window, a bare preload, acknowledges main's retirements.
+    busy.landingSends.call({
+      kind: "ack",
+      revision: main.view().deliveryRevision,
+    });
+    await quiet(main);
     expect(main.view().deliveries).toEqual([]);
   });
 
@@ -1216,8 +1237,7 @@ describe("a landing Send on the desktop", () => {
     if (gone.kind !== "send") throw new Error(gone.reason);
     expect(await gone.send.settle("landed")).toBe("settled");
     gone.send.dropAsSent();
-    await landed(main.disk.flush());
-    await elapse(0);
+    await quiet(main);
 
     expect(sender.retirement.landingDraftIsRetired("draft-2")).toBe(true);
     expect(sender.retirement.landingDraftIsRetired(DRAFT)).toBe(false);
@@ -1228,10 +1248,187 @@ describe("a landing Send on the desktop", () => {
     // The sibling's copy goes, so the kept delivery's id is retired only now.
     sibling.drafts.useLandingDraftStore.getState().deleteDraft(DRAFT);
     await landed(sibling.drafts.flushLandingDraftProjection());
-    await landed(main.disk.flush());
-    await elapse(0);
+    await quiet(main);
     expect(sender.retirement.landingDraftIsRetired(DRAFT)).toBe(true);
     expect(main.view().deliveries).toEqual([]);
+  });
+
+  it("does not retire an adopted edit main accepted after it sent an unkept view", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const senderMirror = await import("@/lib/drafts/draft-mirror-coordinator");
+    const adopted = adoptedOffer(DRAFT, "host-a");
+    if (adopted.kind !== "landing") throw new Error("not a landing offer");
+    await senderMirror.applyIncomingDraftDocument({
+      ...adopted,
+      portable: { ...adopted.portable, content: doc("shipped") },
+    });
+    await landed(sender.drafts.flushLandingDraftProjection());
+    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
+    const mirror = await import("@/lib/drafts/draft-mirror-coordinator");
+    await openWindow(main, { id: "w3", userId: ALICE, host });
+    main.hold("w3");
+    const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send") throw new Error(sent.reason);
+    expect(await sent.send.settle("landed")).toBe("settled");
+    sent.send.dropAsSent();
+    sender.drive();
+    sibling.drive();
+    await landed(main.disk.flush());
+    await elapse(0);
+    expect(main.view().deliveries).toMatchObject([
+      { final: false, kept: false },
+    ]);
+
+    main.hold("w1");
+    main.hold("w2");
+    main.closeWindow("w3");
+    expect(main.view().deliveries).toMatchObject([
+      { final: true, kept: false },
+    ]);
+    const edit = doc("edited on the host after Send and here");
+    await mirror.applyIncomingDraftDocument({
+      ...adopted,
+      revision: adopted.revision + 1,
+      portable: {
+        ...adopted.portable,
+        content: doc("edited on the host after Send"),
+      },
+    });
+    await writeDraft(sibling, DRAFT, "edited on the host after Send and here");
+    expect(main.view().deliveries).toMatchObject([{ final: true, kept: true }]);
+    expect(main.windows.get("w2").landingDrafts).toMatchObject([
+      { id: DRAFT, content: edit },
+    ]);
+
+    main.deliver("w1");
+    await landed(main.disk.flush());
+    await elapse(0);
+    const retired = sender.retirement.landingDraftIsRetired(DRAFT);
+    const deliveryCount = main.view().deliveries.length;
+    await landed(main.close());
+    mains.splice(mains.indexOf(main), 1);
+    const relaunched = await startMain(main.directory);
+    const reopened = await openWindow(relaunched, {
+      id: "w2",
+      userId: ALICE,
+      host,
+    });
+    expect({
+      retired,
+      deliveryCount,
+      reopened: textOf(reopened, DRAFT),
+    }).toEqual({
+      retired: false,
+      deliveryCount: 1,
+      reopened: edit,
+    });
+  });
+
+  it("refuses a copy of a draft main decided to retire, a write on its way included and after a relaunch, until every window heard the decision", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
+    await writeDraft(sender, DRAFT, "ship it");
+    // The draft as edited elsewhere: another draft's row, under its id.
+    await writeDraft(sender, "draft-2", "ship it, edited elsewhere");
+    const other = main.windows
+      .get("w1")
+      .landingDrafts.find(({ id }) => id === "draft-2");
+    if (other === undefined) throw new Error("no row");
+    const edited = { ...other, id: DRAFT };
+    // A window with no renderer: it acknowledges the delivery, then nothing.
+    const bare = main.openWindow("w3");
+    sender.drive();
+    sibling.drive();
+    const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send") throw new Error(sent.reason);
+    expect(await sent.send.settle("landed")).toBe("settled");
+    sent.send.dropAsSent();
+    bare.landingSends.call({ kind: "ack", revision: 1 });
+    await quiet(main);
+    expect(sender.retirement.landingDraftIsRetired(DRAFT)).toBe(true);
+    expect(main.view().deliveries).toMatchObject([
+      { draftId: DRAFT, final: true, kept: false },
+    ]);
+
+    await landed(
+      bare.updateWindowState({
+        landingDraftEdits: [
+          { kind: "create", draft: edited, clearRevision: 0 },
+        ],
+      }),
+    );
+    expect(main.draftIds("w3")).toEqual([]);
+
+    await landed(main.close());
+    mains.splice(mains.indexOf(main), 1);
+    const relaunched = await startMain(main.directory);
+    await landed(
+      relaunched.windows.update("w3", {
+        landingDraftEdits: [
+          { kind: "create", draft: edited, clearRevision: 0 },
+        ],
+      }),
+    );
+    expect(relaunched.draftIds("w3")).toEqual([]);
+  });
+
+  it("drops a window's copy written after the Send once main decides to retire the draft, and main refuses that copy when it arrives", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const open = main.openWindow.bind(main);
+    const editArrives = Promise.withResolvers<void>();
+    let holdEdits = false;
+    vi.spyOn(main, "openWindow").mockImplementation((id) => {
+      const preload = open(id);
+      if (id !== "w2") return preload;
+      return {
+        ...preload,
+        updateWindowState: async (patch) => {
+          if (holdEdits && (patch.landingDraftEdits ?? []).length > 0)
+            await editArrives.promise;
+          return preload.updateWindowState(patch);
+        },
+      };
+    });
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
+    // A window with no renderer, closed later: until then the delivery is
+    // not final.
+    main.openWindow("w3");
+    await writeDraft(sender, DRAFT, "ship it");
+    sender.drive();
+    sibling.drive();
+    const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send") throw new Error(sent.reason);
+    expect(await sent.send.settle("landed")).toBe("settled");
+    sent.send.dropAsSent();
+    await quiet(main);
+    expect(main.view().deliveries).toMatchObject([
+      { draftId: DRAFT, final: false, kept: false },
+    ]);
+
+    // The sibling writes the draft again, on its way to main.
+    holdEdits = true;
+    const store = sibling.drafts.useLandingDraftStore.getState();
+    store.createDraftWithId(DRAFT, null);
+    sibling.drafts.useLandingDraftStore
+      .getState()
+      .setDraftContent(DRAFT, doc("written after the Send"), null);
+    main.closeWindow("w3");
+    await quiet(main);
+    expect(sender.retirement.landingDraftIsRetired(DRAFT)).toBe(true);
+    expect(
+      sibling.drafts.useLandingDraftStore.getState().drafts.map(({ id }) => id),
+    ).not.toContain(DRAFT);
+
+    editArrives.resolve();
+    await landed(sibling.drafts.flushLandingDraftProjection());
+    await quiet(main);
+    expect(main.draftIds("w2")).toEqual([]);
   });
 
   it("retires a delivery no window keeps once the only window that had not acknowledged it closes", async () => {

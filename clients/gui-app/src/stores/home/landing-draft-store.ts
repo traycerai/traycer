@@ -3202,28 +3202,33 @@ function evictAdoptedLandingMirrors(
   return drafts.filter((draft) => !evictIds.has(draft.id));
 }
 
+/**
+ * Remove the visible rows of drafts a receipt retired, without acknowledging
+ * a pending host delete: the owner receipt still routes reconnect retries.
+ */
+export function dropRetiredLandingDrafts(): void {
+  const retired = useLandingDraftStore
+    .getState()
+    .drafts.filter((draft) => landingDraftIsRetired(draft.id));
+  if (retired.length === 0) return;
+  for (const draft of retired) {
+    pruneRecoveryDraft(draft.id);
+    draftRuntimeRegistry.close(draft.id);
+  }
+  useLandingDraftStore.setState((state) => ({
+    drafts: state.drafts.filter((draft) => !landingDraftIsRetired(draft.id)),
+    activeDraftId:
+      state.activeDraftId !== null && landingDraftIsRetired(state.activeDraftId)
+        ? null
+        : state.activeDraftId,
+  }));
+  scheduleLandingImageReconcile();
+}
+
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     if (!isLandingDraftRetirementKey(event.key) || event.newValue === null)
       return;
-    const retired = useLandingDraftStore
-      .getState()
-      .drafts.filter((draft) => landingDraftIsRetired(draft.id));
-    if (retired.length === 0) return;
-    for (const draft of retired) {
-      pruneRecoveryDraft(draft.id);
-      draftRuntimeRegistry.close(draft.id);
-    }
-    // Another window's receipt removes the visible row, but must not ACK its
-    // pending host delete. The owner receipt still routes reconnect retries.
-    useLandingDraftStore.setState((state) => ({
-      drafts: state.drafts.filter((draft) => !landingDraftIsRetired(draft.id)),
-      activeDraftId:
-        state.activeDraftId !== null &&
-        landingDraftIsRetired(state.activeDraftId)
-          ? null
-          : state.activeDraftId,
-    }));
-    scheduleLandingImageReconcile();
+    dropRetiredLandingDrafts();
   });
 }

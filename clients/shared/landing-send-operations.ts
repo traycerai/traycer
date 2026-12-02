@@ -60,13 +60,23 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     revision: z.number().int().nonnegative(),
   }),
   /**
-   * Storage holds a retirement receipt for `draftId`, decided once its
-   * deliveries up to `revision`, its latest, were final and no window kept
-   * a copy.
+   * Ask main to retire `draftId`, delivered at `revision`. Main decides
+   * against its live copies: only while the id's latest delivery is final
+   * and no window keeps a copy. A decision is saved before
+   * it is answered, and from then on main admits no copy of the id.
+   */
+  z.strictObject({
+    kind: z.literal("retire"),
+    draftId: idSchema,
+    revision: z.number().int().nonnegative(),
+  }),
+  /**
+   * Storage holds the retirement receipt main decided for `draftId` at
+   * `revision`.
    */
   z.strictObject({
     kind: z.literal("retired"),
-    draftId: z.string().min(1),
+    draftId: idSchema,
     revision: z.number().int().nonnegative(),
   }),
 ]);
@@ -111,6 +121,10 @@ export type LandingSendsResponse =
         /** The stamp named is not the draft's: a Clear or another settlement took it. */
         | "stale"
         | "acknowledged"
+        /** Main decided the retirement: the window may store its receipt. */
+        | "retiring"
+        /** Main keeps the id: a copy lives on, or the delivery is not final. */
+        | "kept"
         | "retired";
       readonly view: LandingSendsView;
     }
