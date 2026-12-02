@@ -70,6 +70,7 @@ export interface DraftImageClearFence {
 
 /** What the store needs from `DesktopStateService`. */
 export interface DraftImageLedger {
+  unreadIndexRevision?(): number | null;
   /** `null` until the ledger is read, and while it is blocked. */
   clearFence(): DraftImageClearFence | null;
   /**
@@ -221,6 +222,11 @@ export class DraftImageStore {
   private clears = 0;
   private collecting: Collecting | null = null;
   private readonly waiters: Waiter[] = [];
+  private readonly buffered = new Map<
+    string,
+    { revision: number; bytes: Uint8Array }
+  >();
+  private bufferedBytes = 0;
   private reconciling = false;
   private retry: DesktopStateTimer | null = null;
   private retryAttempt = 0;
@@ -290,6 +296,23 @@ export class DraftImageStore {
     if (sha256Hex(bytes) !== hash) {
       throw new Error("draft image bytes do not match their hash");
     }
+    const unreadRevision = this.ledger.unreadIndexRevision?.();
+    if (unreadRevision != null) {
+      if (clearRevision !== unreadRevision)
+        return { kind: "fenced", revision: unreadRevision };
+      if (!this.buffered.has(hash)) {
+        if (this.bufferedBytes + bytes.byteLength > DRAFT_IMAGE_MAX_BYTES * 8)
+          throw new Error(
+            "too many draft images are waiting for the import index",
+          );
+        this.buffered.set(hash, {
+          revision: clearRevision,
+          bytes: bytes.slice(),
+        });
+        this.bufferedBytes += bytes.byteLength;
+      }
+      return { kind: "buffered" };
+    }
     // At once, for a pass deciding now, and again in this put's turn, for a
     // pass that claimed while it waited.
     this.touch(hash);
@@ -316,6 +339,20 @@ export class DraftImageStore {
    */
   async get(hash: unknown): Promise<DraftImageRead> {
     assertHash(hash);
+    const buffered = this.buffered.get(hash);
+    if (
+      buffered !== undefined &&
+      buffered.revision ===
+        (this.ledger.clearFence()?.revision ??
+          this.ledger.unreadIndexRevision?.())
+    ) {
+      this.touch(hash);
+      return {
+        revision: buffered.revision,
+        bytes: buffered.bytes,
+        buffered: true,
+      };
+    }
     // At once, for a pass deciding now, and again before each read, for a
     // pass that claimed while this one waited.
     this.touch(hash);
@@ -611,7 +648,12 @@ export class DraftImageStore {
 
   private reconciled(): boolean {
     const fence = this.ledger.clearFence();
-    return this.loaded && fence !== null && this.savedCutoff === fence.cutoff;
+    return (
+      this.loaded &&
+      fence !== null &&
+      this.savedCutoff === fence.cutoff &&
+      this.buffered.size === 0
+    );
   }
 
   private ready(): Promise<void> {
@@ -647,7 +689,10 @@ export class DraftImageStore {
     }
     this.reconciling = true;
     void this.mutex
-      .run(() => this.reconcileInTurn())
+      .run(async () => {
+        await this.reconcileInTurn();
+        await this.saveBufferedImages();
+      })
       .then(
         () => {
           this.reconciling = false;
@@ -729,6 +774,17 @@ export class DraftImageStore {
     await this.saveCutoff(fence.cutoff);
     this.collectionRestores.clear();
     this.collectionSyncOwed = false;
+  }
+
+  private async saveBufferedImages(): Promise<void> {
+    for (const [hash, entry] of this.buffered) {
+      const fence = this.ledger.clearFence();
+      if (fence === null || this.savedCutoff !== fence.cutoff) return;
+      if (entry.revision === fence.revision)
+        await this.writeDurably(this.pathOf(hash), entry.bytes);
+      this.buffered.delete(hash);
+      this.bufferedBytes -= entry.bytes.byteLength;
+    }
   }
 
   private async saveCutoff(cutoff: number): Promise<void> {

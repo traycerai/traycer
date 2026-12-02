@@ -48,6 +48,7 @@ export interface LandingDraftRetirementMirror {
   readonly revision: number;
   readonly retiredIds: ReadonlySet<string> | null;
   readonly pendingIds: ReadonlySet<string>;
+  readonly unsubmittedLegacyIds: ReadonlySet<string>;
   readonly freshIds: ReadonlyMap<string, number>;
 }
 
@@ -55,6 +56,7 @@ const UNREAD_RETIREMENTS: LandingDraftRetirementMirror = {
   revision: -1,
   retiredIds: null,
   pendingIds: new Set(),
+  unsubmittedLegacyIds: new Set(),
   freshIds: new Map(),
 };
 
@@ -64,18 +66,28 @@ export const useLandingDraftRetirements =
 function hearRetirements(snapshot: LandingDraftRetirementSnapshot): void {
   const current = useLandingDraftRetirements.getState();
   if (snapshot.revision <= current.revision) return;
+  const retiredIds =
+    snapshot.retiredIds === null ? null : new Set(snapshot.retiredIds);
+  const pendingIds = new Set(snapshot.pendingIds);
   useLandingDraftRetirements.setState({
     revision: snapshot.revision,
-    retiredIds:
-      snapshot.retiredIds === null ? null : new Set(snapshot.retiredIds),
-    pendingIds: new Set(snapshot.pendingIds),
-    freshIds: new Map(
-      [...current.freshIds].filter(([, heldRevision]) =>
+    retiredIds,
+    pendingIds,
+    unsubmittedLegacyIds: new Set(
+      [...current.unsubmittedLegacyIds].filter(
+        (id) => !retiredIds?.has(id) && !pendingIds.has(id),
+      ),
+    ),
+    freshIds: new Map([
+      ...[...current.freshIds].filter(([, heldRevision]) =>
         snapshot.retiredIds === null
           ? heldRevision >= (snapshot.heldSinceRevision ?? snapshot.revision)
           : heldRevision > snapshot.revision,
       ),
-    ),
+      ...(snapshot.freshIds ?? []).map(
+        (id) => [id, snapshot.revision] as const,
+      ),
+    ]),
   });
 }
 
@@ -83,9 +95,10 @@ export function desktopLandingDraftPresentation(
   draftId: string,
   view: LandingDraftRetirementMirror | undefined,
 ): LandingDraftAdmission {
-  const { retiredIds, pendingIds, freshIds } =
+  const { retiredIds, pendingIds, unsubmittedLegacyIds, freshIds } =
     view ?? useLandingDraftRetirements.getState();
-  if (pendingIds.has(draftId)) return "unavailable";
+  if (pendingIds.has(draftId) || unsubmittedLegacyIds.has(draftId))
+    return "unavailable";
   if (retiredIds === null)
     return freshIds.has(draftId) ? "allowed" : "unavailable";
   return retiredIds.has(draftId) ? "retired" : "allowed";
@@ -227,7 +240,24 @@ export function importDesktopLandingDraftRetirement(
     legacy: { confirmedAt: receipt.confirmedAt ?? null },
   });
   heard(answer);
-  if (answer.kind !== "draft-retired") return false;
+  const { retiredIds, pendingIds, unsubmittedLegacyIds } =
+    useLandingDraftRetirements.getState();
+  if (answer.kind !== "draft-retired") {
+    if (
+      !retiredIds?.has(draftId) &&
+      !pendingIds.has(draftId) &&
+      !unsubmittedLegacyIds.has(draftId)
+    )
+      useLandingDraftRetirements.setState({
+        unsubmittedLegacyIds: new Set([...unsubmittedLegacyIds, draftId]),
+      });
+    return false;
+  }
+  if (unsubmittedLegacyIds.has(draftId)) {
+    const next = new Set(unsubmittedLegacyIds);
+    next.delete(draftId);
+    useLandingDraftRetirements.setState({ unsubmittedLegacyIds: next });
+  }
   const ownsDelete =
     deleteTarget !== null &&
     answer.view.deliveries.some(
@@ -246,7 +276,7 @@ function heard(response: LandingSendsResponse): void {
 
 /** Main's stamps now; `null` when main cannot serve them. */
 export function readLandingSendStamps(): LandingSendStamps | null {
-  const answer = requireBridge().call({ kind: "list" });
+  const answer = callLandingRetirement({ kind: "list" });
   heard(answer);
   return answer.kind === "listed" ? answer.view.stamps : null;
 }

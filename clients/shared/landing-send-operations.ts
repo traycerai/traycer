@@ -140,6 +140,8 @@ export interface LandingDraftRetirementSnapshot {
   readonly retiredIds: readonly string[] | null;
   /** The revision that started the current unread period. */
   readonly heldSinceRevision?: number;
+  /** Main-allocated IDs that can be used during this hold, across windows. */
+  readonly freshIds?: readonly string[];
   /** IDs whose retirement is known but has yet to be saved. */
   readonly pendingIds?: readonly string[];
 }

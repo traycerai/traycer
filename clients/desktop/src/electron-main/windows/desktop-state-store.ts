@@ -29,6 +29,7 @@ import {
   loggableError,
 } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { environmentSubdir } from "../host/host-paths";
+import { buildDraftInitialRoute } from "../ipc/ipc-parsers";
 
 const ORGANIZATION_LAYOUT_FIELDS = ["groups", "customizations"] as const;
 
@@ -114,6 +115,7 @@ interface DesktopStatePayload {
 
 /** What the window file needs from the import ledger's clear state. */
 export interface LandingClearFence {
+  unreadIndexRevision?(): number | null;
   /** `null` while the ledger cannot be read. */
   clearFence(): {
     readonly generation: number;
@@ -276,6 +278,7 @@ export class DesktopStateStore {
     const stop = fence.onChange((change) => {
       if (change.kind === "cleared") this.dropLandingRows();
       else if (this.heldLanding !== null) this.judgeHeldLanding();
+      if (change.kind === "ledger-ready" && this.dirty) this.startBatch();
     });
     if (this.unread === null) {
       const windows = this.admitLandingRows(
@@ -289,6 +292,18 @@ export class DesktopStateStore {
       }
     }
     return stop;
+  }
+
+  heldLandingRoute(windowId: string): string | undefined {
+    const held = this.heldLanding?.windows.get(windowId);
+    const route = this.payload.windows[windowId]?.activeRoute;
+    return held?.landingDrafts.find(
+      ({ id, closed }) =>
+        closed !== true &&
+        (held.activeLandingDraftId === null ||
+          held.activeLandingDraftId === id) &&
+        buildDraftInitialRoute(id) === route,
+    )?.id;
   }
 
   /** Hear the held landing drafts the ledger let back, by window. */
@@ -681,12 +696,15 @@ export class DesktopStateStore {
   }
 
   /**
-   * A landing draft written while the ledger cannot be read has no
-   * generation a later clear could be judged against, so its write lands
-   * but is not answered as saved; a later write, once the ledger can say,
-   * is. Nothing waits on the ledger.
+   * Accept new window edits in memory while startup cannot read the index.
+   * An accepted Clear still has to prove its write before landing rows
+   * can receive a durable acknowledgement.
    */
   private answerWrite(written: readonly PerWindowSnapshot[]): Promise<void> {
+    if (this.indexUnread()) {
+      this.dirty = true;
+      return Promise.resolve();
+    }
     const pending = this.scheduleWrite();
     if (
       this.clearFence === null ||
@@ -728,6 +746,8 @@ export class DesktopStateStore {
       await this.inFlight;
     }
     if (!this.dirty) return;
+    if (this.indexUnread())
+      throw new Error("the window state is waiting for the import index");
     const waiter = Promise.withResolvers<void>();
     this.queued.push(waiter);
     this.startWrite();
@@ -756,8 +776,12 @@ export class DesktopStateStore {
     }, WRITE_BATCH_MS);
   }
 
+  private indexUnread(): boolean {
+    return this.clearFence?.unreadIndexRevision?.() != null;
+  }
+
   private startWrite(): void {
-    if (this.inFlight !== null || !this.dirty) return;
+    if (this.inFlight !== null || !this.dirty || this.indexUnread()) return;
     if (this.batchTimer !== null) {
       clearTimeout(this.batchTimer);
       this.batchTimer = null;
@@ -1006,13 +1030,18 @@ export class DesktopStateStore {
     const held = this.heldLanding;
     const fence = this.clearFence?.clearFence() ?? null;
     if (held === null || fence === null) return;
+    const restored = new Map<string, readonly string[]>();
+    for (const windowId of held.windows.keys()) {
+      if (this.heldLandingRoute(windowId) !== undefined)
+        restored.set(windowId, []);
+    }
     this.heldLanding = null;
     if (held.generation < fence.cutoff) {
       void this.scheduleWrite().catch(() => undefined);
+      for (const listener of this.landingRestoreListeners) listener(restored);
       return;
     }
     const windows = { ...this.payload.windows };
-    const restored = new Map<string, readonly string[]>();
     for (const [windowId, rows] of held.windows) {
       const current = windows[windowId];
       if (current === undefined) continue;

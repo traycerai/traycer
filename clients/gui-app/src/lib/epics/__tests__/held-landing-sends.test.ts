@@ -1536,6 +1536,55 @@ describe("a landing Send on the desktop", () => {
     }
   });
 
+  it("keeps a host-confirmed send held when its answer first arrives during another send's ledger hold", async () => {
+    const main = await startMain(null);
+    const host = new FakeHost();
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const otherId = "awaiting-landed-answer";
+    await writeDraft(sender, DRAFT, "first send");
+    await writeDraft(sender, otherId, "second send");
+    const first = await pressSend(sender, "epic-first", ALICE, DRAFT);
+    const second = await pressSend(sender, "epic-second", ALICE, otherId);
+    if (
+      first.kind !== "send" ||
+      first.send.stamp === null ||
+      second.kind !== "send" ||
+      second.send.stamp === null
+    )
+      throw new Error("expected real desktop stamps");
+    const fault = vi.spyOn(main.fs, "syncDirectory").mockImplementation(() => {
+      throw Object.assign(new Error("directory sync failed"), { code: "EIO" });
+    });
+    try {
+      expect(
+        sender.port.settleLandingSend({
+          draftId: DRAFT,
+          stamp: first.send.stamp,
+          outcome: "landed",
+        }),
+      ).toBe("unavailable");
+      expect(
+        sender.port.settleLandingSend({
+          draftId: otherId,
+          stamp: second.send.stamp,
+          outcome: "landed",
+        }),
+      ).toBe("unavailable");
+      expect(main.store.retiredState(otherId)).toBe("unknown");
+    } finally {
+      fault.mockRestore();
+    }
+    // Main's read recovery runs before the sending document's next retry.
+    main.clock.advance(1_000);
+    expect({
+      live: main.store.retiredState(otherId) === "live",
+      allowed:
+        sender.port.desktopLandingDraftPresentation(otherId, undefined) ===
+        "allowed",
+      projected: main.draftIds("w1").includes(otherId),
+    }).toEqual({ live: false, allowed: false, projected: false });
+  });
+
   it("filters a first snapshot serialized before the delivery", async () => {
     const host = new FakeHost();
     const main = await startMain(null);

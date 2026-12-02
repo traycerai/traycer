@@ -846,3 +846,91 @@ it("bounds pending retirement evidence at 20,000 and logs the first hard-cap evi
   ]);
   reloaded.dispose();
 });
+
+it("can stamp and settle after a Clear recovers the startup index", async () => {
+  const clock = new FakeClock(1_000);
+  let unread = true;
+  service = new DesktopStateService({
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs: {
+      ...nodeDesktopStateFs,
+      readFile: (path) =>
+        unread && path === join(directory, "import.json")
+          ? Promise.reject(
+              Object.assign(new Error("index cannot be read"), {
+                code: "EACCES",
+              }),
+            )
+          : nodeDesktopStateFs.readFile(path),
+    },
+    clock,
+    logger: new LinesLogger(),
+  });
+  await service.load();
+  const store = new LandingSendStore({
+    directory,
+    fs: nodeUndeliveredSendsFs,
+    clock,
+    logger: new LinesLogger(),
+    ledger: service,
+  });
+  try {
+    store.load();
+    const copies = { fingerprint: () => "current-message" };
+    const call = (request: LandingSendsRequest) =>
+      store.call(request, "window", copies).response;
+    const first = call({ kind: "allocate-draft" });
+    if (first.kind !== "draft-allocated")
+      throw new Error("draft not allocated");
+    expect(
+      call({
+        kind: "stamp",
+        draftId: first.draftId,
+        stamp: {
+          epicId: "first",
+          accountId: "account",
+          hostId: "host",
+          fingerprint: "current-message",
+          sentAt: 1,
+        },
+      }).kind,
+    ).toBe("stamped");
+
+    unread = false;
+    await service.clear({ requestId: "clear-recovers-index" });
+    expect(store.retirementSnapshot().retiredIds).toEqual([]);
+    expect(
+      call({
+        kind: "settle",
+        draftId: first.draftId,
+        epicId: "first",
+        sentAt: 1,
+        outcome: "landed",
+      }).kind,
+    ).toBe("stale"); // Clear ended the window's original send lifetime.
+    expect(store.retiredState(first.draftId)).toBe("retired");
+    const second = call({ kind: "allocate-draft" });
+    expect(second).toMatchObject({
+      kind: "draft-allocated",
+      heldRevision: null,
+    });
+    if (second.kind !== "draft-allocated")
+      throw new Error("draft not allocated");
+    expect(
+      call({
+        kind: "stamp",
+        draftId: second.draftId,
+        stamp: {
+          epicId: "second",
+          accountId: "account",
+          hostId: "host",
+          fingerprint: "current-message",
+          sentAt: 2,
+        },
+      }).kind,
+    ).toBe("stamped");
+  } finally {
+    store.dispose();
+  }
+});

@@ -141,6 +141,7 @@ export interface UndeliveredSendsClearFence {
 
 /** What the store needs from `DesktopStateService`. */
 export interface UndeliveredSendsLedger {
+  unreadIndexAllowsSends?(): boolean;
   clearFence(): UndeliveredSendsClearFence | null;
   /** Names every clear accepts beside the files it lists, present or not. */
   removeOnClear(names: () => readonly string[]): () => void;
@@ -443,7 +444,11 @@ export class UndeliveredSendsStore {
 
   /** Read the file. Called once the service has loaded, before any window exists. */
   load(): void {
-    if (!this.accountEvidenceReady()) return;
+    if (
+      !this.accountEvidenceReady() &&
+      this.options.ledger.unreadIndexAllowsSends?.() !== true
+    )
+      return;
     const fence = this.options.ledger.clearFence();
     if (fence === null) {
       if (this.state.kind !== "journaling") this.startJournal();
@@ -878,8 +883,15 @@ export class UndeliveredSendsStore {
     request: UndeliveredSendsRequest,
     caller: UndeliveredSendsCaller,
   ): UndeliveredSendsAnswer {
-    if (!this.accountEvidenceReady())
-      return unavailable("account retirements are unread");
+    // The launch journal can serve new handoffs without reading any
+    // account records from disk. A sign-out or WAL fault still holds it.
+    if (!this.accountEvidenceReady()) {
+      if (this.options.ledger.unreadIndexAllowsSends?.() !== true)
+        return unavailable("account retirements are unread");
+      if (this.state.kind === "unread") this.startJournal();
+      if (this.state.kind !== "journaling")
+        return unavailable("account retirements are unread");
+    }
     this.forgetClosedWindows(caller.liveWindowIds);
     // Nothing is read or written under a Clear before its proof, journal
     // included: the Clear's proven change empties the store and its journal.

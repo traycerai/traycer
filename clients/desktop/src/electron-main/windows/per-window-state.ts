@@ -187,21 +187,16 @@ export class PerWindowState {
 
   private takeSnapshot(windowId: string, loaded: PerWindowSnapshot): void {
     const routed = loaded.landingDrafts.find(
-      (draft) => buildDraftInitialRoute(draft.id) === loaded.activeRoute,
+      ({ id, closed }) =>
+        closed !== true && buildDraftInitialRoute(id) === loaded.activeRoute,
     );
-    const restored =
-      routed === undefined
+    const snapshot = this.reconcileLandingSnapshot(
+      windowId,
+      loaded.activeLandingDraftId !== null || routed === undefined
         ? loaded
-        : {
-            ...loaded,
-            activeLandingDraftId: routed.id,
-            landingDrafts: loaded.landingDrafts.map((draft) =>
-              draft === routed && draft.closed === true
-                ? { ...draft, closed: false }
-                : draft,
-            ),
-          };
-    const snapshot = this.reconcileLandingSnapshot(windowId, restored, "store");
+        : { ...loaded, activeLandingDraftId: routed.id },
+      "store",
+    );
     this.snapshots.set(windowId, snapshot);
     for (const draft of snapshot.landingDrafts) {
       if (draft.ownershipEpoch !== undefined)
@@ -245,10 +240,15 @@ export class PerWindowState {
     const stored = this.storedSnapshot(windowId);
     const heldRoute = stored.landingDrafts.find(
       (draft) =>
+        draft.closed !== true &&
+        draft.id === stored.activeLandingDraftId &&
         buildDraftInitialRoute(draft.id) === stored.activeRoute &&
         this.delivered?.retiredState(draft.id) === "unknown",
     );
-    const pending = this.pendingLandingMoves.get(windowId) ?? heldRoute?.id;
+    const pending =
+      this.pendingLandingMoves.get(windowId) ??
+      heldRoute?.id ??
+      this.store?.heldLandingRoute(windowId);
     const snapshot = {
       ...this.get(windowId),
       ...(pending === undefined ? {} : { pendingLandingDraftId: pending }),

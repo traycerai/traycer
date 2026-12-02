@@ -158,7 +158,6 @@ function scheduleLegacyRetirementMigration(): void {
   migrationScheduled = true;
   queueMicrotask(() => {
     migrationScheduled = false;
-    if (useLandingDraftRetirements.getState().retiredIds === null) return;
     let retry = false;
     for (const id of retiredIds()) {
       const receipt = readRetirement(id);

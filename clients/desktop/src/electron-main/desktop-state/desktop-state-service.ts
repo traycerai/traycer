@@ -1884,6 +1884,10 @@ export class DesktopStateService {
     if (this.ledger.blocked && recovered === null) {
       throw new Error("desktop state cannot save retired keys; not cleared");
     }
+    if (recovered !== null) {
+      this.rememberLedgerRead(recovered);
+      await this.readLegacyStages();
+    }
     const keys = this.options.routes.map((route) =>
       route.scope === "device" ? route.key : everyAccountRetireKey(route),
     );
@@ -1893,7 +1897,7 @@ export class DesktopStateService {
     for (const deletion of this.scopedDeletes) {
       for (const unit of deletion.units) keys.push(unit.retireKey);
     }
-    const previous = recovered?.cutoffs ?? this.ledger.cutoffs;
+    const previous = this.ledger.cutoffs;
     const generation = previous.clearGeneration + 1;
     const accountRetirements = new Map(previous.accountRetirements);
     const accountChoiceCutoffs = new Map(previous.accountChoiceCutoffs);
@@ -1926,7 +1930,7 @@ export class DesktopStateService {
     );
     // A sign-out still held or queued during the commit is retried on top.
     const outcome = await this.commitClear(
-      [...keys, ...(recovered?.keys ?? [])],
+      keys,
       {
         clearGeneration: generation,
         clearCutoff: generation,
@@ -1938,7 +1942,7 @@ export class DesktopStateService {
         receiptsJudgedThrough: previous.receiptsJudgedThrough,
         accountsProven: proven,
         legacyMarks: this.retiredUndecided(
-          recovered?.cutoffs.legacyMarks ?? this.ledger.cutoffs.legacyMarks,
+          this.ledger.cutoffs.legacyMarks,
           generation,
         ),
       },
@@ -2972,6 +2976,23 @@ export class DesktopStateService {
     };
   }
 
+  /** Current launch revision while the startup index is unread. */
+  unreadIndexRevision(): number | null {
+    return this.loadDone && this.ledger.blocked && this.unprovenClear === null
+      ? this.clearRevision
+      : null;
+  }
+
+  /** Startup may accept new sends while only the import index is held. */
+  unreadIndexAllowsSends(): boolean {
+    return (
+      this.unreadIndexRevision() !== null &&
+      !this.accountEvidenceUnavailable &&
+      this.deferredNotices.size === 0 &&
+      this.accountFences.size === 0
+    );
+  }
+
   /** The clear revision a window's write is judged against, read or not. */
   liveClearRevision(): number {
     return this.clearRevision;
@@ -3203,7 +3224,10 @@ export class DesktopStateService {
     const stem = legacyStem("sends");
     const held = this.legacyPending.get("sends");
     if (held === undefined) {
-      if (!this.ledger.cutoffs.legacyMarks.has("sends"))
+      if (
+        !this.ledger.cutoffs.legacyMarks.has("sends") &&
+        (await this.readEnvelope(this.pathOf(stem))).kind !== "missing"
+      )
         await this.unlinkRevokedSendsStage(stem);
       return null;
     }
@@ -3561,12 +3585,7 @@ export class DesktopStateService {
     }
 
     this.noteRecovery(this.ledger, IMPORT_FILE_NAME);
-    this.ledger.cutoffs = read.cutoffs;
-    this.ledgerRead = true;
-    for (const key of read.keys) {
-      this.ledger.retired.add(key);
-      this.ledger.retiredOnDisk.add(key);
-    }
+    this.rememberLedgerRead(read);
     this.clearWork.files = this.accountsUndiscovered
       ? read.cutoffs.clearFiles
       : read.cutoffs.clearFiles.filter((name) =>
@@ -3689,6 +3708,15 @@ export class DesktopStateService {
       result.kind === "error" ? { error: loggableError(result.error) } : {},
     );
     return null;
+  }
+
+  private rememberLedgerRead(read: LedgerRead): void {
+    this.ledger.cutoffs = read.cutoffs;
+    this.ledgerRead = true;
+    for (const key of read.keys) {
+      this.ledger.retired.add(key);
+      this.ledger.retiredOnDisk.add(key);
+    }
   }
 
   private cutoffFor(unit: RecordUnit): number {

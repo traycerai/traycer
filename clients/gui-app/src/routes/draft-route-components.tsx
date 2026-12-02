@@ -1,20 +1,13 @@
-import { useRouterState } from "@tanstack/react-router";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { draftPathname } from "@/lib/routes";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { usePendingLandingDraftRoute } from "@/lib/drafts/use-pending-landing-draft-route";
 import { RootLandingPage } from "@/components/layout/root-landing-page";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 
 export function DraftRoute() {
   const status = useAuthStore((state) => state.status);
-  const pathname = useRouterState({
-    select: (state) => state.location.pathname,
-  });
-  const pendingId = useLandingDraftStore(
-    (state) => state.pendingLandingDraftId,
-  );
+  const pendingRoute = usePendingLandingDraftRoute();
   if (!admitsLocalPlane(status)) return <RootLandingPage />;
-  if (pendingId === null || pathname !== draftPathname(pendingId)) return null;
+  if (pendingRoute === null) return null;
   return (
     <div className="bg-background absolute inset-0 z-10 grid place-items-center">
       <div

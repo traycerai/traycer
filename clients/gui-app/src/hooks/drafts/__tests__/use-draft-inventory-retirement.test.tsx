@@ -248,3 +248,38 @@ it("holds a legacy retirement while main cannot save it", async () => {
     vi.useRealTimers();
   }
 });
+
+it("holds a legacy draft when its retirement request fails to reach main at bootstrap", () => {
+  const draftId = "bootstrap-legacy";
+  const key = `${persistKey(STORE_KEYS.landingDraftRetirement)}:${draftId}`;
+  localStorage.setItem(
+    key,
+    JSON.stringify({
+      hostId: "legacy-host",
+      pendingDelete: true,
+      ownerResolved: true,
+    }),
+  );
+  try {
+    installDesktopLandingSends({
+      call: (request) => {
+        if (request.kind === "retire-draft")
+          throw new Error("retirement IPC did not answer");
+        if (request.kind === "retirement-view")
+          return {
+            kind: "retirement-view",
+            snapshot: { revision: 1, retiredIds: [] },
+          };
+        if (request.kind === "check-draft")
+          return { kind: "draft-checked", delivered: false };
+        return { kind: "unavailable", reason: "fixture" };
+      },
+      onChange: () => ({ dispose: () => undefined }),
+      onRetirementsChange: () => ({ dispose: () => undefined }),
+    });
+    expect(landingDraftMayRestore(draftId)).toBe(false);
+    expect(landingDraftPresentation(draftId, undefined)).toBe("unavailable");
+  } finally {
+    localStorage.removeItem(key);
+  }
+});
