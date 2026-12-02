@@ -82,6 +82,8 @@ export interface HostTokensBridgeSurface {
    * main holds none; never the token.
    */
   signIn(userId: string): string | null;
+  /** When the sign-in main holds for the person ends (wall-clock ms), or null. */
+  signInEndsAt(userId: string): number | null;
   /**
    * `owner` is the host process the window asks for, as the window observes it
    * (`null`: none): main never joins asks for two different observed processes.

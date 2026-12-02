@@ -1347,6 +1347,36 @@ describe("a unary call whose held token ends within the lead", () => {
   );
 
   it(
+    "before a unary call on a held token ending with the sign-in: refreshes the sign-in first, and mints once, with the refreshed one",
+    async () => {
+      const { held, world, unary, call } = await unaryCase();
+      // Authn capped the held token at the stored sign-in's end.
+      const heldClaims = claimsOf(held.token);
+      if (heldClaims === null) throw new Error("the held token has no claims");
+      const endingSignIn = jwtToken({
+        ...heldClaims,
+        tag: "sign-in-ending-with-the-held-token",
+      });
+      await signInAs(world.userId, endingSignIn);
+      const renewed = mintedEndingIn("renewed", 3_600_000, 0);
+      const refresh = acceptRefresh(world, renewed);
+      world.mint.respond("ok");
+      unary.openAt.set(0, ANSWERS_AT_ONCE("admit"));
+
+      expect(await whenDone("the call's end", call())).toMatchObject({
+        bots: [],
+      });
+
+      expect(
+        world.mint.requests.map((request) => request.authorization),
+      ).toEqual([`Bearer ${REFRESHED_SIGN_IN}`]);
+      expect(refresh.accepted()).toBe(1);
+      expect(unary.opens.map((open) => open.token)).toEqual([renewed]);
+    },
+    TIMEOUT,
+  );
+
+  it(
     "before a unary call: refreshes the sign-in once, mints once more, sends on that token, and no later call waits on it",
     async () => {
       const { world, unary, call } = await unaryCase();

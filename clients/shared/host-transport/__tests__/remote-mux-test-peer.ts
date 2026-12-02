@@ -10,6 +10,10 @@ import {
   SERVES_EVERY_INSTALLED_MAJOR,
   splitConnectionManifest,
 } from "@traycer/protocol/framework/capability-manifest";
+import {
+  SOCKET_KEEPALIVE_PING,
+  SOCKET_KEEPALIVE_PONG,
+} from "@traycer/protocol/framework/ws-protocol";
 import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
@@ -40,6 +44,9 @@ import type {
   WebSocketErrorEvent,
   WebSocketOpenEvent,
 } from "../ws-factory";
+import { hostTokenSupersedes } from "../../auth/host-token-source";
+import { readAccessTokenExpiryMs } from "../../auth/jwt-exp";
+import { presentedGrant } from "../remote/__tests__/fake-relay-host";
 
 const EMPTY_AD = new Uint8Array(0);
 const FLOOR_RPC_MANIFEST = splitConnectionManifest(
@@ -89,6 +96,14 @@ class RelaySocket implements StreamWebSocketLike {
   }
 }
 
+const CREDENTIAL_ENDED: FatalErrorDetails = {
+  code: "UNAUTHORIZED",
+  reason: "the host says the token expired",
+  incompatibleMethods: null,
+  upgradeGuidance: null,
+  doorReason: "token_expired",
+};
+
 export class RemoteMuxTestPeer {
   readonly opens: Record<string, unknown>[] = [];
   readonly credentialUpdates: Record<string, unknown>[] = [];
@@ -103,6 +118,16 @@ export class RemoteMuxTestPeer {
   private readonly openRefusals: FatalErrorDetails[] = [];
   /** Answers every open the queued refusals leave over; `null` admits them. */
   refuseEveryOpen: FatalErrorDetails | null = null;
+  /**
+   * The credential this host holds for the session it admitted last: the
+   * host-only token its open presented, replaced by an update only when that
+   * supersedes it in the host's order.
+   */
+  heldCredential: string | null = null;
+  /** The result a unary request for `method` is answered with; `undefined` answers none. */
+  answerUnary: (method: string) => unknown = () => undefined;
+  /** The credential held as each unary request was answered. */
+  readonly servedOn: Array<string | null> = [];
 
   get hostPublicKey(): string {
     return Buffer.from(this.hostKeys.publicKey).toString("hex");
@@ -118,6 +143,14 @@ export class RemoteMuxTestPeer {
 
   refuseNextOpens(details: readonly FatalErrorDetails[]): void {
     this.openRefusals.push(...details);
+  }
+
+  private credentialEnded(): boolean {
+    const end =
+      this.heldCredential === null
+        ? null
+        : readAccessTokenExpiryMs(this.heldCredential);
+    return end !== null && end <= Date.now();
   }
 
   /** A session fatal on the connection dialed last: a host ending one it had admitted. */
@@ -161,7 +194,13 @@ export class RemoteMuxTestPeer {
     connection: RelayConnection,
     data: string | Uint8Array,
   ): void {
-    if (typeof data === "string") return;
+    if (typeof data === "string") {
+      // The relay answers its keepalive, so a session lives across a clock
+      // advanced past the pong deadline.
+      if (data === SOCKET_KEEPALIVE_PING && !connection.closed)
+        connection.socket.fireMessage(SOCKET_KEEPALIVE_PONG);
+      return;
+    }
     connection.queue = connection.queue
       .then(() => this.handleBinary(connection, data))
       .catch((error: unknown) => {
@@ -191,11 +230,25 @@ export class RemoteMuxTestPeer {
     const plain = await connection.noise.decrypt(data, EMPTY_AD);
     const frame = decodeMuxFrame(plain);
     const message = connection.reassembler.accept(frame);
-    if (message === null || message.streamId !== SESSION_CONTROL_STREAM_ID) {
+    if (message === null) return;
+    if (message.type === MuxFrameType.REQUEST) {
+      await this.answerRequest(connection, message.streamId, message.json);
       return;
     }
+    if (message.streamId !== SESSION_CONTROL_STREAM_ID) return;
     if (message.type === MuxFrameType.CREDENTIAL_UPDATE) {
-      this.credentialUpdates.push(message.json ?? {});
+      const update = message.json ?? {};
+      this.credentialUpdates.push(update);
+      const bearer = update.bearer;
+      if (
+        typeof bearer === "string" &&
+        (this.heldCredential === null ||
+          hostTokenSupersedes(
+            { token: bearer, expiresAtMs: 0 },
+            { token: this.heldCredential, expiresAtMs: 0 },
+          ))
+      )
+        this.heldCredential = bearer;
       return;
     }
     if (message.type !== MuxFrameType.OPEN) return;
@@ -207,6 +260,8 @@ export class RemoteMuxTestPeer {
       await this.sendFatal(connection, refusal);
       return;
     }
+    const presented = presentedGrant(open.authz);
+    this.heldCredential = presented.length > 0 ? presented : null;
     await this.sendMessage(connection, {
       type: MuxFrameType.OPEN_ACK,
       streamId: SESSION_CONTROL_STREAM_ID,
@@ -221,6 +276,35 @@ export class RemoteMuxTestPeer {
           ),
         },
         capabilities: [...this.openAckCapabilities],
+      },
+      binary: null,
+    });
+  }
+
+  // A host serves a request only on a credential it still holds: one past
+  // its end ends the session instead.
+  private async answerRequest(
+    connection: RelayConnection,
+    streamId: number,
+    json: Record<string, unknown> | null,
+  ): Promise<void> {
+    const method = typeof json?.method === "string" ? json.method : "";
+    const result = this.answerUnary(method);
+    if (result === undefined) return;
+    if (this.credentialEnded()) {
+      await this.sendFatal(connection, CREDENTIAL_ENDED);
+      return;
+    }
+    this.servedOn.push(this.heldCredential);
+    await this.sendMessage(connection, {
+      type: MuxFrameType.RESPONSE,
+      streamId,
+      qos: QosClass.INTERACTIVE,
+      json: {
+        requestId: typeof json?.requestId === "string" ? json.requestId : "",
+        method,
+        result,
+        error: null,
       },
       binary: null,
     });
