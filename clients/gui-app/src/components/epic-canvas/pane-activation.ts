@@ -198,8 +198,9 @@ export function runAfterPaneActivationFocusIntent(
 }
 
 export interface PaneActivationOwnership {
-  readonly claimFocus: (event: PaneActivationClaimEvent) => void;
-  readonly claimPointerDown: (event: PaneActivationClaimEvent) => void;
+  /** Each claim returns whether it marked the pane's focus intent. */
+  readonly claimFocus: (event: PaneActivationClaimEvent) => boolean;
+  readonly claimPointerDown: (event: PaneActivationClaimEvent) => boolean;
   readonly focusIntent: PaneActivationFocusIntent;
   readonly onFocusCapture: (event: FocusEvent<HTMLElement>) => void;
   readonly onPointerCancelCapture: () => void;
@@ -367,29 +368,30 @@ export function usePaneActivationOwnership(input: {
   }, []);
 
   const claimPointerDown = useCallback(
-    (event: PaneActivationClaimEvent) => {
-      if (active || event.defaultPrevented) return;
-      if (ownsPaneActivationFocus(event.target)) {
-        mark(event.target, event.scope);
-      }
+    (event: PaneActivationClaimEvent): boolean => {
+      if (active || event.defaultPrevented) return false;
+      const marks = ownsPaneActivationFocus(event.target);
+      if (marks) mark(event.target, event.scope);
       if (isPaneActivationDeferred(event.target)) {
         deferredGestureRef.current = gestureEpochRef.current;
-        return;
+        return marks;
       }
       clearDeferredGesture();
       activate();
+      return marks;
     },
     [activate, active, clearDeferredGesture, mark],
   );
 
   const claimFocus = useCallback(
-    (event: PaneActivationClaimEvent) => {
-      if (active || event.defaultPrevented) return;
+    (event: PaneActivationClaimEvent): boolean => {
+      if (active || event.defaultPrevented) return false;
       // Mouse focus inside a deferred subtree belongs to the in-flight action;
       // activation completes after its click, not midway through the gesture.
-      if (deferredGestureRef.current !== null) return;
+      if (deferredGestureRef.current !== null) return false;
       mark(event.target, event.scope);
       activate();
+      return true;
     },
     [activate, active, mark],
   );

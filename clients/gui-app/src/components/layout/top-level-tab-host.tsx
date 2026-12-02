@@ -64,7 +64,6 @@ import { DelayedRoutePendingScreen } from "@/components/loading/route-pending-sc
 import { PhaseMigrationControllerHost } from "@/components/epic-tabs/phase-migration-controller-host";
 import { PhaseMigrationSurface } from "@/components/epic-tabs/phase-migration-surface";
 import {
-  ownsPaneActivationFocus,
   PaneActivationFocusIntentContext,
   usePaneActivationOwnership,
   type PaneActivationFocusIntent,
@@ -269,6 +268,14 @@ function HostedTileSurfaceHostMount(props: {
   const { activateSurface, activeItem, surfaceFocusIntents, tabsByRefKey } =
     props;
   const pendingTabRef = useRef<HeaderTab | null>(null);
+  // When a claim marks the hosted plane's focus intent, the surface it
+  // activates gets the same mark, so that surface's own autofocus yields too.
+  const markSurfaceFocusIntent = useCallback(
+    (tab: HeaderTab, target: EventTarget | null, owner: EventTarget | null) => {
+      surfaceFocusIntents.current.get(tabRefKey(tab))?.mark(target, owner);
+    },
+    [surfaceFocusIntents],
+  );
   const activatePendingTab = useCallback(() => {
     const tab = pendingTabRef.current;
     if (tab === null) return;
@@ -297,14 +304,15 @@ function HostedTileSurfaceHostMount(props: {
             ? null
             : (tab) => {
                 pendingTabRef.current = tab;
-                surfaceFocusIntents.current
-                  .get(tabRefKey(tab))
-                  ?.mark(target, owner);
-                claimActivationFocus({
-                  defaultPrevented: false,
-                  scope: owner,
-                  target,
-                });
+                if (
+                  claimActivationFocus({
+                    defaultPrevented: false,
+                    scope: owner,
+                    target,
+                  })
+                ) {
+                  markSurfaceFocusIntent(tab, target, owner);
+                }
               },
       });
     },
@@ -312,7 +320,7 @@ function HostedTileSurfaceHostMount(props: {
       activeItem,
       activateSurface,
       claimActivationFocus,
-      surfaceFocusIntents,
+      markSurfaceFocusIntent,
       tabsByRefKey,
     ],
   );
@@ -330,16 +338,15 @@ function HostedTileSurfaceHostMount(props: {
             ? null
             : (tab) => {
                 pendingTabRef.current = tab;
-                if (ownsPaneActivationFocus(target)) {
-                  surfaceFocusIntents.current
-                    .get(tabRefKey(tab))
-                    ?.mark(target, owner);
+                if (
+                  claimActivationPointerDown({
+                    defaultPrevented: false,
+                    scope: owner,
+                    target,
+                  })
+                ) {
+                  markSurfaceFocusIntent(tab, target, owner);
                 }
-                claimActivationPointerDown({
-                  defaultPrevented: false,
-                  scope: owner,
-                  target,
-                });
               },
       });
     },
@@ -347,7 +354,7 @@ function HostedTileSurfaceHostMount(props: {
       activeItem,
       activateSurface,
       claimActivationPointerDown,
-      surfaceFocusIntents,
+      markSurfaceFocusIntent,
       tabsByRefKey,
     ],
   );

@@ -1623,6 +1623,54 @@ describe("TopLevelTabHost hosted claims activate the draft side of a split", () 
     useLandingPanelStore.getState().resetForTests();
   });
 
+  // A deferred press leaves its surface unmarked so the activation that
+  // completes after the click still gets the surface's primary autofocus; a
+  // focus landing mid-gesture must not mark the surface the hook left unmarked.
+  it("a deferred press on a hosted tile leaves the activated epic's primary autofocus in place", async () => {
+    seedSources([EPIC_A, EPIC_B]);
+    setSplit(EPIC_A, EPIC_B, "left");
+    render(
+      <PrimaryFocusCoordinatorProvider>
+        {activatingHost(EPIC_A, EPIC_B)}
+      </PrimaryFocusCoordinatorProvider>,
+    );
+    const primary = await screen.findByRole("textbox", {
+      name: "Primary epic-b",
+    });
+    vi.useFakeTimers();
+    const owner = buildHostedRecord("hosted-b", "p1", {
+      kind: "epic",
+      id: EPIC_B.id,
+    });
+    owner.tabIndex = -1;
+    const deferred = document.createElement("div");
+    deferred.setAttribute("data-pane-activation-defer", "true");
+    owner.append(deferred);
+    document.body.append(owner);
+    try {
+      act(() => {
+        deferred.dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true, composed: true }),
+        );
+        claimHostedTopLevelActivationPointerDown(owner, deferred, false);
+        owner.focus();
+        claimHostedTopLevelActivationFocus(owner, owner, false);
+        deferred.dispatchEvent(
+          new MouseEvent("click", { bubbles: true, composed: true }),
+        );
+      });
+      act(() => {
+        vi.runOnlyPendingTimers();
+      });
+
+      expect(surfaceRef(EPIC_B).dataset.focused).toBe("true");
+      expect(document.activeElement).toBe(primary);
+    } finally {
+      owner.remove();
+      vi.useRealTimers();
+    }
+  });
+
   // The draft surface restores its own focus when it becomes focused unless
   // its focus intent yields; the page the person focused must keep it.
   it.each([
