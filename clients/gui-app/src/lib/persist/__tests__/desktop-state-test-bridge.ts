@@ -891,6 +891,7 @@ function toPreferenceRecord(record: DesktopStateRecord): PreferenceRecord {
   return {
     value: record.value === null ? null : jsonToPreference(record.value),
     revision: record.revision,
+    ...(record.draftProjection === true ? { draftProjection: true } : {}),
   };
 }
 

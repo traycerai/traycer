@@ -1,3 +1,4 @@
+import { mirroredDraftFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { create } from "zustand";
 import type { DraftDocument } from "@traycer/protocol/host";
 import {
@@ -546,7 +547,11 @@ export function settleInterviewDraft(
       (raw === undefined ? null : parseStoredDraftJson(raw)?.draft) ??
       readInterviewDraftSnapshot(address, blockId);
     if (draft !== null) {
-      recordDesktopDraftDelivery({ draftId: draft.draftId, target });
+      recordDesktopDraftDelivery({
+        draftId: draft.draftId,
+        target,
+        fingerprint: mirroredDraftFingerprint({ ...draft }),
+      });
       return;
     }
   }

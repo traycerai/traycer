@@ -22,6 +22,8 @@ import { isMobileApp } from "@/lib/mobile-app";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import {
   recordDesktopDraftDeliveries,
+  trackDesktopChatDraftSend,
+  settleDesktopChatDraftSend,
   type DesktopDraftDelivery,
 } from "@/lib/persist/landing-sends-port";
 import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
@@ -116,23 +118,32 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
     userId: args.userId,
     epicId: args.epicId,
   };
+  const draftScope = {
+    hostId: args.hostId,
+    accountId: args.userId,
+    epicId: args.epicId,
+    chatId,
+  };
   if (
     hasMessage &&
-    !registerFirstMessageHandoff({
-      ...scope,
-      chatId,
-      content: args.content,
-      settings: args.settings,
-      worktreeIntent: args.worktreeIntent,
-      placement: args.placement,
-      messageId,
-      clientActionId,
-      createdAt: now,
-      ...(args.draftDeliveries === undefined
-        ? {}
-        : { draftDeliveries: args.draftDeliveries }),
-    })
+    (!trackDesktopChatDraftSend(draftScope, messageId, args.draftDeliveries) ||
+      !registerFirstMessageHandoff({
+        ...scope,
+        chatId,
+        content: args.content,
+        settings: args.settings,
+        worktreeIntent: args.worktreeIntent,
+        placement: args.placement,
+        messageId,
+        clientActionId,
+        createdAt: now,
+        ...(args.draftDeliveries === undefined
+          ? {}
+          : { draftDeliveries: args.draftDeliveries }),
+      }))
   ) {
+    if (args.draftDeliveries !== undefined)
+      settleDesktopChatDraftSend(draftScope, messageId, false);
     return null;
   }
   const initialMessage: CreateChatInitialMessageV14 | null = hasMessage
@@ -172,6 +183,8 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
       {
         onSuccess: (result) => {
           if ("refusal" in result && result.refusal !== undefined) {
+            if (args.draftDeliveries !== undefined)
+              settleDesktopChatDraftSend(draftScope, messageId, false);
             if (hasMessage) {
               useInitialChatHandoffStore
                 .getState()
@@ -193,7 +206,8 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
             // the host already started the turn from `initialMessage`, so the
             // tile's driver must not send it again.
             if (result.initialTurnStarted === true) {
-              recordDesktopDraftDeliveries(args.draftDeliveries);
+              if (args.draftDeliveries !== undefined)
+                settleDesktopChatDraftSend(draftScope, messageId, true);
               useInitialChatHandoffStore
                 .getState()
                 .markInitialTurnStarted(scope, chatId);

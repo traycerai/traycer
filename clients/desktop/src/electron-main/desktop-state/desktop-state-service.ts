@@ -3,6 +3,11 @@ import {
   normalizeLegacySendHeaders,
   undeliveredSendAccountHashes,
 } from "./undelivered-send-retirement";
+import {
+  mirroredDraftFingerprint,
+  rekeyMirroredDraft,
+  type MirroredDraftRetirement,
+} from "@traycer-clients/shared/landing-send-operations";
 import { randomUUID } from "node:crypto";
 import {
   credentialAccountHash as accountHash,
@@ -114,6 +119,7 @@ export type DesktopStateAdmit = (id: DesktopStateRecordId) => void;
 export interface LandingStagingRetirements {
   retiredState(draftId: string): "retired" | "live" | "unknown";
   retirementReady(): boolean;
+  mirroredRetirement?(draftId: string): MirroredDraftRetirement | undefined;
   onRetirementChange(listener: () => void): () => void;
 }
 
@@ -617,6 +623,7 @@ type ReadResult =
 export class DesktopStateService {
   private readonly options: DesktopStateServiceOptions;
   private readonly routesByKey = new Map<string, DesktopStateRoute>();
+  private readonly heldMirroredDraftRecords = new Set<RecordUnit>();
   private landingStagingRetirements: LandingStagingRetirements | null = null;
   private landingStagingPlacement: LandingStagingPlacement | null = null;
   private heldStagingScans: DesktopStateAccountLoad[] = [];
@@ -1324,18 +1331,22 @@ export class DesktopStateService {
       pending = true;
       start();
     };
-    let mirroredDraftsHeld = false;
     const reconcileRetirements = (): void => {
       reconcile();
-      const ready = retirements.retirementReady();
-      const publish = mirroredDraftsHeld === ready;
-      mirroredDraftsHeld = !ready;
-      if (!ready && !publish) return;
       this.runTurn(async () => {
         for (const unit of this.records.values()) {
           if (mirroredDraftField(unit) === null) continue;
-          if (ready) await this.writeRecord(unit);
-          if (publish) this.emitRecord(null, unit);
+          const before = unit.current;
+          const wasHeld = this.heldMirroredDraftRecords.delete(unit);
+          if (retirements.retirementReady()) await this.writeRecord(unit);
+          const { value } = this.servedRecord(unit, unit.current);
+          const isHeld = value !== unit.current.value;
+          if (wasHeld || isHeld || before !== unit.current) {
+            // A visibility change does not dirty the file, but readers still
+            // need a revision newer than any snapshot that served the hold.
+            unit.current = { ...unit.current, revision: this.nextRevision() };
+            this.publishRecord(null, unit, null, true);
+          }
         }
       });
     };
@@ -1431,10 +1442,15 @@ export class DesktopStateService {
   ): DesktopStateWriteResult {
     this.owe(unit, requestId, null);
     this.settleRefused(requestId, unit);
-    this.publishRecord(requestId, unit, {
-      outcome: "refused",
-      refusal: LIFETIME_REFUSAL,
-    });
+    this.publishRecord(
+      requestId,
+      unit,
+      {
+        outcome: "refused",
+        refusal: LIFETIME_REFUSAL,
+      },
+      false,
+    );
     return {
       requestId,
       record: this.servedRecord(unit, unit.current),
@@ -4799,7 +4815,7 @@ export class DesktopStateService {
         applied = { outcome: "refused", refusal: result.refusal };
         break;
     }
-    this.publishRecord(requestId, unit, applied);
+    this.publishRecord(requestId, unit, applied, false);
     return applied;
   }
 
@@ -4850,10 +4866,15 @@ export class DesktopStateService {
 
   private refuseHeld(unit: RecordUnit, requestId: string): void {
     this.settleRefused(requestId, unit);
-    this.publishRecord(requestId, unit, {
-      outcome: "refused",
-      refusal: LIFETIME_REFUSAL,
-    });
+    this.publishRecord(
+      requestId,
+      unit,
+      {
+        outcome: "refused",
+        refusal: LIFETIME_REFUSAL,
+      },
+      false,
+    );
   }
 
   /**
@@ -5102,7 +5123,7 @@ export class DesktopStateService {
         // and every other window still serve.
         continue;
       }
-      records[unit.route.key] = unit.current;
+      records[unit.route.key] = this.servedRecord(unit, unit.current);
       if (this.ledger.retiredOnDisk.has(unit.retireKey)) {
         retiredKeys.push(unit.route.key);
       }
@@ -5129,7 +5150,9 @@ export class DesktopStateService {
         record.value,
         "serve",
       );
-      return visible === record.value ? record : { ...record, value: visible };
+      if (visible === record.value) return record;
+      this.heldMirroredDraftRecords.add(unit);
+      return { ...record, value: visible };
     }
     if (this.stagingHeld(unit)) return DEFAULT_RECORD;
     const { value } = record;
@@ -5155,18 +5178,45 @@ export class DesktopStateService {
     if (state === null) return value;
     const rows = asRecordValue(state[field] ?? null);
     if (rows === null) return value;
-    const entries = Object.entries(rows).filter(([, raw]) => {
-      const id = serializedDraftId(raw);
-      if (id === null) return true;
-      const admission = retirements.retiredState(id);
-      return (
+    const previous = asRecordValue(
+      asRecordValue(unit.current.value?.state ?? null)?.[field] ?? null,
+    );
+    let changed = false;
+    const entries = Object.entries(rows).flatMap(([key, raw]) => {
+      const row = serializedDraftRow(raw);
+      if (row === null) return [[key, raw] as const];
+      const admission = retirements.retiredState(row.draftId);
+      if (
         admission === "live" ||
         (admission === "unknown" && purpose === "persist")
-      );
+      )
+        return [[key, raw] as const];
+      changed = true;
+      if (admission === "unknown") return [];
+      const prior = previous?.[key];
+      const priorId = serializedDraftRow(prior)?.draftId;
+      // A delayed write under a retired ID cannot replace the successor at
+      // this address (or erase a completely unrelated fresh draft).
+      if (
+        purpose === "persist" &&
+        prior !== undefined &&
+        priorId !== undefined &&
+        priorId !== row.draftId
+      )
+        return [[key, prior] as const];
+      const retirement = retirements.mirroredRetirement?.(row.draftId);
+      if (
+        retirement === undefined ||
+        mirroredDraftFingerprint(row) === retirement.fingerprint
+      )
+        return [];
+      return [
+        [key, JSON.stringify(rekeyMirroredDraft(row, retirement))] as const,
+      ];
     });
-    return entries.length === Object.keys(rows).length
-      ? value
-      : { ...value, state: { ...state, [field]: Object.fromEntries(entries) } };
+    return changed
+      ? { ...value, state: { ...state, [field]: Object.fromEntries(entries) } }
+      : value;
   }
 
   private accountSnapshot(
@@ -5217,6 +5267,8 @@ export class DesktopStateService {
     if (
       this.ledger.blocked ||
       this.openedWhileLedgerBlocked ||
+      (this.landingStagingRetirements !== null &&
+        mirroredDraftField(unit) !== null) ||
       this.hasPendingDelete(unit)
     )
       return false;
@@ -5282,7 +5334,7 @@ export class DesktopStateService {
   }
 
   private emitRecord(requestId: string | null, unit: RecordUnit): void {
-    this.publishRecord(requestId, unit, null);
+    this.publishRecord(requestId, unit, null, false);
   }
 
   /** The record notice, carrying what became of `requestId`'s edit when `applied` says. */
@@ -5290,6 +5342,7 @@ export class DesktopStateService {
     requestId: string | null,
     unit: RecordUnit,
     applied: DesktopStateEditOutcome | null,
+    draftProjection: boolean,
   ): void {
     if (unit.route.scope === "account" && unit.accountId === null) return;
     this.emit({
@@ -5299,7 +5352,10 @@ export class DesktopStateService {
         key: unit.route.key,
         accountId: unit.route.scope === "account" ? unit.accountId : null,
       },
-      record: this.servedRecord(unit, unit.current),
+      record: {
+        ...this.servedRecord(unit, unit.current),
+        ...(draftProjection ? { draftProjection: true } : {}),
+      },
       ...(applied === null ? {} : { applied }),
     });
   }
@@ -5476,12 +5532,21 @@ function mirroredDraftField(unit: RecordUnit): string | null {
   }
 }
 
-function serializedDraftId(raw: JsonValue): string | null {
+function serializedDraftRow(raw: JsonValue | undefined):
+  | (Readonly<Record<string, unknown>> & {
+      readonly draftId: string;
+      readonly generation: number;
+    })
+  | null {
   if (typeof raw !== "string") return null;
   try {
     const row: unknown = JSON.parse(raw);
     return isFieldRecord(row) && typeof row.draftId === "string"
-      ? row.draftId
+      ? {
+          ...row,
+          draftId: row.draftId,
+          generation: typeof row.generation === "number" ? row.generation : 0,
+        }
       : null;
   } catch {
     return null;

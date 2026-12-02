@@ -1,5 +1,4 @@
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
-import { recordDesktopDraftDeliveries } from "@/lib/persist/landing-sends-port";
 import { pendingSandboxMessageOwnsAction } from "@/lib/sandboxes/pending-sandbox-send";
 import { useEffect, useMemo, useState } from "react";
 import { useStore } from "zustand";
@@ -370,14 +369,6 @@ export function composerDraftIsEmpty(address: ChatDraftAddress): boolean {
   return !contentIsSubmittable(draft.content);
 }
 
-function consumeConfirmedHandoff(
-  handoff: InitialChatHandoff | null,
-  scope: InitialChatHandoffScope,
-): void {
-  recordDesktopDraftDeliveries(handoff?.draftDeliveries);
-  useInitialChatHandoffStore.getState().consume(scope);
-}
-
 function applyInitialChatHandoffStep(
   input: ApplyInitialChatHandoffStepInput,
 ): void {
@@ -403,6 +394,7 @@ function applyInitialChatHandoffStep(
       // optimistic seed in place (and matches the host turn-overlap
       // idempotency gate) rather than rendering a second user message.
       const sent = input.state.sendSeededUserMessage({
+        draftDeliveries: input.handoff.draftDeliveries,
         messageId: input.handoff.messageId,
         clientActionId: input.handoff.clientActionId,
         content: input.sendContent,
@@ -422,7 +414,7 @@ function applyInitialChatHandoffStep(
       return;
     }
     case "consume": {
-      consumeConfirmedHandoff(input.handoff, input.scope);
+      useInitialChatHandoffStore.getState().consume(input.scope);
       if (input.step.clientActionId !== null) {
         input.state.ackAcceptedAction(input.step.clientActionId);
       }

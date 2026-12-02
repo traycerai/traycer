@@ -1,8 +1,5 @@
 import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
-import {
-  recordDesktopDraftDeliveries,
-  type DesktopDraftDelivery,
-} from "@/lib/persist/landing-sends-port";
+import { type DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import {
   decodePendingSandboxObservation,
   pendingSandboxOperationResultCurrent,
@@ -979,7 +976,6 @@ export const usePendingSandboxSendStore =
             }).effects.includes("record-receipt")
           )
             return false;
-          recordDesktopDraftDeliveries(send.draftDeliveries);
           try {
             set({
               sends: withoutOldDeliveries({

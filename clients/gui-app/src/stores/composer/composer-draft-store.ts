@@ -1,10 +1,16 @@
+import {
+  desktopDraftDeliverySchema,
+  mirroredDraftFingerprint,
+} from "@traycer-clients/shared/landing-send-operations";
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
-import { persistRouted } from "@/lib/persist/routed-persist";
+import {
+  persistRouted,
+  projectRoutedStore,
+} from "@/lib/persist/routed-persist";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
 import {
   desktopLandingDraftAdmission,
-  useLandingDraftRetirements,
   type DesktopDraftDelivery,
 } from "@/lib/persist/landing-sends-port";
 import { deserializedEntries } from "@/lib/persist/serialized-entries";
@@ -61,6 +67,9 @@ export interface DraftSelection {
 }
 
 export interface DraftState {
+  readonly returnedDraftDeliveries?:
+    | readonly DesktopDraftDelivery[]
+    | undefined;
   readonly content: JsonContent;
   readonly selection: DraftSelection | null;
   readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
@@ -616,6 +625,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
               [key]: {
                 ...current,
                 draftId: null,
+                returnedDraftDeliveries: undefined,
                 hostRevision: 0,
                 ownerHostId: null,
                 origin: null,
@@ -789,6 +799,10 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
  * the window's own), and never a pasted image still pending, whose caret
  * goes with it.
  */
+export function composerDraftFingerprint(draft: DraftState): string {
+  return mirroredDraftFingerprint({ ...persistedDraftRow(draft) });
+}
+
 function persistedDraftRow(draft: DraftState): DraftState {
   return {
     ...draft,
@@ -910,6 +924,9 @@ function parsePersistedComposerDrafts(
       publication: null,
       chatTitle: normalizedTitle(value.chatTitle),
       epicTitle: normalizedTitle(value.epicTitle),
+      returnedDraftDeliveries: desktopDraftDeliverySchema
+        .array()
+        .safeParse(value.returnedDraftDeliveries).data,
     };
   }
   return drafts;
@@ -952,6 +969,33 @@ export function readComposerDraftSnapshot(
   );
 }
 
+/**
+ * The dispatch owns the editor projection. Main holds the shared draft
+ * until delivery, so closing this editor cannot overwrite a sibling's edit.
+ */
+export function detachComposerDraftAfterDispatch(
+  address: ChatDraftAddress,
+): void {
+  const key = writableChatDraftKey(address);
+  if (key === null) return;
+  projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
+    useComposerDraftStore.setState((state) => {
+      const current = ensureDraft(state.drafts, key);
+      return {
+        drafts: {
+          ...state.drafts,
+          [key]: {
+            ...EMPTY_COMPOSER_DRAFT,
+            resetEpoch: current.resetEpoch + 1,
+            revision: current.revision + 1,
+          },
+        },
+      };
+    });
+  });
+  scheduleLandingImageReconcile();
+}
+
 /** A refused send returns the same draft so a later send can retire its host row. */
 export function restoreComposerDraftIdentity(
   address: ChatDraftAddress,
@@ -960,13 +1004,31 @@ export function restoreComposerDraftIdentity(
   } | null,
   accountId: string | null,
 ): void {
-  const deliveries = restore?.draftDeliveries;
-  const original = deliveries?.find(({ target }) => target.retract !== true);
-  if (original === undefined || original.target.accountId !== accountId) return;
-  if (desktopLandingDraftAdmission(original.draftId) !== "allowed") return;
+  const deliveries = restore?.draftDeliveries?.filter(
+    ({ target }) => target.accountId === accountId,
+  );
+  if (deliveries === undefined || deliveries.length === 0) return;
   const key = writableChatDraftKey(address);
   if (key === null) return;
-  const ancestor = deliveries?.find(({ target }) => target.retract === true);
+  const original = deliveries.find(
+    ({ sourceChatId, target }) =>
+      sourceChatId === address.chatId && target.retract !== true,
+  );
+  if (
+    original === undefined ||
+    desktopLandingDraftAdmission(original.draftId) !== "allowed"
+  ) {
+    useComposerDraftStore.setState((state) => ({
+      drafts: {
+        ...state.drafts,
+        [key]: {
+          ...ensureDraft(state.drafts, key),
+          returnedDraftDeliveries: deliveries,
+        },
+      },
+    }));
+    return;
+  }
   useComposerDraftStore.setState((state) => ({
     drafts: {
       ...state.drafts,
@@ -974,7 +1036,9 @@ export function restoreComposerDraftIdentity(
         ...ensureDraft(state.drafts, key),
         draftId: original.draftId,
         ownerHostId: original.target.hostId,
-        supersedes: ancestor?.draftId ?? null,
+        returnedDraftDeliveries: deliveries.filter(
+          ({ draftId }) => draftId !== original.draftId,
+        ),
       },
     },
   }));
@@ -1403,18 +1467,6 @@ function normalizedNonNegative(value: unknown): number {
 if (draftHome.kind === "desktop") {
   hydrateWhenDraftRecordServed(COMPOSER_DRAFTS_KEY, () => {
     void useComposerDraftStore.persist.rehydrate();
-  });
-  useLandingDraftRetirements.subscribe(({ retiredIds }) => {
-    if (retiredIds === null) return;
-    const store = useComposerDraftStore.getState();
-    for (const [key, row] of Object.entries(store.drafts)) {
-      const id = row?.draftId ?? null;
-      if (id === null || !retiredIds.has(id)) continue;
-      const address = chatDraftAddressFromKey(key);
-      if (address === null) continue;
-      store.clearDraft(address);
-      store.fenceAndDetachSubmittedDraft(address, id, null);
-    }
   });
 }
 

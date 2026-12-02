@@ -4,11 +4,9 @@ import {
 } from "@traycer/protocol/persistence/epic/foundation";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import {
-  desktopLandingDraftAdmission,
-  useLandingDraftRetirements,
-} from "@/lib/persist/landing-sends-port";
+import { desktopLandingDraftAdmission } from "@/lib/persist/landing-sends-port";
 import type { DraftDocument } from "@traycer/protocol/host";
+import { mirroredDraftFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
@@ -581,6 +579,12 @@ type PersistedDraftPatch = Omit<NewConversationModalDraftPatch, "settings"> & {
  * store's: a paste's still-pending base64 node never reaches storage, while a
  * hash-only node (whose bytes are durably stored) always survives.
  */
+export function newChatDraftFingerprint(
+  patch: NewConversationModalDraftPatch,
+): string {
+  return mirroredDraftFingerprint({ ...persistedPatch(patch) });
+}
+
 function persistedPatch(
   patch: NewConversationModalDraftPatch,
 ): PersistedDraftPatch {
@@ -629,19 +633,6 @@ function serializedOnDesktop<T>(patch: T): T | string {
 if (draftsOnDesktop) {
   hydrateWhenDraftRecordServed(NEW_CONVERSATION_DRAFTS_KEY, () => {
     void useNewConversationModalStore.persist.rehydrate();
-  });
-  useLandingDraftRetirements.subscribe(({ retiredIds }) => {
-    if (retiredIds === null) return;
-    useNewConversationModalStore.setState((state) => {
-      const entries = Object.entries(state.draftPatchesByEpicId);
-      const kept = entries.filter(([, patch]) => {
-        const id = patch?.draftId ?? null;
-        return id === null || !retiredIds.has(id);
-      });
-      return kept.length === entries.length
-        ? state
-        : { draftPatchesByEpicId: Object.fromEntries(kept) };
-    });
   });
 }
 

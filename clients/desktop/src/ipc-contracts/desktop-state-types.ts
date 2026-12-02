@@ -70,6 +70,7 @@ export interface DesktopStateRecord {
   /** `null` when no record exists: the store uses its defaults. */
   readonly value: DesktopStateRecordValue | null;
   readonly revision: number;
+  readonly draftProjection?: true;
 }
 
 /**

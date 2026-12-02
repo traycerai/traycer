@@ -27,10 +27,38 @@ const deleteTargetSchema = z.strictObject({
   retract: z.literal(true).optional(),
 });
 
+const fingerprintSchema = z.string().min(1).max(64);
+const mirroredRetirementSchema = z.strictObject({
+  fingerprint: fingerprintSchema,
+  successorId: z.uuid(),
+});
+export type MirroredDraftRetirement = z.infer<typeof mirroredRetirementSchema>;
+
 export const desktopDraftDeliverySchema = z.strictObject({
   draftId: idSchema,
   target: deleteTargetSchema,
+  fingerprint: fingerprintSchema.optional(),
+  sourceChatId: idSchema.optional(),
 });
+
+export type DesktopDraftDelivery = z.infer<typeof desktopDraftDeliverySchema>;
+
+const chatScopeFields = {
+  hostId: idSchema,
+  accountId: idSchema,
+  epicId: idSchema,
+  chatId: idSchema,
+};
+export const chatDraftSendSchema = z.strictObject({
+  ...chatScopeFields,
+  messageId: idSchema,
+  drafts: z.array(desktopDraftDeliverySchema).min(1).max(8),
+});
+export type ChatDraftSend = z.infer<typeof chatDraftSendSchema>;
+export type ChatDraftSendScope = Pick<
+  ChatDraftSend,
+  keyof typeof chatScopeFields
+>;
 
 const stampSchema = z.strictObject({
   epicId: idSchema,
@@ -43,6 +71,20 @@ const stampSchema = z.strictObject({
 
 export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("list") }),
+  z.strictObject({
+    kind: z.literal("track-chat-draft-send"),
+    send: chatDraftSendSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("confirm-chat-draft-sends"),
+    scope: z.strictObject(chatScopeFields),
+    messageIds: z.array(idSchema),
+  }),
+  z.strictObject({
+    kind: z.literal("refuse-chat-draft-send"),
+    scope: z.strictObject(chatScopeFields),
+    messageId: idSchema,
+  }),
   z.strictObject({ kind: z.literal("retirement-view") }),
   z.strictObject({ kind: z.literal("allocate-draft") }),
   z.strictObject({
@@ -54,6 +96,7 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     legacy: z.strictObject({ confirmedAt: z.number().nullable() }).optional(),
     /** A confirmed delivery can finish across a device Clear. */
     hostDelivered: z.literal(true).optional(),
+    fingerprint: fingerprintSchema.optional(),
   }),
   z.strictObject({ kind: z.literal("check-draft"), draftId: idSchema }),
   /**
@@ -160,6 +203,8 @@ export interface LandingDraftRetirementSnapshot {
 }
 
 export type LandingSendsResponse =
+  | { readonly kind: "chat-draft-send-tracked" }
+  | { readonly kind: "chat-draft-send-settled" }
   | {
       readonly kind: "draft-allocated";
       readonly draftId: string;
@@ -209,6 +254,40 @@ export function landingDraftContentFingerprint(content: unknown): string {
   return `${first.toString(16).padStart(8, "0")}${second
     .toString(16)
     .padStart(8, "0")}:${text.length.toString(16)}`;
+}
+
+/** Include editable payload, excluding cursor movement and mirror bookkeeping. */
+export function mirroredDraftFingerprint(
+  row: Readonly<Record<string, unknown>>,
+): string {
+  return landingDraftContentFingerprint([
+    row.content,
+    row.browserAnnotations ?? [],
+    row.answers,
+    row.workspace,
+    row.settings,
+    row.composerMode,
+  ]);
+}
+
+/** A later edit belongs to a fresh lineage once the sent version is retired. */
+export function rekeyMirroredDraft<
+  T extends {
+    readonly draftId: string | null;
+    readonly generation: number;
+  },
+>(row: T, retirement: MirroredDraftRetirement): T {
+  return {
+    ...row,
+    draftId: retirement.successorId,
+    generation: row.generation + 1,
+    syncedGeneration: 0,
+    hostRevision: 0,
+    ownerHostId: null,
+    origin: null,
+    publication: null,
+    supersedes: null,
+  };
 }
 
 function canonicalJson(value: unknown): string {

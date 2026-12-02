@@ -229,6 +229,7 @@ export interface PreferenceRecord {
   readonly value: PreferenceJson | null;
   /** From one counter in the main process: larger is later, across records. */
   readonly revision: number;
+  readonly draftProjection?: true;
 }
 
 export interface PreferenceRecordId {
@@ -2812,6 +2813,8 @@ class DesktopPreferences implements PreferenceBackend {
     let value = copy.served;
     for (const write of copy.heldEdits.values()) value = write(value);
     this.show(key, copy, value);
+    if (record.draftProjection === true && this.copies.get(key) === copy)
+      routedBaselines.get(key)?.rehydrate();
   }
 
   /** Show `value` for `key`, telling the stores that read it. */
@@ -2865,7 +2868,10 @@ function newCopy(value: string | null, revision: number): PreferenceCopy {
 
 function hold(copy: PreferenceCopy, record: PreferenceRecord): void {
   if (copy.held === null || record.revision > copy.held.revision) {
-    copy.held = record;
+    copy.held =
+      copy.held?.draftProjection === true
+        ? { ...record, draftProjection: true }
+        : record;
   }
 }
 

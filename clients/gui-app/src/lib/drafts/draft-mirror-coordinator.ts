@@ -82,6 +82,7 @@ import {
   collectComposerDirtyWrites,
   composerDraftIsDirty,
   composerDraftRememberSynced,
+  composerDraftFingerprint,
   composerDraftRowIsForeign,
   composerSubmittedDraftDeleteIsPending,
   dropComposerAbsentFromList,
@@ -1456,11 +1457,14 @@ export async function drainDeliveredDraftWrites(
 export function captureMirroredDraftDelivery(
   draftId: string | null,
   hostId: string | null,
+  fingerprint: string | undefined,
 ): DesktopDraftDelivery | null {
   if (!desktopLandingSends() || draftId === null || hostId === null)
     return null;
   const accountId = currentDraftBlobOwnerId();
-  return accountId === null ? null : { draftId, target: { hostId, accountId } };
+  return accountId === null
+    ? null
+    : { draftId, target: { hostId, accountId }, fingerprint };
 }
 
 export function captureComposerDraftDeliveries(
@@ -1471,10 +1475,18 @@ export function captureComposerDraftDeliveries(
   const delivery = captureMirroredDraftDelivery(
     row.draftId,
     row.ownerHostId ?? hostId,
+    composerDraftFingerprint(row),
   );
-  const ancestor = captureMirroredDraftDelivery(row.supersedes, hostId);
+  const ancestor = captureMirroredDraftDelivery(
+    row.supersedes,
+    hostId,
+    undefined,
+  );
   const draftDeliveries = [
-    ...(delivery === null ? [] : [delivery]),
+    ...(row.returnedDraftDeliveries ?? []),
+    ...(delivery === null
+      ? []
+      : [{ ...delivery, sourceChatId: address.chatId }]),
     ...(ancestor === null
       ? []
       : [

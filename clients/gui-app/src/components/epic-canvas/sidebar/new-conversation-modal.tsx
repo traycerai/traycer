@@ -140,7 +140,10 @@ import {
   captureMirroredDraftDelivery,
   unbindNewChatDraftHost,
 } from "@/lib/drafts/draft-mirror-coordinator";
-import { recordDesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
+import {
+  settleDesktopChatDraftSend,
+  trackDesktopChatDraftSend,
+} from "@/lib/persist/landing-sends-port";
 import { resolveLandingPlacement } from "@/lib/composer/landing-placement";
 import { toastRepointedStagingReset } from "@/lib/composer/repointed-staging-toast";
 import {
@@ -269,6 +272,7 @@ import {
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
   createEmptyNewConversationContent,
+  newChatDraftFingerprint,
   useNewConversationModalStore,
   type NewConversationModalSeed,
 } from "@/stores/epics/new-conversation-modal-store";
@@ -369,7 +373,6 @@ const NO_ANNOTATIONS: readonly never[] = [];
 const STAGED_SANDBOX_CAPTURE_UNAVAILABLE =
   "A chat waiting for a sandbox can't start with a capture. Remove the capture to send.";
 
-/** `epic.createChat@1.5`: the first message carries the annotation sidecar. */
 /**
  * The Epic remembers the workspace its new agent was created in, so the next
  * one opens there; a create with no workspace intent leaves the memory alone.
@@ -389,10 +392,26 @@ function captureNewConversationDraft(epicId: string, hostId: string | null) {
   const delivery = captureMirroredDraftDelivery(
     patch?.draftId ?? null,
     patch?.ownerHostId ?? hostId,
+    patch === undefined ? undefined : newChatDraftFingerprint(patch),
   );
   return { patch, delivery };
 }
 
+function registerModalFirstMessage(handoff: RegisterInitialChatHandoffInput) {
+  const { hostId, userId, epicId, chatId, messageId, draftDeliveries } =
+    handoff;
+  const scope =
+    hostId === null || userId === null || draftDeliveries === undefined
+      ? null
+      : { hostId, accountId: userId, epicId, chatId };
+  const tracked = trackDesktopChatDraftSend(scope, messageId, draftDeliveries);
+  const registered = tracked && registerFirstMessageHandoff(handoff);
+  if (tracked && !registered)
+    settleDesktopChatDraftSend(scope, messageId, false);
+  return { scope, registered };
+}
+
+/** `epic.createChat@1.5`: the first message carries the annotation sidecar. */
 function modalInitialMessage(
   handoff: RegisterInitialChatHandoffInput,
   attachmentsByHash: boolean,
@@ -1840,7 +1859,9 @@ export function NewConversationModalBody(props: {
         ...(delivery === null ? {} : { draftDeliveries: [delivery] }),
       };
       // A message this device did not save is not sent; the draft stays.
-      if (!registerFirstMessageHandoff(handoff)) {
+      const { scope: draftScope, registered } =
+        registerModalFirstMessage(handoff);
+      if (!registered) {
         raiseHostNotice({
           kind: "refused",
           message: "Your message couldn't be saved. Try again.",
@@ -1961,6 +1982,7 @@ export function NewConversationModalBody(props: {
           // for a host that says NOTHING - would clear it. The toast is the
           // mutation's, which reads the host's own two sentences.
           if (response.refusal !== undefined) {
+            settleDesktopChatDraftSend(draftScope, messageId, false);
             useEpicCanvasStore.getState().clearChatTitlePending(chatId);
             useInitialChatHandoffStore
               .getState()
@@ -1973,8 +1995,6 @@ export function NewConversationModalBody(props: {
             return;
           }
           if (delivery !== null && initialMessage !== null) {
-            if (response.initialTurnStarted === true)
-              recordDesktopDraftDelivery(delivery);
             const current =
               useNewConversationModalStore.getState().draftPatchesByEpicId[
                 epicId
@@ -1983,6 +2003,7 @@ export function NewConversationModalBody(props: {
               applyAccountWrite(lifetime, () => clearSubmittedState(lifetime));
           }
           if (response.initialTurnStarted === true) {
+            settleDesktopChatDraftSend(draftScope, messageId, true);
             useInitialChatHandoffStore
               .getState()
               .markInitialTurnStarted(

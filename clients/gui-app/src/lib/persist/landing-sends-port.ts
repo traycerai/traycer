@@ -2,6 +2,8 @@ import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
 import { desktopDraftDeliverySchema } from "@traycer-clients/shared/landing-send-operations";
 import type {
+  ChatDraftSendScope,
+  DesktopDraftDelivery,
   LandingDraftDeleteTarget,
   LandingDraftRetirementSnapshot,
   LandingSendSettlement,
@@ -271,15 +273,57 @@ export function importDesktopLandingDraftRetirement(
   return true;
 }
 
-export interface DesktopDraftDelivery {
-  readonly draftId: string;
-  readonly target: LandingDraftDeleteTarget;
+export type { DesktopDraftDelivery } from "@traycer-clients/shared/landing-send-operations";
+
+export function trackDesktopChatDraftSend(
+  scope: ChatDraftSendScope | null,
+  messageId: string,
+  drafts: readonly DesktopDraftDelivery[] | undefined,
+): boolean {
+  if (bridge === null || drafts === undefined || drafts.length === 0)
+    return true;
+  if (scope === null) return false;
+  const answer = callLandingRetirement({
+    kind: "track-chat-draft-send",
+    send: { ...scope, messageId, drafts: [...drafts] },
+  });
+  return answer.kind === "chat-draft-send-tracked";
+}
+
+export function settleDesktopChatDraftSend(
+  scope: ChatDraftSendScope | null,
+  messageId: string,
+  delivered: boolean,
+): void {
+  if (bridge === null || scope === null) return;
+  if (delivered) {
+    observeDesktopChatDraftSends(scope, [messageId]);
+    return;
+  }
+  heard(
+    callLandingRetirement({ kind: "refuse-chat-draft-send", scope, messageId }),
+  );
+}
+
+export function observeDesktopChatDraftSends(
+  scope: ChatDraftSendScope | null,
+  messageIds: string[],
+): void {
+  if (bridge === null || scope === null || messageIds.length === 0) return;
+  heard(
+    callLandingRetirement({
+      kind: "confirm-chat-draft-sends",
+      scope,
+      messageIds,
+    }),
+  );
 }
 
 /** Main retains and retries a confirmed delivery even while its ledger is held. */
 export function recordDesktopDraftDelivery({
   draftId,
   target,
+  fingerprint,
 }: DesktopDraftDelivery): void {
   if (bridge === null) return;
   heard(
@@ -290,6 +334,7 @@ export function recordDesktopDraftDelivery({
       deleteTarget: target,
       hostDeleted: false,
       hostDelivered: true,
+      fingerprint,
     }),
   );
 }

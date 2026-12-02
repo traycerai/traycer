@@ -5,6 +5,9 @@ import {
 } from "@/lib/persist/preference-storage";
 import {
   recordDesktopDraftDeliveries,
+  observeDesktopChatDraftSends,
+  trackDesktopChatDraftSend,
+  settleDesktopChatDraftSend,
   type DesktopDraftDelivery,
 } from "@/lib/persist/landing-sends-port";
 import { profileBindingsEqual } from "@traycer/protocol/host/provider-profile-inheritance";
@@ -639,23 +642,6 @@ export interface ChatSendRestore {
 
 function retireDeliveredComposerDrafts(restore: ChatSendRestore | null): void {
   recordDesktopDraftDeliveries(restore?.draftDeliveries);
-}
-
-function retireObservedComposerSends(
-  state: Pick<ChatSessionState, "pendingActions" | "acceptedActions">,
-  present: (messageId: string) => boolean,
-): void {
-  for (const action of [
-    ...Object.values(state.pendingActions),
-    ...Object.values(state.acceptedActions),
-  ]) {
-    if (action.action !== "send" || action.messageId === null) continue;
-    if (
-      action.restore?.draftDeliveries !== undefined &&
-      present(action.messageId)
-    )
-      retireDeliveredComposerDrafts(action.restore);
-  }
 }
 
 function retireAcceptedQueueDraft(
@@ -2183,6 +2169,7 @@ export interface ChatSessionState {
    */
   sendSeededUserMessage: (input: {
     readonly browserAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
+    readonly draftDeliveries?: readonly DesktopDraftDelivery[] | undefined;
     readonly deliveryPolicy?: ChatQueueDeliveryPolicy;
     readonly messageId: string;
     readonly clientActionId: string;
@@ -3761,6 +3748,15 @@ export function createChatSessionStoreWithNotificationDependencies(
     },
     sendTimingEnabled,
   );
+  const chatDraftScope =
+    options.userId === null
+      ? null
+      : {
+          accountId: options.userId,
+          hostId: options.hostId,
+          epicId: options.epicId,
+          chatId: options.chatId,
+        };
   const noteSendAck = (
     action: PendingChatAction | null,
     status: "accepted" | "rejected",
@@ -3768,6 +3764,8 @@ export function createChatSessionStoreWithNotificationDependencies(
     if (action?.action !== "send") return;
     const messageId = action.messageId;
     if (messageId === null) return;
+    if (status === "rejected" && action.restore?.draftDeliveries !== undefined)
+      settleDesktopChatDraftSend(chatDraftScope, messageId, false);
     sendTimings.mark(
       messageId,
       status === "accepted" ? "ack_accepted" : "ack_rejected",
@@ -3776,16 +3774,13 @@ export function createChatSessionStoreWithNotificationDependencies(
   const noteSendSnapshot = (
     messages: readonly { readonly messageId: string }[],
     queue: OpenChatQueueState,
-    state: Pick<ChatSessionState, "pendingActions" | "acceptedActions">,
   ): void => {
-    retireObservedComposerSends(
-      state,
-      (id) =>
-        messages.some((message) => message.messageId === id) ||
-        queue.items.some(
-          (item) => item.kind === "prompt" && item.messageId === id,
-        ),
-    );
+    observeDesktopChatDraftSends(chatDraftScope, [
+      ...messages.map(({ messageId }) => messageId),
+      ...queue.items.flatMap((item) =>
+        item.kind === "prompt" ? [item.messageId] : [],
+      ),
+    ]);
     if (!sendTimings.enabled) return;
     for (const message of messages)
       sendTimings.mark(message.messageId, "transcript_received");
@@ -4075,6 +4070,14 @@ export function createChatSessionStoreWithNotificationDependencies(
     const client = streamClient;
     if (client === null) return null;
     if (input.frame.kind === "send") {
+      if (
+        !trackDesktopChatDraftSend(
+          chatDraftScope,
+          input.frame.messageId,
+          input.pending.restore?.draftDeliveries,
+        )
+      )
+        return null;
       sendTimings.begin(
         input.frame.messageId,
         input.frame.clientActionId,
@@ -7499,7 +7502,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (delivery === null) return;
       const phase = delivery.state.phase;
       if (phase === "started")
-        retireObservedComposerSends(get(), (id) => id === delivery.messageId);
+        settleDesktopChatDraftSend(chatDraftScope, delivery.messageId, true);
       if (phase === "pending" || phase === "preparing") {
         watchedMessageDeliveryIds.add(delivery.messageId);
         return;
@@ -8603,11 +8606,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
-        noteSendSnapshot(
-          frame.snapshot.tail.messages,
-          frame.snapshot.queue,
-          get(),
-        );
+        noteSendSnapshot(frame.snapshot.tail.messages, frame.snapshot.queue);
         windowedLine = true;
         // NEITHER the dedup slot nor the ledger is cleared here, and both
         // decisions are deferred to below for the same reason. A snapshot is
@@ -9585,9 +9584,10 @@ export function createChatSessionStoreWithNotificationDependencies(
           return;
         }
         sendTimings.mark(frame.message.messageId, "acceptance_received");
-        retireObservedComposerSends(
-          get(),
-          (id) => id === frame.message.messageId,
+        settleDesktopChatDraftSend(
+          chatDraftScope,
+          frame.message.messageId,
+          true,
         );
         flushBlockDeltas();
         set((state) => {
@@ -9675,7 +9675,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
-        noteSendSnapshot([], frame.queue, get());
+        noteSendSnapshot([], frame.queue);
         set((state) => {
           const now = Date.now();
           const patch = reconcileQueueChange({
@@ -10711,7 +10711,6 @@ export function createChatSessionStoreWithNotificationDependencies(
             noteSendSnapshot(
               frame.snapshot.chat.messages,
               frame.snapshot.queue,
-              get(),
             );
           }
           callbacks.onSnapshot(frame);
@@ -11417,6 +11416,9 @@ export function createChatSessionStoreWithNotificationDependencies(
             restore: {
               content: input.content,
               browserAnnotations: input.browserAnnotations ?? [],
+              ...(input.draftDeliveries === undefined
+                ? {}
+                : { draftDeliveries: input.draftDeliveries }),
             },
             sender: input.sender,
             settings: input.settings,
@@ -11460,6 +11462,9 @@ export function createChatSessionStoreWithNotificationDependencies(
             restore: {
               content: input.content,
               browserAnnotations: input.browserAnnotations ?? [],
+              ...(input.draftDeliveries === undefined
+                ? {}
+                : { draftDeliveries: input.draftDeliveries }),
             },
             // DELIBERATELY null while the pending ACTION above carries it. This
             // copy outlives the ack (it is what the accepted record restores

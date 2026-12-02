@@ -126,11 +126,11 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     if (draftResetEpoch === appliedResetEpochRef.current) return;
     const editor = args.editorRef.current;
     if (editor === null || !editor.isReady()) return;
-    const draft = selectComposerDraft(
-      useComposerDraftStore.getState().drafts,
-      args.address,
-    );
-    if (draft === undefined) return;
+    const draft =
+      selectComposerDraft(
+        useComposerDraftStore.getState().drafts,
+        args.address,
+      ) ?? EMPTY_COMPOSER_DRAFT;
     editor.syncContent(draft.content, draft.selection);
     appliedResetEpochRef.current = draft.resetEpoch;
   }, [args.editorRef, args.address, args.editorReadyTick, draftResetEpoch]);

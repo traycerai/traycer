@@ -1,5 +1,5 @@
-import { afterEach, expect, it } from "vitest";
-import { readFile } from "node:fs/promises";
+import { afterEach, expect, it, vi } from "vitest";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DesktopStateTestMain } from "./desktop-state-test-bridge";
 import { launchDesktopDraftWindow } from "./desktop-draft-window";
@@ -32,11 +32,20 @@ afterEach(async () => {
   preferences = null;
 });
 
+interface Renderer {
+  readonly session: import("@/stores/chats/__tests__/chat-session-test-support").LegacyChatSessionHarness;
+  readonly chat: typeof import("@/stores/chats/__tests__/chat-session-test-support");
+  readonly port: typeof import("@/lib/persist/landing-sends-port");
+  readonly composer: typeof import("@/stores/composer/composer-draft-store");
+  readonly interview: typeof import("@/stores/composer/interview-draft-store");
+  readonly mirror: typeof import("@/lib/drafts/draft-mirror-coordinator");
+}
+
 async function openRenderer(
   main: DesktopStateTestMain,
   ledger: LandingSendsTestMain,
   windowId: string,
-) {
+): Promise<Renderer> {
   await launchDesktopDraftWindow(main, windowId, null);
   const port = await import("@/lib/persist/landing-sends-port");
   port.installDesktopLandingSends(ledger.openWindow(windowId).landingSends);
@@ -151,8 +160,7 @@ it.each(["first press", "retry after host refusal", "restored window"])(
     if (path === "retry after host refusal") {
       const firstSend = dispatch();
       const drafts = composer.useComposerDraftStore.getState();
-      drafts.clearDraft(address);
-      drafts.fenceAndDetachSubmittedDraft(address, draftId, null);
+      composer.detachComposerDraftAfterDispatch(address);
       acknowledge(firstSend.clientActionId, "rejected");
       expect(ledger.store.retiredState(draftId)).toBe("live");
       const restored = session.handle.store.getState().failedSendRestoration;
@@ -165,6 +173,7 @@ it.each(["first press", "retry after host refusal", "restored window"])(
         target.accountId,
       );
       expect(composer.readComposerDraftSnapshot(address).draftId).toBe(draftId);
+      await main.flush();
     }
     const delivered = dispatch();
     acknowledge(delivered.clientActionId, "accepted");
@@ -187,6 +196,7 @@ it.each(["first press", "retry after host refusal", "restored window"])(
     expect(ledger.view().deliveries).toMatchObject([
       { draftId, deleteTarget: target },
     ]);
+    await main.flush();
     expect(
       first.composer.readComposerDraftSnapshot(address).draftId,
     ).toBeNull();
@@ -270,3 +280,173 @@ it.each(["answer", "skip", "reconnect snapshot"])(
     ).not.toContain(row.draftId);
   },
 );
+
+it("withholds a persisted composer draft while confirmed retirement is pending on open", async () => {
+  const { main, ledger, renderer: first } = await start();
+  first.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  const { draftId } = first.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected original draft");
+  await main.flush();
+
+  ledger.fs.failNext = "write";
+  first.port.recordDesktopDraftDelivery({ draftId, target });
+  expect(ledger.store.retiredState(draftId)).toBe("unknown");
+  const second = await openRenderer(main, ledger, "w2");
+  expect(second.composer.readComposerDraftSnapshot(address).draftId).toBeNull();
+});
+
+function dispatchCaptured(first: Renderer) {
+  const dispatched = first.session.handle.store.getState().sendMessage({
+    content: MESSAGE_CONTENT,
+    sender: { type: "user", userId: target.accountId },
+    settings: PICKED_SETTINGS,
+    attachments: [],
+    deliveryPolicy: "auto",
+    restore: {
+      content: MESSAGE_CONTENT,
+      browserAnnotations: [],
+      ...first.mirror.captureComposerDraftDeliveries(address, target.hostId),
+    },
+  });
+  if (dispatched === null) throw new Error("expected a chat send");
+  return dispatched.messageId;
+}
+
+const editedContent = {
+  type: "doc",
+  content: [
+    { type: "paragraph", content: [{ type: "text", text: "only in W2" }] },
+  ],
+};
+
+it("keeps a sibling's edit which never went in the confirmed send", async () => {
+  const { main, ledger, renderer: first } = await start();
+  first.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  const { draftId } = first.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected original draft");
+  await main.flush();
+  const messageId = dispatchCaptured(first);
+  const sibling = await openRenderer(main, ledger, "w2");
+  sibling.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, editedContent, null);
+  await main.flush();
+  expect(sibling.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    draftId,
+    content: editedContent,
+  });
+
+  first.session.callbacks().onMessageDeliveryChanged({
+    ...base,
+    kind: "messageDeliveryChanged",
+    delivery: {
+      messageId,
+      revision: 1,
+      state: {
+        phase: "started",
+        turnId: "turn",
+        assistantMessageId: "assistant-message",
+      },
+      worktreeIntent: null,
+    },
+  });
+  await main.flush();
+  expect(ledger.store.retiredState(draftId)).toBe("retired");
+  const after = await openRenderer(main, ledger, "w3");
+  expect(after.composer.readComposerDraftSnapshot(address).content).toEqual(
+    editedContent,
+  );
+  expect(after.composer.readComposerDraftSnapshot(address).draftId).not.toBe(
+    draftId,
+  );
+});
+
+it.each(["readable", "unread"])(
+  "retires a chat draft from replacement-window delivery evidence with the ledger %s",
+  async (ledgerStatus) => {
+    const { main, ledger, renderer: first } = await start();
+    first.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, MESSAGE_CONTENT, null);
+    const { draftId } = first.composer.readComposerDraftSnapshot(address);
+    if (draftId === null) throw new Error("expected original draft");
+    await main.flush();
+    const messageId = dispatchCaptured(first);
+    first.composer.detachComposerDraftAfterDispatch(address);
+    await main.flush();
+    first.session.handle.dispose();
+    ledger.closeWindow("w1");
+
+    await ledger.close();
+    const path = join(main.directory, "landing-sends.json");
+    const saved = await readFile(path, "utf8");
+    if (ledgerStatus === "unread") await writeFile(path, "{");
+    const clock = new ManualSendsClock();
+    const restarted = await LandingSendsTestMain.attach(
+      main.service,
+      main.directory,
+      clock,
+    );
+    retirements = restarted;
+    const after = await openRenderer(main, restarted, "w2");
+    after.session.callbacks().onMessageDeliveryChanged({
+      ...base,
+      kind: "messageDeliveryChanged",
+      delivery: {
+        messageId,
+        revision: 1,
+        state: {
+          phase: "started",
+          turnId: "turn",
+          assistantMessageId: "assistant-message",
+        },
+        worktreeIntent: null,
+      },
+    });
+    expect(
+      after.session.handle.store.getState().messageDelivery?.messageId,
+    ).toBe(messageId);
+    if (ledgerStatus === "unread") {
+      expect(restarted.store.retiredState(draftId)).toBe("unknown");
+      after.session.handle.dispose();
+      restarted.closeWindow("w2");
+      await writeFile(path, saved);
+      clock.advance(1_000);
+    }
+    expect(restarted.store.retiredState(draftId)).toBe("retired");
+    expect(restarted.view().deliveries).toMatchObject([
+      { draftId, deleteTarget: target },
+    ]);
+  },
+);
+
+it("publishes a live row again to a renderer opened while the retirement ledger was unread", async () => {
+  const { main, ledger, renderer: first } = await start();
+  first.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  const draftId = first.composer.readComposerDraftSnapshot(address).draftId;
+  expect(draftId).not.toBeNull();
+  await main.flush();
+
+  const read = vi.spyOn(ledger.fs, "readFile").mockImplementation(() => {
+    throw new Error("retirement ledger temporarily unreadable");
+  });
+  ledger.store.load();
+  const second = await openRenderer(main, ledger, "w2");
+  expect(second.composer.readComposerDraftSnapshot(address).draftId).toBeNull();
+  read.mockRestore();
+  ledger.store.load();
+  await main.flush();
+
+  expect(second.composer.readComposerDraftSnapshot(address).draftId).toBe(
+    draftId,
+  );
+  expect(second.composer.readComposerDraftSnapshot(address).content).toEqual(
+    MESSAGE_CONTENT,
+  );
+});

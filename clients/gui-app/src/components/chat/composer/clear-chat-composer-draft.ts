@@ -4,10 +4,7 @@ import type { ComposerPickerStore } from "@/components/chat/composer/picker/comp
 import { clearHostHeldImageHashes } from "@/lib/composer/host-held-image-hashes";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { submitComposerDraft } from "@/lib/drafts/draft-mirror-coordinator";
-import {
-  readComposerDraftSnapshot,
-  useComposerDraftStore,
-} from "@/stores/composer/composer-draft-store";
+import { detachComposerDraftAfterDispatch } from "@/stores/composer/composer-draft-store";
 import { isMobileApp } from "@/lib/mobile-app";
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 
@@ -24,11 +21,7 @@ export function clearChatComposerDraft(input: {
   readonly deferHostDelete: boolean;
 }): void {
   if (input.deferHostDelete) {
-    const id = readComposerDraftSnapshot(input.draftAddress).draftId;
-    const store = useComposerDraftStore.getState();
-    store.clearDraft(input.draftAddress);
-    if (id !== null)
-      store.fenceAndDetachSubmittedDraft(input.draftAddress, id, null);
+    detachComposerDraftAfterDispatch(input.draftAddress);
   } else {
     void submitComposerDraft(input.draftAddress);
   }
@@ -38,7 +31,7 @@ export function clearChatComposerDraft(input: {
   // a hash bare on a later send, which is what this composer did before any
   // of this existed.
   clearHostHeldImageHashes(input.taskId);
-  input.editorRef.current?.clear();
+  if (!input.deferHostDelete) input.editorRef.current?.clear();
   // A rejected send leaves the text in place, and dropping the keyboard
   // there would take the user away from the message they still have to fix.
   // On a phone the keyboard covers most of the screen, so holding it open
