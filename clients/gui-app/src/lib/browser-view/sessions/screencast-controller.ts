@@ -24,6 +24,7 @@ import {
   buildScreencastPointerFrame,
   buildUnaimedPointerFrame,
   inputModifiers,
+  namesNoSurface,
   screencastHistoryKey,
   screencastKeyCode,
   isScreencastModChord,
@@ -599,8 +600,8 @@ export function createScreencastController(options: {
       readonly pointerId: number;
       readonly frame: ScreencastPointerInput;
       /**
-       * A press the page moved under before the grant, or made with nothing
-       * painted: the rest of its gesture goes on the press's own frame, so it
+       * A press the page moved under before the grant, or aimed at no
+       * painted frame: the rest of its gesture goes on the press's own frame, so it
        * lands or is refused with the press, and a page is never handed a
        * drag's moves and release without the press that began it.
        */
@@ -1350,10 +1351,12 @@ export function createScreencastController(options: {
   };
 
   /**
-   * The frame for a press or its release. With nothing painted it names no
-   * surface, for a host that judges an unaimed press (`dropsStalePress`): it
-   * takes control there and lands nothing. On an older host such a press stays
-   * here, as before. Moves and wheels never go unaimed.
+   * The frame for a press or its release. With no point on a painted frame
+   * to aim at - nothing painted, or a press in the band beside the frame - it
+   * names no surface, for a host that judges an unaimed press
+   * (`dropsStalePress`): it takes control there and lands nothing. On an
+   * older host such a press stays here, as before. Moves and wheels never go
+   * unaimed.
    */
   const pressFrame = (
     event: PointerLike,
@@ -1361,9 +1364,14 @@ export function createScreencastController(options: {
     clampToEdge: boolean,
   ): ScreencastPointerInput | null =>
     buildPointerFrame({ event, type, clampToEdge, deltaX: 0, deltaY: 0 }) ??
-    (correlationToken() === null && !dropsStalePress(false)
-      ? buildUnaimedPointerFrame(event, type)
-      : null);
+    (dropsStalePress(false) ? null : buildUnaimedPointerFrame(event, type));
+
+  /** What an unaimed press was aimed at: nothing, so it is never still aimed. */
+  const unaimedSurface = (): PressSurface => ({
+    plane: captureMode,
+    token: null,
+    run: null,
+  });
 
   /**
    * The overlay button by ref, NOT `event.currentTarget`: a touch tap is
@@ -1411,7 +1419,7 @@ export function createScreencastController(options: {
     } else if (activeArmEpoch !== null) {
       capturePointer(event);
       const down = sendPointerDown(frame, pointerPress(event));
-      const unaimed = correlationToken() === null;
+      const unaimed = namesNoSurface(frame);
       acceptedPointerDowns.set(frame.button, {
         pointerId: event.pointerId,
         frame: down,
@@ -1426,7 +1434,7 @@ export function createScreencastController(options: {
       bufferedMousePointerId = event.pointerId;
       armBuffer.storeDown({
         payload: frame,
-        surface: currentSurface(),
+        surface: namesNoSurface(frame) ? unaimedSurface() : currentSurface(),
         isPrimary: true,
       });
       pendingInput.push({ kind: "click", press: pointerPress(event) });
@@ -1585,12 +1593,16 @@ export function createScreencastController(options: {
     // in-flight scroll coherent instead of tearing between two origins.
     if (activeTouch !== null) return;
     capturePointer(event);
+    const downFrame = pressFrame(touchPointerLike(event, 1), "down", true);
     activeTouch = {
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
-      downSurface: currentSurface(),
-      downFrame: pressFrame(touchPointerLike(event, 1), "down", true),
+      downSurface:
+        downFrame !== null && namesNoSurface(downFrame)
+          ? unaimedSurface()
+          : currentSurface(),
+      downFrame,
       lastX: event.clientX,
       lastY: event.clientY,
       scrolling: false,

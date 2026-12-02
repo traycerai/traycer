@@ -456,7 +456,7 @@ describe("screencast input correlation", () => {
     ]);
   });
 
-  it("starts a new mouse click count after an unmapped down", () => {
+  it("starts a new mouse click count after a down with no frame to aim at", () => {
     const clock = vi.spyOn(performance, "now").mockReturnValue(100);
     try {
       const mounted = mountController(undefined);
@@ -471,8 +471,9 @@ describe("screencast input correlation", () => {
       clickUnarmed(overlay);
       clickUnarmed(overlay);
 
+      // The unaimed click goes naming no surface; the host refuses it whole.
       expect(pointerFrames(sent).map(({ clickCount }) => clickCount)).toEqual([
-        1, 1, 1, 1, 2, 2,
+        1, 1, 2, 2, 1, 1, 2, 2,
       ]);
     } finally {
       clock.mockRestore();

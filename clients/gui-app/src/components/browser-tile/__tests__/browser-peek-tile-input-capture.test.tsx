@@ -2029,7 +2029,7 @@ describe("BrowserPeekTile input capture", () => {
     expect(framesOfKind(stream, "pointer")).toEqual([]);
   });
 
-  it("drops both pointer frames when an armed down starts in the letterbox", () => {
+  it("sends an armed down that starts in the letterbox naming no surface, and its release with it", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -2070,10 +2070,12 @@ describe("BrowserPeekTile input capture", () => {
       }),
     );
 
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
+    expect(framesOfKind(stream, "pointer").map(pointerAim)).toEqual(
+      UNAIMED_CLICK,
+    );
   });
 
-  it("drops an armed down outside the image and clamps a captured move/up to the edge", async () => {
+  it("sends an armed down outside the image naming no surface, and clamps a captured move/up to the edge", async () => {
     const frames = installAnimationFrameQueue();
     renderPeekTile(
       <BrowserPeekTile
@@ -2101,7 +2103,19 @@ describe("BrowserPeekTile input capture", () => {
         detail: 0,
       }),
     );
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
+    fireEvent.pointerUp(
+      button,
+      pointerEventInit({
+        clientX: -20,
+        clientY: 300,
+        button: 0,
+        buttons: 0,
+        detail: 0,
+      }),
+    );
+    expect(framesOfKind(stream, "pointer").map(pointerAim)).toEqual(
+      UNAIMED_CLICK,
+    );
 
     fireEvent.pointerDown(
       button,
@@ -2136,24 +2150,24 @@ describe("BrowserPeekTile input capture", () => {
       }),
     );
 
-    expect(framesOfKind(stream, "pointer")).toEqual([
+    expect(framesOfKind(stream, "pointer").slice(2)).toEqual([
       expect.objectContaining({
         type: "down",
         normalizedX: 0.5,
         normalizedY: 0.5,
-        seq: 0,
+        seq: 2,
       }),
       expect.objectContaining({
         type: "move",
         normalizedX: 0,
         normalizedY: 0.5,
-        seq: 1,
+        seq: 3,
       }),
       expect.objectContaining({
         type: "up",
         normalizedX: 0,
         normalizedY: 0.5,
-        seq: 2,
+        seq: 4,
       }),
     ]);
   });

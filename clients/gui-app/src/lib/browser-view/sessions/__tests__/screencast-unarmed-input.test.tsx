@@ -454,3 +454,85 @@ describe("a press with nothing painted", () => {
     expect(aimedAt(mounted.sent)).toEqual(judges ? UNAIMED_CLICK : []);
   });
 });
+
+/**
+ * A press beside a painted frame, in the band the frame does not fill, has no
+ * point on the page to aim at either: it goes as a press with nothing painted
+ * does, naming no surface.
+ */
+describe("a press in the letterbox beside a painted frame", () => {
+  const BAND = { clientX: 200, clientY: 50 } as const;
+
+  /** Frame 7 painted at 800x300 in the 800x600 tile: bands above and below. */
+  function letterboxedTile(): MountedController {
+    const mounted = unarmedTile();
+    mounted.controller.setFrameSize({ width: FRAME_SIZE.width, height: 300 });
+    return mounted;
+  }
+
+  it.each([
+    ["queued for the grant", false],
+    ["on an armed tile", true],
+  ])(
+    "sends a click there %s naming no surface, and drops the text after it",
+    (_when, armed) => {
+      const mounted = letterboxedTile();
+      if (armed) mounted.controller.noteArmed(1);
+
+      firePointerPress(mounted.overlay, BAND);
+      if (!armed) mounted.controller.noteArmed(1);
+      typeText(mounted, "typed after the lost press");
+
+      expect(aimedAt(mounted.sent)).toEqual(UNAIMED_CLICK);
+      expect(inputKinds(mounted.sent)).not.toContain("insertText");
+    },
+  );
+
+  it.each([
+    ["queued for the grant", false],
+    ["on an armed tile", true],
+  ])(
+    "keeps a click there %s here on a host older than @2.2",
+    (_when, armed) => {
+      const mounted = letterboxedTile();
+      mounted.setHostJudgesStalePress(false);
+      if (armed) mounted.controller.noteArmed(1);
+
+      firePointerPress(mounted.overlay, BAND);
+      if (!armed) mounted.controller.noteArmed(1);
+
+      expect(pointerFrames(mounted.sent)).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["queued for the grant", false],
+    ["on an armed tile", true],
+  ])(
+    "sends a tap on a painted frame of unknown size %s naming no surface, and drops the text after it",
+    (_when, armed) => {
+      const mounted = unarmedTile();
+      mounted.controller.setFrameSize(null);
+      if (armed) mounted.controller.noteArmed(1);
+
+      fireTap(mounted.overlay, POINT);
+      if (!armed) mounted.controller.noteArmed(1);
+      typeText(mounted, "typed after the lost press");
+
+      expect(aimedAt(mounted.sent)).toEqual(UNAIMED_CLICK);
+      expect(inputKinds(mounted.sent)).not.toContain("insertText");
+    },
+  );
+
+  it("sends a click on the frame itself aimed at it", () => {
+    const mounted = letterboxedTile();
+    mounted.controller.noteArmed(1);
+
+    firePointerPress(mounted.overlay, POINT);
+
+    expect(aimedAt(mounted.sent)).toEqual([
+      ["down", 7, null],
+      ["up", 7, null],
+    ]);
+  });
+});

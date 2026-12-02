@@ -205,7 +205,7 @@ export function buildScreencastPointerFrame(
 }
 
 /**
- * A press, or its release, made with nothing painted to aim it at. It names
+ * A press, or its release, with no point on a painted frame to aim at. It names
  * neither plane's token, so a host serving `browser.screencast@2.2` maps none
  * of it, coordinates included, and refuses it; it takes control all the same.
  * Its point is the tile's corner, a point the host accepts and never reads.
@@ -218,6 +218,11 @@ export function buildUnaimedPointerFrame(
     { event, type, clickCount: 0, deltaX: 0, deltaY: 0 },
     { castSequence: null, viewportEpoch: null, normalizedX: 0, normalizedY: 0 },
   );
+}
+
+/** Whether a pointer frame names neither plane's surface, as an unaimed press does. */
+export function namesNoSurface(frame: ScreencastPointerInput): boolean {
+  return frame.castSequence === null && frame.viewportEpoch === null;
 }
 
 function pointerFrame(
