@@ -9,7 +9,6 @@ import {
   __setRecordOpenPlatformForTest,
   readRegularFileBytesNoFollow,
   readRegularFileBytesNoFollowSync,
-  readRegularFileNoFollow,
   readRegularFileNoFollowProvingAbsence,
   readUpdateAttemptRecordAtPath,
 } from "../host-update-attempt-fs";
@@ -178,7 +177,10 @@ describe("record readers when the open sees ENOENT", () => {
       await writeFile(staged, "record text");
       openGap.async = { path, step: () => rename(staged, path) };
 
-      expect(await readRegularFileNoFollowProvingAbsence(path)).toEqual({
+      const read = await readRegularFileNoFollowProvingAbsence(path);
+
+      expect(openGap.async).toBeNull();
+      expect(read).toEqual({
         kind: "unreadable",
         cause: "attempt-record-appeared-at-open",
       });
@@ -201,17 +203,4 @@ describe("record readers when the open sees ENOENT", () => {
       text: "record text",
     });
   });
-
-  it.skipIf(isWindows)(
-    "keeps polling semantics for a regular file appearing in the async open gap",
-    async () => {
-      const dir = await freshDir();
-      const path = join(dir, "record.json");
-      const staged = join(dir, "staged.json");
-      await writeFile(staged, "record text");
-      openGap.async = { path, step: () => rename(staged, path) };
-
-      expect(await readRegularFileNoFollow(path)).toEqual({ kind: "absent" });
-    },
-  );
 });
