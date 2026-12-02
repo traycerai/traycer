@@ -1882,6 +1882,18 @@ function installSignedOutCodexAccounts(): void {
   ];
 }
 
+function signedInTerminalCodex(): ProviderCliState {
+  return providerState({
+    providerId: "codex",
+    authStatus: "authenticated",
+    profiles: [
+      signInProfile("ambient", "ambient", "authenticated"),
+      signInProfile("profile-work", "managed", "authenticated"),
+      signInProfile("profile-home", "managed", "authenticated"),
+    ],
+  });
+}
+
 /** Picks a Codex account through the composer's model picker. */
 async function pickCodexAccount(name: string): Promise<void> {
   fireEvent.click(screen.getByRole("button", { name: /^queued-model/ }));
@@ -1931,15 +1943,30 @@ async function openHydratedChat(chat: HydratedChat) {
   return rendered;
 }
 
-/** The local drafts as a restarted app reads them back from storage. */
-async function reloadLocalDrafts(): Promise<void> {
-  const name = useComposerDraftStore.persist.getOptions().name;
-  if (name === undefined) throw new Error("the draft store has no name");
-  const saved = window.localStorage.getItem(name);
-  if (saved === null) throw new Error("no local drafts were saved");
-  useComposerDraftStore.setState({ drafts: {} });
-  window.localStorage.setItem(name, saved);
-  await useComposerDraftStore.persist.rehydrate();
+/** Replaces every local draft with the suite's typed one, and nothing else. */
+function seedTypedDraft(): void {
+  useComposerDraftStore.setState({
+    drafts: {
+      [chatDraftKey(CHAT_ADDRESS)]: {
+        content: PENDING_DRAFT_CONTENT,
+        selection: null,
+        browserAnnotations: [],
+        resetEpoch: 0,
+        revision: 0,
+        draftId: null,
+        hostRevision: 0,
+        lastTouchedAt: 0,
+        generation: 0,
+        syncedGeneration: 0,
+        ownerHostId: null,
+        origin: null,
+        publication: null,
+        supersedes: null,
+        chatTitle: null,
+        epicTitle: null,
+      },
+    },
+  });
 }
 
 /** Presses Send and returns the settings on the outgoing frame. */
@@ -2259,28 +2286,7 @@ describe("<ChatTile />", () => {
       },
       contextMetadata: { userId: "owner-1", username: "Owner" },
     });
-    useComposerDraftStore.setState({
-      drafts: {
-        [chatDraftKey(CHAT_ADDRESS)]: {
-          content: PENDING_DRAFT_CONTENT,
-          selection: null,
-          browserAnnotations: [],
-          resetEpoch: 0,
-          revision: 0,
-          draftId: null,
-          hostRevision: 0,
-          lastTouchedAt: 0,
-          generation: 0,
-          syncedGeneration: 0,
-          ownerHostId: null,
-          origin: null,
-          publication: null,
-          supersedes: null,
-          chatTitle: null,
-          epicTitle: null,
-        },
-      },
-    });
+    seedTypedDraft();
     useComposerRunSettingsStore.getState().resetForTests();
     useComposerHarnessMemoryStore.getState().resetForTests();
     loadingSurfaceTestState.unresolvedWorkspaceRenderCount = 0;
@@ -2893,85 +2899,32 @@ describe("<ChatTile />", () => {
     },
   );
 
-  it.each([
-    {
-      account: "the default account",
-      picksTerminal: false,
-      sentProfileId: "profile-work",
-    },
-    {
-      account: "an explicit Terminal login",
-      picksTerminal: true,
-      sentProfileId: null,
-    },
-  ])(
-    "a reopened blank chat keeps $account after a model and effort edit",
-    async ({ picksTerminal, sentProfileId }) => {
-      installSignedOutCodexAccounts();
-      harnessCatalogTestState.harnesses = harnessCatalogTestState.harnesses.map(
-        (row) =>
-          row.id === "codex"
-            ? {
-                ...row,
-                models: [...row.models, modelCatalogRow("codex", "next-model")],
-              }
-            : row,
-      );
-      const first = await openHydratedChat(BLANK_CHAT);
-      if (picksTerminal) await pickCodexAccount("Terminal account");
-      const composer = getFocusedComposerControls();
-      if (composer === null) {
-        throw new Error("expected focused composer controls");
-      }
-      act(() => {
-        composer.controls.selectModel("codex", "next-model");
-        composer.controls.setReasoning("high");
-      });
-      await waitFor(() => {
-        expect(workspaceRpcTestState.writtenRunSettings.at(-1)).toMatchObject({
-          model: "next-model",
-          reasoningEffort: "high",
-        });
-      });
-      await waitFor(() => expect(__chainCountForTests()).toBe(0));
-      const saved = workspaceRpcTestState.writtenRunSettings.at(-1);
-      if (saved === undefined) throw new Error("expected a settings write");
-      first.unmount();
-      await reloadLocalDrafts();
-
-      // The next hydration carries what the host was told.
-      await openHydratedChat({ ...BLANK_CHAT, settings: saved });
-
-      expect(await sendDraft()).toMatchObject({
-        model: "next-model",
-        reasoningEffort: "high",
-        profileId: sentProfileId,
-      });
-    },
-  );
-
-  it("a palette provider switch after an account pick sends the new provider's default account", async () => {
+  it("an unedited blank chat returns to Terminal when it signs in, saving nothing", async () => {
     installSignedOutCodexAccounts();
-    composerProvidersTestState.providers = [
-      signedOutTerminalProvider("codex", ["profile-work", "profile-home"]),
-      signedOutTerminalProvider("claude-code", ["claude-work", "claude-home"]),
-    ];
+    // A model the catalog lists: a healed one is only shown, never saved.
+    useComposerRunSettingsStore
+      .getState()
+      .setEpicRunSettings(EPIC_ID, HOST_ID, QUEUED_SETTINGS, 1);
     await openHydratedChat(BLANK_CHAT);
-    await pickCodexAccount("profile-home");
-    const composer = getFocusedComposerControls();
-    if (composer === null)
-      throw new Error("expected focused composer controls");
+    await waitFor(() =>
+      expect(getFocusedComposerControls()?.catalogSelection.profileId).toBe(
+        "profile-work",
+      ),
+    );
 
-    act(() => composer.controls.switchHarness("claude"));
+    act(() => composerProvidersTestState.publish([signedInTerminalCodex()]));
 
-    expect(await sendDraft()).toMatchObject({
-      harnessId: "claude",
-      model: "claude-live",
-      profileId: "claude-work",
-    });
+    await waitFor(() =>
+      expect(
+        getFocusedComposerControls()?.catalogSelection.profileId,
+      ).toBeNull(),
+    );
+    await waitFor(() => expect(__chainCountForTests()).toBe(0));
+    expect(workspaceRpcTestState.writtenRunSettings).toEqual([]);
+    expect((await sendDraft()).profileId).toBeNull();
   });
 
-  it("a blank chat seeded from a named account saves and pre-starts on the picked one, leaving last-run alone", async () => {
+  it("the first edit of a blank chat saves the shown account, which outlasts cleared drafts and a Terminal sign-in", async () => {
     installSignedOutCodexAccounts();
     recordNegotiatedHostMethods(HOST_ID, [
       "chat.prestartRuntime",
@@ -2988,24 +2941,25 @@ describe("<ChatTile />", () => {
     useComposerHarnessMemoryStore
       .getState()
       .recordExplicitProfilePick("codex", "profile-home");
-    await openHydratedChat(BLANK_CHAT);
+    const first = await openHydratedChat(BLANK_CHAT);
     await waitFor(() =>
       expect(getFocusedComposerControls()?.catalogSelection.profileId).toBe(
         "profile-home",
       ),
     );
+    await waitFor(() => expect(__chainCountForTests()).toBe(0));
+    expect(workspaceRpcTestState.writtenRunSettings).toEqual([]);
     const composer = getFocusedComposerControls();
-    if (composer === null)
+    if (composer === null) {
       throw new Error("expected focused composer controls");
+    }
 
     // The suite's seeded draft holds text, so an edit pre-starts the runtime.
     act(() => composer.controls.setReasoning("medium"));
 
     const edited = { reasoningEffort: "medium", profileId: "profile-home" };
     await waitFor(() => {
-      expect(workspaceRpcTestState.writtenRunSettings.at(-1)).toMatchObject(
-        edited,
-      );
+      expect(workspaceRpcTestState.writtenRunSettings[0]).toMatchObject(edited);
       expect(workspaceRpcTestState.prestartSettings.at(-1)).toMatchObject(
         edited,
       );
@@ -3017,53 +2971,58 @@ describe("<ChatTile />", () => {
     expect(recorded.getEpicRunSettings(EPIC_ID, HOST_ID)?.profileId).toBe(
       "profile-work",
     );
+    await waitFor(() => expect(__chainCountForTests()).toBe(0));
+    const saved = workspaceRpcTestState.writtenRunSettings.at(-1);
+    if (saved === undefined) throw new Error("expected a settings write");
+    first.unmount();
+    seedTypedDraft();
+
+    await openHydratedChat({ ...BLANK_CHAT, settings: saved });
+    act(() => composerProvidersTestState.publish([signedInTerminalCodex()]));
+
+    expect(await sendDraft()).toMatchObject(edited);
   });
 
-  it("a blank chat saved on the default account is saved back to Terminal once Terminal signs in", async () => {
+  it("a blank chat keeps an explicit Terminal login through an edit and cleared drafts", async () => {
     installSignedOutCodexAccounts();
-    // A model the catalog lists: a healed one is only shown, never saved.
-    useComposerRunSettingsStore
-      .getState()
-      .setEpicRunSettings(EPIC_ID, HOST_ID, QUEUED_SETTINGS, 1);
+    harnessCatalogTestState.harnesses = harnessCatalogTestState.harnesses.map(
+      (row) =>
+        row.id === "codex"
+          ? {
+              ...row,
+              models: [...row.models, modelCatalogRow("codex", "next-model")],
+            }
+          : row,
+    );
     const first = await openHydratedChat(BLANK_CHAT);
-    await waitFor(() =>
-      expect(workspaceRpcTestState.writtenRunSettings.at(-1)?.profileId).toBe(
-        "profile-work",
-      ),
-    );
-    await waitFor(() => expect(__chainCountForTests()).toBe(0));
-    const saved = workspaceRpcTestState.writtenRunSettings[0];
-    first.unmount();
-    await reloadLocalDrafts();
-    // The host echoes the first write, account included.
-    await openHydratedChat({ ...BLANK_CHAT, settings: saved });
-    await waitFor(() =>
-      expect(getFocusedComposerControls()?.catalogSelection.profileId).toBe(
-        "profile-work",
-      ),
-    );
-
+    await pickCodexAccount("Terminal account");
+    const composer = getFocusedComposerControls();
+    if (composer === null) {
+      throw new Error("expected focused composer controls");
+    }
     act(() => {
-      composerProvidersTestState.publish([
-        providerState({
-          providerId: "codex",
-          authStatus: "authenticated",
-          profiles: [
-            signInProfile("ambient", "ambient", "authenticated"),
-            signInProfile("profile-work", "managed", "authenticated"),
-          ],
-        }),
-      ]);
+      composer.controls.selectModel("codex", "next-model");
+      composer.controls.setReasoning("high");
     });
+    const edited = {
+      model: "next-model",
+      reasoningEffort: "high",
+      profileId: null,
+    };
+    await waitFor(() => {
+      expect(workspaceRpcTestState.writtenRunSettings.at(-1)).toMatchObject(
+        edited,
+      );
+    });
+    await waitFor(() => expect(__chainCountForTests()).toBe(0));
+    const saved = workspaceRpcTestState.writtenRunSettings.at(-1);
+    if (saved === undefined) throw new Error("expected a settings write");
+    first.unmount();
+    seedTypedDraft();
 
-    await waitFor(() =>
-      expect(
-        workspaceRpcTestState.writtenRunSettings.at(-1)?.profileId,
-      ).toBeNull(),
-    );
-    expect(chatHarness.sent.filter((frame) => frame.kind === "send")).toEqual(
-      [],
-    );
+    await openHydratedChat({ ...BLANK_CHAT, settings: saved });
+
+    expect(await sendDraft()).toMatchObject(edited);
   });
 
   it("renders host chat content and sends through chat.subscribe", async () => {

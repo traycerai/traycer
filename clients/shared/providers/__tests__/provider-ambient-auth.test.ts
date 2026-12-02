@@ -91,7 +91,7 @@ describe("defaultProfileForSignedOutTerminal", () => {
             ambient: "unauthenticated",
             managed: [signedIn("profile-work")],
           }),
-          [],
+          null,
         ),
       ).toBe("profile-work");
     },
@@ -101,17 +101,17 @@ describe("defaultProfileForSignedOutTerminal", () => {
     expect(
       defaultProfileForSignedOutTerminal(
         signedOutTerminal([DISABLED, SIGNED_OUT, ...TWO_SIGNED_IN]),
-        [],
+        null,
       ),
     ).toBe("profile-work");
   });
 
-  it("names the first preference over a later one and over an earlier eligible row", () => {
+  it("names the remembered profile over an earlier eligible row", () => {
     expect(
-      defaultProfileForSignedOutTerminal(signedOutTerminal(TWO_SIGNED_IN), [
+      defaultProfileForSignedOutTerminal(
+        signedOutTerminal(TWO_SIGNED_IN),
         "profile-home",
-        "profile-work",
-      ]),
+      ),
     ).toBe("profile-home");
   });
 
@@ -122,7 +122,7 @@ describe("defaultProfileForSignedOutTerminal", () => {
           signedIn("profile-work"),
           { ...signedIn("profile-home"), aliases: ["home-elsewhere"] },
         ]),
-        ["home-elsewhere"],
+        "home-elsewhere",
       ),
     ).toBe("profile-home");
   });
@@ -138,37 +138,9 @@ describe("defaultProfileForSignedOutTerminal", () => {
       expect(
         defaultProfileForSignedOutTerminal(
           signedOutTerminal([DISABLED, SIGNED_OUT, ...TWO_SIGNED_IN]),
-          [remembered],
+          remembered,
         ),
       ).toBe("profile-work");
-    },
-  );
-
-  it.each([
-    {
-      first: "unavailable",
-      preferences: ["profile-gone", "profile-home"],
-      named: "profile-home",
-    },
-    {
-      first: "absent",
-      preferences: [null, "profile-home"],
-      named: "profile-home",
-    },
-    {
-      first: "unavailable, like the second,",
-      preferences: ["profile-gone", DISABLED.profileId],
-      named: "profile-work",
-    },
-  ])(
-    "names $named when the first preference is $first",
-    ({ preferences, named }) => {
-      expect(
-        defaultProfileForSignedOutTerminal(
-          signedOutTerminal([DISABLED, ...TWO_SIGNED_IN]),
-          preferences,
-        ),
-      ).toBe(named);
     },
   );
 
@@ -182,7 +154,7 @@ describe("defaultProfileForSignedOutTerminal", () => {
             ambient,
             managed: TWO_SIGNED_IN,
           }),
-          ["profile-home"],
+          "profile-home",
         ),
       ).toBeNull();
     },
@@ -192,7 +164,7 @@ describe("defaultProfileForSignedOutTerminal", () => {
     expect(
       defaultProfileForSignedOutTerminal(
         signedOutTerminal([DISABLED, SIGNED_OUT]),
-        [DISABLED.profileId],
+        DISABLED.profileId,
       ),
     ).toBeNull();
   });

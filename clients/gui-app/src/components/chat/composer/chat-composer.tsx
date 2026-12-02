@@ -4,7 +4,6 @@ import { useChatPrestartRuntime } from "@/hooks/chats/use-chat-prestart-runtime"
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   settingsFromDerived,
-  showsDefaultAccount,
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
@@ -14,7 +13,6 @@ import {
   use,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -22,7 +20,6 @@ import {
 } from "react";
 import { useSignedOutTerminalDefaultAccount } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useStore } from "zustand";
-import { useShallow } from "zustand/react/shallow";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -227,7 +224,7 @@ interface ChatComposerProps {
   readonly viewTabId: string | null;
   readonly settingsSeed: ChatRunSettings | null;
   readonly fallbackSettingsSeed: ChatRunSettings | null;
-  readonly accountFollowsDefault?: boolean;
+  readonly defaultsSignedOutAccount?: boolean;
   /**
    * This chat's provider-fallback surfaces (the grace card and the switch-back
    * offer). Unrelated to `fallbackSettingsSeed` above, which is "the settings to
@@ -257,11 +254,6 @@ interface ChatComposerProps {
         displayedProfileId: string | null,
       ) => void)
     | null;
-  readonly onAutomaticAccountSettingsChange?: (
-    settings: ChatRunSettings,
-    baseProfileId: string | null,
-    showsAutomaticProfile: boolean,
-  ) => void;
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
   /**
    * Whether the running turn's harness supports same-turn steering, projected
@@ -478,9 +470,8 @@ type ChatComposerToolbarInput = Pick<
   ChatComposerProps,
   | "settingsSeed"
   | "fallbackSettingsSeed"
-  | "accountFollowsDefault"
+  | "defaultsSignedOutAccount"
   | "onSettingsChange"
-  | "onAutomaticAccountSettingsChange"
   | "autoPermissionModeProtocolSupported"
   | "ultracodeProtocolSupported"
 > & {
@@ -522,53 +513,14 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
         input.ultracodeProtocolSupported && settingsWriteSupported,
       stagedSurfaceKey: null,
       sendsToRestingSandbox: input.resting,
-      defaultsSignedOutAccount: input.accountFollowsDefault !== undefined,
+      defaultsSignedOutAccount: input.defaultsSignedOutAccount,
     },
   );
-  const accountFollowsDefault = input.accountFollowsDefault;
-  useLayoutEffect(() => {
-    if (accountFollowsDefault === undefined) return;
-    toolbarStore.getState().setAccountChosen(!accountFollowsDefault);
-  }, [accountFollowsDefault, toolbarStore]);
-  const terminalAuthKnown = useSignedOutTerminalDefaultAccount(
+  useSignedOutTerminalDefaultAccount(
     toolbarStore,
-    input.focused && accountFollowsDefault !== undefined,
+    input.focused && input.defaultsSignedOutAccount === true,
     input.hostClient,
   );
-  const automaticSelection = useStore(
-    toolbarStore,
-    useShallow((state) => {
-      if (
-        !terminalAuthKnown ||
-        !state.selectionCatalogConfirmed ||
-        state.accountChosen
-      )
-        return null;
-      return {
-        harnessId: state.selection.harnessId,
-        profileId: state.selection.profileId,
-        showsAutomaticProfile: showsDefaultAccount(state),
-      };
-    }),
-  );
-  const onAutomaticAccountSettingsChange =
-    input.onAutomaticAccountSettingsChange;
-  useEffect(() => {
-    if (automaticSelection === null) return;
-    const state = toolbarStore.getState();
-    if (
-      state.accountChosen ||
-      !state.selectionCatalogConfirmed ||
-      state.selection.harnessId !== automaticSelection.harnessId ||
-      state.selection.profileId !== automaticSelection.profileId
-    )
-      return;
-    onAutomaticAccountSettingsChange?.(
-      settingsFromDerived(state),
-      state.values.selection.profileId,
-      automaticSelection.showsAutomaticProfile,
-    );
-  }, [automaticSelection, onAutomaticAccountSettingsChange, toolbarStore]);
   return { seedSource, toolbarStore };
 }
 
@@ -790,9 +742,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const { seedSource, toolbarStore } = useChatComposerToolbar({
     settingsSeed,
     fallbackSettingsSeed,
-    accountFollowsDefault: props.accountFollowsDefault,
+    defaultsSignedOutAccount: props.defaultsSignedOutAccount,
     onSettingsChange,
-    onAutomaticAccountSettingsChange: props.onAutomaticAccountSettingsChange,
     autoPermissionModeProtocolSupported,
     ultracodeProtocolSupported,
     hostClient,

@@ -189,10 +189,7 @@ import {
   holdComposerContentImageRoots,
   releaseComposerContentImageRoots,
 } from "@/lib/composer/composer-content-image-roots";
-import {
-  selectComposerDraft,
-  useComposerDraftStore,
-} from "@/stores/composer/composer-draft-store";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
 import {
@@ -4793,128 +4790,39 @@ function useChatTileSessionViewModel(
     ],
   );
 
-  const draftAddress = useMemo(
-    () => ({ epicId: currentEpicId, chatId: node.id }),
-    [currentEpicId, node.id],
-  );
-  const savedAccount = useComposerDraftStore(
-    (state) =>
-      selectComposerDraft(state.drafts, draftAddress)?.unstartedAccount,
-  );
-  const hasTranscript =
-    state.snapshotLoaded &&
-    (state.transcriptWindow.rowCount > 0 || state.messages.length > 0);
-  const canDefaultAccount =
+  const [editedChatId, setEditedChatId] = useState<string | null>(null);
+  const defaultsSignedOutAccount =
     !isCopy &&
     state.snapshotLoaded &&
     state.chat !== null &&
-    !hasTranscript &&
+    chatSettingsSeed === null &&
+    editedChatId !== node.id &&
+    state.transcriptWindow.rowCount === 0 &&
+    state.messages.length === 0 &&
     pendingUserMessages.length === 0 &&
-    projectedQueue.items.length === 0 &&
-    (savedAccount !== undefined || chatSettingsSeed === null);
-  const accountFollowsDefault = canDefaultAccount
-    ? (savedAccount?.followsDefault ?? true)
-    : undefined;
-  useEffect(() => {
-    if (isCopy || !hasTranscript || savedAccount === undefined) return;
-    useComposerDraftStore
-      .getState()
-      .setUnstartedAccount(draftAddress, undefined);
-  }, [draftAddress, hasTranscript, isCopy, savedAccount]);
-  const lastAccountWrite = useRef<{
-    readonly chatId: string;
-    readonly harnessId: string;
-    readonly profileId: string | null;
-  } | null>(null);
-  const onAutomaticAccountSettingsChange = useCallback(
-    (
-      settings: ChatRunSettings,
-      baseProfileId: string | null,
-      showsAutomaticProfile: boolean,
-    ) => {
-      if (
-        !canDefaultAccount ||
-        (!showsAutomaticProfile && savedAccount === undefined)
-      )
-        return;
-      const previous = lastAccountWrite.current;
-      const matchesPending =
-        previous?.chatId === node.id &&
-        previous.harnessId === settings.harnessId &&
-        previous.profileId === settings.profileId;
-      if (
-        (previous?.chatId !== node.id || matchesPending) &&
-        chatSettingsSeed?.harnessId === settings.harnessId &&
-        chatSettingsSeed.profileId === settings.profileId
-      ) {
-        lastAccountWrite.current = null;
-        return;
-      }
-      if (matchesPending) return;
-      lastAccountWrite.current = {
-        chatId: node.id,
-        harnessId: settings.harnessId,
-        profileId: settings.profileId,
-      };
-      useComposerDraftStore.getState().setUnstartedAccount(draftAddress, {
-        harnessId: settings.harnessId,
-        baseProfileId,
-        followsDefault: true,
-      });
-      persistChatRunSettings(settings);
-    },
-    [
-      canDefaultAccount,
-      chatSettingsSeed,
-      draftAddress,
-      node.id,
-      persistChatRunSettings,
-      savedAccount,
-    ],
-  );
+    projectedQueue.items.length === 0;
   const onComposerSettingsChange = useCallback(
     (
       settings: ChatRunSettings,
-      accountChosen: boolean,
+      _accountChosen: boolean,
       displayedProfileId: string | null,
     ) => {
-      if (canDefaultAccount) {
-        lastAccountWrite.current = {
-          chatId: node.id,
-          harnessId: settings.harnessId,
-          profileId: displayedProfileId,
-        };
-        useComposerDraftStore.getState().setUnstartedAccount(draftAddress, {
-          harnessId: settings.harnessId,
-          baseProfileId: settings.profileId,
-          followsDefault: !accountChosen,
-        });
-      }
+      // End the draft default even before the host echoes the explicit edit.
+      if (defaultsSignedOutAccount) setEditedChatId(node.id);
       const effectiveSettings =
         settings.profileId === displayedProfileId
           ? settings
           : { ...settings, profileId: displayedProfileId };
       handleComposerSettingsChange(effectiveSettings, settings);
     },
-    [canDefaultAccount, draftAddress, handleComposerSettingsChange, node.id],
+    [defaultsSignedOutAccount, handleComposerSettingsChange, node.id],
   );
-  const sessionSettings = state.currentComposerSettings ?? chatSettingsSeed;
-  const sessionSettingsSeed = useMemo(() => {
-    if (
-      accountFollowsDefault !== true ||
-      savedAccount === undefined ||
-      sessionSettings?.harnessId !== savedAccount.harnessId ||
-      sessionSettings.profileId === savedAccount.baseProfileId
-    )
-      return sessionSettings;
-    return { ...sessionSettings, profileId: savedAccount.baseProfileId };
-  }, [accountFollowsDefault, savedAccount, sessionSettings]);
 
   const lowerComposer = useMemo(
     () => ({
-      sessionSettingsSeed,
+      sessionSettingsSeed: state.currentComposerSettings ?? chatSettingsSeed,
       fallbackSettingsSeed: composerFallbackSettingsSeed,
-      accountFollowsDefault,
+      defaultsSignedOutAccount,
       nodeId: node.id,
       isActive,
       mentionRoots: composerMentionRoots,
@@ -4925,7 +4833,6 @@ function useChatTileSessionViewModel(
       onSideChat: startSideChatFromComposer,
       onClone: cloneChat,
       onSettingsChange: onComposerSettingsChange,
-      onAutomaticAccountSettingsChange,
       workspaceControls,
       workspaceAvailability,
       onContinueOnTeamHosts: continueOnTeamHosts,
@@ -4935,9 +4842,10 @@ function useChatTileSessionViewModel(
       ),
     }),
     [
-      sessionSettingsSeed,
+      state.currentComposerSettings,
+      chatSettingsSeed,
       composerFallbackSettingsSeed,
-      accountFollowsDefault,
+      defaultsSignedOutAccount,
       node.id,
       isActive,
       composerMentionRoots,
@@ -4948,7 +4856,6 @@ function useChatTileSessionViewModel(
       startSideChatFromComposer,
       cloneChat,
       onComposerSettingsChange,
-      onAutomaticAccountSettingsChange,
       workspaceControls,
       workspaceAvailability,
       continueOnTeamHosts,

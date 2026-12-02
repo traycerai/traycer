@@ -40,12 +40,6 @@ export interface DraftSelection {
   readonly to: number;
 }
 
-interface UnstartedChatAccount {
-  readonly harnessId: string;
-  readonly baseProfileId: string | null;
-  readonly followsDefault: boolean;
-}
-
 export interface DraftState {
   readonly content: JsonContent;
   readonly selection: DraftSelection | null;
@@ -105,8 +99,6 @@ export interface DraftState {
    */
   readonly chatTitle: string | null;
   readonly epicTitle: string | null;
-  /** Local base and intent behind a new chat's already saved effective account. */
-  readonly unstartedAccount?: UnstartedChatAccount;
 }
 
 export interface PendingSubmittedDraftDelete {
@@ -190,10 +182,6 @@ interface ComposerDraftStore {
    * routes the clear to the host mirror.
    */
   readonly clearDraft: (address: ChatDraftAddress) => void;
-  readonly setUnstartedAccount: (
-    address: ChatDraftAddress,
-    account: UnstartedChatAccount | undefined,
-  ) => void;
   /**
    * The fork rule for a chat draft another host owns (its row here is a
    * replica): re-mint the draft id and drop ownership while KEEPING the
@@ -476,25 +464,6 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         );
         scheduleLandingImageReconcile();
       },
-      setUnstartedAccount: (address, account) => {
-        const key = writableChatDraftKey(address);
-        if (key === null) return;
-        const drafts = get().drafts;
-        const current = ensureDraft(drafts, key);
-        const previous = current.unstartedAccount;
-        if (
-          previous?.harnessId === account?.harnessId &&
-          previous?.baseProfileId === account?.baseProfileId &&
-          previous?.followsDefault === account?.followsDefault
-        )
-          return;
-        set({
-          drafts: {
-            ...drafts,
-            [key]: { ...current, unstartedAccount: account },
-          },
-        });
-      },
       detachDraftIdentity: (address) => {
         const key = writableChatDraftKey(address);
         if (key === null) return;
@@ -761,21 +730,9 @@ function parsePersistedComposerDrafts(
       publication: null,
       chatTitle: normalizedTitle(value.chatTitle),
       epicTitle: normalizedTitle(value.epicTitle),
-      ...(isUnstartedChatAccount(value.unstartedAccount)
-        ? { unstartedAccount: value.unstartedAccount }
-        : {}),
     };
   }
   return drafts;
-}
-
-function isUnstartedChatAccount(value: unknown): value is UnstartedChatAccount {
-  return (
-    isRecord(value) &&
-    typeof value.harnessId === "string" &&
-    (typeof value.baseProfileId === "string" || value.baseProfileId === null) &&
-    typeof value.followsDefault === "boolean"
-  );
 }
 
 function normalizedLegacyResetEpoch(rawDraft: Record<string, unknown>): number {

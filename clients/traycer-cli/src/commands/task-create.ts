@@ -702,7 +702,7 @@ async function withDefaultAccount(
   const profileId =
     provider === undefined
       ? null
-      : defaultProfileForSignedOutTerminal(provider, []);
+      : defaultProfileForSignedOutTerminal(provider, null);
   return profileId === null ? settings : { ...settings, profileId };
 }
 

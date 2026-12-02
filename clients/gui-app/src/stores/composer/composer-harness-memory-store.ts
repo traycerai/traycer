@@ -56,10 +56,9 @@ interface ComposerHarnessMemoryStore {
   // hostId -> that host's memory. Writes ALWAYS land here (never in
   // `legacy`), keyed by the composer's target host.
   byHost: Record<string, ComposerHarnessMemoryHostBucket>;
-  // Explicit named picks can follow the user to a different computer. Try
-  // that pick only if it is usable there, then the target's own history.
-  // Picking Terminal only configures this composer and keeps the named pick.
-  lastExplicitProfileByHarness: Partial<Record<GuiHarnessId, string>>;
+  // Only explicit picks advance this cross-host default. Per-host settings
+  // records alone do not say when, or whether, someone picked their account.
+  lastExplicitProfileByHarness: Partial<Record<GuiHarnessId, string | null>>;
   // Frozen pre-host-scoping data (v2 and earlier), kept as a read-only
   // per-key fallback so the common single-host install keeps its remembered
   // selections across the migration. A migration cannot know which host the
@@ -471,7 +470,6 @@ export const useComposerHarnessMemoryStore =
           });
         },
         recordExplicitProfilePick: (harnessId, profileId) => {
-          if (profileId === null) return;
           const remembered = get().lastExplicitProfileByHarness;
           if (remembered[harnessId] === profileId) return;
           set({
@@ -584,12 +582,8 @@ export const useComposerHarnessMemoryStore =
           return {
             ...current,
             ...stored,
-            lastExplicitProfileByHarness: Object.fromEntries(
-              Object.entries(
-                readProfileMemory(stored.lastExplicitProfileByHarness),
-              ).flatMap(([harnessId, profileId]) =>
-                profileId === null ? [] : [[harnessId, profileId]],
-              ),
+            lastExplicitProfileByHarness: readProfileMemory(
+              stored.lastExplicitProfileByHarness,
             ),
           };
         },

@@ -296,7 +296,7 @@ export interface ChatLowerQueueState {
 export interface ChatLowerComposerState {
   readonly sessionSettingsSeed: ChatRunSettings | null;
   readonly fallbackSettingsSeed: ChatRunSettings | null;
-  readonly accountFollowsDefault?: boolean;
+  readonly defaultsSignedOutAccount?: boolean;
   readonly nodeId: string;
   readonly isActive: boolean;
   readonly mentionRoots: ReadonlyArray<string>;
@@ -316,11 +316,6 @@ export interface ChatLowerComposerState {
         displayedProfileId: string | null,
       ) => void)
     | null;
-  readonly onAutomaticAccountSettingsChange?: (
-    settings: ChatRunSettings,
-    baseProfileId: string | null,
-    showsAutomaticProfile: boolean,
-  ) => void;
   /** The Location / Mode+branch / Environment chip cluster (+ context usage). */
   readonly workspaceControls: ReactNode;
   readonly workspaceAvailability: WorkspaceComposerAvailability;
@@ -1058,13 +1053,10 @@ function LiveChatComposer(props: {
         model.queue.editingItem?.settings ?? model.composer.sessionSettingsSeed
       }
       fallbackSettingsSeed={model.composer.fallbackSettingsSeed}
-      accountFollowsDefault={model.composer.accountFollowsDefault}
+      defaultsSignedOutAccount={model.composer.defaultsSignedOutAccount}
       onSubmitMessage={model.composer.onSubmitMessage}
       onSideChat={model.composer.onSideChat}
       onSettingsChange={model.composer.onSettingsChange}
-      onAutomaticAccountSettingsChange={
-        model.composer.onAutomaticAccountSettingsChange
-      }
       activeTurnStatus={model.turn.activeTurnStatus}
       steerCapable={model.turn.steerCapable}
       steerProtocolSupported={model.turn.steerProtocolSupported}
