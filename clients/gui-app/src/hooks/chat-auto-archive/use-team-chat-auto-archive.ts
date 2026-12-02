@@ -48,7 +48,12 @@ export function useTeamChatAutoArchiveQuery(
     const key = authQueryKeys.teamChatAutoArchive(auth, userId, teamId ?? "");
     const rereadIfFailed = (): void => {
       if (queryClient.getQueryState(key)?.status !== "error") return;
-      void queryClient.refetchQueries({ queryKey: key, exact: true });
+      // Joins a read already asked again: that read follows the sign-in
+      // itself, so a second change during it sends nothing more.
+      void queryClient.refetchQueries(
+        { queryKey: key, exact: true },
+        { cancelRefetch: false },
+      );
     };
     const provider = auth.getRequestContextProvider();
     const subscriptions = [
@@ -77,7 +82,6 @@ export function useTeamChatAutoArchiveQuery(
           } catch (error) {
             const live = auth.currentAuthEra();
             if (
-              !(error instanceof SupersededAuthEraError) &&
               live.identity === era.identity &&
               live.credentialGeneration === era.credentialGeneration
             )

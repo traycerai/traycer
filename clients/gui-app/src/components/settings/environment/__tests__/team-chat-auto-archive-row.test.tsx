@@ -21,6 +21,7 @@ import {
   type ChosenSignIn,
 } from "@/lib/auth/auth-service";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
+import { authQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { profileResponse } from "./team-chat-auto-archive-test-support";
 
@@ -164,6 +165,7 @@ interface AuthenticatedRow {
   readonly host: MockRunnerHost;
   readonly service: AuthService;
   readonly queryClient: QueryClient;
+  readonly queryKey: readonly unknown[];
   readonly readBearers: () => readonly string[];
   readonly readCount: () => number;
   readonly didSupersedeRead: () => boolean;
@@ -247,6 +249,7 @@ async function renderAuthenticatedRow(
     host,
     service,
     queryClient,
+    queryKey: authQueryKeys.teamChatAutoArchive(service, "user-a", "team-a"),
     readBearers: () => [...readBearers],
     readCount: () => readBearers.length,
     didSupersedeRead: () => didSupersedeRead,
@@ -439,5 +442,89 @@ describe("TeamChatAutoArchiveRow", () => {
     expect(mainSwitch().getAttribute("aria-checked")).toBe("true");
     expect(screen.queryByText("Couldn't read this setting.")).toBeNull();
     expect(row.readBearers()).toEqual(["token-a", "token-a2"]);
+  });
+
+  it("joins the cached-data read across two same-user rotations", async () => {
+    const firstRotatedRead: { release: (() => void) | null } = {
+      release: null,
+    };
+    const earlyBearerBReads: Array<() => void> = [];
+    let firstRotatedReadReleased = false;
+    let signalBearerBReadAfterRelease = (): void => {};
+    const bearerBReadAfterRelease = new Promise<void>((resolve) => {
+      signalBearerBReadAfterRelease = resolve;
+    });
+    const row = await renderAuthenticatedRow(
+      (readNumber, bearer) => {
+        if (readNumber === 1)
+          return Promise.resolve({ kind: "ok", record: SAVED });
+        if (readNumber === 2)
+          return Promise.resolve({ kind: "unauthorized" });
+        if (readNumber === 3)
+          return new Promise((resolve) => {
+            firstRotatedRead.release = () =>
+              resolve({ kind: "ok", record: SAVED });
+          });
+        if (bearer !== "token-a3")
+          return Promise.resolve({ kind: "unauthorized" });
+        if (firstRotatedReadReleased) {
+          signalBearerBReadAfterRelease();
+          return Promise.resolve({ kind: "ok", record: SAVED });
+        }
+        return new Promise((resolve) => {
+          earlyBearerBReads.push(() => resolve({ kind: "ok", record: SAVED }));
+        });
+      },
+      false,
+    );
+
+    expect(
+      await screen.findByText("Include chats members started"),
+    ).toBeTruthy();
+    await row.queryClient.refetchQueries({
+      queryKey: row.queryKey,
+      exact: true,
+    });
+    expect(row.queryClient.getQueryData(row.queryKey)).toEqual(SAVED);
+    expect(row.readBearers()).toEqual(["token-a", "token-a"]);
+
+    await row.host.tokenStore.signIn(
+      { token: "token-a2", refreshToken: "token-a2-refresh" },
+      { id: "user-a", email: "user-a@example.com", name: "user-a" },
+    );
+    await vi.waitFor(() => {
+      expect(row.service.getCurrentSessionSnapshot().token).toBe("token-a2");
+      expect(row.readBearers()).toEqual(["token-a", "token-a", "token-a2"]);
+    });
+    expect(row.queryClient.getQueryState(row.queryKey)?.status).toBe("error");
+
+    await row.host.tokenStore.signIn(
+      { token: "token-a3", refreshToken: "token-a3-refresh" },
+      { id: "user-a", email: "user-a@example.com", name: "user-a" },
+    );
+    await vi.waitFor(() => {
+      expect(row.service.getCurrentSessionSnapshot().token).toBe("token-a3");
+    });
+    firstRotatedReadReleased = true;
+    firstRotatedRead.release?.();
+    await bearerBReadAfterRelease;
+    for (const release of earlyBearerBReads) release();
+
+    await waitFor(() => {
+      expect(row.readBearers()).toEqual([
+        "token-a",
+        "token-a",
+        "token-a2",
+        "token-a3",
+      ]);
+      expect(row.queryClient.isFetching()).toBe(0);
+      expect(row.queryClient.getQueryState(row.queryKey)?.status).toBe(
+        "success",
+      );
+    });
+    expect(row.queryClient.getQueryData(row.queryKey)).toEqual(SAVED);
+    expect(mainSwitch().hasAttribute("disabled")).toBe(false);
+    expect(mainSwitch().getAttribute("aria-checked")).toBe("true");
+    expect(row.didSupersedeRead()).toBe(true);
   });
 });
