@@ -3,13 +3,19 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { powershellSingleQuoted } from "@traycer-clients/shared/platform/powershell-quote";
+import {
+  exerciseWindowsRecoveryReceipt,
+  windowsReceiptTestPowerShell,
+} from "../../__tests__/support/windows-recovery-receipt";
 
 // Coverage for the detached pending-CLI-upgrade finalize helper:
 //
@@ -42,12 +48,28 @@ vi.mock("../../store/cli-binary-version", () => ({
   },
 }));
 
+const directoryReadFailure = vi.hoisted(() => ({
+  path: null as string | null,
+  error: null as NodeJS.ErrnoException | null,
+}));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return {
     ...actual,
     homedir: () => osHome.current || actual.tmpdir(),
     tmpdir: () => osTmp.current || actual.tmpdir(),
+  };
+});
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    readdir: (...args: Parameters<typeof actual.readdir>) => {
+      if (directoryReadFailure.path === args[0] && directoryReadFailure.error) {
+        return Promise.reject(directoryReadFailure.error);
+      }
+      return actual.readdir(...args);
+    },
   };
 });
 
@@ -58,6 +80,8 @@ let workHome: string;
 
 beforeEach(() => {
   osTmp.current = "";
+  directoryReadFailure.path = null;
+  directoryReadFailure.error = null;
   workHome = mkdtempSync(join(tmpdir(), "traycer-finalize-helper-test-"));
   osHome.current = workHome;
   osTmp.current = join(workHome, "tmp");
@@ -69,6 +93,8 @@ beforeEach(() => {
 
 afterEach(() => {
   osTmp.current = "";
+  directoryReadFailure.path = null;
+  directoryReadFailure.error = null;
   if (ORIGINAL_HOME === undefined) {
     delete process.env.HOME;
   } else {
@@ -88,6 +114,7 @@ function writeManifest(opts: {
   readonly stagedBinaryPath: string;
   readonly version: string;
   readonly currentVersion: string;
+  readonly stagedAt?: string;
 }): string {
   const cliDir = join(workHome, ".traycer", "cli");
   mkdirSync(cliDir, { recursive: true, mode: 0o700 });
@@ -103,7 +130,7 @@ function writeManifest(opts: {
         pendingUpgrade: {
           version: opts.version,
           stagedBinaryPath: opts.stagedBinaryPath,
-          stagedAt: "2026-05-10T00:00:00Z",
+          stagedAt: opts.stagedAt ?? "2026-05-10T00:00:00Z",
           reason: "binary-locked",
         },
       },
@@ -213,6 +240,12 @@ function decodeLauncher(args: readonly string[]): string {
 const BASE_OPTIONS = {
   environment: "production",
   stagedBinaryPath: "C:/Users/dev/AppData/.traycer/cli/traycer-1.5.0.exe",
+  stagedSha256: "a".repeat(64),
+  currentWindowsRunner: {
+    path: "C:/Program Files/Traycer/traycer.exe",
+    sha256: "b".repeat(64),
+    legacyDetached: false,
+  },
   livePath: "C:/Users/dev/AppData/.traycer/cli/traycer.exe",
   parentPid: 4242,
   parentExitTimeoutSeconds: 60,
@@ -263,7 +296,9 @@ describe("scheduleFinalizationHelper", () => {
 
     expect(harness.spawnCalls).toHaveLength(1);
     const spawnCall = harness.spawnCalls[0];
-    expect(spawnCall?.command).toBe("powershell.exe");
+    expect(spawnCall?.command).toMatch(
+      /\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/iu,
+    );
     expect(spawnCall?.args).toContain("-NoProfile");
     expect(spawnCall?.args).toContain("-NonInteractive");
     expect(spawnCall?.args).toContain("-ExecutionPolicy");
@@ -294,16 +329,89 @@ describe("scheduleFinalizationHelper", () => {
     expect(body).toContain(
       "C:/Users/dev/AppData/.traycer/cli/traycer-1.5.0.exe",
     );
-    // The parked-still-alive marker write (only reachable path owned by
-    // this script now) still targets post-finalize.json.
-    expect(body).toContain("post-finalize.json");
-    // Binary swap + service start hand off to the staged binary's own
-    // hidden `cli finalize-upgrade` command - it acquires cli-lock
-    // under its own PID + start-time identity (Host Update Layer
-    // Redesign Tech Plan, "Windows CLI-finalize helper").
-    expect(body).toContain("$StagedBinary cli finalize-upgrade");
+    expect(result.markerPath).toMatch(/post-finalize\.[a-f0-9-]{36}\.json$/u);
+    expect(body).toContain(powershellSingleQuoted(result.markerPath));
+    // The current CLI runs from a private copy verified under the read handle.
+    expect(body).toContain(
+      "[System.IO.File]::Copy('C:/Program Files/Traycer/traycer.exe', $invokeBinary, $false)",
+    );
+    expect(body).toContain(
+      `if ($digest -ine '${BASE_OPTIONS.currentWindowsRunner.sha256}')`,
+    );
+    expect(body).toMatch(
+      /\[Diagnostics.ProcessStartInfo\]::new\(\s*\$invokeBinary,/u,
+    );
+    expect(body).toContain("--windows-worker-receipt-id=");
+    expect(body).toContain("$launcher.BeginInvoke()");
+    expect(body).toContain(
+      "$launch.AsyncWaitHandle.WaitOne((Read-Remaining $LaunchUntil))",
+    );
+    expect(body).toContain("$child.StandardInput.WriteLine($Mode)");
+    expect(body).toContain("Read-WorkerOutcome $child $ExitUntil $Outcome");
+    expect(body).not.toContain("$task.Run($null)");
+    expect(body).not.toContain("Test-Path -LiteralPath $MarkerPath");
+    expect(body).toContain(
+      "Publish-ExclusiveFile $MarkerPath ($encoding.GetBytes($json)) -IgnoreDestinationCollision",
+    );
+    expect(body).toContain("E_WINDOWS_RESTORE_RECEIPT_WRITE_FAILED");
+    expect(body).toContain("[IO.File]::AppendAllText(");
+    expect(body).not.toContain("Restore-RegisteredTask");
+    expect(body).not.toMatch(/&\s+\$(?:LiveBinary|StagedBinary)/u);
     expect(body).not.toContain("Move-Item -Force -LiteralPath $StagedBinary");
     expect(body).not.toContain("Start-Service");
+  });
+
+  it.skipIf(windowsReceiptTestPowerShell === undefined).each([
+    ["hang-after-swap", "swapped", "not-observed"],
+    ["exit-before-swap", "swap-unknown", "not-observed"],
+    ["readiness-timeout", "swapped", "not-ready"],
+  ] as const)(
+    "records a truthful receipt when the worker hits %s",
+    async (mode, status, observation) => {
+      if (windowsReceiptTestPowerShell === undefined)
+        throw new Error("PowerShell is unavailable");
+      const receipt = await exerciseWindowsRecoveryReceipt({
+        powerShell: windowsReceiptTestPowerShell,
+        home: workHome,
+        waitForExitMargin: mode === "readiness-timeout",
+        expectedExitMarginMs: null,
+        elapsedAfterReadinessMs: 0,
+        workerCode: [
+          `const mode = ${JSON.stringify(mode)};`,
+          'if (mode === "exit-before-swap") process.exit(3);',
+          'const stagedAt = Buffer.from("2026-05-10T00:00:00Z", "utf8").toString("base64");',
+          'console.log(JSON.stringify({ type: "progress", stage: "windows-finalize-swap-swapped", message: stagedAt }));',
+          'if (mode === "hang-after-swap") setInterval(() => {}, 10_000);',
+          'else setTimeout(() => console.log(JSON.stringify({ type: "result", status: "ok", data: { swapStatus: "swapped", serviceObservation: { status: "not-ready" }, pendingStagedAtBase64: stagedAt } })),',
+          "  Math.max(0, Number(process.env.PROOF_START_UNTIL) - Date.now() + 50));",
+        ].join("\n"),
+      });
+      expect(receipt).toMatchObject({
+        status,
+        serviceObservation: { status: observation },
+      });
+    },
+    20_000,
+  );
+
+  it("refuses to arm with a staged digest and no current Windows runner", async () => {
+    const harness = makeHarness({
+      sentinel: "4321",
+      exited: Promise.resolve(LAUNCHER_OK),
+    });
+    const { scheduleFinalizationHelper } = await import("../finalize-helper");
+    await expect(
+      scheduleFinalizationHelper({
+        ...BASE_OPTIONS,
+        platform: "win32",
+        currentWindowsRunner: undefined,
+        spawnImpl: harness.spawnImpl,
+        writeImpl: harness.writeImpl,
+        armWait: fakeArmWait(10_000).deps,
+      }),
+    ).resolves.toMatchObject({ status: "failed", scriptPath: null });
+    expect(harness.spawnCalls).toEqual([]);
+    expect(harness.writeCalls).toEqual([]);
   });
 
   it("sizes the launcher's native STARTUPINFO/PROCESS_INFORMATION buffers off a fixed pointer-width byte count, never a marshaled struct", async () => {
@@ -332,6 +440,52 @@ describe("scheduleFinalizationHelper", () => {
     expect(launcher).toMatch(/\$startupSize\s*=\s*if\s*\(\[IntPtr\]::Size/);
     expect(launcher).toContain("AllocHGlobal($startupSize)");
   });
+
+  it.each(["legacy", "evidence-required"] as const)(
+    "runs a verified current CLI copy for a %s Windows pending handoff",
+    async (kind) => {
+      const harness = makeHarness({
+        sentinel: "4321",
+        exited: Promise.resolve(LAUNCHER_OK),
+      });
+      const { scheduleFinalizationHelper } = await import("../finalize-helper");
+      const currentRunnerSha256 = "b".repeat(64);
+      const legacy = kind === "legacy";
+      const result = await scheduleFinalizationHelper({
+        ...BASE_OPTIONS,
+        platform: "win32",
+        stagedSha256: legacy ? null : BASE_OPTIONS.stagedSha256,
+        currentWindowsRunner: {
+          path: "C:/Program Files/Traycer/traycer.exe",
+          sha256: currentRunnerSha256,
+          legacyDetached: legacy,
+        },
+        spawnImpl: harness.spawnImpl,
+        writeImpl: harness.writeImpl,
+        armWait: fakeArmWait(10_000).deps,
+      });
+
+      expect(result.status).toBe("armed");
+      const body = harness.writeCalls[0]?.body ?? "";
+      expect(body).toContain(
+        "[System.IO.File]::Copy('C:/Program Files/Traycer/traycer.exe', $invokeBinary, $false)",
+      );
+      expect(body).toContain(`if ($digest -ine '${currentRunnerSha256}')`);
+      expect(body).toContain(
+        `"--expected-staged-path=${BASE_OPTIONS.stagedBinaryPath}"`,
+      );
+      if (legacy) {
+        expect(body).toContain('"--legacy-windows-handoff"');
+        expect(body).not.toContain("--expected-staged-sha256=");
+      } else {
+        expect(body).not.toContain("--legacy-windows-handoff");
+        expect(body).toContain(
+          `"--expected-staged-sha256=${BASE_OPTIONS.stagedSha256}"`,
+        );
+      }
+      expect(body).toContain("--windows-worker-receipt-id=");
+    },
+  );
 
   it("captures CreateProcessW's failure code inside the emitted native wrapper, never via a separate PowerShell-side Marshal.GetLastWin32Error call", async () => {
     // Confirmed on a Windows PowerShell 5.1 VM: querying
@@ -719,7 +873,7 @@ describe("scheduleFinalizationHelper", () => {
     expect(clock.elapsedMs()).toBeLessThanOrEqual(100);
   });
 
-  it("reports failed within the wait bound, and abandons the helper, when the script never writes its armed sentinel", async () => {
+  it("reports failed within the wait bound and does not commit an unarmed helper", async () => {
     const harness = makeHarness({
       sentinel: null,
       exited: Promise.resolve(LAUNCHER_OK),
@@ -738,13 +892,29 @@ describe("scheduleFinalizationHelper", () => {
     expect(result.helperPid).toBeNull();
     expect(clock.elapsedMs()).toBeGreaterThanOrEqual(10_000);
     expect(clock.elapsedMs()).toBeLessThanOrEqual(10_500);
-    // The script, then the abandoned file the late helper checks.
-    const scriptPath = harness.writeCalls[0]?.path ?? "";
-    expect(harness.writeCalls.map((c) => c.path)).toEqual([
-      scriptPath,
-      scriptPath.replace(/\.ps1$/, ".abandoned"),
-    ]);
+    expect(harness.writeCalls).toHaveLength(1);
   });
+
+  it.each(["", "0", "-1", "42junk", "9007199254740992"])(
+    "ignores invalid armed PID content %j",
+    async (sentinel) => {
+      const harness = makeHarness({
+        sentinel,
+        exited: Promise.resolve(LAUNCHER_OK),
+      });
+      const { scheduleFinalizationHelper } = await import("../finalize-helper");
+      const result = await scheduleFinalizationHelper({
+        ...BASE_OPTIONS,
+        platform: "win32",
+        spawnImpl: harness.spawnImpl,
+        writeImpl: harness.writeImpl,
+        armWait: fakeArmWait(10_000).deps,
+      });
+
+      expect(result.status).toBe("failed");
+      expect(result.helperPid).toBeNull();
+    },
+  );
 
   it("reports armed with the pid the script wrote into its sentinel", async () => {
     const harness = makeHarness({
@@ -761,8 +931,10 @@ describe("scheduleFinalizationHelper", () => {
     });
     expect(result.status).toBe("armed");
     expect(result.helperPid).toBe(4321);
-    // Armed: nothing is abandoned.
     expect(harness.writeCalls).toHaveLength(1);
+    expect(result.restartHandoff?.commitPath).toBe(
+      result.armedPath?.replace(/\.armed$/u, ".committed"),
+    );
   });
 
   it("reports failed without waiting for the deadline when the launcher exits non-zero", async () => {
@@ -855,22 +1027,60 @@ describe("scheduleFinalizationHelper", () => {
     const bytes = readFileSync(result.scriptPath ?? "");
     expect([...bytes.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
     const text = bytes.subarray(3).toString("utf8");
-    // The write that arms it is gated on IsProcessInJob (a breakaway can
-    // silently fail to escape the job it targeted), so it is no longer
-    // unconditionally the very first line - but it is still the first
-    // thing the guard can DO, ahead of the rest of the script, and the
-    // guard still ends at the stable `# END ARM GUARD` anchor tests key
-    // off of.
     const jobCheckIdx = text.indexOf("IsProcessInJob");
-    const armWriteIdx = text.indexOf(
-      `[System.IO.File]::WriteAllText(${powershellSingleQuoted(
-        result.armedPath ?? "",
-      )}, [string]$PID)`,
+    const armWriteIdx = text.indexOf("Publish-ExclusiveFile $ArmedPath");
+    expect(text).toContain(
+      `$ArmedPath = ${powershellSingleQuoted(result.armedPath ?? "")}`,
+    );
+    expect(text).toContain(
+      "[System.IO.File]::Open($scratch, 'CreateNew', 'Write', 'None')",
     );
     const guardEndIdx = text.indexOf("# END ARM GUARD");
     expect(jobCheckIdx).toBeGreaterThan(-1);
     expect(armWriteIdx).toBeGreaterThan(jobCheckIdx);
+    expect(text).toContain("[System.IO.File]::Move($scratch, $Destination)");
     expect(guardEndIdx).toBeGreaterThan(armWriteIdx);
+  });
+
+  it("keeps the rendered Windows receipt scratch beside a longest-usable receipt path", async () => {
+    const { newCliPostFinalizeReceiptPath } = await import("../../store/paths");
+    const initialReceiptPath = newCliPostFinalizeReceiptPath("production");
+    const homeSuffixLength = initialReceiptPath.length - workHome.length;
+    // MAX_PATH includes the terminal NUL, leaving 259 characters for the path.
+    const targetHomeLength = 259 - homeSuffixLength;
+    let home = workHome;
+    while (home.length + 1 + 100 < targetHomeLength) {
+      home = join(home, "a".repeat(100));
+    }
+    const remainder = targetHomeLength - home.length - 1;
+    if (remainder > 0) home = join(home, "b".repeat(remainder));
+    osHome.current = home;
+
+    const harness = makeHarness({
+      sentinel: "4321",
+      exited: Promise.resolve(LAUNCHER_OK),
+    });
+    const { scheduleFinalizationHelper } = await import("../finalize-helper");
+    const result = await scheduleFinalizationHelper({
+      ...BASE_OPTIONS,
+      platform: "win32",
+      spawnImpl: harness.spawnImpl,
+      writeImpl: harness.writeImpl,
+      armWait: fakeArmWait(10_000).deps,
+    });
+
+    expect(result.status).toBe("armed");
+    expect(result.markerPath).toHaveLength(259);
+    const text = harness.writeCalls[0]?.body ?? "";
+    expect(text).toContain(
+      "$name = \".r-$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 24))\"",
+    );
+    expect(text).toContain(
+      "$scratch = [IO.Path]::Combine([IO.Path]::GetDirectoryName($Destination), $name)",
+    );
+    expect(dirname(result.markerPath).length + 1 + 38).toBeLessThanOrEqual(
+      result.markerPath.length,
+    );
   });
 
   it("carries a script path with an apostrophe and non-ASCII characters through the encoded launcher unchanged", async () => {
@@ -1033,7 +1243,7 @@ describe("scheduleFinalizationHelper", () => {
     expect(result.errorMessage).toMatch(/EPERM/);
   });
 
-  it("removes any stale post-finalize marker before scheduling so the next reconcile reads only the fresh outcome", async () => {
+  it("preserves existing receipts when scheduling a new attempt", async () => {
     // Prepare a stale marker on disk from a previous helper attempt.
     const cliDir = join(workHome, ".traycer", "cli");
     mkdirSync(cliDir, { recursive: true });
@@ -1056,7 +1266,7 @@ describe("scheduleFinalizationHelper", () => {
       exited: new Promise<LauncherExit>(() => undefined),
     });
     const { scheduleFinalizationHelper } = await import("../finalize-helper");
-    await scheduleFinalizationHelper({
+    const scheduled = await scheduleFinalizationHelper({
       ...BASE_OPTIONS,
       stagedBinaryPath: "/tmp/staged",
       livePath: "/tmp/live",
@@ -1065,13 +1275,357 @@ describe("scheduleFinalizationHelper", () => {
       writeImpl: harness.writeImpl,
       armWait: fakeArmWait(10_000).deps,
     });
-    // The stale marker must have been cleared so the helper's own
-    // marker write isn't conflated with the previous attempt.
-    expect(existsSync(markerPath)).toBe(false);
+    expect(existsSync(markerPath)).toBe(true);
+    expect(scheduled.markerPath).not.toBe(markerPath);
   });
 });
 
 describe("reconcilePostFinalizeMarker", () => {
+  it.each([
+    {
+      label: "missing metadata runtime version",
+      observation: {
+        status: "endpoint-ready",
+        pidRecordCurrentBeforeAndAfter: true,
+      },
+    },
+    {
+      label: "missing current pid record proof",
+      observation: {
+        status: "endpoint-ready",
+        metadataRuntimeVersion: "1.5.0",
+      },
+    },
+    {
+      label: "false current pid record proof",
+      observation: {
+        status: "endpoint-ready",
+        metadataRuntimeVersion: "1.5.0",
+        pidRecordCurrentBeforeAndAfter: false,
+      },
+    },
+    {
+      label: "unknown observation discriminant",
+      observation: { status: "ready-ish" },
+    },
+  ])("rejects endpoint observations with $label", async ({ observation }) => {
+    const { cliPostFinalizeMarkerPath } = await import("../../store/paths");
+    const { readPostFinalizeMarker, reconcilePostFinalizeMarker } =
+      await import("../finalize-helper");
+    const environment = "production";
+    const path = cliPostFinalizeMarkerPath(environment);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(
+      path,
+      JSON.stringify({
+        status: "swapped",
+        attemptedAt: "2026-04-29T00:00:00Z",
+        livePath: "/tmp/live",
+        stagedBinaryPath: "/tmp/staged",
+        errorMessage: null,
+        serviceStartError: null,
+        pendingStagedAt: "2026-04-28T00:00:00Z",
+        serviceObservation: observation,
+      }),
+    );
+
+    expect(await readPostFinalizeMarker({ environment })).toMatchObject({
+      status: "invalid",
+    });
+    expect(await reconcilePostFinalizeMarker({ environment })).toMatchObject({
+      status: "marker-invalid",
+    });
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it.each([
+    ["legacy omitted observation", undefined],
+    [
+      "endpoint-ready",
+      {
+        status: "endpoint-ready",
+        metadataRuntimeVersion: "1.5.0",
+        pidRecordCurrentBeforeAndAfter: true,
+      },
+    ],
+    ["incumbent-not-proven-gone", { status: "incumbent-not-proven-gone" }],
+    ["not-observed", { status: "not-observed" }],
+    ["not-ready", { status: "not-ready" }],
+    ["superseded-by-later-stop", { status: "superseded-by-later-stop" }],
+  ] as const)(
+    "accepts %s service observations",
+    async (_label, observation) => {
+      const { cliPostFinalizeMarkerPath } = await import("../../store/paths");
+      const { readPostFinalizeMarker } = await import("../finalize-helper");
+      const environment = "production";
+      const path = cliPostFinalizeMarkerPath(environment);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(
+        path,
+        JSON.stringify({
+          status: "swapped",
+          attemptedAt: "2026-04-29T00:00:00Z",
+          livePath: "/tmp/live",
+          stagedBinaryPath: "/tmp/staged",
+          errorMessage: null,
+          serviceStartError: null,
+          ...(observation === undefined
+            ? {}
+            : {
+                serviceObservation: observation,
+                pendingStagedAt: "2026-05-10T00:00:00Z",
+              }),
+        }),
+      );
+
+      expect(await readPostFinalizeMarker({ environment })).toMatchObject({
+        status: "present",
+        marker: {
+          status: "swapped",
+          ...(observation === undefined
+            ? {}
+            : {
+                serviceObservation: observation,
+                pendingStagedAt: "2026-05-10T00:00:00Z",
+              }),
+        },
+      });
+    },
+  );
+
+  it("reports receipt-directory EACCES as unreadable and keeps ENOENT absent", async () => {
+    const { cliPostFinalizeMarkerPath } = await import("../../store/paths");
+    const { readPostFinalizeMarker, reconcilePostFinalizeMarker } =
+      await import("../finalize-helper");
+    const environment = "production";
+    const path = cliPostFinalizeMarkerPath(environment);
+    const dir = dirname(path);
+    mkdirSync(dir, { recursive: true });
+    directoryReadFailure.path = dir;
+    directoryReadFailure.error = Object.assign(new Error("permission denied"), {
+      code: "EACCES",
+    });
+
+    expect(await readPostFinalizeMarker({ environment })).toMatchObject({
+      status: "unreadable",
+      path,
+      errorMessage: "permission denied",
+    });
+    expect(await reconcilePostFinalizeMarker({ environment })).toMatchObject({
+      status: "marker-invalid",
+      errorMessage: "permission denied",
+    });
+
+    directoryReadFailure.path = null;
+    directoryReadFailure.error = null;
+    rmSync(dir, { recursive: true, force: true });
+    expect(await readPostFinalizeMarker({ environment })).toEqual({
+      status: "absent",
+    });
+    expect(await reconcilePostFinalizeMarker({ environment })).toEqual({
+      status: "no-marker",
+    });
+  });
+
+  it("consumes independent and legacy receipts while leaving unpublished scratch files", async () => {
+    const { cliPostFinalizeMarkerPath, newCliPostFinalizeReceiptPath } =
+      await import("../../store/paths");
+    const { readPostFinalizeMarker, reconcilePostFinalizeMarker } =
+      await import("../finalize-helper");
+    const environment = "production";
+    const legacyPath = cliPostFinalizeMarkerPath(environment);
+    const receiptPath = newCliPostFinalizeReceiptPath(environment);
+    const recoveryPath = newCliPostFinalizeReceiptPath(environment);
+    expect(recoveryPath).not.toBe(receiptPath);
+    mkdirSync(join(workHome, ".traycer", "cli"), { recursive: true });
+    const marker = {
+      status: "swap-failed",
+      attemptedAt: "2026-04-29T00:00:00Z",
+      livePath: "/tmp/live",
+      stagedBinaryPath: "/tmp/staged",
+      errorMessage: "previous swap failed",
+      serviceStartError: null,
+    };
+    writeFileSync(legacyPath, JSON.stringify(marker));
+    writeFileSync(receiptPath, JSON.stringify(marker));
+    writeFileSync(
+      recoveryPath,
+      JSON.stringify({
+        ...marker,
+        status: "parent-still-alive",
+        attemptedAt: "2026-04-29T00:00:01Z",
+      }),
+    );
+    const scratchPath = `${recoveryPath}.tmp`;
+    writeFileSync(scratchPath, "incomplete writer contents");
+
+    expect(await readPostFinalizeMarker({ environment })).toMatchObject({
+      status: "present",
+      path: recoveryPath,
+      marker: { status: "parent-still-alive" },
+    });
+    expect(await reconcilePostFinalizeMarker({ environment })).toEqual({
+      status: "applied-parent-still-alive",
+    });
+    expect([legacyPath, receiptPath, recoveryPath].some(existsSync)).toBe(
+      false,
+    );
+    expect(readFileSync(scratchPath, "utf8")).toBe(
+      "incomplete writer contents",
+    );
+    expect(await reconcilePostFinalizeMarker({ environment })).toEqual({
+      status: "no-marker",
+    });
+  });
+
+  it("preserves a new legacy receipt published while the previous receipt is being applied", async () => {
+    const { cliPostFinalizeMarkerPath } = await import("../../store/paths");
+    const manifest = await import("../../manifest/cli-manifest");
+    const { reconcilePostFinalizeMarker } = await import("../finalize-helper");
+    const environment = "production";
+    const legacyPath = cliPostFinalizeMarkerPath(environment);
+    const cliDir = join(workHome, ".traycer", "cli");
+    mkdirSync(cliDir, { recursive: true });
+    const earlier = {
+      status: "swap-failed",
+      attemptedAt: "2026-04-29T00:00:00Z",
+      livePath: "/tmp/live",
+      stagedBinaryPath: "/tmp/staged",
+      errorMessage: "earlier attempt failed",
+      serviceStartError: null,
+    };
+    const later = JSON.stringify({
+      ...earlier,
+      status: "parent-still-alive",
+      attemptedAt: "2026-04-29T00:00:01Z",
+    });
+    const scratchPath = `${legacyPath}.tmp`;
+    writeFileSync(legacyPath, JSON.stringify(earlier));
+    writeFileSync(scratchPath, later);
+    const readManifest = manifest.readCliManifest;
+    vi.spyOn(manifest, "readCliManifest").mockImplementationOnce(
+      async (targetEnvironment) => {
+        // An older helper can still publish at the shared name while the
+        // current reconciliation applies the previous receipt.
+        renameSync(scratchPath, legacyPath);
+        return readManifest(targetEnvironment);
+      },
+    );
+
+    expect(await reconcilePostFinalizeMarker({ environment })).toEqual({
+      status: "applied-swap-failed",
+      errorMessage: earlier.errorMessage,
+      serviceStartError: null,
+    });
+    expect(readFileSync(legacyPath, "utf8")).toBe(later);
+    expect(await reconcilePostFinalizeMarker({ environment })).toEqual({
+      status: "applied-parent-still-alive",
+    });
+    expect(readdirSync(cliDir)).toEqual([]);
+  });
+
+  it("retires orphaned finalize files and keeps a live writer's scratch", async () => {
+    const { newCliPostFinalizeReceiptPath } = await import("../../store/paths");
+    const { readPostFinalizeMarker, reconcilePostFinalizeMarker } =
+      await import("../finalize-helper");
+    const environment = "production";
+    const receipt = newCliPostFinalizeReceiptPath(environment);
+    const parent = dirname(receipt);
+    const deadPid = 2147483647;
+    const deadPidHex = deadPid.toString(16).padStart(8, "0");
+    const activePidHex = process.pid.toString(16).padStart(8, "0");
+    const deadWindowsScratch = join(parent, `.r-${deadPid}-${"a".repeat(24)}`);
+    const activeWindowsScratch = join(
+      parent,
+      `.r-${process.pid}-${"b".repeat(24)}`,
+    );
+    const deadNodeScratch = join(parent, `.r${deadPidHex}AbC_-123`);
+    const activeNodeScratch = join(parent, `.r${activePidHex}DeF_-456`);
+    const deadPosixScratch = join(parent, `.r${deadPidHex}abc123`);
+    const activePosixScratch = join(parent, `.r${activePidHex}def456`);
+    const abandonedClaim = join(parent, ".post-finalize-legacy-abc123");
+    const deadCommit = join(
+      tmpdir(),
+      "traycer-cli-finalize-production-42-12-ab1234.committed",
+    );
+    const activeCommit = join(
+      tmpdir(),
+      "traycer-cli-finalize-production-42-12-ab1235.committed",
+    );
+    const deadRunner = join(parent, `.x-${deadPid}-${"c".repeat(24)}`);
+    const activeRunner = join(parent, `.x-${process.pid}-${"d".repeat(24)}`);
+    mkdirSync(deadRunner, { recursive: true });
+    mkdirSync(activeRunner, { recursive: true });
+    mkdirSync(abandonedClaim);
+    writeFileSync(join(deadRunner, "traycer.exe"), "retired private runner");
+    writeFileSync(join(activeRunner, "traycer.exe"), "live private runner");
+    writeFileSync(deadWindowsScratch, "interrupted Windows writer");
+    writeFileSync(activeWindowsScratch, "in-flight Windows writer");
+    writeFileSync(deadNodeScratch, "interrupted Node writer");
+    writeFileSync(activeNodeScratch, "in-flight Node writer");
+    writeFileSync(deadPosixScratch, "interrupted POSIX writer");
+    writeFileSync(activePosixScratch, "in-flight POSIX writer");
+    if (process.platform === "win32") {
+      writeFileSync(deadCommit, String(deadPid));
+      writeFileSync(activeCommit, String(process.pid));
+    }
+
+    await expect(readPostFinalizeMarker({ environment })).resolves.toEqual({
+      status: "absent",
+    });
+    expect(existsSync(deadWindowsScratch)).toBe(true);
+    expect(existsSync(deadNodeScratch)).toBe(true);
+    expect(existsSync(deadPosixScratch)).toBe(true);
+    await expect(reconcilePostFinalizeMarker({ environment })).resolves.toEqual(
+      { status: "no-marker" },
+    );
+    expect(existsSync(deadWindowsScratch)).toBe(false);
+    expect(existsSync(deadNodeScratch)).toBe(false);
+    expect(existsSync(deadPosixScratch)).toBe(false);
+    expect(existsSync(deadRunner)).toBe(false);
+    expect(existsSync(abandonedClaim)).toBe(false);
+    expect(readFileSync(activeWindowsScratch, "utf8")).toBe(
+      "in-flight Windows writer",
+    );
+    expect(readFileSync(activeNodeScratch, "utf8")).toBe(
+      "in-flight Node writer",
+    );
+    expect(readFileSync(activePosixScratch, "utf8")).toBe(
+      "in-flight POSIX writer",
+    );
+    expect(readFileSync(join(activeRunner, "traycer.exe"), "utf8")).toBe(
+      "live private runner",
+    );
+    expect(existsSync(activeRunner)).toBe(true);
+    if (process.platform === "win32") {
+      expect(existsSync(deadCommit)).toBe(false);
+      expect(readFileSync(activeCommit, "utf8")).toBe(String(process.pid));
+    }
+  });
+
+  it("keeps a claimed legacy receipt discoverable when it cannot be read", async () => {
+    const { cliPostFinalizeMarkerPath } = await import("../../store/paths");
+    const { readPostFinalizeMarker, reconcilePostFinalizeMarker } =
+      await import("../finalize-helper");
+    const environment = "production";
+    const legacyPath = cliPostFinalizeMarkerPath(environment);
+    // Reading a directory at a receipt path fails on Windows and Linux.
+    mkdirSync(legacyPath, { recursive: true });
+
+    expect(await reconcilePostFinalizeMarker({ environment })).toMatchObject({
+      status: "marker-invalid",
+    });
+    expect(existsSync(legacyPath)).toBe(false);
+    const claimed = await readPostFinalizeMarker({ environment });
+    expect(claimed.status).toBe("unreadable");
+    if (claimed.status !== "unreadable") throw new Error("missing claim");
+    expect(existsSync(claimed.path)).toBe(true);
+    expect(await reconcilePostFinalizeMarker({ environment })).toMatchObject({
+      status: "marker-invalid",
+    });
+    expect(await readPostFinalizeMarker({ environment })).toEqual(claimed);
+  });
+
   it("returns no-marker when the file is absent", async () => {
     const { reconcilePostFinalizeMarker } = await import("../finalize-helper");
     const outcome = await reconcilePostFinalizeMarker({
@@ -1119,6 +1673,67 @@ describe("reconcilePostFinalizeMarker", () => {
     const reread = JSON.parse(readFileSync(manifestPath, "utf8"));
     expect(reread.version).toBe("1.5.0");
     expect(reread.pendingUpgrade).toBeNull();
+  });
+
+  it("clears only a confirmed start error and keeps swapped worker evidence for reconciliation", async () => {
+    const { newCliPostFinalizeReceiptPath } = await import("../../store/paths");
+    const liveBinaryPath = join(workHome, "bin", "traycer");
+    const stagedBinaryPath = join(workHome, "bin", "traycer-1.5.0");
+    mkdirSync(join(workHome, "bin"), { recursive: true });
+    writeFileSync(liveBinaryPath, "staged-bytes");
+    const manifestPath = writeManifest({
+      liveBinaryPath,
+      stagedBinaryPath,
+      version: "1.5.0",
+      currentVersion: "1.4.0",
+    });
+    const markerPath = newCliPostFinalizeReceiptPath("production");
+    const marker = {
+      status: "swapped",
+      attemptedAt: "2026-05-11T00:00:00Z",
+      livePath: liveBinaryPath,
+      stagedBinaryPath,
+      errorMessage: null,
+      serviceStartError: "service start timed out",
+      serviceObservation: { status: "not-ready" },
+      pendingStagedAt: "2026-05-10T00:00:00Z",
+    };
+    writeFileSync(markerPath, JSON.stringify(marker));
+
+    const {
+      discardSupersededFinalizeStartFailures,
+      readPostFinalizeMarker,
+      reconcilePostFinalizeMarker,
+    } = await import("../finalize-helper");
+    await discardSupersededFinalizeStartFailures(
+      "production",
+      Date.parse("2026-05-12T00:00:00Z"),
+    );
+
+    expect(existsSync(markerPath)).toBe(true);
+    await expect(
+      readPostFinalizeMarker({ environment: "production" }),
+    ).resolves.toMatchObject({
+      status: "present",
+      marker: {
+        ...marker,
+        serviceStartError: null,
+      },
+    });
+    const pendingAfterStart = JSON.parse(
+      readFileSync(manifestPath, "utf8"),
+    ).pendingUpgrade;
+    expect(pendingAfterStart).not.toBeNull();
+
+    const outcome = await reconcilePostFinalizeMarker({
+      environment: "production",
+    });
+
+    expect(outcome.status).toBe("applied-swapped");
+    expect(existsSync(markerPath)).toBe(false);
+    const reread = JSON.parse(readFileSync(manifestPath, "utf8"));
+    expect(reread.pendingUpgrade).toBeNull();
+    expect(reread.version).toBe("1.5.0");
   });
 
   // The corruption this correlation exists to prevent. A helper that swapped
@@ -1277,6 +1892,127 @@ describe("reconcilePostFinalizeMarker", () => {
     // applied, and stamping it from the old marker is the corruption.
     expect(readFileSync(manifestPath, "utf8")).toBe(manifestBefore);
     expect(existsSync(markerPath)).toBe(false);
+  });
+
+  it("correlates worker receipts by stagedAt when a replacement reuses both paths", async () => {
+    const liveBinaryPath = join(workHome, "bin", "traycer");
+    const stagedBinaryPath = join(workHome, "bin", "traycer-1.5.0");
+    const firstStagedAt = "2026-05-10T00:00:00Z";
+    const replacementStagedAt = "2026-05-12T00:00:00Z";
+    mkdirSync(join(workHome, "bin"), { recursive: true });
+    writeFileSync(liveBinaryPath, "live-bytes");
+    writeFileSync(stagedBinaryPath, "staged-bytes");
+    const manifestPath = writeManifest({
+      liveBinaryPath,
+      stagedBinaryPath,
+      version: "1.5.0",
+      currentVersion: "1.4.0",
+      stagedAt: firstStagedAt,
+    });
+    const markerPath = join(workHome, ".traycer", "cli", "post-finalize.json");
+    const workerMarker = {
+      status: "swapped",
+      attemptedAt: "2026-05-13T00:00:00Z",
+      livePath: liveBinaryPath,
+      stagedBinaryPath,
+      errorMessage: null,
+      serviceStartError: null,
+      serviceObservation: { status: "not-ready" },
+      pendingStagedAt: firstStagedAt,
+    };
+    writeFileSync(markerPath, JSON.stringify(workerMarker));
+
+    // A retry stages the same version at the same deterministic paths.
+    writeManifest({
+      liveBinaryPath,
+      stagedBinaryPath,
+      version: "1.5.0",
+      currentVersion: "1.4.0",
+      stagedAt: replacementStagedAt,
+    });
+    const replacementManifest = readFileSync(manifestPath, "utf8");
+    const { reconcilePostFinalizeMarker } = await import("../finalize-helper");
+
+    const stale = await reconcilePostFinalizeMarker({
+      environment: "production",
+    });
+
+    expect(stale.status).toBe("stale-marker-discarded");
+    expect(readFileSync(manifestPath, "utf8")).toBe(replacementManifest);
+    expect(existsSync(markerPath)).toBe(false);
+
+    writeFileSync(
+      markerPath,
+      JSON.stringify({
+        ...workerMarker,
+        attemptedAt: "2026-05-13T00:00:00Z",
+        pendingStagedAt: replacementStagedAt,
+      }),
+    );
+    const matching = await reconcilePostFinalizeMarker({
+      environment: "production",
+    });
+
+    expect(matching.status).toBe("applied-swapped");
+    const reread = JSON.parse(readFileSync(manifestPath, "utf8"));
+    expect(reread.version).toBe("1.5.0");
+    expect(reread.pendingUpgrade).toBeNull();
+  });
+
+  it("a later endpoint-ready receipt clears an older start error but keeps its swap error", async () => {
+    const { cliPostFinalizeMarkerPath, newCliPostFinalizeReceiptPath } =
+      await import("../../store/paths");
+    const liveBinaryPath = join(workHome, "bin", "traycer");
+    const stagedBinaryPath = join(workHome, "bin", "traycer-1.5.0");
+    mkdirSync(join(workHome, "bin"), { recursive: true });
+    writeFileSync(liveBinaryPath, "live-bytes");
+    writeFileSync(stagedBinaryPath, "staged-bytes");
+    writeManifest({
+      liveBinaryPath,
+      stagedBinaryPath,
+      version: "1.5.0",
+      currentVersion: "1.4.0",
+    });
+    const environment = "production";
+    const olderFailurePath = cliPostFinalizeMarkerPath(environment);
+    writeFileSync(
+      olderFailurePath,
+      JSON.stringify({
+        status: "swap-failed",
+        attemptedAt: "2026-05-11T00:00:00Z",
+        livePath: liveBinaryPath,
+        stagedBinaryPath,
+        errorMessage: "MoveFileEx error 5: Access denied",
+        serviceStartError: "schtasks /Run failed: service already stopped",
+      }),
+    );
+    const laterStartPath = newCliPostFinalizeReceiptPath(environment);
+    writeFileSync(
+      laterStartPath,
+      JSON.stringify({
+        status: "start-only",
+        attemptedAt: "2026-05-12T00:00:00Z",
+        livePath: liveBinaryPath,
+        stagedBinaryPath,
+        errorMessage: null,
+        serviceStartError: null,
+        serviceObservation: {
+          status: "endpoint-ready",
+          metadataRuntimeVersion: "1.5.0",
+          pidRecordCurrentBeforeAndAfter: true,
+        },
+        pendingStagedAt: null,
+      }),
+    );
+
+    const { reconcilePostFinalizeMarker } = await import("../finalize-helper");
+    const outcome = await reconcilePostFinalizeMarker({ environment });
+
+    expect(outcome).toEqual({
+      status: "applied-swap-failed",
+      errorMessage: "MoveFileEx error 5: Access denied",
+      serviceStartError: null,
+    });
   });
 
   it("on 'swap-failed' marker, preserves the swap and service-start errors", async () => {

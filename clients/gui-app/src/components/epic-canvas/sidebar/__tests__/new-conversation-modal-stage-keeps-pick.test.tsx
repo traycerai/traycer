@@ -113,6 +113,16 @@ function cloudModelOptions() {
   return cloudCache.options;
 }
 
+vi.mock(
+  "@/hooks/sandboxes/use-task-sandbox-placement",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/sandboxes/use-task-sandbox-placement")
+    >()),
+    useTaskSandboxHost: () => null,
+  }),
+);
+
 vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
   useGuiHarnessesQueryForClient: () => ({ data: host.harnesses }),
   useGuiHarnessModelsQueryForClient: (_client: unknown, harnessId: string) => {

@@ -1,4 +1,5 @@
 import { ipcRenderer, type IpcRendererEvent } from "electron";
+import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -57,6 +58,12 @@ export interface HostManagementBridgeSurface {
     force: boolean,
   ): Promise<MutationOutcome<ApplyStagedOk>>;
   activateInstalled(
+    force: boolean,
+    retryWhenIdle: boolean,
+  ): Promise<MutationOutcome<ActivateInstalledOk>>;
+  deferIdleActivation(target: HostActivationDeferTarget): Promise<boolean>;
+  activateIdleHandoff(
+    target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
     force: boolean,
     retryWhenIdle: boolean,
   ): Promise<MutationOutcome<ActivateInstalledOk>>;
@@ -146,6 +153,17 @@ export function buildHostManagementBridge(): HostManagementBridgeSurface {
     activateInstalled: (force, retryWhenIdle) =>
       ipcRenderer.invoke(RunnerHostInvoke.traycerHostActivateInstalled, {
         force,
+        retryWhenIdle,
+      }) as Promise<MutationOutcome<ActivateInstalledOk>>,
+    deferIdleActivation: (target) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.traycerHostDeferIdleActivation,
+        target,
+      ) as Promise<boolean>,
+    activateIdleHandoff: (handoff, force, retryWhenIdle) =>
+      ipcRenderer.invoke(RunnerHostInvoke.traycerHostActivateInstalled, {
+        force,
+        handoff,
         retryWhenIdle,
       }) as Promise<MutationOutcome<ActivateInstalledOk>>,
     installVersion: (pin, force) =>

@@ -7,6 +7,7 @@ import { useVoiceMicrophoneSettingsMutation } from "@/hooks/voice/use-voice-sess
 import { useOpenLink } from "@/lib/links/open-link";
 import { cn } from "@/lib/utils";
 import {
+  ownsLastCall,
   useVoiceSessionStore,
   type VoiceEndReason,
   type VoiceRefusal,
@@ -33,8 +34,10 @@ export function VoiceOutcomeLine(props: {
   const endReason = useVoiceSessionStore((s) => s.endReason);
   const pausedCopy = useVoiceSessionStore((s) => s.pausedCopy);
   const callTitle = useVoiceSessionStore((s) => s.callTitle);
+  const owned = useVoiceSessionStore(ownsLastCall);
   const clearRefusal = useVoiceSessionStore((s) => s.clearRefusal);
   const clearEndReason = useVoiceSessionStore((s) => s.clearEndReason);
+  if (!owned) return null;
   if (refusal !== null) {
     return (
       <OutcomeFrame

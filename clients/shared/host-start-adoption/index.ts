@@ -105,7 +105,7 @@ export interface HostStartAdoptionLease {
    * synchronous target resolution and `spawn()`. A service manager returning
    * from kickstart/enable is not sufficient evidence of that edge.
    */
-  waitForSpawn(): Promise<void>;
+  waitForSpawn(): Promise<number | void>;
   /** Remove an unclaimed proof after the service edge fails or times out. */
   cancel(): Promise<void>;
 }
@@ -191,7 +191,7 @@ export async function publishHostStartAdoption(
     await rm(temporary, { force: true }).catch(() => undefined);
   }
   return {
-    waitForSpawn: async (): Promise<void> => {
+    waitForSpawn: async (): Promise<number> => {
       const deadline = Date.now() + HOST_START_ADOPTION_ACK_WAIT_MS;
       while (Date.now() < deadline) {
         const acknowledgementFile = await readAcknowledgement(acknowledgement);
@@ -206,7 +206,7 @@ export async function publishHostStartAdoption(
           if (!parentStillLive) {
             throw new Error("host-start adoption parent capability was lost");
           }
-          return;
+          return acknowledgementFile.childPid;
         }
         await waitForAdoptionPoll();
       }
@@ -492,15 +492,34 @@ export async function consumeHostStartAdoption(
  * The caller must still present the returned nonce to the atomic consumer,
  * which repeats the parent-holder check after the actual child spawn.
  */
-export async function readHostStartAdoptionNonce(
+export function readHostStartAdoptionNonce(
   home: string,
   serviceLabel: string,
+): Promise<string | null> {
+  return readAdoptionNonce(home, serviceLabel, null);
+}
+
+/** An already-launched successor can only adopt the update it waited on. */
+export function readHostRestartSuccessorNonce(
+  home: string,
+  serviceLabel: string,
+  restartOwnerToken: string,
+): Promise<string | null> {
+  return readAdoptionNonce(home, serviceLabel, restartOwnerToken);
+}
+
+async function readAdoptionNonce(
+  home: string,
+  serviceLabel: string,
+  restartOwnerToken: string | null,
 ): Promise<string | null> {
   if (serviceLabel.length === 0) return null;
   const pending = await readPendingAdoption(adoptionPath(home));
   if (pending.kind !== "valid") return null;
   if (
     pending.file.serviceLabel !== serviceLabel ||
+    (restartOwnerToken !== null &&
+      pending.file.adoption.holder.token !== restartOwnerToken) ||
     adoptionGrantExpired(pending.file.issuedAtMs) ||
     !isNonce(pending.file.nonce)
   ) {
@@ -606,11 +625,16 @@ async function readAcknowledgement(
   path: string,
 ): Promise<HostStartAdoptionAcknowledgement | null> {
   const read = await readRegularFileNoFollow(path);
-  if (read.kind === "absent") return null;
-  if (read.kind === "unreadable") {
-    throw new Error("host-start adoption acknowledgement could not be read");
+  switch (read.kind) {
+    case "absent":
+      return null;
+    case "unreadable":
+      throw new Error(
+        `host-start adoption acknowledgement could not be read: ${read.cause}`,
+      );
+    case "text":
+      return parseAcknowledgement(read.text);
   }
-  return parseAcknowledgement(read.text);
 }
 
 async function removeAdoptionIfNonce(

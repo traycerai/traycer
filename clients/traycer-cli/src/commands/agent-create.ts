@@ -11,6 +11,7 @@ import {
 import {
   callAgentHostRpc,
   callAgentHostRpcWithDispatch,
+  PLACED_AGENT_RESPONSE_TIMEOUT_MS,
   PLAIN_DISPATCH,
   parseCanonicalHostResponse,
   parseUserInput,
@@ -25,10 +26,6 @@ import {
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import { readonlyEnv } from "../runner/runtime";
 import type { CommandFn } from "../runner/runner";
-
-// The caller's host may first look up the default profile and wake the
-// sandbox, then wait for the destination to create and publish the agent.
-const PLACED_AGENT_CREATE_RESPONSE_TIMEOUT_MS = 10 * 60_000;
 
 /**
  * `traycer agent create` - mint a child agent (`agent.create`). The new
@@ -121,7 +118,7 @@ export function buildAgentCreateCommand(opts: {
             responseTimeoutMs:
               request.targetHost === undefined
                 ? PLAIN_DISPATCH.responseTimeoutMs
-                : PLACED_AGENT_CREATE_RESPONSE_TIMEOUT_MS,
+                : PLACED_AGENT_RESPONSE_TIMEOUT_MS,
             requiredHostMethodVersion,
           }),
     );

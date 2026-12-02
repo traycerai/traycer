@@ -177,11 +177,123 @@ function htmlViewerBootstrap(): void {
       window.removeEventListener("touchmove", onTouchMove);
     }
   };
+  // Where the reader is, for the app to hand to the document that replaces
+  // this one after an edit: the block at the top of the view, named by its
+  // tag and the start of its text so it is found again wherever the edit
+  // moved it, and the plain offsets for a page that no longer has it.
+  const anchorText = (element: Element): string =>
+    element.textContent.replace(/\s+/g, " ").trim().slice(0, 120);
+  const anchorAtTop = (): {
+    tag: string;
+    text: string;
+    offset: number;
+  } | null => {
+    const x = window.innerWidth / 2;
+    let spanning: Element | null = null;
+    for (let y = trackStart(true) + 4; y < window.innerHeight; y += 24) {
+      const element = document.elementFromPoint(x, y);
+      if (
+        element === null ||
+        element === document.documentElement ||
+        element === document.body ||
+        element === overlay ||
+        anchorText(element) === ""
+      )
+        continue;
+      const box = element.getBoundingClientRect();
+      // A block taller than the view is a container: its top does not move
+      // with what an edit adds inside it, so it is the last resort.
+      if (box.height <= window.innerHeight) {
+        return {
+          tag: element.tagName,
+          text: anchorText(element),
+          offset: box.top,
+        };
+      }
+      spanning ??= element;
+    }
+    return spanning === null
+      ? null
+      : {
+          tag: spanning.tagName,
+          text: anchorText(spanning),
+          offset: spanning.getBoundingClientRect().top,
+        };
+  };
+  let scrollReport = 0;
+  window.addEventListener(
+    "scroll",
+    () => {
+      window.clearTimeout(scrollReport);
+      scrollReport = window.setTimeout(() => {
+        host.postMessage(
+          {
+            jsonrpc: "2.0",
+            method: "traycer/notifications/html-view",
+            params: {
+              scroll: {
+                top: window.scrollY,
+                left: window.scrollX,
+                anchor: anchorAtTop(),
+              },
+            },
+          },
+          "*",
+        );
+      }, 150);
+    },
+    { passive: true },
+  );
+  const applyScroll = (params: Record<string, unknown>): void => {
+    window.scrollTo({
+      left: typeof params.left === "number" ? params.left : 0,
+      top: typeof params.top === "number" ? params.top : 0,
+      behavior: "instant",
+    });
+    const anchor = params.anchor;
+    if (
+      !isRecord(anchor) ||
+      typeof anchor.tag !== "string" ||
+      typeof anchor.text !== "string" ||
+      typeof anchor.offset !== "number"
+    )
+      return;
+    // Of several blocks that read the same, the one nearest where it was.
+    let nearest: number | null = null;
+    for (const candidate of document.getElementsByTagName(anchor.tag)) {
+      if (anchorText(candidate) !== anchor.text) continue;
+      const delta = candidate.getBoundingClientRect().top - anchor.offset;
+      if (nearest === null || Math.abs(delta) < Math.abs(nearest))
+        nearest = delta;
+    }
+    if (nearest !== null)
+      window.scrollBy({ top: nearest, behavior: "instant" });
+  };
+  const restoreScroll = (params: Record<string, unknown>): void => {
+    applyScroll(params);
+    if (document.readyState === "complete") return;
+    // Images and fonts still loading move the page under the reader, so the
+    // place is found once more when they are in, unless something has
+    // scrolled the page since.
+    const restored = window.scrollY;
+    window.addEventListener(
+      "load",
+      () => {
+        if (window.scrollY === restored) applyScroll(params);
+      },
+      { once: true },
+    );
+  };
   window.addEventListener("message", (event: MessageEvent<unknown>) => {
     if (event.source !== host || !isRecord(event.data)) return;
     const data = event.data;
-    if (data.method !== "traycer/html/view" || !isRecord(data.params)) return;
+    if (!isRecord(data.params)) return;
     const params = data.params;
+    if (data.method === "traycer/html/scroll") {
+      restoreScroll(params);
+      return;
+    }
+    if (data.method !== "traycer/html/view") return;
     if (commenting !== (params.commenting === true)) {
       commenting = params.commenting === true;
       pinch = null;

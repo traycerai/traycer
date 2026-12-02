@@ -426,6 +426,22 @@ export class HostRequestAbortedError extends HostTransportFailureError {
  */
 const reachedHostFailures = new WeakSet<HostRpcError>();
 
+/** A typed update refusal for this attempt, before any request write. */
+const updateRestartRefusalsBeforeEntry = new WeakSet<HostRpcError>();
+
+export function wasUpdateRestartRefusedBeforeEntry(error: unknown): boolean {
+  return (
+    error instanceof HostRpcError && updateRestartRefusalsBeforeEntry.has(error)
+  );
+}
+
+export function markUpdateRestartRefusedBeforeEntry<
+  Failure extends HostRpcError,
+>(error: Failure): Failure {
+  updateRestartRefusalsBeforeEntry.add(error);
+  return error;
+}
+
 /**
  * Records that `error` ended a request that had already been sent, for the
  * failure shapes whose class alone cannot say so: a session that closes or

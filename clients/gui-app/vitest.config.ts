@@ -6,6 +6,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import { transformWithOxc } from "vite";
 import { defineConfig } from "vitest/config";
+import { vitestRunTemp } from "../../scripts/vitest-run-temp";
 
 const availableParallelism =
   typeof os.availableParallelism === "function"
@@ -137,6 +138,7 @@ export default defineConfig({
   // React imperative-handle facade during an ordinary editor render. The filter
   // keeps unrelated GUI tests on their existing fast transform path.
   plugins: [
+    vitestRunTemp(),
     shippedJsxForCompilerRegressionFiles,
     react(),
     // This config is ALSO what the browser regressions serve their fixtures

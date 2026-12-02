@@ -1,9 +1,12 @@
+import { randomUUID } from "node:crypto";
 import {
   attemptIdentityOf,
   decideAttemptClaim,
   decideAttemptRecovery,
+  hostActionOverParkDisposition,
   isTerminalPhase,
   readUpdateAttemptRecord,
+  supervisorRelaunchInstalledIdentityOf,
   type AttemptClaimDecision,
   type AttemptClaimRefresh,
   type AttemptCommitOutcome,
@@ -13,6 +16,7 @@ import {
   type AttemptClaimRequest,
   sameAttemptIdentity,
   type HostUpdateAttemptIdentity,
+  type HostUpdateAttemptContinuation,
   type HostUpdateAttemptRead,
   type HostUpdateAttemptRecord,
   type HostUpdateTrigger,
@@ -33,13 +37,20 @@ import {
 import { hostHomeDir } from "../store/paths";
 import {
   lockReasonOf,
+  nonterminalCliAttemptError,
   updateLockBusyMessage,
   withCliAttemptMutation,
+  withCliAttemptExecutor,
   withCliExecutorRecoveryEvidence,
   type WithCliAttemptExecutorOptions,
+  type WithCliUpdateContenderOptions,
 } from "./update-contender";
-import { CLI_ERROR_CODES, cliError } from "../runner/errors";
-import type { HostInstallPlatform } from "../manifest/host-install";
+import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
+import {
+  readHostInstallRecord,
+  type HostInstallPlatform,
+} from "../manifest/host-install";
+import type { ApplyHostOutcome } from "../installer/apply";
 import { decideUpdateExecutorCohort } from "./update-executor-cohort";
 import {
   observeAttemptRecoveryEvidence,
@@ -214,6 +225,236 @@ async function commitCliExecutorRecoveryMutation(
     options.hostHomeDir ?? hostHomeDir(options.environment),
     intent,
   );
+}
+
+export interface DesktopStagedApply {
+  readonly targetVersion: string;
+  readonly stageFingerprint: string;
+  readonly respectHold: boolean;
+  readonly acceptStoreFormatLoss: boolean;
+}
+
+/**
+ * The staged actuator keeps its committed-swap result. Open a canonical
+ * attempt only if the actuator hits the busy gate before disturbing the
+ * host. The observation and park share both the attempt and CLI locks.
+ */
+export function runDesktopStagedApply(
+  options: WithCliAttemptExecutorOptions,
+  staged: DesktopStagedApply,
+  apply: (capability: UpdateMutationCapability) => Promise<ApplyHostOutcome>,
+): Promise<ApplyHostOutcome> {
+  const { environment } = options;
+  return withCliAttemptExecutor(options, (capability, context) =>
+    withCliAttemptMutation(
+      capability,
+      { ...options, admission: "attempt-executor" },
+      async () => {
+        const installed = await readHostInstallRecord(environment);
+        const installGeneration =
+          installed === null ? null : encodeInstallGeneration(installed);
+        const previous = context.activeAttempt;
+        if (
+          previous !== null &&
+          (staged.respectHold ||
+            previous.phase !== "waiting-for-work" ||
+            previous.targetVersion !== staged.targetVersion ||
+            previous.claim?.stageFingerprint !== staged.stageFingerprint ||
+            previous.claim.installGeneration !== installGeneration)
+        ) {
+          throw cliError({
+            code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+            message: "a host update attempt is in progress",
+            details: {
+              reason: options.reason,
+              disposition: "yield",
+              attemptId: previous.attemptId,
+              phase: previous.phase,
+            },
+            exitCode: 75,
+          });
+        }
+        let outcome: ApplyHostOutcome;
+        try {
+          outcome = await apply(capability);
+        } catch (err) {
+          if (
+            previous === null &&
+            installed !== null &&
+            installGeneration !== null &&
+            err instanceof CliError &&
+            err.code === CLI_ERROR_CODES.HOST_BUSY
+          ) {
+            await parkDesktopStagedApply(
+              options,
+              capability,
+              staged,
+              installed.version,
+              installGeneration,
+            );
+          }
+          throw err;
+        }
+        if (
+          outcome.outcome === "applied" &&
+          previous !== null &&
+          installGeneration !== null
+        ) {
+          await commitCliExecutorAttemptMutation(capability, options, {
+            kind: "retire-park",
+            expected: attemptIdentityOf(previous),
+            continuation: "resume-apply",
+            installGeneration,
+            nowIso: new Date().toISOString(),
+          }).catch(() => undefined);
+          // On a storage failure, stock continue still checks the replaced
+          // install generation before acting. Return the committed outcome.
+        }
+        return outcome;
+      },
+    ),
+  );
+}
+
+async function parkDesktopStagedApply(
+  options: WithCliAttemptExecutorOptions,
+  capability: UpdateMutationCapability,
+  staged: DesktopStagedApply,
+  installedVersion: string,
+  installGeneration: string,
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const parked = await commitCliExecutorAttemptMutation(capability, options, {
+    kind: "park-staged-apply",
+    request: {
+      nowIso,
+      action: "start",
+      expected: null,
+      newAttemptId: randomUUID(),
+      targetVersion: staged.targetVersion,
+      trigger: "manual",
+      initialPhase: "preparing",
+      initialContinuation: null,
+      claim: {
+        installedVersion,
+        installGeneration,
+        stageFingerprint: staged.stageFingerprint,
+        allowDowngrade: false,
+        acceptStoreFormatLoss: staged.acceptStoreFormatLoss,
+      },
+    },
+  });
+  if (parked.kind === "committed") return;
+  throw cliError({
+    code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+    message: "host update attempt state cannot be verified",
+    details: { reason: options.reason },
+    exitCode: 1,
+  });
+}
+
+export function retireLocalActivationPark(
+  environment: WithCliAttemptExecutorOptions["environment"],
+  expected: HostUpdateAttemptIdentity,
+  installGeneration: string,
+): Promise<AttemptCommitOutcome | null> {
+  const options = {
+    environment,
+    reason: "host-update-defer",
+    waitMs: 0,
+    pollIntervalMs: 100,
+  };
+  return withCliAttemptExecutor(options, (capability) =>
+    withCliAttemptMutation(
+      capability,
+      { ...options, admission: "attempt-executor" },
+      async () => {
+        const installed = await readHostInstallRecord(environment);
+        if (
+          installed === null ||
+          encodeInstallGeneration(installed) !== installGeneration
+        ) {
+          return null;
+        }
+        return commitCliExecutorAttemptMutation(capability, options, {
+          kind: "retire-park",
+          expected,
+          continuation: "activate",
+          installGeneration,
+          nowIso: new Date().toISOString(),
+        });
+      },
+    ),
+  );
+}
+
+export interface ObservedDesktopInstallPark {
+  readonly record: HostUpdateAttemptRecord;
+  readonly continuation: Exclude<HostUpdateAttemptContinuation, null>;
+  readonly installGeneration: string;
+}
+
+export interface DesktopInstallParkReplacement {
+  verifyInstall(): Promise<void>;
+  retire(): Promise<void>;
+}
+
+export type RunHostInstallInAttempt<T> = (
+  capability: UpdateMutationCapability,
+  options: WithCliUpdateContenderOptions,
+  parkReplacement: DesktopInstallParkReplacement | null,
+) => Promise<T>;
+
+export function runDesktopInstallReplacingPark<T>(
+  options: WithCliUpdateContenderOptions,
+  observed: ObservedDesktopInstallPark,
+  run: RunHostInstallInAttempt<T>,
+): Promise<T> {
+  const admission = { ...options, admission: "attempt-executor" } as const;
+  const expected = attemptIdentityOf(observed.record);
+  return withCliAttemptExecutor(admission, (capability, context) => {
+    const current = context.activeAttempt;
+    if (current === null) return run(capability, admission, null);
+    if (
+      !sameAttemptIdentity(attemptIdentityOf(current), expected) ||
+      current.phase !== observed.record.phase ||
+      current.execution !== "parked" ||
+      current.continuation !== observed.continuation ||
+      current.claim?.installGeneration !== observed.installGeneration
+    ) {
+      throw nonterminalCliAttemptError(options.reason, "yield", current);
+    }
+    return run(capability, admission, {
+      async verifyInstall() {
+        const installed = await readHostInstallRecord(options.environment);
+        if (
+          installed === null ||
+          encodeInstallGeneration(installed) !== observed.installGeneration ||
+          (await hostActionOverParkDisposition(current, () =>
+            Promise.resolve(supervisorRelaunchInstalledIdentityOf(installed)),
+          )) !== "allow"
+        ) {
+          throw nonterminalCliAttemptError(options.reason, "yield", current);
+        }
+      },
+      async retire() {
+        const outcome = await commitCliExecutorAttemptMutation(
+          capability,
+          admission,
+          {
+            kind: "retire-park",
+            expected,
+            continuation: observed.continuation,
+            installGeneration: observed.installGeneration,
+            nowIso: new Date().toISOString(),
+          },
+        );
+        if (outcome.kind !== "committed") {
+          throw nonterminalCliAttemptError(options.reason, "yield", current);
+        }
+      },
+    });
+  });
 }
 
 function unwrapExecutorContenderOutcome<T>(

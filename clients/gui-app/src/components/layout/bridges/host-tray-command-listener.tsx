@@ -128,8 +128,10 @@ export function HostTrayCommandListener() {
   ): void => {
     setPendingInstallVersion(null);
     if (outcome.kind === "ok") {
-      hostUpdateAnalytics.onSucceeded();
-      toast.success("Host activated");
+      if (outcome.value.activated) {
+        hostUpdateAnalytics.onSucceeded();
+        toast.success("Host activated");
+      }
       setBusy(null);
       invalidate();
       return;

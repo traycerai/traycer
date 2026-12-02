@@ -1,3 +1,7 @@
+import {
+  currentCliAuthMode,
+  MANAGED_ACCOUNT_UNCONFIRMED,
+} from "../internal/managed-host-auth";
 import { execFileSync } from "node:child_process";
 import { readCliBinaryVersion } from "../store/cli-binary-version";
 import {
@@ -13,7 +17,6 @@ import { dirname } from "node:path";
 import { connect, type Socket } from "node:net";
 import {
   cliCredentialsPath,
-  cliPostFinalizeMarkerPath,
   hostCredentialPath,
   hostDevIdentityPoolRoot,
   hostHomeDir,
@@ -55,6 +58,7 @@ import {
   callHostRpcAtEndpoint,
   hostRpcGateEndingOf,
 } from "../internal/host-rpc";
+import { readCliAuthModeSync } from "@traycer/protocol/config/managed-cli-auth";
 import type { HostStatusCrossHostMessaging } from "@traycer/protocol/host/status/contracts";
 import { resolveHostAuth } from "../internal/host-auth";
 import {
@@ -92,7 +96,7 @@ import {
   readHostLifecycleSnapshot,
   type HostLifecycleSnapshot,
 } from "../host/lifecycle-snapshot";
-import { CliError } from "../runner/errors";
+import { CLI_ERROR_CODES, CliError } from "../runner/errors";
 import {
   createServiceController,
   serviceLabelFor,
@@ -509,7 +513,7 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
     // the positive one is described rather than guaranteed: try the restart,
     // and here is what it means if the warning survives it.
     const markerDirWritable = await access(
-      dirname(cliPostFinalizeMarkerPath(opts.environment)),
+      dirname(finalizeMarker.path),
       fsConstants.W_OK,
     ).then(
       () => true,
@@ -520,7 +524,7 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
       severity: "warning",
       title: "CLI upgrade finalize marker is not readable as a marker",
       message:
-        `The finalize helper's marker at ${cliPostFinalizeMarkerPath(opts.environment)} could not be parsed: ` +
+        `The finalize helper's marker at ${finalizeMarker.path} could not be parsed: ` +
         `${finalizeMarker.errorMessage}. Doctor cannot tell whether a staged CLI swap completed. ` +
         (markerDirWritable
           ? "Run 'traycer host restart': its reconcile step attempts to discard a marker it cannot parse. " +
@@ -532,7 +536,7 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
             "Fix the ownership or permissions on that directory first."),
       // `host restart` is the command that actually clears this. The previous
       // `traycer cli upgrade` was inert against the reported condition - it
-      // never touches post-finalize.json, so an already-current CLI would
+      // never touches finalization receipts, so an already-current CLI would
       // leave the same marker in place and every later doctor run would
       // repeat the identical warning. Offering a command that cannot resolve
       // what it is offered for is the CLI-006 defect wearing different
@@ -545,7 +549,7 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
       fixAction: markerDirWritable ? "host-restart" : null,
       terminalCommand: markerDirWritable ? `traycer host restart` : null,
       details: {
-        markerPath: cliPostFinalizeMarkerPath(opts.environment),
+        markerPath: finalizeMarker.path,
         errorMessage: finalizeMarker.errorMessage,
         markerDirWritable,
       },
@@ -564,14 +568,14 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
       severity: "warning",
       title: "Cannot read the CLI upgrade finalize marker",
       message:
-        `The finalize helper's marker at ${cliPostFinalizeMarkerPath(opts.environment)} exists but could not be read: ` +
+        `The finalize helper's marker at ${finalizeMarker.path} exists but could not be read: ` +
         `${finalizeMarker.errorMessage}. Doctor cannot tell whether a staged CLI swap completed, and neither can ` +
         "'traycer host restart' - its reconcile step reads the same file and will leave it in place. " +
         "Check the ownership and permissions on that file and its directory; they should belong to the user Traycer runs as.",
       fixAction: null,
       terminalCommand: null,
       details: {
-        markerPath: cliPostFinalizeMarkerPath(opts.environment),
+        markerPath: finalizeMarker.path,
         errorMessage: finalizeMarker.errorMessage,
       },
     });
@@ -617,6 +621,8 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
   const matchingPendingMarker =
     pendingUpgrade !== null &&
     finalizeMarker.status === "present" &&
+    (finalizeMarker.marker.status === "swapped" ||
+      finalizeMarker.marker.status === "swap-failed") &&
     markerDescribesUpgrade(finalizeMarker.marker, {
       stagedBinaryPath: pendingUpgrade.pending.stagedBinaryPath,
       livePath: pendingUpgrade.binaryPath,
@@ -630,11 +636,15 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
   if (
     !markerCoveredByPendingCard &&
     finalizeMarker.status === "present" &&
-    (finalizeMarker.marker.status === "swapped" ||
-      finalizeMarker.marker.status === "swap-failed") &&
     finalizeMarker.marker.serviceStartError !== null
   ) {
     const markerSwapCompleted = finalizeMarker.marker.status === "swapped";
+    const startObservation = finalizeMarker.marker.serviceObservation?.status;
+    const startUnconfirmed =
+      startObservation === "not-ready" ||
+      startObservation === "not-observed" ||
+      finalizeMarker.marker.status === "start-only" ||
+      finalizeMarker.marker.status === "swap-unknown";
     // Empty paths are the explicit identity-less marker written when the
     // detached helper discovers that no pending manifest remains. Every
     // attempted swap carries both paths, even if its manifest is later
@@ -645,13 +655,14 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
       finalizeMarker.marker.stagedBinaryPath !== "";
     const markerOutcomeMessage = markerSwapCompleted
       ? "The upgrade itself succeeded - the new CLI is live - so this is not an upgrade to retry. "
-      : markerAttemptedSwap
-        ? `The CLI swap from ${finalizeMarker.marker.stagedBinaryPath} to ${finalizeMarker.marker.livePath} failed: ` +
-          `${finalizeMarker.marker.errorMessage ?? "no error message recorded"}. `
-        : "No pending CLI upgrade remained for the helper to apply. ";
+      : finalizeMarker.marker.status !== "swap-failed"
+        ? ""
+        : markerAttemptedSwap
+          ? `The CLI swap from ${finalizeMarker.marker.stagedBinaryPath} to ${finalizeMarker.marker.livePath} failed: ` +
+            `${finalizeMarker.marker.errorMessage ?? "no error message recorded"}. `
+          : "No pending CLI upgrade remained for the helper to apply. ";
     // THE MARKER IS HISTORY, NOT A LIVE READING. It records what happened at
-    // `attemptedAt` and then persists until some later `host restart`
-    // reconciles it - so on a machine whose supervisor already recovered the
+    // `attemptedAt` and persists until a later successful start - so on a machine whose supervisor already recovered the
     // host, an unconditional warning would assert "the host is down" while
     // this same doctor run has positive evidence that it is up. That is the
     // failure mode this PR exists to remove, and reporting it about a stale
@@ -697,27 +708,31 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
     issues.push({
       code: DOCTOR_ISSUE_CODES.CLI_UPGRADE_SERVICE_START_FAILED,
       severity: hostRunningNow ? "info" : "warning",
-      title: hostRunningNow
-        ? "Host briefly failed to start after CLI finalization (since recovered)"
-        : markerSwapCompleted
-          ? "CLI upgrade completed but the host service did not start"
-          : "CLI finalization ended without restarting the host service",
-      message: hostRunningNow
-        ? `The finalize helper ran at ${finalizeMarker.marker.attemptedAt} and could not start the host service: ` +
-          `${finalizeMarker.marker.serviceStartError}. ${markerOutcomeMessage}` +
-          "The host is running now, so this is a record of a past outage rather than a live fault - " +
-          "quote it if you are investigating why the host was briefly unavailable around that time. The next 'traycer host restart' clears the record."
-        : `The finalize helper ran at ${finalizeMarker.marker.attemptedAt} and then failed to start the host service: ` +
-          `${finalizeMarker.marker.serviceStartError}. ` +
-          markerOutcomeMessage +
-          (startAttemptedSince
-            ? "The host has been started at least once since then, so the outage you are looking at now may have a different cause - check the recent activity below. "
-            : "") +
-          "Either way the host is down; start it with 'traycer host restart'.",
+      title: startUnconfirmed
+        ? "The prior service start could not be confirmed."
+        : hostRunningNow
+          ? "Host briefly failed to start after CLI finalization (since recovered)"
+          : markerSwapCompleted
+            ? "CLI upgrade completed but the host service did not start"
+            : "CLI finalization ended without restarting the host service",
+      message: startUnconfirmed
+        ? `${markerOutcomeMessage}${finalizeMarker.marker.serviceStartError}`
+        : hostRunningNow
+          ? `The finalize helper ran at ${finalizeMarker.marker.attemptedAt} and could not start the host service: ` +
+            `${finalizeMarker.marker.serviceStartError}. ${markerOutcomeMessage}` +
+            "The host is running now, so this is a record of a past outage rather than a live fault - " +
+            "quote it if you are investigating why the host was briefly unavailable around that time."
+          : `The finalize helper ran at ${finalizeMarker.marker.attemptedAt} and then failed to start the host service: ` +
+            `${finalizeMarker.marker.serviceStartError}. ` +
+            markerOutcomeMessage +
+            (startAttemptedSince
+              ? "The host has been started at least once since then, so the outage you are looking at now may have a different cause - check the recent activity below. "
+              : "") +
+            "Either way the host is down; start it with 'traycer host restart'.",
       fixAction: hostRunningNow ? null : "host-restart",
       terminalCommand: hostRunningNow ? null : `traycer host restart`,
       details: {
-        markerPath: cliPostFinalizeMarkerPath(opts.environment),
+        markerPath: finalizeMarker.path,
         attemptedAt: finalizeMarker.marker.attemptedAt,
         serviceStartError: finalizeMarker.marker.serviceStartError,
         livePath: finalizeMarker.marker.livePath,
@@ -961,7 +976,6 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
   const credentialIssue = await probeHostCredentialNeedsReauth(
     opts.environment,
   );
-  if (credentialIssue !== null) issues.push(credentialIssue);
 
   // ---- 4d. Host identity-plane health ----
   // The OTHER needs-reauth marker. Same filename, different directory,
@@ -976,7 +990,25 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
     opts.environment,
     hostProcessAlive,
   );
-  if (identityIssue !== null) issues.push(identityIssue);
+  if (credentialIssue !== null || identityIssue !== null) {
+    const personalSignInUnavailable =
+      readCliAuthModeSync(hostHomeDir(opts.environment)) !== "interactive";
+    for (const issue of [credentialIssue, identityIssue]) {
+      if (issue === null) continue;
+      issues.push(
+        personalSignInUnavailable &&
+          (issue.code === DOCTOR_ISSUE_CODES.HOST_CREDENTIAL_NEEDS_REAUTH ||
+            issue.code === DOCTOR_ISSUE_CODES.HOST_IDENTITY_NEEDS_REAUTH)
+          ? {
+              ...issue,
+              title: MANAGED_ACCOUNT_UNCONFIRMED,
+              message: MANAGED_ACCOUNT_UNCONFIRMED,
+              terminalCommand: null,
+            }
+          : issue,
+      );
+    }
+  }
 
   // ---- 4e. Host update progress-marker lock ----
   // `host update` takes a short lock beside its progress marker for every
@@ -1737,8 +1769,10 @@ async function probeHostRpc(
   pid: number,
 ): Promise<DoctorIssue | null> {
   const { websocketUrl } = endpoint;
-  const auth = await resolveHostAuth();
-  if (auth === null) {
+  const mode = currentCliAuthMode();
+  if (mode === "unreadable") return null;
+  const managed = mode === "managed";
+  if (!managed && (await resolveHostAuth("optional")) === null) {
     // Without a bearer we can't verify the authenticated path. Don't claim
     // healthy (TCP-open ≠ usable) nor broken - surface as info.
     return {
@@ -1759,6 +1793,29 @@ async function probeHostRpc(
     );
     return crossHostMessagingIssue(status.crossHostMessaging);
   } catch (caught) {
+    if (managed) {
+      const err = finalRefusalOf(caught);
+      if (
+        err instanceof HostRpcError &&
+        (err.code === "INCOMPATIBLE" || err.code === "DOWNGRADE_UNSUPPORTED")
+      )
+        return incompatibleRpcIssue(websocketUrl, err, environment);
+      const retryable =
+        caught instanceof CliError &&
+        caught.code === CLI_ERROR_CODES.HOST_UNREACHABLE;
+      return {
+        code: DOCTOR_ISSUE_CODES.HOST_RPC_UNVERIFIED,
+        severity: retryable ? "error" : "info",
+        title: "Could not verify the connection",
+        message: retryable ? caught.message : MANAGED_ACCOUNT_UNCONFIRMED,
+        fixAction: null,
+        terminalCommand: null,
+        details: {
+          websocketUrl,
+          ...(retryable ? { rpcCode: caught.code } : {}),
+        },
+      };
+    }
     // A call the CLI's own gate ended is no host answer and no transport
     // failure: it is read from the gate's typed ending. A rejected sign-in is
     // the issue a host's own UNAUTHORIZED already raises.

@@ -96,6 +96,8 @@ import {
   agentListHarnessModelsV20,
   agentListHarnessModelsV21,
   agentListHarnessModelsV22,
+  agentListHarnessModelsV23,
+  agentListHarnessModelsUpgradeV22ToV23,
   agentListHarnessModelsUpgradeV21ToV22,
   agentListHarnessModelsUpgradeV20ToV21,
   agentListHarnessModelsUpgradeV1ToV2,
@@ -584,8 +586,10 @@ import {
 } from "@traycer/protocol/host/maintenance/contracts";
 import {
   lifecycleClaimShutdownUpgradeV10ToV11,
+  lifecycleClaimShutdownUpgradeV11ToV12,
   lifecycleClaimShutdownV10,
   lifecycleClaimShutdownV11,
+  lifecycleClaimShutdownV12,
   lifecycleCommitShutdownV10,
   lifecycleReleaseShutdownV10,
 } from "@traycer/protocol/host/lifecycle/contracts";
@@ -5506,6 +5510,12 @@ export const AGENT_LIST_HARNESS_MODELS_PROFILE_REQUIRED_HOST_VERSION: RequiredHo
     version: { major: 2, minor: 1 },
   };
 
+export const AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "agent.listHarnessModels",
+    version: { major: 2, minor: 3 },
+  };
+
 export const AGENT_CREATE_TARGET_HOST_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
   {
     method: "agent.create",
@@ -7943,7 +7953,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       // what lets it publish its restart tombstone (D5/M1). @1.0 stays
       // installed: its requests upgrade to `intent: "shutdown"`, reproducing
       // today's no-tombstone behaviour exactly.
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: lifecycleClaimShutdownV10,
@@ -7952,6 +7962,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         1: {
           contract: lifecycleClaimShutdownV11,
           upgradeFromPreviousVersion: lifecycleClaimShutdownUpgradeV10ToV11,
+        },
+        2: {
+          contract: lifecycleClaimShutdownV12,
+          upgradeFromPreviousVersion: lifecycleClaimShutdownUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -8710,7 +8724,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: agentListHarnessModelsV20,
@@ -8723,6 +8737,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         2: {
           contract: agentListHarnessModelsV22,
           upgradeFromPreviousVersion: agentListHarnessModelsUpgradeV21ToV22,
+        },
+        3: {
+          contract: agentListHarnessModelsV23,
+          upgradeFromPreviousVersion: agentListHarnessModelsUpgradeV22ToV23,
         },
       },
       downgradePathsFromLatest: {

@@ -3886,7 +3886,9 @@ function useChatTileSessionViewModel(
     isAtRest &&
     profile !== null &&
     (cloudChat === undefined
-      ? heldCreatorMatchesViewer
+      ? heldCreatorMatchesViewer ||
+        (props.restingSandbox?.configuration.kind === "personal" &&
+          state.chat?.userId === profile.userId)
       : cloudChatBelongsToViewer(cloudChat, profile.userId));
   const submitMessage = useCallback(
     (input: ChatComposerSubmitInput): boolean | Promise<boolean> => {

@@ -28,7 +28,9 @@ afterEach(() => {
 
 describe("cli/commands.mdx: traycer task create", () => {
   it("has a command row and names every option the command registers", () => {
-    expect(COMMANDS_MDX).toMatch(/^\| `traycer task create[^|]*` \|/m);
+    expect(COMMANDS_MDX).toMatch(
+      /^\| `traycer task create[^|]*\[--model <id>\]` \|/m,
+    );
 
     const program = buildProgramWithAgentRoles(true);
     const task = program.commands.find((child) => child.name() === "task");
@@ -51,6 +53,12 @@ describe("cli/commands.mdx: traycer task create", () => {
   it("documents that task create is refused inside an agent session", () => {
     expect(COMMANDS_MDX).toMatch(
       /\| Neither, and refused when either is set \| `task create` \|/,
+    );
+  });
+
+  it("documents the host option for listing a harness's models", () => {
+    expect(COMMANDS_MDX).toContain(
+      "`traycer agent list-harness-models <harness> [--host <name-or-id>]`",
     );
   });
 });
