@@ -369,14 +369,10 @@ async function enrollmentRecordHostId(path: string): Promise<string | null> {
  * This computer's placement could not be read: an enrollment or pid record
  * that is there and cannot be read, a dev host whose pid record is not proven,
  * or an authn answer that does not state the computer's environment. Nothing
- * is saved, and a read asks a running host instead (`readConfig`).
+ * is saved, and a read is answered only by a running host (`readConfig`).
  */
-const unreadablePlacements = new WeakSet<CliError>();
-
 function unreadablePlacement(): CliError {
-  const error = ownershipUnconfirmedCliError();
-  unreadablePlacements.add(error);
-  return error;
+  return ownershipUnconfirmedCliError();
 }
 
 /**
@@ -514,15 +510,15 @@ export async function saveConfig<T>(save: {
 }
 
 /**
- * A read of what is in force. In an environment it is read at authn
- * (`inEnvironment`). With no sign-in held (also Desktop and an agent
- * session) it is the shared file (`fromFile`), as no host can be asked.
- * Otherwise a running host answers, under this command's sign-in (`viaHost`,
- * null when no host answers), else the shared file: a host no longer copies
- * its environment's values into that file, so the file alone answers only
- * where no host does. That includes a placement this command cannot read
- * (`unreadablePlacement`) and authn unreachable; with no host answering
- * there, that stays the command's error.
+ * A read of what is in force. A running host answers first, under this
+ * command's sign-in (`viaHost`, null when no host answers): its answer is what
+ * it gives its children at spawn, wherever the computer is placed. With no
+ * host answering, in an environment it is read at authn (`inEnvironment`), and
+ * elsewhere it is the shared file: a host no longer copies its environment's
+ * values into that file, so the file alone answers only where no host does. A
+ * placement this command cannot read and authn unreachable stay the command's
+ * error. With no sign-in held (also Desktop and an agent session) it is the
+ * shared file (`fromFile`), as no host can be asked.
  */
 export async function readConfig<T>(read: {
   readonly inEnvironment: (target: EnvironmentTarget) => Promise<T>;
@@ -531,23 +527,12 @@ export async function readConfig<T>(read: {
 }): Promise<T> {
   const signIn = await commandSignIn();
   if (signIn === null) return read.fromFile();
-  try {
-    const placement = await environmentPlacement(signIn);
-    if (placement.kind === "environment")
-      return await read.inEnvironment(placement);
-  } catch (error) {
-    if (
-      !(error instanceof CliError) ||
-      !(unreachableBeforeChange.has(error) || unreadablePlacements.has(error))
-    )
-      throw error;
-    const answered = await read.viaHost(pinnedHostAuth(signIn));
-    if (answered === null) throw error;
-    return answered;
-  }
-  return (
-    (await read.viaHost(pinnedHostAuth(signIn))) ?? (await read.fromFile())
-  );
+  const answered = await read.viaHost(pinnedHostAuth(signIn));
+  if (answered !== null) return answered;
+  const placement = await environmentPlacement(signIn);
+  return placement.kind === "environment"
+    ? read.inEnvironment(placement)
+    : read.fromFile();
 }
 
 function itemPath(environmentId: string, kind: ItemKind): string {

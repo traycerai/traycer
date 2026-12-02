@@ -133,14 +133,7 @@ beforeEach(async () => {
   h.isAgentSession.mockReset().mockReturnValue(false);
   h.runByDesktop.mockReset().mockReturnValue(false);
   h.resolveHostAuth.mockReset().mockResolvedValue(null);
-  h.resolveEndpoint.mockReset().mockRejectedValue(
-    new CliError({
-      code: CLI_ERROR_CODES.HOST_NOT_RUNNING,
-      message: "host not running",
-      details: null,
-      exitCode: 1,
-    }),
-  );
+  hostNotRunning();
   h.callHostRpcAtResolvedEndpoint.mockReset();
   calls = [];
   variableRows = [];
@@ -249,6 +242,18 @@ beforeEach(async () => {
     }),
   );
 });
+
+/** No host answers: asking for one fails as it does when none is running. */
+function hostNotRunning(): void {
+  h.resolveEndpoint.mockReset().mockRejectedValue(
+    new CliError({
+      code: CLI_ERROR_CODES.HOST_NOT_RUNNING,
+      message: "host not running",
+      details: null,
+      exitCode: 1,
+    }),
+  );
+}
 
 async function signIn(): Promise<void> {
   const credentialsPath = cliCredentialsPath(config.environment);
@@ -495,7 +500,7 @@ describe("config env direct environment storage", () => {
     expect(calls.some((call) => call.method === "DELETE")).toBe(false);
   });
 
-  it("lists environment rows with file values overriding matching keys", async () => {
+  it("lists the environment's rows over the file's entries for the same names, when no host answers", async () => {
     await signInAndEnroll();
     variableRows = [
       {
@@ -511,18 +516,15 @@ describe("config env direct environment storage", () => {
         revision: 2,
       },
     ];
-    await setEnvOverride("SHARED", "file-wins");
+    await setEnvOverride("SHARED", "file-value");
     await setEnvOverride("FILE_ONLY", "file-only");
-    runHost("host-test-1", {
-      "config.env.list": { entries: [{ key: "HOST_ONLY", value: "host" }] },
-    });
     const result = await buildConfigEnvListCommand()(makeCtx());
     expect(lastCall("GET", VARIABLE_ROWS_PATH)).toBeDefined();
     expect(hostMethodsAsked()).toEqual([]);
     expect(result.data).toEqual([
       { key: "ENV_ONLY", value: "environment-only" },
       { key: "FILE_ONLY", value: "file-only" },
-      { key: "SHARED", value: "file-wins" },
+      { key: "SHARED", value: "environment" },
     ]);
   });
 
@@ -1532,7 +1534,7 @@ describe("config env get and shell get read what is in force", () => {
     },
   ];
 
-  it("gets the environment's value, or the file's own value over it, without asking the host", async () => {
+  it("gets the environment's value for a name it holds and the file's for a name only the file has, when no host answers", async () => {
     await signInAndEnroll();
     variableRows = [
       {
@@ -1548,8 +1550,8 @@ describe("config env get and shell get read what is in force", () => {
         revision: 2,
       },
     ];
-    await setEnvOverride("SHARED", "file-wins");
-    runHost("host-test-1", HOST_ANSWERS);
+    await setEnvOverride("SHARED", "file-value");
+    await setEnvOverride("FILE_ONLY", "file-only");
 
     expect(await getEnv("ENV_ONLY")).toEqual({
       key: "ENV_ONLY",
@@ -1557,7 +1559,11 @@ describe("config env get and shell get read what is in force", () => {
     });
     expect(await getEnv("SHARED")).toEqual({
       key: "SHARED",
-      value: "file-wins",
+      value: "environment",
+    });
+    expect(await getEnv("FILE_ONLY")).toEqual({
+      key: "FILE_ONLY",
+      value: "file-only",
     });
     await expect(getEnv("FILE_VALUE")).rejects.toMatchObject({
       code: CLI_ERROR_CODES.CONFIG_MISSING_KEY,
@@ -1565,10 +1571,9 @@ describe("config env get and shell get read what is in force", () => {
     expect(hostMethodsAsked()).toEqual([]);
   });
 
-  it("gets the file's shell where the environment has no shell row, without asking the host", async () => {
+  it("gets the file's shell where the environment has no shell row, when no host answers", async () => {
     await signInAndEnroll();
     await writeFileValues();
-    runHost("host-test-1", HOST_ANSWERS);
 
     const result = await configShellGetCommand(makeCtx());
 
@@ -1576,6 +1581,95 @@ describe("config env get and shell get read what is in force", () => {
     expect(lastCall("GET", SHELL_ROWS_PATH)).toBeDefined();
     expect(hostMethodsAsked()).toEqual([]);
   });
+
+  it("asks the running host first in an environment, whatever the environment holds", async () => {
+    await signInAndEnroll();
+    await writeFileValues();
+    variableRows = [
+      {
+        key: "FILE_VALUE",
+        os: "any",
+        value: { value: "environment" },
+        revision: 1,
+      },
+    ];
+    shellRows = [
+      {
+        key: "shell",
+        os: "any",
+        value: { path: "/env/any-shell", args: ["--any"] },
+        revision: 1,
+      },
+    ];
+    runHost("host-test-1", HOST_ANSWERS);
+
+    expect(await getEnv("FILE_VALUE")).toEqual({
+      key: "FILE_VALUE",
+      value: "host-value",
+    });
+    expect((await buildConfigEnvListCommand()(makeCtx())).data).toEqual([
+      { key: "FILE_VALUE", value: "host-value" },
+      { key: "UNSET_KEY", value: null },
+    ]);
+    expect((await configShellGetCommand(makeCtx())).data).toEqual(HOST_SHELL);
+    expect(hostMethodsAsked()).toEqual([
+      "config.env.list",
+      "config.env.list",
+      "config.shell.get",
+    ]);
+    expect(calls.some((call) => call.path.includes("/items"))).toBe(false);
+  });
+
+  type FileEntry = "none" | "file-value" | "mask";
+
+  // Each row mirrors the host's spawn layering in
+  // traycer-host/src/domain/environment/__tests__/spawn-layer.test.ts: "uses
+  // the environment's value for a name it holds, never the shared file's
+  // entry for it" and "layers received values, in-force saves and shared-file
+  // entries, while honoring claims and masks".
+  it.each<{
+    readonly environment: "holds" | "nothing";
+    readonly file: FileEntry;
+    readonly shown: string | null | undefined;
+  }>([
+    { environment: "holds", file: "none", shown: "environment-value" },
+    { environment: "holds", file: "file-value", shown: "environment-value" },
+    { environment: "holds", file: "mask", shown: "environment-value" },
+    { environment: "nothing", file: "file-value", shown: "file-value" },
+    { environment: "nothing", file: "mask", shown: null },
+    { environment: "nothing", file: "none", shown: undefined },
+  ])(
+    "shows $shown for a name the environment $environment with file entry $file, when no host answers",
+    async ({ environment, file, shown }) => {
+      await signInAndEnroll();
+      const name = "TABLE_NAME";
+      if (environment === "holds") {
+        variableRows = [
+          {
+            key: name,
+            os: "any",
+            value: { value: "environment-value" },
+            revision: 1,
+          },
+        ];
+      }
+      if (file === "file-value") await setEnvOverride(name, "file-value");
+      if (file === "mask") await setEnvOverride(name, null);
+
+      const listed = (await buildConfigEnvListCommand()(makeCtx())).data;
+      expect(listed).toEqual(
+        shown === undefined ? [] : [{ key: name, value: shown }],
+      );
+      if (shown === undefined) {
+        await expect(getEnv(name)).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.CONFIG_MISSING_KEY,
+        });
+      } else {
+        expect(await getEnv(name)).toEqual({ key: name, value: shown });
+      }
+      expect(hostMethodsAsked()).toEqual([]);
+    },
+  );
 
   it.each(unreadablePlacements)(
     "returns exactly the running host's answer, not the file's, when $name",
@@ -1802,7 +1896,7 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
     );
   }
 
-  it("reaches authn for set, delete and list as an installed build does", async () => {
+  it("reaches authn for set and delete, and for list when no host answers, as an installed build does", async () => {
     await signIn();
     await enrollPooledIdentity("host-test-1");
     await serveHost("host-test-1", HOST_ANSWERS, "proven");
@@ -1828,6 +1922,7 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
     });
 
     variableRows = ENV_ONLY_ROWS;
+    hostNotRunning();
     const listed = await buildConfigEnvListCommand()(makeCtx());
     expect(listed.data).toEqual([{ key: "ENV_ONLY", value: "environment" }]);
 
@@ -1835,21 +1930,11 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
     expect(await configFileContents()).toBeNull();
   });
 
-  it("gets env and shell from authn, not the host, when the pooled record names the running host", async () => {
+  it("gets env and shell from authn when the pooled record names the serving host and no host answers", async () => {
     await signIn();
     await enrollPooledIdentity("host-test-1");
-    await serveHost(
-      "host-test-1",
-      {
-        ...HOST_ANSWERS,
-        "config.shell.get": {
-          path: "/host/shell",
-          args: ["--host"],
-          synthesised: false,
-        },
-      },
-      "proven",
-    );
+    await serveHost("host-test-1", HOST_ANSWERS, "proven");
+    hostNotRunning();
     variableRows = ENV_ONLY_ROWS;
     shellRows = [
       {
@@ -1872,7 +1957,7 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
     expect(hostMethodsAsked()).toEqual([]);
   });
 
-  it("reaches authn when another pooled record is unparseable", async () => {
+  it("reaches authn for set and for a read no host answers when another pooled record is unparseable", async () => {
     await signIn();
     await writeEnrollmentRecord(
       hostDevIdentityEnrollmentRecordPath("pool-identity-a-broken"),
@@ -1888,6 +1973,7 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
     await buildConfigEnvSetCommand({ key: "SLOT_KEY", value: "requested" })(
       makeCtx(),
     );
+    hostNotRunning();
     const listed = await buildConfigEnvListCommand()(makeCtx());
 
     expect(lastCall("PUT", VARIABLE_ITEM_PATH)?.body).toMatchObject({
@@ -1947,7 +2033,7 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
     expect(await configFileContents()).toBeNull();
   });
 
-  it("uses the environment of the host serving the slot, not the one an old own record names", async () => {
+  it("saves and reads the environment of the host serving the slot, not the one an old own record names", async () => {
     await signIn();
     await enrollOwnSlot("host-old");
     await enrollPooledIdentity("host-new");
@@ -1961,6 +2047,7 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
     await buildConfigEnvSetCommand({ key: "SLOT_KEY", value: "requested" })(
       makeCtx(),
     );
+    hostNotRunning();
     const listed = await buildConfigEnvListCommand()(makeCtx());
 
     expect(lastCall("PUT", VARIABLE_ITEM_PATH)).toMatchObject({
