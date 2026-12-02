@@ -1939,7 +1939,7 @@ export async function runHostStart(
       });
       env = stripGitHubReleaseCredentialsFromEnv(
         {
-          ...applyEnvOverrides(process.env, envOverrides),
+          ...applyEnvOverrides(process.env, withoutHostPort(envOverrides)),
           TERM_PROGRAM: "traycer",
         },
         process.platform,
@@ -3344,6 +3344,23 @@ export async function runHostStart(
     }
     consecutiveRelaunches = decision.consecutiveRelaunches;
   }
+}
+
+/**
+ * The overrides without the host's listen port. The overrides file is one per
+ * machine, read by every environment's host, so a port there would pin every
+ * host on the machine to it and the second could not start. The port stays the
+ * launch's own: its shell or wrapper environment, else one the host picks.
+ * Matched without case, as Windows reads the name.
+ */
+function withoutHostPort(
+  overrides: Readonly<Record<string, EnvOverrideValue>>,
+): Readonly<Record<string, EnvOverrideValue>> {
+  return Object.fromEntries(
+    Object.entries(overrides).filter(
+      ([key]) => key.toUpperCase() !== "TRAYCER_HOST_PORT",
+    ),
+  );
 }
 
 /**

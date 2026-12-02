@@ -1233,6 +1233,53 @@ describe("runHostStart - installed-record launch path", () => {
     expect(recorded.exited).toBe(0);
   });
 
+  /** The listen port the host child is spawned with, under a shared override of it. */
+  async function spawnedHostPort(
+    launchPort: string | null,
+  ): Promise<string | undefined> {
+    const exec = "/opt/traycer/host/install/traycer-host";
+    const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+    const previousHostPort = process.env.TRAYCER_HOST_PORT;
+    if (launchPort === null) delete process.env.TRAYCER_HOST_PORT;
+    else process.env.TRAYCER_HOST_PORT = launchPort;
+    try {
+      await runUntilExit(
+        () =>
+          runHostStart(
+            { environment: "production", cwd: null },
+            withChildExit(
+              {
+                ...deps,
+                readEnvOverrides: async () => ({
+                  TRAYCER_HOST_PORT: "36455",
+                }),
+              },
+              child,
+              0,
+              null,
+            ),
+          ),
+        recorded,
+      );
+    } finally {
+      if (previousHostPort === undefined) {
+        delete process.env.TRAYCER_HOST_PORT;
+      } else {
+        process.env.TRAYCER_HOST_PORT = previousHostPort;
+      }
+    }
+    expect(recorded.spawnCalls).toHaveLength(1);
+    return recorded.spawnCalls[0]?.env.TRAYCER_HOST_PORT;
+  }
+
+  it("does not pass a shared host port override when the launch has no port", async () => {
+    expect(await spawnedHostPort(null)).toBeUndefined();
+  });
+
+  it("keeps the launch host port ahead of a shared host port override", async () => {
+    expect(await spawnedHostPort("21007")).toBe("21007");
+  });
+
   it("writes bootstrap markers under the dev environment and passes no environment arg", async () => {
     const exec = "/opt/traycer/host/dev/install/traycer-host";
     const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
