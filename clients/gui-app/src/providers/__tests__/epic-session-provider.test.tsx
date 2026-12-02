@@ -2817,19 +2817,21 @@ describe("<TestEpicSessionTab />", () => {
     it("releases the mounted session's durable stream when its row falls below the floor", async () => {
       const { streams, publishRow } = await mountSessionAtFloor();
       const info = vi.spyOn(appLogger, "info");
+      try {
+        act(() => {
+          publishRow("1.5.4");
+        });
 
-      act(() => {
-        publishRow("1.5.4");
-      });
-
-      await waitFor(() => {
-        expect(streams[0].closeCount).toBe(1);
-      });
-      expect(info).toHaveBeenCalledWith(
-        "[epic-session] session discarded for an identity change",
-        { epicId: "epic-session-test", cause: "below-version-floor" },
-      );
-      info.mockRestore();
+        await waitFor(() => {
+          expect(streams[0].closeCount).toBe(1);
+        });
+        expect(info).toHaveBeenCalledWith(
+          "[epic-session] session discarded for an identity change",
+          { epicId: "epic-session-test", cause: "below-version-floor" },
+        );
+      } finally {
+        info.mockRestore();
+      }
       // The worker's own stream attach is not a session build, so transports are counted.
       const transports = fakeDurableStreamTransports().records;
       expect(transports).toHaveLength(1);
