@@ -21,6 +21,7 @@ import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import type { HostDoorState } from "@traycer-clients/shared/host-transport/host-door-state";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  clearHostDoorState,
   noteHostDoorState,
   useHostDoorStateStore,
 } from "@/stores/host/host-door-state-store";
@@ -806,6 +807,126 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
     });
     expect(generations).toEqual([1, 2]);
     expect(view.result.current).toBeNull();
+  });
+
+  it.each([
+    { label: "while both doors remain", dropSecond: false },
+    { label: "when the second door is dropped", dropSecond: true },
+  ])(
+    "keeps the first claim state recovering after a joined read settles $label",
+    async ({ dropSecond }) => {
+      const firstRead = Promise.withResolvers<ClaimedComputersResult>();
+      const joinedRead = Promise.withResolvers<ClaimedComputersResult>();
+      const generations: number[] = [];
+      mocks.read.mockImplementation(() => {
+        const generation =
+          mocks.auth.current.currentAuthEra().credentialGeneration;
+        generations.push(generation);
+        if (generations.length === 1) return firstRead.promise;
+        if (generations.length === 2) return joinedRead.promise;
+        return answer({ kind: "ok", claims: [CLAIM] });
+      });
+      const queryClient = newQueryClient();
+      const firstState: HostDoorState = {
+        hostId: "host-1",
+        kind: "host-claimed",
+        detail: null,
+      };
+      const secondState: HostDoorState = {
+        hostId: "host-2",
+        kind: "host-claimed",
+        detail: null,
+      };
+      noteHostDoorState(firstState);
+      noteHostDoorState(secondState);
+      const wrapper = (props: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          {props.children}
+        </QueryClientProvider>
+      );
+      const first = renderHook(() => useHostClaim("host-1", firstState), {
+        wrapper,
+      });
+      const second = renderHook(() => useHostClaim("host-2", secondState), {
+        wrapper,
+      });
+
+      await waitFor(() => expect(generations).toEqual([1]));
+      act(() => mocks.auth.rotateBearer());
+      expect(generations).toEqual([1]);
+      await act(async () => {
+        firstRead.resolve({ kind: "unauthorized" });
+        await firstRead.promise;
+      });
+      await waitFor(() => expect(generations).toEqual([1, 2]));
+
+      if (dropSecond) {
+        clearHostDoorState(secondState.hostId);
+        second.unmount();
+      }
+      await act(async () => {
+        joinedRead.resolve({ kind: "unauthorized" });
+        await joinedRead.promise;
+      });
+
+      await waitFor(() =>
+        expect(first.result.current).toEqual({
+          claimantName: "Ada",
+          teamName: "Acme",
+        }),
+      );
+      expect(generations).toEqual([1, 2, 2]);
+      first.unmount();
+      if (!dropSecond) second.unmount();
+    },
+  );
+
+  it("recovers a held failure when the same door state remounts after rotation", async () => {
+    const generations: number[] = [];
+    mocks.read.mockImplementation(() => {
+      generations.push(
+        mocks.auth.current.currentAuthEra().credentialGeneration,
+      );
+      return answer(
+        generations.length === 1
+          ? { kind: "unauthorized" }
+          : { kind: "ok", claims: [CLAIM] },
+      );
+    });
+    const queryClient = newQueryClient();
+    const state: HostDoorState = {
+      hostId: "host-1",
+      kind: "host-claimed",
+      detail: null,
+    };
+    noteHostDoorState(state);
+    const wrapper = (props: { readonly children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        {props.children}
+      </QueryClientProvider>
+    );
+    const first = renderHook(() => useHostClaim("host-1", state), { wrapper });
+    const queryKey = claimedEntryKey();
+    await waitFor(() =>
+      expect(queryClient.getQueryData(queryKey)).toEqual({
+        kind: "unauthorized",
+      }),
+    );
+    first.unmount();
+
+    act(() => mocks.auth.rotateBearer());
+    expect(generations).toEqual([1]);
+    const remounted = renderHook(() => useHostClaim("host-1", state), {
+      wrapper,
+    });
+    await waitFor(() =>
+      expect(remounted.result.current).toEqual({
+        claimantName: "Ada",
+        teamName: "Acme",
+      }),
+    );
+    expect(generations).toEqual([1, 2]);
+    remounted.unmount();
   });
 
   it("does not re-read A's held claim after B signs in", async () => {

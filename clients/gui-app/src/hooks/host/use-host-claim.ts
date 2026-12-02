@@ -28,6 +28,8 @@ interface StateReads {
   readonly pending: Set<string>;
   readonly finished: Set<string>;
   readonly failed: Set<string>;
+  /** Where the sign-in stood when this state last sent each team's read. */
+  readonly sentAt: Map<string, SignInMark>;
   readonly listeners: Set<() => void>;
   version: number;
 }
@@ -58,6 +60,7 @@ function readsOf(
     pending: new Set(),
     finished: new Set(),
     failed: new Set(),
+    sentAt: new Map(),
     listeners: new Set(),
     version: 0,
   };
@@ -86,22 +89,6 @@ function aloneOnRead(query: object, reads: StateReads): boolean {
   return states !== undefined && states.size === 1 && states.has(reads);
 }
 
-/** Where the person's sign-in stood when each team's claim read was last sent. */
-const claimReadsSent = new WeakMap<AuthService, Map<string, SignInMark>>();
-
-function sentClaimReads(auth: AuthService): Map<string, SignInMark> {
-  let sent = claimReadsSent.get(auth);
-  if (sent === undefined) {
-    sent = new Map();
-    claimReadsSent.set(auth, sent);
-  }
-  return sent;
-}
-
-function claimReadKey(userId: string, environmentId: string): string {
-  return `${userId}\u0000${environmentId}`;
-}
-
 /** A read cancelled with the state that started it is reverted, so nothing it saw is kept. */
 function claimedComputersOptions(
   auth: AuthService | null,
@@ -113,31 +100,24 @@ function claimedComputersOptions(
     staleTime: Number.POSITIVE_INFINITY,
     gcTime: Number.POSITIVE_INFINITY,
     retry: false,
-    // Fetched by the state, never by a mounted read, so the app's re-asker
-    // does not reach it: a read that did not get through while the person's
-    // sign-in moved under it is read again here, under the new one. Sent only
-    // under `userId`'s own sign-in, and one that was someone else's while it
-    // was out is read again.
+    // Sent only under `userId`'s own sign-in, and read again when the
+    // sign-in was someone else's while it was out, so no answer is another
+    // person's. A failure under a sign-in that moved is read again by the
+    // state that sent it (`settleRead`).
     queryFn: async ({ signal }): Promise<ClaimedComputersResult> => {
       if (auth === null) return { kind: "unauthorized" };
       for (;;) {
         if (userId === null || auth.currentAuthEra().identity !== userId)
           return { kind: "unauthorized" };
         const mark = markSignIn(auth);
-        sentClaimReads(auth).set(claimReadKey(userId, environmentId), mark);
         let answer: ClaimedComputersResult;
         try {
           answer = await auth.listClaimedComputers(environmentId, signal);
         } catch (error) {
-          if (signal.aborted) throw error;
-          if (signInSwitchedSince(auth, mark)) continue;
-          if (!signInMovedSince(auth, mark, userId)) throw error;
+          if (signal.aborted || !signInSwitchedSince(auth, mark)) throw error;
           continue;
         }
-        if (signal.aborted) return answer;
-        if (signInSwitchedSince(auth, mark)) continue;
-        if (!isFailedClaimRead(answer) || !signInMovedSince(auth, mark, userId))
-          return answer;
+        if (signal.aborted || !signInSwitchedSince(auth, mark)) return answer;
       }
     },
   });
@@ -191,6 +171,9 @@ async function readTeamForState(
   for (;;) {
     if (!isLive()) return false;
     joinRead(query, reads);
+    // A read this call joins was sent earlier, so its older mark is kept.
+    if (queryClient.isFetching(exact) === 0)
+      reads.sentAt.set(environmentId, markSignIn(target.auth));
     try {
       const answersBefore = query.state.dataUpdateCount;
       await queryClient.fetchQuery({ ...options, staleTime: 0 });
@@ -265,8 +248,8 @@ function rereadTeam(target: TeamReadTarget, environmentId: string): void {
 
 /**
  * A move that came while the read was out finds it pending and leaves it, so
- * a failure is read again here when the sign-in moved after its last send:
- * the query function itself reads again for a move before it answers.
+ * a failure is read again here when the sign-in moved after this state sent
+ * it.
  */
 function settleRead(
   target: TeamReadTarget,
@@ -274,9 +257,12 @@ function settleRead(
   outcome: "finished" | "failed",
 ): void {
   settle(target.reads, outcome, environmentId);
-  const sent = sentClaimReads(target.auth).get(
-    claimReadKey(target.userId, environmentId),
-  );
+  rereadIfMoved(target, environmentId);
+}
+
+/** A held failure whose sign-in moved after this state sent its read. */
+function rereadIfMoved(target: TeamReadTarget, environmentId: string): void {
+  const sent = target.reads.sentAt.get(environmentId);
   if (
     sent !== undefined &&
     heldFailure(target, environmentId) &&
@@ -441,13 +427,14 @@ export function useHostClaim(
       reads,
       state: claimedState,
     };
-    return subscribeSignInMoved(auth, () => {
-      // Another person's sign-in reads nothing for this one.
-      if (auth.currentAuthEra().identity !== userId) return;
+    // A move with nothing mounted to hear it is caught here, on mounting.
+    const rereadMoved = (): void => {
       for (const { environmentId } of teams)
-        if (heldFailure(target, environmentId))
-          rereadTeam(target, environmentId);
-    });
+        rereadIfMoved(target, environmentId);
+    };
+    const unsubscribe = subscribeSignInMoved(auth, rereadMoved);
+    rereadMoved();
+    return unsubscribe;
   }, [auth, claimedState, queryClient, reads, teams, userId]);
 
   if (claimedState === null || reads === null) return null;
