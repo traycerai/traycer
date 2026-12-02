@@ -400,11 +400,24 @@ export type MainToWorkerEvent =
     }
   | { readonly kind: "shutdown" };
 
+/**
+ * The `docAck` that covered renderer edits: the document and attachment of
+ * the lane that delivered it, and the chain position the acknowledged updates
+ * landed in when the server stated one.
+ */
+export interface BodyCutAcknowledgement {
+  readonly docGuid: string | null;
+  readonly attachment: AttachmentId;
+  readonly publishedSeq?: number;
+}
+
 /** Exact renderer edits proven by this worker's authority-only replica. */
 export interface BodyCutCoverage {
   readonly docKey: string;
   readonly binding: WriteBinding;
   readonly sequences: readonly number[];
+  /** Present only when a `docAck` covered them; absent for a seed or replay. */
+  readonly acknowledgement?: BodyCutAcknowledgement;
 }
 
 export type WorkerToMainEvent =
@@ -1321,6 +1334,12 @@ export interface ArtifactBodyTakeoverSeed {
   readonly docGuid: string;
   readonly update: Uint8Array;
   readonly receipt: ArtifactSeedCoverage | undefined;
+  /**
+   * The chain position this seed derives from, raised by a refresh on the
+   * same document, attachment and generation. Absent when the server stated
+   * none.
+   */
+  readonly publishedSeq?: number;
 }
 
 /** Private renderer/worker evidence. These identities never cross the host wire. */
@@ -1927,13 +1946,15 @@ export function isWorkerToMainFrame(
     if (!isRecord(value.event)) return false;
     const { kind, docGuid, attachment } = value.event;
     if (kind === "body/cuts-covered") {
-      const { docKey, binding, sequences } = value.event;
+      const { docKey, binding, sequences, acknowledgement } = value.event;
       return (
         isBodyIdentity(docKey) &&
         isBodyIdentity(binding) &&
         Array.isArray(sequences) &&
         sequences.length > 0 &&
-        sequences.every(isBodySequence)
+        sequences.every(isBodySequence) &&
+        (acknowledgement === undefined ||
+          isBodyCutAcknowledgement(acknowledgement))
       );
     }
     if (
@@ -2220,12 +2241,18 @@ export const CALL_RESPONSE_PARSERS: {
       return null;
     }
     const receipt = artifactSeedCoverageSchema.safeParse(value.seed.receipt);
+    const { publishedSeq } = value.seed;
+    // A malformed position reads as absent, as on the wire: the seed stays
+    // usable and is proved as if the server stated none.
+    const positioned =
+      isBodySequence(publishedSeq) && publishedSeq > 0 ? publishedSeq : null;
     return {
       seed: {
         generation,
         docGuid,
         update,
         receipt: receipt.success ? receipt.data : undefined,
+        ...(positioned === null ? {} : { publishedSeq: positioned }),
       },
     };
   },
@@ -2325,6 +2352,17 @@ function isBodyIdentity(value: unknown): value is string {
 
 function isBodySequence(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isBodyCutAcknowledgement(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  const { docGuid, attachment, publishedSeq } = value;
+  return (
+    (docGuid === null || isBodyIdentity(docGuid)) &&
+    isBodyIdentity(attachment) &&
+    (publishedSeq === undefined ||
+      (isBodySequence(publishedSeq) && publishedSeq > 0))
+  );
 }
 
 /** Check the body evidence before a worker handler can consume a grant or cut. */

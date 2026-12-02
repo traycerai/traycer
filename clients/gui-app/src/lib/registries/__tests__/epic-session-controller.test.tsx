@@ -230,6 +230,7 @@ import {
   artifactSubscribeServerFrameSchemaV12,
   artifactSubscribeServerFrameSchemaV13,
   artifactSubscribeServerFrameSchemaV14,
+  artifactSubscribeServerFrameSchemaV15,
   type ArtifactSeedCoverage,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
@@ -3185,6 +3186,87 @@ function deliverArtifactDocAck(
   if (frame.kind !== "docAck")
     throw new Error("expected artifact coverage frame");
   lane.callbacks.onDocAck(frame);
+}
+
+/** `artifact.subscribe@1.5` frames: the three that may state a chain position. */
+function deliverPositionedDoc(
+  lane: CapturedPoolBodyLane,
+  authorityEpoch: string,
+  {
+    docGuid,
+    doc,
+    publishedSeq,
+  }: {
+    readonly docGuid: string;
+    readonly doc: Y.Doc;
+    readonly publishedSeq: number | undefined;
+  },
+): void {
+  const frame = artifactSubscribeServerFrameSchemaV15.parse({
+    kind: "doc",
+    hasBinaryPayload: true,
+    authorityEpoch,
+    artifactId: lane.artifactId,
+    docGuid,
+    stateVectorBase64: encodeDocStateVectorBase64(doc),
+    ...(publishedSeq === undefined ? {} : { publishedSeq }),
+  });
+  if (frame.kind !== "doc") throw new Error("expected artifact doc frame");
+  lane.callbacks.onDoc(frame, Y.encodeStateAsUpdate(doc));
+}
+
+function deliverPositionedDocAck(
+  lane: CapturedPoolBodyLane,
+  authorityEpoch: string,
+  {
+    docGuid,
+    coverageStateVectorBase64,
+    publishedSeq,
+  }: {
+    readonly docGuid: string;
+    readonly coverageStateVectorBase64: string;
+    readonly publishedSeq: number | undefined;
+  },
+): void {
+  const frame = artifactSubscribeServerFrameSchemaV15.parse({
+    kind: "docAck",
+    hasBinaryPayload: false,
+    authorityEpoch,
+    artifactId: lane.artifactId,
+    docGuid,
+    coverageStateVectorBase64,
+    ...(publishedSeq === undefined ? {} : { publishedSeq }),
+  });
+  if (frame.kind !== "docAck")
+    throw new Error("expected artifact coverage frame");
+  lane.callbacks.onDocAck(frame);
+}
+
+function deliverPositionedDocUpdate(
+  lane: CapturedPoolBodyLane,
+  authorityEpoch: string,
+  {
+    docGuid,
+    update,
+    publishedSeq,
+  }: {
+    readonly docGuid: string;
+    readonly update: Uint8Array;
+    readonly publishedSeq: number | undefined;
+  },
+): void {
+  const frame = artifactSubscribeServerFrameSchemaV15.parse({
+    kind: "docUpdate",
+    hasBinaryPayload: true,
+    authorityEpoch,
+    artifactId: lane.artifactId,
+    docGuid,
+    ...(publishedSeq === undefined ? {} : { publishedSeq }),
+  });
+  if (frame.kind !== "docUpdate") {
+    throw new Error("expected artifact body update frame");
+  }
+  lane.callbacks.onDocUpdate(frame, update);
 }
 
 function deliverArtifactDocUpdate(
@@ -20219,6 +20301,637 @@ describe("EpicSessionController: a clean display held through the swap is releas
       assertTestFixture(computerFragment, "expected the computer body");
       appendArtifactParagraph(computerFragment, word);
       await expectWordOnceThenSynced(editor, returned, word);
+    });
+  });
+});
+
+// Design C, sentence 2: a word the outgoing server acknowledged in the
+// revision at position p is settled for a successor seed at or past p. The
+// rule is one more proof beside the receipt and structure proofs, local to
+// the seed being qualified.
+describe("EpicSessionController: an acknowledged word settled by its chain position", () => {
+  const PUBLISHED = "published words";
+  let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
+
+  beforeEach(() => {
+    poolReplacementDisposition.current = null;
+    window.localStorage.clear();
+    __getOpenEpicRegistryForTests().disposeAll();
+    __resetEpicParkingForTests();
+    __setAgentActivityPlaneAnsweringForTests();
+    resetFakeDurableStreamTransports();
+    installTestEpicSessionEnvironment(defaultTestEpicSessionEnvironment());
+    setTestEffectiveHost("host-a", true);
+    previousWorkerFactory = getEpicRuntimeWorkerFactoryOverride();
+  });
+
+  afterEach(() => {
+    poolReplacementDisposition.current = null;
+    cleanup();
+    __getOpenEpicRegistryForTests().disposeAll();
+    resetCanvasStore();
+    __resetEpicParkingForTests();
+    __resetAgentActivityStoreForTests();
+    useSelectionAuthorityStore.getState().reset();
+    __setEpicRuntimeWorkerFactoryForTests(previousWorkerFactory);
+    setDesktopEpicOwnershipBridge(null);
+    resetAuth("signed-out", null);
+    vi.useRealTimers();
+  });
+
+  /** The vector of the source's copy after it took the window's updates. */
+  function sourceCopy(rig: DirtyComputerBodyRig, clientId: number): Y.Doc {
+    const copy = paragraphBodyDoc(rig.artifactId, PUBLISHED, clientId);
+    onTestFinished(() => copy.destroy());
+    return copy;
+  }
+
+  /** Types `words` after the rig's first, and acknowledges each at its position. */
+  async function acknowledgeWords(
+    rig: DirtyComputerBodyRig,
+    name: string,
+    clientId: number,
+    acknowledgements: readonly {
+      readonly word: string | null;
+      readonly publishedSeq: number | undefined;
+    }[],
+  ): Promise<void> {
+    const sourceWorker = rig.spy.workers.at(0);
+    assertTestFixture(sourceWorker, "expected the computer's worker");
+    const fragment = rig.sourceHandle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(fragment, "expected the shown body");
+    for (const { word } of acknowledgements) {
+      if (word === null) continue;
+      appendArtifactParagraph(fragment, word);
+      await act(async () => {
+        await sourceWorker.flush();
+      });
+    }
+    const copy = sourceCopy(rig, clientId);
+    for (const [index, { publishedSeq }] of acknowledgements.entries()) {
+      await waitFor(() =>
+        expect(rig.sourceLane.updates.length).toBeGreaterThan(index),
+      );
+      const write = rig.sourceLane.updates[index];
+      assertTestFixture(write, "expected the window's write");
+      Y.applyUpdate(copy, write.update);
+      await act(async () => {
+        deliverPositionedDocAck(rig.sourceLane, `${name}-computer-epoch`, {
+          docGuid: `${name}-computer-guid`,
+          coverageStateVectorBase64: encodeDocStateVectorBase64(copy),
+          publishedSeq,
+        });
+        await sourceWorker.flush();
+      });
+    }
+    await waitFor(() =>
+      expect(rig.sourceHandle.readOwedBodyCuts?.(rig.artifactId)).toHaveLength(
+        0,
+      ),
+    );
+  }
+
+  /**
+   * The window's source, unmounted at the swap: no display is held, and the
+   * acknowledged archive alone keeps the source as a carry source, so the
+   * successor's seed is qualified on the archive proof alone.
+   */
+  function openRig(name: string, clientId: number) {
+    return openDirtyComputerBodyRig({
+      epicId: `epic-${name}`,
+      tabId: `tab-${name}`,
+      artifactId: `spec-${name}`,
+      sourceEpoch: `${name}-computer-epoch`,
+      sourceGuid: `${name}-computer-guid`,
+      sourceClientId: clientId,
+      sourceEdit: "tk1",
+      mountedSourceHold: false,
+    });
+  }
+
+  function archivedPositions(rig: DirtyComputerBodyRig) {
+    return (
+      rig.sourceHandle.readAcknowledgedBodyCarry?.(rig.artifactId) ?? []
+    ).map((entry) => entry.publishedSeq);
+  }
+
+  async function flushSuccessor(successor: PoolCarrySuccessorRig) {
+    for (let pass = 0; pass < 6; pass += 1)
+      await act(async () => {
+        await successor.worker.flush();
+      });
+  }
+
+  /** Takes over onto a pool whose seed holds `words` at `publishedSeq`. */
+  async function takeOver(
+    rig: DirtyComputerBodyRig,
+    name: string,
+    {
+      clientId,
+      words,
+      publishedSeq,
+    }: {
+      readonly clientId: number;
+      readonly words: readonly string[];
+      readonly publishedSeq: number | undefined;
+    },
+  ) {
+    const epoch = `${name}-pool-epoch`;
+    const guid = `${name}-pool-guid`;
+    rig.releaseSourceBody?.();
+    const pool = await openPoolCarrySuccessor(rig, epoch);
+    expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
+      rig.sourceHandle,
+    );
+    const seed = paragraphBodyDoc(
+      rig.artifactId,
+      [PUBLISHED, ...words],
+      clientId,
+    );
+    onTestFinished(() => seed.destroy());
+    await act(async () => {
+      deliverPositionedDoc(pool.firstLane, epoch, {
+        docGuid: guid,
+        doc: seed,
+        publishedSeq,
+      });
+      await pool.worker.flush();
+    });
+    await flushSuccessor(pool);
+    return { pool, epoch, guid, seed };
+  }
+
+  /** The acknowledged word settled: nothing kept, nothing sent, synced. */
+  async function expectSettled(
+    rig: DirtyComputerBodyRig,
+    successor: PoolCarrySuccessorRig,
+    guid: string,
+  ): Promise<void> {
+    await waitFor(() => {
+      expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([]);
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+      expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
+    });
+    expect(
+      successor.firstLane.updates.filter((update) => update.docGuid === guid),
+    ).toHaveLength(0);
+  }
+
+  /** The acknowledged word is not settled: the archive is kept, unsent. */
+  async function expectKept(
+    rig: DirtyComputerBodyRig,
+    successor: PoolCarrySuccessorRig,
+    guid: string,
+    positions: readonly (number | null)[],
+  ): Promise<void> {
+    await expectAcknowledgedWordHeld(rig, successor, guid);
+    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(1);
+    expect(archivedPositions(rig)).toEqual(positions);
+  }
+
+  describe("coalescing", () => {
+    it.each([
+      {
+        label: "a positioned then an unpositioned acknowledgement",
+        first: 5,
+        second: undefined,
+        expected: null,
+      },
+      {
+        label: "an unpositioned then a positioned acknowledgement",
+        first: undefined,
+        second: 8,
+        expected: null,
+      },
+      {
+        label: "two positioned acknowledgements",
+        first: 8,
+        second: 5,
+        expected: 8,
+      },
+    ])(
+      "records $expected for one entry of $label",
+      async ({ first, second, expected }) => {
+        const name = `positioned-coalesce-${String(first)}-${String(second)}`;
+        const rig = await openRig(name, 1111);
+        await acknowledgeWords(rig, name, 1111, [
+          { word: null, publishedSeq: first },
+          { word: "tk2", publishedSeq: second },
+        ]);
+        expect(archivedPositions(rig)).toEqual([expected]);
+      },
+    );
+  });
+
+  // The word was typed on the first attachment and is acknowledged on the
+  // next one. (A different document cannot reach the named bodies with the
+  // same attachment: the tier drops an acknowledgement naming a superseded
+  // document before it covers anything.)
+  it("ignores an acknowledgement's position when the coverage's attachment differs from the edit's", async () => {
+    const name = "positioned-other-attachment";
+    const rig = await openRig(name, 1121);
+    const sourceWorker = rig.spy.workers.at(0);
+    assertTestFixture(sourceWorker, "expected the computer's worker");
+    const sourceSession = rig.spy.sessions[0];
+    assertTestFixture(sourceSession, "expected source body lanes");
+    const epoch = `${name}-computer-epoch`;
+    const guid = `${name}-computer-guid`;
+    reportBodyMoved(rig.sourceLane, epoch);
+    await waitFor(() => expect(sourceSession.bodyLanes).toHaveLength(2));
+    const renewed = sourceSession.bodyLanes[1];
+    assertTestFixture(renewed, "expected the reattached lane");
+    const copy = sourceCopy(rig, 1121);
+    await act(async () => {
+      deliverPositionedDoc(renewed, epoch, {
+        docGuid: guid,
+        doc: copy,
+        publishedSeq: 4,
+      });
+      await sourceWorker.flush();
+    });
+    await waitFor(() => expect(renewed.updates.length).toBeGreaterThan(0));
+    for (const write of renewed.updates) Y.applyUpdate(copy, write.update);
+    await act(async () => {
+      deliverPositionedDocAck(renewed, epoch, {
+        docGuid: guid,
+        coverageStateVectorBase64: encodeDocStateVectorBase64(copy),
+        publishedSeq: 5,
+      });
+      await sourceWorker.flush();
+    });
+    await waitFor(() =>
+      expect(rig.sourceHandle.readOwedBodyCuts?.(rig.artifactId)).toHaveLength(
+        0,
+      ),
+    );
+    expect(archivedPositions(rig)).toEqual([null]);
+  });
+
+  // The verdict a seed earns is for the archive it was proved against. An
+  // acknowledgement landing after the capture moves the archive's revision,
+  // and the capture then no longer owns the placement (`ownsPlacement` reads
+  // `capture.isCurrent()`, which reads each origin's pin).
+  it("voids a carry capture when an acknowledgement lands after it", async () => {
+    const name = "positioned-late-ack";
+    const rig = await openRig(name, 1211);
+    const sourceWorker = rig.spy.workers.at(0);
+    assertTestFixture(sourceWorker, "expected the computer's worker");
+    const pin = rig.sourceHandle.pinBodyCarry?.(new AbortController().signal, {
+      artifactId: rig.artifactId,
+    });
+    assertTestFixture(pin, "expected the source's carry pin");
+    const captured = await pin.manifest;
+    expect(captured.bodies.some((body) => body.acknowledged === true)).toBe(
+      false,
+    );
+    expect(pin.isCurrent()).toBe(true);
+    const write = rig.sourceLane.updates.at(0);
+    assertTestFixture(write, "expected the window's write");
+    const copy = sourceCopy(rig, 1211);
+    Y.applyUpdate(copy, write.update);
+    await act(async () => {
+      deliverPositionedDocAck(rig.sourceLane, `${name}-computer-epoch`, {
+        docGuid: `${name}-computer-guid`,
+        coverageStateVectorBase64: encodeDocStateVectorBase64(copy),
+        publishedSeq: 5,
+      });
+      await sourceWorker.flush();
+    });
+    expect(archivedPositions(rig)).toEqual([5]);
+    expect(pin.isCurrent()).toBe(false);
+  });
+
+  describe("settlement", () => {
+    it.each([
+      { label: "at", seedSeq: 5 },
+      { label: "past", seedSeq: 9 },
+    ])(
+      "settles a word acknowledged at 5 on a seed $label it that holds another writer's later word, with no reload",
+      async ({ seedSeq }) => {
+        const name = `positioned-settles-${String(seedSeq)}`;
+        const rig = await openRig(name, 1131);
+        await acknowledgeWords(rig, name, 1131, [
+          { word: null, publishedSeq: 5 },
+        ]);
+        expect(archivedPositions(rig)).toEqual([5]);
+        const { pool, guid } = await takeOver(rig, name, {
+          clientId: 1132,
+          words: ["tk1", "other window"],
+          publishedSeq: seedSeq,
+        });
+        await expectSettled(rig, pool, guid);
+        const shown = pool.handle.store
+          .getState()
+          .getArtifactFragment(rig.artifactId);
+        assertTestFixture(shown, "expected the successor's body");
+        expect(artifactParagraphTexts(shown)).toEqual([
+          PUBLISHED,
+          "tk1",
+          "other window",
+        ]);
+      },
+    );
+
+    it("keeps a word acknowledged at 5 on a seed at 4", async () => {
+      const name = "positioned-behind";
+      const rig = await openRig(name, 1141);
+      await acknowledgeWords(rig, name, 1141, [
+        { word: null, publishedSeq: 5 },
+      ]);
+      const { pool, guid } = await takeOver(rig, name, {
+        clientId: 1142,
+        words: ["other window"],
+        publishedSeq: 4,
+      });
+      await expectKept(rig, pool, guid, [5]);
+    });
+
+    it("keeps two words acknowledged at 5 and 8 on a seed that reaches only 5", async () => {
+      const name = "positioned-lower-of-two";
+      const rig = await openRig(name, 1151);
+      await acknowledgeWords(rig, name, 1151, [
+        { word: null, publishedSeq: 5 },
+        { word: "tk2", publishedSeq: 8 },
+      ]);
+      const { pool, guid } = await takeOver(rig, name, {
+        clientId: 1152,
+        words: ["tk1", "other window"],
+        publishedSeq: 5,
+      });
+      await expectKept(rig, pool, guid, [8]);
+    });
+
+    it("keeps today's behaviour when no side states a position", async () => {
+      const name = "positioned-none";
+      const rig = await openRig(name, 1161);
+      await acknowledgeWords(rig, name, 1161, [
+        { word: null, publishedSeq: undefined },
+      ]);
+      const { pool, guid } = await takeOver(rig, name, {
+        clientId: 1162,
+        words: ["tk1", "other window"],
+        publishedSeq: undefined,
+      });
+      await expectKept(rig, pool, guid, [null]);
+    });
+
+    it("does not settle an unpositioned acknowledgement on a positioned seed", async () => {
+      const name = "positioned-seed-only";
+      const rig = await openRig(name, 1171);
+      await acknowledgeWords(rig, name, 1171, [
+        { word: null, publishedSeq: undefined },
+      ]);
+      const { pool, guid } = await takeOver(rig, name, {
+        clientId: 1172,
+        words: ["tk1", "other window"],
+        publishedSeq: 99,
+      });
+      await expectKept(rig, pool, guid, [null]);
+    });
+  });
+
+  describe("a refresh's position", () => {
+    async function behindTakeover(name: string, clientId: number) {
+      const rig = await openRig(name, clientId);
+      await acknowledgeWords(rig, name, clientId, [
+        { word: null, publishedSeq: 5 },
+      ]);
+      const served = await takeOver(rig, name, {
+        clientId: clientId + 1,
+        words: ["other window"],
+        publishedSeq: 4,
+      });
+      await expectKept(rig, served.pool, served.guid, [5]);
+      return { rig, ...served };
+    }
+
+    function refreshedPosition(
+      rig: DirtyComputerBodyRig,
+      pool: PoolCarrySuccessorRig,
+    ) {
+      return pool.handle.store.getState().artifactRooms
+        .bodyPublishedSeqByArtifactId?.[rig.artifactId];
+    }
+
+    it("settles the word when an empty refresh raises the seed's position past it", async () => {
+      const { rig, pool, epoch, guid } = await behindTakeover(
+        "positioned-empty-refresh",
+        1181,
+      );
+      expect(refreshedPosition(rig, pool)).toBe(4);
+      await act(async () => {
+        deliverPositionedDocUpdate(pool.firstLane, epoch, {
+          docGuid: guid,
+          update: Y.encodeStateAsUpdate(new Y.Doc()),
+          publishedSeq: 6,
+        });
+        await pool.worker.flush();
+      });
+      await flushSuccessor(pool);
+      expect(refreshedPosition(rig, pool)).toBe(6);
+      await expectSettled(rig, pool, guid);
+    });
+
+    it("settles the word when a refresh with bytes raises the position to it", async () => {
+      const { rig, pool, epoch, guid, seed } = await behindTakeover(
+        "positioned-bytes-refresh",
+        1191,
+      );
+      const before = Y.encodeStateVector(seed);
+      appendArtifactParagraph(
+        seed.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+        "third window",
+      );
+      await act(async () => {
+        deliverPositionedDocUpdate(pool.firstLane, epoch, {
+          docGuid: guid,
+          update: Y.encodeStateAsUpdate(seed, before),
+          publishedSeq: 5,
+        });
+        await pool.worker.flush();
+      });
+      await flushSuccessor(pool);
+      await expectSettled(rig, pool, guid);
+    });
+
+    it("keeps the word when a refresh names another document, or states a lower position", async () => {
+      const { rig, pool, epoch, guid } = await behindTakeover(
+        "positioned-foreign-refresh",
+        1201,
+      );
+      await act(async () => {
+        deliverPositionedDocUpdate(pool.firstLane, epoch, {
+          docGuid: `${guid}-superseded`,
+          update: Y.encodeStateAsUpdate(new Y.Doc()),
+          publishedSeq: 9,
+        });
+        deliverPositionedDocUpdate(pool.firstLane, epoch, {
+          docGuid: guid,
+          update: Y.encodeStateAsUpdate(new Y.Doc()),
+          publishedSeq: 3,
+        });
+        await pool.worker.flush();
+      });
+      await flushSuccessor(pool);
+      expect(refreshedPosition(rig, pool)).toBe(4);
+      await expectKept(rig, pool, guid, [5]);
+    });
+  });
+
+  // The window still shows the body it typed in, so the display is held
+  // through the swap. Its only work is the acknowledged word, which the
+  // seed's position proves; the outgoing body need not be proved by receipt
+  // or equality, which fail across servers (design C §2, §7 row 3).
+  describe("a mounted display whose only work is acknowledged words", () => {
+    function openMountedRig(name: string, clientId: number) {
+      return openDirtyComputerBodyRig({
+        epicId: `epic-${name}`,
+        tabId: `tab-${name}`,
+        artifactId: `spec-${name}`,
+        sourceEpoch: `${name}-computer-epoch`,
+        sourceGuid: `${name}-computer-guid`,
+        sourceClientId: clientId,
+        sourceEdit: "tk1",
+      });
+    }
+
+    function shownBy(
+      handle: { store: PoolCarrySuccessorRig["handle"]["store"] },
+      artifactId: string,
+    ) {
+      const shown = handle.store.getState().getArtifactFragment(artifactId);
+      assertTestFixture(shown, "expected a shown body");
+      return artifactParagraphTexts(shown);
+    }
+
+    it.each([
+      { label: "at", seedSeq: 5 },
+      { label: "past", seedSeq: 9 },
+    ])(
+      "reads synced on a seed $label the word that holds another writer's later word, with no reload",
+      async ({ seedSeq }) => {
+        const name = `positioned-mounted-settles-${String(seedSeq)}`;
+        const rig = await openMountedRig(name, 1311);
+        await acknowledgeWords(rig, name, 1311, [
+          { word: null, publishedSeq: 5 },
+        ]);
+        expect(
+          rig.sourceHandle.mountedBodyOwesUnacknowledgedWork?.(rig.artifactId),
+        ).toBe(false);
+        expect(rig.sourceHandle.mountedBodyOwesWork?.(rig.artifactId)).toBe(
+          true,
+        );
+        const { pool, guid } = await takeOver(rig, name, {
+          clientId: 1312,
+          words: ["tk1", "other window"],
+          publishedSeq: seedSeq,
+        });
+        await expectSettled(rig, pool, guid);
+        expect(shownBy(pool.handle, rig.artifactId)).toEqual([
+          PUBLISHED,
+          "tk1",
+          "other window",
+        ]);
+      },
+    );
+
+    it("stays held on a seed at 4, below the word at 5", async () => {
+      const name = "positioned-mounted-behind";
+      const rig = await openMountedRig(name, 1321);
+      await acknowledgeWords(rig, name, 1321, [
+        { word: null, publishedSeq: 5 },
+      ]);
+      const { pool, guid } = await takeOver(rig, name, {
+        clientId: 1322,
+        words: ["other window"],
+        publishedSeq: 4,
+      });
+      await expectKept(rig, pool, guid, [5]);
+    });
+
+    it("stays held as today when no side states a position", async () => {
+      const name = "positioned-mounted-none";
+      const rig = await openMountedRig(name, 1331);
+      await acknowledgeWords(rig, name, 1331, [
+        { word: null, publishedSeq: undefined },
+      ]);
+      const { pool, guid } = await takeOver(rig, name, {
+        clientId: 1332,
+        words: ["tk1", "other window"],
+        publishedSeq: undefined,
+      });
+      await expectKept(rig, pool, guid, [null]);
+    });
+
+    it("is not released by the position while the display owes a word the host has not acknowledged", async () => {
+      const name = "positioned-mounted-owes";
+      const rig = await openMountedRig(name, 1341);
+      await acknowledgeWords(rig, name, 1341, [
+        { word: null, publishedSeq: 5 },
+      ]);
+      const sourceWorker = rig.spy.workers.at(0);
+      assertTestFixture(sourceWorker, "expected the computer's worker");
+      const fragment = rig.sourceHandle.store
+        .getState()
+        .getArtifactFragment(rig.artifactId);
+      assertTestFixture(fragment, "expected the shown body");
+      appendArtifactParagraph(fragment, "tk2");
+      await act(async () => {
+        await sourceWorker.flush();
+      });
+      expect(
+        rig.sourceHandle.mountedBodyOwesUnacknowledgedWork?.(rig.artifactId),
+      ).toBe(true);
+      const { pool, guid } = await takeOver(rig, name, {
+        clientId: 1342,
+        words: ["tk1", "other window"],
+        publishedSeq: 9,
+      });
+      await expectAcknowledgedWordHeld(rig, pool, guid);
+      expect(shownBy(rig.sourceHandle, rig.artifactId)).toEqual([
+        PUBLISHED,
+        "tk1",
+        "tk2",
+      ]);
+    });
+
+    // Venue row 3: the first copy is behind the word, and a refresh brings
+    // the word and another window's later one at 6.
+    it("reads synced with no reload when a refresh brings a behind seed past the word", async () => {
+      const name = "positioned-mounted-refresh";
+      const rig = await openMountedRig(name, 1351);
+      await acknowledgeWords(rig, name, 1351, [
+        { word: null, publishedSeq: 5 },
+      ]);
+      const { pool, epoch, guid, seed } = await takeOver(rig, name, {
+        clientId: 1352,
+        words: [],
+        publishedSeq: 4,
+      });
+      await expectKept(rig, pool, guid, [5]);
+      const before = Y.encodeStateVector(seed);
+      const body = seed.getXmlFragment(
+        artifactBodyFragmentName(rig.artifactId),
+      );
+      appendArtifactParagraph(body, "tk1");
+      appendArtifactParagraph(body, "other window");
+      await act(async () => {
+        deliverPositionedDocUpdate(pool.firstLane, epoch, {
+          docGuid: guid,
+          update: Y.encodeStateAsUpdate(seed, before),
+          publishedSeq: 6,
+        });
+        await pool.worker.flush();
+      });
+      await flushSuccessor(pool);
+      await expectSettled(rig, pool, guid);
+      expect(shownBy(pool.handle, rig.artifactId)).toEqual([
+        PUBLISHED,
+        "tk1",
+        "other window",
+      ]);
     });
   });
 });

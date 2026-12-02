@@ -96,6 +96,9 @@ export function laneBodyTranslationOf(
           ...(event.seedCoverage === undefined
             ? {}
             : { seedCoverage: event.seedCoverage }),
+          ...(event.publishedSeq === undefined
+            ? {}
+            : { publishedSeq: event.publishedSeq }),
         },
       };
     case "doc-update":
@@ -115,6 +118,9 @@ export function laneBodyTranslationOf(
           // this boundary was the invariant going missing exactly where that
           // comment predicted it would.
           docGuid: event.docGuid,
+          ...(event.publishedSeq === undefined
+            ? {}
+            : { publishedSeq: event.publishedSeq }),
         },
       };
     case "doc-coverage-ack":
@@ -129,6 +135,9 @@ export function laneBodyTranslationOf(
           // the CURRENT document's dirty watermark against bytes the host has
           // never seen.
           docGuid: event.docGuid,
+          ...(event.publishedSeq === undefined
+            ? {}
+            : { publishedSeq: event.publishedSeq }),
         },
       };
     case "doc-awareness":

@@ -167,6 +167,7 @@ describe("replay reads a body holding a host reference", () => {
         binding: "binding-a",
         attachment: "attachment-a",
         cutId: "cut-a",
+        publishedSeq: null,
         source: {
           sourceDocGuid: "source-guid",
           includedLocalSequence: 1,
@@ -181,20 +182,16 @@ describe("replay reads a body holding a host reference", () => {
     appendParagraph(seedAfter, "acknowledged word");
 
     expect(
-      proveAcknowledgedArchive(
-        ARTIFACT_ID,
-        archive,
-        Y.encodeStateAsUpdate(seedBefore),
-        undefined,
-      )?.cuts.get("cut-a"),
+      proveAcknowledgedArchive(ARTIFACT_ID, archive, {
+        update: Y.encodeStateAsUpdate(seedBefore),
+        receipt: undefined,
+      })?.cuts.get("cut-a"),
     ).toBe(false);
     expect(
-      proveAcknowledgedArchive(
-        ARTIFACT_ID,
-        archive,
-        Y.encodeStateAsUpdate(seedAfter),
-        undefined,
-      )?.cuts.get("cut-a"),
+      proveAcknowledgedArchive(ARTIFACT_ID, archive, {
+        update: Y.encodeStateAsUpdate(seedAfter),
+        receipt: undefined,
+      })?.cuts.get("cut-a"),
     ).toBe(true);
   });
 });
@@ -335,6 +332,7 @@ describe("replay reads a wireframe block as the host does", () => {
         binding: "binding-a",
         attachment: "attachment-a",
         cutId: "cut-a",
+        publishedSeq: null,
         source: {
           sourceDocGuid: "source-guid",
           includedLocalSequence: 1,
@@ -348,12 +346,10 @@ describe("replay reads a wireframe block as the host does", () => {
     appendParagraph(seed, "acknowledged word");
 
     expect(
-      proveAcknowledgedArchive(
-        ARTIFACT_ID,
-        archive,
-        Y.encodeStateAsUpdate(seed),
-        undefined,
-      )?.cuts.get("cut-a"),
+      proveAcknowledgedArchive(ARTIFACT_ID, archive, {
+        update: Y.encodeStateAsUpdate(seed),
+        receipt: undefined,
+      })?.cuts.get("cut-a"),
     ).toBe(true);
   });
 });

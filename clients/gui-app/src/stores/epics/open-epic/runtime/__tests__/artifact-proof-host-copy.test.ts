@@ -37,6 +37,7 @@ function acknowledgedChange(shape: HostCopyShape, clientId: number) {
       binding: "binding-a",
       attachment: "attachment-a",
       cutId: "cut-a",
+      publishedSeq: null,
       source: {
         sourceDocGuid: "source-guid",
         includedLocalSequence: 1,
@@ -83,12 +84,10 @@ describe("the proofs against the host's copy after a stop", () => {
     (shape) => {
       const archive = acknowledgedChange(shape, 821 + shape.index);
       expect(
-        proveAcknowledgedArchive(
-          ARTIFACT_ID,
-          archive,
-          hostCopy(shape, 831 + shape.index),
-          undefined,
-        )?.cuts.get("cut-a"),
+        proveAcknowledgedArchive(ARTIFACT_ID, archive, {
+          update: hostCopy(shape, 831 + shape.index),
+          receipt: undefined,
+        })?.cuts.get("cut-a"),
       ).toBe(true);
     },
   );
@@ -123,12 +122,10 @@ describe("the proofs against the host's copy after a stop", () => {
   it("does not prove an acknowledged resize against a copy made before it", () => {
     const archive = acknowledgedChange(RESIZE, 863);
     expect(
-      proveAcknowledgedArchive(
-        ARTIFACT_ID,
-        archive,
-        hostCopy(OLDER_COPY, 864),
-        undefined,
-      )?.cuts.get("cut-a"),
+      proveAcknowledgedArchive(ARTIFACT_ID, archive, {
+        update: hostCopy(OLDER_COPY, 864),
+        receipt: undefined,
+      })?.cuts.get("cut-a"),
     ).toBe(false);
   });
 });

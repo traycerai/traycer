@@ -114,6 +114,7 @@ import {
 } from "./runtime/worker/capture-body-progress";
 import {
   seedCoversOutgoingBody,
+  positionProvesArchive,
   proveAcknowledgedArchive,
   type AcknowledgedArchiveProof,
 } from "./runtime/artifact-seed-coverage";
@@ -1456,6 +1457,8 @@ export interface OpenEpicStoreHandle {
   ) => { readonly target: BodyTarget; readonly release: () => void } | null;
   /** Whether the body this window shows for the artifact owes work. */
   readonly mountedBodyOwesWork?: (artifactId: string) => boolean;
+  /** Whether that body owes work the host has not acknowledged. */
+  readonly mountedBodyOwesUnacknowledgedWork?: (artifactId: string) => boolean;
   readonly isBodyWriterSealed?: (artifactId: string) => boolean;
   readonly sealBodyWriter?: (artifactId: string) => () => void;
   readonly pinBodyCarry?: (
@@ -2900,6 +2903,31 @@ export function createOpenEpicStore(
       );
     }
 
+    /**
+     * Whether the seed's chain position proves a held display whose only work
+     * is words the host acknowledged: every acknowledged word is at or below
+     * the seed's position, so the seed holds them, and the display owes
+     * nothing else a seed must hold (design C §2, §7 row 3). Other content it
+     * shows may be older on the seed, as for any display that owes nothing.
+     * With no position, or a word past it, the outgoing body must still be
+     * covered by receipt or equality.
+     */
+    function positionProvesHeldDisplay(
+      held: HeldArtifactBody,
+      owedCuts: number,
+      archived: readonly AcknowledgedSource[],
+      seed: ArtifactBodyTakeoverSeed,
+    ): boolean {
+      return (
+        owedCuts === 0 &&
+        held.source.mountedBodyOwesUnacknowledgedWork?.(artifactId) === false &&
+        archived.length > 0 &&
+        archived.every(({ archive }) =>
+          positionProvesArchive(archive, seed.publishedSeq),
+        )
+      );
+    }
+
     /** The held display, when it has no acknowledged archive and owes nothing. */
     function heldDisplayToFollow(
       held: HeldArtifactBody | null,
@@ -3024,7 +3052,10 @@ export function createOpenEpicStore(
       ]);
       if (unreadableInput !== null)
         return { kind: "unreadable", content: unreadableInput };
-      if (held !== null) {
+      if (
+        held !== null &&
+        !positionProvesHeldDisplay(held, owedCuts, archived, seed)
+      ) {
         const requirement = await held.readRequirement(isFresh);
         if (!isFresh()) return { kind: "wait", for: "proof" };
         if (requirement === null) return { kind: "wait", for: "capture" };
@@ -3053,12 +3084,7 @@ export function createOpenEpicStore(
       archives: Map<object, AcknowledgedArchiveProof>,
     ): boolean {
       for (const { origin, archive } of archived) {
-        const proof = proveAcknowledgedArchive(
-          artifactId,
-          archive,
-          seed.update,
-          seed.receipt,
-        );
+        const proof = proveAcknowledgedArchive(artifactId, archive, seed);
         if (
           proof === null ||
           archive.some(({ cutId }) => proof.cuts.get(cutId) !== true)
@@ -3102,7 +3128,9 @@ export function createOpenEpicStore(
           }
           if (
             rooms.bodyGenerationByArtifactId?.[artifactId] !==
-            oldRooms.bodyGenerationByArtifactId?.[artifactId]
+              oldRooms.bodyGenerationByArtifactId?.[artifactId] ||
+            rooms.bodyPublishedSeqByArtifactId?.[artifactId] !==
+              oldRooms.bodyPublishedSeqByArtifactId?.[artifactId]
           )
             onAuthorityUpdate();
           if (
@@ -4913,6 +4941,8 @@ export function createOpenEpicStore(
       namedBodies.retainMountedBody(artifactId),
     mountedBodyOwesWork: (artifactId) =>
       namedBodies.mountedBodyOwesWork(artifactId),
+    mountedBodyOwesUnacknowledgedWork: (artifactId) =>
+      namedBodies.mountedBodyOwesUnacknowledgedWork(artifactId),
     isBodyWriterSealed: (artifactId) => sealedBodyWriters.has(artifactId),
     sealBodyWriter,
     pinBodyCarry,

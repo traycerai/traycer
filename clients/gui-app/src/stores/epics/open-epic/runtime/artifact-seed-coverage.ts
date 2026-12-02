@@ -1,7 +1,10 @@
 import { replaceEqualDeep } from "@tanstack/react-query";
 import { yXmlFragmentToProseMirrorRootNode } from "@tiptap/y-tiptap";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
-import type { ArtifactBodyCarryManifest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ArtifactBodyCarryManifest,
+  ArtifactBodyTakeoverSeed,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   artifactSeedCoverageSchema,
   type ArtifactSeedCoverage,
@@ -146,30 +149,76 @@ function followsArchive(
   );
 }
 
+/**
+ * The cuts a seed's chain position proves it holds. A revision lands only on
+ * the head and takes the next position, so a copy at position `s` descends
+ * from every revision at or below `s`, and an entry acknowledged in the
+ * revision at `p <= s` is in it. Local to this seed: it retires nothing.
+ */
+function positionCoveredCuts(
+  archive: readonly AcknowledgedBodyCarry[],
+  seedPublishedSeq: number | undefined,
+): ReadonlySet<string> {
+  const covered = new Set<string>();
+  if (seedPublishedSeq === undefined) return covered;
+  for (const { cutId, publishedSeq } of archive) {
+    if (publishedSeq !== null && seedPublishedSeq >= publishedSeq)
+      covered.add(cutId);
+  }
+  return covered;
+}
+
+/**
+ * Whether the seed's chain position alone holds every entry of `archive`:
+ * each was acknowledged with a position, at or below the seed's. False for an
+ * empty archive or a seed that states no position.
+ */
+export function positionProvesArchive(
+  archive: readonly AcknowledgedBodyCarry[],
+  seedPublishedSeq: number | undefined,
+): boolean {
+  const covered = positionCoveredCuts(archive, seedPublishedSeq);
+  return archive.length > 0 && archive.every(({ cutId }) => covered.has(cutId));
+}
+
+/** The seed an archive is proved against: its bytes, receipt and position. */
+export type ArchiveProofSeed = Pick<
+  ArtifactBodyTakeoverSeed,
+  "update" | "receipt" | "publishedSeq"
+>;
+
+/**
+ * Which archived cuts `seed` holds. Any one proof suffices: the seed's
+ * receipt, the archive's structure, or the seed's position at or past the
+ * position an entry's acknowledgement named. A seed that states no position
+ * is proved as it is today.
+ */
 export function proveAcknowledgedArchive(
   artifactId: string,
   archive: readonly AcknowledgedBodyCarry[],
-  seed: Uint8Array,
-  receipt: ArtifactSeedCoverage | undefined,
+  seed: ArchiveProofSeed,
 ): AcknowledgedArchiveProof | null {
-  const destination = decodeArchiveAuthority(artifactId, seed);
+  const destination = decodeArchiveAuthority(artifactId, seed.update);
   const first = archive.at(0);
   if (destination === null || first === undefined) return null;
-  const receipted = receiptCoveredCuts(artifactId, archive, receipt);
+  const receipted = receiptCoveredCuts(artifactId, archive, seed.receipt);
+  const positioned = positionCoveredCuts(archive, seed.publishedSeq);
   const structural = proveArchiveStructure(artifactId, archive, destination);
   const seedSnapshot = Y.encodeSnapshot(destination.snapshot);
+  const provedElsewhere = (cutId: string) =>
+    receipted.has(cutId) || positioned.has(cutId);
   if (structural !== null) {
     const cuts = new Map(
       [...structural].map(([cutId, inSeed]) => [
         cutId,
-        inSeed || receipted.has(cutId),
+        inSeed || provedElsewhere(cutId),
       ]),
     );
     return { seedSnapshot, cuts };
   }
-  if (receipted.size === 0) return null;
+  if (receipted.size === 0 && positioned.size === 0) return null;
   const cuts = new Map(
-    archive.map(({ cutId }) => [cutId, receipted.has(cutId)]),
+    archive.map(({ cutId }) => [cutId, provedElsewhere(cutId)]),
   );
   return { seedSnapshot, cuts };
 }

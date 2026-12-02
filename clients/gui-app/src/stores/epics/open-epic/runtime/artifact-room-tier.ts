@@ -21,6 +21,7 @@ import type {
   CutUse,
   OwedSource,
   ReplayCompletion,
+  BodyCutAcknowledgement,
   BodyCutCoverage,
   RuntimeWorkerCallRequest,
   WriteBinding,
@@ -673,6 +674,7 @@ export interface ArtifactRoomTier {
     artifactRoomId: string,
     coverageStateVectorBase64: string,
     docGuid: string | null,
+    publishedSeq: number | undefined,
   ): void;
   /**
    * INBOUND presence, from the wire. Stamped `BIN_AWARENESS_REMOTE_ORIGIN`,
@@ -2063,7 +2065,12 @@ export function createArtifactRoomTier(
       const source = cuts?.get(cutId);
       if (source?.throughLocalSequence === throughLocalSequence) {
         removeReplaySource(artifactRoomId, cutId);
-        publishCoveredRendererCuts(artifactRoomId, source.entry, () => true);
+        publishCoveredRendererCuts(
+          artifactRoomId,
+          source.entry,
+          () => true,
+          null,
+        );
       }
     }
   }
@@ -2081,11 +2088,22 @@ export function createArtifactRoomTier(
     }
   }
 
+  /**
+   * `deltaSeedHostVector` is the host vector of a delta seed, null otherwise.
+   * `acknowledgement` is the `docAck` that delivered `authorityUpdate`'s
+   * coverage, null for coverage a seed proved.
+   */
   function coverRendererCuts(
     docKey: string,
     entry: ArtifactRoomReplicaEntry,
     authorityUpdate: Uint8Array,
-    deltaSeedHostVector: string | null,
+    {
+      deltaSeedHostVector,
+      acknowledgement,
+    }: {
+      readonly deltaSeedHostVector: string | null;
+      readonly acknowledgement: BodyCutAcknowledgement | null;
+    },
   ): void {
     if (entry.rendererCutCoverage.size === 0 || entry.coveredDoc === null)
       return;
@@ -2100,20 +2118,30 @@ export function createArtifactRoomTier(
             batch.deletes,
             Y.decodeStateVector(decodeBase64(deltaSeedHostVector)),
           );
-    publishCoveredRendererCuts(docKey, entry, ({ proof }) =>
-      proof.kind === "ordinary"
-        ? snapshotContainsBodyProof(covered, proof.offered) &&
-          (deltaSeed === null
-            ? bodyBatchContainsProof(batch, proof.offered)
-            : snapshotContainsBodyProof(deltaSeed, proof.offered))
-        : hasReplayCoverage(covered, proof.coverage),
+    publishCoveredRendererCuts(
+      docKey,
+      entry,
+      ({ proof }) =>
+        proof.kind === "ordinary"
+          ? snapshotContainsBodyProof(covered, proof.offered) &&
+            (deltaSeed === null
+              ? bodyBatchContainsProof(batch, proof.offered)
+              : snapshotContainsBodyProof(deltaSeed, proof.offered))
+          : hasReplayCoverage(covered, proof.coverage),
+      acknowledgement,
     );
   }
 
+  /**
+   * `acknowledgement` is the `docAck` that covered the cuts, with the lane's
+   * document and attachment and the position it named; null for coverage a
+   * seed or a replay proved, which names no acknowledged revision.
+   */
   function publishCoveredRendererCuts(
     docKey: string,
     entry: ArtifactRoomReplicaEntry,
     isCovered: (cut: RendererCutCoverage) => boolean,
+    acknowledgement: BodyCutAcknowledgement | null,
   ): void {
     const byBinding = new Map<WriteBinding, number[]>();
     for (const [sequence, cut] of entry.rendererCutCoverage) {
@@ -2124,8 +2152,32 @@ export function createArtifactRoomTier(
       byBinding.set(cut.binding, sequences);
     }
     for (const [binding, sequences] of byBinding) {
-      sources.onBodyCutCoverage?.({ docKey, binding, sequences });
+      sources.onBodyCutCoverage?.({
+        docKey,
+        binding,
+        sequences,
+        ...(acknowledgement === null ? {} : { acknowledgement }),
+      });
     }
+  }
+
+  /**
+   * The `docAck` as the lane that delivered it: its document, the room's
+   * current attachment, and the position it named, if any. Null when the
+   * room states no attachment.
+   */
+  function docAckOf(
+    artifactRoomId: string,
+    docGuid: string | null,
+    publishedSeq: number | undefined,
+  ): BodyCutAcknowledgement | null {
+    const attachment = attachmentByRoom.get(artifactRoomId);
+    if (attachment === undefined) return null;
+    return {
+      docGuid,
+      attachment,
+      ...(publishedSeq === undefined ? {} : { publishedSeq }),
+    };
   }
 
   function trackRendererCuts(
@@ -3222,12 +3274,11 @@ export function createArtifactRoomTier(
       const entry = getOrCreateReplica(artifactRoomId);
       applyAuthorityUpdate(artifactRoomId, entry, snapshotBytes);
       coverAcknowledgedReplays(artifactRoomId, entry);
-      coverRendererCuts(
-        artifactRoomId,
-        entry,
-        snapshotBytes,
-        seed === "delta-against-offer" ? hostStateVectorBase64 : null,
-      );
+      coverRendererCuts(artifactRoomId, entry, snapshotBytes, {
+        deltaSeedHostVector:
+          seed === "delta-against-offer" ? hostStateVectorBase64 : null,
+        acknowledgement: null,
+      });
       if (hostStateVectorBase64 !== null) {
         entry.latestHostStateVectorBase64 = hostStateVectorBase64;
       }
@@ -3313,7 +3364,12 @@ export function createArtifactRoomTier(
       scheduleCooldown(artifactRoomId);
     },
 
-    applyCoverage(artifactRoomId, coverageStateVectorBase64, docGuid) {
+    applyCoverage(
+      artifactRoomId,
+      coverageStateVectorBase64,
+      docGuid,
+      publishedSeq,
+    ) {
       // Fenced like an update, for a loss that is quieter and just as
       // permanent: this retires the dirty watermark, so an ack from a
       // superseded generation marks the CURRENT document's unsent edits as
@@ -3345,7 +3401,10 @@ export function createArtifactRoomTier(
         entry.inFlightUpdate = null;
         coverAcknowledgedCarries(entry);
         coverAcknowledgedReplays(artifactRoomId, entry);
-        coverRendererCuts(artifactRoomId, entry, batch, null);
+        coverRendererCuts(artifactRoomId, entry, batch, {
+          deltaSeedHostVector: null,
+          acknowledgement: docAckOf(artifactRoomId, docGuid, publishedSeq),
+        });
       }
       entry.latestHostStateVectorBase64 = coverageStateVectorBase64;
       if (

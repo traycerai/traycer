@@ -1045,3 +1045,166 @@ describe("createArtifactLaneAdapter - bodySync", () => {
     ]);
   });
 });
+
+// ─── published positions (`artifact.subscribe@1.5`) ─────────────────────────
+
+describe("createArtifactLaneAdapter - published positions over the real stream client", () => {
+  interface PositionedLane {
+    readonly fire: (
+      envelope: StreamFrameEnvelope,
+      binary: Uint8Array | null,
+    ) => void;
+    readonly events: () => DocReplicaEvent[];
+  }
+
+  function positionedLane(minor: number): PositionedLane {
+    let frameHandler: ServerFrameHandler | null = null;
+    const session: IStreamSession = {
+      sendClientFrame: () => {},
+      onServerFrame: (handler) => {
+        frameHandler = handler;
+      },
+      onStatusChange: () => {},
+      hasSentOpenRequest: () => false,
+      requestReconnect: () => {},
+      getNegotiatedSchemaVersion: () => ({ major: 1, minor }),
+      close: () => {},
+    };
+    const factory: ArtifactStreamClientFactory = ({ callbacks }) =>
+      new ArtifactStreamClient({
+        wsStreamClient: {
+          subscribe: () => session,
+          subscribeWithParamsProvider: () => session,
+          getMethodSchemaVersion: () => null,
+        },
+        epicId: "epic-1",
+        artifactId: ARTIFACT_ID,
+        authorityEpoch: AUTHORITY_EPOCH,
+        seedOfferProvider: () => null,
+        callbacks,
+      });
+    const adapter = createArtifactLaneAdapter(
+      createSources(factory, undefined, undefined),
+    );
+    const { host, log } = createRecordingHost();
+    adapter.attach(host);
+    return {
+      fire: (envelope, binary) => frameHandler?.(envelope, binary),
+      events: () => emittedEvents(log),
+    };
+  }
+
+  const address = {
+    authorityEpoch: AUTHORITY_EPOCH,
+    artifactId: ARTIFACT_ID,
+    docGuid: "guid-1",
+  };
+  function fireAll(
+    lane: PositionedLane,
+    position: { readonly publishedSeq?: unknown },
+  ): void {
+    lane.fire(
+      {
+        kind: "doc",
+        ...address,
+        stateVectorBase64: "sv-1",
+        hasBinaryPayload: true,
+        ...position,
+      },
+      new Uint8Array([1]),
+    );
+    lane.fire(
+      { kind: "docUpdate", ...address, hasBinaryPayload: true, ...position },
+      new Uint8Array([2]),
+    );
+    lane.fire(
+      {
+        kind: "docAck",
+        ...address,
+        coverageStateVectorBase64: "sv-ack",
+        hasBinaryPayload: false,
+        ...position,
+      },
+      null,
+    );
+  }
+  function positionsOf(events: readonly DocReplicaEvent[]) {
+    return events.flatMap((event) =>
+      event.kind === "doc-snapshot" ||
+      event.kind === "doc-update" ||
+      event.kind === "doc-coverage-ack"
+        ? [
+            {
+              kind: event.kind,
+              stated: "publishedSeq" in event,
+              publishedSeq: event.publishedSeq,
+            },
+          ]
+        : [],
+    );
+  }
+
+  it("carries each of the three frames' positions to its event on a minor-5 lane", () => {
+    const lane = positionedLane(5);
+    lane.fire(
+      {
+        kind: "doc",
+        ...address,
+        stateVectorBase64: "sv-1",
+        hasBinaryPayload: true,
+        publishedSeq: 7,
+      },
+      new Uint8Array([1]),
+    );
+    lane.fire(
+      {
+        kind: "docUpdate",
+        ...address,
+        hasBinaryPayload: true,
+        publishedSeq: 8,
+      },
+      new Uint8Array([2]),
+    );
+    lane.fire(
+      {
+        kind: "docAck",
+        ...address,
+        coverageStateVectorBase64: "sv-ack",
+        hasBinaryPayload: false,
+        publishedSeq: 9,
+      },
+      null,
+    );
+    expect(positionsOf(lane.events())).toEqual([
+      { kind: "doc-snapshot", stated: true, publishedSeq: 7 },
+      { kind: "doc-update", stated: true, publishedSeq: 8 },
+      { kind: "doc-coverage-ack", stated: true, publishedSeq: 9 },
+    ]);
+  });
+
+  it.each([
+    { label: "states none", position: {} },
+    { label: "states a malformed one", position: { publishedSeq: -3 } },
+  ])(
+    "carries no position on a minor-5 lane when the frame $label",
+    ({ position }) => {
+      const lane = positionedLane(5);
+      fireAll(lane, position);
+      expect(positionsOf(lane.events())).toEqual([
+        { kind: "doc-snapshot", stated: false, publishedSeq: undefined },
+        { kind: "doc-update", stated: false, publishedSeq: undefined },
+        { kind: "doc-coverage-ack", stated: false, publishedSeq: undefined },
+      ]);
+    },
+  );
+
+  it("drops the position on a lane negotiated at minor 4", () => {
+    const lane = positionedLane(4);
+    fireAll(lane, { publishedSeq: 7 });
+    expect(positionsOf(lane.events())).toEqual([
+      { kind: "doc-snapshot", stated: false, publishedSeq: undefined },
+      { kind: "doc-update", stated: false, publishedSeq: undefined },
+      { kind: "doc-coverage-ack", stated: false, publishedSeq: undefined },
+    ]);
+  });
+});

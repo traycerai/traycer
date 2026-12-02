@@ -5,6 +5,7 @@ import type {
 import type {
   Admission,
   BodyTarget,
+  BodyCutAcknowledgement,
   BodyCutCoverage,
   AttachmentId,
   CompletionId,
@@ -101,6 +102,12 @@ interface AcknowledgedEdit {
   readonly updates: Uint8Array[];
   cutId: string;
   sequence: number;
+  /**
+   * The highest chain position the entry's acknowledgements named, or null
+   * when any edit in it was acknowledged without one. Once null it stays
+   * null: a later positioned edit cannot vouch for an earlier one.
+   */
+  publishedSeq: number | null;
 }
 
 export interface AcknowledgedBodyCarry {
@@ -109,6 +116,29 @@ export interface AcknowledgedBodyCarry {
   readonly attachment: AttachmentId;
   readonly cutId: string;
   readonly source: CapturedRendererBodyCut;
+  /**
+   * The chain position every edit of this entry is in, at or below; null when
+   * the position is unknown for any of them. A seed whose position is at or
+   * past it holds the entry.
+   */
+  readonly publishedSeq: number | null;
+}
+
+/**
+ * The position an acknowledgement names for an edit: only one delivered on
+ * the lane and attachment generation of the display the edit was typed in.
+ */
+function acknowledgedPosition(
+  source: BodyProof,
+  acknowledgement: BodyCutAcknowledgement | undefined,
+): number | null {
+  if (
+    acknowledgement?.publishedSeq === undefined ||
+    acknowledgement.docGuid !== source.docGuid ||
+    acknowledgement.attachment !== source.attachment
+  )
+    return null;
+  return acknowledgement.publishedSeq;
 }
 
 type BindingEnd = "replace" | "revoke" | "dispose";
@@ -503,12 +533,7 @@ export function createNamedBodyObligations(options: Options) {
    * worker archived replays into the successor, not into this display.
    */
   function displayOwesWork(room: Room): boolean {
-    if (
-      room.edits.size > 0 ||
-      room.pending !== null ||
-      room.transferRevision !== null
-    )
-      return true;
+    if (displayOwesUnacknowledgedWork(room)) return true;
     const shown = room.displayed;
     return (
       shown !== null &&
@@ -520,9 +545,26 @@ export function createNamedBodyObligations(options: Options) {
     );
   }
 
-  function acknowledgeEdit(room: Room, edit: RendererEdit): void {
+  /**
+   * Whether the display in `room` holds work the host has not acknowledged:
+   * owed and typed edits, or a replay or transfer not yet observed.
+   */
+  function displayOwesUnacknowledgedWork(room: Room): boolean {
+    return (
+      room.edits.size > 0 ||
+      room.pending !== null ||
+      room.transferRevision !== null
+    );
+  }
+
+  function acknowledgeEdit(
+    room: Room,
+    edit: RendererEdit,
+    acknowledgement: BodyCutAcknowledgement | undefined,
+  ): void {
     const { basis, cut, sequence, source, update } = edit;
     if (basis === undefined || cut === undefined) return;
+    const publishedSeq = acknowledgedPosition(source, acknowledgement);
     const retained = acknowledgedEdits.get(room.key) ?? [];
     const last = retained.at(-1);
     if (
@@ -537,6 +579,10 @@ export function createNamedBodyObligations(options: Options) {
       last.updates.push(update);
       last.cutId = cut.cutId;
       last.sequence = sequence;
+      last.publishedSeq =
+        last.publishedSeq === null || publishedSeq === null
+          ? null
+          : Math.max(last.publishedSeq, publishedSeq);
     } else {
       retained.push({
         binding: cut.binding,
@@ -546,6 +592,7 @@ export function createNamedBodyObligations(options: Options) {
         sequence,
         basis,
         updates: [update],
+        publishedSeq,
       });
       acknowledgedEdits.set(room.key, retained);
     }
@@ -1183,6 +1230,15 @@ export function createNamedBodyObligations(options: Options) {
       const room = rooms.get(key);
       return room !== undefined && displayOwesWork(room);
     },
+    /**
+     * Whether the body this window shows for `key` owes work the host has not
+     * acknowledged. A display that owes only acknowledged words owes nothing
+     * a seed holding those words could lose.
+     */
+    mountedBodyOwesUnacknowledgedWork(key: string): boolean {
+      const room = rooms.get(key);
+      return room !== undefined && displayOwesUnacknowledgedWork(room);
+    },
     sendEdit,
     observeBodyCuts(
       observer: (event: RendererBodyCutEvent) => void,
@@ -1209,7 +1265,8 @@ export function createNamedBodyObligations(options: Options) {
         const edit = room.edits.get(sequence);
         // An ACK certifies the serving peer. Its last save can still be
         // absent at the next authority.
-        if (edit !== undefined) acknowledgeEdit(room, edit);
+        if (edit !== undefined)
+          acknowledgeEdit(room, edit, coverage.acknowledgement);
         retired = retireEdit(room, sequence) || retired;
       }
       if (!retired) return;
@@ -1236,11 +1293,13 @@ export function createNamedBodyObligations(options: Options) {
                 sequence,
                 basis,
                 updates,
+                publishedSeq,
               }) => ({
                 binding,
                 attachment,
                 cutId,
                 artifactId,
+                publishedSeq,
                 source: captureRendererBodyCut(
                   docGuid,
                   sequence,

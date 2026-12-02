@@ -408,6 +408,14 @@ export interface ArtifactRoomsSlice {
   readonly bodyGenerationByArtifactId?: Readonly<
     Partial<Record<string, number>>
   >;
+  /**
+   * The chain position the current named body's seed derives from, raised by
+   * a refresh on the same document, attachment and seed generation. Absent
+   * when the server stated none.
+   */
+  readonly bodyPublishedSeqByArtifactId?: Readonly<
+    Partial<Record<string, number>>
+  >;
   /** Demanded artifact bodies whose attachment has not proved live. */
   readonly reconnectingByArtifactId?: Readonly<Partial<Record<string, true>>>;
 }

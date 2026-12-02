@@ -10,7 +10,10 @@ import type {
   RuntimeEnvironment,
 } from "@traycer-clients/shared/replica-runtime";
 import { createArtifactRoomTier } from "../artifact-room-tier";
-import { createEpicRoomsReplica } from "../epic-rooms-replica";
+import {
+  createEpicRoomsReplica,
+  type EpicRoomsReplica,
+} from "../epic-rooms-replica";
 import type { EpicRoomsProjection } from "../epic-runtime-projection";
 import { EMPTY_ROOMS_PROJECTION } from "../epic-runtime-projection";
 import type { EpicSessionFacts } from "../session-facts";
@@ -93,6 +96,8 @@ function makeReplica() {
     replica,
     syncing: () =>
       Object.keys(projection.artifactRooms.bodySyncingByArtifactId).sort(),
+    positions: () =>
+      projection.artifactRooms.bodyPublishedSeqByArtifactId ?? {},
     publishes: () => publishes,
     dispose: () => tier.dispose(),
   };
@@ -207,5 +212,92 @@ describe("rooms replica bodySyncingByArtifactId", () => {
     expect(afterSynced).toBeGreaterThan(afterFirst);
     replica.apply(bodySync("synced", ROOM));
     expect(publishes()).toBe(afterSynced);
+  });
+});
+
+describe("rooms replica seed position", () => {
+  const GUID = "named-authority";
+
+  function positionedRoom(publishedSeq: number | undefined) {
+    const harness = makeReplica();
+    disposers.push(harness.dispose);
+    harness.replica.acquireLease(ROOM);
+    harness.replica.apply({
+      ...snapshotEvent(ROOM),
+      docGuid: GUID,
+      ...(publishedSeq === undefined ? {} : { publishedSeq }),
+    });
+    return harness;
+  }
+
+  function refresh(
+    docGuid: string,
+    publishedSeq: number | undefined,
+  ): EpicRoomEvent {
+    return {
+      kind: "room-update",
+      artifactRoomId: ROOM,
+      update: Y.encodeStateAsUpdate(new Y.Doc()),
+      hostStateVectorBase64: null,
+      docGuid,
+      ...(publishedSeq === undefined ? {} : { publishedSeq }),
+    };
+  }
+
+  async function seedPosition(
+    replica: EpicRoomsReplica,
+  ): Promise<number | undefined> {
+    const seed = await replica.readTakeoverSeed(ROOM, null);
+    await replica.readTakeoverSeed(ROOM, "release");
+    return seed?.publishedSeq;
+  }
+
+  it("stores the seed's position with its proof, returns it with the seed and publishes it", async () => {
+    const { replica, positions } = positionedRoom(4);
+    expect(positions()).toEqual({ [ARTIFACT_A]: 4, [ARTIFACT_B]: 4 });
+    expect(await seedPosition(replica)).toBe(4);
+  });
+
+  it("raises it on an empty refresh of the same document, and never lowers it", async () => {
+    const { replica, positions, publishes } = positionedRoom(4);
+    replica.apply(refresh(GUID, 7));
+    expect(positions()).toEqual({ [ARTIFACT_A]: 7, [ARTIFACT_B]: 7 });
+    expect(await seedPosition(replica)).toBe(7);
+    const published = publishes();
+    replica.apply(refresh(GUID, 3));
+    replica.apply(refresh(GUID, undefined));
+    expect(publishes()).toBe(published);
+    expect(await seedPosition(replica)).toBe(7);
+  });
+
+  it("raises a seed that stated none", async () => {
+    const { replica, positions } = positionedRoom(undefined);
+    expect(positions()).toEqual({});
+    expect(await seedPosition(replica)).toBeUndefined();
+    replica.apply(refresh(GUID, 2));
+    expect(await seedPosition(replica)).toBe(2);
+  });
+
+  it("does not raise it on a refresh naming another document", async () => {
+    const { replica, positions } = positionedRoom(4);
+    replica.apply(refresh("superseded-authority", 9));
+    expect(positions()).toEqual({ [ARTIFACT_A]: 4, [ARTIFACT_B]: 4 });
+    expect(await seedPosition(replica)).toBe(4);
+  });
+
+  it("does not carry a refresh across a seed generation", async () => {
+    const { replica, positions } = positionedRoom(4);
+    replica.apply({
+      kind: "room-body-attachment",
+      artifactRoomId: ROOM,
+      state: "reset",
+    });
+    expect(positions()).toEqual({});
+    replica.apply(refresh(GUID, 9));
+    replica.apply({ ...snapshotEvent(ROOM), docGuid: GUID });
+    expect(positions()).toEqual({});
+    const seed = await replica.readTakeoverSeed(ROOM, null);
+    expect(seed).toMatchObject({ generation: 2, docGuid: GUID });
+    expect(seed?.publishedSeq).toBeUndefined();
   });
 });

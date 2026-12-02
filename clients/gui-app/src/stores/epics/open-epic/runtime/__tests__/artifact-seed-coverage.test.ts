@@ -13,6 +13,7 @@ import {
   seedCoversOutgoingBody,
   type ArtifactSeedRequirement,
 } from "../artifact-seed-coverage";
+import type { AcknowledgedBodyCarry } from "../worker/named-body-obligations";
 
 function paragraphDoc(
   artifactId: string,
@@ -191,6 +192,7 @@ describe("outgoing body seed coverage", () => {
           binding: "binding-a",
           attachment: "attachment-a",
           cutId: "cut-a",
+          publishedSeq: null,
           source: {
             sourceDocGuid: "source-guid",
             includedLocalSequence: 1,
@@ -201,29 +203,23 @@ describe("outgoing body seed coverage", () => {
         },
       ];
       write(seed, before, null);
-      const proofBefore = proveAcknowledgedArchive(
-        "spec",
-        archive,
-        Y.encodeStateAsUpdate(seed),
-        undefined,
-      );
+      const proofBefore = proveAcknowledgedArchive("spec", archive, {
+        update: Y.encodeStateAsUpdate(seed),
+        receipt: undefined,
+      });
       expect(proofBefore?.cuts.get("cut-a")).toBe(false);
       write(seed, after, before);
-      const proofAfter = proveAcknowledgedArchive(
-        "spec",
-        archive,
-        Y.encodeStateAsUpdate(seed),
-        undefined,
-      );
+      const proofAfter = proveAcknowledgedArchive("spec", archive, {
+        update: Y.encodeStateAsUpdate(seed),
+        receipt: undefined,
+      });
       expect(proofAfter?.cuts.get("cut-a")).toBe(true);
       write(seed, layout("Different peer revision"), after);
       expect(
-        proveAcknowledgedArchive(
-          "spec",
-          archive,
-          Y.encodeStateAsUpdate(seed),
-          undefined,
-        ),
+        proveAcknowledgedArchive("spec", archive, {
+          update: Y.encodeStateAsUpdate(seed),
+          receipt: undefined,
+        }),
       ).toBeNull();
     } finally {
       source.destroy();
@@ -248,6 +244,7 @@ describe("outgoing body seed coverage", () => {
           binding: "binding-a",
           attachment: "attachment-a",
           cutId,
+          publishedSeq: null,
           source: {
             sourceDocGuid: "source-guid",
             includedLocalSequence: sequence,
@@ -282,10 +279,16 @@ describe("outgoing body seed coverage", () => {
     it("proves every cut its receipt contains, whatever later words the seed holds", () => {
       const { archive, afterBoth } = acknowledgedCuts();
       const seed = seedHolding(["tk1", "tk2", "other window"]);
-      expect(proveAcknowledgedArchive("spec", archive, seed, undefined)).toBe(
-        null,
-      );
-      const proof = proveAcknowledgedArchive("spec", archive, seed, afterBoth);
+      expect(
+        proveAcknowledgedArchive("spec", archive, {
+          update: seed,
+          receipt: undefined,
+        }),
+      ).toBe(null);
+      const proof = proveAcknowledgedArchive("spec", archive, {
+        update: seed,
+        receipt: afterBoth,
+      });
       expect(Object.fromEntries(proof?.cuts ?? [])).toEqual({
         "cut-a": true,
         "cut-b": true,
@@ -294,12 +297,10 @@ describe("outgoing body seed coverage", () => {
 
     it("proves only the cuts its receipt contains, and says the rest are unproved", () => {
       const { archive, afterFirst } = acknowledgedCuts();
-      const proof = proveAcknowledgedArchive(
-        "spec",
-        archive,
-        seedHolding(["tk1", "other window"]),
-        afterFirst,
-      );
+      const proof = proveAcknowledgedArchive("spec", archive, {
+        update: seedHolding(["tk1", "other window"]),
+        receipt: afterFirst,
+      });
       expect(Object.fromEntries(proof?.cuts ?? [])).toEqual({
         "cut-a": true,
         "cut-b": false,
@@ -309,12 +310,10 @@ describe("outgoing body seed coverage", () => {
     it("proves nothing from a receipt for another document", () => {
       const { archive, afterBoth } = acknowledgedCuts();
       expect(
-        proveAcknowledgedArchive(
-          "spec",
-          archive,
-          seedHolding(["tk1", "tk2", "other window"]),
-          { ...afterBoth, docGuid: "other-guid" },
-        ),
+        proveAcknowledgedArchive("spec", archive, {
+          update: seedHolding(["tk1", "tk2", "other window"]),
+          receipt: { ...afterBoth, docGuid: "other-guid" },
+        }),
       ).toBe(null);
     });
 
@@ -322,15 +321,79 @@ describe("outgoing body seed coverage", () => {
       const { archive, afterFirst } = acknowledgedCuts();
       // The seed is cut-a's local body exactly, so the structure finds cut-b
       // missing from it; the receipt agrees cut-a is held and adds nothing more.
-      const proof = proveAcknowledgedArchive(
-        "spec",
-        archive,
-        seedHolding(["tk1"]),
-        afterFirst,
-      );
+      const proof = proveAcknowledgedArchive("spec", archive, {
+        update: seedHolding(["tk1"]),
+        receipt: afterFirst,
+      });
       expect(Object.fromEntries(proof?.cuts ?? [])).toEqual({
         "cut-a": true,
         "cut-b": false,
+      });
+    });
+
+    describe("and the seed's chain position", () => {
+      // cut-a acknowledged in the revision at 5, cut-b at 8. The seed holds
+      // another window's word, so neither the structure nor a receipt for
+      // another document proves anything.
+      function positioned(
+        first: number | null,
+        second: number | null,
+      ): AcknowledgedBodyCarry[] {
+        const [a, b] = acknowledgedCuts().archive;
+        return [
+          { ...a, publishedSeq: first },
+          { ...b, publishedSeq: second },
+        ];
+      }
+      const seed = () => seedHolding(["tk1", "tk2", "other window"]);
+      const prove = (
+        archive: readonly AcknowledgedBodyCarry[],
+        seedPublishedSeq: number | undefined,
+      ) =>
+        proveAcknowledgedArchive("spec", archive, {
+          update: seed(),
+          receipt: undefined,
+          publishedSeq: seedPublishedSeq,
+        });
+
+      it.each([
+        { seedSeq: 8, expected: { "cut-a": true, "cut-b": true } },
+        { seedSeq: 9, expected: { "cut-a": true, "cut-b": true } },
+        { seedSeq: 5, expected: { "cut-a": true, "cut-b": false } },
+      ])(
+        "proves each cut at or below a seed at $seedSeq",
+        ({ seedSeq, expected }) => {
+          expect(
+            Object.fromEntries(prove(positioned(5, 8), seedSeq)?.cuts ?? []),
+          ).toEqual(expected);
+        },
+      );
+
+      it("proves nothing from a seed below every position", () => {
+        expect(prove(positioned(5, 8), 4)).toBeNull();
+      });
+
+      it("proves nothing from a seed that states no position", () => {
+        expect(prove(positioned(5, 8), undefined)).toBeNull();
+      });
+
+      it("proves nothing for an entry acknowledged with no position", () => {
+        expect(
+          Object.fromEntries(prove(positioned(null, 8), 99)?.cuts ?? []),
+        ).toEqual({ "cut-a": false, "cut-b": true });
+      });
+
+      it("adds to what a receipt proves", () => {
+        const { afterFirst } = acknowledgedCuts();
+        const proof = proveAcknowledgedArchive("spec", positioned(null, 8), {
+          update: seed(),
+          receipt: afterFirst,
+          publishedSeq: 8,
+        });
+        expect(Object.fromEntries(proof?.cuts ?? [])).toEqual({
+          "cut-a": true,
+          "cut-b": true,
+        });
       });
     });
   });
