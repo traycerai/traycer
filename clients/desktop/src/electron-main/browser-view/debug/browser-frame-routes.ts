@@ -6,6 +6,10 @@ import type { BrowserViewDebugger } from "../browser-view-port";
 import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import { describeLogError, log } from "../../app/logger";
 import { recordValue, stringValue } from "../guards";
+import {
+  measureFrameInViewport,
+  type FrameInViewport,
+} from "./browser-frame-geometry";
 import { FileChooserInterception } from "./file-chooser-interception";
 
 type ChildFrameRoute = {
@@ -110,6 +114,25 @@ export class BrowserFrameRoutes {
       target.parentFrameId,
       attachmentGeneration,
     );
+  }
+
+  /**
+   * Where a resolved frame shows in the tab, read on the attachment it was
+   * resolved on; see `measureFrameInViewport`.
+   */
+  measureFrame(
+    frameId: string,
+    route: ResolvedTargetRoute,
+  ): Promise<FrameInViewport | null> {
+    const { attachmentGeneration } = route;
+    const current = (id: string): FrameRoute =>
+      this.requireCurrentFrameRoute(id, null, attachmentGeneration);
+    return measureFrameInViewport(frameId, {
+      parentOf: (id) => current(id).parentFrameId,
+      resolve: (id) =>
+        this.resolveRecordedFrameRoute(id, current(id), attachmentGeneration),
+      send: this.port.send,
+    });
   }
 
   requireCurrentTargetRoute(
