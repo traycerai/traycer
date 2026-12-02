@@ -30,6 +30,10 @@ import {
 } from "@traycer/protocol/host/provider-schemas";
 import type { NativeListQuery } from "@traycer/protocol/host/provider-native-schemas";
 
+function latestProvidersListResponse(input: unknown) {
+  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+}
+
 const createTuiRegistry = hostRpcRegistry["epic.createTuiAgent"];
 const providersListRegistry = hostRpcRegistry["providers.list"];
 
@@ -136,6 +140,7 @@ describe("providers.list request lines 1.0..6.0 <-> 7.0", () => {
       expect(canonical, `major ${major}`).toEqual({
         forceAuthRefresh: true,
         native: null,
+        shownCopy: null,
       });
       // Asserted against the schema the registered `providers.list` v7.0
       // contract actually binds, so this is what a real peer negotiating v7.0
@@ -248,9 +253,10 @@ describe("providers.list request lines 1.0..6.0 <-> 7.0", () => {
   );
 
   it("response round-trip 7.0 -> 6.0 -> 7.0 still parses at both ends", () => {
-    const canonicalResponse = providersListResponseSchema.parse({
+    const canonicalResponse = latestProvidersListResponse({
       providers: [],
       native: null,
+      shownCopy: null,
     });
     const down = downgradeResponseAcrossMajors(
       providersListRegistry,

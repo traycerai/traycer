@@ -146,9 +146,10 @@ describe("cliBinaryResolved additive field (binary-absent explanation)", () => {
         hostRpcRegistry["providers.list"],
         10,
         target,
-        providersListResponseSchema.parse({
+        latestProvidersListResponse({
           providers: [state],
           native: null,
+          shownCopy: null,
         }),
       );
       expect(downgraded.ok).toBe(true);
@@ -286,7 +287,7 @@ describe("providerManagedInstallStateSchema", () => {
 // only the standalone schema's.
 describe("the new arms survive the providers.list@6.0 response parse", () => {
   it("carries a null-percent download and a full error arm through the live response schema", () => {
-    const parsed = providersListResponseSchema.parse({
+    const parsed = latestProvidersListResponse({
       providers: [
         {
           ...providerState("claude-code"),
@@ -342,9 +343,10 @@ describe("old-client behavior on the error arm", () => {
         hostRpcRegistry["providers.list"],
         10,
         targetMajor,
-        providersListResponseSchema.parse({
+        latestProvidersListResponse({
           providers: [erroredState],
           native: null,
+          shownCopy: null,
         }),
       );
       expect(downgraded.ok).toBe(true);
@@ -510,6 +512,10 @@ describe("provider-pack-registry fields downgrade to v1.0", () => {
   });
 });
 
+function latestProvidersListResponse(input: unknown) {
+  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+}
+
 const stateWithRegistryFields = providerCliStateSchema.parse({
   ...providerState("claude-code"),
   managedInstallState: { status: "installed" },
@@ -537,9 +543,10 @@ describe("providers.list latest -> v2.0/v3.0 downgrade strips the new fields", (
       hostRpcRegistry["providers.list"],
       10,
       2,
-      providersListResponseSchema.parse({
+      latestProvidersListResponse({
         providers: [stateWithRegistryFields],
         native: null,
+        shownCopy: null,
       }),
     );
     expect(downgraded.ok).toBe(true);
@@ -556,9 +563,10 @@ describe("providers.list latest -> v2.0/v3.0 downgrade strips the new fields", (
       hostRpcRegistry["providers.list"],
       10,
       3,
-      providersListResponseSchema.parse({
+      latestProvidersListResponse({
         providers: [stateWithRegistryFields],
         native: null,
+        shownCopy: null,
       }),
     );
     expect(downgraded.ok).toBe(true);
@@ -668,9 +676,10 @@ describe("providers.list v6.0 is frozen against the registry fields", () => {
       // `native` is required here and absent from the major-6 cases above
       // because the live response shape carries it - v6.0 froze before it
       // existed. Same reason the registry fields only ride v7.0 and up.
-      providersListResponseSchema.parse({
+      latestProvidersListResponse({
         providers: [stateWithRegistryFields],
         native: null,
+        shownCopy: null,
       }),
     );
     expect(downgraded.ok).toBe(true);
@@ -709,9 +718,10 @@ describe("providers.list v5.0 is frozen against the registry fields", () => {
       hostRpcRegistry["providers.list"],
       10,
       5,
-      providersListResponseSchema.parse({
+      latestProvidersListResponse({
         providers: [stateWithRegistryFields],
         native: null,
+        shownCopy: null,
       }),
     );
     expect(downgraded.ok).toBe(true);
@@ -891,7 +901,7 @@ describe("terminalLogin is a v7.0-only login capability", () => {
   });
 
   it("the live providers.list response keeps terminalLogin", () => {
-    const parsed = providersListResponseSchema.parse({
+    const parsed = latestProvidersListResponse({
       providers: [
         {
           ...providerState("copilot"),

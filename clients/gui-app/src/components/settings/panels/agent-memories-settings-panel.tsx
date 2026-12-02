@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { ConfigAgentMemoriesResponse } from "@traycer/protocol/host/config/schemas";
 import type { EnvironmentStatusResponseV12 } from "@traycer/protocol/host/environment-schemas";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Switch } from "@/components/ui/switch";
@@ -42,6 +42,12 @@ import { ConfigurationReadFailed } from "@/components/settings/environment/team-
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import { usePickedTeamLabel } from "@/components/settings/environment/team-pick-label";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
+
+/** The answer the row shows, with the copy it came from. */
+type AgentMemoriesRead = ResponseOfMethod<
+  HostRpcRegistry,
+  "config.agentMemories.get"
+>;
 
 const AGENT_MEMORIES_GET = "config.agentMemories.get";
 const AGENT_MEMORIES_SET = "config.agentMemories.set";
@@ -247,9 +253,9 @@ function AgentMemoriesRow(): ReactNode {
   const [observation, setObservation] = useState<{
     readonly client: HostClient<HostRpcRegistry>;
     readonly hostId: string | null;
-    readonly queryRead: ConfigAgentMemoriesResponse | undefined;
+    readonly queryRead: AgentMemoriesRead | undefined;
     readonly active: boolean;
-    readonly read: ConfigAgentMemoriesResponse | undefined;
+    readonly read: AgentMemoriesRead | undefined;
     readonly progress: AgentMemoryWriteProgress;
   } | null>(null);
   const observer = useRef<{
@@ -275,7 +281,7 @@ function AgentMemoriesRow(): ReactNode {
   const confirmationRead = useHostQueryWithResponseMap<
     HostRpcRegistry,
     "config.agentMemories.get",
-    ConfirmationSnapshot<ConfigAgentMemoriesResponse>,
+    ConfirmationSnapshot<AgentMemoriesRead>,
     symbol | null
   >({
     cacheKeyIdentity: confirmationIdentity,
@@ -354,7 +360,7 @@ function AgentMemoriesRow(): ReactNode {
           cached.queryHash === entryHash,
       };
       const canonicalRead = queryClient
-        .getQueriesData<ConfigAgentMemoriesResponse>(capturedEntry)
+        .getQueriesData<AgentMemoriesRead>(capturedEntry)
         .at(0)?.[1];
       // A changed query owns its environment and equal/newer revision. A
       // confirmed newer revision of that same environment can still advance it.
@@ -373,7 +379,7 @@ function AgentMemoriesRow(): ReactNode {
       // Fence a GET started before confirmation: cancellation happens
       // synchronously, so its eventual response cannot overwrite this snapshot.
       void queryClient.cancelQueries(capturedEntry);
-      const entries = queryClient.setQueriesData<ConfigAgentMemoriesResponse>(
+      const entries = queryClient.setQueriesData<AgentMemoriesRead>(
         capturedEntry,
         latestRead,
       );
@@ -456,10 +462,12 @@ function AgentMemoriesRow(): ReactNode {
               finish({ kind: "settled" });
               return;
             }
+            // Built from the save's answer, not read from a copy.
             latestRead = {
               enabled: response.enabled,
               revision: null,
               environmentId: null,
+              shownCopy: null,
             };
             finishAfterRead({ kind: "settled" });
             return;
@@ -477,6 +485,7 @@ function AgentMemoriesRow(): ReactNode {
               enabled: answer.enabled,
               revision: answer.revision,
               environmentId: answer.environmentId,
+              shownCopy: null,
             };
             finishAfterRead({ kind: "settled" });
             return;

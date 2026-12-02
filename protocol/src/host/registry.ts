@@ -73,6 +73,10 @@ import {
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { withSettingsSaveProposalId } from "@traycer/protocol/host/environment/settings-save-proposal-id";
 import {
+  withNoShownCopy,
+  withSettingsShownCopy,
+} from "@traycer/protocol/host/environment/settings-shown-copy";
+import {
   defineVersionedStreamRpcRegistry,
   type UncheckedStreamMethodVersionRegistry,
   type VersionedStreamRpcRegistry,
@@ -539,8 +543,10 @@ import {
   providersFallbackPolicyGetV20,
   providersFallbackPolicyGetUpgradeV11ToV20,
   providersFallbackPolicyGetV21,
+  providersFallbackPolicyGetV22,
   providersFallbackPolicyGetUpgradeV20ToV21,
-  providersFallbackPolicyGetDowngradeV21ToV11,
+  providersFallbackPolicyGetUpgradeV21ToV22,
+  providersFallbackPolicyGetDowngradeV22ToV11,
   providersFallbackPolicyPreviewTierGroupsUpgradeV10ToV11,
   providersFallbackPolicyPreviewTierGroupsV10,
   providersFallbackPolicyPreviewTierGroupsV11,
@@ -617,12 +623,16 @@ import {
 } from "@traycer/protocol/host/lifecycle/contracts";
 import {
   configAgentMemoriesGetV10,
+  configAgentMemoriesGetV11,
+  configAgentMemoriesGetUpgradeV10ToV11,
   configAgentMemoriesSetV10,
   configAgentMemoriesSetV11,
   configAgentMemoriesSetV12,
   configAgentMemoriesSetUpgradeV11ToV12,
   configAgentMemoriesSetUpgradeV10ToV11,
   configBrowserGetV10,
+  configBrowserGetV11,
+  configBrowserGetUpgradeV10ToV11,
   configBrowserSetV10,
   configBrowserSetV11,
   configBrowserSetUpgradeV10ToV11,
@@ -630,6 +640,8 @@ import {
   configEnvDeleteV11,
   configEnvDeleteUpgradeV10ToV11,
   configEnvListV10,
+  configEnvListV11,
+  configEnvListUpgradeV10ToV11,
   configEnvSetV10,
   configEnvSetV11,
   configEnvSetV12,
@@ -646,6 +658,8 @@ import {
   configShellAddUpgradeV11ToV12,
   configShellGetV10,
   configShellGetV11,
+  configShellGetV12,
+  configShellGetUpgradeV11ToV12,
   configShellGetUpgradeV10ToV11,
   configShellListDetectedUpgradeV10ToV11,
   configShellListDetectedV10,
@@ -3437,6 +3451,25 @@ export const providersListUpgradeV1012ToV1013 = defineUpgradePath<
   }),
 });
 
+/** Names the copy its values came from (`settings-shown-copy.ts`). */
+export const providersListV1014 = defineRpcContract({
+  method: "providers.list",
+  schemaVersion: { major: 10, minor: 14 } as const,
+  requestSchema: providersListRequestSchema,
+  responseSchema: lazySchema(() =>
+    withSettingsShownCopy(providersListResponseSchema),
+  ),
+});
+export const providersListUpgradeV1013ToV1014 = defineUpgradePath<
+  typeof providersListV1013,
+  typeof providersListV1014
+>({
+  from: providersListV1013.schemaVersion,
+  to: providersListV1014.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: withNoShownCopy,
+});
+
 export const providersListUpgradeV102ToV103 = defineUpgradePath<
   typeof providersListV102,
   typeof providersListV103
@@ -4336,6 +4369,114 @@ export const providersListDowngradeV10ToV1 = defineDowngradePath<
       ),
     }),
   }),
+});
+
+export const providersListDowngradeV1014ToV1 = defineDowngradePath<
+  typeof providersListV1014,
+  typeof providersListV10
+>({
+  from: providersListV1014.schemaVersion,
+  to: providersListDowngradeV10ToV1.to,
+  downgradeRequest: (request) =>
+    providersListDowngradeV10ToV1.downgradeRequest(request),
+  downgradeResponse: (response) =>
+    providersListDowngradeV10ToV1.downgradeResponse(response),
+});
+
+export const providersListDowngradeV1014ToV2 = defineDowngradePath<
+  typeof providersListV1014,
+  typeof providersListV20
+>({
+  from: providersListV1014.schemaVersion,
+  to: providersListDowngradeV10ToV2.to,
+  downgradeRequest: (request) =>
+    providersListDowngradeV10ToV2.downgradeRequest(request),
+  downgradeResponse: (response) =>
+    providersListDowngradeV10ToV2.downgradeResponse(response),
+});
+
+export const providersListDowngradeV1014ToV3 = defineDowngradePath<
+  typeof providersListV1014,
+  typeof providersListV30
+>({
+  from: providersListV1014.schemaVersion,
+  to: providersListDowngradeV10ToV3.to,
+  downgradeRequest: (request) =>
+    providersListDowngradeV10ToV3.downgradeRequest(request),
+  downgradeResponse: (response) =>
+    providersListDowngradeV10ToV3.downgradeResponse(response),
+});
+
+export const providersListDowngradeV1014ToV4 = defineDowngradePath<
+  typeof providersListV1014,
+  typeof providersListV40
+>({
+  from: providersListV1014.schemaVersion,
+  to: providersListDowngradeV10ToV4.to,
+  downgradeRequest: (request) =>
+    providersListDowngradeV10ToV4.downgradeRequest(request),
+  downgradeResponse: (response) =>
+    providersListDowngradeV10ToV4.downgradeResponse(response),
+});
+
+export const providersListDowngradeV1014ToV5 = defineDowngradePath<
+  typeof providersListV1014,
+  typeof providersListV50
+>({
+  from: providersListV1014.schemaVersion,
+  to: providersListDowngradeV10ToV5.to,
+  downgradeRequest: (request) =>
+    providersListDowngradeV10ToV5.downgradeRequest(request),
+  downgradeResponse: (response) =>
+    providersListDowngradeV10ToV5.downgradeResponse(response),
+});
+
+export const providersListDowngradeV1014ToV6 = defineDowngradePath<
+  typeof providersListV1014,
+  typeof providersListV60
+>({
+  from: providersListV1014.schemaVersion,
+  to: providersListDowngradeV10ToV6.to,
+  downgradeRequest: (request) =>
+    providersListDowngradeV10ToV6.downgradeRequest(request),
+  downgradeResponse: (response) =>
+    providersListDowngradeV10ToV6.downgradeResponse(response),
+});
+
+export const providersListDowngradeV1014ToV7 = defineDowngradePath<
+  typeof providersListV1014,
+  typeof providersListV70
+>({
+  from: providersListV1014.schemaVersion,
+  to: providersListDowngradeV10ToV7.to,
+  downgradeRequest: (request) =>
+    providersListDowngradeV10ToV7.downgradeRequest(request),
+  downgradeResponse: (response) =>
+    providersListDowngradeV10ToV7.downgradeResponse(response),
+});
+
+export const providersListDowngradeV1014ToV8 = defineDowngradePath<
+  typeof providersListV1014,
+  typeof providersListV80
+>({
+  from: providersListV1014.schemaVersion,
+  to: providersListDowngradeV10ToV8.to,
+  downgradeRequest: (request) =>
+    providersListDowngradeV10ToV8.downgradeRequest(request),
+  downgradeResponse: (response) =>
+    providersListDowngradeV10ToV8.downgradeResponse(response),
+});
+
+export const providersListDowngradeV1014ToV9 = defineDowngradePath<
+  typeof providersListV1014,
+  typeof providersListV92
+>({
+  from: providersListV1014.schemaVersion,
+  to: providersListDowngradeV10ToV9.to,
+  downgradeRequest: (request) =>
+    providersListDowngradeV10ToV9.downgradeRequest(request),
+  downgradeResponse: (response) =>
+    providersListDowngradeV10ToV9.downgradeResponse(response),
 });
 
 export const providersListDowngradeV8ToV7 = defineDowngradePath<
@@ -6229,8 +6370,10 @@ export const providersSetEnabledDowngradeV23ToV10 = defineDowngradePath<
 >({
   from: providersSetEnabledV23.schemaVersion,
   to: providersSetEnabledDowngradeV22ToV10.to,
-  downgradeRequest: (request) => providersSetEnabledDowngradeV22ToV10.downgradeRequest(request),
-  downgradeResponse: (response) => providersSetEnabledDowngradeV22ToV10.downgradeResponse(response),
+  downgradeRequest: (request) =>
+    providersSetEnabledDowngradeV22ToV10.downgradeRequest(request),
+  downgradeResponse: (response) =>
+    providersSetEnabledDowngradeV22ToV10.downgradeResponse(response),
 });
 
 // An earlier 2.2 with a `mode` was withdrawn before release, so no peer negotiates
@@ -6653,8 +6796,10 @@ export const providersSetEnvOverrideDowngradeV23ToV10 = defineDowngradePath<
 >({
   from: providersSetEnvOverrideV23.schemaVersion,
   to: providersSetEnvOverrideDowngradeV22ToV10.to,
-  downgradeRequest: (request) => providersSetEnvOverrideDowngradeV22ToV10.downgradeRequest(request),
-  downgradeResponse: (response) => providersSetEnvOverrideDowngradeV22ToV10.downgradeResponse(response),
+  downgradeRequest: (request) =>
+    providersSetEnvOverrideDowngradeV22ToV10.downgradeRequest(request),
+  downgradeResponse: (response) =>
+    providersSetEnvOverrideDowngradeV22ToV10.downgradeResponse(response),
 });
 
 export const providersDeleteEnvOverrideV10 = defineRpcContract({
@@ -6773,8 +6918,10 @@ export const providersDeleteEnvOverrideDowngradeV22ToV10 = defineDowngradePath<
 >({
   from: providersDeleteEnvOverrideV22.schemaVersion,
   to: providersDeleteEnvOverrideDowngradeV21ToV10.to,
-  downgradeRequest: (request) => providersDeleteEnvOverrideDowngradeV21ToV10.downgradeRequest(request),
-  downgradeResponse: (response) => providersDeleteEnvOverrideDowngradeV21ToV10.downgradeResponse(response),
+  downgradeRequest: (request) =>
+    providersDeleteEnvOverrideDowngradeV21ToV10.downgradeRequest(request),
+  downgradeResponse: (response) =>
+    providersDeleteEnvOverrideDowngradeV21ToV10.downgradeResponse(response),
 });
 
 export const worktreeListBindingsForEpicV10 = defineRpcContract({
@@ -7252,7 +7399,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "config.shell.get": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: configShellGetV10,
@@ -7261,6 +7408,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         1: {
           contract: configShellGetV11,
           upgradeFromPreviousVersion: configShellGetUpgradeV10ToV11,
+        },
+        2: {
+          contract: configShellGetV12,
+          upgradeFromPreviousVersion: configShellGetUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -7420,11 +7571,15 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "config.env.list": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: configEnvListV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: configEnvListV11,
+          upgradeFromPreviousVersion: configEnvListUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -7497,11 +7652,15 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "config.browser.get": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: configBrowserGetV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: configBrowserGetV11,
+          upgradeFromPreviousVersion: configBrowserGetUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -7527,11 +7686,15 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "config.agentMemories.get": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: configAgentMemoriesGetV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: configAgentMemoriesGetV11,
+          upgradeFromPreviousVersion: configAgentMemoriesGetUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -15187,7 +15350,7 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: providersFallbackPolicyGetV20,
@@ -15197,9 +15360,13 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
           contract: providersFallbackPolicyGetV21,
           upgradeFromPreviousVersion: providersFallbackPolicyGetUpgradeV20ToV21,
         },
+        2: {
+          contract: providersFallbackPolicyGetV22,
+          upgradeFromPreviousVersion: providersFallbackPolicyGetUpgradeV21ToV22,
+        },
       },
       downgradePathsFromLatest: {
-        1: providersFallbackPolicyGetDowngradeV21ToV11,
+        1: providersFallbackPolicyGetDowngradeV22ToV11,
       },
     },
   },
@@ -15395,7 +15562,7 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
  * it, so the slot keeps every exact contract and bridge.
  */
 type ProvidersListMajor10 = {
-  readonly latestMinor: 13;
+  readonly latestMinor: 14;
   readonly versions: {
     readonly 0: {
       readonly contract: typeof providersListV100;
@@ -15455,22 +15622,26 @@ type ProvidersListMajor10 = {
       readonly contract: typeof providersListV1013;
       readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1012ToV1013;
     };
+    readonly 14: {
+      readonly contract: typeof providersListV1014;
+      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1013ToV1014;
+    };
   };
   readonly downgradePathsFromLatest: {
-    readonly 1: typeof providersListDowngradeV10ToV1;
-    readonly 2: typeof providersListDowngradeV10ToV2;
-    readonly 3: typeof providersListDowngradeV10ToV3;
-    readonly 4: typeof providersListDowngradeV10ToV4;
-    readonly 5: typeof providersListDowngradeV10ToV5;
-    readonly 6: typeof providersListDowngradeV10ToV6;
-    readonly 7: typeof providersListDowngradeV10ToV7;
-    readonly 8: typeof providersListDowngradeV10ToV8;
-    readonly 9: typeof providersListDowngradeV10ToV9;
+    readonly 1: typeof providersListDowngradeV1014ToV1;
+    readonly 2: typeof providersListDowngradeV1014ToV2;
+    readonly 3: typeof providersListDowngradeV1014ToV3;
+    readonly 4: typeof providersListDowngradeV1014ToV4;
+    readonly 5: typeof providersListDowngradeV1014ToV5;
+    readonly 6: typeof providersListDowngradeV1014ToV6;
+    readonly 7: typeof providersListDowngradeV1014ToV7;
+    readonly 8: typeof providersListDowngradeV1014ToV8;
+    readonly 9: typeof providersListDowngradeV1014ToV9;
   };
 };
 
 const PROVIDERS_LIST_MAJOR_10: ProvidersListMajor10 = {
-  latestMinor: 13,
+  latestMinor: 14,
   versions: {
     0: {
       contract: providersListV100,
@@ -15542,17 +15713,21 @@ const PROVIDERS_LIST_MAJOR_10: ProvidersListMajor10 = {
       contract: providersListV1013,
       upgradeFromPreviousVersion: providersListUpgradeV1012ToV1013,
     },
+    14: {
+      contract: providersListV1014,
+      upgradeFromPreviousVersion: providersListUpgradeV1013ToV1014,
+    },
   },
   downgradePathsFromLatest: {
-    1: providersListDowngradeV10ToV1,
-    2: providersListDowngradeV10ToV2,
-    3: providersListDowngradeV10ToV3,
-    4: providersListDowngradeV10ToV4,
-    5: providersListDowngradeV10ToV5,
-    6: providersListDowngradeV10ToV6,
-    7: providersListDowngradeV10ToV7,
-    8: providersListDowngradeV10ToV8,
-    9: providersListDowngradeV10ToV9,
+    1: providersListDowngradeV1014ToV1,
+    2: providersListDowngradeV1014ToV2,
+    3: providersListDowngradeV1014ToV3,
+    4: providersListDowngradeV1014ToV4,
+    5: providersListDowngradeV1014ToV5,
+    6: providersListDowngradeV1014ToV6,
+    7: providersListDowngradeV1014ToV7,
+    8: providersListDowngradeV1014ToV8,
+    9: providersListDowngradeV1014ToV9,
   },
 };
 

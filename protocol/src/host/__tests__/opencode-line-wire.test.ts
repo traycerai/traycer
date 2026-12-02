@@ -368,9 +368,10 @@ describe("providers.list@10.7 chatsFollow", () => {
   });
 
   it("keeps the row and drops the key on the 1.0 downgrade", () => {
-    const response = listContract[7]().responseSchema.parse({
-      providers: [row],
-    });
+    const response = {
+      ...listContract[7]().responseSchema.parse({ providers: [row] }),
+      shownCopy: null,
+    };
     expect(response.providers[0]).toHaveProperty("chatsFollow", true);
     const result =
       entry.downgradePathsFromLatest[1].downgradeResponse(response);

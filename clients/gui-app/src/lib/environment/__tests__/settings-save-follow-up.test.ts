@@ -239,12 +239,20 @@ function proposalsOf(
       : { ...fields, state: receipt };
   return {
     proposals: [
-      { proposal, localOverride: false, deliveredRevision: LIVE_REVISION },
+      {
+        proposal,
+        localOverride: false,
+        deliveredRevision: LIVE_REVISION,
+        copyRevision: null,
+      },
     ],
   };
 }
 
-function heldReview(item: Item, proposalId: string): EnvironmentTransportAnswer {
+function heldReview(
+  item: Item,
+  proposalId: string,
+): EnvironmentTransportAnswer {
   const held = {
     type: "held",
     heldId: HELD_ID,

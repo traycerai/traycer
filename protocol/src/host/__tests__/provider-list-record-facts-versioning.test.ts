@@ -8,6 +8,10 @@ import {
 } from "@traycer/protocol/host/provider-schemas";
 import { hostV115MutationV20Fixtures } from "./__fixtures__/host-v1.1.5-mutation-v20";
 
+function latestProvidersListResponse(input: unknown) {
+  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+}
+
 const PROVIDERS_LIST = hostRpcRegistry["providers.list"];
 const PROVIDERS_LIST_MAJOR_10 = PROVIDERS_LIST[10];
 const PROVIDERS_LIST_V12 = PROVIDERS_LIST_MAJOR_10.versions[12].contract;
@@ -28,7 +32,7 @@ function keysAtAnyDepth(value: unknown): string[] {
 
 function latestListResponse(recordEnvironmentId: string | null) {
   const fixture = hostV115MutationV20Fixtures.minimalStatesByProviderId.cursor;
-  return providersListResponseSchema.parse({
+  return latestProvidersListResponse({
     providers: [
       {
         ...fixture,
@@ -42,6 +46,7 @@ function latestListResponse(recordEnvironmentId: string | null) {
       },
     ],
     native: null,
+    shownCopy: null,
     offersSignIns: true,
   });
 }

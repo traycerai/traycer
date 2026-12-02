@@ -67,6 +67,10 @@ function profileRow(
   };
 }
 
+function latestProvidersListResponse(input: unknown) {
+  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+}
+
 describe("profile eligibility protocol compatibility", () => {
   it("defaults omitted profile eligibility to enabled", () => {
     expect(
@@ -92,6 +96,7 @@ describe("profile eligibility protocol compatibility", () => {
         },
       ],
       native: null,
+      shownCopy: null,
     });
 
     const upgraded = upgradeResponseToVersion(
@@ -106,7 +111,7 @@ describe("profile eligibility protocol compatibility", () => {
   });
 
   it("omits disabled profiles from the v9-to-v7 older-client projection", () => {
-    const current = providersListResponseSchema.parse({
+    const current = latestProvidersListResponse({
       providers: [
         providerCliStateSchema.parse({
           ...providerState("claude-code"),
@@ -120,6 +125,7 @@ describe("profile eligibility protocol compatibility", () => {
         }),
       ],
       native: null,
+      shownCopy: null,
     });
 
     const downgraded = downgradeResponseAcrossMajors(

@@ -20,6 +20,10 @@ import {
 } from "./notifications/payloads";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { withSettingsSaveProposalId } from "@traycer/protocol/host/environment/settings-save-proposal-id";
+import {
+  withNoShownCopy,
+  withSettingsShownCopy,
+} from "@traycer/protocol/host/environment/settings-shown-copy";
 
 export const FALLBACK_RUNG_KINDS = [
   "profile",
@@ -1078,6 +1082,38 @@ export const providersFallbackPolicyGetDowngradeV21ToV11 = defineDowngradePath<
   },
 });
 
+/** Names the copy its policy came from (`settings-shown-copy.ts`). */
+export const providersFallbackPolicyGetV22 = defineRpcContract({
+  method: "providers.fallbackPolicy.get",
+  schemaVersion: { major: 2, minor: 2 } as const,
+  requestSchema: providersFallbackPolicyGetRequestSchema,
+  responseSchema: lazySchema(() =>
+    withSettingsShownCopy(providersFallbackPolicyGetV21.responseSchema),
+  ),
+});
+
+export const providersFallbackPolicyGetUpgradeV21ToV22 = defineUpgradePath<
+  typeof providersFallbackPolicyGetV21,
+  typeof providersFallbackPolicyGetV22
+>({
+  from: providersFallbackPolicyGetV21.schemaVersion,
+  to: providersFallbackPolicyGetV22.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: withNoShownCopy,
+});
+
+export const providersFallbackPolicyGetDowngradeV22ToV11 = defineDowngradePath<
+  typeof providersFallbackPolicyGetV22,
+  typeof providersFallbackPolicyGetV11
+>({
+  from: providersFallbackPolicyGetV22.schemaVersion,
+  to: providersFallbackPolicyGetDowngradeV21ToV11.to,
+  downgradeRequest: (request) =>
+    providersFallbackPolicyGetDowngradeV21ToV11.downgradeRequest(request),
+  downgradeResponse: (response) =>
+    providersFallbackPolicyGetDowngradeV21ToV11.downgradeResponse(response),
+});
+
 export const providersFallbackPolicySetV20 = defineRpcContract({
   method: "providers.fallbackPolicy.set",
   schemaVersion: { major: 2, minor: 0 } as const,
@@ -1138,8 +1174,10 @@ export const providersFallbackPolicySetDowngradeV21ToV11 = defineDowngradePath<
 >({
   from: providersFallbackPolicySetV21.schemaVersion,
   to: providersFallbackPolicySetDowngradeV20ToV11.to,
-  downgradeRequest: (request) => providersFallbackPolicySetDowngradeV20ToV11.downgradeRequest(request),
-  downgradeResponse: (response) => providersFallbackPolicySetDowngradeV20ToV11.downgradeResponse(response),
+  downgradeRequest: (request) =>
+    providersFallbackPolicySetDowngradeV20ToV11.downgradeRequest(request),
+  downgradeResponse: (response) =>
+    providersFallbackPolicySetDowngradeV20ToV11.downgradeResponse(response),
 });
 
 // ---------------------------------------------------------------------------

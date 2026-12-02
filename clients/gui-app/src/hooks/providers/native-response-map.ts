@@ -38,6 +38,8 @@ export type McpListData = {
   readonly coverage: ProviderMcpCoverage | null;
   /** A failed full-list refresh retained when other responses update rows. */
   readonly refreshError: HostRpcError | null;
+  /** The copy a full list read answered from (`settings-shown-copy.ts`); null once any row came from elsewhere. */
+  readonly shownCopy: number | null;
 };
 export type PluginsListData = { readonly plugins: readonly ProviderPlugin[] };
 export type SkillsListData = { readonly skills: readonly ProviderSkill[] };
@@ -130,12 +132,13 @@ export function mapProvidersListToMcpServers(args: {
   const native = args.response.native;
   throwIfNativeError(native, "providers.list");
   if (native === null || native.kind !== "mcp") {
-    return completeMcpList([], [], null);
+    return completeMcpList([], [], null, args.response.shownCopy);
   }
   return completeMcpList(
     native.servers,
     native.notices ?? [],
     native.coverage ?? null,
+    args.response.shownCopy,
   );
 }
 
@@ -143,12 +146,14 @@ function completeMcpList(
   servers: readonly ProviderMcpServer[],
   notices: readonly ProviderMcpNotice[],
   coverage: ProviderMcpCoverage | null,
+  shownCopy: number | null,
 ): McpListData {
   return {
     servers,
     notices,
     coverage,
     refreshError: null,
+    shownCopy,
   };
 }
 
@@ -227,6 +232,7 @@ export function mapNativeMutateToMcpMutate(args: {
     result.servers,
     result.notices ?? [],
     result.coverage ?? null,
+    null,
   );
 }
 

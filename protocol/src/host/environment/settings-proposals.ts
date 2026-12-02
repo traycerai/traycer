@@ -2,12 +2,16 @@
 // on its own token, where it is held, and the app that made the edit applies the
 // hold. No receipt carries a hold id or a value.
 import { z } from "zod";
-import { defineRpcContract } from "@traycer/protocol/framework/index";
+import {
+  defineRpcContract,
+  defineUpgradePath,
+} from "@traycer/protocol/framework/index";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   environmentItemKindSchema,
   environmentOsSchema,
 } from "@traycer/protocol/host/environment-schemas";
+import { settingsShownCopySchema } from "@traycer/protocol/host/environment/settings-shown-copy";
 
 export type SettingValue =
   | string
@@ -105,15 +109,24 @@ export type SettingsProposalReceipt = z.infer<
   typeof settingsProposalReceiptSchema
 >;
 
-/**
- * `deliveredRevision` is fixed when the edit was made, for display only: an app
- * applying its hold expects the revision it read itself.
- */
-export const environmentProposalSchema = lazySchema(() =>
+const environmentProposalSchemaV10 = lazySchema(() =>
   z.object({
     proposal: settingsProposalReceiptSchema,
     localOverride: z.boolean(),
     deliveredRevision: z.number().int().nonnegative().nullable(),
+  }),
+);
+
+/**
+ * `deliveredRevision` and `copyRevision` are fixed when the edit was made: the
+ * revision of the row the save was made over, and of the computer's copy it
+ * was in (`settings-shown-copy.ts`). An app applies a save from an editor that
+ * could not read the service against that row only when the copy is the one
+ * the editor was shown.
+ */
+export const environmentProposalSchema = lazySchema(() =>
+  environmentProposalSchemaV10.extend({
+    copyRevision: settingsShownCopySchema(),
   }),
 );
 export type EnvironmentProposal = z.infer<typeof environmentProposalSchema>;
@@ -134,5 +147,30 @@ export const environmentProposalsV10 = defineRpcContract({
   method: "environment.proposals",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: environmentProposalsRequestSchema,
+  responseSchema: lazySchema(() =>
+    z.object({ proposals: z.array(environmentProposalSchemaV10) }),
+  ),
+});
+
+export const environmentProposalsV11 = defineRpcContract({
+  method: "environment.proposals",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: environmentProposalsRequestSchema,
   responseSchema: environmentProposalsResponseSchema,
+});
+
+/** An older computer's receipt names no copy, so no save is applied from it by itself. */
+export const environmentProposalsUpgradeV10ToV11 = defineUpgradePath<
+  typeof environmentProposalsV10,
+  typeof environmentProposalsV11
+>({
+  from: environmentProposalsV10.schemaVersion,
+  to: environmentProposalsV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({
+    proposals: response.proposals.map((listed) => ({
+      ...listed,
+      copyRevision: null,
+    })),
+  }),
 });

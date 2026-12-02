@@ -944,7 +944,7 @@ describe("…ForClient catalog hooks are scoped to the client argument, not the 
     HostRpcRegistry,
     "providers.list"
   > {
-    return { providers: [] as ProviderCliState[], native: null };
+    return { providers: [] as ProviderCliState[], native: null, shownCopy: null };
   }
 
   // A provider row carrying a value nothing else in the test produces, so
@@ -1048,7 +1048,11 @@ describe("…ForClient catalog hooks are scoped to the client argument, not the 
     const hostBProvidersListResponse: ResponseOfMethod<
       HostRpcRegistry,
       "providers.list"
-    > = { providers: [markerProvider("committed-from-host-b")], native: null };
+    > = {
+      providers: [markerProvider("committed-from-host-b")],
+      native: null,
+      shownCopy: null,
+    };
     const clientA = buildHostClient(
       queryClient,
       "host-a",
@@ -1128,6 +1132,7 @@ describe("…ForClient catalog hooks are scoped to the client argument, not the 
     const sentinel: ResponseOfMethod<HostRpcRegistry, "providers.list"> = {
       providers: [markerProvider("seeded-sentinel")],
       native: null,
+      shownCopy: null,
     };
     const hostAClassicKey = providersListQueryKey("host-a");
     const hostBClassicKey = providersListQueryKey("host-b");

@@ -1,8 +1,16 @@
 import { defineRpcContract, defineUpgradePath } from "../framework/index";
 import { lazySchema } from "../framework/lazy-schema";
 import { withSettingsSaveProposalId } from "./environment/settings-save-proposal-id";
+import {
+  withNoShownCopy,
+  withSettingsShownCopy,
+} from "./environment/settings-shown-copy";
 import * as schemas from "./environment-schemas";
-import { environmentProposalsV10 } from "./environment/settings-proposals";
+import {
+  environmentProposalsUpgradeV10ToV11,
+  environmentProposalsV10,
+  environmentProposalsV11,
+} from "./environment/settings-proposals";
 import { RETIRED_PROVIDER_VARIABLES } from "./released-wire-rows";
 
 /**
@@ -73,6 +81,62 @@ const environmentSetupAttemptsUpgradeV11ToV12 = defineUpgradePath<
   to: environmentSetupAttemptsV12.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
+});
+
+
+const environmentAgentDefinitionsListV10 = defineRpcContract({
+  method: "environment.agentDefinitions.list",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: schemas.environmentAgentDefinitionsListRequestSchema,
+  responseSchema: schemas.environmentAgentDefinitionsListResponseSchema,
+});
+
+/** Names the copy its rows came from (`settings-shown-copy.ts`). */
+const environmentAgentDefinitionsListV11 = defineRpcContract({
+  method: "environment.agentDefinitions.list",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: schemas.environmentAgentDefinitionsListRequestSchema,
+  responseSchema: lazySchema(() =>
+    withSettingsShownCopy(schemas.environmentAgentDefinitionsListResponseSchema),
+  ),
+});
+
+const environmentAgentDefinitionsListUpgradeV10ToV11 = defineUpgradePath<
+  typeof environmentAgentDefinitionsListV10,
+  typeof environmentAgentDefinitionsListV11
+>({
+  from: environmentAgentDefinitionsListV10.schemaVersion,
+  to: environmentAgentDefinitionsListV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: withNoShownCopy,
+});
+
+
+const environmentSetupGetV10 = defineRpcContract({
+  method: "environment.setup.get",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: schemas.environmentSetupGetRequestSchema,
+  responseSchema: schemas.environmentSetupGetResponseSchema,
+});
+
+/** Names the copy its rows came from (`settings-shown-copy.ts`). */
+const environmentSetupGetV11 = defineRpcContract({
+  method: "environment.setup.get",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: schemas.environmentSetupGetRequestSchema,
+  responseSchema: lazySchema(() =>
+    withSettingsShownCopy(schemas.environmentSetupGetResponseSchema),
+  ),
+});
+
+const environmentSetupGetUpgradeV10ToV11 = defineUpgradePath<
+  typeof environmentSetupGetV10,
+  typeof environmentSetupGetV11
+>({
+  from: environmentSetupGetV10.schemaVersion,
+  to: environmentSetupGetV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: withNoShownCopy,
 });
 
 export const environmentSecretsListV10 = defineRpcContract({
@@ -565,20 +629,23 @@ export const environmentAgentDefinitionsDeleteV12 = defineRpcContract({
   method: "environment.agentDefinitions.delete",
   schemaVersion: { major: 1, minor: 2 } as const,
   requestSchema: lazySchema(() =>
-    withSettingsSaveProposalId(environmentAgentDefinitionsDeleteV11.requestSchema),
+    withSettingsSaveProposalId(
+      environmentAgentDefinitionsDeleteV11.requestSchema,
+    ),
   ),
   responseSchema: environmentAgentDefinitionsDeleteV11.responseSchema,
 });
 
-export const environmentAgentDefinitionsDeleteUpgradeV11ToV12 = defineUpgradePath<
-  typeof environmentAgentDefinitionsDeleteV11,
-  typeof environmentAgentDefinitionsDeleteV12
->({
-  from: environmentAgentDefinitionsDeleteV11.schemaVersion,
-  to: environmentAgentDefinitionsDeleteV12.schemaVersion,
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
+export const environmentAgentDefinitionsDeleteUpgradeV11ToV12 =
+  defineUpgradePath<
+    typeof environmentAgentDefinitionsDeleteV11,
+    typeof environmentAgentDefinitionsDeleteV12
+  >({
+    from: environmentAgentDefinitionsDeleteV11.schemaVersion,
+    to: environmentAgentDefinitionsDeleteV12.schemaVersion,
+    upgradeRequest: (request) => request,
+    upgradeResponse: (response) => response,
+  });
 export const environmentAgentDefinitionsDeleteUpgradeV10ToV11 =
   defineUpgradePath<
     typeof environmentAgentDefinitionsDeleteV10,
@@ -690,11 +757,15 @@ export const ENVIRONMENT_RPC_METHODS = {
   "environment.proposals": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: environmentProposalsV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: environmentProposalsV11,
+          upgradeFromPreviousVersion: environmentProposalsUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -864,17 +935,15 @@ export const ENVIRONMENT_RPC_METHODS = {
   "environment.agentDefinitions.list": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
-          contract: defineRpcContract({
-            method: "environment.agentDefinitions.list",
-            schemaVersion: { major: 1, minor: 0 },
-            requestSchema: schemas.environmentAgentDefinitionsListRequestSchema,
-            responseSchema:
-              schemas.environmentAgentDefinitionsListResponseSchema,
-          }),
+          contract: environmentAgentDefinitionsListV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: environmentAgentDefinitionsListV11,
+          upgradeFromPreviousVersion: environmentAgentDefinitionsListUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -897,7 +966,8 @@ export const ENVIRONMENT_RPC_METHODS = {
         },
         2: {
           contract: environmentAgentDefinitionsPutV12,
-          upgradeFromPreviousVersion: environmentAgentDefinitionsPutUpgradeV11ToV12,
+          upgradeFromPreviousVersion:
+            environmentAgentDefinitionsPutUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -920,7 +990,8 @@ export const ENVIRONMENT_RPC_METHODS = {
         },
         2: {
           contract: environmentAgentDefinitionsDeleteV12,
-          upgradeFromPreviousVersion: environmentAgentDefinitionsDeleteUpgradeV11ToV12,
+          upgradeFromPreviousVersion:
+            environmentAgentDefinitionsDeleteUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -929,16 +1000,15 @@ export const ENVIRONMENT_RPC_METHODS = {
   "environment.setup.get": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
-          contract: defineRpcContract({
-            method: "environment.setup.get",
-            schemaVersion: { major: 1, minor: 0 },
-            requestSchema: schemas.environmentSetupGetRequestSchema,
-            responseSchema: schemas.environmentSetupGetResponseSchema,
-          }),
+          contract: environmentSetupGetV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: environmentSetupGetV11,
+          upgradeFromPreviousVersion: environmentSetupGetUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},

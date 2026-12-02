@@ -72,7 +72,7 @@ describe("providers cache invalidation", () => {
     await commitAuthoritativeProvidersList({
       queryClient,
       hostId: "host-1",
-      update: () => ({ providers: [], native: null }),
+      update: () => ({ providers: [], native: null, shownCopy: null }),
     });
 
     expect(queryClient.getQueryState(autoJudgeKey)?.isInvalidated).toBe(true);
@@ -100,7 +100,7 @@ describe("providers cache invalidation", () => {
     await commitAuthoritativeProvidersList({
       queryClient,
       hostId: "host-1",
-      update: () => ({ providers: [], native: null }),
+      update: () => ({ providers: [], native: null, shownCopy: null }),
     });
 
     expect(queryClient.getQueryState(statusKey)?.isInvalidated).toBe(true);
@@ -119,7 +119,7 @@ describe("providers cache invalidation", () => {
     await commitAuthoritativeProvidersList({
       queryClient,
       hostId: "host-1",
-      update: () => ({ providers: [], native: null }),
+      update: () => ({ providers: [], native: null, shownCopy: null }),
     });
 
     expect(queryClient.getQueryState(guiKey)?.isInvalidated).toBe(true);
@@ -137,7 +137,7 @@ describe("providers cache invalidation", () => {
     await commitAuthoritativeProvidersList({
       queryClient,
       hostId: "host-1",
-      update: () => ({ providers: [], native: null }),
+      update: () => ({ providers: [], native: null, shownCopy: null }),
     });
 
     expect(queryClient.getQueryState(otherHostGuiKey)?.isInvalidated).toBe(
@@ -162,7 +162,7 @@ describe("providers cache invalidation", () => {
     await commitAuthoritativeProvidersList({
       queryClient,
       hostId: "host-1",
-      update: () => ({ providers: [], native: null }),
+      update: () => ({ providers: [], native: null, shownCopy: null }),
     });
 
     expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(false);

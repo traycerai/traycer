@@ -109,6 +109,10 @@ function unwrapSchema(schema: z.ZodType): z.ZodType {
   return current;
 }
 
+function latestProvidersListResponse(input: unknown) {
+  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+}
+
 const MCP_CAPABILITIES = {
   transports: ["stdio"] as const,
   authTypes: ["none"] as const,
@@ -194,9 +198,10 @@ const claudeState = providerCliStateSchema.parse({
   },
 });
 
-const liveResponse = providersListResponseSchema.parse({
+const liveResponse = latestProvidersListResponse({
   providers: [opencodeState, claudeState],
   native: null,
+  shownCopy: null,
 });
 
 describe("modelProviders tab id and capability block", () => {
@@ -1972,7 +1977,7 @@ describe("no downgrade hop fails a whole response over one unsupported provider"
         hostRpcRegistry["providers.list"],
         10,
         targetMajor,
-        { providers: [newestProvider, claudeState], native: null },
+        { providers: [newestProvider, claudeState], native: null, shownCopy: null },
       );
       // `ok`, not a thrown error. This is the whole assertion.
       expect(downgraded.ok).toBe(true);

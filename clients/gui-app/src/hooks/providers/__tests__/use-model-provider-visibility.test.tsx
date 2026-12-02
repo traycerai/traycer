@@ -218,6 +218,7 @@ describe("useModelProviderVisibility", () => {
       readBack.resolve({
         providers: [providerState(["provider-a"])],
         native: null,
+        shownCopy: null,
       });
       await readBack.promise;
     });

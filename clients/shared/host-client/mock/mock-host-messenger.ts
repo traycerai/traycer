@@ -27,14 +27,27 @@ import {
  * response body. Throwing inside a handler surfaces as a `HostRpcError`
  * with code `RPC_ERROR`, matching what a real host dispatcher would emit.
  */
+export type MockFixtureResponse<Method extends string, Response> =
+  Response extends { readonly shownCopy: number | null }
+    ? Omit<Response, "shownCopy"> & { readonly shownCopy?: number | null }
+    : Method extends "environment.proposals"
+      ? Response extends { readonly proposals: readonly (infer Proposal)[] }
+        ? Omit<Response, "proposals"> & {
+            readonly proposals: readonly (Omit<Proposal, "copyRevision"> & {
+              readonly copyRevision?: number | null;
+            })[];
+          }
+        : Response
+      : Response;
+
 export type MockMethodHandler<
   Registry extends VersionedRpcRegistry,
   Method extends keyof Registry & string,
 > = (
   params: RequestOfMethod<Registry, Method>,
 ) =>
-  | Promise<ResponseOfMethod<Registry, Method>>
-  | ResponseOfMethod<Registry, Method>;
+  | Promise<MockFixtureResponse<Method, ResponseOfMethod<Registry, Method>>>
+  | MockFixtureResponse<Method, ResponseOfMethod<Registry, Method>>;
 
 export type MockHandlerMap<Registry extends VersionedRpcRegistry> = {
   readonly [Method in keyof Registry & string]?: MockMethodHandler<

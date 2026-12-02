@@ -198,6 +198,7 @@ function legacyV21Profile(): ProviderMutationCliStateV21["profiles"][number] {
 function seededProvidersList(): ProvidersListResponse {
   return {
     native: null,
+    shownCopy: null,
     providers: [
       {
         providerId: "copilot",

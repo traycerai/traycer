@@ -52,6 +52,10 @@ function providerState(providerId: string) {
   };
 }
 
+function latestProvidersListResponse(input: unknown) {
+  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+}
+
 const REQUIREMENT = {
   runningMacos: "13.6",
   managed: { requiredMacos: "14.0" },
@@ -133,9 +137,10 @@ describe("providers.list@10.2 carries macosRequirement", () => {
       ...providerState("antigravity"),
       macosRequirement: REQUIREMENT,
     };
-    const head = providersListResponseSchema.parse({
+    const head = latestProvidersListResponse({
       providers: [row],
       native: null,
+      shownCopy: null,
     });
     expect(head.providers[0]).toHaveProperty("macosRequirement");
 
@@ -240,6 +245,7 @@ describe("providers.list@10.2 carries macosRequirement", () => {
     ][10].versions[1].contract.responseSchema.parse({
       providers: [providerState("antigravity"), providerState("codex")],
       native: null,
+      shownCopy: null,
     });
     const upgraded = upgradeResponseToVersion(
       hostRpcRegistry["providers.list"],
@@ -256,11 +262,12 @@ describe("providers.list@10.2 carries macosRequirement", () => {
   });
 
   it("strips the field when the head response is downgraded across majors", () => {
-    const response = providersListResponseSchema.parse({
+    const response = latestProvidersListResponse({
       providers: [
         { ...providerState("antigravity"), macosRequirement: REQUIREMENT },
       ],
       native: null,
+      shownCopy: null,
     });
     const downgraded = downgradeResponseAcrossMajors(
       hostRpcRegistry["providers.list"],

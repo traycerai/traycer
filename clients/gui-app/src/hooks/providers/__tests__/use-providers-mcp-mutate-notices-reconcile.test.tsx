@@ -383,6 +383,7 @@ describe("useProvidersMcpMutate notice reconciliation", () => {
       notices: [oldNotice],
       coverage: null,
       refreshError: null,
+      shownCopy: null,
     };
     queryClient.setQueryData<McpListData>(listKey, seeded);
     function Wrapper(props: { readonly children: ReactNode }): ReactNode {
@@ -486,6 +487,7 @@ describe("useProvidersMcpMutate notice reconciliation", () => {
       notices: [],
       coverage: null,
       refreshError: null,
+      shownCopy: null,
     });
     function Wrapper(props: { readonly children: ReactNode }): ReactNode {
       return (
@@ -579,6 +581,7 @@ describe("useProvidersMcpMutate notice reconciliation", () => {
       notices: [],
       coverage: null,
       refreshError: null,
+      shownCopy: null,
     });
     function Wrapper(props: { readonly children: ReactNode }): ReactNode {
       return (

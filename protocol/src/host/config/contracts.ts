@@ -5,6 +5,10 @@ import {
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { withSettingsSaveProposalId } from "@traycer/protocol/host/environment/settings-save-proposal-id";
 import {
+  withNoShownCopy,
+  withSettingsShownCopy,
+} from "@traycer/protocol/host/environment/settings-shown-copy";
+import {
   configAgentMemoriesGetRequestSchema,
   configAgentMemoriesResponseSchema,
   configAgentMemoriesSetRequestSchema,
@@ -172,6 +176,26 @@ export const configEnvListV10 = defineRpcContract({
   responseSchema: configEnvListResponseSchema,
 });
 
+/** Names the copy its values came from (`settings-shown-copy.ts`). */
+export const configEnvListV11 = defineRpcContract({
+  method: "config.env.list",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: configEnvListV10.requestSchema,
+  responseSchema: lazySchema(() =>
+    withSettingsShownCopy(configEnvListV10.responseSchema),
+  ),
+});
+
+export const configEnvListUpgradeV10ToV11 = defineUpgradePath<
+  typeof configEnvListV10,
+  typeof configEnvListV11
+>({
+  from: configEnvListV10.schemaVersion,
+  to: configEnvListV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: withNoShownCopy,
+});
+
 export const configEnvSetV10 = defineRpcContract({
   method: "config.env.set",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -230,6 +254,26 @@ export const configBrowserGetV10 = defineRpcContract({
   responseSchema: configBrowserResponseSchema,
 });
 
+/** Names the copy its values came from (`settings-shown-copy.ts`). */
+export const configBrowserGetV11 = defineRpcContract({
+  method: "config.browser.get",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: configBrowserGetV10.requestSchema,
+  responseSchema: lazySchema(() =>
+    withSettingsShownCopy(configBrowserGetV10.responseSchema),
+  ),
+});
+
+export const configBrowserGetUpgradeV10ToV11 = defineUpgradePath<
+  typeof configBrowserGetV10,
+  typeof configBrowserGetV11
+>({
+  from: configBrowserGetV10.schemaVersion,
+  to: configBrowserGetV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: withNoShownCopy,
+});
+
 /** Writes the machine-user-global agent browser-access switch. */
 export const configBrowserSetV10 = defineRpcContract({
   method: "config.browser.set",
@@ -264,6 +308,26 @@ export const configAgentMemoriesGetV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: configAgentMemoriesGetRequestSchema,
   responseSchema: configAgentMemoriesResponseSchema,
+});
+
+/** Names the copy its values came from (`settings-shown-copy.ts`). */
+export const configAgentMemoriesGetV11 = defineRpcContract({
+  method: "config.agentMemories.get",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: configAgentMemoriesGetV10.requestSchema,
+  responseSchema: lazySchema(() =>
+    withSettingsShownCopy(configAgentMemoriesGetV10.responseSchema),
+  ),
+});
+
+export const configAgentMemoriesGetUpgradeV10ToV11 = defineUpgradePath<
+  typeof configAgentMemoriesGetV10,
+  typeof configAgentMemoriesGetV11
+>({
+  from: configAgentMemoriesGetV10.schemaVersion,
+  to: configAgentMemoriesGetV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: withNoShownCopy,
 });
 
 /** Turns the configuration's shared memories for agents on or off. */
@@ -636,6 +700,26 @@ export const configShellGetUpgradeV10ToV11 = defineUpgradePath<
   to: configShellGetV11.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => ({ ...response, entries: [] }),
+});
+
+/** Names the copy its values came from (`settings-shown-copy.ts`). */
+export const configShellGetV12 = defineRpcContract({
+  method: "config.shell.get",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: configShellGetV11.requestSchema,
+  responseSchema: lazySchema(() =>
+    withSettingsShownCopy(configShellGetV11.responseSchema),
+  ),
+});
+
+export const configShellGetUpgradeV11ToV12 = defineUpgradePath<
+  typeof configShellGetV11,
+  typeof configShellGetV12
+>({
+  from: configShellGetV11.schemaVersion,
+  to: configShellGetV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: withNoShownCopy,
 });
 
 export const configShellSetV12 = defineRpcContract({

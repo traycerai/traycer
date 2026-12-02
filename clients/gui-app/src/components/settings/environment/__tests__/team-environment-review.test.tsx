@@ -307,9 +307,7 @@ describe("Team Review through the addressed page", () => {
       });
     });
     const dialog = await screen.findByRole("dialog");
-    await within(dialog).findByTestId(
-      "retrospective-held-applied-elsewhere",
-    );
+    await within(dialog).findByTestId("retrospective-held-applied-elsewhere");
     await within(dialog).findByTestId("retrospective-held-still-held");
     const revisionReadsBefore = configurationRevisionReads(harness).length;
     const reviewReadsBefore = operationReads(harness).length;
@@ -326,12 +324,12 @@ describe("Team Review through the addressed page", () => {
       );
       expect(operationReads(harness).length).toBeGreaterThan(reviewReadsBefore);
       expect(
-        within(dialog).queryByTestId(
-          "retrospective-held-applied-elsewhere",
-        ),
+        within(dialog).queryByTestId("retrospective-held-applied-elsewhere"),
       ).toBeNull();
     });
-    expect(within(dialog).getByTestId("retrospective-held-still-held")).toBeTruthy();
+    expect(
+      within(dialog).getByTestId("retrospective-held-still-held"),
+    ).toBeTruthy();
     expect(choiceRequests(harness)).toEqual([]);
   });
 

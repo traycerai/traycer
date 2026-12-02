@@ -1,4 +1,7 @@
-import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type {
+  MockFixtureResponse,
+  MockHandlerMap,
+} from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type {
   RequestOfMethod,
   ResponseOfMethod,
@@ -136,7 +139,10 @@ export function createTeamEnvironmentCloudHandlers(
   async function invoke<Method extends keyof HostRpcRegistry & string>(
     method: Method,
     params: RequestOfMethod<HostRpcRegistry, Method>,
-  ): Promise<ResponseOfMethod<HostRpcRegistry, Method> | undefined> {
+  ): Promise<
+    MockFixtureResponse<Method, ResponseOfMethod<HostRpcRegistry, Method>>
+    | undefined
+  > {
     calls.push({ method, params });
     return handlers[method]?.(params);
   }

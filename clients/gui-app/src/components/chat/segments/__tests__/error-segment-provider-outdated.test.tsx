@@ -147,6 +147,7 @@ function hostClientPlaying(
         const answer = host.listAnswer ?? {
           providers: [grokRow()],
           native: null,
+          shownCopy: null,
         };
         await host.listHeld;
         return answer;
@@ -332,6 +333,7 @@ describe("<ErrorSegment /> a provider whose command-line tool is out of date", (
     queryClient.setQueryData(LIST_KEY, {
       providers: [grokRow()],
       native: null,
+      shownCopy: null,
     });
 
     await user.click(updateButton());
@@ -360,6 +362,7 @@ describe("<ErrorSegment /> a provider whose command-line tool is out of date", (
     const answer: ExtendedProvidersList = {
       providers: [grokRow()],
       native: null,
+      shownCopy: null,
       offersSignIns: true,
       removedProfiles: [
         {
@@ -458,6 +461,7 @@ describe("<ErrorSegment /> a provider whose command-line tool is out of date", (
     queryClient.setQueryData(LIST_KEY, {
       providers: [grokRow()],
       native: null,
+      shownCopy: null,
     });
     const updates = (): number =>
       host.asked.filter((asked) => asked === "update grok").length;
@@ -501,6 +505,7 @@ describe("<ErrorSegment /> a provider whose command-line tool is out of date", (
     queryClient.setQueryData(LIST_KEY, {
       providers: [grokRow()],
       native: null,
+      shownCopy: null,
     });
     render(
       <QueryClientProvider client={queryClient}>
@@ -592,6 +597,7 @@ describe("<ErrorSegment /> a provider whose command-line tool is out of date", (
     queryClient.setQueryData(LIST_KEY, {
       providers: [grokRow()],
       native: null,
+      shownCopy: null,
     });
     render(
       <QueryClientProvider client={queryClient}>

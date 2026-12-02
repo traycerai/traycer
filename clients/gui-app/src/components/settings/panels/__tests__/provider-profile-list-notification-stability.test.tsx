@@ -167,6 +167,7 @@ function listBody(
   const body: ListResponse = {
     providers: [provider(PROVIDER_ID, [...profiles])],
     native: null,
+    shownCopy: null,
   };
   if (offers === "absent") return body;
   return { ...body, offersSignIns: offers };

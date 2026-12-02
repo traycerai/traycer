@@ -56,6 +56,10 @@ function providerState(providerId: string) {
   };
 }
 
+function latestProvidersListResponse(input: unknown) {
+  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+}
+
 const MANAGED_VERSIONS = {
   autoDownload: true,
   pinnedVersion: null,
@@ -99,9 +103,10 @@ describe("providers.list@7.0 carries the version manager and bridges older lines
     // The strip therefore happens on the v7 -> v6 hop, and v6.0 models no
     // managed-install slot at all - so what has to hold is that the whole key
     // set is absent, not merely that its values were blanked.
-    const response = providersListResponseSchema.parse({
+    const response = latestProvidersListResponse({
       providers: [versionManagerProviderState("claude-code")],
       native: null,
+      shownCopy: null,
     });
     expect(response.providers[0]).toMatchObject({
       packId: "pack-shared",
@@ -140,7 +145,7 @@ describe("providers.list@7.0 carries the version manager and bridges older lines
   it("downgrades to v6..v1, drops huggingface below v7, and strips native below v7", () => {
     // `huggingface` and `native` both ride v7.0; every frozen line below it has
     // an older provider-id enum and no native carrier on the response.
-    const response = providersListResponseSchema.parse({
+    const response = latestProvidersListResponse({
       providers: [
         versionManagerProviderState("claude-code"),
         versionManagerProviderState("huggingface"),
@@ -231,7 +236,7 @@ describe("providers.list@6.0 -> @7.0 upgrades", () => {
     // re-parse, so a missing required key would not surface at the hop - it
     // would surface as a failed decode on whatever consumer parsed the result
     // later. This parse is what stands in for that consumer.
-    expect(() => providersListResponseSchema.parse(upgraded)).not.toThrow();
+    expect(() => latestProvidersListResponse(upgraded)).not.toThrow();
   });
 
   it("keeps a populated managed-install version on the head line and off every older peer", () => {
@@ -245,7 +250,7 @@ describe("providers.list@6.0 -> @7.0 upgrades", () => {
       { status: "downloading" as const, percent: 50, version: "1.2.3" },
       { status: "installed" as const, version: "1.2.3" },
     ]) {
-      const response = providersListResponseSchema.parse({
+      const response = latestProvidersListResponse({
         providers: [
           {
             ...versionManagerProviderState("codex"),
@@ -253,6 +258,7 @@ describe("providers.list@6.0 -> @7.0 upgrades", () => {
           },
         ],
         native: null,
+        shownCopy: null,
       });
       expect(response.providers[0].managedInstallState).toHaveProperty(
         "version",

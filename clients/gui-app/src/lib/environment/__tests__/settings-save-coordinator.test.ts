@@ -8,8 +8,9 @@ import type {
 } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentProposalsResponse } from "@traycer/protocol/host/environment/settings-proposals";
 import type { SettingsSaveMapping } from "@traycer/protocol/host/environment/settings-save-mapping";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { settingValueDigest } from "@traycer-clients/shared/environment/environment-review";
+import * as environmentReview from "@traycer-clients/shared/environment/environment-review";
 import {
   createSettingsSaveCoordinator,
   type SettingsSaveContext,
@@ -17,6 +18,7 @@ import {
   type SettingsSaveTicket,
 } from "@/lib/environment/settings-save-coordinator";
 import { settingsSaveMemoryKey } from "@/lib/persist";
+import { recordMapStorageKey } from "@/lib/persist/keys";
 import { SettingsSaveMemoryPersistLifecycleBridge } from "@/providers/settings-save-memory-persist-lifecycle-bridge";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsSaveMemoryStore } from "@/stores/settings/settings-save-memory-store";
@@ -85,6 +87,7 @@ function proposals(proposalId: string) {
         },
         localOverride: false,
         deliveredRevision: 7,
+        copyRevision: 7,
       },
     ],
   } satisfies EnvironmentProposalsResponse;
@@ -196,6 +199,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   useSettingsSaveMemoryStore.persist.clearStorage();
   useSettingsSaveMemoryStore.setState({ records: {}, inFlight: {} });
   useAuthStore.setState(useAuthStore.getInitialState(), true);
@@ -203,6 +207,39 @@ afterEach(() => {
 });
 
 describe("settings save edit fence", () => {
+  it("does not remember an older save whose digest finishes after a newer intent", async () => {
+    const digestGate = deferred<string>();
+    const digestSpy = vi
+      .spyOn(environmentReview, "settingValueDigest")
+      .mockImplementationOnce(() => digestGate.promise);
+    const coordinator = createSettingsSaveCoordinator({
+      accountId: () => ACCOUNT_ID,
+      cloud: () => null,
+      readProposals: async () => ({ proposals: [] }),
+      now: () => 100,
+      schedule: noFollowUp,
+    });
+
+    const older = coordinator.begin(mapping({ enabled: false }), context, () => undefined);
+    expect(digestSpy).toHaveBeenCalledTimes(1);
+    const newer = await coordinator.begin(
+      mapping({ enabled: true }),
+      context,
+      () => undefined,
+    );
+    if (newer.kind !== "remembered") {
+      throw new Error("Expected the newer save to be remembered");
+    }
+    digestGate.resolve(await settingValueDigest({ enabled: false }));
+    const olderResult = await older;
+
+    expect(olderResult).toEqual({ kind: "nothing_to_remember" });
+    expect(currentRecord()?.editId).toBe(newer.ticket.id);
+    expect(currentRecord()?.valueDigest).toBe(
+      await settingValueDigest({ enabled: true }),
+    );
+  });
+
   it("does not apply A's proposal after B replaces A during the proposals read", async () => {
     const reading = deferred<void>();
     const proposalsAnswer = deferred<EnvironmentProposalsResponse>();
@@ -326,6 +363,7 @@ describe("settings save edit fence", () => {
           },
           localOverride: false,
           deliveredRevision: 7,
+          copyRevision: 7,
         },
       ],
     });
@@ -482,6 +520,7 @@ describe("settings save edit fence", () => {
       expectedLiveRevision: 7,
       writtenAt: 100,
       unanswered: null,
+      receiptBase: null,
     };
 
     const firstId = useSettingsSaveMemoryStore.getState().remember(record);
@@ -498,5 +537,60 @@ describe("settings save edit fence", () => {
     ).toEqual([
       expect.objectContaining({ editId: "edit-b", valueDigest: "digest-b" }),
     ]);
+  });
+
+  it("applies a version-1 persisted save after adding its null receipt base", async () => {
+    const name = settingsSaveMemoryKey(ACCOUNT_ID);
+    const id = "legacy-edit";
+    const legacyRecord = {
+      editId: id,
+      environmentId: ENVIRONMENT_ID,
+      hostId: HOST_ID,
+      sharingGeneration: SHARING_GENERATION,
+      kind: KIND,
+      key: KEY,
+      os: null,
+      operation: "put" as const,
+      valueDigest: await settingValueDigest({ enabled: true }),
+      expectedLiveRevision: 7,
+      writtenAt: 100,
+      unanswered: null,
+    };
+    useSettingsSaveMemoryStore.persist.setOptions({ name });
+    window.localStorage.setItem(
+      name,
+      JSON.stringify({ state: { records: {} }, version: 1, recordStorage: true }),
+    );
+    window.localStorage.setItem(
+      recordMapStorageKey(name, id),
+      JSON.stringify(legacyRecord),
+    );
+    await useSettingsSaveMemoryStore.persist.rehydrate();
+    expect(useSettingsSaveMemoryStore.getState().records[id]).toMatchObject({
+      receiptBase: null,
+      expectedLiveRevision: 7,
+    });
+
+    const applyBodies: unknown[] = [];
+    const coordinator = createSettingsSaveCoordinator({
+      accountId: () => ACCOUNT_ID,
+      cloud: () =>
+        makeCloud(async (request) => {
+          if (request.method === "GET") return review({ enabled: true }, [id]);
+          applyBodies.push(request.body);
+          return { status: 200, text: "" };
+        }),
+      readProposals: async () => proposals(id),
+      now: () => 100,
+      schedule: noFollowUp,
+    });
+    await coordinator.reconcile(HOST_ID);
+
+    expect(applyBodies).toEqual([
+      expect.objectContaining({
+        expectedLiveRevision: 7,
+      }),
+    ]);
+    expect(useSettingsSaveMemoryStore.getState().records).toEqual({});
   });
 });

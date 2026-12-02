@@ -152,6 +152,7 @@ describe("native response mappers", () => {
       response: {
         providers: [],
         native: { ok: true, kind: "mcp", servers: [] },
+        shownCopy: null,
       },
     });
     expect(Object.keys(mapped).sort()).toEqual([
@@ -214,6 +215,7 @@ describe("useProvidersMcpList fold", () => {
             kind: "mcp",
             servers: [EMPTY_SERVER],
           },
+          shownCopy: null,
         };
       },
       nativeMutate: undefined,
@@ -265,6 +267,7 @@ describe("useProvidersMcpList fold", () => {
       list: () => ({
         providers: [],
         native: { ok: true, kind: "mcp", servers: [] },
+        shownCopy: null,
       }),
       nativeMutate: undefined,
     });
@@ -293,6 +296,7 @@ describe("useProvidersMcpMutate fold", () => {
       list: () => ({
         providers: [],
         native: { ok: true, kind: "mcp", servers: [EMPTY_SERVER] },
+        shownCopy: null,
       }),
       nativeMutate: (params) => {
         expect(params.mutation).toMatchObject({
@@ -347,6 +351,7 @@ describe("useProvidersMcpMutate fold", () => {
       list: () => ({
         providers: [],
         native: { ok: true, kind: "mcp", servers: [EMPTY_SERVER] },
+        shownCopy: null,
       }),
       nativeMutate: () => ({
         result: {

@@ -89,6 +89,10 @@ import { guiHarnessIdSchemaPreCommandCode } from "@traycer/protocol/persistence/
  * it. Each negative has its positive control beside it.
  */
 
+function latestProvidersListResponse(input: unknown) {
+  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+}
+
 const NEW_ID = "commandcode";
 
 type Registry = typeof hostRpcRegistry;
@@ -385,9 +389,10 @@ describe("row-dropping catalog bridges (10 -> every lower major)", () => {
   });
 
   it("providers.list drops commandcode provider rows and lands on 9.2 by identity for the rest", () => {
-    const response = providersListResponseSchema.parse({
+    const response = latestProvidersListResponse({
       providers: [providerState("codex"), providerState(NEW_ID)],
       native: null,
+      shownCopy: null,
     });
     expect(response.providers.map((row) => row.providerId)).toEqual([
       "codex",
@@ -705,12 +710,15 @@ describe("parse-or-refuse bridges", () => {
           hostRpcRegistry["providers.fallbackPolicy.get"],
           2,
           1,
-          providersFallbackPolicyGetResponseSchema.parse({
+          {
+            ...providersFallbackPolicyGetResponseSchema.parse({
             policy: policyWithCandidate(representable ? "claude" : NEW_ID),
             storedPolicyUnreadable: false,
             inFlightCount: 0,
             source: "own",
-          }),
+            }),
+            shownCopy: null,
+          },
         ),
     },
     {

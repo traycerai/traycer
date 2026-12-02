@@ -1670,6 +1670,7 @@ function renderAccountEnablementPage(options: AccountEnablementPageOptions) {
         return {
           providers: [scopedProvider],
           native: null,
+          shownCopy: null,
           ...(options.offersSignIns === undefined
             ? {}
             : { offersSignIns: options.offersSignIns }),
@@ -2740,6 +2741,7 @@ describe("<ProvidersSettingsPanel />", () => {
             }),
           ],
           native: null,
+          shownCopy: null,
         };
       const answer =
         offersSignIns === "absent"
@@ -2857,6 +2859,7 @@ describe("<ProvidersSettingsPanel />", () => {
         },
       ],
       native: null,
+      shownCopy: null,
       offersSignIns: true,
     };
     const { client, messenger } = buildEnvironmentClient({
@@ -3112,6 +3115,7 @@ describe("<ProvidersSettingsPanel />", () => {
           },
         ],
         native: null,
+        shownCopy: null,
         offersSignIns: true,
       };
     };
@@ -3273,6 +3277,7 @@ describe("<ProvidersSettingsPanel />", () => {
         },
       ],
       native: null,
+      shownCopy: null,
       offersSignIns: true,
     });
     const echoState = (

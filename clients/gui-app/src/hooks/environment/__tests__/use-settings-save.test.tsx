@@ -45,7 +45,6 @@ import type {
 import { DEFAULT_PROVIDER_NATIVE_CAPABILITIES } from "@traycer/protocol/host/provider-native-schemas";
 import { settingValueDigest } from "@traycer-clients/shared/environment/environment-review";
 import * as environmentReview from "@traycer-clients/shared/environment/environment-review";
-import * as settingsSaveMapping from "@traycer/protocol/host/environment/settings-save-mapping";
 import { useProvidersDeleteEnvOverride } from "@/hooks/providers/use-providers-delete-env-override-mutation";
 import { useProvidersSetEnvOverride } from "@/hooks/providers/use-providers-set-env-override-mutation";
 import { useProvidersSetPackPolicy } from "@/hooks/providers/use-providers-set-pack-policy-mutation";
@@ -72,10 +71,10 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import {
   buildEnvironmentClient,
-  environmentStatusFixture,
   hostEntryFixture,
   type EnvironmentClientFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { settingsSaveMemoryKey } from "@/lib/persist";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import {
@@ -304,10 +303,8 @@ interface MutableAuthnState {
   failHosts: boolean;
   failItems: boolean;
   failProposals: boolean;
-  receivedRevisionAtOpen: number;
   readonly itemsStarted: Deferred<void>;
   itemsGate: Deferred<EnvironmentTransportAnswer> | null;
-  ownSettings: boolean;
   failSave: boolean;
   localHostId: string | null;
   readonly shellConfig: ConfigShellGetResponseV11;
@@ -412,9 +409,8 @@ function makeSaveHarness(overrides: {
   readonly hostListed?: boolean;
   readonly failHosts?: boolean;
   readonly failItems?: boolean;
-  readonly receivedRevisionAtOpen?: number;
+  readonly shownCopies?: readonly (number | null)[];
   readonly itemsGate?: Deferred<EnvironmentTransportAnswer> | null;
-  readonly ownSettings?: boolean;
   readonly rowsByKind?: Readonly<Record<string, readonly AuthnItemRow[]>>;
   readonly localHostId?: string | null;
   readonly proposals?: EnvironmentProposalsResponse;
@@ -430,10 +426,8 @@ function makeSaveHarness(overrides: {
     failHosts: overrides.failHosts ?? false,
     failItems: overrides.failItems ?? false,
     failProposals: false,
-    receivedRevisionAtOpen: overrides.receivedRevisionAtOpen ?? 1,
     itemsStarted: deferred<void>(),
     itemsGate: overrides.itemsGate ?? null,
-    ownSettings: overrides.ownSettings ?? false,
     failSave: false,
     localHostId: overrides.localHostId ?? null,
     shellConfig: overrides.shellConfig ?? {
@@ -495,8 +489,9 @@ function makeSaveHarness(overrides: {
   };
   const reviewForCurrentSave = (): EnvironmentTransportAnswer => {
     const proposalId = state.lastSaveProposalId;
-    if (proposalId === null) return state.reviewAnswer;
-    const payload = JSON.parse(state.reviewAnswer.text) as {
+    const { text } = state.reviewAnswer;
+    if (proposalId === null || text === null) return state.reviewAnswer;
+    const payload = JSON.parse(text) as {
       review?: {
         hosts?: readonly unknown[];
         needsYou?: readonly Record<string, unknown>[];
@@ -573,14 +568,6 @@ function makeSaveHarness(overrides: {
   const { client, hosts } = buildEnvironmentClient({
     hostId: HOST_ID,
     handlers: {
-      "environment.status": () => {
-        hostRequests.push("environment.status");
-        return environmentStatusFixture({
-          principal: state.ownSettings ? null : { kind: "personal" },
-          receivedRevision: state.receivedRevisionAtOpen,
-          appliedRevision: state.receivedRevisionAtOpen,
-        });
-      },
       "environment.host.read": () => {
         hostRequests.push("environment.host.read");
         return hostBinding;
@@ -588,7 +575,8 @@ function makeSaveHarness(overrides: {
       "environment.proposals": () => {
         hostRequests.push("environment.proposals");
         hostEvents.push("read:environment.proposals");
-        if (state.failProposals) throw new Error("The proposal receipt is unreadable");
+        if (state.failProposals)
+          throw new Error("The proposal receipt is unreadable");
         const response = proposalsForCurrentSave();
         state.lastProposalResponse = response;
         return response;
@@ -671,11 +659,10 @@ function makeSaveHarness(overrides: {
     },
   });
   recordNegotiatedHostManifest(HOST_ID, {
-    "environment.status": { major: 1, minor: 1 },
     "environment.host.read": { major: 1, minor: 1 },
     "providers.setEnvOverride": { major: 2, minor: 3 },
     "providers.deleteEnvOverride": { major: 2, minor: 1 },
-    "environment.proposals": { major: 1, minor: 0 },
+    "environment.proposals": { major: 1, minor: 1 },
     "environment.setup.get": { major: 1, minor: 0 },
     "environment.setup.put": { major: 1, minor: 2 },
     "config.shell.get": { major: 1, minor: 1 },
@@ -710,6 +697,17 @@ function makeSaveHarness(overrides: {
       queries: { retry: false, gcTime: 60_000 },
       mutations: { retry: false },
     },
+  });
+  const shownCopies = overrides.shownCopies ?? [7];
+  shownCopies.forEach((shownCopy, index) => {
+    queryClient.setQueryData(
+      [
+        ...hostQueryKeys.methodScope(HOST_ID, "providers.list"),
+        "settings-save-test-answer",
+        index,
+      ],
+      { providers: [], native: null, shownCopy },
+    );
   });
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://auth.test/sign-in",
@@ -878,8 +876,21 @@ function proposalForEdit(
         },
         localOverride: false,
         deliveredRevision,
+        copyRevision: 7,
       },
     ],
+  };
+}
+
+function withCopyRevision(
+  response: EnvironmentProposalsResponse,
+  copyRevision: number | null,
+): EnvironmentProposalsResponse {
+  return {
+    proposals: response.proposals.map((listed) => ({
+      ...listed,
+      copyRevision,
+    })),
   };
 }
 
@@ -946,6 +957,7 @@ function setupProposalForEdit(
         },
         localOverride: false,
         deliveredRevision: 9,
+        copyRevision: 7,
       },
     ],
   };
@@ -1004,6 +1016,7 @@ function variableProposalForEdit(
         },
         localOverride: false,
         deliveredRevision: 9,
+        copyRevision: 7,
       },
     ],
   };
@@ -1090,33 +1103,11 @@ function requestBody(request: EnvironmentTransportRequest): unknown {
     : request.body;
 }
 
-async function signOutAndReenterSameAccount(): Promise<void> {
-  act(() => {
-    authIdentityGeneration += 1;
-    useAuthStore.setState(useAuthStore.getInitialState(), true);
-  });
-  await waitFor(() =>
-    expect(useSettingsSaveMemoryStore.persist.getOptions().name).toBe(
-      settingsSaveMemoryKey(null),
-    ),
-  );
-  act(() => {
-    authIdentityGeneration += 1;
-    setAccount(ACCOUNT_A);
-  });
-  await waitFor(() =>
-    expect(useSettingsSaveMemoryStore.persist.getOptions().name).toBe(
-      settingsSaveMemoryKey(ACCOUNT_A),
-    ),
-  );
-}
-
 async function waitForPreparedReads(
   harness: SaveHarness,
   kind: string,
 ): Promise<void> {
   await waitFor(() => {
-    expect(harness.hostRequests).toContain("environment.status");
     expect(harness.hostRequests).toContain("environment.host.read");
     expect(
       harness.authnRequests.some((request) =>
@@ -1216,7 +1207,9 @@ describe("settings-save callers", () => {
     });
 
     expect(harness.recordsAtSend[0]?.expectedLiveRevision).toBe(3);
-    expect(harness.state.lastProposalResponse?.proposals[0]?.deliveredRevision).toBe(2);
+    expect(
+      harness.state.lastProposalResponse?.proposals[0]?.deliveredRevision,
+    ).toBe(2);
   });
 
   it("remembers a save made once the service went down, from an editor whose reads answered before", async () => {
@@ -1247,7 +1240,7 @@ describe("settings-save callers", () => {
     ]);
   });
 
-  it("applies a cold editor save from its own receipt no newer than the shown copy", async () => {
+  it("applies a cold editor save from the receipt for the shown copy", async () => {
     const harness = makeSaveHarness({
       rows: [row("macos", "old-value", 3)],
       proposals: proposalForEdit("receipt-placeholder", 3, 17),
@@ -1261,7 +1254,6 @@ describe("settings-save callers", () => {
       }),
       failHosts: true,
       failItems: true,
-      receivedRevisionAtOpen: 5,
     });
     const { result } = renderHook(() => useEnvOverrideEditor(), {
       wrapper: harness.wrapper,
@@ -1299,6 +1291,7 @@ describe("settings-save callers", () => {
             state: "proposed",
           },
           deliveredRevision: 3,
+          copyRevision: 7,
         },
       ],
     });
@@ -1312,10 +1305,13 @@ describe("settings-save callers", () => {
     expect(records()).toEqual([]);
   });
 
-  it("does not remember a cold editor save whose receipt is newer than the shown copy", async () => {
+  it("keeps a cold editor save in Review when its receipt copy differs from the shown copy", async () => {
     const harness = makeSaveHarness({
       rows: [row("macos", "old-value", 3)],
-      proposals: proposalForEdit("receipt-placeholder", 6, SHARING_GENERATION),
+      proposals: withCopyRevision(
+        proposalForEdit("receipt-placeholder", 6, SHARING_GENERATION),
+        6,
+      ),
       reviewAnswer: reviewAnswerForEdit({
         heldId: "held-newer-receipt",
         value: "saved-offline",
@@ -1326,7 +1322,6 @@ describe("settings-save callers", () => {
       }),
       failHosts: true,
       failItems: true,
-      receivedRevisionAtOpen: 5,
     });
     const { result } = renderHook(() => useEnvOverrideEditor(), {
       wrapper: harness.wrapper,
@@ -1342,10 +1337,32 @@ describe("settings-save callers", () => {
     expect(reviewApplyRequests(harness)).toEqual([]);
   });
 
-  it("keeps the shown base when the service returns after another device changes the setting", async () => {
+  it("keeps a cold save in Review when cached answers of the shown read disagree", async () => {
+    const harness = makeSaveHarness({
+      proposals: proposalForEdit("receipt-placeholder", 3, SHARING_GENERATION),
+      shownCopies: [7, 8],
+      failHosts: true,
+      failItems: true,
+    });
+    const { result } = renderHook(() => useEnvOverrideEditor(), {
+      wrapper: harness.wrapper,
+    });
+    await waitForPreparedReads(harness, "env_override");
+
+    await act(async () => {
+      await result.current.mutateAsync(setTarget("saved-offline"));
+    });
+
+    expect(harness.savePayloads).toHaveLength(1);
+    expect(records()).toEqual([]);
+    expect(reviewApplyRequests(harness)).toEqual([]);
+  });
+
+  it("keeps an older computer's unstamped save in Review", async () => {
     const harness = makeSaveHarness({
       rows: [row("macos", "old-value", 3)],
       proposals: proposalForEdit("receipt-placeholder", 6, SHARING_GENERATION),
+      shownCopies: [null],
       reviewAnswer: reviewAnswerForEdit({
         heldId: "held-newer-receipt-after-return",
         value: "saved-offline",
@@ -1356,20 +1373,12 @@ describe("settings-save callers", () => {
       }),
       failHosts: true,
       failItems: true,
-      receivedRevisionAtOpen: 5,
     });
     const { result } = renderHook(() => useEnvOverrideEditor(), {
       wrapper: harness.wrapper,
     });
     await waitForPreparedReads(harness, "env_override");
-    const baseReadsAtOpen = harness.authnRequests.filter(
-      (request) =>
-        request.url.includes("/hosts?include=binding") ||
-        request.url.includes("/items?kind=env_override"),
-    ).length;
-    harness.state.failHosts = false;
-    harness.state.failItems = false;
-    harness.state.rows = [row("macos", "changed-elsewhere", 6)];
+    const readsAtPress = harness.authnRequests.length;
 
     await act(async () => {
       await result.current.mutateAsync(setTarget("saved-offline"));
@@ -1378,13 +1387,7 @@ describe("settings-save callers", () => {
     expect(harness.savePayloads).toHaveLength(1);
     expect(records()).toEqual([]);
     expect(reviewApplyRequests(harness)).toEqual([]);
-    expect(
-      harness.authnRequests.filter(
-        (request) =>
-          request.url.includes("/hosts?include=binding") ||
-          request.url.includes("/items?kind=env_override"),
-      ),
-    ).toHaveLength(baseReadsAtOpen);
+    expect(harness.authnRequests).toHaveLength(readsAtPress);
   });
 
   it("keeps a cold save in Review when its receipt base conflicts with a later live revision", async () => {
@@ -1401,7 +1404,6 @@ describe("settings-save callers", () => {
       }),
       failHosts: true,
       failItems: true,
-      receivedRevisionAtOpen: 5,
     });
     harness.state.reviewPostAnswer = {
       status: 409,
@@ -1466,23 +1468,12 @@ describe("settings-save callers", () => {
       overrides: { failHosts: true },
       value: "new-value",
     },
-    {
-      label: "the host reports own settings",
-      overrides: { ownSettings: true },
-      value: "new-value",
-    },
   ])("still sends when $label", async ({ overrides, value }) => {
     const harness = makeSaveHarness(overrides);
     const { result } = renderHook(() => useEnvOverrideEditor(), {
       wrapper: harness.wrapper,
     });
-    if ("ownSettings" in overrides && overrides.ownSettings) {
-      await waitFor(() =>
-        expect(harness.hostRequests).toContain("environment.status"),
-      );
-    } else {
-      await waitForPreparedReads(harness, "env_override");
-    }
+    await waitForPreparedReads(harness, "env_override");
 
     await act(async () => {
       await result.current.mutateAsync(setTarget(value));
@@ -1651,6 +1642,7 @@ describe("settings-save callers", () => {
         expectedLiveRevision: 3,
         writtenAt: Date.now(),
         unanswered: null,
+        receiptBase: null,
       };
       window.localStorage.setItem(
         recordMapStorageKey(
@@ -1749,50 +1741,30 @@ describe("settings-save callers", () => {
     expect(toastError).not.toHaveBeenCalled();
   });
 
-  it("abandons a delete when its items read finishes after the editor account switches", async () => {
+  it("remembers nothing and makes no read when saved while an opening read is still out", async () => {
     const itemsGate = deferred<EnvironmentTransportAnswer>();
     const harness = makeSaveHarness({
       rows: [row("macos", "old-value", 3)],
       itemsGate,
     });
-    const addressSpy = vi.spyOn(settingsSaveMapping, "settingsSaveBaseAddress");
-    const toastError = vi.spyOn(toast, "error");
     const { result } = renderHook(() => useProvidersDeleteEnvOverride(), {
       wrapper: harness.wrapper,
     });
     await harness.state.itemsStarted.promise;
+    const readsAtPress = harness.authnRequests.length;
 
-    let deleting!: Promise<DeleteEnvOverrideResponse>;
-    act(() => {
-      deleting = result.current.mutateAsync({
+    await act(async () => {
+      await result.current.mutateAsync({
         providerId: PROVIDER_ID,
         key: "CODEX_API_KEY",
       });
     });
-    await waitFor(() => expect(addressSpy).toHaveBeenCalled());
 
-    act(() => setAccount(ACCOUNT_B));
-    await waitFor(() =>
-      expect(useSettingsSaveMemoryStore.persist.getOptions().name).toBe(
-        settingsSaveMemoryKey(ACCOUNT_B),
-      ),
-    );
-    let caught: unknown;
-    await act(async () => {
-      itemsGate.resolve({ status: 503, text: "" });
-      try {
-        await deleting;
-      } catch (error) {
-        caught = error;
-      }
-    });
-
-    expect(caught).toBeInstanceOf(HostRequestAbortedError);
-    expect(harness.saveRequests).toEqual([]);
+    expect(harness.authnRequests).toHaveLength(readsAtPress);
+    expect(harness.saveRequests).toEqual(["providers.deleteEnvOverride"]);
     expect(records()).toEqual([]);
     expect(storedRows(ACCOUNT_A)).toEqual([]);
-    expect(storedRows(ACCOUNT_B)).toEqual([]);
-    expect(toastError).not.toHaveBeenCalled();
+    itemsGate.resolve({ status: 503, text: "" });
   });
 
   it("does not read A's applied row after the account switches to B", async () => {
@@ -1875,83 +1847,6 @@ describe("settings-save callers", () => {
     );
     expect(harness.saveRequests).toEqual(["providers.setEnvOverride"]);
     expect(records()).toHaveLength(1);
-  });
-
-  async function runSameAccountReentryReadCase(
-    answer: EnvironmentTransportAnswer,
-  ): Promise<void> {
-    const itemsGate = deferred<EnvironmentTransportAnswer>();
-    const harness = makeSaveHarness({ itemsGate });
-    const addressSpy = vi.spyOn(settingsSaveMapping, "settingsSaveBaseAddress");
-    const { result } = renderHook(() => useProvidersDeleteEnvOverride(), {
-      wrapper: harness.wrapper,
-    });
-    await harness.state.itemsStarted.promise;
-
-    let deleting!: Promise<DeleteEnvOverrideResponse>;
-    act(() => {
-      deleting = result.current.mutateAsync({
-        providerId: PROVIDER_ID,
-        key: "CODEX_API_KEY",
-      });
-    });
-    await waitFor(() => expect(addressSpy).toHaveBeenCalled());
-    await signOutAndReenterSameAccount();
-    await act(async () => {
-      itemsGate.resolve(answer);
-      await expect(deleting).rejects.toBeInstanceOf(HostRequestAbortedError);
-    });
-    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
-
-    expect(harness.saveRequests).toEqual([]);
-    expect(harness.recordsAtSend).toEqual([]);
-    expect(records()).toEqual([]);
-  }
-
-  it("does not send a delete whose base read answers after same-account re-entry", async () => {
-    await runSameAccountReentryReadCase({
-      status: 200,
-      text: JSON.stringify({ items: [row("macos", "old-value", 3)] }),
-    });
-  });
-
-  it("does not send a delete whose base read fails after same-account re-entry", async () => {
-    await runSameAccountReentryReadCase({ status: 503, text: "" });
-  });
-
-  it("sends a delete when only the token rotates during its base read", async () => {
-    const itemsGate = deferred<EnvironmentTransportAnswer>();
-    const harness = makeSaveHarness({ itemsGate });
-    const addressSpy = vi.spyOn(settingsSaveMapping, "settingsSaveBaseAddress");
-    const { result } = renderHook(() => useProvidersDeleteEnvOverride(), {
-      wrapper: harness.wrapper,
-    });
-    await harness.state.itemsStarted.promise;
-
-    let deleting!: Promise<DeleteEnvOverrideResponse>;
-    act(() => {
-      deleting = result.current.mutateAsync({
-        providerId: PROVIDER_ID,
-        key: "CODEX_API_KEY",
-      });
-    });
-    await waitFor(() => expect(addressSpy).toHaveBeenCalled());
-    harness.rotateBearerToken();
-    await act(async () => {
-      itemsGate.resolve({
-        status: 200,
-        text: JSON.stringify({ items: [row("macos", "old-value", 3)] }),
-      });
-      await deleting;
-    });
-
-    expect(harness.saveRequests).toEqual(["providers.deleteEnvOverride"]);
-    expect(harness.recordsAtSend).toHaveLength(1);
-    expect(harness.recordsAtSend[0]).toMatchObject({
-      kind: "env_override",
-      operation: "delete",
-      expectedLiveRevision: 3,
-    });
   });
 
   it("remembers the selection from each shell mutation", async () => {
@@ -2440,6 +2335,7 @@ describe("settings-save callers", () => {
           },
           localOverride: false,
           deliveredRevision: 3,
+          copyRevision: 7,
         },
       ],
     };

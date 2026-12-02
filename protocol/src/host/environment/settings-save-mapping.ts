@@ -479,6 +479,11 @@ export function settingsSaveItemEditUnread(
   return itemEditOf(save, { rows: [], hostOs: HOST_OS_VALUES[0] });
 }
 
+/** The OS a save's request names for its item; null where the OS follows the configuration's rows, or the item has none. */
+export function settingsSaveStatedOs(save: SettingsSave): EnvironmentOs | null {
+  return save.method === "environment.setup.put" ? save.request.os : null;
+}
+
 function itemEditOf(
   save: SettingsSave,
   base: SettingsSaveBase,

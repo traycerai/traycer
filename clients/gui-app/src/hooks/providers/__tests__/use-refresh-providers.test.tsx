@@ -94,6 +94,7 @@ describe("useRefreshProviders", () => {
           "providers.list": () => ({
             providers: [pendingProvider()],
             native: null,
+            shownCopy: null,
           }),
         },
       }),
@@ -184,6 +185,7 @@ describe("useRefreshProviders", () => {
           "providers.list": () => ({
             providers: [pendingProvider()],
             native: null,
+            shownCopy: null,
           }),
         },
       }),
@@ -241,6 +243,7 @@ describe("useRefreshProviders", () => {
     let nextAnswer: ExtendedProvidersList = {
       providers: [pendingProvider()],
       native: null,
+      shownCopy: null,
       offersSignIns: true,
       removedProfiles: [
         {
@@ -281,6 +284,7 @@ describe("useRefreshProviders", () => {
     queryClient.setQueryData(listKey, {
       providers: [pendingProvider()],
       native: null,
+      shownCopy: null,
       offersSignIns: false,
     });
     const Wrapper = (props: { readonly children: ReactNode }): ReactNode => (

@@ -105,6 +105,7 @@ describe("useProvidersMcpDiscover list cache", () => {
       notices: [NOTICE],
       coverage: null,
       refreshError: null,
+      shownCopy: null,
     };
     queryClient.setQueryData<McpListData>(listKey, seeded);
 
@@ -191,6 +192,7 @@ describe("useProvidersMcpDiscover list cache", () => {
       notices: [],
       coverage,
       refreshError: null,
+      shownCopy: null,
     });
     function Wrapper(props: { readonly children: ReactNode }): ReactNode {
       return (

@@ -50,11 +50,12 @@ describe("providers.fallbackPolicy.get: the 2.1 source field", () => {
     expect(parsed).toEqual(raw);
   });
 
-  it("the 2.1 -> 1.1 downgrade still answers what the 1.1 line expects", () => {
-    const v21Response = {
+  it("the 2.2 -> 1.1 downgrade strips source and shownCopy", () => {
+    const v22Response = {
       policy: POLICY,
       storedPolicyUnreadable: false,
       inFlightCount: 0,
+      shownCopy: null,
       source: "team" as const,
     };
 
@@ -62,12 +63,13 @@ describe("providers.fallbackPolicy.get: the 2.1 source field", () => {
       hostRpcRegistry["providers.fallbackPolicy.get"],
       2,
       1,
-      v21Response,
+      v22Response,
     );
 
     expect(downgraded.ok).toBe(true);
     if (!downgraded.ok) return;
     expect(downgraded.value).not.toHaveProperty("source");
+    expect(downgraded.value).not.toHaveProperty("shownCopy");
     const parsed = providersFallbackPolicyGetResponseSchemaV10.safeParse(
       downgraded.value,
     );

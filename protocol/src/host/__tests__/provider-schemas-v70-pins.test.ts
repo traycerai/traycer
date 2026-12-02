@@ -67,6 +67,10 @@ function providerState(providerId: string) {
 // exists to catch, and a derived expectation would stay green through the
 // leak it is supposed to detect.
 
+function latestProvidersListResponse(input: unknown) {
+  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+}
+
 const EXPECTED_PROVIDER_CLI_STATE_V70_KEYS = [
   "providerId",
   "enabled",
@@ -466,7 +470,7 @@ describe("v7.0 is behaviour-preserving for what it already serializes", () => {
     const canonical = providerCliStateSchema.parse(
       fullyPopulatedProviderState("huggingface"),
     );
-    const viaLive = providersListResponseSchema.parse({
+    const viaLive = latestProvidersListResponse({
       providers: [canonical],
       native: NATIVE_RESULT_SAMPLE,
     });
@@ -574,9 +578,10 @@ describe("downgrade bridges v7.0 -> v6.0..v1.0 still work through the real regis
         hostRpcRegistry["providers.list"],
         10,
         target,
-        providersListResponseSchema.parse({
+        latestProvidersListResponse({
           providers: [state],
           native: null,
+          shownCopy: null,
         }),
       );
       expect(downgraded.ok).toBe(true);
@@ -589,6 +594,7 @@ describe("downgrade bridges v7.0 -> v6.0..v1.0 still work through the real regis
       const canonical = providersListRequestSchemaV70.parse({
         forceAuthRefresh: true,
         native: null,
+        shownCopy: null,
       });
       const downgraded = downgradeRequestAcrossMajors(
         hostRpcRegistry["providers.list"],
@@ -611,9 +617,10 @@ describe("downgrade bridges v7.0 -> v6.0..v1.0 still work through the real regis
         hostRpcRegistry["providers.list"],
         10,
         target,
-        providersListResponseSchema.parse({
+        latestProvidersListResponse({
           providers: [huggingfaceState],
           native: null,
+          shownCopy: null,
         }),
       );
       expect(downgraded.ok).toBe(true);
@@ -638,9 +645,10 @@ describe("downgrade bridge v9.0 -> v8.0 works through the real registry", () => 
       hostRpcRegistry["providers.list"],
       10,
       8,
-      providersListResponseSchema.parse({
+      latestProvidersListResponse({
         providers: [antigravityState],
         native: null,
+        shownCopy: null,
       }),
     );
     expect(downgraded.ok).toBe(true);

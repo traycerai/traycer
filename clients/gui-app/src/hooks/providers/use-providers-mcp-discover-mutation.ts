@@ -118,6 +118,7 @@ export function useProvidersMcpDiscover(): UseMutationResult<
             )
           : [...previous.servers, data.server],
         refreshError,
+        shownCopy: null,
       });
       if (refreshError !== null) {
         // Manual writes clear Query's error and invalidation. Preserve both

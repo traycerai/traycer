@@ -425,7 +425,9 @@ describe("settings save origin through the real AuthService", () => {
     expect(harness.hostWrites[0]).toEqual(PACK_POLICY);
     const remembered = harness.recordsAtSend[1];
     if (remembered === null) {
-      throw new Error("Expected the signed-in save to be remembered before send");
+      throw new Error(
+        "Expected the signed-in save to be remembered before send",
+      );
     }
     expect(harness.hostWrites[1]).toEqual({
       ...PACK_POLICY,

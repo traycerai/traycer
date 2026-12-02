@@ -227,7 +227,8 @@ async function otherDeviceFirst(): Promise<OtherDevice> {
     op: "put",
     value: API_URL_VALUE,
   });
-  if (initialHold === null) throw new Error("Expected the first proposal to hold");
+  if (initialHold === null)
+    throw new Error("Expected the first proposal to hold");
   let status: EnvironmentStatusResponseV13 = environmentStatusFixture({
     principal: { kind: "personal" },
     receivedRevision: 1,
@@ -316,7 +317,8 @@ async function otherDeviceFirst(): Promise<OtherDevice> {
     op: "put",
     value: API_URL_VALUE,
   });
-  if (hold === null) throw new Error("Expected the save proposal to remain held");
+  if (hold === null)
+    throw new Error("Expected the save proposal to remain held");
   await savingDevice.reconcile(HOST_ID);
   expect(service.applies).toEqual([{ userId: "user-me", heldId: hold.heldId }]);
   return {

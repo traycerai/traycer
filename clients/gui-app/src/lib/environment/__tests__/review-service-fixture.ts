@@ -82,6 +82,8 @@ export interface ReviewServiceFixture {
   readonly holds: () => readonly ReviewServiceHold[];
   /** A change made elsewhere, moving the item's revision. */
   readonly writeLive: (address: Address, value: SettingValue) => void;
+  /** A deletion made elsewhere, moving the item's revision. */
+  readonly deleteLive: (address: Address) => void;
   readonly live: (address: Address) => ReviewServiceLiveItem | null;
   /** Every Apply that wrote, in order. */
   readonly applies: readonly ReviewServiceApply[];
@@ -380,6 +382,10 @@ export function createReviewServiceFixture(
         revision: environmentRevision,
         value,
       });
+    },
+    deleteLive: (address) => {
+      environmentRevision += 1;
+      liveItems.delete(addressKey(address));
     },
     live: (address) => liveItems.get(addressKey(address)) ?? null,
     applies,

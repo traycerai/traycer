@@ -171,6 +171,10 @@ function strictlyNarrowerEnumPaths(row: z.ZodType): string[] {
   return narrower;
 }
 
+function latestProvidersListResponse(input: unknown) {
+  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+}
+
 describe("projectOntoFrozenLine", () => {
   it("returns an already-valid value by identity, without copying it", () => {
     // The overwhelmingly common case: nothing has drifted. It must cost one
@@ -444,7 +448,7 @@ describe("providers.list downgrade keeps what a frozen line CAN represent", () =
       hostRpcRegistry["providers.list"],
       10,
       8,
-      providersListResponseSchema.parse({ providers: [state], native: null }),
+      latestProvidersListResponse({ providers: [state], native: null }),
     );
     expect(downgraded.ok).toBe(true);
     if (!downgraded.ok) return;
@@ -476,7 +480,7 @@ describe("providers.list downgrade keeps what a frozen line CAN represent", () =
       hostRpcRegistry["providers.list"],
       10,
       7,
-      providersListResponseSchema.parse({ providers: [state], native: null }),
+      latestProvidersListResponse({ providers: [state], native: null }),
     );
     expect(downgraded.ok).toBe(true);
     if (!downgraded.ok) return;
@@ -594,9 +598,10 @@ describe("providers.list downgrade keeps what a frozen line CAN represent", () =
       hostRpcRegistry["providers.list"],
       10,
       7,
-      providersListResponseSchema.parse({
+      latestProvidersListResponse({
         providers: [providerState("claude-code"), providerState("antigravity")],
         native: null,
+        shownCopy: null,
       }),
     );
     expect(downgraded.ok).toBe(true);

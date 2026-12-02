@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { basePersistOptions, settingsSaveMemoryKey } from "@/lib/persist";
@@ -29,6 +30,26 @@ export interface SettingsSaveMemoryRecord {
     readonly revision: number;
     readonly tries: number;
   } | null;
+  /**
+   * Set for a save from an editor that could not read the service: its base
+   * comes from the computer's receipt for it, and until then the generation,
+   * OS and revision above stand for nothing and no hold matches it.
+   */
+  readonly receiptBase: SettingsSaveReceiptBase | null;
+}
+
+export interface SettingsSaveReceiptBase {
+  /** The copy the editor was shown; the receipt's copy must be this one. */
+  readonly shownCopy: number;
+  /** The OS the save's request names; null where the computer's rows decide it. */
+  readonly statedOs: string | null;
+}
+
+/** The base a receipt gives a save that awaited it. */
+export interface SettingsSaveBaseFromReceipt {
+  readonly sharingGeneration: number;
+  readonly os: string | null;
+  readonly expectedLiveRevision: number | null;
 }
 
 interface SettingsSaveMemoryState {
@@ -38,6 +59,11 @@ interface SettingsSaveMemoryState {
   /** Forgets every earlier save of the same item on the same host. */
   readonly remember: (record: SettingsSaveMemoryRecord) => string;
   readonly forget: (id: string) => void;
+  /** Gives an awaiting save its base, forgetting every earlier save of the same item on the same host. */
+  readonly takeReceiptBase: (
+    id: string,
+    base: SettingsSaveBaseFromReceipt,
+  ) => void;
   readonly noteUnanswered: (id: string, holdRevision: number) => void;
   readonly markSent: (id: string) => void;
   readonly markAnswered: (id: string) => void;
@@ -83,6 +109,37 @@ function without(
   return rest;
 }
 
+/** A record kept before version 2: its base came from the service. */
+const recordBeforeReceiptBaseSchema = z.object({
+  editId: z.string(),
+  environmentId: z.string(),
+  hostId: z.string(),
+  sharingGeneration: z.number(),
+  kind: z.string(),
+  key: z.string(),
+  os: z.string().nullable(),
+  operation: z.enum(["put", "delete"]),
+  valueDigest: z.string().nullable(),
+  expectedLiveRevision: z.number().nullable(),
+  writtenAt: z.number(),
+  unanswered: z.object({ revision: z.number(), tries: z.number() }).nullable(),
+});
+
+function withNoReceiptBase(
+  persisted: unknown,
+): Record<string, SettingsSaveMemoryRecord> {
+  const parsed = z
+    .object({ records: z.record(z.string(), z.unknown()) })
+    .safeParse(persisted);
+  if (!parsed.success) return {};
+  const records: Record<string, SettingsSaveMemoryRecord> = {};
+  for (const [id, record] of Object.entries(parsed.data.records)) {
+    const kept = recordBeforeReceiptBaseSchema.safeParse(record);
+    if (kept.success) records[id] = { ...kept.data, receiptBase: null };
+  }
+  return records;
+}
+
 // Kept per account, record by record, so a window that read earlier never erases another window's newer saves.
 export const useSettingsSaveMemoryStore = create<SettingsSaveMemoryState>()(
   persist(
@@ -108,6 +165,26 @@ export const useSettingsSaveMemoryStore = create<SettingsSaveMemoryState>()(
           if (!Object.hasOwn(state.records, id)) return state;
           const { [id]: _forgotten, ...records } = state.records;
           return { records };
+        }),
+      takeReceiptBase: (id, base) =>
+        set((state) => {
+          const record = settingsSaveMemoryRecord(state.records, id);
+          if (record === null || record.receiptBase === null) return state;
+          const based: SettingsSaveMemoryRecord = {
+            ...record,
+            ...base,
+            receiptBase: null,
+          };
+          return {
+            records: {
+              ...Object.fromEntries(
+                Object.entries(state.records).filter(
+                  ([held, other]) => held === id || !sameItem(other, based),
+                ),
+              ),
+              [id]: based,
+            },
+          };
         }),
       noteUnanswered: (id, holdRevision) =>
         set((state) => {
@@ -144,6 +221,9 @@ export const useSettingsSaveMemoryStore = create<SettingsSaveMemoryState>()(
     }),
     {
       ...basePersistOptions(settingsSaveMemoryKey(null)),
+      // 2: a record names whether it awaits its receipt.
+      version: 2,
+      migrate: (persisted) => ({ records: withNoReceiptBase(persisted) }),
       storage: createJSONStorage(() => createRecordMapStorage("records")),
       partialize: (state) => ({ records: state.records }),
     },

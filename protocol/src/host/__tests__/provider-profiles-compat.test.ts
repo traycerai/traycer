@@ -73,6 +73,10 @@ function providerState(providerId: string) {
   };
 }
 
+function latestProvidersListResponse(input: unknown) {
+  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+}
+
 const sessionWorkspaceSnapshot = {
   workspaceKind: "session-snapshot" as const,
   primaryWorkspace: "/repo",
@@ -356,9 +360,10 @@ describe("providers.list latest -> v2.0 downgrade strips profiles[]", () => {
       hostRpcRegistry["providers.list"],
       10,
       2,
-      providersListResponseSchema.parse({
+      latestProvidersListResponse({
         providers: [stateWithProfile],
         native: null,
+        shownCopy: null,
       }),
     );
     expect(downgraded.ok).toBe(true);
@@ -416,9 +421,10 @@ describe("providers.list v3.0 line predates profiles[]", () => {
       hostRpcRegistry["providers.list"],
       10,
       3,
-      providersListResponseSchema.parse({
+      latestProvidersListResponse({
         providers: [stateWithProfile],
         native: null,
+        shownCopy: null,
       }),
     );
     expect(downgraded.ok).toBe(true);

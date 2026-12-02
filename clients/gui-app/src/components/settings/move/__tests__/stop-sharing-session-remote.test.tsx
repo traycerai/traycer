@@ -455,6 +455,7 @@ function providerList(profiles: readonly ProviderProfile[]): ProvidersList {
       },
     ],
     native: null,
+    shownCopy: null,
     removedProfiles: [],
   };
 }

@@ -183,6 +183,7 @@ describe("useProvidersSkillsMutate cache", () => {
       list: () => ({
         providers: [],
         native: { ok: true, kind: "skills", skills: listedSkills },
+        shownCopy: null,
       }),
       nativeMutate: (params) => {
         if (
@@ -290,6 +291,7 @@ describe("useProvidersSkillsMutate cache", () => {
         return {
           providers: [],
           native: { ok: true, kind: "skills", skills: [EXISTING] },
+          shownCopy: null,
         };
       },
       nativeMutate: () => ({
@@ -367,6 +369,7 @@ describe("useProvidersSkillsMutate cache", () => {
         return {
           providers: [],
           native: { ok: true, kind: "skills", skills: [EXISTING] },
+          shownCopy: null,
         };
       },
       nativeMutate: () => ({
@@ -436,6 +439,7 @@ describe("useProvidersSkillsMutate cache", () => {
       list: () => ({
         providers: [],
         native: { ok: true, kind: "skills", skills: listedSkills },
+        shownCopy: null,
       }),
       nativeMutate: () => {
         listedSkills = [CREATED];
@@ -514,6 +518,7 @@ describe("useProvidersSkillsMutate cache", () => {
       list: () => ({
         providers: [],
         native: { ok: true, kind: "skills", skills: [EXISTING] },
+        shownCopy: null,
       }),
       nativeMutate: () => ({
         result: { ok: true, kind: "skills", skills: [CREATED] },
@@ -583,6 +588,7 @@ describe("useProvidersSkillsMutate cache", () => {
       list: () => ({
         providers: [],
         native: { ok: true, kind: "skills", skills: [EXISTING] },
+        shownCopy: null,
       }),
       nativeMutate: () => ({
         result: {
