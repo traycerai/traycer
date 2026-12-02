@@ -2893,9 +2893,24 @@ describe("<ChatTile />", () => {
     useStagedSandboxStore.getState().clearAll();
   });
 
-  it.each(["owner", "viewer"] as const)(
-    "keeps a suspended live tile's footer as its only availability line for the %s before copy substitution",
-    async (role) => {
+  it.each([
+    { role: "owner", ownsChat: true, rest: "suspended" },
+    { role: "viewer", ownsChat: true, rest: "suspended" },
+    { role: "viewer", ownsChat: true, rest: "stopped" },
+    { role: "viewer", ownsChat: false, rest: "suspended" },
+  ] as const)(
+    "keeps the resting tile sendable only for the owner ($role, owns chat: $ownsChat, $rest)",
+    async ({ role, ownsChat, rest }) => {
+      if (!ownsChat) {
+        useAuthStore.setState({
+          profile: {
+            userId: "guest",
+            userName: "Guest",
+            email: "guest@example.com",
+          },
+          contextMetadata: { userId: "guest", username: "Guest" },
+        });
+      }
       chatHarness.teardown();
       chatHarness.install(role, []);
       taskSandboxTestState.personalEnvironmentId = PERSONAL_SANDBOX_ENVIRONMENT;
@@ -2918,7 +2933,7 @@ describe("<ChatTile />", () => {
           hostId: HOST_ID,
           displayName: "resting-box",
           environmentId: PERSONAL_SANDBOX_ENVIRONMENT,
-          state: "suspended",
+          state: rest,
         }),
       ];
       act(() => {
@@ -2930,7 +2945,9 @@ describe("<ChatTile />", () => {
       await waitFor(() => {
         expect(
           screen.getAllByText(
-            /resting-box is suspended · your next message resumes it/,
+            rest === "suspended"
+              ? /resting-box is suspended · your next message resumes it/
+              : /resting-box is stopped · your next message starts it from a cold boot/,
           ),
         ).toHaveLength(1);
       });
@@ -2939,13 +2956,28 @@ describe("<ChatTile />", () => {
         "No sandbox is running this agent",
       );
       expect(document.body.textContent).not.toContain("is offline");
-      if (role === "owner") {
+      if (ownsChat) {
         expect(document.body.textContent).not.toContain("Read-only viewer");
         const send = screen.getByRole("button", { name: "Send" });
         if (!(send instanceof HTMLButtonElement)) {
           throw new Error("expected send button");
         }
         expect(send.disabled).toBe(false);
+        onTestFinished(() => {
+          usePendingSandboxSendStore.setState({ sends: {} });
+          useStagedSandboxStore.getState().clearAll();
+        });
+        fireEvent.click(send);
+        const pending = Object.values(
+          usePendingSandboxSendStore.getState().sends,
+        );
+        expect(pending).toHaveLength(1);
+        expect(pending[0]?.request).toMatchObject({
+          kind: "message",
+          chatId: CHAT_ARTIFACT.id,
+          hostId: HOST_ID,
+        });
+        expect(chatHarness.sent).toHaveLength(0);
       } else {
         expect(screen.getByText("Read-only viewer.")).not.toBeNull();
         expect(
