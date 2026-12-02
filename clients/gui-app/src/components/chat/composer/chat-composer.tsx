@@ -18,6 +18,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useSignedOutTerminalDefaultAccount } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useStore } from "zustand";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -223,6 +224,7 @@ interface ChatComposerProps {
   readonly viewTabId: string | null;
   readonly settingsSeed: ChatRunSettings | null;
   readonly fallbackSettingsSeed: ChatRunSettings | null;
+  readonly defaultsSignedOutAccount?: boolean;
   /**
    * This chat's provider-fallback surfaces (the grace card and the switch-back
    * offer). Unrelated to `fallbackSettingsSeed` above, which is "the settings to
@@ -462,6 +464,7 @@ type ChatComposerToolbarInput = Pick<
   ChatComposerProps,
   | "settingsSeed"
   | "fallbackSettingsSeed"
+  | "defaultsSignedOutAccount"
   | "onSettingsChange"
   | "autoPermissionModeProtocolSupported"
   | "ultracodeProtocolSupported"
@@ -504,7 +507,13 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
         input.ultracodeProtocolSupported && settingsWriteSupported,
       stagedSurfaceKey: null,
       sendsToRestingSandbox: input.resting,
+      defaultsSignedOutAccount: input.defaultsSignedOutAccount,
     },
+  );
+  useSignedOutTerminalDefaultAccount(
+    toolbarStore,
+    input.focused && input.defaultsSignedOutAccount === true,
+    input.hostClient,
   );
   return { seedSource, toolbarStore };
 }
@@ -727,6 +736,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const { seedSource, toolbarStore } = useChatComposerToolbar({
     settingsSeed,
     fallbackSettingsSeed,
+    defaultsSignedOutAccount: props.defaultsSignedOutAccount,
     onSettingsChange,
     autoPermissionModeProtocolSupported,
     ultracodeProtocolSupported,

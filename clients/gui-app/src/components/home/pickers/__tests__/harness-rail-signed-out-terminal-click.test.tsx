@@ -486,6 +486,37 @@ describe("a click on a rail tab whose Terminal login is signed out", () => {
     });
   });
 
+  it("a model row after a browse-only click leaves a new composer's account to the default", async () => {
+    mocks.providers = [
+      claudeWithSignedOutTerminal([
+        { profileId: "work-uuid", signedIn: true },
+        { profileId: "side-uuid", signedIn: true },
+      ]),
+    ];
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordProfileSelection(HOST_ID, "claude", "side-uuid");
+    const { store } = renderPicker();
+    store.getState().setCatalog({
+      ...store.getState().catalog,
+      defaultsSignedOutAccount: true,
+    });
+    await openPicker();
+    fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
+
+    fireEvent.click(screen.getByRole("option", { name: /claude-main/ }));
+
+    expect(store.getState().selection).toMatchObject({
+      harnessId: "claude",
+      modelSlug: "claude-main",
+      profileId: null,
+    });
+    expect(store.getState().accountChosen).toBe(false);
+    const memory = useComposerHarnessMemoryStore.getState();
+    expect(memory.resolveLastProfile(HOST_ID, "claude")).toBe("side-uuid");
+    expect(memory.lastExplicitProfileByHarness).toEqual({});
+  });
+
   it("commits nothing while no managed profile is signed in: the tab is dimmed", async () => {
     mocks.providers = [
       claudeWithSignedOutTerminal([

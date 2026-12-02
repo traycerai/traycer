@@ -724,8 +724,29 @@ function payloadProfileId(root: unknown, path: readonly string[]): string {
   return value;
 }
 
+/** The mounted composer's target-host memory, with no cross-host pick. */
+function rememberOnTarget(
+  tier: "this host's" | "the legacy",
+  profileId: string,
+): void {
+  if (tier === "the legacy") {
+    useComposerHarnessMemoryStore.setState((state) => ({
+      legacy: {
+        ...state.legacy,
+        lastProfileByHarness: { claude: profileId },
+      },
+    }));
+    return;
+  }
+  const hostId = toolbar().getState().catalog.hostId;
+  if (hostId === null) throw new Error("the modal has no target host");
+  useComposerHarnessMemoryStore
+    .getState()
+    .recordProfileSelection(hostId, "claude", profileId);
+}
+
 /** A person's account pick made in another composer, on `hostId`. */
-function pickProfileOnHost(hostId: string, profileId: string): void {
+function pickProfileOnHost(hostId: string, profileId: string | null): void {
   const store = createComposerToolbarStore({
     purpose: "run",
     reasoningFallback: "model-default",
@@ -803,6 +824,57 @@ describe("a new conversation seeded on a signed-out Terminal login", () => {
       expect(toolbar().getState().selection.profileId).toBe("profile-work"),
     );
   });
+
+  it.each(["this host's", "the legacy"] as const)(
+    "moves to %s remembered profile when it arrives after the list, until an explicit Terminal pick replaces it",
+    async (tier) => {
+      host.providers = claudeListing(["profile-work", "profile-home"]);
+      renderModal();
+      await waitFor(() =>
+        expect(toolbar().getState().selection.profileId).toBe("profile-work"),
+      );
+
+      act(() => {
+        rememberOnTarget(tier, "profile-home");
+      });
+      await waitFor(() =>
+        expect(toolbar().getState().selection.profileId).toBe("profile-home"),
+      );
+      expect(toolbar().getState().accountChosen).toBe(false);
+
+      // A newer explicit Terminal pick: unusable here, so the first row.
+      act(() => {
+        pickProfileOnHost("host-b", null);
+      });
+      await waitFor(() =>
+        expect(toolbar().getState().selection.profileId).toBe("profile-work"),
+      );
+    },
+  );
+
+  it.each(["this host's", "the legacy"] as const)(
+    "keeps %s remembered profile through a settings edit",
+    async (tier) => {
+      host.providers = claudeListing(["profile-work", "profile-home"]);
+      renderModal();
+      await waitFor(() =>
+        expect(toolbar().getState().selection.profileId).toBe("profile-work"),
+      );
+      act(() => {
+        rememberOnTarget(tier, "profile-home");
+      });
+      await waitFor(() =>
+        expect(toolbar().getState().selection.profileId).toBe("profile-home"),
+      );
+
+      act(() => {
+        toolbar().getState().setReasoning("high");
+      });
+
+      expect(draftSettings()?.reasoningEffort).toBe("high");
+      expect(toolbar().getState().selection.profileId).toBe("profile-home");
+    },
+  );
 
   it("keeps a Terminal login the person already chose", async () => {
     pickProfileOnHost("host-b", "profile-work");

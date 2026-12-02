@@ -23,7 +23,7 @@ export function commitSelection(
   store: ComposerToolbarStore,
   harnessId: ProviderId,
   modelSlug: string | null,
-  profileId: string | null,
+  profileId: string | null | undefined,
 ): void {
   // The composer's target host keys every memory read/write below - the
   // toolbar store carries it in its catalog scope, so the picker and the
@@ -34,16 +34,24 @@ export function commitSelection(
   const accountChanged =
     harnessId !== state.selection.harnessId ||
     profileId !== state.selection.profileId;
-  if (accountChanged) state.setAccountChosen(true);
+  // A provider-only switch in a new composer supplies no account choice.
+  if (profileId === undefined) state.setAccountChosen(false);
+  else if (accountChanged) state.setAccountChosen(true);
   const committedProfileId =
     accountChanged || harnessId !== state.values.selection.harnessId
-      ? profileId
+      ? (profileId ?? null)
       : state.values.selection.profileId;
   const memory = useComposerHarnessMemoryStore.getState();
   // Profile memory is independent of model memory. Record the explicit choice
   // immediately so header usage previews can follow it even while the target
   // harness's model catalog is still resolving (and before a settings emit).
-  memory.recordProfileSelection(hostId, harnessId, committedProfileId);
+  if (
+    !state.catalog.defaultsSignedOutAccount ||
+    store.getState().accountChosen ||
+    committedProfileId !== null
+  ) {
+    memory.recordProfileSelection(hostId, harnessId, committedProfileId);
+  }
   const resolved =
     modelSlug === null
       ? memory.resolveHarnessSwitch(hostId, harnessId)

@@ -26,6 +26,7 @@ import type { ComposerPromptEditorHandle } from "@/components/chat/composer/comp
 import type { LandingStagedSandboxTaskArgs } from "@/components/home/hooks/use-landing-composer-actions";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import type { ComposerControls } from "@/lib/commands/composer-controls-registry";
 
 /** The record hook's binding, plus what the composer reads beside it. */
 interface RecordBinding extends SetupOriginBinding {
@@ -49,6 +50,7 @@ const host = vi.hoisted(() => ({
   /** Whether Claude's models have been answered by the host. */
   claudeModelsLoaded: true,
   toolbar: null as ComposerToolbarStore | null,
+  controls: null as ComposerControls | null,
   editContent: null as ComposerBodyProps["onDocumentChange"] | null,
   installEditor: null as (() => void) | null,
   snapshot: null as (() => void) | null,
@@ -178,7 +180,12 @@ vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
   },
 }));
 vi.mock("@/hooks/command-palette/use-register-composer-controls", () => ({
-  useRegisterFocusedComposerControls: () => undefined,
+  useRegisterFocusedComposerControls: (
+    _kind: unknown,
+    controls: ComposerControls,
+  ) => {
+    host.controls = controls;
+  },
 }));
 vi.mock("@/hooks/providers/use-resolved-seeded-profile-id", () => ({
   useResolvedSeededProfileId: (_harnessId: string, profileId: string | null) =>
@@ -1413,6 +1420,37 @@ describe("a signed-out Terminal login on the landing composer", () => {
     expect(draft.settings?.profileId).toBeNull();
     expect(draft.accountFollowsDefault).toBe(true);
     expect(lastRunSettings()).toBe(stored);
+  });
+
+  it("keeps the default account across a palette provider switch", async () => {
+    host.harnesses = {
+      harnesses: [
+        { id: "claude", available: true },
+        { id: "codex", available: true },
+      ],
+    };
+    const claude = claudeListing({
+      terminalSignedIn: false,
+      signedInProfileIds: [WORK_PROFILE, HOME_PROFILE],
+    });
+    publishProviders([claude, { ...claude, providerId: "codex" }]);
+    seedSignedOutTerminal();
+    mount(null, null);
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBe(WORK_PROFILE),
+    );
+    const controls = host.controls;
+    if (controls === null) throw new Error("no composer controls registered");
+
+    act(() => controls.switchHarness("codex"));
+
+    await waitFor(() =>
+      expect(toolbar().getState().selection).toMatchObject({
+        harnessId: "codex",
+        profileId: WORK_PROFILE,
+      }),
+    );
+    expect(toolbar().getState().accountChosen).toBe(false);
   });
 
   it("mints Terminal when the Terminal login is signed in", async () => {

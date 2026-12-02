@@ -4790,10 +4790,33 @@ function useChatTileSessionViewModel(
     ],
   );
 
+  const emptyChat =
+    !isCopy &&
+    state.snapshotLoaded &&
+    state.chat !== null &&
+    state.transcriptWindow.rowCount === 0 &&
+    state.messages.length === 0 &&
+    pendingUserMessages.length === 0 &&
+    projectedQueue.items.length === 0;
+  // A model-only edit can save settings before the very first send.
+  const [unconfiguredChatId, setUnconfiguredChatId] = useState<string | null>(
+    null,
+  );
+  if (
+    emptyChat &&
+    chatSettingsSeed === null &&
+    unconfiguredChatId !== node.id
+  ) {
+    setUnconfiguredChatId(node.id);
+  }
+  const defaultsSignedOutAccount =
+    emptyChat && (chatSettingsSeed === null || unconfiguredChatId === node.id);
+
   const lowerComposer = useMemo(
     () => ({
       sessionSettingsSeed: state.currentComposerSettings ?? chatSettingsSeed,
       fallbackSettingsSeed: composerFallbackSettingsSeed,
+      defaultsSignedOutAccount,
       nodeId: node.id,
       isActive,
       mentionRoots: composerMentionRoots,
@@ -4816,6 +4839,7 @@ function useChatTileSessionViewModel(
       state.currentComposerSettings,
       chatSettingsSeed,
       composerFallbackSettingsSeed,
+      defaultsSignedOutAccount,
       node.id,
       isActive,
       composerMentionRoots,

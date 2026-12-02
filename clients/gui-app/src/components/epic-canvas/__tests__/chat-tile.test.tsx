@@ -591,6 +591,39 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importActual) => ({
   }),
 }));
 
+// The composer's client-scoped `providers.list`. `null` leaves the real query,
+// which `MOCK_HOST_CLIENT` never answers.
+const composerProvidersTestState = vi.hoisted<{
+  providers: ReadonlyArray<ProviderCliState> | null;
+}>(() => ({ providers: null }));
+vi.mock(
+  "@/hooks/providers/use-providers-list-query",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/providers/use-providers-list-query")
+      >();
+    return {
+      ...actual,
+      useProvidersListForClient: (
+        client: Parameters<typeof actual.useProvidersListForClient>[0],
+        activity: Parameters<typeof actual.useProvidersListForClient>[1],
+      ) => {
+        const query = actual.useProvidersListForClient(client, activity);
+        const providers = composerProvidersTestState.providers;
+        if (providers === null) return query;
+        return {
+          ...query,
+          data: { providers },
+          status: "success" as const,
+          isStale: false,
+          fetchStatus: "idle" as const,
+        };
+      },
+    };
+  },
+);
+
 // `useGuiHarnessCatalogForClient` supplies the lower next-step surfaces. The
 // composer toolbar's host/model query stays pending unless a test explicitly
 // supplies a settled target catalog below.
@@ -668,6 +701,11 @@ import {
 import * as chatPrewarmHandoff from "@/components/epic-canvas/chat-prewarm-handoff";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import {
+  legacyProfile,
+  providerState,
+} from "@/components/providers/__tests__/profile-pin-fixtures";
+import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import {
   chatTranscriptJumpKey,
@@ -1779,6 +1817,20 @@ function approvalState(
   };
 }
 
+function signInProfile(
+  profileId: string,
+  kind: "ambient" | "managed",
+  authStatus: "authenticated" | "unauthenticated",
+) {
+  return legacyProfile({
+    profileId,
+    label: profileId,
+    kind,
+    enabled: true,
+    authStatus,
+  });
+}
+
 function renderChatTile() {
   return renderChatTileWithNode(CHAT_ARTIFACT);
 }
@@ -2140,6 +2192,7 @@ describe("<ChatTile />", () => {
     teamDirectoryPeople.clear();
     harnessCatalogTestState.harnesses = [];
     harnessCatalogTestState.toolbarModelsReady = false;
+    composerProvidersTestState.providers = null;
     resetNegotiatedManifests();
   });
 
@@ -2626,6 +2679,96 @@ describe("<ChatTile />", () => {
         .getAttribute("data-binding-resolved"),
     ).toBe("true");
   });
+
+  const queuedBeforeFirstTurn: ChatQueuedItem = {
+    kind: "prompt",
+    queueItemId: "queue-first",
+    messageId: "message-queue-first",
+    message: { kind: "user", content: QUEUED_CONTENT, browserAnnotations: [] },
+    sender: { type: "user", userId: "owner-1" },
+    settings: QUEUED_SETTINGS,
+    accountContext: { type: "PERSONAL" },
+    sentFromHostId: null,
+    delivery: "next_turn",
+    status: "pending",
+    targetTurnId: null,
+    steerRequest: null,
+    fallbackReason: null,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  it.each([
+    {
+      chat: "a blank chat",
+      settings: null,
+      messages: [],
+      queueItems: [],
+      sentProfileId: "profile-work",
+    },
+    {
+      chat: "a chat with a transcript",
+      settings: null,
+      messages: [hostUserMessage()],
+      queueItems: [],
+      sentProfileId: null,
+    },
+    {
+      chat: "a blank chat with its own settings",
+      settings: QUEUED_SETTINGS,
+      messages: [],
+      queueItems: [],
+      sentProfileId: null,
+    },
+    {
+      chat: "a chat with a queued prompt",
+      settings: null,
+      messages: [],
+      queueItems: [queuedBeforeFirstTurn],
+      sentProfileId: null,
+    },
+  ])(
+    "sends from $chat on a signed-out Terminal login with account $sentProfileId",
+    async ({ settings, messages, queueItems, sentProfileId }) => {
+      installResolvedToolbarCatalog();
+      composerProvidersTestState.providers = [
+        providerState({
+          providerId: "codex",
+          authStatus: "unauthenticated",
+          profiles: [
+            signInProfile("ambient", "ambient", "unauthenticated"),
+            signInProfile("profile-work", "managed", "authenticated"),
+            signInProfile("profile-home", "managed", "authenticated"),
+          ],
+        }),
+      ];
+      chatHarness.teardown();
+      chatHarness.installDeferred();
+      renderChatTile();
+      await advanceLegendListTime(0);
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems,
+          settings,
+          messages,
+          activeTurn: null,
+        });
+      });
+      await settleLegendList();
+      const send = await screen.findByRole("button", { name: "Send" });
+      await waitFor(() => expect(send).toHaveProperty("disabled", false));
+
+      fireEvent.click(send);
+
+      const frame = chatHarness.sent.find((sent) => sent.kind === "send");
+      if (frame === undefined) throw new Error("expected send frame");
+      expect(frame.settings.harnessId).toBe("codex");
+      expect(frame.settings.profileId).toBe(sentProfileId);
+    },
+  );
 
   it("renders host chat content and sends through chat.subscribe", async () => {
     renderChatTile();
