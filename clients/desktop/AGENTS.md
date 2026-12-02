@@ -116,12 +116,13 @@ local checks and watch automatic CI.
   (`app/held-guest-focus.ts`), from a card drawn over the page too. Off
   macOS a registered menu accelerator fires only for a key the focused page,
   the app's or a tile guest's, leaves unconsumed, so a page or terminal that
-  takes Ctrl+R keeps it. A key an agent sends a tile's page comes back the
-  same way, so off macOS each accelerator click runs only as
-  `acceleratorKeyRuns` (`menu/accelerator-keys.ts`) allows: for the person's
-  own key, as the guest's `before-input-event` recorded it, and Reload's
-  Ctrl+R never for the app page's key. While a guest's focus is held,
-  `MenuController` runs Reload for that key itself. Editing
+  takes Ctrl+R keeps it, and Reload's Ctrl+R runs only while a tile has the
+  focus. A key an agent sends comes back the same way, so each key-down
+  going to a page sets whether that page ignores menu shortcuts
+  (`notePageKey` in `menu/accelerator-keys.ts`): no menu item runs on an
+  agent's key, nor on the person's while an agent's key into the window is
+  unanswered. While a guest's focus is held, `MenuController` runs Reload for
+  that key itself. Editing
   roles (cut/copy/paste, select-all) remain native.
   Help → Toggle Developer Tools is app-scoped and resolves a registered
   Traycer window in `MenuController`; never use the guest-focused Electron

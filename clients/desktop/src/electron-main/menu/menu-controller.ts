@@ -1,7 +1,15 @@
 import { requestWindowReload } from "./window-reload-controller";
-import { heldGuestIn, reloadFocusedPage } from "./reload-focused-page";
+import {
+  focusedPageIn,
+  heldGuestIn,
+  reloadFocusedPage,
+} from "./reload-focused-page";
 import { holdsAppKey } from "../app/held-guest-focus";
-import { acceleratorKeyRuns, heldReloadItemFor } from "./accelerator-keys";
+import {
+  hostPlatformFromProcessPlatform,
+  keyTypesChord,
+  type BrowserViewKeyInput,
+} from "../browser-view/manager/browser-view-chords";
 import { BrowserWindow, Menu, app, type BaseWindow } from "electron";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
 import { canOpenDevTools, isDevBuild } from "../../config";
@@ -22,9 +30,29 @@ import type {
   IpcDesktopAuthSession,
   IpcPerWindowState,
 } from "../ipc/runner-ipc-bridge";
-import { buildApplicationMenu, viewReloadItems } from "./menu-builder";
+import {
+  buildApplicationMenu,
+  viewReloadItems,
+  type ViewReloadItem,
+} from "./menu-builder";
 import { toMenuHostPresentation, type MenuState } from "./menu-state";
 import { log } from "../app/logger";
+
+/**
+ * The View reload item a key is, when its accelerator does not run it for the
+ * app page's own key (Ctrl+R off macOS): main runs it while the app page
+ * holds a guest's focus.
+ */
+function heldReloadItemFor(
+  input: BrowserViewKeyInput,
+  platform: NodeJS.Platform,
+): ViewReloadItem | undefined {
+  const chordPlatform = hostPlatformFromProcessPlatform(platform);
+  return viewReloadItems(platform).find(
+    (item) =>
+      !item.runsForAppPage && keyTypesChord(input, item.chord, chordPlatform),
+  );
+}
 
 export interface MenuManagedWindow {
   isDestroyed(): boolean;
@@ -176,13 +204,11 @@ export class MenuController {
     const menu = buildApplicationMenu(state, {
       command: (command, senderWindow) =>
         this.handleCommand(command, senderWindow, null),
-      acceleratorKeyRuns: (senderWindow, accelerator, runsForAppPage) =>
-        acceleratorKeyRuns(
-          senderWindow,
-          accelerator,
-          runsForAppPage,
-          this.options.platform,
-        ),
+      tabHasFocus: (senderWindow) =>
+        senderWindow instanceof BrowserWindow &&
+        !senderWindow.isDestroyed() &&
+        !senderWindow.webContents.isDestroyed() &&
+        focusedPageIn(senderWindow.webContents) !== senderWindow.webContents,
       toggleAppDevTools: (senderWindow) => this.toggleAppDevTools(senderWindow),
       focusWindow: (windowId) => {
         this.options.windowRegistry.focusById(windowId);

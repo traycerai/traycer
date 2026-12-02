@@ -45,6 +45,7 @@ import {
   isActivationKey,
   type BrowserViewUserActivation,
 } from "./browser-view-user-activation";
+import { notePageKey } from "../../menu/accelerator-keys";
 
 /** Chromium's `net::ERR_ABORTED`: the navigation was cancelled, not refused. */
 const ERR_ABORTED = -3;
@@ -90,15 +91,6 @@ interface BrowserViewEntryFactoryOptions {
   ) => void;
   /** `isRemoteDebuggingOn` in `app/remote-debugging-port.ts`. */
   readonly isRemoteDebuggingOn: () => boolean;
-  /**
-   * A key-down that reaches the guest's page: the person's own, or one a
-   * DevTools client sent (an agent's). `menu/accelerator-keys.ts`.
-   */
-  readonly noteGuestKey: (
-    entry: BrowserViewEntry,
-    input: Input,
-    byPerson: boolean,
-  ) => void;
   /** The guest's top frame changing documents, for its captures. */
   readonly observeNavigation: (
     entry: BrowserViewEntry,
@@ -147,11 +139,6 @@ export class BrowserViewEntryFactory {
     phase: BrowserViewGuestScrollPhase,
   ) => void;
   private readonly isRemoteDebuggingOn: () => boolean;
-  private readonly noteGuestKey: (
-    entry: BrowserViewEntry,
-    input: Input,
-    byPerson: boolean,
-  ) => void;
   private readonly observeNavigation: (
     entry: BrowserViewEntry,
     event: NativeCaptureNavigationEvent,
@@ -175,7 +162,6 @@ export class BrowserViewEntryFactory {
     this.observeDesktopInput = options.observeDesktopInput;
     this.observeGuestScroll = options.observeGuestScroll;
     this.observeNavigation = options.observeNavigation;
-    this.noteGuestKey = options.noteGuestKey;
     this.isRemoteDebuggingOn = options.isRemoteDebuggingOn;
     this.userActivation = options.userActivation;
   }
@@ -543,9 +529,10 @@ export class BrowserViewEntryFactory {
       event.preventDefault();
       return;
     }
-    this.noteGuestKey(
-      entry,
-      input,
+    // The person's own, or one a DevTools client sent (an agent's).
+    notePageKey(
+      entry.webContents,
+      entry.identity.lifecycleWindowId,
       this.agentFocus.takePersonsKey(entry.webContents, input),
     );
   }

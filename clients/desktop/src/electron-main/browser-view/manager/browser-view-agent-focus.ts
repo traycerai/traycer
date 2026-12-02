@@ -30,6 +30,7 @@ import type { BrowserViewEntryRegistry } from "./browser-view-entry-registry";
 import type { BrowserViewDebugSessions } from "./debug-session-for";
 import { heldKeyEvents } from "./held-key-events";
 import { noteAppKeyHolder } from "../../app/held-guest-focus";
+import { notePageKey, sendAgentKey } from "../../menu/accelerator-keys";
 
 /**
  * The curated commands that inject input, and so can move keyboard focus.
@@ -78,6 +79,8 @@ export interface BrowserViewFocusHostWebContents {
   /** The frame holding the window's keyboard focus, in this page or a tile. */
   readonly focusedFrame: BrowserViewFocusedFrame | null;
   isDestroyed(): boolean;
+  /** `notePageKey` in `menu/accelerator-keys.ts`. */
+  setIgnoreMenuShortcuts(ignore: boolean): void;
   on: NodeJS.EventEmitter["on"];
   off: NodeJS.EventEmitter["off"];
 }
@@ -105,16 +108,6 @@ interface BrowserViewAgentFocusOptions {
    * who sent it.
    */
   readonly isRemoteDebuggingOn: () => boolean;
-  /**
-   * A key-down a DevTools client sent a window's own page: one of the
-   * person's this guard sends on there, or an agent's that reached it.
-   * `notePageKey` in `menu/accelerator-keys.ts`.
-   */
-  readonly notePageKey: (
-    windowId: string,
-    input: Input,
-    byPerson: boolean,
-  ) => void;
   readonly send: BrowserViewSend;
 }
 
@@ -450,7 +443,6 @@ export class BrowserViewAgentFocus {
    */
   private readonly committing = new WeakMap<NavigatingPage, Set<string>>();
   private readonly isRemoteDebuggingOn: () => boolean;
-  private readonly notePageKey: BrowserViewAgentFocusOptions["notePageKey"];
   /** Takes each window page's navigation listeners off it, by window. */
   private readonly appNavigation = new Map<string, () => void>();
   /**
@@ -465,7 +457,6 @@ export class BrowserViewAgentFocus {
     this.debugSessions = options.debugSessions;
     this.getWindow = options.getWindow;
     this.isRemoteDebuggingOn = options.isRemoteDebuggingOn;
-    this.notePageKey = options.notePageKey;
     this.send = options.send;
   }
 
@@ -489,6 +480,12 @@ export class BrowserViewAgentFocus {
         ? { kind: "cdpDispatchPointerEvent", ok: true }
         : { kind: "cdpDispatchMouseEvent", ok: true };
     }
+    // An agent's key counts as going into its window from its raw send until
+    // the menu has had it (`sendAgentKey`).
+    const counted = (send: () => Promise<unknown>): (() => Promise<unknown>) =>
+      inputKind(command) === "key"
+        ? () => sendAgentKey(entry.identity.lifecycleWindowId, send)
+        : send;
     const window = this.windowFocus(entry.identity.lifecycleWindowId);
     if (window === null || !this.ensureHost(window)) {
       // A window whose page runs the guard never gets an unguarded input. A
@@ -505,7 +502,7 @@ export class BrowserViewAgentFocus {
         target,
         command,
         issuedAt,
-        (send) => send(),
+        (send) => counted(send)(),
         refusal,
       );
     }
@@ -522,6 +519,7 @@ export class BrowserViewAgentFocus {
         command,
         issuedAt,
         refusal,
+        counted,
       );
     } finally {
       window.inputs -= 1;
@@ -541,6 +539,7 @@ export class BrowserViewAgentFocus {
     command: BrowserCdpInputCommand,
     issuedAt: number,
     refusal: () => string | null,
+    counted: (send: () => Promise<unknown>) => () => Promise<unknown>,
   ): Promise<BrowserCdpResult> {
     // Preparation waits: the tab or its window may have closed meanwhile.
     if (!this.isLive(window, entry)) return notSent(command);
@@ -573,7 +572,7 @@ export class BrowserViewAgentFocus {
               this.signal(window, { kind: "end", bracketId });
             });
           if (!opened) throw new Error(NOT_SENT_MESSAGE);
-          return this.inject(window, entry, kind, moved.resolve, send);
+          return this.inject(window, entry, kind, moved.resolve, counted(send));
         },
         refusal,
       );
@@ -2321,11 +2320,12 @@ export class BrowserViewAgentFocus {
       if (input.type !== "keyDown" && input.type !== "keyUp") return;
       if (isFromDebugger(input)) {
         if (input.type === "keyDown") {
-          this.notePageKey(windowId, input, this.takePersonsKey(app, input));
+          notePageKey(app, windowId, this.takePersonsKey(app, input));
         }
         return;
       }
       if (!isHolding()) {
+        if (input.type === "keyDown") notePageKey(app, windowId, true);
         // Typed where focus is the person's or app code's: a take-back
         // answered after it leaves focus there.
         const owner = this.resolveOwner(state);

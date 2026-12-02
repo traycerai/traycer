@@ -569,8 +569,6 @@ class FocusHarness {
   readonly commands: RecordedCommand[] = [];
   readonly attaches: RecordedAttach[] = [];
   readonly played: PlayedMouse[] = [];
-  /** Each key-down noted as a DevTools client sent it the app page: its key and whether it was the person's. */
-  readonly notedPageKeys: Array<readonly [string, boolean]> = [];
   /** For each press with a button delivered to a tile, whether it read as injected. */
   readonly injected: boolean[] = [];
   /** For each such press, whether it read exactly as the person's. */
@@ -633,9 +631,6 @@ class FocusHarness {
       }),
       getWindow: () => this.window,
       isRemoteDebuggingOn: () => this.isRemoteDebuggingOn,
-      notePageKey: (_windowId, input, byPerson) => {
-        this.notedPageKeys.push([input.key, byPerson]);
-      },
       send: (_windowId, _channel, payload) => {
         if (!isFocusSignal(payload)) return false;
         this.signals.push(payload);
@@ -1656,14 +1651,14 @@ describe("BrowserViewAgentFocus", () => {
     await pending;
   });
 
-  it("notes a key a DevTools client sent the app page as an agent's", async () => {
+  it("notes a key a DevTools client sent the app page as an agent's, and the person's own as theirs", async () => {
     const h = new FocusHarness();
     await h.dispatch(PRESS);
 
     expect(h.emitAppKey(debuggerKey("r", "KeyR"))).toBe(false);
     expect(h.emitAppKey(personKey("s", "KeyS"))).toBe(false);
 
-    expect(h.notedPageKeys).toEqual([["r", false]]);
+    expect(h.window.menuShortcutsIgnored).toEqual([true, false]);
   });
 
   it("notes a held key of the person's it sends on to the app page as theirs", async () => {
@@ -1690,10 +1685,7 @@ describe("BrowserViewAgentFocus", () => {
 
     h.flush();
 
-    expect(h.notedPageKeys).toEqual([
-      ["a", true],
-      ["b", true],
-    ]);
+    expect(h.window.menuShortcutsIgnored).toEqual([false, false]);
     h.releaseMouseAnswers();
     await pending;
   });
