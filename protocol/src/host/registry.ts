@@ -1145,6 +1145,7 @@ import {
   artifactSubscribeV12,
   artifactSubscribeV13,
   artifactSubscribeV14,
+  artifactSubscribeV15,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   epicGetWorkspaceContextV10,
@@ -16590,10 +16591,11 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       // @1.1 adds the server-only `bodySync` frame (a body served from the
       // host's local copy before its cloud sync, and when that sync lands).
       // @1.2 adds the `bodyMoved` unavailable code (a body that moved off its
-      // room onto the revision chain). @1.3 adds read-only docs, and @1.4
-      // adds their optional seed coverage receipt. Producers gate each
+      // room onto the revision chain). @1.3 adds read-only docs, @1.4 adds
+      // their optional seed coverage receipt, and @1.5 the optional chain
+      // position on `doc`, `docUpdate` and `docAck`. Producers gate each
       // addition on the negotiated minor.
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: {
           contract: artifactSubscribeV10,
@@ -16609,6 +16611,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         4: {
           contract: artifactSubscribeV14,
+        },
+        5: {
+          contract: artifactSubscribeV15,
         },
       },
     },
