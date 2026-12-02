@@ -402,6 +402,35 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       ]);
     });
 
+    it("drops an open edit when another tile takes the bar", () => {
+      const view = render(
+        <MobileCurrentTileBar
+          epicId="epic-1"
+          tabId="tab-1"
+          tile={CHAT_TILE}
+          onSwitch={null}
+          trailing={null}
+        />,
+      );
+      hold(screen.getByTestId("mobile-current-tile-title"));
+      fireEvent.change(screen.getByRole("textbox", { name: "Tab title" }), {
+        target: { value: "Meant for the chat" },
+      });
+      view.rerender(
+        <MobileCurrentTileBar
+          epicId="epic-1"
+          tabId="tab-1"
+          tile={SPEC_TILE}
+          onSwitch={null}
+          trailing={null}
+        />,
+      );
+      expect(screen.queryByRole("textbox")).toBeNull();
+      expect(screen.getByTestId("mobile-current-tile-title").textContent).toBe(
+        "Life Philosophy",
+      );
+    });
+
     it("keeps the title a label while the person's role is not known", () => {
       mocks.handle.current?.dispose();
       mocks.handle.current = newSession(null);

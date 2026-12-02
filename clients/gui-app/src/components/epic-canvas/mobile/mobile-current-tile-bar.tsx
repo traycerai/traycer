@@ -250,6 +250,8 @@ function MobileCurrentTileBarBody(
           <>
             {icon}
             <MobileTileTitleField
+              // Per tile: a draft must never commit to the tile selected next.
+              key={tile.instanceId}
               epicId={epicId}
               tabId={tabId}
               tile={tile}
