@@ -515,6 +515,7 @@ function storedAuth(): {
 }
 
 function signInUser(input: {
+  readonly userId?: string;
   readonly personalEnvironmentId: string | null;
   readonly teams: readonly {
     readonly teamId: string;
@@ -525,7 +526,7 @@ function signInUser(input: {
   const base = createAuthenticatedUserFixture(undefined);
   return {
     ...base,
-    user: { ...base.user, id: "member-1" },
+    user: { ...base.user, id: input.userId ?? "member-1" },
     environments: {
       personal: input.personalEnvironmentId,
       teams: input.teams.map(({ teamId, environmentId }) => ({
@@ -578,6 +579,30 @@ function hostPidMetadata(overrides: Partial<HostPidMetadata>): HostPidMetadata {
 }
 
 describe("install auth helpers", () => {
+  async function withInlineSignIn<T>(
+    token: string,
+    userId: string,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const ttyBefore = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+    Object.defineProperty(process.stdout, "isTTY", {
+      value: true,
+      configurable: true,
+    });
+    mocks.deviceAuthMock.mockResolvedValue({
+      token,
+      user: { id: userId, email: "member@example.test", name: "Member" },
+    });
+    try {
+      return await run();
+    } finally {
+      mocks.deviceAuthMock.mockReset();
+      if (ttyBefore === undefined)
+        Reflect.deleteProperty(process.stdout, "isTTY");
+      else Object.defineProperty(process.stdout, "isTTY", ttyBefore);
+    }
+  }
+
   beforeEach(async () => {
     vi.resetAllMocks();
     mocks.legacyHost = null;
@@ -711,7 +736,7 @@ describe("install auth helpers", () => {
 
       expect(result).toEqual({
         kind: "enrol",
-        session: { preflight: signedIn(), inlineSignInToken: null },
+        session: { preflight: signedIn(), inlineSignIn: null },
         slug: "acme",
         token: "team-install-secret",
         environmentId: "environment-acme",
@@ -723,6 +748,65 @@ describe("install auth helpers", () => {
       );
     },
   );
+
+  it("mints with the inline sign-in after the same person's stored token changes", async () => {
+    const inlineToken = "inline-token-A";
+    const storedToken = "stored-token-B";
+    mocks.resolveHostAuthMock.mockResolvedValueOnce(null).mockResolvedValue({
+      token: storedToken,
+      authnBaseUrl: "https://authn.test",
+      userId: "member-1",
+    });
+
+    const result = await withInlineSignIn(inlineToken, "member-1", () =>
+      beginAttendedTeamInstall(fakeCtx(), "acme"),
+    );
+
+    expect(result).toMatchObject({
+      kind: "enrol",
+      session: {
+        inlineSignIn: { token: inlineToken, userId: "member-1" },
+      },
+    });
+    expect(mocks.mintTeamInstallTokenMock.mock.calls).toEqual([
+      [expect.any(String), inlineToken, "environment-acme"],
+    ]);
+  });
+
+  it("does not mint when another person's stored sign-in read the team list after inline sign-in", async () => {
+    mocks.resolveHostAuthMock.mockResolvedValueOnce(null).mockResolvedValue({
+      token: "other-person-token",
+      authnBaseUrl: "https://authn.test",
+      userId: "member-2",
+    });
+    mocks.validateIdentityMock.mockResolvedValue({
+      kind: "valid",
+      user: signInUser({
+        userId: "member-2",
+        personalEnvironmentId: "environment-personal",
+        teams: [
+          {
+            teamId: TEST_TEAM_ID,
+            environmentId: teamEnvironment.environmentId,
+            slug: "acme",
+          },
+        ],
+      }),
+    });
+
+    const ended = await withInlineSignIn("inline-token-A", "member-1", () =>
+      beginAttendedTeamInstall(fakeCtx(), "acme").then(
+        () => null,
+        (caught: unknown) => caught,
+      ),
+    );
+
+    expect(ended).toMatchObject({
+      code: CLI_ERROR_CODES.FORBIDDEN,
+      message: UNWORDED_MINT_REFUSAL_MESSAGE,
+    });
+    expect(mocks.mintTeamInstallTokenMock).not.toHaveBeenCalled();
+  });
 
   // F6: a refusal of the sign-in sent is asked once more with the stored
   // sign-in as authn takes it; sign-in advice only when authn refuses that one.
@@ -839,7 +923,7 @@ describe("install auth helpers", () => {
       try {
         mocks.deviceAuthMock.mockResolvedValue({
           token: inlineToken,
-          user: { email: "a@b.c", name: "A" },
+          user: { id: "member-1", email: "a@b.c", name: "A" },
         });
         // The preflight finds nothing stored; once the device flow ran, the
         // store holds the inline sign-in.
@@ -989,20 +1073,18 @@ describe("install auth helpers", () => {
       try {
         mocks.deviceAuthMock.mockResolvedValue({
           token: inlineToken,
-          user: { email: "a@b.c", name: "A" },
+          user: { id: "member-1", email: "a@b.c", name: "A" },
         });
         let reads = 0;
         mocks.resolveHostAuthMock.mockImplementation(async () => {
           reads += 1;
-          if (reads === 1) return null;
-          return {
-            token:
-              mocks.mintTeamInstallTokenMock.mock.calls.length >= 1
-                ? "sibling-sign-in"
-                : inlineToken,
-            authnBaseUrl: "https://authn.test",
-            userId: "member-1",
-          };
+          return reads === 1
+            ? null
+            : {
+                token: "sibling-sign-in",
+                authnBaseUrl: "https://authn.test",
+                userId: "member-1",
+              };
         });
         mocks.validateIdentityMock.mockResolvedValue(validUser());
         mocks.mintTeamInstallTokenMock.mockResolvedValue({
@@ -1034,7 +1116,7 @@ describe("install auth helpers", () => {
       const ended = await endedWith(
         completeTeamInstall(
           "acme",
-          { preflight: signedIn(), inlineSignInToken: null },
+          { preflight: signedIn(), inlineSignIn: null },
           vi.fn(),
         ),
       );
@@ -1051,7 +1133,7 @@ describe("install auth helpers", () => {
 
     await expect(beginAttendedTeamInstall(fakeCtx(), "acme")).resolves.toEqual({
       kind: "give",
-      session: { preflight: signedIn(), inlineSignInToken: null },
+      session: { preflight: signedIn(), inlineSignIn: null },
     });
     expect(mocks.mintTeamInstallTokenMock).not.toHaveBeenCalled();
   });
@@ -1061,7 +1143,7 @@ describe("install auth helpers", () => {
 
     await expect(beginAttendedTeamInstall(fakeCtx(), "acme")).resolves.toEqual({
       kind: "give",
-      session: { preflight: signedIn(), inlineSignInToken: null },
+      session: { preflight: signedIn(), inlineSignIn: null },
     });
     expect(mocks.mintTeamInstallTokenMock).not.toHaveBeenCalled();
   });
@@ -1094,7 +1176,7 @@ describe("install auth helpers", () => {
     await expect(
       completeTeamInstall(
         "acme",
-        { preflight: signedIn(), inlineSignInToken: null },
+        { preflight: signedIn(), inlineSignIn: null },
         progress,
       ),
     ).resolves.toEqual(teamBinding);
@@ -1147,7 +1229,7 @@ describe("install auth helpers", () => {
       await expect(
         completeTeamInstall(
           "acme",
-          { preflight: signedIn(), inlineSignInToken: null },
+          { preflight: signedIn(), inlineSignIn: null },
           progress,
         ),
       ).resolves.toEqual(teamBinding);
@@ -1233,7 +1315,7 @@ describe("install auth helpers", () => {
     await expect(
       completeTeamInstall(
         "acme",
-        { preflight: signedIn(), inlineSignInToken: null },
+        { preflight: signedIn(), inlineSignIn: null },
         vi.fn(),
       ),
     ).resolves.toEqual(teamBinding);
@@ -1263,7 +1345,7 @@ describe("install auth helpers", () => {
     await expect(
       completeTeamInstall(
         teamEnvironment.environmentId,
-        { preflight: signedIn(), inlineSignInToken: null },
+        { preflight: signedIn(), inlineSignIn: null },
         vi.fn(),
       ),
     ).resolves.toEqual(teamBinding);
@@ -1317,7 +1399,7 @@ describe("install auth helpers", () => {
 
     await completeTeamInstall(
       "shared-selector",
-      { preflight: signedIn(), inlineSignInToken: null },
+      { preflight: signedIn(), inlineSignIn: null },
       vi.fn(),
     );
 
@@ -1374,7 +1456,7 @@ describe("install auth helpers", () => {
       "team/acme",
       {
         preflight: { state: "signed-in-inline", reason: null },
-        inlineSignInToken: token,
+        inlineSignIn: { token, userId: "member-1" },
       },
       vi.fn(),
     );
@@ -1430,7 +1512,7 @@ describe("install auth helpers", () => {
         "acme",
         {
           preflight: { state: "signed-in-inline", reason: null },
-          inlineSignInToken: token,
+          inlineSignIn: { token, userId: "member-1" },
         },
         vi.fn(),
       ),
@@ -1482,7 +1564,7 @@ describe("install auth helpers", () => {
 
     const operation = completeTeamInstall(
       "acme",
-      { preflight: signedIn(), inlineSignInToken: null },
+      { preflight: signedIn(), inlineSignIn: null },
       vi.fn(),
     );
     await readStarted;
@@ -1531,7 +1613,7 @@ describe("install auth helpers", () => {
     await expect(
       completeTeamInstall(
         "acme",
-        { preflight: signedIn(), inlineSignInToken: null },
+        { preflight: signedIn(), inlineSignIn: null },
         vi.fn(),
       ),
     ).rejects.toMatchObject({
@@ -1582,7 +1664,7 @@ describe("install auth helpers", () => {
       await expect(
         completeTeamInstall(
           "acme",
-          { preflight: signedIn(), inlineSignInToken: null },
+          { preflight: signedIn(), inlineSignIn: null },
           vi.fn(),
         ),
       ).rejects.toMatchObject({
@@ -1620,7 +1702,7 @@ describe("install auth helpers", () => {
       await expect(
         completeTeamInstall(
           "acme",
-          { preflight: signedIn(), inlineSignInToken: null },
+          { preflight: signedIn(), inlineSignIn: null },
           vi.fn(),
         ),
       ).rejects.toMatchObject({
@@ -1645,7 +1727,7 @@ describe("install auth helpers", () => {
     await expect(
       completeTeamInstall(
         "acme",
-        { preflight: signedIn(), inlineSignInToken: null },
+        { preflight: signedIn(), inlineSignIn: null },
         vi.fn(),
       ),
     ).rejects.toMatchObject({
@@ -1673,7 +1755,7 @@ describe("install auth helpers", () => {
     await expect(
       completeTeamInstall(
         "acme",
-        { preflight: signedIn(), inlineSignInToken: null },
+        { preflight: signedIn(), inlineSignIn: null },
         vi.fn(),
       ),
     ).rejects.toMatchObject({
@@ -1701,7 +1783,7 @@ describe("install auth helpers", () => {
     const replacement = "concurrent-login-token";
     const session: TeamInstallAuthSession = {
       preflight: { state: "signed-in-inline", reason: null },
-      inlineSignInToken: token,
+      inlineSignIn: { token, userId: "member-1" },
     };
     await prepareTeamGive(token);
     mocks.readHostOwnershipMock
@@ -1740,7 +1822,7 @@ describe("install auth helpers", () => {
     const ctx = fakeCtx();
     const session: TeamInstallAuthSession = {
       preflight: { state: "signed-in-inline", reason: null },
-      inlineSignInToken: "inline-team-token",
+      inlineSignIn: { token: "inline-team-token", userId: "member-1" },
     };
 
     await warnIfTeamInstallSignInRemains(ctx, session);
@@ -1757,7 +1839,7 @@ describe("install auth helpers", () => {
         "acme",
         {
           preflight: { state: "signed-in-inline", reason: null },
-          inlineSignInToken: token,
+          inlineSignIn: { token, userId: "member-1" },
         },
         vi.fn(),
       ),
@@ -1786,7 +1868,7 @@ describe("install auth helpers", () => {
       "acme",
       {
         preflight: { state: "signed-in", reason: null },
-        inlineSignInToken: null,
+        inlineSignIn: null,
       },
       vi.fn(),
     );
@@ -1813,7 +1895,7 @@ describe("install auth helpers", () => {
         "acme",
         {
           preflight: { state: "signed-in", reason: null },
-          inlineSignInToken: null,
+          inlineSignIn: null,
         },
         vi.fn(),
       ),
@@ -1833,7 +1915,7 @@ describe("install auth helpers", () => {
         "acme",
         {
           preflight: { state: "signed-in", reason: null },
-          inlineSignInToken: null,
+          inlineSignIn: null,
         },
         vi.fn(),
       ),
@@ -1862,7 +1944,7 @@ describe("install auth helpers", () => {
       "acme",
       {
         preflight: { state: "signed-in", reason: null },
-        inlineSignInToken: null,
+        inlineSignIn: null,
       },
       vi.fn(),
     );
@@ -2052,7 +2134,7 @@ describe("install auth helpers", () => {
             "acme",
             {
               preflight: { state: "signed-in", reason: null },
-              inlineSignInToken: null,
+              inlineSignIn: null,
             },
             vi.fn<CommandContext["progress"]>(),
           ),

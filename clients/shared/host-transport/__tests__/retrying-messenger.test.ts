@@ -23,6 +23,11 @@ import {
   type TransportRetryPolicy,
 } from "../retrying-messenger";
 import { jitteredBackoffFor } from "../backoff";
+import {
+  markUpdateRestartRefusedBeforeEntry,
+  mayHaveReachedHost,
+  wasUpdateRestartRefusedBeforeEntry,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 
 const echoV10 = defineRpcContract({
   method: "host.echo",
@@ -66,6 +71,51 @@ function keyEarnedRetryableError(): RetryableTransportError {
     requestId: "req",
     method: "host.echo",
     fatalDetails: null,
+  });
+}
+
+function updateRestartBeforeEntryError(): RetryableTransportError {
+  return markUpdateRestartRefusedBeforeEntry(
+    new RetryableTransportError({
+      replaySafetyFromKey: false,
+      code: "RPC_ERROR",
+      message: "host is restarting for an update",
+      requestId: "req-update-restart",
+      method: "host.echo",
+      fatalDetails: {
+        code: "HOST_RESTARTING",
+        reason: "host is restarting for an update",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "restart-1",
+          expiresAt: null,
+          cause: "update",
+        },
+      },
+    }),
+  );
+}
+
+function restartWithoutUpdateCauseError(): RetryableTransportError {
+  return new RetryableTransportError({
+    replaySafetyFromKey: false,
+    code: "RPC_ERROR",
+    message: "host is restarting",
+    requestId: "req-restart-without-cause",
+    method: "host.echo",
+    fatalDetails: {
+      code: "HOST_RESTARTING",
+      reason: "host is restarting",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+      retryable: true,
+      restartIntent: {
+        tombstoneId: "restart-without-cause",
+        expiresAt: null,
+      },
+    },
   });
 }
 
@@ -203,6 +253,249 @@ describe("createRetryingMessenger", () => {
     expect(result).toEqual({ echoed: "HI" });
     expect(calls()).toBe(2);
     expect(delays).toHaveLength(1);
+  });
+
+  it("stops an opted-in method on its own typed pre-entry update refusal", async () => {
+    const refusal = updateRestartBeforeEntryError();
+    const { messenger, calls } = fakeInner([refusal, retryableError()]);
+    const { policy, delays } = makeRecordingPolicy(2, 100, 1_000, () => 0.5);
+
+    await expect(
+      createDoorAwareRetryingMessenger(
+        messenger,
+        policy,
+        () => false,
+        new Set(["host.echo"]),
+      ).request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: null,
+          authority: authority(),
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      ),
+    ).rejects.toBe(refusal);
+
+    expect(calls()).toBe(1);
+    expect(delays).toEqual([]);
+    expect(wasUpdateRestartRefusedBeforeEntry(refusal)).toBe(true);
+  });
+
+  it("keeps an opted-in method retrying when a restart refusal has no update cause", async () => {
+    const refusal = restartWithoutUpdateCauseError();
+    const { messenger, calls } = fakeInner([refusal]);
+    const { policy, delays } = makeRecordingPolicy(1, 100, 1_000, () => 0.5);
+
+    await expect(
+      createDoorAwareRetryingMessenger(
+        messenger,
+        policy,
+        () => false,
+        new Set(["host.echo"]),
+      ).request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: null,
+          authority: authority(),
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      ),
+    ).resolves.toEqual({ echoed: "HI" });
+
+    expect(calls()).toBe(2);
+    expect(delays).toHaveLength(1);
+    expect(wasUpdateRestartRefusedBeforeEntry(refusal)).toBe(false);
+  });
+
+  it.each([
+    { label: "default messenger", stopMethods: null },
+    { label: "unlisted method", stopMethods: new Set(["host.status"]) },
+  ])(
+    "keeps the $label retrying after the same typed refusal",
+    async ({ stopMethods }) => {
+      const refusal = updateRestartBeforeEntryError();
+      const { messenger, calls } = fakeInner([refusal]);
+      const { policy, delays } = makeRecordingPolicy(1, 100, 1_000, () => 0.5);
+
+      await expect(
+        createDoorAwareRetryingMessenger(
+          messenger,
+          policy,
+          () => false,
+          stopMethods,
+        ).request(
+          "host.echo",
+          { message: "hi" },
+          {
+            idempotencyKey: null,
+            authority: authority(),
+            replayMustBeKeyed: false,
+            requiredHostMethodVersion: null,
+          },
+        ),
+      ).resolves.toEqual({ echoed: "HI" });
+
+      expect(calls()).toBe(2);
+      expect(delays).toHaveLength(1);
+      expect(wasUpdateRestartRefusedBeforeEntry(refusal)).toBe(true);
+    },
+  );
+
+  it("does not carry an intermediate update refusal onto a later frozen ordinary failure", async () => {
+    const intermediate = updateRestartBeforeEntryError();
+    const terminal = Object.freeze(
+      new HostRpcError({
+        code: "RPC_ERROR",
+        message: "ordinary terminal failure",
+        requestId: "req-terminal",
+        method: "host.echo",
+        fatalDetails: null,
+      }),
+    );
+    const { messenger, calls } = fakeInner([intermediate, terminal]);
+    const { policy, delays } = makeRecordingPolicy(1, 100, 1_000, () => 0.5);
+
+    const failure = await createDoorAwareRetryingMessenger(
+      messenger,
+      policy,
+      () => false,
+      null,
+    )
+      .request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: null,
+          authority: authority(),
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      )
+      .then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+
+    expect(failure).toBe(terminal);
+    expect(calls()).toBe(2);
+    expect(delays).toHaveLength(1);
+    expect(wasUpdateRestartRefusedBeforeEntry(failure)).toBe(false);
+    expect(wasUpdateRestartRefusedBeforeEntry(intermediate)).toBe(true);
+  });
+
+  it("keeps an earlier no-dispatch attestation separate from a terminal typed refusal", async () => {
+    const terminal = updateRestartBeforeEntryError();
+    const { messenger, calls } = fakeInner([retryableError(), terminal]);
+    const { policy, delays } = makeRecordingPolicy(1, 100, 1_000, () => 0.5);
+
+    const failure = await createDoorAwareRetryingMessenger(
+      messenger,
+      policy,
+      () => false,
+      new Set(["host.echo"]),
+    )
+      .request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: null,
+          authority: authority(),
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      )
+      .then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+
+    expect(failure).toBe(terminal);
+    expect(calls()).toBe(2);
+    expect(delays).toHaveLength(1);
+    expect(wasUpdateRestartRefusedBeforeEntry(failure)).toBe(true);
+  });
+
+  it("does not stop a keyed replay on a typed refusal after an earlier send", async () => {
+    const terminal = updateRestartBeforeEntryError();
+    const { messenger, calls } = fakeInner([
+      keyEarnedRetryableError(),
+      updateRestartBeforeEntryError(),
+      terminal,
+    ]);
+    const { policy, delays } = makeRecordingPolicy(2, 100, 1_000, () => 0.5);
+
+    const failure = await createDoorAwareRetryingMessenger(
+      messenger,
+      policy,
+      () => false,
+      new Set(["host.echo"]),
+    )
+      .request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: "key-1",
+          authority: authority(),
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      )
+      .then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+
+    expect(failure).toBeInstanceOf(RetryableTransportError);
+    expect(calls()).toBe(3);
+    expect(delays).toHaveLength(2);
+    if (!(failure instanceof RetryableTransportError)) return;
+    expect(failure.replaySafetyFromKey).toBe(true);
+    expect(mayHaveReachedHost(failure)).toBe(true);
+    expect(wasUpdateRestartRefusedBeforeEntry(failure)).toBe(false);
+    expect(failure.fatalDetails).toEqual(terminal.fatalDetails);
+  });
+
+  it("lets a caller abort before applying the opted-in update-refusal stop", async () => {
+    const controller = new AbortController();
+    const refusal = updateRestartBeforeEntryError();
+    const request = vi.fn(() => {
+      controller.abort();
+      return Promise.reject(refusal);
+    });
+    const messenger: IHostMessenger<typeof testRegistry> = {
+      request,
+      requestWithResponseTimeout: request,
+    };
+    const { policy } = makeRecordingPolicy(1, 100, 1_000, () => 0.5);
+
+    const failure = await createDoorAwareRetryingMessenger(
+      messenger,
+      policy,
+      () => false,
+      new Set(["host.echo"]),
+    )
+      .request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: null,
+          authority: { ...authority(), abortSignal: controller.signal },
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      )
+      .then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+
+    expect(failure).toBeInstanceOf(HostRequestAbortedError);
+    expect(request).toHaveBeenCalledOnce();
+    expect(wasUpdateRestartRefusedBeforeEntry(failure)).toBe(false);
   });
 
   it("gives up after the retry budget and rejects with the last error", async () => {
@@ -388,6 +681,7 @@ describe("createRetryingMessenger", () => {
       messenger,
       policy,
       () => door.refuses,
+      null,
     )
       .request(
         "host.echo",

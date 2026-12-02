@@ -131,11 +131,14 @@ describe("writeStopIntent", () => {
     // that answer is platform-dependent. But it must not read as success:
     // on win32 this record is the only thing that stops the supervisor
     // relaunching the host the caller is about to kill.
-    await expect(writeStopIntent("production", "stop")).resolves.toBe(false);
+    await expect(writeStopIntent("production", "stop")).resolves.toBeNull();
   });
 
   it("reports success when the record lands", async () => {
-    await expect(writeStopIntent("production", "stop")).resolves.toBe(true);
+    await expect(writeStopIntent("production", "stop")).resolves.toMatchObject({
+      reason: "stop",
+      requestedByPid: process.pid,
+    });
   });
 });
 
