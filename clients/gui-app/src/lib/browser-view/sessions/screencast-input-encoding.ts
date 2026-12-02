@@ -3,7 +3,6 @@ import type {
   BrowserScreencastCaptureMode,
   BrowserScreencastClientFrame,
 } from "@traycer/protocol/host/browser/contracts";
-import { SCREENCAST_ARM_BUFFER_CLICK_SLOP_PX } from "@/components/epic-canvas/renderers/screencast-arm-buffer";
 import { hasPlatformModKey, normalizeCode } from "@/lib/keybindings/chord";
 import { isTextHistoryShortcut } from "@traycer-clients/shared/keybindings/text-history-shortcut";
 
@@ -212,10 +211,13 @@ export function buildScreencastPointerFrame(
   };
 }
 
+/** How far a press may land from the last one and still continue its clicks. */
+const POINTER_CLICK_SLOP_PX = 4;
+
 /**
  * Multi-click accumulation. A press continues the previous one only while it
- * shares the button and stays inside the arm buffer's click slop, so a drag
- * never reads as a double click.
+ * shares the button and stays inside the click slop, so a drag never reads as
+ * a double click.
  */
 export function nextPointerClickCount(
   previous: PointerClickCount | null,
@@ -226,10 +228,8 @@ export function nextPointerClickCount(
     previous !== null &&
     previous.button === event.button &&
     at - previous.at <= POINTER_CLICK_COUNT_WINDOW_MS &&
-    Math.abs(event.clientX - previous.clientX) <=
-      SCREENCAST_ARM_BUFFER_CLICK_SLOP_PX &&
-    Math.abs(event.clientY - previous.clientY) <=
-      SCREENCAST_ARM_BUFFER_CLICK_SLOP_PX;
+    Math.abs(event.clientX - previous.clientX) <= POINTER_CLICK_SLOP_PX &&
+    Math.abs(event.clientY - previous.clientY) <= POINTER_CLICK_SLOP_PX;
   return {
     button: event.button,
     clientX: event.clientX,

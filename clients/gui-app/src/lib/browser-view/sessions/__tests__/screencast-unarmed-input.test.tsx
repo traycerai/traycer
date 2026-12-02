@@ -1,0 +1,271 @@
+import { fireEvent } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import type { BrowserScreencastClientFrame } from "@traycer/protocol/host/browser/contracts";
+import {
+  FRAME_SIZE,
+  armRequests,
+  fireDragMove,
+  firePointerDown,
+  firePointerPress,
+  firePointerUp,
+  mountController,
+  pointerFrames,
+  type MountedController,
+} from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
+
+/**
+ * Any input from a viewer takes control of the tab (the host's
+ * `takesControl`), so every kind of it has to reach the host from a tile that
+ * holds no arm: it asks for control and is held until the grant.
+ */
+
+const POINT = { clientX: 200, clientY: 300 } as const;
+
+/** A received JPEG frame showing the page unscrolled at the frame's size. */
+const FRAME_METADATA = {
+  offsetTop: 0,
+  pageScaleFactor: 1,
+  deviceWidth: FRAME_SIZE.width,
+  deviceHeight: FRAME_SIZE.height,
+  scrollOffsetX: 0,
+  scrollOffsetY: 0,
+  timestamp: 8,
+} as const;
+
+function inputKinds(sent: readonly BrowserScreencastClientFrame[]): string[] {
+  return sent.flatMap((frame) => {
+    if (frame.kind === "pointer" || frame.kind === "keyboard") {
+      return [`${frame.kind}:${frame.type}`];
+    }
+    return frame.kind === "insertText" ? ["insertText"] : [];
+  });
+}
+
+/** An unarmed tile showing painted JPEG frame 7. */
+function unarmedTile(): MountedController {
+  const mounted = mountController(undefined);
+  mounted.controller.setVisible(true);
+  const run = mounted.controller.noteFrameArrived(7, FRAME_METADATA);
+  mounted.controller.notePresentedFrame({ sequence: 7, run });
+  return mounted;
+}
+
+function wheel(mounted: MountedController, deltaY: number): void {
+  mounted.controller.handleWheel(
+    new WheelEvent("wheel", { ...POINT, deltaY }),
+    mounted.overlay,
+  );
+}
+
+/** A repaint in place: a newer frame of the same run is painted. */
+function repaintInPlace(mounted: MountedController): void {
+  const run = mounted.controller.noteFrameArrived(8, FRAME_METADATA);
+  mounted.controller.notePresentedFrame({ sequence: 8, run });
+}
+
+function dragMove(overlay: HTMLElement, clientX: number): void {
+  fireDragMove(overlay, { ...POINT, clientX });
+}
+
+function paste(mounted: MountedController, text: string): void {
+  fireEvent.paste(mounted.imeInput, { clipboardData: { getData: () => text } });
+}
+
+/** One of every kind of input a tile holds for the grant. */
+function holdEveryKind(mounted: MountedController): void {
+  wheel(mounted, 40);
+  fireEvent.keyDown(mounted.imeInput, { key: "Enter", code: "Enter" });
+  paste(mounted, "pasted");
+  firePointerDown(mounted.overlay, POINT);
+  dragMove(mounted.overlay, 260);
+  firePointerUp(mounted.overlay, { ...POINT, clientX: 260 });
+}
+
+describe("input from a tile without control", () => {
+  it("arms on a mouse wheel and scrolls the page by it once granted", () => {
+    const mounted = unarmedTile();
+
+    wheel(mounted, 40);
+    wheel(mounted, 20);
+
+    expect(armRequests(mounted.sent)).toEqual([{ kind: "arm", armEpoch: 1 }]);
+    expect(pointerFrames(mounted.sent)).toEqual([]);
+
+    mounted.controller.noteArmed(1);
+
+    expect(mounted.engaged).toEqual([1]);
+    expect(
+      pointerFrames(mounted.sent).map((frame) => [frame.type, frame.deltaY]),
+    ).toEqual([["wheel", 60]]);
+  });
+
+  it("engages control on a pre-armed tile's wheel, as a press does", () => {
+    const mounted = unarmedTile();
+    fireEvent.pointerEnter(mounted.overlay);
+    mounted.controller.noteArmed(1);
+    expect(mounted.engaged).toEqual([]);
+
+    wheel(mounted, 40);
+
+    expect(mounted.engaged).toEqual([1]);
+  });
+
+  it("arms on a wheel after the host denied its hover pre-arm", () => {
+    const mounted = unarmedTile();
+    fireEvent.pointerEnter(mounted.overlay);
+    mounted.controller.notePreArmDenied();
+    mounted.controller.clearLocalArm(false);
+
+    wheel(mounted, 40);
+    mounted.controller.noteArmed(2);
+
+    expect(armRequests(mounted.sent)).toEqual([
+      { kind: "preArm", armEpoch: 1 },
+      { kind: "arm", armEpoch: 2 },
+    ]);
+    expect(inputKinds(mounted.sent)).toEqual(["pointer:wheel"]);
+  });
+
+  it("drops what it held when the arm is refused", () => {
+    const mounted = unarmedTile();
+    holdEveryKind(mounted);
+
+    // The host revoked the claim: nothing held may reach the page.
+    mounted.controller.clearLocalArm(false);
+    firePointerPress(mounted.overlay, POINT);
+    mounted.controller.noteArmed(2);
+
+    expect(inputKinds(mounted.sent)).toEqual(["pointer:down", "pointer:up"]);
+  });
+
+  it("holds nothing it was given across a navigation", () => {
+    const mounted = unarmedTile();
+    mounted.controller.noteNavState("https://example.com/a", false);
+    holdEveryKind(mounted);
+
+    mounted.controller.noteNavState("https://example.com/b", true);
+    mounted.controller.noteArmed(1);
+
+    expect(inputKinds(mounted.sent)).toEqual([]);
+  });
+
+  it("arms on a paste and sends it, stamped when it was pasted, once granted", () => {
+    const mounted = unarmedTile();
+
+    paste(mounted, "pasted");
+    repaintInPlace(mounted);
+    mounted.controller.noteArmed(1);
+
+    expect(armRequests(mounted.sent)).toEqual([{ kind: "arm", armEpoch: 1 }]);
+    expect(
+      mounted.sent.filter((frame) => frame.kind === "insertText"),
+    ).toMatchObject([{ text: "pasted", castSequence: 7 }]);
+  });
+
+  it("holds a key that types nothing, with its release, stamped when it was typed", () => {
+    const mounted = unarmedTile();
+
+    fireEvent.keyDown(mounted.imeInput, { key: "Enter", code: "Enter" });
+    fireEvent.keyUp(mounted.imeInput, { key: "Enter", code: "Enter" });
+    repaintInPlace(mounted);
+    mounted.controller.noteArmed(1);
+
+    expect(armRequests(mounted.sent)).toEqual([{ kind: "arm", armEpoch: 1 }]);
+    const keys = mounted.sent.filter((frame) => frame.kind === "keyboard");
+    expect(keys).toMatchObject([
+      { type: "rawKeyDown", key: "Enter", castSequence: 7 },
+      { type: "keyUp", key: "Enter" },
+    ]);
+  });
+
+  it("releases a held key live when it comes up after the grant", () => {
+    const mounted = unarmedTile();
+
+    fireEvent.keyDown(mounted.imeInput, { key: "Escape", code: "Escape" });
+    mounted.controller.noteArmed(1);
+    fireEvent.keyUp(mounted.imeInput, { key: "Escape", code: "Escape" });
+
+    expect(inputKinds(mounted.sent)).toEqual([
+      "keyboard:rawKeyDown",
+      "keyboard:keyUp",
+    ]);
+  });
+
+  it.each([
+    ["on the frame it was made on", false],
+    ["after a newer frame was painted in place mid-drag", true],
+  ])(
+    "sends a drag that ended before the grant whole, every frame naming the press's frame, %s",
+    (_when, repainted) => {
+      const mounted = unarmedTile();
+
+      firePointerDown(mounted.overlay, POINT);
+      if (repainted) repaintInPlace(mounted);
+      dragMove(mounted.overlay, 260);
+      dragMove(mounted.overlay, 320);
+      firePointerUp(mounted.overlay, { ...POINT, clientX: 320 });
+      mounted.controller.noteArmed(1);
+
+      const frames = pointerFrames(mounted.sent);
+      expect(frames.map((frame) => frame.type)).toEqual([
+        "down",
+        "move",
+        "move",
+        "up",
+      ]);
+      // The host lands it on the picture the person saw, or refuses it all.
+      expect(frames.map((frame) => frame.castSequence)).toEqual([7, 7, 7, 7]);
+      expect(frames.map((frame) => frame.normalizedX)).toEqual([
+        200 / FRAME_SIZE.width,
+        260 / FRAME_SIZE.width,
+        320 / FRAME_SIZE.width,
+        320 / FRAME_SIZE.width,
+      ]);
+    },
+  );
+
+  it("sends a drag on the video plane naming the press's viewport epoch", () => {
+    const mounted = mountController(undefined);
+    mounted.setVideoPainting(true);
+    mounted.controller.setCaptureMode("video");
+    mounted.controller.noteViewportEpoch(4);
+
+    firePointerDown(mounted.overlay, POINT);
+    dragMove(mounted.overlay, 260);
+    firePointerUp(mounted.overlay, { ...POINT, clientX: 260 });
+    mounted.controller.noteArmed(1);
+
+    const frames = pointerFrames(mounted.sent);
+    expect(frames.map((frame) => frame.type)).toEqual(["down", "move", "up"]);
+    for (const frame of frames) {
+      expect(frame.viewportEpoch).toBe(4);
+      expect(frame.castSequence).toBeNull();
+    }
+  });
+
+  it("sends a press still held at the grant on the frame it was aimed at, and the drag goes on live", () => {
+    const mounted = unarmedTile();
+
+    firePointerDown(mounted.overlay, POINT);
+    dragMove(mounted.overlay, 260);
+    repaintInPlace(mounted);
+    mounted.controller.noteArmed(1);
+
+    expect(
+      pointerFrames(mounted.sent).map((frame) => [
+        frame.type,
+        frame.castSequence,
+      ]),
+    ).toEqual([
+      ["down", 7],
+      ["move", 7],
+    ]);
+
+    firePointerUp(mounted.overlay, { ...POINT, clientX: 300 });
+
+    expect(pointerFrames(mounted.sent).at(-1)).toMatchObject({
+      type: "up",
+      castSequence: 8,
+    });
+  });
+});

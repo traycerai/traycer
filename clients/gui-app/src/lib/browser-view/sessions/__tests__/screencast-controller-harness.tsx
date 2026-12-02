@@ -253,6 +253,28 @@ export function firePointerMove(
   });
 }
 
+/** A move of the primary button held down: a drag. */
+export function fireDragMove(overlay: HTMLElement, point: PointerPoint): void {
+  fireEvent.pointerMove(overlay, {
+    pointerId: SYNTHETIC_POINTER_ID,
+    clientX: point.clientX,
+    clientY: point.clientY,
+    button: 0,
+    buttons: 1,
+  });
+}
+
+/** The claims the controller asked the host for, in order. */
+export function armRequests(
+  sent: readonly BrowserScreencastClientFrame[],
+): ReadonlyArray<{ readonly kind: string; readonly armEpoch: number }> {
+  return sent.flatMap((frame) =>
+    frame.kind === "arm" || frame.kind === "preArm"
+      ? [{ kind: frame.kind, armEpoch: frame.armEpoch }]
+      : [],
+  );
+}
+
 /** A full click gesture - press then release at the same point. */
 export function firePointerPress(
   overlay: HTMLElement,

@@ -1138,9 +1138,13 @@ export function useScreencastSession(
     };
   }, [controller]);
 
+  // Listened to armed or not: a wheel over the tile scrolls the tab, and from
+  // a tile without control it asks for control first (`handleWheel`). Still
+  // re-attached on every arm change, in case the overlay mounted after the
+  // effect last ran.
   useEffect(() => {
     const button = overlayButtonRef.current;
-    if (button === null || armedEpoch === null) return;
+    if (button === null) return;
     const onWheel = (event: WheelEvent): void => {
       controller.handleWheel(event, button);
     };

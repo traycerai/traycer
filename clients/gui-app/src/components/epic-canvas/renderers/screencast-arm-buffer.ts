@@ -1,4 +1,11 @@
-export const SCREENCAST_ARM_BUFFER_CLICK_SLOP_PX = 4;
+/**
+ * The most moves one held gesture keeps. A gesture made before the grant is
+ * replayed at once, so its moves reach the host in one burst; past this,
+ * each move replaces the last one held, and the gesture still passes where
+ * the person's did at its end. Well inside the host's move budget (300 a
+ * second, `BROWSER_CONTROL_MAX_MOVE_FRAMES_PER_WINDOW`).
+ */
+export const SCREENCAST_ARM_BUFFER_MAX_MOVES = 120;
 
 export interface ScreencastArmGestureDown<T, S> {
   readonly payload: T;
@@ -8,27 +15,33 @@ export interface ScreencastArmGestureDown<T, S> {
    * lands.
    */
   readonly surface: S;
-  readonly clientX: number;
-  readonly clientY: number;
   readonly isPrimary: boolean;
 }
 
 export interface ScreencastArmGestureUp<T> {
   readonly payload: T;
   readonly isPrimary: boolean;
-  readonly clientX: number;
-  readonly clientY: number;
 }
 
+/**
+ * One mouse gesture made before the grant, whole: a click, or a drag with the
+ * moves between its press and release.
+ */
 export interface ScreencastArmGesture<T> {
   readonly down: T;
-  readonly up: T;
+  readonly moves: readonly T[];
+  /**
+   * `null` while the press is still held: the caller sends it as a live press,
+   * and the rest of the gesture follows it live.
+   */
+  readonly up: T | null;
 }
 
 export interface ScreencastArmBuffer<T, S> {
   readonly storeDown: (down: ScreencastArmGestureDown<T, S>) => void;
   readonly storeMatchingUp: (up: ScreencastArmGestureUp<T>) => void;
-  readonly noteMove: (clientX: number, clientY: number) => void;
+  /** A move of the held press, in order; nothing once it is released. */
+  readonly noteMove: (move: T) => void;
   readonly takeIfCurrent: (
     isAimed: (surface: S) => boolean,
   ) => ScreencastArmGesture<T> | null;
@@ -38,6 +51,7 @@ export interface ScreencastArmBuffer<T, S> {
 
 interface PendingArmGesture<T, S> {
   readonly down: ScreencastArmGestureDown<T, S>;
+  readonly moves: T[];
   up: T | null;
   readonly timeoutId: number;
 }
@@ -70,63 +84,40 @@ export function createScreencastArmBuffer<T, S>(
       if (pending !== null || !down.isPrimary) return;
       pending = {
         down,
+        moves: [],
         up: null,
         timeoutId: window.setTimeout(drop, readTimeoutMs()),
       };
     },
     storeMatchingUp: (up) => {
       if (pending === null) return;
-      if (
-        !up.isPrimary ||
-        !isWithinClickSlop(
-          pending.down.clientX,
-          pending.down.clientY,
-          up.clientX,
-          up.clientY,
-        )
-      ) {
+      if (!up.isPrimary) {
         drop();
         return;
       }
       pending.up = up.payload;
     },
-    noteMove: (clientX, clientY) => {
-      if (pending === null) return;
-      if (
-        isWithinClickSlop(
-          pending.down.clientX,
-          pending.down.clientY,
-          clientX,
-          clientY,
-        )
-      ) {
-        return;
-      }
-      drop();
+    noteMove: (move) => {
+      if (pending === null || pending.up !== null) return;
+      const { moves } = pending;
+      if (moves.length < SCREENCAST_ARM_BUFFER_MAX_MOVES) moves.push(move);
+      else moves[moves.length - 1] = move;
     },
     takeIfCurrent: (isAimed) => {
       if (pending === null) return null;
       const gesture = pending;
-      if (gesture.up === null || !isAimed(gesture.down.surface)) {
+      if (!isAimed(gesture.down.surface)) {
         drop();
         return null;
       }
       clearPending();
-      return { down: gesture.down.payload, up: gesture.up };
+      return {
+        down: gesture.down.payload,
+        moves: gesture.moves,
+        up: gesture.up,
+      };
     },
     drop,
     hasPending: () => pending !== null,
   };
-}
-
-function isWithinClickSlop(
-  originX: number,
-  originY: number,
-  x: number,
-  y: number,
-): boolean {
-  return (
-    Math.abs(x - originX) <= SCREENCAST_ARM_BUFFER_CLICK_SLOP_PX &&
-    Math.abs(y - originY) <= SCREENCAST_ARM_BUFFER_CLICK_SLOP_PX
-  );
 }
