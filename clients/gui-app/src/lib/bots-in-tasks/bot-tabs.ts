@@ -13,12 +13,11 @@ import {
 import { taskChatTileRef } from "./open-task-pane";
 
 /**
- * Bot chats to open when a task has no saved layout, each as
- * {@link taskChatTileRef} opens it.
- *
- * Most recently updated first, so the caller can make that tab active and
- * leftmost. Archived chats, every other role and a bot whose role rests on a
- * parent the task has not shown yet stay out.
+ * The bot chat to open when a task has no saved layout, as
+ * {@link taskChatTileRef} opens it: the one most recently updated, or none.
+ * The task's other bots stay in the panel's Bots list. Archived chats, every
+ * other role and a bot whose role rests on a parent the task has not shown
+ * yet stay out.
  */
 export function landingBotTiles(args: {
   readonly taskId: string;
@@ -37,22 +36,21 @@ export function landingBotTiles(args: {
     if (!Object.hasOwn(args.chats.byId, id)) continue;
     records.push(classifiableChat(args.chats.byId[id]));
   }
-  const tiles: EpicCanvasTileRef[] = [];
-  for (const bot of settledBotsForPane(records, census)) {
-    if (!Object.hasOwn(args.chats.byId, bot.id)) continue;
-    const chat = args.chats.byId[bot.id];
-    tiles.push(
-      taskChatTileRef({
-        taskId: args.taskId,
-        chatId: bot.id,
-        name: displayTitle(chat.title, "bot"),
-        ownerHostId: chat.hostId,
-        ownerUserId: chat.userId,
-        sessionHostId: args.sessionHostId,
-      }),
-    );
-  }
-  return tiles;
+  const newest = settledBotsForPane(records, census).find((bot) =>
+    Object.hasOwn(args.chats.byId, bot.id),
+  );
+  if (newest === undefined) return [];
+  const chat = args.chats.byId[newest.id];
+  return [
+    taskChatTileRef({
+      taskId: args.taskId,
+      chatId: newest.id,
+      name: displayTitle(chat.title, "bot"),
+      ownerHostId: chat.hostId,
+      ownerUserId: chat.userId,
+      sessionHostId: args.sessionHostId,
+    }),
+  ];
 }
 
 /**

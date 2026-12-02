@@ -1786,6 +1786,34 @@ describe("useEpicRouteSynchronization", () => {
     });
   });
 
+  it("opens only the most recently updated bot of a task with no saved layout", async () => {
+    await withRealCanvas("Several bots", async ({ store, tabId, mount }) => {
+      testState.records = [];
+      act(() => {
+        store.getState().ensureEmptyPaneInTab(tabId);
+      });
+      const seededPaneId = activePaneIdOf(store, tabId);
+      const hook = mount(routeIntent(tabId, seededPaneId, undefined));
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      holdTaskChats([
+        { ...settledBotChat("bot-old"), updatedAt: 1 },
+        { ...settledBotChat("bot-new"), updatedAt: 3 },
+        { ...settledBotChat("bot-mid"), updatedAt: 2 },
+      ]);
+      testState.records = [
+        landingRecord("bot-old", "chat"),
+        landingRecord("bot-new", "chat"),
+        landingRecord("bot-mid", "chat"),
+      ];
+      hook.rerender(routeIntent(tabId, seededPaneId, undefined));
+
+      expect(botsPaneChatIds(store, tabId)).toEqual(["bot-new"]);
+    });
+  });
+
   // The seeded pane is restored from storage, so a task reloaded before its
   // records answered must still land its bots there.
   it("seeds the bots pane when the app reloads between the seeded opener pane and the task's records", async () => {
