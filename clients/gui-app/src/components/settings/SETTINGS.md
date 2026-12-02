@@ -1318,19 +1318,21 @@ Variables and on a provider's Env tab, on every host a sandbox included,
 whether or not a secret declares the same name. A value
 already saved that looks like a key (`classifyCredential`) shows as dots with
 Remove, never in a field, on every Variables and Env list (Personal, a team, a
-Local row). On the host a variable or
+Local row). On the host a
 provider-variable notice came from, "Keep dev-box's value on dev-box" writes
 the value that host has now as its own (`config.env.localOverride.set`, the
-value read as the page reads it: `config.env.list` or `providers.list`) and
+value read as the page reads it: `providers.list`) and
 then undoes the change everywhere; an undo that is refused leaves the kept
-value, equal to the current one, and the row says why. A Variables or
+value, equal to the current one, and the row says why. A
 provider-variable row this host keeps its own value for shows the shared
 value with "dev-box uses: error · Use everywhere" beneath (dots for a value
 that looks like a key), and its Set and Remove change
 the shared value only. Use everywhere saves the host's value as the shared one
 and then clears the host's own (`config.env.localOverride.clear`); the host's
 own value is otherwise changed under Access and setup ▸ This host's own
-values. A team's host shows no
+values. A variable has no own value on a computer in an environment: every
+computer uses the environment's, so a variable notice offers no Keep and a
+Variables row shows only Pending. A team's host shows no
 notices: its Personal pages are read-only (`inert`) under the team line,
 like a host whose version predates these settings.
 
@@ -1481,7 +1483,18 @@ non-persisted `settings-host-scope-store`. `useHostScope()` filters the global
 host options through `useHostsRunningConfiguration` membership (or the one
 Local host), defaulting to the first member only when no selection exists.
 An explicit selection that leaves membership stays vanished, with its picked
-name and a Forget control; loading or failed membership selects nothing.
+name and a Forget control; loading or failed membership selects nothing. On a
+team it is never vanished and never replaced by another member while
+unconfirmed: the page holds ("connecting", or the lists-failed notice with
+Retry when the team's list cannot be read) until the team's list, asked again,
+answers. Only the content of a successful answer given after the page asked
+decides: one without it drops the selection, live or restored after a reload,
+and the page shows the team's first member, or none; one with it shows it
+again. A cached answer, a read in flight from before, a failure and a refusal
+of the person's access leave the selection as it is (`EnvironmentPickUpkeep`,
+`leavesWithConfiguration`). A
+selection the account's host lists no longer name is dropped on every
+configuration.
 Named entry points share `carryViewedHostIntoSettingsScope`: hold the target
 pending, resolve its Local row or confirm Personal/team membership, then set
 the environment pick and its host selection. This never activates a host.
@@ -6819,8 +6832,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
        computer form otherwise, on both personal and team computers, with a switch over
        `providers.setProfileEnabled` (`profileId: "ambient"`). No rename: no
        wire method renames a profile.
-    5. **This host's own values** (`environment.localOverrides`): each value
-       kept on this host only, with Edit (`config.env.localOverride.set`, with
+    5. **This host's own values** (`environment.localOverrides`): each
+       provider variable kept on this host only, with Edit (`config.env.localOverride.set`, with
        the executable-write grant) and Clear, under "Agents started after a
        change use the new value; restart the host for the host itself to
        pick it up."

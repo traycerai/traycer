@@ -37,6 +37,11 @@ export interface HostsRunningConfiguration {
    */
   readonly state: "loading" | "ready" | "failed";
   /**
+   * The list's newest read failed and no read is under way, also while
+   * `state` stays `ready` on an earlier answer.
+   */
+  readonly readFailed: boolean;
+  /**
    * This window's own computer has an unresolved status (not yet in `hosts`
    * either way), independent of `state`: the cloud's host list can answer
    * (`state` goes `ready`) while this computer's own `environment.status`

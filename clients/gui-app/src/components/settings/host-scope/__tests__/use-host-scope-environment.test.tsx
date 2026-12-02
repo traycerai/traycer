@@ -54,6 +54,7 @@ vi.mock(
       collisions: [],
       retry: () => undefined,
       thisComputerUnread: false,
+      readFailed: false,
     }),
   }),
 );

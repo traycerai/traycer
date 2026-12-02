@@ -39,7 +39,9 @@ import {
 import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
 import { useSettingsHostEntry } from "@/components/settings/host-scope/use-settings-host-entry";
 import {
+  configurationOf,
   environmentPickValue,
+  leavesWithConfiguration,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import {
@@ -213,20 +215,31 @@ export function useHostScope(): SettingsHostScope {
     );
     return options.hosts.filter((host) => memberIds.has(host.hostId));
   }, [ready, pick, membership.hosts, options.hosts]);
+  const held = heldForConfirmation({
+    selection,
+    pick,
+    membershipReady: ready,
+    memberIds: membership.hosts.map((host) => host.hostId),
+    options,
+  });
   const retryLists = (): void => {
     options.retryLists();
     membership.retry();
     entry.retry();
   };
-  const mainOptions = settingsMainOptions({
-    options,
-    members,
-    pendingHostId,
-    ready,
-    membershipState,
-    entryFailed: entry.failed,
-    retryLists,
-  });
+  const mainOptions = heldOptions(
+    settingsMainOptions({
+      options,
+      members,
+      pendingHostId,
+      ready,
+      membershipState,
+      entryFailed: entry.failed,
+      retryLists,
+    }),
+    held,
+    membership.readFailed,
+  );
   const waited = findHostOption(
     options.hosts,
     settingsWaitedHostId({
@@ -317,6 +330,55 @@ export function useHostScope(): SettingsHostScope {
 }
 
 const NO_HOSTS: readonly HostScopeOption[] = [];
+
+/**
+ * Whether the chosen computer waits to be confirmed gone: on a configuration
+ * it leaves with (a team), its list or the account's lists no longer name it.
+ * Until `EnvironmentPickUpkeep` drops the choice on a fresh answer, or a fresh
+ * answer names it again, the page holds rather than show another computer in
+ * its place or say "<name> is no longer here."
+ */
+function heldForConfirmation(input: {
+  readonly selection: SettingsHostSelection | null;
+  readonly pick: EnvironmentPick;
+  readonly membershipReady: boolean;
+  readonly memberIds: readonly string[];
+  readonly options: HostOptions;
+}): boolean {
+  const { selection, options } = input;
+  const configuration = configurationOf(input.pick);
+  if (
+    selection === null ||
+    configuration === null ||
+    !leavesWithConfiguration(configuration) ||
+    !input.membershipReady
+  )
+    return false;
+  const leftAccount =
+    options.listsResolved &&
+    !options.listsFailed &&
+    findHostOption(options.hosts, selection.hostId) === null;
+  return !input.memberIds.includes(selection.hostId) || leftAccount;
+}
+
+/**
+ * Main's lists while the choice is held: no computer to show, waiting on the
+ * list's answer, or the list's failure with its Retry once a read fails.
+ */
+function heldOptions(
+  main: HostOptions,
+  held: boolean,
+  readFailed: boolean,
+): HostOptions {
+  if (!held) return main;
+  return {
+    ...main,
+    hosts: NO_HOSTS,
+    listsResolved: false,
+    listsFailed: main.listsFailed || readFailed,
+    isLoading: !readFailed,
+  };
+}
 
 /** Main's lists: the members, and a wait while a named entry is pending. */
 function settingsMainOptions(input: {

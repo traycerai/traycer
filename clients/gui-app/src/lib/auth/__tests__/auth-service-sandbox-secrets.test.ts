@@ -318,7 +318,7 @@ describe("AuthService cloud calls", () => {
       });
 
       const result = await service.changeProviderKeyRecord(
-        "env-synthetic",
+        { environmentId: "env-synthetic", expectedHost: null },
         "cursor",
         { action: "set", apiKey: "synthetic-provider-key" },
         null,
@@ -364,7 +364,7 @@ describe("AuthService cloud calls", () => {
         return Promise.reject(new TypeError("offline"));
       });
       const result = await service.changeProviderKeyRecord(
-        "env-synthetic",
+        { environmentId: "env-synthetic", expectedHost: null },
         "cursor",
         { action: "clear" },
         null,
@@ -572,7 +572,7 @@ describe("AuthService cloud calls", () => {
       ).resolves.toEqual({ kind: "unauthorized" });
       await expect(
         service.signOutProfileRecord(
-          environmentId,
+          { environmentId, expectedHost: null },
           providerId,
           profileId,
           callerSignal,
@@ -583,7 +583,7 @@ describe("AuthService cloud calls", () => {
       });
       await expect(
         service.removeProfileRecord(
-          environmentId,
+          { environmentId, expectedHost: null },
           providerId,
           profileId,
           callerSignal,
@@ -594,7 +594,7 @@ describe("AuthService cloud calls", () => {
       });
       await expect(
         service.nameProfileRecord(
-          environmentId,
+          { environmentId, expectedHost: null },
           providerId,
           { profileId, name: "Renamed profile" },
           callerSignal,
@@ -692,7 +692,7 @@ describe("AuthService cloud calls", () => {
       });
       await expect(
         service.signOutProfileRecord(
-          environmentId,
+          { environmentId, expectedHost: null },
           providerId,
           profileId,
           callerSignal,
@@ -705,7 +705,7 @@ describe("AuthService cloud calls", () => {
       });
       await expect(
         service.removeProfileRecord(
-          environmentId,
+          { environmentId, expectedHost: null },
           providerId,
           profileId,
           callerSignal,
@@ -718,7 +718,7 @@ describe("AuthService cloud calls", () => {
       });
       await expect(
         service.nameProfileRecord(
-          environmentId,
+          { environmentId, expectedHost: null },
           providerId,
           { profileId, name: "Renamed profile" },
           callerSignal,

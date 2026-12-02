@@ -73,6 +73,7 @@ import {
   vi,
   type Mock,
 } from "vitest";
+import type { EnvironmentWriteTarget } from "@traycer-clients/shared/environment/expected-host";
 import {
   ABANDONED_SAVE_MESSAGE,
   abandonedSaveError,
@@ -212,7 +213,7 @@ type SetEnabledVariables = RequestOfMethod<
 >;
 type SetEnabledMutate = (variables: SetEnabledVariables) => void;
 type SetProfileRecordEnabled = (
-  environmentId: string,
+  target: EnvironmentWriteTarget,
   harnessId: string,
   request: { readonly profileId: string; readonly enabled: boolean },
   callerSignal: AbortSignal | null,
@@ -2269,7 +2270,7 @@ describe("<ProvidersSettingsPanel />", () => {
     );
     await waitFor(() => expect(fixture.listCalls()).toBe(2));
     expect(providerMocks.setProfileRecordEnabled).toHaveBeenCalledWith(
-      "record-environment",
+      expect.objectContaining({ environmentId: "record-environment" }),
       "claude",
       { profileId: "record-profile", enabled: false },
       expect.any(AbortSignal),
@@ -2320,7 +2321,7 @@ describe("<ProvidersSettingsPanel />", () => {
 
     await waitFor(() =>
       expect(providerMocks.setProfileRecordEnabled).toHaveBeenCalledWith(
-        "record-environment",
+        expect.objectContaining({ environmentId: "record-environment" }),
         "claude",
         { profileId: "record-profile", enabled: false },
         expect.any(AbortSignal),

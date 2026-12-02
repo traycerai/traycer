@@ -1,4 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostRpcRegistry } from "@/lib/host";
 import type { EnvironmentInvitation } from "@traycer/protocol/host/environment/contracts";
 import { ChevronDown } from "lucide-react";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
@@ -16,7 +19,10 @@ import {
   type HostNameCollision,
   type HostsRunningConfiguration,
 } from "@/components/settings/environment/hosts-running-configuration-model";
-import { useHostsRunningPersonal } from "@/components/settings/environment/use-hosts-running-configuration";
+import {
+  useHostsRunningConfigurationRead,
+  useHostsRunningPersonal,
+} from "@/components/settings/environment/use-hosts-running-configuration";
 import { EnvironmentPickerRow } from "@/components/settings/environment/environment-picker-row";
 import {
   useInvitedTeamName,
@@ -50,12 +56,18 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
+  configurationOf,
   environmentPickValue,
+  leavesWithConfiguration,
   PERSONAL_PICK,
+  type ConfigurationPick,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import {
+  useEnvironmentPick,
+  useSettingsEnvironmentPickStore,
+} from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
@@ -156,8 +168,10 @@ function awayPickerRows(input: {
  * computer the account's host lists, both read, no longer name is Personal on
  * the same page, and a computer chosen inside a configuration that they no
  * longer name is dropped, so the configuration opens with none chosen. This
- * holds for a pick or a computer restored after a reload too. An offline
- * computer, or a list that failed, keeps both.
+ * holds for a pick or a computer restored after a reload too. On a team, a
+ * computer chosen inside it is dropped too once the team's own list answers
+ * without it, so the page shows the team (`leavesWithConfiguration`). An
+ * offline computer, or a list that failed, keeps both.
  */
 export function EnvironmentPickUpkeep(): ReactNode {
   useEnvironmentPickerModel(useHostScopeFor(WINDOW_HOST_SELECTION));
@@ -173,6 +187,9 @@ export function EnvironmentPickUpkeep(): ReactNode {
   const { hosts, listsResolved, listsFailed } = useHostOptions();
   const chosen = useSettingsHostScopeStore((state) => state.hostByEnvironment);
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const pick = useEnvironmentPick();
+  const pickEnvironment = environmentPickValue(pick);
+  const pickHostId = chosen[pickEnvironment]?.hostId ?? null;
   useEffect(() => {
     if (!listsResolved || listsFailed) return;
     const listed = new Set(hosts.map((host) => host.hostId));
@@ -195,6 +212,87 @@ export function EnvironmentPickUpkeep(): ReactNode {
       return { hostByEnvironment };
     });
   }, [hosts, listsResolved, listsFailed, chosen, userId]);
+  const configuration = configurationOf(pick);
+  return configuration !== null &&
+    leavesWithConfiguration(configuration) &&
+    pickHostId !== null ? (
+    <LeftConfigurationUpkeep
+      key={JSON.stringify([pickEnvironment, pickHostId])}
+      configuration={configuration}
+      environment={pickEnvironment}
+      hostId={pickHostId}
+    />
+  ) : null;
+}
+
+type EnvironmentHostList = ResponseOfMethod<
+  HostRpcRegistry,
+  "environment.host.list"
+>;
+
+/**
+ * Drops the computer chosen inside `configuration` (`hostId`, kept under
+ * `environment`) on one input only: the content of a successful answer of the
+ * configuration's own list, given after this asked, that does not list it.
+ * Mounted only while such a computer is chosen, so nothing is read otherwise.
+ *
+ * The answer is recognised as `useGoneConfiguration` recognises one: a
+ * read's success (never a write into the cache) of the one query entry the
+ * page reads, after a sample taken with
+ * the read under way cancelled, so a reply carrying a list from before the
+ * computer rejoined cannot count, and no timestamp, which an ask and a cached
+ * answer can share within a millisecond. It is judged from that success's own
+ * list, never from what the page derives: a failure, a refusal that withholds
+ * the list, or a cached answer leaves the choice as it is.
+ */
+function LeftConfigurationUpkeep(props: {
+  readonly configuration: ConfigurationPick;
+  readonly environment: string;
+  readonly hostId: string;
+}): ReactNode {
+  const { environment, hostId } = props;
+  const read = useHostsRunningConfigurationRead(props.configuration, true);
+  const { retry } = read.membership;
+  const entryHash = read.listEntryHash;
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    if (entryHash === null) return;
+    const cache = queryClient.getQueryCache();
+    // Cancelled and sampled in one step: nothing is in flight at the sample,
+    // so a later success can only come from the read asked below.
+    void cache.get(entryHash)?.cancel({ revert: true });
+    const asked = cache.get(entryHash)?.state.dataUpdateCount ?? 0;
+    const watching = cache.subscribe((event) => {
+      if (
+        event.query.queryHash !== entryHash ||
+        event.type !== "updated" ||
+        event.action.type !== "success" ||
+        // A write into the cache (`setQueryData`) is no answer of the list.
+        event.action.manual === true ||
+        event.query.state.dataUpdateCount <= asked
+      )
+        return;
+      const answer = cache.get<EnvironmentHostList>(entryHash)?.state.data;
+      if (
+        answer === undefined ||
+        answer.hosts.some((row) => row.hostId === hostId)
+      )
+        return;
+      // This answer judges this account's choice as it stands now.
+      if ((useAuthStore.getState().contextMetadata?.userId ?? null) !== userId)
+        return;
+      useSettingsHostScopeStore.setState((state) => {
+        if (state.hostByEnvironment[environment]?.hostId !== hostId)
+          return state;
+        const hostByEnvironment = { ...state.hostByEnvironment };
+        delete hostByEnvironment[environment];
+        return { hostByEnvironment };
+      });
+    });
+    retry();
+    return watching;
+  }, [entryHash, queryClient, retry, userId, environment, hostId]);
   return null;
 }
 

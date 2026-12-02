@@ -54,9 +54,11 @@ import {
   readSettingsWithCapabilities,
   sendSettings,
   settingsRefusal,
+  writeSettingsForHost,
   type EnvironmentAnswer,
   type EnvironmentCloud,
 } from "./environment-cloud";
+import { isHostNotBound } from "./expected-host";
 
 function mutationOutcome(answer: EnvironmentAnswer): {
   outcome: "saved" | "forbidden" | "refused";
@@ -766,6 +768,10 @@ export async function readManagedProfileBinding(
   };
 }
 
+function planUnlinkPath(environmentId: string, profileId: string): string {
+  return `${environmentPath(environmentId)}/secrets/harness-connections/${encodeURIComponent(profileId)}`;
+}
+
 export async function unlinkConfigurationPlan(
   cloud: EnvironmentCloud,
   environmentId: string,
@@ -775,9 +781,39 @@ export async function unlinkConfigurationPlan(
   const answer = await sendSettings(
     cloud,
     "DELETE",
-    `${environmentPath(environmentId)}/secrets/harness-connections/${encodeURIComponent(profileId)}`,
+    planUnlinkPath(environmentId, profileId),
     { expectedBindingVersion },
   );
+  return planUnlinkOutcome(answer);
+}
+
+/**
+ * The same unlink, held to `hostId` still being in `environmentId` when one is
+ * named. Authn's `host_not_bound` refusal is answered apart from any other 409.
+ */
+export async function unlinkConfigurationPlanForHost(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  profileId: string,
+  expectedBindingVersion: number,
+  hostId: string | null,
+): Promise<
+  EnvironmentPlansUnlinkResponse | { readonly outcome: "host_not_bound" }
+> {
+  const path = planUnlinkPath(environmentId, profileId);
+  const body = { expectedBindingVersion };
+  const answer =
+    hostId === null
+      ? await sendSettings(cloud, "DELETE", path, body)
+      : await writeSettingsForHost(cloud, "DELETE", path, body, hostId);
+  if (isHostNotBound(answer.status, answer.body))
+    return { outcome: "host_not_bound" };
+  return planUnlinkOutcome(answer);
+}
+
+function planUnlinkOutcome(
+  answer: EnvironmentAnswer,
+): EnvironmentPlansUnlinkResponse {
   if (answer.status === 409)
     throw new EnvironmentCloudError(
       "invalid",
