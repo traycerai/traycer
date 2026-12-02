@@ -16269,6 +16269,150 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     (moment) => wordAtMoment(moment, true),
   );
 
+  it("never presents a pool fenced for replace as serving: establishing, then failed for the computer at the deadline, and the late computer snapshot still swaps in", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const EPIC_ID = "epic-return-pool-replace";
+    const TAB_ID = "tab-return-pool-replace";
+    const writeCalls: string[] = [];
+    const poolClient = createTestHostClient({
+      hostId: POOL_HOST_ID,
+      taskCalls: [],
+      writeCalls,
+      writeHandlers: successfulPoolWriteHandlers,
+    });
+    installTestEpicSessionEnvironment({
+      ...defaultTestEpicSessionEnvironment(),
+      resolveHostClient: (hostId) =>
+        hostId === POOL_HOST_ID ? poolClient : null,
+    });
+    const { controller, registry, spy, poolHandle, poolSession } =
+      await openPoolServedTask(EPIC_ID, TAB_ID);
+    const read = () => controller.readTabSnapshot(EPIC_ID, TAB_ID);
+
+    setTestEffectiveHost("host-a", true);
+    await waitFor(() => expect(spy.sessions).toHaveLength(3));
+    expect(read().presentation).toMatchObject({
+      kind: "ready",
+      targetHostId: POOL_HOST_ID,
+    });
+
+    // The pool's authority moves to a new epoch: the runtime fences the task
+    // for a replacement (interrupts writes, detaches the transport).
+    const fencedPresentations: string[] = [];
+    const unsubscribe = controller.subscribe(() => {
+      if (poolHandle.store.getState().poolTaskStatus !== "replace") return;
+      const presentation = read().presentation;
+      fencedPresentations.push(
+        `${presentation.kind}:${presentation.targetHostId}`,
+      );
+    });
+    onTestFinished(unsubscribe);
+    assertPoolTaskLanes(poolSession, "expected the pool lanes");
+    act(() => {
+      poolSession.status.onSnapshot(
+        statusLaneSnapshot("return-pool-epoch-2"),
+        true,
+      );
+    });
+    await waitFor(() =>
+      expect(poolHandle.store.getState().poolTaskStatus).toBe("replace"),
+    );
+    await waitFor(() =>
+      expect(read().presentation).toMatchObject({
+        kind: "establishing",
+        targetHostId: "host-a",
+      }),
+    );
+
+    // A write attempted on the fenced pool is refused at the store (no
+    // command id) and nothing is sent on the pool lane.
+    const commandId = await poolHandle.store.getState().enqueueWriteCommand({
+      kind: "update-epic-title",
+      title: "typed on a fenced pool",
+      updatedAt: 5000,
+    });
+    expect(commandId).toBeNull();
+    const poolWorker = spy.workers.at(1);
+    assertTestFixture(poolWorker, "expected the pool worker");
+    await act(async () => {
+      await poolWorker.flush();
+    });
+    expect(writeCalls).toEqual([]);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS - 1_000);
+    });
+    expect(read().presentation.kind).toBe("establishing");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(read().presentation).toMatchObject({
+      kind: "failed",
+      targetHostId: "host-a",
+    });
+    expect(registry.peek(EPIC_ID)).toBe(poolHandle);
+
+    // The candidate was kept: its snapshot, however late, moves the window.
+    const candidate = spy.sessions.at(-1);
+    assertTestFixture(candidate, "expected the live computer candidate");
+    openLanes(candidate, "return-replace-computer-epoch");
+    deliverTaskSnapshot(
+      candidate,
+      "return-replace-computer-epoch",
+      "Return task",
+    );
+    await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBe(poolHandle));
+    expect(read().sessionHostId).toBe("host-a");
+    expect(read().presentation).toMatchObject({
+      kind: "ready",
+      targetHostId: "host-a",
+    });
+    expect(writeCalls).toEqual([]);
+    expect(fencedPresentations.length).toBeGreaterThan(0);
+    for (const sample of fencedPresentations) {
+      expect(sample).not.toBe(`ready:${POOL_HOST_ID}`);
+    }
+  });
+
+  it("does not restart a held return when the relay flapped back down before the deadline", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const EPIC_ID = "epic-return-relay-flap";
+    const TAB_ID = "tab-return-relay-flap";
+    const { controller, registry, spy, poolHandle } = await openPoolServedTask(
+      EPIC_ID,
+      TAB_ID,
+    );
+    const read = () => controller.readTabSnapshot(EPIC_ID, TAB_ID);
+    const readiness = { ready: false, listeners: new Set<() => void>() };
+    remoteReadiness.override = readiness;
+    const fire = (ready: boolean): void => {
+      readiness.ready = ready;
+      act(() => {
+        for (const listener of [...readiness.listeners]) listener();
+      });
+    };
+
+    setTestEffectiveHost("host-a", true);
+    await waitFor(() => expect(spy.sessions).toHaveLength(3));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    fire(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    fire(false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS - 10_000);
+    });
+    expect(spy.sessions).toHaveLength(3);
+    expect(read().presentation).toMatchObject({
+      kind: "ready",
+      targetHostId: POOL_HOST_ID,
+    });
+    expect(registry.peek(EPIC_ID)).toBe(poolHandle);
+  });
+
   it("carries a word typed in the pool-served window after the deadline into the computer body exactly once", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const rig = await openDirtyComputerBodyRig({

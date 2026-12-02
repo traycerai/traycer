@@ -2017,11 +2017,26 @@ function createEpicSessionController(): EpicSessionController {
     );
   }
 
-  /** The mounted pool session is still serving its task. */
+  /**
+   * The mounted pool session has failed: its worker died, or its task failed.
+   * A failed pool shows the deadline's failure card.
+   */
+  function poolSessionFailed(current: MountedSessionState): boolean {
+    return (
+      isEpicSessionHandleDead(current.handle) ||
+      current.handle.store.getState().poolTaskStatus === "failed"
+    );
+  }
+
+  /**
+   * The mounted pool session still serves its task's writes. A pool fenced for
+   * a replacement (`replace`) keeps its worker but no longer serves them, so a
+   * window on it is not typeable and is not presented as ready.
+   */
   function poolSessionServes(current: MountedSessionState): boolean {
     return (
-      !isEpicSessionHandleDead(current.handle) &&
-      current.handle.store.getState().poolTaskStatus !== "failed"
+      !poolSessionFailed(current) &&
+      current.handle.store.getState().poolTaskStatus !== "replace"
     );
   }
 
@@ -2472,17 +2487,33 @@ function createEpicSessionController(): EpicSessionController {
       if (
         current === null ||
         entry.session !== current ||
-        !poolSessionServes(current) ||
+        poolSessionFailed(current) ||
         isEpicSessionHandleDead(nextHandle)
       )
         return false;
       returnHeld = true;
-      present(entry, {
-        kind: "ready",
-        targetHostId: current.hostId,
-        originalHostId: entry.originalHostId,
-      });
-      if (recoveredBeforeDeadline) restartHeldReturn();
+      // A serving pool stays presented as ready. A pool fenced for a
+      // replacement no longer takes writes, so past the deadline nothing
+      // serves the task: the card says so, and the return to the computer
+      // still goes on - its candidate and the readiness watch are kept, and
+      // the swap replaces the card when the computer serves.
+      present(
+        entry,
+        poolSessionServes(current)
+          ? {
+              kind: "ready",
+              targetHostId: current.hostId,
+              originalHostId: entry.originalHostId,
+            }
+          : {
+              kind: "failed",
+              targetHostId,
+              originalHostId: entry.originalHostId,
+            },
+      );
+      // Only a recovery that still stands: a flap back down before the
+      // deadline is not a recovery.
+      if (recoveredBeforeDeadline && targetReady) restartHeldReturn();
       return true;
     }
 
