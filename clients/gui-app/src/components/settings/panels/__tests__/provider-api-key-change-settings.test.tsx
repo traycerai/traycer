@@ -663,9 +663,9 @@ describe("provider API-key change Settings flow", () => {
       fireEvent.click(screen.getByRole("button", { name: button }));
 
       await waitFor(() =>
-        expect(
-          mocks.toastError.mock.calls.map(([shown]) => shown),
-        ).toEqual([message]),
+        expect(mocks.toastError.mock.calls.map(([shown]) => shown)).toEqual([
+          message,
+        ]),
       );
     },
   );
