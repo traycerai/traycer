@@ -7,6 +7,8 @@ import {
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
 import type { CredentialRetirementHistory } from "@traycer/protocol/config/credentials-wal";
 import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
+import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
+import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import {
   createHostTokenSource,
   createMemoryHostTokenPersistence,
@@ -180,7 +182,7 @@ import {
 } from "./lifecycle-ipc";
 import type {
   ActivateInstalledOk,
-  ApplyStagedOk,
+  ApplyStagedOutcome,
   ApplyStagedTrigger,
   ConvergeReadyOk,
   ConvergeReadyVersionPolicy,
@@ -591,6 +593,11 @@ export interface IpcHostLifecycle {
  * The real `HostController` satisfies this structurally; no explicit
  * `implements` needed.
  */
+type LocalIdleHandoff = Extract<
+  HostActivationDeferTarget,
+  { readonly kind: "host" }
+>;
+
 export interface IpcHostController {
   /**
    * The lifecycle admission verdict sampled synchronously, for a handler that
@@ -611,7 +618,7 @@ export interface IpcHostController {
   applyStaged(
     trigger: ApplyStagedTrigger,
     force: boolean,
-  ): Promise<MutationOutcome<ApplyStagedOk>>;
+  ): Promise<ApplyStagedOutcome>;
   activateInstalled(
     force: boolean,
     // When false, activate the installed bytes WITHOUT promoting a ready newer
@@ -623,7 +630,34 @@ export interface IpcHostController {
     // "ready update supersedes activation debt" behaviour.
     promoteReadyStage: boolean,
   ): Promise<MutationOutcome<ActivateInstalledOk>>;
+  armIdleActivation?(): Promise<
+    | (MutationOutcome<ActivateInstalledOk> & {
+        readonly activationTarget?: LocalIdleHandoff;
+      })
+    | null
+  >;
+  onIdleActivationHandoff?(
+    listener: (target: LocalIdleHandoff) => void,
+  ): () => void;
+  readIdleActivationPark?(
+    target: LocalIdleHandoff,
+  ): Promise<import("../host/pending-activation-idle-monitor").BoundIdlePark>;
+  activateIdleHandoffWhenIdle?(
+    target: LocalIdleHandoff,
+    origin: RestartTargetHost,
+  ): Promise<MutationOutcome<ActivateInstalledOk>>;
+  deferIdleActivation?(
+    target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
+  ): Promise<boolean>;
+  activateIdleHandoff?(
+    target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
+    force: boolean,
+  ): Promise<MutationOutcome<ActivateInstalledOk>>;
   installVersion(
+    pin: string,
+    force: boolean,
+  ): Promise<MutationOutcome<InstallVersionOk>>;
+  installVersionFromSettingsFallback(
     pin: string,
     force: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>>;
@@ -733,6 +767,9 @@ export class RunnerIpcBridge {
     for (const listener of this.selectionPlacementListeners) listener();
   }
 
+  readActivationPollGeneration:
+    | ((status: HostControllerStatus) => number | null)
+    | null = null;
   readonly options: RunnerIpcBridgeOptions;
   readonly windowRegistry: IpcWindowRegistry;
   readonly ownership: IpcEpicWindowOwnership;

@@ -61,6 +61,7 @@ export {
   BOOLEAN_SENTINEL_SUPPORTED_VERSIONS,
   booleanSentinelToEvidence,
   decodeBooleanSentinel,
+  DESKTOP_HOST_REMOVAL_STATE_PATH_ENV,
 } from "./durable/sentinel";
 
 export type {
@@ -77,6 +78,16 @@ export {
   sentinelDecodeIsFaulted,
   sentinelPriorDecode,
 } from "./durable/repair";
+
+export type { HostTeardownProcess } from "./durable/teardown-processes";
+export {
+  HostTeardownProcessEvidenceError,
+  readHostTeardownProcesses,
+  rememberHostTeardownProcesses,
+  clearHostTeardownProcesses,
+  retireHostTeardownProcesses,
+  replaceUnreadableHostTeardownProcesses,
+} from "./durable/teardown-processes";
 
 export type {
   Reachability,

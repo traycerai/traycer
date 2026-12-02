@@ -976,6 +976,40 @@ describe("advanceAttempt - continuation provenance matrix", () => {
     },
   );
 
+  it("re-parking from restarting preserves the staged and installed claim references", () => {
+    const claim = {
+      installedVersion: "1.0.0",
+      installGeneration: "installed-generation-a",
+      stageFingerprint: "staged-fingerprint-a",
+      allowDowngrade: false,
+      acceptStoreFormatLoss: false,
+    };
+    const current = makeRecord({
+      targetVersion: "2.0.0",
+      phase: "restarting",
+      continuation: "activate",
+      claim,
+    });
+
+    const outcome = advanceAttempt(current, attemptIdentityOf(current), {
+      phase: "waiting-to-activate",
+      continuation: "activate",
+      progress: null,
+      error: null,
+      claimRefresh: null,
+      verification: null,
+      nowIso: "2026-01-01T00:05:00.000Z",
+    });
+
+    expect(outcome.kind).toBe("advanced");
+    if (outcome.kind !== "advanced") return;
+    expect(outcome.record.claim).toEqual(claim);
+    expect(outcome.record.targetVersion).toBe("2.0.0");
+    expect(outcome.record.sequence).toBe(current.sequence + 1);
+    expect(outcome.record.phase).toBe("waiting-to-activate");
+    expect(outcome.record.execution).toBe("parked");
+  });
+
   it("allows a resumed activate segment to repark, then cross restart and verification", () => {
     const preparing = makeRecord({
       phase: "preparing",

@@ -129,6 +129,7 @@ export const RunnerHostInvoke = {
   createSandbox: "runnerHost:sandboxes:create",
   destroySandbox: "runnerHost:sandboxes:destroy",
   patchSandbox: "runnerHost:sandboxes:patch",
+  updateSandboxVersionPolicy: "runnerHost:sandboxes:updateVersionPolicy",
   keepSandbox: "runnerHost:sandboxes:keep",
   runSandboxVerb: "runnerHost:sandboxes:verb",
   getSandboxAutomation: "runnerHost:sandboxes:automation:get",
@@ -424,6 +425,7 @@ export const RunnerHostInvoke = {
   // post-commit activation, or clearing activation debt). Resolves a
   // `MutationOutcome`.
   traycerHostActivateInstalled: "runnerHost:traycer:host:activateInstalled",
+  traycerHostDeferIdleActivation: "runnerHost:traycer:host:deferIdleActivation",
   // Pins an explicit version (incl. downgrades). Resolves a
   // `MutationOutcome`.
   traycerHostInstallVersion: "runnerHost:traycer:host:installVersion",
