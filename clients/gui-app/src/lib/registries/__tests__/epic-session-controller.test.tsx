@@ -21173,6 +21173,151 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       ]);
     });
 
+    // A confirmed word with no position, proved by equality: the read-only
+    // copy is exactly what the window had. The display takes the same
+    // unsealed hand-off as one the position proves, never the sealed one.
+    describe("an unpositioned confirmed word proved by equality, on a read-only successor", () => {
+      function sourceFragment(rig: DirtyComputerBodyRig) {
+        const fragment = rig.sourceHandle.store
+          .getState()
+          .getArtifactFragment(rig.artifactId);
+        assertTestFixture(fragment, "expected the shown body");
+        return fragment;
+      }
+
+      async function flushSource(rig: DirtyComputerBodyRig) {
+        const sourceWorker = rig.spy.workers.at(0);
+        assertTestFixture(sourceWorker, "expected the computer's worker");
+        await act(async () => {
+          await sourceWorker.flush();
+        });
+      }
+
+      it("is released without sealing its writer and settled with no write", async () => {
+        const name = "unpositioned-equal-read-only";
+        const rig = await openMountedRig(name, 1411);
+        const writer = registerWriter(rig);
+        await acknowledgeWords(rig, name, 1411, [
+          { word: null, publishedSeq: undefined },
+        ]);
+        const { pool, guid } = await takeOver(rig, name, {
+          clientId: 1412,
+          words: ["tk1"],
+          publishedSeq: undefined,
+          readOnly: true,
+        });
+        await waitFor(() =>
+          expect(
+            rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+          ).toBeNull(),
+        );
+        expect(rig.sourceHandle.isBodyWriterSealed?.(rig.artifactId)).not.toBe(
+          true,
+        );
+        expect(writer.suspensions).not.toContain(true);
+        writer.stop();
+        await flushSource(rig);
+        await expectSettled(rig, pool, guid);
+        expect(shownBy(pool.handle, rig.artifactId)).toEqual([
+          PUBLISHED,
+          "tk1",
+        ]);
+      });
+
+      // After the release the editor is still bound to the outgoing body
+      // until it rebinds. It stays typeable, and its word, which no read-only
+      // copy can take, stays in the outgoing source's custody until a
+      // writable copy arrives, then is carried once.
+      it("keeps a word typed after the release and before the rebind until a writable copy takes it once", async () => {
+        const name = "unpositioned-equal-read-only-rebind";
+        const word = "typed before the rebind";
+        const rig = await openMountedRig(name, 1421);
+        const writer = registerWriter(rig);
+        await acknowledgeWords(rig, name, 1421, [
+          { word: null, publishedSeq: undefined },
+        ]);
+        const served = await takeOver(rig, name, {
+          clientId: 1422,
+          words: ["tk1"],
+          publishedSeq: undefined,
+          readOnly: true,
+        });
+        const { pool, epoch, guid, seed } = served;
+        await waitFor(() =>
+          expect(
+            rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+          ).toBeNull(),
+        );
+        await flushSuccessor(pool);
+        expect(rig.sourceHandle.isBodyWriterSealed?.(rig.artifactId)).not.toBe(
+          true,
+        );
+        expect(writer.suspensions).not.toContain(true);
+        appendArtifactParagraph(sourceFragment(rig), word);
+        await flushSource(rig);
+        writer.stop();
+        await flushSource(rig);
+        await flushSuccessor(pool);
+        // No read-only copy can take the word: it is kept, and nothing is sent.
+        expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
+          rig.sourceHandle,
+        );
+        expect(
+          pool.firstLane.updates.filter((update) => update.docGuid === guid),
+        ).toHaveLength(0);
+        // The same copy, now writable: the word is carried once.
+        await act(async () => {
+          deliverPositionedDoc(pool.firstLane, epoch, {
+            docGuid: guid,
+            doc: seed,
+            publishedSeq: undefined,
+          });
+          await pool.worker.flush();
+        });
+        await expectCarriedOnce(rig, served, word);
+        expect(writer.suspensions).not.toContain(true);
+      });
+
+      // A word typed while the read-only seed is qualified: the display then
+      // owes an unacknowledged word, so it is not released onto a copy that
+      // cannot take it. It stays held with the word until a writable copy
+      // carries it once.
+      it("keeps a display that owes a word typed before the release held until a writable copy takes it once", async () => {
+        const name = "unpositioned-equal-read-only-qualifying";
+        const word = "typed while qualifying";
+        const rig = await openMountedRig(name, 1431);
+        await acknowledgeWords(rig, name, 1431, [
+          { word: null, publishedSeq: undefined },
+        ]);
+        const fragment = sourceFragment(rig);
+        const served = await takeOver(rig, name, {
+          clientId: 1432,
+          words: ["tk1"],
+          publishedSeq: undefined,
+          readOnly: true,
+          afterDeliver: () => appendArtifactParagraph(fragment, word),
+        });
+        const { pool, epoch, guid, seed } = served;
+        await flushSource(rig);
+        await flushSuccessor(pool);
+        expect(
+          rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+        ).not.toBeNull();
+        expect(
+          pool.firstLane.updates.filter((update) => update.docGuid === guid),
+        ).toHaveLength(0);
+        await act(async () => {
+          deliverPositionedDoc(pool.firstLane, epoch, {
+            docGuid: guid,
+            doc: seed,
+            publishedSeq: undefined,
+          });
+          await pool.worker.flush();
+        });
+        await expectCarriedOnce(rig, served, word);
+      });
+    });
+
     // Venue row 3: the first copy is behind the word, and a refresh brings
     // the word and another window's later one at 6.
     it("reads synced with no reload when a refresh brings a behind seed past the word", async () => {

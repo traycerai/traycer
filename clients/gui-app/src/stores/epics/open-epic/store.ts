@@ -3141,9 +3141,97 @@ export function createOpenEpicStore(
         if (!seedCoversOutgoingBody(requirement, seed.receipt, seed.update))
           return { kind: "wait", for: "proof" };
       }
+      return readyOrFollow({ held, owedCuts, archived, seed, isFresh });
+    }
+
+    /**
+     * The archive proved against the seed: ready to place, or, for a held
+     * display whose only work is the proved words, the unsealed follow.
+     */
+    function readyOrFollow({
+      held,
+      owedCuts,
+      archived,
+      seed,
+      isFresh,
+    }: {
+      readonly held: HeldArtifactBody | null;
+      readonly owedCuts: number;
+      readonly archived: readonly AcknowledgedSource[];
+      readonly seed: ArtifactBodyTakeoverSeed;
+      readonly isFresh: () => boolean;
+    }):
+      | {
+          readonly kind: "ready";
+          readonly seed: ArtifactBodyTakeoverSeed;
+          readonly archives: ReadonlyMap<object, AcknowledgedArchiveProof>;
+          readonly isFresh: () => boolean;
+        }
+      | HeldBodyFollow
+      | { readonly kind: "wait"; readonly for: "proof" } {
+      const archives = new Map<object, AcknowledgedArchiveProof>();
       if (!proveArchivedSources(archived, seed, archives))
         return { kind: "wait", for: "proof" };
-      return { kind: "ready", seed, archives, isFresh };
+      return (
+        followByArchiveProof({ held, owedCuts, seed, isFresh, archives }) ?? {
+          kind: "ready",
+          seed,
+          archives,
+          isFresh,
+        }
+      );
+    }
+
+    /**
+     * The follow for a held display whose only work is acknowledged words
+     * this candidate proved by receipt or structure (its outgoing body
+     * covered by receipt or equality, as checked just before), or null. Such
+     * a display takes the same unsealed hand-off as one the position proves
+     * (`followHeldBody`): it owes nothing a capture must carry, and the
+     * archive left with the outgoing source settles after adoption. The
+     * sealed path stays for a display that owes an unacknowledged word.
+     * `releasable` asks again, live: no owed or unacknowledged work since,
+     * and every acknowledged word now archived is one this candidate proved.
+     */
+    function followByArchiveProof({
+      held,
+      owedCuts,
+      seed,
+      isFresh,
+      archives,
+    }: {
+      readonly held: HeldArtifactBody | null;
+      readonly owedCuts: number;
+      readonly seed: ArtifactBodyTakeoverSeed;
+      readonly isFresh: () => boolean;
+      readonly archives: ReadonlyMap<object, AcknowledgedArchiveProof>;
+    }): HeldBodyFollow | null {
+      // Only the held display's own source: another carry source's work is
+      // staged onto the seed with the adoption by the managed held path.
+      const onlyProvedWords = () =>
+        owedCuts === 0 &&
+        held?.source.mountedBodyOwesUnacknowledgedWork?.(artifactId) ===
+          false &&
+        heldContext
+          .readCarrySources()
+          .every((origin) => origin === held.source) &&
+        readAcknowledgedSources().every(({ origin, archive }) =>
+          archive.every(
+            ({ cutId }) => archives.get(origin)?.cuts.get(cutId) === true,
+          ),
+        );
+      if (held === null || archives.size === 0 || !onlyProvedWords())
+        return null;
+      const awaitsService = () =>
+        servedCarryGeneration(artifactId, seed.docGuid) !== seed.generation;
+      return {
+        kind: "follow",
+        held,
+        seed,
+        isFresh,
+        releasable: () => !awaitsService() && onlyProvedWords(),
+        awaitsService,
+      };
     }
 
     /**
