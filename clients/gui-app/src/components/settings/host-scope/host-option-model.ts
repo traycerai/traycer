@@ -793,6 +793,20 @@ export function pickableHostOptions(
 }
 
 /**
+ * A team's physical computer other than the one this app runs on. The
+ * selection authority never serves it as the app-wide host (`team-host`); a
+ * member reaches it in a tab. The account menu leaves it out and Settings'
+ * Activate is disabled for it.
+ */
+export function isTeamComputerElsewhere(host: HostScopeOption): boolean {
+  return (
+    host.sandbox === null &&
+    hostOptionTeamOwner(host) !== null &&
+    !host.isLocalMachine
+  );
+}
+
+/**
  * The rows the app-wide host may be switched to (the account menu): personal
  * hosts, a team's computer only when it is the one this app runs on, then the
  * person's own pickable sandboxes. A team's computer elsewhere is never one:
@@ -812,7 +826,7 @@ export function appWideHostOptions(
     ...groups.personal,
     ...groups.teams.flatMap((team) =>
       team.computers.filter(
-        (host) => host.isLocalMachine || host.hostId === keepHostId,
+        (host) => !isTeamComputerElsewhere(host) || host.hostId === keepHostId,
       ),
     ),
     ...groups.sandboxes.filter(
