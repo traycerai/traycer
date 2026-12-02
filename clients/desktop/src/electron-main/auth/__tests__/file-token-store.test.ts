@@ -16,6 +16,7 @@ import {
   statSync,
   watch,
   writeFileSync,
+  type FSWatcher,
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -271,6 +272,151 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     stores.push(store);
     return store;
   }
+
+  it("bounds watcher install warnings until a reinstall stays healthy", async () => {
+    const { log } = await import("../../app/logger");
+    vi.mocked(log.warn).mockClear();
+    vi.mocked(log.info).mockClear();
+    let attempts = 0;
+    let canWatch = true;
+    const initialWatch = Promise.withResolvers<FSWatcher>();
+    const store = new FileTokenStore({
+      environment: ENVIRONMENT,
+      authnBaseUrl: AUTHN_BASE_URL,
+      watchImpl: (directory) => {
+        attempts += 1;
+        if (canWatch) {
+          const watcher = watch(directory, () => undefined);
+          initialWatch.resolve(watcher);
+          return watcher;
+        }
+        throw Object.assign(new Error(`EACCES: watch '${directory}'`), {
+          code: "EACCES",
+        });
+      },
+    });
+    stores.push(store);
+    await store.get();
+    await store.signIn(
+      { token: "watch-test-token", refreshToken: "watch-test-refresh" },
+      IDENTITY,
+    );
+    const caughtUp = Promise.withResolvers<void>();
+    const stop = store.subscribe((change) => {
+      if (change.present) caughtUp.resolve();
+    });
+    const warning = "[file-token-store] credentials watcher error";
+    const stillHeld =
+      "[file-token-store] credentials watcher still unavailable";
+    const recovered = "[file-token-store] credentials watcher reinstalled";
+    try {
+      const watcher = await initialWatch.promise;
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      canWatch = false;
+      watcher.emit(
+        "error",
+        Object.assign(new Error("credentials watcher failed"), {
+          code: "EACCES",
+        }),
+      );
+      let delay = 1_000;
+      for (let retry = 1; retry <= 20; retry += 1) {
+        await vi.advanceTimersByTimeAsync(delay);
+        delay = Math.min(delay * 2, 30_000);
+      }
+      expect(attempts).toBe(21);
+      const error = { code: "EACCES", name: "Error" };
+      expect(
+        vi
+          .mocked(log.warn)
+          .mock.calls.filter(
+            ([message]) => message === warning || message === stillHeld,
+          ),
+      ).toEqual([
+        [warning, { error }],
+        [stillHeld, { error, retries: 10 }],
+        [stillHeld, { error, retries: 20 }],
+      ]);
+
+      canWatch = true;
+      await vi.advanceTimersByTimeAsync(delay);
+      expect(attempts).toBe(22);
+      expect(log.info).not.toHaveBeenCalledWith(recovered);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(log.info).toHaveBeenCalledWith(recovered);
+      await caughtUp.promise;
+    } finally {
+      stop();
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("logs only the watcher read fault transitions and every tenth retry", async () => {
+    const { log } = await import("../../app/logger");
+    const path = credentialsPath();
+    const notice = Promise.withResolvers<() => void>();
+    const store = new FileTokenStore({
+      environment: ENVIRONMENT,
+      authnBaseUrl: AUTHN_BASE_URL,
+      watchImpl: (directory, listener) => {
+        notice.resolve(() => listener("change", basename(path)));
+        return watch(directory, () => undefined);
+      },
+    });
+    stores.push(store);
+    await store.get();
+    const stop = store.subscribe(() => undefined);
+    const deliver = await notice.promise;
+    vi.mocked(log.warn).mockClear();
+    vi.mocked(log.info).mockClear();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let reads = 0;
+    diskWriteFault.beforeRead = (target) => {
+      if (target !== path) return;
+      reads += 1;
+      throw Object.assign(new Error(`EACCES: open '${path}'`), {
+        code: "EACCES",
+      });
+    };
+    try {
+      deliver();
+      await vi.waitFor(() => expect(reads).toBe(1));
+      let delay = 1_000;
+      for (let retry = 1; retry <= 20; retry += 1) {
+        await vi.advanceTimersByTimeAsync(delay + 50);
+        await vi.waitFor(() => expect(reads).toBe(retry + 1));
+        delay = Math.min(delay * 2, 30_000);
+      }
+      const error = { code: "EACCES", name: "Error" };
+      expect(vi.mocked(log.warn).mock.calls).toEqual([
+        [
+          "[file-token-store] credentials read after watch event failed",
+          { error },
+        ],
+        [
+          "[file-token-store] credentials read after watch event still failing",
+          { error, retries: 10 },
+        ],
+        [
+          "[file-token-store] credentials read after watch event still failing",
+          { error, retries: 20 },
+        ],
+      ]);
+
+      diskWriteFault.beforeRead = null;
+      await vi.advanceTimersByTimeAsync(delay + 50);
+      await vi.waitFor(() =>
+        expect(log.info).toHaveBeenCalledWith(
+          "[file-token-store] credentials readable after watch event",
+        ),
+      );
+    } finally {
+      stop();
+      diskWriteFault.beforeRead = null;
+      vi.useRealTimers();
+    }
+  });
 
   async function sharedRetirementRecords(
     state: DesktopStateService,

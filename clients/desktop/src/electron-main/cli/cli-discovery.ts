@@ -204,7 +204,7 @@ async function parseBundledVersionFile(path: string): Promise<string | null> {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    log.warn("[cli] bundled CLI version.json is not valid JSON", { path });
+    log.warn("[cli] bundled CLI version.json is not valid JSON");
     return null;
   }
   if (parsed === null || typeof parsed !== "object") return null;
@@ -280,9 +280,7 @@ export async function readCliManifest(): Promise<CliInstallManifest | null> {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    log.warn("[cli] install manifest is not valid JSON", {
-      path: resolveCliManifestPath(),
-    });
+    log.warn("[cli] install manifest is not valid JSON");
     return null;
   }
   if (parsed === null || typeof parsed !== "object") return null;
@@ -292,9 +290,7 @@ export async function readCliManifest(): Promise<CliInstallManifest | null> {
     typeof obj.binaryPath !== "string" ||
     typeof obj.installedAt !== "string"
   ) {
-    log.warn("[cli] install manifest has invalid shape", {
-      path: resolveCliManifestPath(),
-    });
+    log.warn("[cli] install manifest has invalid shape");
     return null;
   }
   const source = typeof obj.source === "string" ? obj.source : "manual";
@@ -387,7 +383,6 @@ export async function writeCliManifestPendingUpgrade(
   // above. Logged with the real cause so the caller's generic warning is
   // not the only trace.
   log.warn("[cli] skipping pendingUpgrade record - the cli-lock is held", {
-    lockPath: resolveCliLockPath(),
     holderPid: outcome.holder?.pid ?? null,
   });
   return null;
@@ -423,9 +418,7 @@ export async function readDesktopReconcileState(): Promise<DesktopReconcileState
   try {
     parsed = JSON.parse(raw);
   } catch {
-    log.warn("[cli] desktop reconcile state is not valid JSON", {
-      path: resolveDesktopReconcileStatePath(),
-    });
+    log.warn("[cli] desktop reconcile state is not valid JSON");
     return null;
   }
   if (parsed === null || typeof parsed !== "object") return null;
@@ -716,7 +709,6 @@ export async function vetPathCliCandidate(
       probed.kind === "timeout"
         ? "[cli] `traycer` on PATH did not answer the version probe in time - skipping it this pass"
         : "[cli] `traycer` on PATH failed the version probe - ignoring it for discovery",
-      { binaryPath },
     );
     return null;
   }
@@ -958,7 +950,6 @@ export async function installBundledCli(opts: {
   // cannot become permanent. The caller routes the deferral into an existing
   // retryable outcome and reconcile runs again at the next launch.
   log.warn("[cli] deferring bundled CLI publish - the cli-lock is held", {
-    lockPath: resolveCliLockPath(),
     holderPid: outcome.holder?.pid ?? null,
     holderReason: outcome.holder?.reason ?? null,
   });
@@ -1050,8 +1041,7 @@ async function publishBundledCli(opts: {
     JSON.stringify(manifest, null, 2),
     "utf8",
   );
-  log.info("[cli] staged bundled CLI to stable per-user path", {
-    stablePath,
+  log.info("[cli] staged bundled CLI", {
     version: opts.version,
     source: opts.source,
   });

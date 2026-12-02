@@ -1,3 +1,4 @@
+import { savedJsonEquals } from "../app/json-file-store";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { isRecord } from "../browser-view/guards";
 import {
@@ -149,6 +150,7 @@ type FileRead =
   | {
       readonly kind: "payload";
       readonly payload: DesktopStatePayload;
+      readonly text: string;
       readonly settledUndo: boolean;
     }
   | { readonly kind: "missing" }
@@ -190,6 +192,8 @@ export class DesktopStateStore {
   };
   /** Set while the file on disk holds windows this process could not read. */
   private unread: UnreadChanges | null = null;
+  private durableText: string | null = null;
+  private renamedText: string | null = null;
   private durableLandingDraftLineage: LandingDraftLineage = {};
   /** The stash import's receipt as the file on disk holds it. */
   private durableLegacyStash: number | null = null;
@@ -236,6 +240,7 @@ export class DesktopStateStore {
     switch (read.kind) {
       case "payload":
         this.payload = read.payload;
+        this.durableText = read.text;
         this.durableLandingDraftLineage = this.getLandingDraftLineage();
         this.durableLegacyStash = read.payload.legacyStash ?? null;
         this.authoritative = true;
@@ -512,7 +517,7 @@ export class DesktopStateStore {
         ]),
       );
       const text = JSON.stringify({ ...payload, windows }, null, 2);
-      if (text !== raw) await this.writeWindowFile(path, text);
+      if (!savedJsonEquals(raw, text)) await this.writeWindowFile(path, text);
     }
     await syncDirectory(directory);
   }
@@ -673,17 +678,12 @@ export class DesktopStateStore {
         this.withoutRetiredOrganizations(snapshot),
       ]),
     );
+    const lineage = this.getLandingDraftLineage();
+    const nextLineage = applyLandingDraftLineageEdits(lineage, lineageEdits);
     this.payload = {
       ...this.payload,
       windows: { ...this.payload.windows, ...entries },
-      ...(lineageEdits.length === 0
-        ? {}
-        : {
-            landingDraftLineage: applyLandingDraftLineageEdits(
-              this.getLandingDraftLineage(),
-              lineageEdits,
-            ),
-          }),
+      ...(nextLineage === lineage ? {} : { landingDraftLineage: nextLineage }),
     };
     if (this.unread !== null) {
       for (const [windowId, snapshot] of Object.entries(entries))
@@ -890,18 +890,30 @@ export class DesktopStateStore {
   }
 
   private async writeWindowFile(path: string, text: string): Promise<void> {
+    const live = path === this.filePath;
+    if (live && savedJsonEquals(this.durableText, text)) return;
     const directory = dirname(path);
-    await mkdir(directory, { recursive: true });
-    this.tmpCounter += 1;
-    const tmp = `${path}.${process.pid}.${this.tmpCounter}.tmp`;
-    try {
-      await writeFileDurably(tmp, text, 0o600);
-      await rename(tmp, path);
-    } catch (err) {
-      await unlink(tmp).catch(() => undefined);
-      throw err;
+    if (!live || !savedJsonEquals(this.renamedText, text)) {
+      await mkdir(directory, { recursive: true });
+      this.tmpCounter += 1;
+      const tmp = `${path}.${process.pid}.${this.tmpCounter}.tmp`;
+      try {
+        await writeFileDurably(tmp, text, 0o600);
+        await rename(tmp, path);
+      } catch (err) {
+        await unlink(tmp).catch(() => undefined);
+        throw err;
+      }
+      if (live) {
+        this.durableText = null;
+        this.renamedText = text;
+      }
     }
     await syncDirectory(directory);
+    if (live) {
+      this.durableText = this.renamedText;
+      this.renamedText = null;
+    }
   }
 
   /**
@@ -915,6 +927,7 @@ export class DesktopStateStore {
     switch (read.kind) {
       case "payload":
         disk = read.payload;
+        this.durableText = read.text;
         break;
       case "missing":
         disk = { version: DESKTOP_STATE_VERSION, windows: {}, ownership: [] };
@@ -1149,10 +1162,11 @@ export class DesktopStateStore {
     );
     const settled = settleSavedLandingUndoOffers(lineage, savedRows);
     return settled === lineage
-      ? { kind: "payload", payload, settledUndo: false }
+      ? { kind: "payload", payload, text: raw, settledUndo: false }
       : {
           kind: "payload",
           payload: { ...payload, landingDraftLineage: settled },
+          text: raw,
           settledUndo: true,
         };
   }
@@ -1247,12 +1261,14 @@ function parseDesktopStatePayload(value: unknown): DesktopStatePayload {
   }
 
   const obj = value as Record<string, unknown>;
+  const lineage = landingDraftLineageSchema.safeParse(
+    obj.landingDraftLineage,
+  ).data;
   return {
     version: DESKTOP_STATE_VERSION,
     windows: parseWindowSnapshots(obj.windows),
     ownership: parseOwnershipEntries(obj.ownership),
-    landingDraftLineage:
-      landingDraftLineageSchema.safeParse(obj.landingDraftLineage).data ?? {},
+    ...(lineage === undefined ? {} : { landingDraftLineage: lineage }),
     ...(typeof obj.landingClearGeneration === "number" &&
     Number.isSafeInteger(obj.landingClearGeneration) &&
     obj.landingClearGeneration >= 0

@@ -148,6 +148,50 @@ afterEach(async () => {
 });
 
 describe("DesktopStateStore writes", () => {
+  it("acknowledges a repeated window update with the saved revision and bytes", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const state = new PerWindowState(store);
+    faults.tempOpenFailures = 1;
+    await expect(
+      afterBatch(state.update("window-a", { activeRoute: "/epics" })),
+    ).rejects.toThrow();
+    const first = await afterBatch(
+      state.update("window-a", { activeRoute: "/epics" }),
+    );
+    expect(first.revision).toBe(1);
+    const saved = await readFile(filePath);
+    const writes = faults.tempOpens;
+
+    await expect(
+      afterBatch(state.update("window-a", { activeRoute: "/epics" })),
+    ).resolves.toEqual(first);
+
+    expect(faults.tempOpens).toBe(writes);
+    expect(await readFile(filePath)).toEqual(saved);
+  });
+
+  it("keeps equivalent window JSON in its original formatting after relaunch", async () => {
+    const seed = new DesktopStateStore({ filePath, logger });
+    await seed.load();
+    await afterBatch(
+      new PerWindowState(seed).update("window-a", { activeRoute: "/epics" }),
+    );
+    const parsed: unknown = JSON.parse(await readFile(filePath, "utf8"));
+    const compact = JSON.stringify(parsed);
+    await writeFile(filePath, compact);
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const writes = faults.tempOpens;
+
+    const restored = store.getWindowSnapshots()["window-a"];
+    if (restored === undefined) throw new Error("window missing");
+    await afterBatch(store.setWindowSnapshot("window-a", restored));
+
+    expect(faults.tempOpens).toBe(writes);
+    expect(await readFile(filePath, "utf8")).toBe(compact);
+  });
+
   it("logs no profile path when the state file cannot be read, set aside or saved", async () => {
     const seeded = new DesktopStateStore({ filePath, logger });
     await seeded.load();

@@ -186,6 +186,50 @@ describe("registerHostControllerStatusBroadcast", () => {
     vi.useRealTimers();
   });
 
+  it("scrubs nested diagnostics in the status event and retains their codes", async () => {
+    const host = fakeHostController(false);
+    const message = "cannot read /projects/private folder/settings.json";
+    host.status = {
+      ...fakeStatus(
+        { version: "1.4.0", progress: null, lastError: message },
+        fakeLocalAttempt({
+          error: { code: "EIO", phase: "restarting", message },
+        }),
+      ),
+      lastEnsureFailure: { code: "EACCES", message },
+    };
+    const bridge = fakeBridge(host);
+    registerHostControllerStatusBroadcast(bridge);
+    try {
+      host.emitProgress();
+      await vi.waitFor(() =>
+        expect(bridge.fanOutCalls).toEqual([
+          [
+            "runnerHost:event:host:controllerStatusChange",
+            expect.objectContaining({
+              download: expect.objectContaining({
+                lastError: "cannot read <path-1>",
+              }),
+              localAttempt: expect.objectContaining({
+                error: {
+                  code: "EIO",
+                  phase: "restarting",
+                  message: "cannot read <path-1>",
+                },
+              }),
+              lastEnsureFailure: {
+                code: "EACCES",
+                message: "cannot read <path-1>",
+              },
+            }),
+          ],
+        ]),
+      );
+    } finally {
+      dispose(bridge);
+    }
+  });
+
   it("does not broadcast on registration - every surface primes itself via its own getStatus/getStatus-after-probe read", async () => {
     const hostController = fakeHostController(false);
     const bridge = fakeBridge(hostController);

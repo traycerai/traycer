@@ -1005,15 +1005,14 @@ export class LandingSendStore {
       !this.final(delivery.revision)
     )
       return unchanged({ kind: "stale", view: this.viewOf(state) });
-    const next = {
-      ...state,
-      retirements: confirmLandingDraftHostDelete(
-        state.retirements,
-        request.draftId,
-        this.options.clock.now(),
-      ),
-    };
-    if (!this.commit(next, "confirm-delete"))
+    const retirements = confirmLandingDraftHostDelete(
+      state.retirements,
+      request.draftId,
+      this.options.clock.now(),
+    );
+    if (retirements === state.retirements)
+      return unchanged({ kind: "delete-confirmed", view: this.viewOf(state) });
+    if (!this.commit({ ...state, retirements }, "confirm-delete"))
       return unchanged({ kind: "unavailable", reason: "not saved" });
     this.prune();
     return {

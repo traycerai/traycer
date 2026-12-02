@@ -1,4 +1,4 @@
-import { ipcRenderer } from "electron";
+import { invokeRunnerHost } from "./runner-host-invoke";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -21,9 +21,9 @@ export function buildTrayBridge(): TrayBridgeSurface {
   return {
     trayState: {
       setEpics: (epics) =>
-        ipcRenderer.invoke(RunnerHostInvoke.traySetEpics, epics),
+        invokeRunnerHost(RunnerHostInvoke.traySetEpics, epics),
       setIndicator: (state) =>
-        ipcRenderer.invoke(RunnerHostInvoke.traySetIndicator, state),
+        invokeRunnerHost(RunnerHostInvoke.traySetIndicator, state),
       onEpicSelected: (handler) =>
         subscribe<string>(RunnerHostEvent.trayEpicSelected, handler),
     },

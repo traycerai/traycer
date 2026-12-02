@@ -8,7 +8,7 @@ export type LoggableError = {
 const ERROR_CODE = /^E[A-Z0-9_]{1,39}$/;
 const ERROR_NAME = /^[A-Za-z][A-Za-z0-9]{0,59}$/;
 const IPC_FAULT =
-  /(?:^|Error: )Desktop state fault: ([A-Za-z][A-Za-z0-9]{0,59})(?: \((E[A-Z0-9_]{1,39})\))?$/;
+  /(?:^|Error: )(?:Desktop state|Runner host) fault: ([A-Za-z][A-Za-z0-9]{0,59})(?: \((E[A-Z0-9_]{1,39})\))?$/;
 
 /** Filesystem messages and stacks can contain paths and account hashes. */
 export function loggableError(error: unknown): LoggableError {
@@ -30,7 +30,7 @@ function errnoCode(error: unknown): string | null {
     : null;
 }
 
-export function readDesktopStateFaultFields(error: unknown): LoggableError {
+export function readLoggableError(error: unknown): LoggableError {
   const name =
     typeof error === "object" &&
     error !== null &&
@@ -54,9 +54,15 @@ export function parseDesktopStateFault(message: string): LoggableError | null {
     : { code: match[2] ?? null, name: match[1] ?? null };
 }
 
-export function loggableDesktopStateIpcError(error: unknown): LoggableError {
+export function runnerHostFaultMessage(error: LoggableError): string {
+  return `Runner host fault: ${error.name ?? "UnknownError"}${error.code === null ? "" : ` (${error.code})`}`;
+}
+
+export function loggableIpcError(error: unknown): LoggableError {
   return (
     (error instanceof Error ? parseDesktopStateFault(error.message) : null) ??
     loggableError(error)
   );
 }
+
+export const loggableDesktopStateIpcError = loggableIpcError;

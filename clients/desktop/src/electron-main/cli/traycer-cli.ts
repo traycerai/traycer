@@ -1,3 +1,4 @@
+import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -272,11 +273,10 @@ async function runTraycerCliWithInvocation(
           const stdoutStr = String(stdout);
           const stderrStr = String(stderr);
           log.warn("[traycer-cli] subprocess failed", {
-            command: inv.command,
-            args: allArgs,
-            stdout: stdoutStr.slice(-512),
-            stderr: stderrStr.slice(-512),
-            error: err.message,
+            command: "traycer",
+            exitCode: typeof err.code === "number" ? err.code : null,
+            signal: err.signal ?? null,
+            error: loggableError(err),
           });
           // Build a fresh Error rather than mutating the rejected object
           // in-place. Node's execFile is documented to decorate the
@@ -365,8 +365,7 @@ export async function runTraycerCliPlainJson<T>(
     const salvaged = parseCompleteJson<T>(stdout);
     if (salvaged !== null) {
       log.warn("[traycer-cli] non-zero exit after complete plain JSON", {
-        args: augmented,
-        stderrTail: stderr.slice(-512),
+        error: loggableError(err),
       });
       return salvaged.value;
     }
@@ -1086,10 +1085,8 @@ async function streamTraycerCliJsonWithInvocation<T>(
           signal !== null
         ) {
           log.warn("[traycer-cli] non-zero exit after a successful result", {
-            args: augmentedArgs,
             exitCode,
             signal,
-            stderrTail: stderrTail.slice(-512),
           });
         }
         resolve({ data: terminalResult as T });

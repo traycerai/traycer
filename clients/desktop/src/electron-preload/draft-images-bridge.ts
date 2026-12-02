@@ -1,4 +1,4 @@
-import { invokeDesktopState } from "./desktop-state-invoke";
+import { invokeRunnerHost } from "./runner-host-invoke";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -16,26 +16,25 @@ import { subscribe } from "./subscribe";
 export function buildDraftImagesBridge(): DraftImagesBridge {
   return {
     put: (hash, bytes, clearRevision) =>
-      invokeDesktopState<DraftImageWriteOutcome>(
+      invokeRunnerHost<DraftImageWriteOutcome>(
         RunnerHostInvoke.draftImagesPut,
         hash,
         bytes,
         clearRevision,
       ),
     get: (hash) =>
-      invokeDesktopState<DraftImageRead>(RunnerHostInvoke.draftImagesGet, hash),
+      invokeRunnerHost<DraftImageRead>(RunnerHostInvoke.draftImagesGet, hash),
     list: () =>
-      invokeDesktopState<DraftImageList>(RunnerHostInvoke.draftImagesList),
+      invokeRunnerHost<DraftImageList>(RunnerHostInvoke.draftImagesList),
     clearCompleted: () =>
-      invokeDesktopState<void>(RunnerHostInvoke.draftImagesClearCompleted),
-    collect: () =>
-      invokeDesktopState<void>(RunnerHostInvoke.draftImagesCollect),
+      invokeRunnerHost<void>(RunnerHostInvoke.draftImagesClearCompleted),
+    collect: () => invokeRunnerHost<void>(RunnerHostInvoke.draftImagesCollect),
     onPrepare: (handler) =>
       subscribe<DraftImagePrepare>(RunnerHostEvent.draftImagesPrepare, handler),
     // Sent in the caller's tick: main must see it before anything the window
     // does afterwards.
     answer: (reply) => {
-      void invokeDesktopState<void>(
+      void invokeRunnerHost<void>(
         RunnerHostInvoke.draftImagesAnswer,
         reply,
       ).catch(() => undefined);

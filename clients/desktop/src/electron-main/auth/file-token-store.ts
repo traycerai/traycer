@@ -1,3 +1,7 @@
+import {
+  DESKTOP_STATE_FAULT_LOG_EVERY,
+  loggableError,
+} from "@traycer-clients/shared/platform/desktop-state-fault";
 import { mkdirSync, watch, type FSWatcher } from "node:fs";
 import { basename, dirname } from "node:path";
 import type {
@@ -166,9 +170,11 @@ export class FileTokenStore {
   private credentialsChangePending = false;
   private watcherReinstallTimer: NodeJS.Timeout | null = null;
   private watcherReinstallDelayMs: number = WATCHER_REINSTALL_INITIAL_MS;
-  private watcherWasInterrupted = false;
+  private watcherFailures = 0;
+  private watcherStabilityTimer: NodeJS.Timeout | null = null;
   private watcherInstalledAtMs = 0;
   private watchReadPending = false;
+  private watchReadFailures = 0;
   private watchReadRetryTimer: NodeJS.Timeout | null = null;
   private watchReadRetryDelayMs: number = WATCH_READ_RETRY_INITIAL_MS;
   // §6 single-flight: every window reads the same shared localStorage pair, so
@@ -280,14 +286,10 @@ export class FileTokenStore {
     try {
       mkdirSync(this.credentialsDir, { recursive: true, mode: 0o700 });
     } catch (error) {
-      log.warn(
+      this.holdWatcherFault(
         "[file-token-store] unable to ensure credentials dir for watch",
-        {
-          error: describeLogError(error),
-        },
+        error,
       );
-      this.watcherWasInterrupted = true;
-      this.scheduleWatcherReinstall();
       return;
     }
     try {
@@ -316,10 +318,8 @@ export class FileTokenStore {
         // Close + null the reference and schedule the reinstall. Without
         // this, an FSEvents stream-reset leaves the store blind for the rest
         // of the process lifetime (host-lifecycle pattern, now with recovery).
-        log.warn("[file-token-store] credentials watcher error", {
-          error: describeLogError(err),
-        });
         if (this.watcher === watcher) {
+          this.cancelWatcherStability();
           try {
             watcher.close();
           } catch {
@@ -327,20 +327,26 @@ export class FileTokenStore {
             // below is what matters.
           }
           this.watcher = null;
-          this.watcherWasInterrupted = true;
           // Backoff resets only after a STABLE run (see WATCHER_STABILITY_MS)
           // - construction success alone proves nothing about the stream.
           if (Date.now() - this.watcherInstalledAtMs >= WATCHER_STABILITY_MS) {
             this.watcherReinstallDelayMs = WATCHER_REINSTALL_INITIAL_MS;
           }
-          this.scheduleWatcherReinstall();
+          this.holdWatcherFault(
+            "[file-token-store] credentials watcher error",
+            err,
+          );
         }
       });
       this.watcher = watcher;
       this.watcherInstalledAtMs = Date.now();
-      if (this.watcherWasInterrupted) {
-        this.watcherWasInterrupted = false;
-        log.info("[file-token-store] credentials watcher reinstalled");
+      if (this.watcherFailures > 0) {
+        // A watcher may construct successfully and lose its stream immediately.
+        this.watcherStabilityTimer = setTimeout(() => {
+          this.watcherStabilityTimer = null;
+          this.watcherFailures = 0;
+          log.info("[file-token-store] credentials watcher reinstalled");
+        }, WATCHER_STABILITY_MS);
         // Changes while the watch was down have no event to redeliver.
         // Keep the catch-up pending until the file can be observed.
         this.watchReadPending = true;
@@ -348,12 +354,31 @@ export class FileTokenStore {
         this.scheduleWatchUpdate(true);
       }
     } catch (error) {
-      log.warn("[file-token-store] unable to install credentials watcher", {
-        error: describeLogError(error),
-      });
-      this.watcherWasInterrupted = true;
-      this.scheduleWatcherReinstall();
+      this.holdWatcherFault(
+        "[file-token-store] unable to install credentials watcher",
+        error,
+      );
     }
+  }
+
+  private cancelWatcherStability(): void {
+    if (this.watcherStabilityTimer === null) return;
+    clearTimeout(this.watcherStabilityTimer);
+    this.watcherStabilityTimer = null;
+  }
+
+  private holdWatcherFault(message: string, error: unknown): void {
+    const retries = this.watcherFailures;
+    this.watcherFailures += 1;
+    if (retries === 0) {
+      log.warn(message, { error: loggableError(error) });
+    } else if (retries % DESKTOP_STATE_FAULT_LOG_EVERY === 0) {
+      log.warn("[file-token-store] credentials watcher still unavailable", {
+        error: loggableError(error),
+        retries,
+      });
+    }
+    this.scheduleWatcherReinstall();
   }
 
   private scheduleWatcherReinstall(): void {
@@ -420,9 +445,25 @@ export class FileTokenStore {
     try {
       observation = await this.store.observe(this.fileIdentity?.token ?? null);
     } catch (error) {
-      log.warn("[file-token-store] credentials read after watch event failed", {
-        error: describeLogError(error),
-      });
+      if (this.disposed) return;
+      const retries = this.watchReadFailures;
+      this.watchReadFailures += 1;
+      if (retries === 0) {
+        log.warn(
+          "[file-token-store] credentials read after watch event failed",
+          {
+            error: loggableError(error),
+          },
+        );
+      } else if (retries % DESKTOP_STATE_FAULT_LOG_EVERY === 0) {
+        log.warn(
+          "[file-token-store] credentials read after watch event still failing",
+          {
+            error: loggableError(error),
+            retries,
+          },
+        );
+      }
       this.scheduleWatchReadRetry();
       return;
     }
@@ -433,6 +474,10 @@ export class FileTokenStore {
     ) {
       this.scheduleWatchReadRetry();
       return;
+    }
+    if (this.watchReadFailures > 0) {
+      this.watchReadFailures = 0;
+      log.info("[file-token-store] credentials readable after watch event");
     }
     this.watchReadPending = false;
     this.watchReadRetryDelayMs = WATCH_READ_RETRY_INITIAL_MS;
@@ -923,6 +968,7 @@ export class FileTokenStore {
       return;
     }
     this.disposed = true;
+    this.cancelWatcherStability();
     if (this.debounceTimer !== null) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;

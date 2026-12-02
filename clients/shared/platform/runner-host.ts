@@ -1,3 +1,4 @@
+import { loggableIpcError } from "./desktop-state-fault";
 import type { AccountCacheAuthority } from "../auth/account-caches";
 import { type SandboxSetupBuildCalls } from "./sandbox-setup-builds";
 import type { HostOwnershipResult } from "../host-client/host-ownership";
@@ -3007,6 +3008,40 @@ export interface HostEnsureFailure {
 // `"activate"` - Force submits `activateInstalled{force}`, never a retry
 // of the consumed apply/pin.
 export type BusyContinuation = "retry-with-force" | "activate";
+
+export const HOST_LOGIN_ITEM_APPROVAL_REQUIRED = {
+  code: "E_HOST_LOGIN_ITEM_APPROVAL_REQUIRED",
+  message:
+    "Traycer's background host is registered but disabled by macOS. " +
+    "Open System Settings → General → Login Items & Extensions and turn on " +
+    'Traycer under "Allow in the Background", then click Retry.',
+} as const;
+
+export const HOST_MAINTENANCE_TARGET_CHANGED = {
+  code: "E_HOST_MAINTENANCE_TARGET_CHANGED",
+  message:
+    "This computer's host changed while that was open. Reopen Settings and try again.",
+} as const;
+
+export const HOST_MAINTENANCE_TARGET_UNVERIFIED = {
+  code: "E_HOST_MAINTENANCE_TARGET_UNVERIFIED",
+  message:
+    "This computer's host can't confirm its identity right now. Try again in a moment.",
+} as const;
+
+export function runnerHostRecoveryGuidance(error: unknown): string | null {
+  const { code } = loggableIpcError(error);
+  switch (code) {
+    case HOST_LOGIN_ITEM_APPROVAL_REQUIRED.code:
+      return HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message;
+    case HOST_MAINTENANCE_TARGET_CHANGED.code:
+      return HOST_MAINTENANCE_TARGET_CHANGED.message;
+    case HOST_MAINTENANCE_TARGET_UNVERIFIED.code:
+      return HOST_MAINTENANCE_TARGET_UNVERIFIED.message;
+    default:
+      return null;
+  }
+}
 
 // Result of an explicit restart request (`requestHostRespawn` /
 // `IHostManagement.restartHost`). `declined` is a resolved value, not an

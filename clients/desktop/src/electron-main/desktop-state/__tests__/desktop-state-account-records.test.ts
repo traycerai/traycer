@@ -358,6 +358,67 @@ function requireDirectory(): string {
 }
 
 describe("account records", () => {
+  it("leaves the harness memory file untouched when a later pick remembers the same model and effort", async () => {
+    const dir = requireDirectory();
+    const file = "composer-harness-memory";
+    const disk = createTrackedFs(new FsControl());
+    let writes = 0;
+    const { service } = startWithFs(
+      dir,
+      {
+        ...disk,
+        async writeFile(path, data) {
+          if (isStoreTemp(path, file)) writes += 1;
+          await disk.writeFile(path, data);
+        },
+      },
+      accountRoutes,
+    );
+    await service.load();
+    await load(service, "empty-scan", ACCOUNT_A, scan({}));
+    const remember = (updatedAt: number, reasoningEffort: string) =>
+      service.setItem({
+        requestId: `remember-${updatedAt}`,
+        id: {
+          key: "traycer-gui-app:composer-harness-memory",
+          accountId: ACCOUNT_A,
+        },
+        edit: {
+          version: 3,
+          fields: [],
+          operation: {
+            kind: "harness-model",
+            hostId: "host-a",
+            updatedAt,
+            settings: {
+              harnessId: "claude",
+              model: "sonnet",
+              permissionMode: "auto_accept_edits",
+              reasoningEffort,
+              serviceTier: null,
+              agentMode: "regular",
+              profileId: null,
+              ultracode: false,
+            },
+          },
+        },
+      });
+    await remember(100, "medium");
+    await service.flush();
+    const path = accountPath(dir, file, ACCOUNT_A);
+    const saved = await readFile(path);
+    const before = writes;
+
+    expect((await remember(200, "medium")).outcome).toBe("unchanged");
+    await service.flush();
+    expect(writes).toBe(before);
+    expect(await readFile(path)).toEqual(saved);
+
+    expect((await remember(300, "high")).outcome).toBe("applied");
+    await service.flush();
+    expect(await readFile(path, "utf8")).toContain('"updatedAt": 300');
+  });
+
   it("retires all account records before a fresh service reopens them", async () => {
     const dir = requireDirectory();
     const { clock, fs, service } = start(dir, new FsControl());

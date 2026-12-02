@@ -1,4 +1,4 @@
-import { invokeDesktopState } from "./desktop-state-invoke";
+import { invokeRunnerHost } from "./runner-host-invoke";
 import type {
   LegacyImportAnswer,
   LegacyImportRequest,
@@ -74,61 +74,61 @@ export function buildDesktopStateBridge(): DesktopStateBridge {
   return {
     noticeFrom: readSyncNumber(RunnerHostSync.desktopStateNoticeFrom, 0),
     open: (request) =>
-      invokeDesktopState<DesktopStateSnapshot>(
+      invokeRunnerHost<DesktopStateSnapshot>(
         RunnerHostInvoke.desktopStateOpen,
         request,
       ),
     setItem: (request) =>
-      invokeDesktopState<DesktopStateWriteResult>(
+      invokeRunnerHost<DesktopStateWriteResult>(
         RunnerHostInvoke.desktopStateSetItem,
         request,
       ),
     removeItem: (request) =>
-      invokeDesktopState<DesktopStateRemoveResult>(
+      invokeRunnerHost<DesktopStateRemoveResult>(
         RunnerHostInvoke.desktopStateRemoveItem,
         request,
       ),
     saveConfirmed: (request) =>
-      invokeDesktopState<DesktopStateSaveConfirmedResult>(
+      invokeRunnerHost<DesktopStateSaveConfirmedResult>(
         RunnerHostInvoke.desktopStateSaveConfirmed,
         request,
       ),
     setPins: (request) =>
-      invokeDesktopState<DesktopStateWriteResult>(
+      invokeRunnerHost<DesktopStateWriteResult>(
         RunnerHostInvoke.desktopStateSetPins,
         request,
       ),
     setClearTime: (request) =>
-      invokeDesktopState<DesktopStateWriteResult>(
+      invokeRunnerHost<DesktopStateWriteResult>(
         RunnerHostInvoke.desktopStateSetClearTime,
         request,
       ),
     markSeen: (request) =>
-      invokeDesktopState<DesktopStateWriteResult>(
+      invokeRunnerHost<DesktopStateWriteResult>(
         RunnerHostInvoke.desktopStateMarkSeen,
         request,
       ),
     awaitDurable: (request) =>
-      invokeDesktopState<DesktopStateAwaitDurableResult>(
+      invokeRunnerHost<DesktopStateAwaitDurableResult>(
         RunnerHostInvoke.desktopStateAwaitDurable,
         request,
       ),
     importLegacy: (request) =>
-      invokeDesktopState<LegacyImportAnswer>(
+      invokeRunnerHost<LegacyImportAnswer>(
         RunnerHostInvoke.desktopStateImportLegacy,
         request,
       ),
     clear: (request) =>
-      invokeDesktopState<DesktopStateClearResult>(
+      invokeRunnerHost<DesktopStateClearResult>(
         RunnerHostInvoke.desktopStateClear,
         request,
       ),
     admission: () =>
-      invokeDesktopState<DesktopStateAdmission>(
+      invokeRunnerHost<DesktopStateAdmission>(
         RunnerHostInvoke.desktopStateAdmission,
       ),
     loadAccount: (request) =>
-      invokeDesktopState<DesktopStateLoadAccountResult>(
+      invokeRunnerHost<DesktopStateLoadAccountResult>(
         RunnerHostInvoke.desktopStateLoadAccount,
         request,
       ),
