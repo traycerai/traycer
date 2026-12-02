@@ -121,8 +121,10 @@ describe("setProfileRecordEnabledViaHttp", () => {
 
     expect(result).toEqual({ kind: "ok", enabled: null });
     expect(fetchMock).toHaveBeenCalledTimes(4);
-    const [, firstWrite] = fetchMock.mock.calls[1] as [URL, RequestInit];
-    const [, retriedWrite] = fetchMock.mock.calls[3] as [URL, RequestInit];
+    const firstWrite = fetchMock.mock.calls[1]?.[1];
+    const retriedWrite = fetchMock.mock.calls[3]?.[1];
+    if (firstWrite === undefined || retriedWrite === undefined)
+      throw new Error("both writes must send a request init");
     expect(
       new Headers(firstWrite.headers).get("x-traycer-expected-host-id"),
     ).toBe(hostId);
