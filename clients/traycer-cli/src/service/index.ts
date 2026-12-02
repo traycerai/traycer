@@ -17,6 +17,12 @@ import {
 } from "./platforms/macos";
 import { createWindowsController, epochMicrosNow } from "./platforms/windows";
 import { assertNotInsideHostUnit } from "../host/cgroup-relocation";
+import {
+  OS_HOME_PROBE,
+  serviceManagerRunsThisHome,
+  withHomeBoundRegistration,
+  withHomeBoundStop,
+} from "./home-binding";
 import { clearStopIntent, writeStopIntent } from "../host/stop-intent";
 import { findLiveIncumbentHost } from "../host/incumbent-check";
 import type { ForegroundHostRun } from "../host/foreground-host-run";
@@ -626,6 +632,26 @@ export function withStopIntent(
 }
 
 /**
+ * The production stack around a platform backend. The home binding sits at
+ * both ends: outermost, so a registration, removal or launch from a home the
+ * service does not run is refused or skipped before any record or stop intent
+ * is written; and innermost, so a stop from such a home still announces the
+ * intent its own supervisor reads but never reaches the service manager. See
+ * `home-binding.ts`.
+ */
+export function withServiceHomeBinding(
+  backend: ServiceController,
+  runsThisHome: () => boolean,
+): ServiceController {
+  return withHomeBoundRegistration(
+    withCliInvocationRecord(
+      withStopIntent(withHomeBoundStop(backend, runsThisHome)),
+    ),
+    runsThisHome,
+  );
+}
+
+/**
  * Decorator order is load-bearing: the invocation-record decorator is the
  * OUTER one. Its uninstall first validates the state directory and acquires
  * the record transaction, and either can fail before the OS backend is ever
@@ -642,6 +668,7 @@ export function withStopIntent(
  */
 export function createServiceController(): ServiceController {
   const platform = osPlatform();
+  const runsThisHome = (): boolean => serviceManagerRunsThisHome(OS_HOME_PROBE);
   const logger = createCliLogger(config.environment);
   logger.debug("Service controller resolving platform backend", {
     environment: config.environment,
@@ -651,20 +678,21 @@ export function createServiceController(): ServiceController {
     logger.debug("Service controller selected macOS backend", {
       environment: config.environment,
     });
-    return withCliInvocationRecord(withStopIntent(createMacosController(null)));
+    return withServiceHomeBinding(createMacosController(null), runsThisHome);
   }
   if (platform === "linux") {
     logger.debug("Service controller selected Linux backend", {
       environment: config.environment,
     });
-    return withCliInvocationRecord(withStopIntent(createLinuxController(null)));
+    return withServiceHomeBinding(createLinuxController(null), runsThisHome);
   }
   if (platform === "win32") {
     logger.debug("Service controller selected Windows backend", {
       environment: config.environment,
     });
-    return withCliInvocationRecord(
-      withStopIntent(createWindowsController(null, { now: epochMicrosNow })),
+    return withServiceHomeBinding(
+      createWindowsController(null, { now: epochMicrosNow }),
+      runsThisHome,
     );
   }
   logger.error(

@@ -314,6 +314,12 @@ describe("runner Sentry capture", () => {
       message:
         "host update: 1.5.4 is installed, but the running host was not restarted because no Traycer host service is registered.",
     },
+    {
+      key: "SERVICE_RUNS_ANOTHER_HOME" as const,
+      expected: "E_SERVICE_RUNS_ANOTHER_HOME",
+      message:
+        "service install: the Traycer host service on this computer runs another home.",
+    },
   ])(
     "does not capture the user-controlled refusal $expected",
     async ({ key, expected, message }) => {
