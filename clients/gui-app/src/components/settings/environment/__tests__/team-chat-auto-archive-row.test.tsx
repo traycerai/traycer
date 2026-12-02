@@ -454,29 +454,25 @@ describe("TeamChatAutoArchiveRow", () => {
     const bearerBReadAfterRelease = new Promise<void>((resolve) => {
       signalBearerBReadAfterRelease = resolve;
     });
-    const row = await renderAuthenticatedRow(
-      (readNumber, bearer) => {
-        if (readNumber === 1)
-          return Promise.resolve({ kind: "ok", record: SAVED });
-        if (readNumber === 2)
-          return Promise.resolve({ kind: "unauthorized" });
-        if (readNumber === 3)
-          return new Promise((resolve) => {
-            firstRotatedRead.release = () =>
-              resolve({ kind: "ok", record: SAVED });
-          });
-        if (bearer !== "token-a3")
-          return Promise.resolve({ kind: "unauthorized" });
-        if (firstRotatedReadReleased) {
-          signalBearerBReadAfterRelease();
-          return Promise.resolve({ kind: "ok", record: SAVED });
-        }
+    const row = await renderAuthenticatedRow((readNumber, bearer) => {
+      if (readNumber === 1)
+        return Promise.resolve({ kind: "ok", record: SAVED });
+      if (readNumber === 2) return Promise.resolve({ kind: "unauthorized" });
+      if (readNumber === 3)
         return new Promise((resolve) => {
-          earlyBearerBReads.push(() => resolve({ kind: "ok", record: SAVED }));
+          firstRotatedRead.release = () =>
+            resolve({ kind: "ok", record: SAVED });
         });
-      },
-      false,
-    );
+      if (bearer !== "token-a3")
+        return Promise.resolve({ kind: "unauthorized" });
+      if (firstRotatedReadReleased) {
+        signalBearerBReadAfterRelease();
+        return Promise.resolve({ kind: "ok", record: SAVED });
+      }
+      return new Promise((resolve) => {
+        earlyBearerBReads.push(() => resolve({ kind: "ok", record: SAVED }));
+      });
+    }, false);
 
     expect(
       await screen.findByText("Include chats members started"),
