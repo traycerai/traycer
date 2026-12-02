@@ -468,14 +468,25 @@ describe("BrowserViewEntryFactory userActivated", () => {
     expect(h.reports).toEqual([false]);
   });
 
-  it("marks no press while the remote debugging port is on, and still a key", () => {
+  it("marks nothing while remote debugging is on, a press or a key", () => {
     const h = activationHarness({ on: true });
     h.press(LOCAL);
     h.navigate("https://example.test/press");
     h.key(keyInput("keyDown", "Enter"));
     h.navigate("https://example.test/key");
 
-    expect(h.reports).toEqual([false, true]);
+    expect(h.reports).toEqual([false, false]);
+  });
+
+  it("drops a mark made before remote debugging came on, at the next input", () => {
+    const remoteDebugging = { on: false };
+    const h = activationHarness(remoteDebugging);
+    h.key(keyInput("keyDown", "Enter"));
+    remoteDebugging.on = true;
+    h.key(keyInput("keyDown", "Enter"));
+    h.navigate("https://example.test/next");
+
+    expect(h.reports).toEqual([false]);
   });
 
   it("marks a navigation after a key-down, but not after Escape, a lone modifier or a key-up", () => {
