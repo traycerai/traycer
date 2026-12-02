@@ -339,11 +339,40 @@ export interface BotCallSendVariables {
   readonly account: string | null;
   /**
    * The sign-in session the call was started under, by value: when set, the
-   * send leaves only while it is still the one signed in. `null` checks no
-   * session.
+   * send leaves only while that session is live, and is refused unsent while
+   * it is suspended or once it is retired. `null` checks no session.
    */
   readonly authority: VoiceCallAuthority | null;
   readonly request: BotConversationSendRequest;
+}
+
+const CALL_SEND_SUSPENDED = "client-call-session-suspended";
+
+/** The refusal of a call's send whose sign-in session is not live: nothing was sent. */
+function callSendRefusal(standing: "suspended" | "retired"): HostRpcError {
+  return new HostRpcError({
+    code: "RPC_ERROR",
+    message:
+      standing === "suspended"
+        ? "The call's sign-in session is waiting to be verified."
+        : "The call's sign-in session is no longer signed in.",
+    requestId:
+      standing === "suspended"
+        ? CALL_SEND_SUSPENDED
+        : "client-call-session-retired",
+    method: "bot.conversation.send",
+    fatalDetails: null,
+  });
+}
+
+/**
+ * Whether a call's send was refused unsent because its sign-in session was
+ * suspended: its words may still go once that session is live again.
+ */
+export function isCallSendSuspended(error: unknown): boolean {
+  return (
+    error instanceof HostRpcError && error.requestId === CALL_SEND_SUSPENDED
+  );
 }
 
 /**
@@ -352,12 +381,13 @@ export interface BotCallSendVariables {
  * after another call has started on a different one.
  *
  * A send leaves only under the account whose call it is, and, when the send
- * names the call's sign-in session, only while that session is still the one
- * signed in. Both checks run in the client resolver, in the same synchronous
- * step as the dispatch (no `prepareRequest` stands between them), so after
- * anything Query awaits before it; a switch after it aborts the captured
- * authority in HostClient. Any other account, or none, or a session that is
- * gone, refuses the send.
+ * names the call's sign-in session, only while that session is live (see
+ * `AuthService.voiceCallStanding`). Both checks run in the client resolver,
+ * in the same synchronous step as the dispatch (no `prepareRequest` stands
+ * between them), so after anything Query awaits before it; a switch after it
+ * aborts the captured authority in HostClient. Any other account, or none,
+ * refuses the send; so does a session that is suspended, distinguishably
+ * (`isCallSendSuspended`), or retired.
  */
 export function useBotCallSendMutation(): UseMutationResult<
   BotConversationSendResponse,
@@ -382,12 +412,12 @@ export function useBotCallSendMutation(): UseMutationResult<
       ) {
         throw new Error("The call's account is no longer signed in.");
       }
-      if (
-        variables.authority !== null &&
-        (binding === null ||
-          !binding.auth.isVoiceCallAuthorityLive(variables.authority))
-      ) {
-        throw new Error("The call's sign-in session is no longer signed in.");
+      if (variables.authority !== null) {
+        const standing =
+          binding === null
+            ? "retired"
+            : binding.auth.voiceCallStanding(variables.authority);
+        if (standing !== "live") throw callSendRefusal(standing);
       }
       return client;
     },

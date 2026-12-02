@@ -650,6 +650,45 @@ describe("AuthService cloudAuthorized verdict propagation on in-place transition
     expect(contextAfter?.cloudAuthorized).toBe(false);
   });
 
+  it("reads a call's sign-in as suspended across a real same-user demotion and live again once it recovers", async () => {
+    const { service, host } = makeService();
+    trackedServices.push(service);
+    await service.start();
+    await deviceSignIn(service, host, "dead-token");
+    const authority = service.captureVoiceCallAuthority();
+    if (authority === null) throw new Error("no authority to capture");
+    expect(service.voiceCallStanding(authority)).toBe("live");
+    let notifications = 0;
+    const subscription = service.onVoiceCallStandingChange(() => {
+      notifications += 1;
+    });
+
+    restoreFetch();
+    restoreFetch = installFetch((input) => {
+      const url = typeof input === "string" ? input : String(input);
+      if (url === VALIDATION_URL || url === REFRESH_URL) {
+        return status(401);
+      }
+      return status(500);
+    });
+    const outcome = await service.revalidateCurrentContext();
+    expect(outcome?.kind).toBe("rejected");
+    expect(useAuthStore.getState().status).toBe("unverified");
+
+    expect(service.voiceCallStanding(authority)).toBe("suspended");
+    expect(notifications).toBeGreaterThanOrEqual(1);
+    const afterDemotion = notifications;
+
+    service.applyExternalSession(
+      externalSessionForUser("user-1", "sibling-window-token"),
+    );
+
+    expect(useAuthStore.getState().status).toBe("signed-in");
+    expect(service.voiceCallStanding(authority)).toBe("live");
+    expect(notifications).toBeGreaterThan(afterDemotion);
+    subscription.dispose();
+  });
+
   it("restores the verdict when the recovery loop promotes a minted unverified context back to signed-in", async () => {
     vi.useFakeTimers();
     const { service, host } = makeService();

@@ -20,6 +20,7 @@ import { useBotActivityForHost } from "@/hooks/bots/use-bot-activity";
 import { useBotConversationListQuery } from "@/hooks/bots/use-bot-conversation-list-query";
 import { useBotListQuery } from "@/hooks/bots/use-bot-list-query";
 import {
+  isCallSendSuspended,
   useBotCallSendMutation,
   useBotOpenMutation,
 } from "@/hooks/bots/use-bot-mutations";
@@ -453,6 +454,7 @@ export function CallController(): ReactNode {
   const pumpRef = useRef<() => void>(() => undefined);
   const unreachableRef = useRef<() => void>(() => undefined);
   const failedSendRef = useRef<() => void>(() => undefined);
+  const endRef = useRef<(reason: VoiceEndReason) => void>(() => undefined);
 
   const pump = useCallback(() => {
     if (sendingRef.current !== null || closingRef.current) return;
@@ -461,8 +463,16 @@ export function CallController(): ReactNode {
     const known = channelRef.current;
     // Words said before the channel is known wait for it.
     if (call === null || known === null || known.botId !== call.botId) return;
-    const text = outboxRef.current.shift();
-    if (text === undefined) return;
+    const text = outboxRef.current.at(0);
+    // The call's sign-in, by value: its send and its completion are judged
+    // under it, never under a later call's.
+    const authority = callAuthorityRef.current;
+    if (text === undefined || authority === null) return;
+    // Words said while the call's sign-in is suspended wait, in order: every
+    // change of the sign-in wakes the pump again (below). A retired one is
+    // refused at the dispatch itself.
+    if (auth.voiceCallStanding(authority) === "suspended") return;
+    outboxRef.current.shift();
     const token = store.sessionToken;
     const threadId = call.threadId;
     sendingRef.current = token;
@@ -477,9 +487,7 @@ export function CallController(): ReactNode {
     const sent = sendRef.current({
       hostId: known.hostId,
       account: callAccountRef.current,
-      // Unchecked, not safe: a live call's sends are not yet held to its
-      // sign-in session, only to its account.
-      authority: null,
+      authority,
       request: callSendRequest(known, threadId, text),
     });
     inFlightRef.current = sent.then(
@@ -507,13 +515,28 @@ export function CallController(): ReactNode {
         appLogger.warn("[voice] call send failed", {
           error: describeLogError(error),
         });
+        // A later call's state is not this send's to touch.
         if (!settleSend()) return;
         setAwaitingRequest(false);
+        // The call's sign-in is gone: the call ends, and nothing it still
+        // holds is sent.
+        if (auth.voiceCallStanding(authority) === "retired") {
+          endRef.current("session-changed");
+          return;
+        }
+        // Refused unsent while the sign-in was suspended: the words go back
+        // in front, and the pump looks again now, so a sign-in live again by
+        // this point is not missed.
+        if (isCallSendSuspended(error)) {
+          outboxRef.current.unshift(text);
+          pumpRef.current();
+          return;
+        }
         failedSendRef.current();
         pumpRef.current();
       },
     );
-  }, []);
+  }, [auth]);
   useEffect(() => {
     pumpRef.current = pump;
   }, [pump]);
@@ -522,6 +545,16 @@ export function CallController(): ReactNode {
     channelRef.current = channel;
     pump();
   }, [channel, pump]);
+  // Every change of the sign-in wakes the pump: words held while it was
+  // suspended go once it is live, and once it is retired the next dispatch is
+  // refused and ends the call. Subscribed for the controller's life, so no
+  // change between a suspension and its wake can be missed.
+  useEffect(() => {
+    const subscription = auth.onVoiceCallStandingChange(() => {
+      pumpRef.current();
+    });
+    return () => subscription.dispose();
+  }, [auth]);
 
   // ---- Call lifecycle --------------------------------------------------- //
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -538,7 +571,6 @@ export function CallController(): ReactNode {
   /** Consecutive replaced sessions that ended short-lived; a new call starts at none. */
   const shortSessionsRef = useRef(0);
   const requestRemintWhenClearRef = useRef<() => void>(() => undefined);
-  const endRef = useRef<(reason: VoiceEndReason) => void>(() => undefined);
   /** What the person said, at the boundary: an end phrase, or a send. */
   const utteranceRef = useRef<(said: string) => void>(() => undefined);
   /** From a dial until its first engine goes live: nothing can end yet. */

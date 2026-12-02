@@ -132,6 +132,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostClient: () => null,
 }));
 vi.mock("@/hooks/bots/use-bot-mutations", () => ({
+  isCallSendSuspended: () => false,
   useBotConversationSendMutation: () => ({
     mutateAsync: () =>
       Promise.resolve({

@@ -210,12 +210,15 @@ vi.mock("@/lib/host", async (importOriginal) => ({
     captureVoiceCallAuthority: fake.capture,
     getVoiceAvailabilityForCall: fake.refresh,
     isVoiceCallAuthorityLive: () => true,
+    voiceCallStanding: () => "live" as const,
+    onVoiceCallStandingChange: () => ({ dispose: () => undefined }),
     mintVoiceSession: fake.mint,
     endVoiceSession: fake.endVoiceSession,
   }),
   useHostClient: () => null,
 }));
 vi.mock("@/hooks/bots/use-bot-mutations", () => ({
+  isCallSendSuspended: () => false,
   useBotConversationSendMutation: () => ({ mutateAsync: fake.sendMock }),
   // A call's send names its host; the host each went to is kept in order.
   useBotCallSendMutation: () => ({

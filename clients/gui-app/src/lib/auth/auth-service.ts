@@ -421,6 +421,18 @@ class VoiceCallAuthority {
 export type { VoiceCallAuthority };
 
 /**
+ * Where a call's sign-in stands now, for a send of its words:
+ * - `live`: the session the call was started under (the same identity
+ *   generation, user and credentials) is signed in with a bearer.
+ * - `suspended`: that session is still the one held, but holds no verified
+ *   bearer (unverified, while it recovers): nothing may be sent under it yet.
+ * - `retired`: it is gone for good. A new identity generation (a sign-out
+ *   started, even one whose delete then fails; a sign-in started), another
+ *   user, replaced credentials, or this service disposed.
+ */
+export type VoiceCallStanding = "live" | "suspended" | "retired";
+
+/**
  * A call's request that was not sent: its account is no longer the one
  * signed in (signed out, switched, replaced credentials, or this service
  * disposed). Never retried under whoever is signed in now.
@@ -770,6 +782,11 @@ export class AuthService
   private suppressCloudAuthorizationRevokedFanOut = false;
   private readonly sessionSnapshotListeners =
     new Set<AuthSessionSnapshotListener>();
+  /** Each listener of the voice-call standing signal, with its auth-store unsubscribe. */
+  private readonly voiceCallStandingListeners = new Map<
+    () => void,
+    () => void
+  >();
   private readonly authStoreUnsubscribe: () => void;
   private lastEmittedStatus: AuthStatus;
   /**
@@ -2368,7 +2385,7 @@ export class AuthService
     if (this.disposed) {
       return;
     }
-    this.identityGeneration += 1;
+    this.advanceIdentityGeneration();
     // Explicit user intent replaces the automatic loop: a pending recovery
     // tick would only race the attempt (it stands down, but its timer would
     // fire a stale no-op). A failed attempt re-arms recovery (applyFailure);
@@ -2449,7 +2466,7 @@ export class AuthService
     // Invalidate any sign-in finalization that already passed its epoch fence
     // and is now awaiting its token save - the sign-out wins.
     const priorStatus = useAuthStore.getState().status;
-    this.identityGeneration += 1;
+    this.advanceIdentityGeneration();
     // Stop the proactive refresh timer up front so a timer firing during the
     // delete can't race a `rotate` against the credential removal; the
     // recovery loop stands down for the same reason (explicit intent settles
@@ -3620,6 +3637,71 @@ export class AuthService
    */
   isVoiceCallAuthorityLive(authority: VoiceCallAuthority): boolean {
     return this.voiceCallBearer(authority) !== null;
+  }
+
+  /**
+   * Where a call's sign-in stands now (see {@link VoiceCallStanding}), read
+   * with no await before a send of the call's words. `live` exactly when
+   * {@link isVoiceCallAuthorityLive} is true; it tells the two ways of not
+   * being live apart.
+   */
+  voiceCallStanding(authority: VoiceCallAuthority): VoiceCallStanding {
+    if (this.disposed) return "retired";
+    const captured = VoiceCallAuthority.capturedBy(authority, this);
+    if (captured === null) return "retired";
+    const ctx = this.contextProvider.current();
+    if (
+      ctx === null ||
+      ctx.credentials.isReleased ||
+      this.identityGeneration !== captured.generation ||
+      ctx.identity.userId !== captured.userId ||
+      ctx.credentials !== captured.credentials
+    ) {
+      return "retired";
+    }
+    return this.hasVerifiedSession() ? "live" : "suspended";
+  }
+
+  /**
+   * The one change signal for {@link voiceCallStanding}: `listener` runs
+   * after every write to the auth store, and after the two changes the store
+   * does not see, a new identity generation and this service's disposal. The
+   * standing read inside it is already the new one.
+   */
+  onVoiceCallStandingChange(listener: () => void): Disposable {
+    if (this.disposed) return { dispose: () => undefined };
+    const unsubscribe = useAuthStore.subscribe(() => {
+      AuthService.notifyVoiceCallStanding(listener);
+    });
+    this.voiceCallStandingListeners.set(listener, unsubscribe);
+    return {
+      dispose: () => {
+        this.voiceCallStandingListeners.get(listener)?.();
+        this.voiceCallStandingListeners.delete(listener);
+      },
+    };
+  }
+
+  private static notifyVoiceCallStanding(listener: () => void): void {
+    try {
+      listener();
+    } catch (error) {
+      appLogger.warn("[auth] voice call standing listener failed", {
+        error: describeLogError(error),
+      });
+    }
+  }
+
+  /**
+   * A new identity generation: whatever was captured under the old one (a
+   * call's sign-in among it) no longer stands, and the voice-call standing
+   * signal says so, since no store write marks it.
+   */
+  private advanceIdentityGeneration(): void {
+    this.identityGeneration += 1;
+    for (const listener of Array.from(this.voiceCallStandingListeners.keys())) {
+      AuthService.notifyVoiceCallStanding(listener);
+    }
   }
 
   /**
@@ -5176,7 +5258,7 @@ export class AuthService
     if (this.disposed) {
       return { kind: "superseded" };
     }
-    this.identityGeneration += 1;
+    this.advanceIdentityGeneration();
     this.settleSessionRecovery("interactive-attempt");
     this.setLastError(null);
     const attempt = this.beginAttempt();
@@ -5493,7 +5575,7 @@ export class AuthService
       return;
     }
     this.disposed = true;
-    this.identityGeneration += 1;
+    this.advanceIdentityGeneration();
     this.refreshScheduler.stop();
     if (this.sessionRecoveryTimer !== null) {
       AuthService.cancelTimeout(this.sessionRecoveryTimer);
@@ -5530,6 +5612,10 @@ export class AuthService
     this.listeners.clear();
     this.errorListeners.clear();
     this.sessionSnapshotListeners.clear();
+    for (const unsubscribe of this.voiceCallStandingListeners.values()) {
+      unsubscribe();
+    }
+    this.voiceCallStandingListeners.clear();
     this.deviceProgressListeners.clear();
     this.linkLoginProgressListeners.clear();
   }
