@@ -355,7 +355,10 @@ describe("DesktopStateStore with a file it could not read", () => {
       afterBatch(
         store.setWindowSnapshot("window-b", snapshotWithTab("tab-b", "Bravo")),
       ),
-    ).rejects.toThrow("injected EIO");
+    ).rejects.toMatchObject({
+      name: "DesktopStateFileUnreadableError",
+      cause: { code: "EIO" },
+    });
     expect(await readFile(filePath, "utf8")).toBe(before);
     store.deleteWindowSnapshot("window-a");
 
@@ -417,7 +420,10 @@ describe("DesktopStateStore with a file it could not read", () => {
       afterBatch(
         store.setWindowSnapshot("window-b", snapshotWithTab("tab-b", "Bravo")),
       ),
-    ).rejects.toThrow("injected EIO");
+    ).rejects.toMatchObject({
+      name: "DesktopStateFileUnreadableError",
+      cause: { code: "EIO" },
+    });
     expect(faults.reads).toBe(2);
 
     const held = Promise.withResolvers<void>();
@@ -431,7 +437,10 @@ describe("DesktopStateStore with a file it could not read", () => {
     during.catch(() => undefined);
     held.resolve();
     await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS);
-    await expect(during).rejects.toThrow("injected EIO");
+    await expect(during).rejects.toMatchObject({
+      name: "DesktopStateFileUnreadableError",
+      cause: { code: "EIO" },
+    });
     // The next read waits for the five-second retry.
     expect(faults.reads).toBe(3);
 
@@ -458,7 +467,10 @@ describe("DesktopStateStore with a file it could not read", () => {
       afterBatch(
         store.setWindowSnapshot("window-b", snapshotWithTab("tab-b", "Bravo")),
       ),
-    ).rejects.toThrow("injected EIO");
+    ).rejects.toMatchObject({
+      name: "DesktopStateFileUnreadableError",
+      cause: { code: "EIO" },
+    });
 
     const recoveryOnDisk = Promise.withResolvers<void>();
     // Fires once the recovery's payload is on disk, before its write settles.
@@ -491,7 +503,10 @@ describe("DesktopStateStore with a file it could not read", () => {
         afterBatch(
           store.setWindowSnapshot("window-a", snapshotWithTab("tab-a", name)),
         ),
-      ).rejects.toThrow("injected EACCES");
+      ).rejects.toMatchObject({
+        name: "DesktopStateFileUnreadableError",
+        cause: { code: "EACCES" },
+      });
     }
     // The load and the first write; the second change waits for the retry.
     expect(faults.reads).toBe(2);

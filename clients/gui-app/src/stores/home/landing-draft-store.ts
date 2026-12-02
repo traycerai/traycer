@@ -1,3 +1,4 @@
+import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import {
   applyLandingDraftLineageEdits,
@@ -31,7 +32,7 @@ import {
   adoptDraftImageHandoff,
   draftImageHashes,
 } from "@/lib/composer/landing-image-move";
-import { appLogger, describeLogError } from "@/lib/logger";
+import { appLogger } from "@/lib/logger";
 import { isMobileApp } from "@/lib/mobile-app";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import {
@@ -623,7 +624,7 @@ export function applyLandingDraftDesktopProjection(
       imageAdoptionAttemptedDraftIds.delete(draft.id);
       appLogger.warn("[landing-draft] draft-move image adoption failed", {
         draftId: draft.id,
-        error: describeLogError(error),
+        error: loggableDesktopStateIpcError(error),
       });
     });
   }

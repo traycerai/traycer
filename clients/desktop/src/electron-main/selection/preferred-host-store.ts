@@ -1,3 +1,7 @@
+import {
+  DESKTOP_STATE_FAULT_LOG_EVERY,
+  loggableError,
+} from "@traycer-clients/shared/platform/desktop-state-fault";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
@@ -30,6 +34,7 @@ function newerVersionStateReason(filePath: string, version: number): string {
 }
 
 interface PreferredHostStoreLogger {
+  info?(message: string, meta: unknown): void;
   warn(message: string, meta: unknown): void;
 }
 
@@ -71,6 +76,7 @@ export class DesktopPreferredHostStore implements PreferredHostStore {
   private readonly logger: PreferredHostStoreLogger;
   private retirementCutoff: (identityKey: string) => number | null = () => 0;
   private retirementCutoffs = new Map<string, number>();
+  private readonly failures = { read: 0, write: 0 };
 
   /** Lazily read once, then authoritative: this process is the only writer. */
   private byIdentity: Map<string, string> | null = null;
@@ -264,11 +270,14 @@ export class DesktopPreferredHostStore implements PreferredHostStore {
     } catch (error: unknown) {
       if (isMissingFile(error)) {
         this.byIdentity = entries;
+        this.noteRecovery("read");
         return entries;
       }
-      this.logger.warn("[selection-preferred] state file unreadable", {
-        error: String(error),
-      });
+      this.noteFailure(
+        "read",
+        "[selection-preferred] state file unreadable",
+        error,
+      );
       this.refusalReason = unreadableStateReason(this.filePath);
       return null;
     }
@@ -279,6 +288,7 @@ export class DesktopPreferredHostStore implements PreferredHostStore {
       const parsed: unknown = JSON.parse(raw);
       if (parsed === null || typeof parsed !== "object") {
         this.byIdentity = entries;
+        this.noteRecovery("read");
         return entries;
       }
       const record: Record<string, unknown> = { ...parsed };
@@ -297,14 +307,16 @@ export class DesktopPreferredHostStore implements PreferredHostStore {
         // So it is refused exactly like an unreadable file: not cached, no
         // write built on it, derivation falls back to its local default, and
         // the reason names the file and both versions.
-        this.logger.warn(
+        this.noteFailure(
+          "read",
           "[selection-preferred] state file written by a newer version",
-          { version, supported: PREFERRED_HOST_STATE_VERSION },
+          null,
         );
         this.refusalReason = newerVersionStateReason(this.filePath, version);
         return null;
       }
       this.byIdentity = entries;
+      this.noteRecovery("read");
       // An OLDER or MISSING `version` degrades to empty, cached and
       // overwritable, silently: only this build has ever written the file, so
       // anything below v1 is malformed, not a format to preserve - and
@@ -335,8 +347,9 @@ export class DesktopPreferredHostStore implements PreferredHostStore {
       // there is nothing left in it to protect.
       this.byIdentity = entries;
       this.logger.warn("[selection-preferred] corrupt state file", {
-        error: String(error),
+        error: loggableError(error),
       });
+      this.noteRecovery("read");
     }
     return entries;
   }
@@ -369,13 +382,40 @@ export class DesktopPreferredHostStore implements PreferredHostStore {
       renameSync(temporaryPath, this.filePath);
       this.byIdentity = entries;
       this.retirementCutoffs = cutoffs;
+      this.noteRecovery("write");
       return { ok: true };
     } catch (error: unknown) {
-      const reason = String(error);
-      this.logger.warn("[selection-preferred] state write failed", {
-        error: reason,
-      });
-      return { ok: false, reason };
+      this.noteFailure(
+        "write",
+        "[selection-preferred] state write failed",
+        error,
+      );
+      return { ok: false, reason: "preferred host choice could not be saved" };
     }
+  }
+
+  private noteFailure(
+    operation: "read" | "write",
+    message: string,
+    error: unknown,
+  ): void {
+    const retries = this.failures[operation];
+    this.failures[operation] += 1;
+    if (retries === 0)
+      this.logger.warn(message, { error: loggableError(error) });
+    else if (retries % DESKTOP_STATE_FAULT_LOG_EVERY === 0)
+      this.logger.warn("[selection-preferred] state file still held", {
+        operation,
+        retries,
+        error: loggableError(error),
+      });
+  }
+
+  private noteRecovery(operation: "read" | "write"): void {
+    if (this.failures[operation] === 0) return;
+    this.failures[operation] = 0;
+    this.logger.info?.("[selection-preferred] state file available again", {
+      operation,
+    });
   }
 }

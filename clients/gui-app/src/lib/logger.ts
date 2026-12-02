@@ -46,6 +46,9 @@ export const appLogger = {
   warn(message: string, fields: AppLogFields): void {
     emitLog("warn", message, fields);
   },
+  errorWithFields(message: string, fields: AppLogFields): void {
+    emitLog("error", message, fields);
+  },
   error(message: string, fields: AppLogFields, error: unknown): void {
     emitLog("error", message, {
       ...fields,

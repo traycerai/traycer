@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import type { LandingSendsRequest } from "@traycer-clients/shared/landing-send-operations";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
 import {
   DesktopStateService,
@@ -202,7 +203,7 @@ it("says a hold goes on once in every so many retries, not on every one", async 
   expect(JSON.stringify(logger.lines)).not.toContain(directory);
 });
 
-it("logs a save that failed by its error's code, naming no path", async () => {
+it("logs a refused settlement once, on its tenth and twentieth retries, and on recovery", async () => {
   const clock = new FakeClock(1_000);
   service = new DesktopStateService({
     directory,
@@ -222,7 +223,6 @@ it("logs a save that failed by its error's code, naming no path", async () => {
     ledger: service,
   });
   store.load();
-  fs.deniedWrites = true;
   const stamp = {
     epicId: "epic-a",
     hostId: "host-a",
@@ -236,15 +236,41 @@ it("logs a save that failed by its error's code, naming no path", async () => {
   };
   expect(
     store.call({ kind: "stamp", draftId: "draft-1", stamp }, "w1", copies)
-      .response,
-  ).toEqual({ kind: "unavailable", reason: "not saved" });
+      .response.kind,
+  ).toBe("stamped");
+  const settle: LandingSendsRequest = {
+    kind: "settle",
+    draftId: "draft-1",
+    epicId: stamp.epicId,
+    sentAt: stamp.sentAt,
+    outcome: "landed",
+  };
+  fs.deniedWrites = true;
+  expect(store.call(settle, "w1", copies).response.kind).toBe("unavailable");
+  for (let retry = 1; retry <= 21; retry += 1) {
+    expect(store.call(settle, "w1", copies).response.kind).toBe("unavailable");
+    expect(logger.lines).toHaveLength(1 + Math.floor(retry / 10));
+  }
+  fs.deniedWrites = false;
+  expect(store.call(settle, "w1", copies).response.kind).toBe("settled");
   store.dispose();
 
+  const error = { code: "EACCES", name: "Error" };
   expect(logger.lines).toEqual([
     {
       level: "warn",
       message: "[landing-sends] could not save",
-      meta: { what: "stamp", error: { code: "EACCES", name: "Error" } },
+      meta: { what: "settle", error },
+    },
+    ...[10, 20].map((retries) => ({
+      level: "warn",
+      message: "[landing-sends] still could not save",
+      meta: { what: "settle", retries, error },
+    })),
+    {
+      level: "info",
+      message: "[landing-sends] saved again",
+      meta: { what: "settle" },
     },
   ]);
   expect(JSON.stringify(logger.lines)).not.toContain(directory);

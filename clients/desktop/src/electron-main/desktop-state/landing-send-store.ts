@@ -11,7 +11,10 @@ import type {
   DesktopStateLogger,
   DesktopStateTimer,
 } from "./desktop-state-service";
-import { loggableError } from "./loggable-error";
+import {
+  DESKTOP_STATE_FAULT_LOG_EVERY,
+  loggableError,
+} from "@traycer-clients/shared/platform/desktop-state-fault";
 import type { UndeliveredSendsFs } from "./undelivered-sends-store";
 
 export const LANDING_SENDS_FILE_NAME = "landing-sends.json";
@@ -28,8 +31,8 @@ export const LANDING_SENDS_CLEARED_BY_STORE: ReadonlySet<string> = new Set([
 const FORMAT_VERSION = 1;
 const RETRY_BASE_MS = 1_000;
 const RETRY_MAX_MS = 30_000;
-/** While held, one line in this many retries says so again. */
-const STILL_HELD_LOG_EVERY = 10;
+
+type LandingSendWrite = "stamp" | "settle" | "retire" | "prune" | "clear";
 
 /** A confirmed landing: copies still holding `fingerprint` are delivered. */
 interface StoredDelivery {
@@ -129,6 +132,7 @@ export class LandingSendStore {
   private readonly stopLedger: () => void;
   private retry: DesktopStateTimer | null = null;
   private retryAttempt = 0;
+  private readonly writeFailures = new Map<LandingSendWrite, number>();
   /**
    * Each renderer's acknowledged delivery revision, by its window: main
    * holds every write it made before it heard of them.
@@ -571,7 +575,7 @@ export class LandingSendStore {
   }
 
   /** Durable before memory: `false` leaves memory as it was. */
-  private commit(next: LandingSendsState, what: string): boolean {
+  private commit(next: LandingSendsState, what: LandingSendWrite): boolean {
     const fence = this.options.ledger.clearFence();
     if (fence === null) return false;
     try {
@@ -579,11 +583,24 @@ export class LandingSendStore {
       this.options.fs.rename(this.tmpPath, this.path);
       this.options.fs.syncDirectory(dirname(this.path));
     } catch (error) {
-      this.options.logger.warn("[landing-sends] could not save", {
-        what,
-        error: loggableError(error),
-      });
+      const retries = this.writeFailures.get(what);
+      if (retries === undefined) {
+        this.options.logger.warn("[landing-sends] could not save", {
+          what,
+          error: loggableError(error),
+        });
+      } else if (retries % DESKTOP_STATE_FAULT_LOG_EVERY === 0) {
+        this.options.logger.warn("[landing-sends] still could not save", {
+          what,
+          retries,
+          error: loggableError(error),
+        });
+      }
+      this.writeFailures.set(what, (retries ?? 0) + 1);
       return false;
+    }
+    if (this.writeFailures.delete(what)) {
+      this.options.logger.info("[landing-sends] saved again", { what });
     }
     this.status = { kind: "ready", state: next };
     return true;
@@ -601,7 +618,10 @@ export class LandingSendStore {
       });
     this.status = { kind: "held", reason };
     if (this.retry !== null) return;
-    if (this.retryAttempt > 0 && this.retryAttempt % STILL_HELD_LOG_EVERY === 0)
+    if (
+      this.retryAttempt > 0 &&
+      this.retryAttempt % DESKTOP_STATE_FAULT_LOG_EVERY === 0
+    )
       this.options.logger.warn("[landing-sends] still not served", {
         reason,
         retries: this.retryAttempt,

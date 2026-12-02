@@ -59,6 +59,11 @@ const HELD_LANDING_SEND_DEADLINE_MS = 90_000;
 
 /** Between tries main did not save, or while the account is still loading. */
 const SETTLE_RETRY_MS = 5_000;
+const SETTLE_RETRY_MAX_MS = 30_000;
+
+function settlementRetryDelay(retries: number): number {
+  return Math.min(SETTLE_RETRY_MS * 2 ** retries, SETTLE_RETRY_MAX_MS);
+}
 
 /** This window's landed settlements not yet answered. */
 let landingsSettling = 0;
@@ -243,11 +248,11 @@ export async function settleLandingSendOnce(
   outcome: LandingSendOutcome,
   signal: AbortSignal | null,
 ): Promise<"settled" | "stale" | "stopped"> {
-  for (;;) {
+  for (let retries = 0; ; retries += 1) {
     if (signal?.aborted === true) return "stopped";
     const result = settleLandingSend({ draftId, stamp, outcome });
     if (result !== "unavailable") return result;
-    await waitFor(SETTLE_RETRY_MS, signal);
+    await waitFor(settlementRetryDelay(retries), signal);
   }
 }
 
@@ -284,6 +289,7 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   const reportedRetired = new Map<string, number>();
   const deciding = new Set<string>();
   let retryingUnsaved = false;
+  let retirementRetries = 0;
 
   // Retiring a draft id is decided for the whole id, by main against its
   // live copies: this window's view may be older than a copy main has since
@@ -328,6 +334,7 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
     const present = new Set(view.deliveries.map(({ draftId }) => draftId));
     for (const draftId of reportedRetired.keys())
       if (!present.has(draftId)) reportedRetired.delete(draftId);
+    if (retryingUnsaved) return;
     let unsaved = false;
     for (const { draftId, revision: last, final, kept } of view.deliveries) {
       if (
@@ -339,14 +346,18 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
         continue;
       if (retireDelivered(draftId, last)) unsaved = true;
     }
-    if (unsaved && !retryingUnsaved) {
+    if (unsaved) {
       // Kept only in memory, or main could not save its decision: main
       // keeps the delivery until storage holds the receipt.
       retryingUnsaved = true;
-      void waitFor(SETTLE_RETRY_MS, driver.signal).then(() => {
+      const delay = settlementRetryDelay(retirementRetries);
+      retirementRetries += 1;
+      void waitFor(delay, driver.signal).then(() => {
         retryingUnsaved = false;
         reconcile();
       });
+    } else {
+      retirementRetries = 0;
     }
   };
 

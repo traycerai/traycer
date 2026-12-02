@@ -33,7 +33,7 @@ import type { RemovedAccountCredentials } from "@traycer/protocol/config/credent
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import type { DesktopAuthSession } from "../auth/desktop-auth-session";
 import type { FileTokenStore } from "../auth/file-token-store";
-import { loggableError } from "../desktop-state/loggable-error";
+import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   registerAccountCacheIpc,
   type AccountCacheIo,
@@ -248,9 +248,9 @@ export function registerDesktopStateIpc(
           admission.admissionId === null ||
           !accounts.canWrite(windowId, id.accountId, admission.admissionId)
         ) {
-          throw new Error(
-            `window is not bound under this admission for ${id.key}`,
-          );
+          const error = new Error("Window is not bound under this admission");
+          error.name = "DesktopStateAdmissionError";
+          throw error;
         }
       },
       (hostId) => bridge.pinHostAbsentFromCompleteFleet?.(hostId) === true,

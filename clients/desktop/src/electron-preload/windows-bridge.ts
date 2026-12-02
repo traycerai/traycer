@@ -1,3 +1,4 @@
+import { invokeDesktopState } from "./desktop-state-invoke";
 import { ipcRenderer } from "electron";
 import {
   RunnerHostEvent,
@@ -97,10 +98,10 @@ export function buildWindowsBridge(windowId: string): WindowsBridgeSurface {
           tabId,
         ) as Promise<OpenEpicInNewWindowResult>,
       requestOpenDraftInNewWindow: (draftId) =>
-        ipcRenderer.invoke(
+        invokeDesktopState<OpenDraftInNewWindowResult>(
           RunnerHostInvoke.windowsRequestOpenDraftInNewWindow,
           draftId,
-        ) as Promise<OpenDraftInNewWindowResult>,
+        ),
       ownership: buildOwnershipBridge(),
       epicVisibility: buildEpicVisibilityBridge(),
       windowVisibility: buildWindowVisibilityBridge(),
