@@ -724,25 +724,37 @@ function createReloadIpcHarness(window: FakeAppWindow): {
 }
 
 /**
- * A window whose app page holds `guest`'s keyboard focus, as the card over a
- * page waiting on `prompt()` or the key catcher reports it.
+ * App windows whose pages each hold a guest's keyboard focus, as the card over
+ * a page waiting on `prompt()` or the key catcher reports it. `addWindow`
+ * registers another and tells the controller through the registry's `change`.
  */
-function heldGuestWindow(platform: NodeJS.Platform): {
+function heldGuestWindows(platform: NodeJS.Platform): {
   readonly window: FakeAppWindow;
   readonly guest: FakeGuestContents;
   readonly controller: MenuController;
+  readonly addWindow: (windowId: string) => {
+    readonly window: FakeAppWindow;
+    readonly guest: FakeGuestContents;
+  };
 } {
-  const window = new FakeAppWindow();
-  const guest = new FakeGuestContents(window.webContents);
-  electronState.getAllWebContents.mockReturnValue([window.webContents, guest]);
-  noteHeldGuestFocus(guest, true);
+  const records: { windowId: string; window: FakeAppWindow }[] = [];
+  const pages: FakeAppContents[] = [];
+  electronState.getAllWebContents.mockReturnValue(pages);
+  const registry = new AppWindowRegistry(records, "window-a");
+  const addWindow = (windowId: string) => {
+    const window = new FakeAppWindow();
+    const guest = new FakeGuestContents(window.webContents);
+    pages.push(window.webContents, guest);
+    noteHeldGuestFocus(guest, true);
+    records.push({ windowId, window });
+    registry.emit("change");
+    return { window, guest };
+  };
+  const first = addWindow("window-a");
   const controller = new MenuController({
     appName: "Traycer",
     platform,
-    windowRegistry: new AppWindowRegistry(
-      [{ windowId: "window-a", window }],
-      "window-a",
-    ),
+    windowRegistry: registry,
     host: new FakeHost(),
     authSession: new DesktopAuthSession(),
     perWindowState: new PerWindowState(null),
@@ -753,7 +765,7 @@ function heldGuestWindow(platform: NodeJS.Platform): {
     localHostLanes: new FakeLocalHostLanes(true, false),
   });
   controller.install();
-  return { window, guest, controller };
+  return { ...first, controller, addWindow };
 }
 
 type Modifier = "control" | "meta" | "shift";
@@ -762,6 +774,7 @@ type Modifier = "control" | "meta" | "shift";
 function pressOnAppPage(
   window: FakeAppWindow,
   key: string,
+  code: string,
   modifiers: readonly Modifier[],
 ): boolean {
   const preventDefault = vi.fn();
@@ -771,7 +784,7 @@ function pressOnAppPage(
     {
       type: "keyDown",
       key,
-      code: `Key${key.toUpperCase()}`,
+      code,
       control: modifiers.includes("control"),
       meta: modifiers.includes("meta"),
       shift: modifiers.includes("shift"),
@@ -1086,59 +1099,71 @@ describe("MenuController", () => {
     },
   );
 
-  // Every reload accelerator the View menu declares. `native` says whether
-  // Electron registers it on that platform; off macOS Reload's is not, so a
-  // focused terminal keeps Ctrl+R.
+  it("runs Reload for its Ctrl+R off macOS, which the native menu leaves unregistered, on the guest the app page holds", () => {
+    const { window, guest, controller } = heldGuestWindows("linux");
+    expect(menuItemInTopLevel("View", "Reload").registerAccelerator).toBe(
+      false,
+    );
+
+    expect(pressOnAppPage(window, "r", "KeyR", ["control"])).toBe(true);
+
+    expect(guest.reload).toHaveBeenCalledOnce();
+    expect(guest.reloadIgnoringCache).not.toHaveBeenCalled();
+    expect(window.webContents.reload).not.toHaveBeenCalled();
+    expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  // As the native accelerators read it: Colemak types R on the key where US
+  // has S, and P where US has R.
+  it("reads Reload's key by the letter it types, not where it sits", () => {
+    const { window, guest, controller } = heldGuestWindows("linux");
+
+    expect(pressOnAppPage(window, "r", "KeyS", ["control"])).toBe(true);
+    expect(pressOnAppPage(window, "p", "KeyR", ["control"])).toBe(false);
+
+    expect(guest.reload).toHaveBeenCalledOnce();
+    controller.dispose();
+  });
+
+  it("runs Reload for a window registered after install", () => {
+    const { addWindow, controller } = heldGuestWindows("linux");
+    const later = addWindow("window-b");
+
+    expect(pressOnAppPage(later.window, "r", "KeyR", ["control"])).toBe(true);
+
+    expect(later.guest.reload).toHaveBeenCalledOnce();
+    controller.dispose();
+  });
+
+  // The native menu claims these itself, and its click reloads the held
+  // guest (`reload-focused-page.test.ts`).
   it.each([
-    ["linux", "Reload", "CmdOrCtrl+R", false, "r", ["control"]],
-    [
-      "linux",
-      "Force Reload",
-      "Shift+CmdOrCtrl+R",
-      true,
-      "R",
-      ["control", "shift"],
-    ],
-    ["darwin", "Reload", "CmdOrCtrl+R", true, "r", ["meta"]],
-    [
-      "darwin",
-      "Force Reload",
-      "Shift+CmdOrCtrl+R",
-      true,
-      "R",
-      ["meta", "shift"],
-    ],
+    ["linux", "Force Reload", "R", ["control", "shift"]],
+    ["darwin", "Reload", "r", ["meta"]],
   ] as const)(
-    "on %s, %s's key on the app page reloads the guest it holds, as the item does",
-    (platform, label, accelerator, native, key, modifiers) => {
-      const { window, guest, controller } = heldGuestWindow(platform);
-      const item = menuItemInTopLevel("View", label);
-      expect(item.accelerator).toBe(accelerator);
-      expect(item.registerAccelerator !== false).toBe(native);
-
-      const claimed = pressOnAppPage(window, key, modifiers);
-      // The native menu takes a key it registers before the page sees it.
-      if (native) item.click?.({}, window);
-
-      const ignoreCache = label === "Force Reload";
-      expect(claimed).toBe(!native);
-      expect(guest.reload).toHaveBeenCalledTimes(ignoreCache ? 0 : 1);
-      expect(guest.reloadIgnoringCache).toHaveBeenCalledTimes(
-        ignoreCache ? 1 : 0,
+    "on %s, leaves %s's registered key to the native menu",
+    (platform, label, key, modifiers) => {
+      const { window, guest, controller } = heldGuestWindows(platform);
+      expect(menuItemInTopLevel("View", label).registerAccelerator).not.toBe(
+        false,
       );
-      expect(window.webContents.reload).not.toHaveBeenCalled();
-      expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
+
+      expect(pressOnAppPage(window, key, "KeyR", modifiers)).toBe(false);
+
+      expect(guest.reload).not.toHaveBeenCalled();
+      expect(guest.reloadIgnoringCache).not.toHaveBeenCalled();
       controller.dispose();
     },
   );
 
   it("leaves typing, and Ctrl+R with no guest held, to the app page", () => {
-    const { window, guest, controller } = heldGuestWindow("linux");
+    const { window, guest, controller } = heldGuestWindows("linux");
 
-    expect(pressOnAppPage(window, "r", [])).toBe(false);
-    expect(pressOnAppPage(window, "R", ["shift"])).toBe(false);
+    expect(pressOnAppPage(window, "r", "KeyR", [])).toBe(false);
+    expect(pressOnAppPage(window, "R", "KeyR", ["shift"])).toBe(false);
     noteHeldGuestFocus(guest, false);
-    expect(pressOnAppPage(window, "r", ["control"])).toBe(false);
+    expect(pressOnAppPage(window, "r", "KeyR", ["control"])).toBe(false);
 
     expect(guest.reload).not.toHaveBeenCalled();
     expect(window.webContents.reload).not.toHaveBeenCalled();

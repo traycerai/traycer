@@ -2,7 +2,7 @@ import { requestWindowReload } from "./window-reload-controller";
 import { heldGuestIn, reloadFocusedPage } from "./reload-focused-page";
 import {
   hostPlatformFromProcessPlatform,
-  keyMatchesChord,
+  keyTypesChord,
 } from "../browser-view/manager/browser-view-chords";
 import { BrowserWindow, Menu, app, type BaseWindow } from "electron";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
@@ -248,7 +248,7 @@ export class MenuController {
     const onKey = (event: Electron.Event, input: Electron.Input): void => {
       if (input.type !== "keyDown") return;
       const item = this.unregisteredReloadItems.find((candidate) =>
-        keyMatchesChord(input, candidate.chord, platform),
+        keyTypesChord(input, candidate.chord, platform),
       );
       if (item === undefined || heldGuestIn(host) === undefined) return;
       event.preventDefault();

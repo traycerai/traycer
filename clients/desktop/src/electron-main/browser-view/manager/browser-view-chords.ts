@@ -196,19 +196,24 @@ function chordsEqual(a: ChordParts, b: ChordParts): boolean {
   );
 }
 
-/** Whether a key is `chord` on `platform`, read as the guest seam reads one. */
-export function keyMatchesChord(
+/**
+ * Whether a key is `chord` on `platform`, read as the native menu reads its
+ * accelerators: a Latin letter by the letter it types, whatever the layout
+ * (`windowsKeyCode` in `held-key-events.ts`), and any other key as the guest
+ * seam reads it.
+ */
+export function keyTypesChord(
   input: BrowserViewKeyInput,
   chord: ChordString,
   platform: HostPlatform,
 ): boolean {
   const wanted = parseChordString(chord);
   const pressed = chordFromKeyEvent(input, platform);
-  return (
-    wanted !== null &&
-    pressed !== null &&
-    chordsEqual(resolveChordForPlatform(wanted, platform), pressed)
-  );
+  if (wanted === null || pressed === null) return false;
+  const typed = /^[a-z]$/i.test(input.key)
+    ? { ...pressed, key: input.key.toLowerCase() }
+    : pressed;
+  return chordsEqual(resolveChordForPlatform(wanted, platform), typed);
 }
 
 /** A registered policy row, resolved for this platform. */
