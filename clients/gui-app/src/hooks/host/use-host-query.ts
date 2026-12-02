@@ -818,24 +818,14 @@ export function useHostMutationWithResponseTimeout<
   });
 }
 
-const CLIENT_UNAVAILABLE_REQUEST_ID = "client-unavailable";
-
 export function hostClientUnavailableError(method: string): HostRpcError {
   return new HostRpcError({
     code: "RPC_ERROR",
-    requestId: CLIENT_UNAVAILABLE_REQUEST_ID,
+    requestId: "client-unavailable",
     method,
     message: "Host client unavailable",
     fatalDetails: null,
   });
-}
-
-/** A request this window could not send: it had no client for the host. */
-export function isHostClientUnavailableError(error: unknown): boolean {
-  return (
-    error instanceof HostRpcError &&
-    error.requestId === CLIENT_UNAVAILABLE_REQUEST_ID
-  );
 }
 
 /**

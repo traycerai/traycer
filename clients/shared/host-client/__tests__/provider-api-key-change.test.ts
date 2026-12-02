@@ -26,6 +26,7 @@ import { mockLocalHostEntry } from "../mock/mock-host-directory";
 import {
   HostRpcError,
   HostTransportFailureError,
+  RetryableTransportError,
 } from "../../host-transport/host-messenger";
 import {
   changeProviderApiKey,
@@ -71,6 +72,8 @@ const settleResponse = providersSettleApiKeyChangeResponseSchema.parse({
 });
 
 interface Rig {
+  /** This window's host directory; deleting the entry is the host leaving it. */
+  readonly directory: Map<string, typeof mockLocalHostEntry>;
   readonly client: HostClient<typeof hostRpcRegistry>;
   readonly host: HostClient<typeof hostRpcRegistry>;
   readonly messenger: MockHostMessenger<typeof hostRpcRegistry>;
@@ -131,6 +134,7 @@ function makeRig(
   const context = requestContext(true);
   client.setRequestContext(context);
   const rig = {
+    directory,
     client,
     host: client.createRequesterForHostId(mockLocalHostEntry.hostId),
     messenger,
@@ -1070,6 +1074,83 @@ describe("changeProviderApiKey shared flow", () => {
       expect(outcome).toEqual({ response: null, result: "unavailable" });
     },
   );
+
+  it("answers a Set whose host left this window's directory after the record changed as unconfirmed", async () => {
+    const rig = makeRig(
+      {
+        mode: "record",
+        changeToken: "opaque-change-token",
+        environmentId: ENVIRONMENT_FROM_HOST,
+      },
+      settleResponse,
+    );
+    installFetch(async () => {
+      rig.directory.delete(mockLocalHostEntry.hostId);
+      return new Response(
+        JSON.stringify(recordBody("cursor", { action: "set", apiKey: API_KEY })),
+        { status: 200 },
+      );
+    });
+
+    const outcome = await changeProviderApiKey(
+      rig.host,
+      recordClient([]),
+      "cursor",
+      { action: "set", apiKey: API_KEY },
+      null,
+    );
+
+    expect(outcome).toEqual({ response: null, result: "unavailable" });
+    expect(callParams(rig, "providers.settleApiKeyChange")).toBeNull();
+  });
+
+  it("keeps a settle the host refused at its door a failure", async () => {
+    const refusal = {
+      code: "UNAUTHORIZED",
+      reason: "synthetic keys unavailable",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+      retryable: true,
+      doorReason: "keys_unavailable",
+    } as const;
+    const rig = makeRig(
+      {
+        mode: "record",
+        changeToken: "opaque-change-token",
+        environmentId: ENVIRONMENT_FROM_HOST,
+      },
+      new RetryableTransportError({
+        code: "UNAUTHORIZED",
+        message: refusal.reason,
+        requestId: "request-synthetic",
+        method: "providers.settleApiKeyChange",
+        fatalDetails: refusal,
+        doorRefusal: refusal,
+        replaySafetyFromKey: false,
+      }),
+    );
+    installFetch(
+      async () =>
+        new Response(
+          JSON.stringify(
+            recordBody("cursor", { action: "set", apiKey: API_KEY }),
+          ),
+          { status: 200 },
+        ),
+    );
+
+    const failure = await failureInfo(
+      changeProviderApiKey(
+        rig.host,
+        recordClient([]),
+        "cursor",
+        { action: "set", apiKey: API_KEY },
+        null,
+      ),
+    );
+
+    expect(failure.code).toBe("UNAUTHORIZED");
+  });
 
   it("keeps a settle the host refused a failure", async () => {
     const rig = makeRig(

@@ -26,6 +26,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   HostRpcError,
   HostTransportFailureError,
+  RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -37,6 +38,8 @@ import { DEFAULT_PROVIDER_NATIVE_CAPABILITIES } from "@traycer/protocol/host/pro
 
 const fixture = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
+  /** Whether the host is still in this window's directory. */
+  hostListed: true,
   hostId: "mock-local",
   supportsSignOut: false,
   offersSignIns: false,
@@ -182,6 +185,7 @@ import {
   profilePersonActionLabel,
 } from "@traycer-clients/shared/providers/profile-person-action-copy";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { hostQueryKeys } from "@/lib/query-keys";
 
 type CredentialHome = NonNullable<ProviderProfile["credentialHome"]>;
 
@@ -543,7 +547,9 @@ function installSignOutClient() {
     registry: hostRpcRegistry,
     invalidator: { invalidateHostScope: () => undefined },
     findHostById: (hostId) =>
-      hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+      fixture.hostListed && hostId === mockLocalHostEntry.hostId
+        ? mockLocalHostEntry
+        : null,
     messenger,
   });
   spine.setRequestContext(
@@ -566,6 +572,7 @@ function storedToastTitles(): unknown[] {
 describe("<ProfileEditDialog /> sign-out gate", () => {
   beforeEach(() => {
     fixture.client = null;
+    fixture.hostListed = true;
     fixture.supportsSignOut = false;
     fixture.supportChecks = [];
     fixture.openChanges = [];
@@ -594,6 +601,7 @@ describe("<ProfileEditDialog /> sign-out gate", () => {
     cleanup();
     toast.dismiss();
     fixture.client = null;
+    vi.restoreAllMocks();
   });
 
   it("hides sign out when the host has not negotiated the method", () => {
@@ -1211,6 +1219,7 @@ describe("<ProfileEditDialog /> sign-out gate", () => {
 
     it("ends signed out, reporting nothing, when the host never answers after the disconnect landed", async () => {
       fixture.authnAnswer = modelAuthn(liveFamily(SPEND_SCOPE_KEY));
+      const invalidated = vi.spyOn(QueryClient.prototype, "invalidateQueries");
       const messenger = installOrderedSignOutClient();
       messenger.setHandlers({
         "environment.host.read": () => fixture.hostBinding(),
@@ -1237,6 +1246,71 @@ describe("<ProfileEditDialog /> sign-out gate", () => {
         "host signOutProfile",
       ]);
       expect(storedToastTitles()).toEqual([]);
+      expect(invalidated).toHaveBeenCalledWith({
+        queryKey: hostQueryKeys.methodScope(
+          mockLocalHostEntry.hostId,
+          "providers.list",
+        ),
+      });
+    });
+
+    it("ends signed out, reporting nothing, when the host leaves this window's directory after the disconnect landed", async () => {
+      const authn = modelAuthn(liveFamily(SPEND_SCOPE_KEY));
+      fixture.authnAnswer = (request) => {
+        if (request.method === "DELETE") fixture.hostListed = false;
+        return authn(request);
+      };
+      installOrderedSignOutClient();
+      renderDialog(unmappedBrokeredProfile(SPEND_SCOPED_IDENTITY));
+
+      confirmSignOut();
+
+      await waitFor(() => expect(fixture.openChanges).toEqual([false]));
+      expect(fixture.order).toEqual(["authn GET", "authn DELETE"]);
+      expect(storedToastTitles()).toEqual([]);
+    });
+
+    it("keeps the dialog open when the host refuses at its door after the disconnect landed", async () => {
+      fixture.authnAnswer = modelAuthn(liveFamily(SPEND_SCOPE_KEY));
+      const refusal = {
+        code: "UNAUTHORIZED",
+        reason: "synthetic keys unavailable",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+        doorReason: "keys_unavailable",
+      } as const;
+      const messenger = installOrderedSignOutClient();
+      messenger.setHandlers({
+        "environment.host.read": () => fixture.hostBinding(),
+        "providers.signOutProfile": () => {
+          fixture.order.push("host signOutProfile");
+          throw new RetryableTransportError({
+            code: "UNAUTHORIZED",
+            message: refusal.reason,
+            requestId: "req-sign-out-door",
+            method: "providers.signOutProfile",
+            fatalDetails: refusal,
+            doorRefusal: refusal,
+            replaySafetyFromKey: false,
+          });
+        },
+      });
+      renderDialog(unmappedBrokeredProfile(SPEND_SCOPED_IDENTITY));
+
+      confirmSignOut();
+
+      await waitFor(() =>
+        expect(
+          screen.getByTestId<HTMLButtonElement>("confirm-action").disabled,
+        ).toBe(false),
+      );
+      expect(fixture.order).toEqual([
+        "authn GET",
+        "authn DELETE",
+        "host signOutProfile",
+      ]);
+      expect(fixture.openChanges).toEqual([]);
     });
   });
 });
