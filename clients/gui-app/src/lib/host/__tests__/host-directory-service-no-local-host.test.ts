@@ -776,20 +776,28 @@ describe("HostDirectoryService - announcing a concluded listing against the flee
     expect(directory.hasConcludedDiscovery()).toBe(true);
   });
 
-  it("a listing the fleet holds ends a known failure without asking the fleet to read again", async () => {
+  it("a listing the fleet holds ends a known failure, and tells its subscribers, without asking the fleet to read again", async () => {
     const host = makeHost(false, null);
     const fleet = heldFleetRefresh(host);
+    // The same rows either side of the failure, so neither the rows nor the
+    // observed-listing flag change when the failure ends.
     const { directory } = await rotatingDirectory(host, [
+      { kind: "hosts-in-fleet", entries: [listedHost] },
       { kind: "failed" },
       { kind: "hosts-in-fleet", entries: [listedHost] },
     ]);
     await directory.refresh();
+    await directory.refresh();
     expect(directory.hasFailedDiscovery()).toBe(true);
+    const failedAtEmit: boolean[] = [];
+    directory.onChange(() => {
+      failedAtEmit.push(directory.hasFailedDiscovery());
+    });
 
     await directory.refresh();
 
     expect(directory.hasConcludedDiscovery()).toBe(true);
-    expect(directory.hasFailedDiscovery()).toBe(false);
+    expect(failedAtEmit).toEqual([false]);
     expect(fleet.calls()).toBe(0);
   });
 

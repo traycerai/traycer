@@ -3726,9 +3726,7 @@ describe("MobileRunnerHost", () => {
 
       await directory.start();
 
-      await vi.waitFor(() => {
-        expect(directory.hasConcludedDiscovery()).toBe(true);
-      });
+      expect(directory.hasConcludedDiscovery()).toBe(true);
       expect(await listedHostIds(directory)).toEqual(["a-host"]);
       expect(directory.hasFailedDiscovery()).toBe(false);
       expect(registry.reads - readsBefore).toBe(1);
@@ -3738,9 +3736,7 @@ describe("MobileRunnerHost", () => {
       const { directory, registry } = await signedInPhone();
       registry.answers.push("ok");
       await directory.start();
-      await vi.waitFor(() => {
-        expect(directory.hasConcludedDiscovery()).toBe(true);
-      });
+      expect(directory.hasConcludedDiscovery()).toBe(true);
       expect(directory.hasFailedDiscovery()).toBe(false);
 
       registry.answers.push("fail", "fail");

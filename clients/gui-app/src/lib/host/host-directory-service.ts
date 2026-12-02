@@ -1260,8 +1260,13 @@ export class HostDirectoryService implements IHostDirectoryService {
     // arm's emit: a flag nobody is told about is a flag no subscriber can act
     // on.
     const concludedChanged = concludedBefore !== this.hasConcludedDiscovery();
+    // The failure flag crosses at commit too when a held listing ends it, and
+    // over unchanged rows the snapshot compare would swallow that as well:
+    // the card reads the flag on emit, so it would stay up over a list that
+    // loaded.
+    const failedChanged = failedBefore !== this.hasFailedDiscovery();
     await this.reseedLocalHostIdIfUnknown();
-    if (observedChanged || concludedChanged) {
+    if (observedChanged || concludedChanged || failedChanged) {
       // Crossing between "unknown" and "zero" changes `getCardinality()`'s
       // answer while an EMPTY directory stays byte-for-byte identical either
       // way - so the snapshot compare below would swallow the one emit that
