@@ -6,6 +6,7 @@ import type { EnvironmentCloud } from "@traycer-clients/shared/environment/envir
 import {
   configurationRoleOf,
   mayChangeConfiguration,
+  personalReadOnlyOnTeamComputer,
 } from "@/components/settings/environment/configuration-source";
 import { ConfigurationWriteFeedback } from "@/components/settings/environment/configuration-write-feedback";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
@@ -30,6 +31,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useWindowHostOwnership } from "@/hooks/environment/use-window-host-is-team-computer";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
@@ -54,11 +56,13 @@ const NO_ENTRIES: readonly TeamReviewEntry[] = [];
 
 /**
  * Only a settled directory read can authorize the target: a team's Admin or
- * Editor, or Personal's owner.
+ * Editor, or Personal's owner while the window's computer is not a team's
+ * (`personalReadOnlyOnTeamComputer`), whichever way the choice travels.
  */
 function mayEditReview(
   directory: UseQueryResult<EnvironmentListResponseV11, HostRpcError>,
   environmentId: string,
+  windowHostIsTeamComputer: boolean,
 ): boolean {
   const environment = environmentReadData(directory)?.environments.find(
     (row) => row.environmentId === environmentId,
@@ -68,6 +72,10 @@ function mayEditReview(
     directory.isSuccess &&
     !directory.isFetching &&
     environment !== undefined &&
+    !personalReadOnlyOnTeamComputer(
+      environment.ownerKind === "user" ? "personal" : "team",
+      windowHostIsTeamComputer,
+    ) &&
     mayChangeConfiguration(configurationRoleOf(environment))
   );
 }
@@ -95,7 +103,14 @@ export function TeamEnvironmentReviewSession(props: {
     origin?.onOriginSignIn() === true;
   const review = useTeamEnvironmentReviewRead(target.environmentId, current);
   const directory = useEnvironmentListQuery(current);
-  const canEdit = mayEditReview(directory, target.environmentId);
+  // Until the registry answers, Personal stays read-only as on a team's
+  // computer, as its pages do.
+  const onTeamComputer = useWindowHostOwnership() !== "not-team";
+  const canEdit = mayEditReview(
+    directory,
+    target.environmentId,
+    onTeamComputer,
+  );
   const refetchDirectory = directory.refetch;
   useEffect(() => {
     if (current) void refetchDirectory();

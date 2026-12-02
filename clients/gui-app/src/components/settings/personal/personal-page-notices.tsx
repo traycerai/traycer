@@ -3,6 +3,7 @@
  * Update that file whenever this settings surface changes.
  */
 import { useContext, useState, type ReactNode } from "react";
+import { cn } from "@/lib/utils";
 import type { ReviewHeldEntry } from "@traycer-clients/shared/environment/environment-review";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentNotice } from "@traycer/protocol/host/environment-schemas";
@@ -254,7 +255,11 @@ function ReviewRow(props: {
   const source = useConfigurationSource();
   if (source.kind === "pool") {
     return (
-      <TeamReviewRow entry={props.entry} environmentId={source.environmentId} />
+      <TeamReviewRow
+        entry={props.entry}
+        environmentId={source.environmentId}
+        readOnly={source.transportReadOnly === true}
+      />
     );
   }
   return <HostReviewRow {...props} />;
@@ -291,9 +296,15 @@ function HostReviewRow(props: {
   );
 }
 
+/**
+ * On a page that may not change its configuration from this window (Personal
+ * on a team's computer), the row still shows and its Review is inert, as the
+ * page's other controls are; the review itself refuses there too.
+ */
 function TeamReviewRow(props: {
   readonly entry: ReviewHeldEntry;
   readonly environmentId: string;
+  readonly readOnly: boolean;
 }): ReactNode {
   const openReview = useRetrospectiveSheetStore(
     (state) => state.openEnvironmentReview,
@@ -303,26 +314,32 @@ function TeamReviewRow(props: {
   return (
     <li className={ROW_CLASS} data-testid="personal-review-row">
       <span className="min-w-0 text-foreground">{reviewText(props.entry)}</span>
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        data-testid="personal-review-link"
-        onClick={() => {
-          if (
-            viewerId.length === 0 ||
-            useAuthStore.getState().contextMetadata?.userId !== viewerId
-          )
-            return;
-          openReview({
-            environmentId: props.environmentId,
-            environmentName,
-            viewerId,
-          });
-        }}
+      <div
+        inert={props.readOnly}
+        className={cn(props.readOnly && "opacity-60")}
       >
-        Review
-      </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="personal-review-link"
+          onClick={() => {
+            if (
+              props.readOnly ||
+              viewerId.length === 0 ||
+              useAuthStore.getState().contextMetadata?.userId !== viewerId
+            )
+              return;
+            openReview({
+              environmentId: props.environmentId,
+              environmentName,
+              viewerId,
+            });
+          }}
+        >
+          Review
+        </Button>
+      </div>
     </li>
   );
 }

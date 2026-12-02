@@ -67,13 +67,33 @@ interface WindowHostEnvironment {
 function useWindowHostEnvironmentState(
   kinds: ReadonlySet<string>,
 ): WindowHostEnvironment {
-  const scope = usePersonalHostScope();
-  const status = useEnvironmentStatusRead(scope.client, scope.hostId, true);
+  const held = useWindowHostHeld(kinds);
   const overrides = useEnvironmentLocalOverridesRead(
-    scope.client,
-    scope.hostId,
+    held.client,
+    held.hostId,
     true,
   );
+  const notices = useEnvironmentNoticesRead(held.personal);
+  return {
+    state: held.state,
+    hostId: held.hostId,
+    client: held.client,
+    hostName: held.hostName,
+    localOverrides: overrides.data?.overrides ?? NO_OVERRIDES,
+    notices: held.personal
+      ? ofKinds(notices.data?.notices ?? NO_NOTICES, kinds)
+      : NO_NOTICES,
+    review: held.review,
+  };
+}
+
+/** The window host's status and its holds of `kinds`, and nothing else. */
+function useWindowHostHeld(kinds: ReadonlySet<string>): Pick<
+  WindowHostEnvironment,
+  "state" | "hostId" | "client" | "hostName" | "review"
+> & { readonly personal: boolean } {
+  const scope = usePersonalHostScope();
+  const status = useEnvironmentStatusRead(scope.client, scope.hostId, true);
   let state: PersonalHostState = { kind: "unknown" };
   if (status.supported === false) state = { kind: "unsupported" };
   else if (status.data !== null) {
@@ -86,17 +106,13 @@ function useWindowHostEnvironmentState(
   // on a host without them, or on a team's host.
   const personal =
     state.kind === "ready" && state.status.principal?.kind === "personal";
-  const notices = useEnvironmentNoticesRead(personal);
   const review = useEnvironmentReviewRead(scope.client, scope.hostId, personal);
   return {
     state,
+    personal,
     hostId: scope.hostId,
     client: scope.client,
     hostName: scope.hostLabel,
-    localOverrides: overrides.data?.overrides ?? NO_OVERRIDES,
-    notices: personal
-      ? ofKinds(notices.data?.notices ?? NO_NOTICES, kinds)
-      : NO_NOTICES,
     review: personal
       ? ofKinds(review.data?.entries ?? NO_REVIEW, kinds)
       : NO_REVIEW,
@@ -348,19 +364,19 @@ function PermissionsHeldFrame(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const pick = useEnvironmentPick();
-  const environment = useWindowHostEnvironmentState(PERMISSIONS_HELD_KINDS);
+  const held = useWindowHostHeld(PERMISSIONS_HELD_KINDS);
   return (
     <PersonalPageContext.Provider
       value={{
         section: props.section,
         pick,
         state: { kind: "unknown" },
-        hostName: environment.hostName,
-        hostId: environment.hostId,
-        client: environment.client,
+        hostName: held.hostName,
+        hostId: held.hostId,
+        client: held.client,
         localOverrides: NO_OVERRIDES,
         notices: NO_NOTICES,
-        review: environment.review,
+        review: held.review,
       }}
     >
       {props.children}

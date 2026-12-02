@@ -4,12 +4,24 @@
 const scopeOverrides = vi.hoisted((): { current: Record<string, unknown> } => ({
   current: {},
 }));
-vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
-  const { hostScopeFixture } =
-    await import("@/components/settings/host-scope/host-scope-fixture");
-  const useHostScope = () => hostScopeFixture(scopeOverrides.current);
-  return { useHostScope, usePersonalHostScope: useHostScope };
-});
+vi.mock(
+  "@/components/settings/host-scope/use-host-scope",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/settings/host-scope/use-host-scope")
+      >();
+    const { hostScopeFixture } =
+      await import("@/components/settings/host-scope/host-scope-fixture");
+    const useHostScope = () => hostScopeFixture(scopeOverrides.current);
+    return {
+      ...actual,
+      useHostScope,
+      usePersonalHostScope: useHostScope,
+      useHostScopeFor: useHostScope,
+    };
+  },
+);
 
 // The page's reads of Personal's id, notices and review sheet are the app's own
 // calls to authn through the real runtime's binding, with only its `auth`
@@ -40,6 +52,14 @@ vi.mock("@/lib/host", async (importOriginal) => {
   };
 });
 
+// Whose computer the window's host is: the registry's answer, as the app reads it.
+const ownership = vi.hoisted(() => ({
+  value: "not-team" as "team" | "not-team" | "unknown",
+}));
+vi.mock("@/hooks/environment/use-window-host-is-team-computer", () => ({
+  useWindowHostOwnership: () => ownership.value,
+}));
+
 // Where the Review button asks Settings to go.
 const navigateToSettingsSectionMock = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/settings-navigation", () => ({
@@ -48,6 +68,7 @@ vi.mock("@/lib/settings-navigation", () => ({
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -110,6 +131,7 @@ import {
   type HostRpcRegistry,
 } from "@/lib/host";
 import type { SettingsSectionId } from "@/lib/settings-sections";
+import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 
@@ -122,7 +144,12 @@ afterEach(() => {
   hostMock.auth = null;
   navigateToSettingsSectionMock.mockReset();
   toastErrorMock.mockReset();
-  useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  ownership.value = "not-team";
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    shareableTeams: [],
+  });
 });
 
 function FakePanel(): ReactNode {
@@ -135,8 +162,8 @@ function FakePanel(): ReactNode {
 
 interface FrameOptions {
   readonly section: SettingsSectionId;
-  /** Which source the page is read from: a Local row's computer, or Personal. */
-  readonly pick: "local" | "personal";
+  /** Which source the page is read from: a Local row's computer, Personal, or the team. */
+  readonly pick: "local" | "personal" | "team";
   readonly methods: readonly string[];
   /** The host id the window addresses; the notice's host id is compared to it. */
   readonly windowHostId: string;
@@ -307,7 +334,7 @@ function renderPage(host: AccessHost, options: FrameOptions): AuthnLog {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const log = authnLog(queryClient);
-  if (options.pick === "personal") {
+  if (options.pick !== "local") {
     // Which source Personal reads waits on the window host's negotiated
     // `environment.status` version, which a bare method list does not carry.
     recordNegotiatedHostManifest(
@@ -326,10 +353,10 @@ function renderPage(host: AccessHost, options: FrameOptions): AuthnLog {
     listEnvironments: () =>
       Promise.resolve({
         kind: "ok" as const,
-        list: { environments: PERSONAL_ENVIRONMENTS },
+        list: { environments: ACCOUNT_ENVIRONMENTS },
       }),
     transport: createFakeEnvironmentCloudTransport({
-      environments: () => PERSONAL_ENVIRONMENTS,
+      environments: () => ACCOUNT_ENVIRONMENTS,
       onRequest: (request) => {
         log.requests.push(request);
         return (
@@ -345,16 +372,10 @@ function renderPage(host: AccessHost, options: FrameOptions): AuthnLog {
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: "user-me", username: "user-me" },
+    shareableTeams: [{ teamId: "team-a", slug: "acme", avatarUrl: null }],
   });
   useSettingsEnvironmentPickStore.setState({
-    pick:
-      options.pick === "personal"
-        ? { kind: "personal" }
-        : {
-            kind: "local",
-            hostId: options.windowHostId,
-            hostName: ACCESS_HOST_NAME,
-          },
+    pick: pickOf(options),
   });
   scopeOverrides.current = {
     host: hostScopeOptionFixture({
@@ -387,7 +408,18 @@ function renderPage(host: AccessHost, options: FrameOptions): AuthnLog {
   return log;
 }
 
-const PERSONAL_ENVIRONMENTS: EnvironmentDescriptorV11[] = [
+function pickOf(options: FrameOptions): EnvironmentPick {
+  if (options.pick === "personal") return { kind: "personal" };
+  if (options.pick === "team") return { kind: "team", environmentId: TEAM_ID };
+  return {
+    kind: "local",
+    hostId: options.windowHostId,
+    hostName: ACCESS_HOST_NAME,
+  };
+}
+
+const TEAM_ID = "environment-team";
+const ACCOUNT_ENVIRONMENTS: EnvironmentDescriptorV11[] = [
   {
     environmentId: "environment-personal",
     ownerKind: "user" as const,
@@ -398,6 +430,17 @@ const PERSONAL_ENVIRONMENTS: EnvironmentDescriptorV11[] = [
     kind: "personal" as const,
     hostCount: 1,
     providerHandle: null,
+  },
+  {
+    environmentId: "environment-team",
+    ownerKind: "organization" as const,
+    ownerId: "team-a",
+    roomId: "room-team",
+    label: "Acme",
+    effectiveRole: "admin" as const,
+    kind: "team" as const,
+    hostCount: 1,
+    providerHandle: "acme",
   },
 ];
 
@@ -1004,7 +1047,7 @@ describe("a team's host on a Personal page", () => {
   });
 });
 
-const PERSONAL_ID = PERSONAL_ENVIRONMENTS[0].environmentId;
+const PERSONAL_ID = ACCOUNT_ENVIRONMENTS[0].environmentId;
 const REVIEW_PATH = `/api/v3/environments/${PERSONAL_ID}/review`;
 const PERSONAL_CLOUD_PAGE: FrameOptions = { ...SHELL_PAGE, pick: "personal" };
 
@@ -1032,18 +1075,28 @@ function cloudHold(input: {
   };
 }
 
-/** authn's review of Personal holding `holds`; a choice on one removes it. */
+/** authn's review of an environment holding `holds`; a choice on one removes it. */
 function authnHolding(
+  environmentId: string,
   holds: Record<string, unknown>[],
 ): (request: EnvironmentTransportRequest) => EnvironmentTransportAnswer | null {
+  const reviewPath = `/api/v3/environments/${environmentId}/review`;
+  const environmentPath = `/api/v3/environments/${environmentId}`;
   return (request) => {
     const { pathname } = new URL(request.url);
-    if (request.method === "GET" && pathname === REVIEW_PATH) {
+    // The facts a team's row in the environment list is built from.
+    if (request.method === "GET" && pathname === `${environmentPath}/members`) {
+      return jsonEnvironmentAnswer({ viewer: { effectiveRole: "admin" } });
+    }
+    if (request.method === "GET" && pathname === `${environmentPath}/hosts`) {
+      return jsonEnvironmentAnswer({ hosts: [] });
+    }
+    if (request.method === "GET" && pathname === reviewPath) {
       return jsonEnvironmentAnswer({
         review: { hosts: [], needsYou: holds },
       });
     }
-    const choice = new RegExp(`^${REVIEW_PATH}/held/([^/]+)/`).exec(pathname);
+    const choice = new RegExp(`^${reviewPath}/held/([^/]+)/`).exec(pathname);
     if (request.method === "POST" && choice !== null) {
       const index = holds.findIndex((hold) => hold.heldId === choice[1]);
       if (index >= 0) holds.splice(index, 1);
@@ -1069,7 +1122,7 @@ describe("a Personal page read from the cloud, with a hold another computer prop
   it("shows the hold and opens Personal's cloud review, not the host's retrospective sheet", async () => {
     renderPage(notRunningPersonal(), {
       ...PERSONAL_CLOUD_PAGE,
-      onAuthnRequest: authnHolding([WALK_OUTAGE]),
+      onAuthnRequest: authnHolding(PERSONAL_ID, [WALK_OUTAGE]),
     });
 
     const rows = await screen.findAllByTestId("personal-review-row");
@@ -1093,7 +1146,7 @@ describe("a Personal page read from the cloud, with a hold another computer prop
     async (verb) => {
       const log = renderPage(notRunningPersonal(), {
         ...PERSONAL_CLOUD_PAGE,
-        onAuthnRequest: authnHolding([WALK_OUTAGE]),
+        onAuthnRequest: authnHolding(PERSONAL_ID, [WALK_OUTAGE]),
       });
       const [row] = await screen.findAllByTestId("personal-review-row");
       fireEvent.click(within(row).getByRole("button", { name: "Review" }));
@@ -1119,7 +1172,7 @@ describe("a Personal page read from the cloud, with a hold another computer prop
     renderPage(hostWith({}, {}), {
       ...PERSONAL_CLOUD_PAGE,
       section: "mcp-servers",
-      onAuthnRequest: authnHolding([
+      onAuthnRequest: authnHolding(PERSONAL_ID, [
         cloudHold({
           id: "hold-linear",
           kind: "mcp_server",
@@ -1176,7 +1229,7 @@ describe("a Personal page's holds of kinds beyond its edited ones", () => {
     renderPage(hostWith({ principal: null }, {}), {
       ...PERSONAL_CLOUD_PAGE,
       section: "agent-memories",
-      onAuthnRequest: authnHolding([MEMORY_HOLD]),
+      onAuthnRequest: authnHolding(PERSONAL_ID, [MEMORY_HOLD]),
     });
 
     const rows = await screen.findAllByTestId("personal-review-row");
@@ -1214,7 +1267,7 @@ describe("a Personal page's holds of kinds beyond its edited ones", () => {
     renderPage(hostWith({ principal: null }, {}), {
       ...PERSONAL_CLOUD_PAGE,
       section: "permissions",
-      onAuthnRequest: authnHolding([WALK_OUTAGE, BROWSER_HOLD]),
+      onAuthnRequest: authnHolding(PERSONAL_ID, [WALK_OUTAGE, BROWSER_HOLD]),
     });
 
     const rows = await screen.findAllByTestId("personal-review-row");
@@ -1243,5 +1296,404 @@ describe("a Personal page's holds of kinds beyond its edited ones", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].textContent).toContain("browser");
     expect(rows[0].textContent).not.toContain("WALK_OUTAGE");
+  });
+});
+
+interface HeldKindCase {
+  readonly section: SettingsSectionId;
+  readonly kind: string;
+  readonly key: string;
+  readonly proposed: unknown;
+}
+
+const FALLBACK_DOCUMENT = {
+  enabled: true,
+  ladder: ["profile", "tier", "wait", "notify"],
+  graceWindowSeconds: 15,
+  maxWaitMinutes: 360,
+  returnToPreferred: "prompt",
+  tierGroups: [
+    {
+      id: "fast",
+      candidates: [
+        { harnessId: "claude", modelFamily: "sonnet*", reasoningEffort: null },
+      ],
+    },
+  ],
+  defaultTierGroupId: "fast",
+};
+
+/** Every kind a Personal page lists a hold for, on its page, with a value that kind reads. */
+const HELD_KIND_CASES: readonly HeldKindCase[] = [
+  {
+    section: "providers",
+    kind: "managed_profile",
+    key: "claude:profile-1",
+    proposed: {
+      name: "Work",
+      color: null,
+      harnessId: "claude",
+      accountIdentity: "work@example.test",
+      needsLink: false,
+      enabled: true,
+    },
+  },
+  {
+    section: "providers",
+    kind: "env_override",
+    key: "claude:API_URL",
+    proposed: { value: "https://example.test" },
+  },
+  {
+    section: "providers",
+    kind: "pack_policy",
+    key: "claude-pack",
+    proposed: { pinnedVersion: "1.3.0", autoDownload: true },
+  },
+  {
+    section: "fallback",
+    kind: "fallback_policy",
+    key: "fallback",
+    proposed: { document: FALLBACK_DOCUMENT },
+  },
+  {
+    section: "shell",
+    kind: "variable",
+    key: "NODE_ENV",
+    proposed: { value: "production" },
+  },
+  {
+    section: "shell",
+    kind: "shell",
+    key: "shell",
+    proposed: { path: "zsh", args: ["-l"] },
+  },
+  {
+    section: "agents",
+    kind: "agent_definition",
+    key: "reviewer",
+    proposed: { text: "Reviews changes." },
+  },
+  {
+    section: "mcp-servers",
+    kind: "mcp_server",
+    key: "linear",
+    proposed: { mcpServerId: "server-new", toolToggles: {}, offFor: [] },
+  },
+  {
+    section: "machine-setup",
+    kind: "setup_script",
+    key: "macos",
+    proposed: { text: "echo ready" },
+  },
+  {
+    section: "agent-memories",
+    kind: "agent_memory",
+    key: "memory",
+    proposed: { enabled: true },
+  },
+  {
+    section: "permissions",
+    kind: "browser_agent_access",
+    key: "browser",
+    proposed: { enabled: true },
+  },
+  // Secrets lists the holds of every kind.
+  {
+    section: "secrets",
+    kind: "variable",
+    key: "NODE_ENV",
+    proposed: { value: "production" },
+  },
+];
+
+type HeldPath =
+  "personal from the sign-in service" | "personal through a computer" | "team";
+
+/** Two holds of one kind on one page: the first is approved, the second discarded. */
+function pairOf(held: HeldKindCase): Record<string, unknown>[] {
+  return [
+    cloudHold({
+      id: "hold-1",
+      kind: held.kind,
+      key: held.key,
+      proposed: held.proposed,
+    }),
+    cloudHold({
+      id: "hold-2",
+      kind: held.kind,
+      key: `${held.key}-2`,
+      proposed: held.proposed,
+    }),
+  ];
+}
+
+function mountHeldPath(held: HeldKindCase, path: HeldPath): AuthnLog {
+  const holds = pairOf(held);
+  if (path === "personal through a computer") {
+    return renderPage(
+      hostWith(
+        {},
+        {
+          review: holds.map((hold) =>
+            heldCommandEntry({
+              entryId: String(hold.heldId),
+              kind: held.kind,
+              key: String(hold.key),
+              op: "put",
+              heldRevision: 8,
+              liveRevision: null,
+            }),
+          ),
+        },
+      ),
+      {
+        ...PERSONAL_CLOUD_PAGE,
+        section: held.section,
+        onAuthnRequest: authnHolding(PERSONAL_ID, holds),
+      },
+    );
+  }
+  const team = path === "team";
+  return renderPage(hostWith({ principal: null }, {}), {
+    ...PERSONAL_CLOUD_PAGE,
+    // Secrets' header reads the shell's runner host.
+    runnerHost:
+      held.section === "secrets"
+        ? new MockRunnerHost({
+            signInUrl: "https://auth.traycer.invalid/sign-in",
+            authnBaseUrl: "https://authn.traycer.invalid",
+            localHost: null,
+            hosts: [],
+            workspaceFolderPickerPaths: undefined,
+            hasLocalHost: undefined,
+            traycerCli: undefined,
+          })
+        : null,
+    pick: team ? "team" : "personal",
+    section: held.section,
+    onAuthnRequest: authnHolding(team ? TEAM_ID : PERSONAL_ID, holds),
+  });
+}
+
+const HELD_PATHS: readonly HeldPath[] = [
+  "personal from the sign-in service",
+  "personal through a computer",
+  "team",
+];
+
+describe("every hold a page lists can be answered from its Review", () => {
+  it.each(
+    HELD_KIND_CASES.flatMap((held) =>
+      HELD_PATHS.filter(
+        // Secrets reads no computer's holds: its Review is the account's.
+        (path) =>
+          !(
+            held.section === "secrets" && path === "personal through a computer"
+          ),
+      ).map((path) => ({ held, path })),
+    ),
+  )(
+    "approves one and discards another of $held.kind on $held.section, $path",
+    async ({ held, path }) => {
+      const log = mountHeldPath(held, path);
+      const environmentId = path === "team" ? TEAM_ID : PERSONAL_ID;
+      const reviewPath = `/api/v3/environments/${environmentId}/review/held`;
+
+      const rows = await screen.findAllByTestId("personal-review-row");
+      expect(rows).toHaveLength(2);
+      fireEvent.click(within(rows[0]).getByRole("button", { name: "Review" }));
+      const dialog = await screen.findByRole("dialog");
+      expect(
+        await within(dialog).findByTestId("retrospective-held-hold-1"),
+      ).toBeTruthy();
+      expect(
+        within(dialog).queryByText("Couldn't read these settings."),
+      ).toBeNull();
+
+      fireEvent.click(
+        await within(dialog).findByTestId("retrospective-held-hold-1-approve"),
+      );
+      await waitFor(() => {
+        expect(posted(log)).toEqual([`${reviewPath}/hold-1/apply`]);
+      });
+      const discard = await within(dialog).findByTestId(
+        "retrospective-held-hold-2-discard",
+      );
+      await waitFor(() => {
+        expect(discard instanceof HTMLButtonElement && discard.disabled).toBe(
+          false,
+        );
+      });
+      fireEvent.click(discard);
+
+      await waitFor(() => {
+        expect(posted(log)).toEqual([
+          `${reviewPath}/hold-1/apply`,
+          `${reviewPath}/hold-2/discard`,
+        ]);
+      });
+    },
+  );
+});
+
+/** The paths of the POSTs sent to authn, in order. */
+function posted(log: AuthnLog): string[] {
+  return log.requests
+    .filter((request) => request.method === "POST")
+    .map((request) => new URL(request.url).pathname);
+}
+
+describe("Personal read from the sign-in service on a team's computer", () => {
+  const WALK_HOLD = (): Record<string, unknown>[] => [
+    cloudHold({
+      id: "hold-walk",
+      kind: "variable",
+      key: "WALK_OUTAGE",
+      proposed: { value: "outage-1" },
+    }),
+  ];
+
+  it.each(["team", "unknown"] as const)(
+    "shows the hold with Review inert when the computer's ownership is %s",
+    async (value) => {
+      ownership.value = value;
+      renderPage(hostWith({ principal: null }, {}), {
+        ...PERSONAL_CLOUD_PAGE,
+        onAuthnRequest: authnHolding(PERSONAL_ID, WALK_HOLD()),
+      });
+
+      const [row] = await screen.findAllByTestId("personal-review-row");
+      expect(row.textContent).toContain("WALK_OUTAGE");
+      const review = within(row).getByRole("button", { name: "Review" });
+      expect(review.closest("[inert]")).not.toBeNull();
+      fireEvent.click(review);
+
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(useRetrospectiveSheetStore.getState().target).toBeNull();
+    },
+  );
+
+  it("opens Personal's review with no Approve or Discard, and sends no choice", async () => {
+    ownership.value = "team";
+    const log = renderPage(hostWith({ principal: null }, {}), {
+      ...PERSONAL_CLOUD_PAGE,
+      onAuthnRequest: authnHolding(PERSONAL_ID, WALK_HOLD()),
+    });
+    await screen.findAllByTestId("personal-review-row");
+
+    act(() =>
+      useRetrospectiveSheetStore.getState().openEnvironmentReview({
+        environmentId: PERSONAL_ID,
+        environmentName: "Personal",
+        viewerId: "user-me",
+      }),
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByTestId("retrospective-held-hold-walk");
+    await settled(log);
+    expect(
+      within(dialog).queryByTestId("retrospective-held-hold-walk-approve"),
+    ).toBeNull();
+    expect(
+      within(dialog).queryByTestId("retrospective-held-hold-walk-discard"),
+    ).toBeNull();
+    expect(posted(log)).toEqual([]);
+  });
+
+  it("still answers a team's hold on that computer", async () => {
+    ownership.value = "team";
+    const log = renderPage(hostWith({ principal: null }, {}), {
+      ...PERSONAL_CLOUD_PAGE,
+      pick: "team",
+      onAuthnRequest: authnHolding(TEAM_ID, WALK_HOLD()),
+    });
+    const [row] = await screen.findAllByTestId("personal-review-row");
+    fireEvent.click(within(row).getByRole("button", { name: "Review" }));
+    const dialog = await screen.findByRole("dialog");
+
+    fireEvent.click(
+      await within(dialog).findByTestId("retrospective-held-hold-walk-approve"),
+    );
+
+    await waitFor(() => {
+      expect(posted(log)).toEqual([
+        `/api/v3/environments/${TEAM_ID}/review/held/hold-walk/apply`,
+      ]);
+    });
+  });
+});
+
+describe("Memories through a computer", () => {
+  const MEMORIES_PAGE: FrameOptions = {
+    ...SHELL_PAGE,
+    section: "agent-memories",
+  };
+
+  it("puts the page in an inert region under the team line on a team's computer", async () => {
+    renderPage(
+      hostWith({ principal: { kind: "team", teamName: "Acme" } }, {}),
+      MEMORIES_PAGE,
+    );
+
+    const line = await screen.findByTestId("team-owned-line");
+    expect(line.closest("[inert]")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Edit the page" }).closest("[inert]"),
+    ).not.toBeNull();
+  });
+
+  it("puts the page in an inert region under the update line on a computer that predates these settings", async () => {
+    renderPage(hostWith({}, {}), {
+      ...MEMORIES_PAGE,
+      methods: ["host.status"],
+    });
+
+    const line = await screen.findByTestId("personal-page-read-only");
+    expect(line.closest("[inert]")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Edit the page" }).closest("[inert]"),
+    ).not.toBeNull();
+  });
+
+  it("lists an agent memory's convergence notice with Undo on a computer that runs Personal", async () => {
+    const host = hostWith(
+      {},
+      { notices: [noticeFixture({ kind: "agent_memory", key: "memory" })] },
+    );
+    renderPage(host, MEMORIES_PAGE);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+
+    await waitFor(() => {
+      expect(host.paramsOf("environment.undo")).toEqual([
+        { kind: "agent_memory", key: "memory", os: null },
+      ]);
+    });
+  });
+});
+
+describe("Permissions through a computer", () => {
+  it("lists the Browser tab's hold and reads neither the computer's overrides nor its notices", async () => {
+    const host = hostWith(
+      {},
+      {
+        review: [
+          reviewEntryFixture({ kind: "browser_agent_access", key: "browser" }),
+        ],
+      },
+    );
+    const log = renderPage(host, {
+      ...PERSONAL_CLOUD_PAGE,
+      section: "permissions",
+    });
+
+    const rows = await screen.findAllByTestId("personal-review-row");
+    expect(rows).toHaveLength(1);
+    await settled(log);
+    expect(host.reads.localOverrides).toBe(0);
+    expect(host.reads.notices).toBe(0);
+    expect(log.notices).toBe(0);
   });
 });
