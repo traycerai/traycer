@@ -27,6 +27,8 @@ export const testState = {
     vi.fn<(files: ReadonlyArray<File>) => Promise<string[]>>(),
   /** The editor the modal's body was given to mount. */
   editorRef: null as RefObject<ComposerPromptEditorHandle | null> | null,
+  /** The body's Send. */
+  bodySubmit: null as (() => void) | null,
 };
 
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
@@ -67,6 +69,7 @@ vi.mock("@/components/home/composer/composer-body", async (importOriginal) => {
   return {
     ComposerBody: (props: ComposerBodyProps) => {
       testState.editorRef = props.editorRef;
+      testState.bodySubmit = props.onSubmit;
       return React.createElement(actual.ComposerBody, props);
     },
   };
@@ -360,6 +363,7 @@ vi.mock("@/stores/epics/canvas/store", () => ({
 vi.mock("@/stores/epics/initial-chat-handoff-store", () => ({
   // Saved, as the web always answers when the write does not throw.
   registerInitialChatHandoff: () => true,
+  registerFirstMessageHandoff: () => true,
   useInitialChatHandoffStore: {
     getState: () => ({
       register: vi.fn(),

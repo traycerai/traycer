@@ -428,11 +428,8 @@ export function initialChatHandoffKey(scope: InitialChatHandoffScope): string {
  * so the record is read back. The web and the phone keep Local Storage's
  * behaviour: a failed write throws, as it always has.
  *
- * Every call is a new gesture: a person sending a first message. When main
- * refuses it only because this window's list of the handoffs is older than
- * its floor, the window lists them again and decides once more, as a
- * compare-and-set against what it now reads. Not when a clear came between:
- * the gesture began in the lifetime it ended.
+ * One attempt. A person's first-message gesture registers through
+ * `registerFirstMessageHandoff` instead.
  */
 export function registerInitialChatHandoff(
   input: RegisterInitialChatHandoffInput,
@@ -441,20 +438,39 @@ export function registerInitialChatHandoff(
     useInitialChatHandoffStore.getState().register(input);
     return true;
   }
+  return registerOnDesktop(input);
+}
+
+/**
+ * `registerInitialChatHandoff` for a person sending a first message. When
+ * main refuses it only because this window's list of the handoffs is older
+ * than its floor, the window lists them again and decides once more, still
+ * expecting no handoff for the epic: one another window saved meanwhile is
+ * kept, and this gesture is refused. Not when a clear came between: the
+ * gesture began in the lifetime it ended.
+ */
+export function registerFirstMessageHandoff(
+  input: RegisterInitialChatHandoffInput,
+): boolean {
+  if (!desktopUndeliveredSends()) return registerInitialChatHandoff(input);
   const name = persistKey(STORE_KEYS.initialChatHandoff);
+  const key = initialChatHandoffKey(input);
+  const recordKey = recordMapStorageKey(name, key);
   let lifetime: number;
   try {
     lifetime = readUndeliveredSendAt(name).revision;
   } catch {
     return false;
   }
-  takeStaleUndeliveredSendRefusal(name);
+  takeStaleUndeliveredSendRefusal(recordKey);
   if (registerOnDesktop(input)) return true;
-  if (!takeStaleUndeliveredSendRefusal(name)) return false;
+  if (!takeStaleUndeliveredSendRefusal(recordKey)) return false;
   try {
     // A synchronous storage hydrates in this call, listing the handoffs.
     void useInitialChatHandoffStore.persist.rehydrate();
     if (readUndeliveredSendAt(name).revision !== lifetime) return false;
+    if (Object.hasOwn(useInitialChatHandoffStore.getState().handoffs, key))
+      return false;
   } catch {
     return false;
   }

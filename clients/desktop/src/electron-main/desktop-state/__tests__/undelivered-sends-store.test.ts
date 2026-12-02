@@ -728,6 +728,45 @@ describe("UndeliveredSendsStore", () => {
       expect(await tombstonesOnDisk(SENDS)).toBe(0);
     });
 
+    it("puts a new record where a window saw one removed, before and after main reclaims the tombstone", async () => {
+      const first = await launch();
+      first.windows.push("w2");
+      listAs(first, "w1", SENDS);
+      listAs(first, "w2", SENDS);
+      const original = send("s1", {});
+      writeAs(first, "w1", [putWrite(sendKey("s1"), original, null)]);
+      writeAs(first, "w1", [
+        putWrite(sendKey("s1"), UNDELIVERED_TOMBSTONE, original),
+      ]);
+
+      // Against the tombstone it wrote; the window that listed before the
+      // removal still cannot put one there as new.
+      const second = send("s1", { createdAt: 2 });
+      expect(
+        writeAs(first, "w2", [putWrite(sendKey("s1"), second, null)]),
+      ).toEqual(["conflict"]);
+      expect(
+        writeAs(first, "w1", [
+          putWrite(sendKey("s1"), second, UNDELIVERED_TOMBSTONE),
+        ]),
+      ).toEqual(["written"]);
+      writeAs(first, "w1", [
+        putWrite(sendKey("s1"), UNDELIVERED_TOMBSTONE, second),
+      ]);
+
+      // A window that listed the tombstone, after main reclaimed it.
+      listAs(first, "w2", SENDS);
+      writeAs(first, "w1", [putWrite(sendKey("s2"), send("s2", {}), null)]);
+      expect(read(first, sendKey("s1"))).toBeNull();
+      const third = send("s1", { createdAt: 3 });
+      expect(
+        writeAs(first, "w2", [
+          putWrite(sendKey("s1"), third, UNDELIVERED_TOMBSTONE),
+        ]),
+      ).toEqual(["written"]);
+      expect(read(first, sendKey("s1"))).toBe(third);
+    });
+
     it("stops counting a closed window's observation", async () => {
       const first = await launch();
       first.windows.push("w2");
@@ -826,6 +865,12 @@ describe("UndeliveredSendsStore", () => {
       read(first, sendKey("s0"));
       expect(
         writeAs(first, "w2", [putWrite(sendKey("s0"), send("s0", {}), null)]),
+      ).toEqual(["stale"]);
+      // Nor is expecting the tombstone of a record main has since reclaimed.
+      expect(
+        writeAs(first, "w2", [
+          putWrite(sendKey("s0"), send("s0", {}), UNDELIVERED_TOMBSTONE),
+        ]),
       ).toEqual(["stale"]);
       expect(read(first, sendKey("s0"))).toBeNull();
 

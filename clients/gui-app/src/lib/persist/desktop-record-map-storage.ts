@@ -87,7 +87,15 @@ export function createDesktopRecordMapStorage(
 ): RecordMapStorage {
   let revision = 0;
   let observed = new Map<string, string>();
+  // Records this window saw removed: a new one in their place is a
+  // compare-and-set against the tombstone.
+  let removed = new Set<string>();
   let header: string | null = null;
+
+  // What main last showed this window for a record: its text, the
+  // tombstone of one it saw removed, or nothing.
+  const lastSeen = (id: string): string | null =>
+    observed.get(id) ?? (removed.has(id) ? UNDELIVERED_SEND_TOMBSTONE : null);
 
   const fold = (name: string, raw: string | null, at: number): void => {
     // A whole-map value from Local Storage: one record per entry, written
@@ -129,14 +137,19 @@ export function createDesktopRecordMapStorage(
       const prefix = recordMapStoragePrefix(name);
       const records: Record<string, unknown> = {};
       const seen = new Map<string, string>();
+      const gone = new Set<string>();
       for (const [key, record] of Object.entries(listing.entries)) {
-        if (!key.startsWith(prefix) || record === UNDELIVERED_SEND_TOMBSTONE)
-          continue;
+        if (!key.startsWith(prefix)) continue;
         const id = decodeURIComponent(key.slice(prefix.length));
+        if (record === UNDELIVERED_SEND_TOMBSTONE) {
+          gone.add(id);
+          continue;
+        }
         records[id] = JSON.parse(record);
         seen.set(id, record);
       }
       observed = seen;
+      removed = gone;
       revision = listing.revision;
       header = Object.hasOwn(listing.entries, name)
         ? listing.entries[name]
@@ -160,11 +173,7 @@ export function createDesktopRecordMapStorage(
       for (const [id, record] of next) {
         if (observed.get(id) === record) continue;
         writes.push(
-          recordWrite(
-            recordMapStorageKey(name, id),
-            record,
-            observed.get(id) ?? null,
-          ),
+          recordWrite(recordMapStorageKey(name, id), record, lastSeen(id)),
         );
         ids.push(id);
       }
@@ -210,8 +219,13 @@ export function createDesktopRecordMapStorage(
           header = nextHeader;
         } else {
           const record = next.get(id);
-          if (record === undefined) observed.delete(id);
-          else observed.set(id, record);
+          if (record === undefined) {
+            observed.delete(id);
+            removed.add(id);
+          } else {
+            observed.set(id, record);
+            removed.delete(id);
+          }
         }
       }
       if (refused) requestUndeliveredSendsReload(name);
@@ -223,6 +237,7 @@ export function createDesktopRecordMapStorage(
       );
       if (result.kind === "fenced") requestUndeliveredSendsReload(name);
       observed = new Map();
+      removed = new Set();
       header = null;
     },
   };

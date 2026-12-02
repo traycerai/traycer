@@ -82,7 +82,7 @@ import {
 } from "@/stores/home/draft-runtime-registry";
 import {
   markMintedInitialChatHandoff,
-  registerInitialChatHandoff,
+  registerFirstMessageHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
@@ -827,7 +827,7 @@ export function useLandingComposerActions(
       // nothing is remembered for an epic that is never created.
       markMintedInitialChatHandoff({ userId, epicId });
       if (
-        !registerInitialChatHandoff({
+        !registerFirstMessageHandoff({
           hostId: activeHostId,
           userId,
           epicId,

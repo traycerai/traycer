@@ -715,7 +715,7 @@ describe("undelivered sends on the desktop", () => {
     ).toBeUndefined();
   });
 
-  it("saves a first message from a window main has fenced, in a new or an existing epic, and refuses its stale write of a removed handoff", async () => {
+  it("saves a first message from a window main has fenced, in a new or an existing epic, and refuses its stale write of a removed handoff and a delayed dispatch's handoff", async () => {
     const main = await start(null, nodeUndeliveredSendsFs);
     const writer = await openWindow(main, "w1");
     const stale = await openWindow(main, "w2");
@@ -743,7 +743,7 @@ describe("undelivered sends on the desktop", () => {
       epicId: "epic-new",
     });
     expect(
-      stale.handoffs.registerInitialChatHandoff(
+      stale.handoffs.registerFirstMessageHandoff(
         handoffFor("epic-new", "action-new"),
       ),
     ).toBe(true);
@@ -758,10 +758,19 @@ describe("undelivered sends on the desktop", () => {
       main.read(recordKey(HANDOFFS, `${USER}\x1fepic-removed`)),
     ).toBeNull();
 
+    // A dispatch the host already accepted is not a gesture: one attempt.
+    expect(
+      fenced.handoffs.registerInitialChatHandoff(
+        handoffFor("epic-dispatched", "action-dispatched"),
+      ),
+    ).toBe(false);
+    expect(
+      main.read(recordKey(HANDOFFS, `${USER}\x1fepic-dispatched`)),
+    ).toBeNull();
     // An existing epic, on the first gesture: the window lists again and
     // decides once more.
     expect(
-      fenced.handoffs.registerInitialChatHandoff(
+      fenced.handoffs.registerFirstMessageHandoff(
         handoffFor("epic-existing", "action-existing"),
       ),
     ).toBe(true);
@@ -810,6 +819,71 @@ describe("undelivered sends on the desktop", () => {
     expect(stop).not.toBeNull();
     expect(createChat).toHaveBeenCalledOnce();
     expect(createChat.mock.calls[0]?.[0].initialMessage).not.toBeNull();
+  });
+
+  it("keeps the handoff another window saves between a stale refusal and the refresh", async () => {
+    const main = await UndeliveredSendsTestMain.startKeeping(
+      null,
+      nodeUndeliveredSendsFs,
+      4,
+    );
+    mains.push(main);
+    const other = await openWindow(main, "w1");
+    const bridgeFor = main.bridgeFor.bind(main);
+    const epicId = "existing-epic-with-concurrent-handoff";
+    let sawStale = false;
+    let savedSibling = false;
+    // Another window saves its first message for the epic just before this
+    // window lists the handoffs again.
+    vi.spyOn(main, "bridgeFor").mockImplementation((windowId) => {
+      const bridge = bridgeFor(windowId);
+      if (windowId !== "w2") return bridge;
+      return {
+        ...bridge,
+        call: (request) => {
+          if (
+            sawStale &&
+            !savedSibling &&
+            request.kind === "list" &&
+            request.name === HANDOFFS
+          ) {
+            savedSibling = true;
+            expect(
+              other.handoffs.registerFirstMessageHandoff(
+                handoffFor(epicId, "sibling-action"),
+              ),
+            ).toBe(true);
+          }
+          const answer = bridge.call(request);
+          if (answer.kind === "written" && answer.outcomes.includes("stale"))
+            sawStale = true;
+          return answer;
+        },
+      };
+    });
+    const contender = await openWindow(main, "w2");
+    main.hold("w2");
+    for (let index = 0; index < 8; index += 1) {
+      const input = handoffFor(`other-epic-${index}`, `action-${index}`);
+      expect(other.handoffs.registerInitialChatHandoff(input)).toBe(true);
+      other.handoffs.useInitialChatHandoffStore.getState().consume(input);
+    }
+
+    expect(
+      contender.handoffs.registerFirstMessageHandoff(
+        handoffFor(epicId, "contender-action"),
+      ),
+    ).toBe(false);
+    expect(savedSibling).toBe(true);
+    expect(
+      z
+        .object({ clientActionId: z.string() })
+        .parse(
+          JSON.parse(
+            main.read(recordKey(HANDOFFS, `${USER}\x1f${epicId}`)) ?? "null",
+          ),
+        ).clientActionId,
+    ).toBe("sibling-action");
   });
 
   it("tells the writing window what its cap evicted, and every other window all it changed", async () => {

@@ -46,8 +46,8 @@ const changeListeners = new Set<(keys: readonly string[]) => void>();
 const reloadListeners = new Set<(name: string) => void>();
 /** Record keys minted from a fresh id whose first write has not gone yet. */
 const mintedKeys = new Set<string>();
-/** Stores a write of this window's was last refused for, as `stale`. */
-const staleStores = new Set<string>();
+/** Keys this window's latest write was refused for as `stale`. */
+let staleKeys = new Set<string>();
 
 /**
  * Serve the three stores from main in this window. The desktop entry calls
@@ -156,6 +156,7 @@ export function writeUndeliveredSends(
   writes: readonly UndeliveredSendWrite[],
   clearRevision: number,
 ): UndeliveredSendsWriteResult {
+  staleKeys = new Set();
   const answer = requireBridge().call({
     kind: "write",
     clearRevision,
@@ -164,10 +165,7 @@ export function writeUndeliveredSends(
   if (answer.kind === "written") {
     for (const [index, outcome] of answer.outcomes.entries()) {
       const write = writes[index];
-      if (outcome === "stale" && write.kind === "put") {
-        const name = undeliveredSendStoreOf(write.key);
-        if (name !== null) staleStores.add(name);
-      }
+      if (outcome === "stale" && write.kind === "put") staleKeys.add(write.key);
     }
     return answer;
   }
@@ -235,9 +233,13 @@ export function takeMintedUndeliveredSend(key: string): boolean {
   return mintedKeys.delete(key);
 }
 
-/** Consume the note; answers whether a stale refusal came since the last take. */
-export function takeStaleUndeliveredSendRefusal(name: string): boolean {
-  return staleStores.delete(name);
+/**
+ * Consume the note; answers whether this window's latest write was refused
+ * for `key` only because main's floor is past this window's last list of
+ * its store.
+ */
+export function takeStaleUndeliveredSendRefusal(key: string): boolean {
+  return staleKeys.delete(key);
 }
 
 export function resetUndeliveredSendsForTests(): void {
@@ -247,5 +249,5 @@ export function resetUndeliveredSendsForTests(): void {
   changeListeners.clear();
   reloadListeners.clear();
   mintedKeys.clear();
-  staleStores.clear();
+  staleKeys = new Set();
 }

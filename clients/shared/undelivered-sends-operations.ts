@@ -174,8 +174,9 @@ export interface UndeliveredSendsApplied {
  * earlier ones left. Pure: main runs it on a copy and keeps the result only
  * once it is on disk.
  *
- * `refuseAbsentPut` answers whether a put that expects its record absent,
- * and finds it absent, is refused as `stale`: main's answer for a window
+ * A put expecting a tombstone takes the record's place once main has
+ * reclaimed that tombstone. `refuseAbsentPut` answers whether a put that
+ * finds its record absent is refused as `stale`: main's answer for a window
  * whose observation predates a tombstone main has reclaimed.
  */
 export function applyUndeliveredSendWrites(
@@ -197,7 +198,11 @@ export function applyUndeliveredSendWrites(
       case "put": {
         const current = next.get(write.key) ?? null;
         if (current === write.value) return "unchanged";
-        if (current !== write.expected) return "conflict";
+        // A window that saw the record removed expects its tombstone, which
+        // main may since have reclaimed.
+        const reclaimed =
+          current === null && write.expected === UNDELIVERED_SEND_TOMBSTONE;
+        if (current !== write.expected && !reclaimed) return "conflict";
         if (current === null && refuseAbsentPut(write.key)) return "stale";
         return set(write.key, write.value);
       }
