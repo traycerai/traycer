@@ -476,15 +476,17 @@ function queryTileGuestWrapper(): HTMLElement {
   return wrapper;
 }
 
-function waitForGuestState(expected: "presented"): Promise<void> {
+function waitForGuestState(expected: "presented"): Promise<string> {
   const wrapper = queryTileGuestWrapper();
   if (wrapper.getAttribute("data-browser-guest-state") === expected)
-    return Promise.resolve();
+    return Promise.resolve(expected);
   return new Promise((resolve) => {
+    const initial = wrapper.getAttribute("data-browser-guest-state");
     const observer = new MutationObserver(() => {
-      if (wrapper.getAttribute("data-browser-guest-state") !== expected) return;
+      const state = wrapper.getAttribute("data-browser-guest-state");
+      if (state === initial) return;
       observer.disconnect();
-      resolve();
+      resolve(state ?? "");
     });
     observer.observe(wrapper, {
       attributes: true,
@@ -492,7 +494,7 @@ function waitForGuestState(expected: "presented"): Promise<void> {
     });
     if (wrapper.getAttribute("data-browser-guest-state") === expected) {
       observer.disconnect();
-      resolve();
+      resolve(expected);
     }
   });
 }
@@ -773,7 +775,7 @@ describe("ElectronTabSurface", () => {
       state.visible = visible;
       view.rerender(surfaceElement(NODE, binding));
     };
-    await waitForGuestState("presented");
+    expect(await waitForGuestState("presented")).toBe("presented");
 
     act(() => {
       bridge.emitPagePromptChange({
@@ -810,7 +812,7 @@ describe("ElectronTabSurface", () => {
       issuer: "self-signed.example",
     };
     renderTile(createRecordingBinding());
-    await waitForGuestState("presented");
+    expect(await waitForGuestState("presented")).toBe("presented");
 
     const proceed = screen.getByRole("button", {
       name: "Proceed for this origin",

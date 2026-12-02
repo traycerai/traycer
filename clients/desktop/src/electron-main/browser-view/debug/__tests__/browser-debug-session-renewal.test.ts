@@ -49,7 +49,7 @@ describe("BrowserDebugSession attachment renewal", () => {
     lease.release();
   });
 
-  it("drops an abandoned wheel callback before the next viewer input", async () => {
+  it("rejects an in-flight input command after attachment renewal", async () => {
     const { session, webContents } = createHarness();
     const lease = session.acquire();
     await lease.ready();
@@ -77,13 +77,14 @@ describe("BrowserDebugSession attachment renewal", () => {
         attachmentGeneration: webContents.debugger.attachmentGeneration,
       });
     };
-    webContents.debugger.onInputEffect = (command, attachmentGeneration) => {
+    webContents.debugger.onSendCommand = (command) => {
+      if (command.method !== "Input.dispatchMouseEvent") return;
       const inputType = command.params.type;
       if (typeof inputType !== "string") return;
       deliveries.push({
         kind: "input",
         inputType,
-        attachmentGeneration,
+        attachmentGeneration: webContents.debugger.attachmentGeneration,
       });
     };
     webContents.debugger.deferResponse("Input.dispatchMouseEvent", undefined);
@@ -102,6 +103,11 @@ describe("BrowserDebugSession attachment renewal", () => {
       undefined,
     );
     expect(deliveries).toEqual([
+      {
+        kind: "input",
+        inputType: "mouseWheel",
+        attachmentGeneration: abandonedAttachment,
+      },
       {
         kind: "detach",
         attachmentGeneration: abandonedAttachment + 1,

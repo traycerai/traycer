@@ -30,22 +30,6 @@ function frameOf(raw: string): object {
   return parsed;
 }
 
-function waitForSentFrame(
-  socket: FakeNativeWebSocket,
-  matches: (frame: object) => boolean,
-): Promise<object> {
-  return new Promise((resolve) => {
-    const send = socket.send.bind(socket);
-    socket.send = (raw) => {
-      send(raw);
-      const frame = frameOf(raw);
-      if (!matches(frame)) return;
-      socket.send = send;
-      resolve(frame);
-    };
-  });
-}
-
 function rpcClient(options: {
   readonly hostBearerFor: (
     hostId: string,
@@ -147,6 +131,31 @@ function answerStatus(socket: FakeNativeWebSocket, request: object): void {
   );
 }
 
+function answerSentStatusFrames(
+  socket: FakeNativeWebSocket,
+  token: string,
+): { readonly first: Promise<object>; readonly frames: object[] } {
+  const frames: object[] = [];
+  let resolveFirst!: (frame: object) => void;
+  const first = new Promise<object>((resolve) => {
+    resolveFirst = resolve;
+  });
+  const send = socket.send.bind(socket);
+  socket.send = (raw) => {
+    send(raw);
+    const frame = frameOf(raw);
+    if (
+      fieldOf(frame, "method") !== "host.status" ||
+      fieldOf(frame, "token") !== token
+    )
+      return;
+    frames.push(frame);
+    if (frames.length === 1) resolveFirst(frame);
+    answerStatus(socket, frame);
+  };
+  return { first, frames };
+}
+
 describe("persistent RPC credential renewal", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -182,18 +191,12 @@ describe("persistent RPC credential renewal", () => {
     );
     expect(FakeNativeWebSocket.instances).toHaveLength(2);
 
-    const firstProbeSent = waitForSentFrame(
-      first,
-      (frame) => fieldOf(frame, "token") === "renewed-host-token",
-    );
-    const secondProbeSent = waitForSentFrame(
-      second,
-      (frame) => fieldOf(frame, "token") === "renewed-host-token",
-    );
+    const firstProbes = answerSentStatusFrames(first, "renewed-host-token");
+    const secondProbes = answerSentStatusFrames(second, "renewed-host-token");
     const renewal = client.renewSessionCredentials(HOST_ID, () => lease);
     const [firstProbe, secondProbe] = await Promise.all([
-      firstProbeSent,
-      secondProbeSent,
+      firstProbes.first,
+      secondProbes.first,
     ]);
     for (const probe of [firstProbe, secondProbe]) {
       expect(fieldOf(probe, "kind")).toBe("request");
@@ -201,11 +204,11 @@ describe("persistent RPC credential renewal", () => {
       expect(fieldOf(probe, "token")).toBe("renewed-host-token");
     }
     expect(FakeNativeWebSocket.instances).toHaveLength(2);
-    answerStatus(first, firstProbe);
-    answerStatus(second, secondProbe);
     await renewal;
     expect(first.sent).toHaveLength(3);
     expect(second.sent).toHaveLength(3);
+    expect(firstProbes.frames).toEqual([firstProbe]);
+    expect(secondProbes.frames).toEqual([secondProbe]);
   });
 
   it("does not ask the minting bearer lookup when no held host bearer is usable", async () => {
