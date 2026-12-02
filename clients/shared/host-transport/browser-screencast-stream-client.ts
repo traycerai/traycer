@@ -1,5 +1,6 @@
 import {
   browserScreencastServerFrameSchema,
+  projectBrowserScreencastClientFrameToV21,
   type BrowserScreencastClientFrame,
   type BrowserScreencastOpenRequest,
   type BrowserScreencastServerFrame,
@@ -78,7 +79,15 @@ export class BrowserScreencastStreamClient {
       (version.major > 2 || (version.major === 2 && version.minor >= 1))
     )
       return;
-    this.session.sendClientFrame(frame, null);
+    const supportsPresentedInput =
+      version !== null &&
+      (version.major > 2 || (version.major === 2 && version.minor >= 2));
+    this.session.sendClientFrame(
+      supportsPresentedInput
+        ? frame
+        : projectBrowserScreencastClientFrameToV21(frame),
+      null,
+    );
   }
 
   close(): void {

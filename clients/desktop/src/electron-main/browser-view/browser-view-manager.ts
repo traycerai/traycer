@@ -927,8 +927,13 @@ export class BrowserViewManager {
         },
       };
     }
-    if (input.command.kind === "cdpCaptureScreenshot") {
-      return this.captureElectronTabScreenshot(entry, input.command);
+    const command = input.command;
+    // The root needs no route, so its screenshot attaches no debugger.
+    if (
+      command.kind === "cdpCaptureScreenshot" &&
+      input.target.kind === "root"
+    ) {
+      return this.captureElectronTabScreenshot(entry, command, () => undefined);
     }
     const debugSession = this.debugSessions.ensure(entry);
     // Read before the first wait: an input still waiting when the host resets
@@ -944,8 +949,7 @@ export class BrowserViewManager {
     if (this.findExactNativeEntry(input) !== entry) {
       return electronTabNotFound(input);
     }
-    if (isBrowserCdpInputCommand(input.command)) {
-      const command = input.command;
+    if (isBrowserCdpInputCommand(command)) {
       const dispatch = (
         refusal: () => string | null,
       ): Promise<BrowserCdpResult> =>
@@ -968,7 +972,17 @@ export class BrowserViewManager {
         ),
       );
     }
-    return debugSession.dispatch(input.target, input.command);
+    if (command.kind === "cdpCaptureScreenshot") {
+      // A frame's screenshot is the same copy of the tab, taken only while the
+      // frame is still where the caller found it.
+      return debugSession.answerForTarget(
+        input.target,
+        command,
+        (requireRoute) =>
+          this.captureElectronTabScreenshot(entry, command, requireRoute),
+      );
+    }
+    return debugSession.dispatch(input.target, command);
   }
 
   /**
@@ -976,11 +990,13 @@ export class BrowserViewManager {
    * only once the tab's frame reaches the screen, which never happens for a
    * tab no tile shows, one under the app's own UI, or one in a covered,
    * minimised or locked window. The guest's own surface is copied instead,
-   * with the guest held drawing for the read.
+   * with the guest held drawing for the read. `beforeCopy` runs immediately
+   * before the copy; a throw from it fails the screenshot.
    */
   private async captureElectronTabScreenshot(
     entry: BrowserViewEntry,
     command: Extract<BrowserCdpCommand, { kind: "cdpCaptureScreenshot" }>,
+    beforeCopy: () => void,
   ): Promise<BrowserCdpResult> {
     const failed = (message: string): BrowserCdpResult => ({
       kind: command.kind,
@@ -989,7 +1005,7 @@ export class BrowserViewManager {
     });
     let image: BrowserViewCapturedImage | null;
     try {
-      image = await this.guestDrawing.readFrame(entry);
+      image = await this.guestDrawing.readFrame(entry, beforeCopy);
     } catch (error) {
       return failed(
         `The tab could not be captured: ${error instanceof Error ? error.message : "unknown error"}`,

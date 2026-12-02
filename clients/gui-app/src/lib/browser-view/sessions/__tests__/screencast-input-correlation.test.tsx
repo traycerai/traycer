@@ -76,6 +76,134 @@ describe("screencast input correlation", () => {
     },
   );
 
+  it("targets the painted JPEG instead of the acknowledged arrival", () => {
+    const mounted = mountController(undefined);
+    const { controller, imeInput, sent } = mounted;
+    armViaGesture(mounted, 1);
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(7));
+
+    const run = controller.noteFrameArrived(8, {
+      offsetTop: 0,
+      pageScaleFactor: 1,
+      deviceWidth: FRAME_SIZE.width,
+      deviceHeight: FRAME_SIZE.height,
+      scrollOffsetX: 0,
+      scrollOffsetY: 0,
+      timestamp: 8,
+    });
+    expect(sent).toContainEqual({
+      kind: "ack",
+      sequence: 8,
+      hasBinaryPayload: false,
+    });
+
+    fireEvent.keyDown(imeInput, { key: "a", code: "KeyA" });
+    controller.notePresentedFrame({ sequence: 8, run });
+    fireEvent(
+      imeInput,
+      new InputEvent("input", {
+        bubbles: true,
+        inputType: "insertText",
+        data: "a",
+      }),
+    );
+    fireEvent.keyUp(imeInput, { key: "a", code: "KeyA" });
+    fireEvent.paste(imeInput, { clipboardData: { getData: () => "paste" } });
+
+    const [down, char, up, paste] = sent.filter(
+      (frame) => frame.kind === "keyboard" || frame.kind === "insertText",
+    );
+    expect(down).toMatchObject({ type: "rawKeyDown", castSequence: 7 });
+    expect(char).toMatchObject({ type: "char", castSequence: 7 });
+    expect(up).toMatchObject({ type: "keyUp" });
+    expect(up).not.toHaveProperty("castSequence");
+    expect(paste).toMatchObject({
+      kind: "insertText",
+      text: "paste",
+      castSequence: 8,
+    });
+  });
+
+  it("keeps each queued text commit on its own presented JPEG", () => {
+    const { controller, imeInput, sent } = mountController(undefined);
+    for (const [sequence, text] of [
+      [null, "blank"],
+      [7, "first"],
+      [8, "second"],
+    ] as const) {
+      if (sequence !== null)
+        controller.notePresentedFrame(presentedAt(sequence));
+      fireEvent.compositionStart(imeInput);
+      fireEvent.compositionEnd(imeInput, { data: text });
+    }
+
+    controller.noteArmed(1);
+
+    expect(sent.filter((frame) => frame.kind === "insertText")).toMatchObject([
+      { text: "blank", castSequence: null },
+      { text: "first", castSequence: 7 },
+      { text: "second", castSequence: 8 },
+    ]);
+  });
+
+  it.each([
+    ["https://second.test", false],
+    ["https://first.test", true],
+  ] as const)(
+    "drops committed text held for an arm when navigation reports %s (loading = %s)",
+    (url, loading) => {
+      const { controller, imeInput, sent } = mountController(undefined);
+      controller.noteNavState("https://first.test", false);
+
+      fireEvent.compositionStart(imeInput);
+      fireEvent.compositionEnd(imeInput, { data: "old page" });
+      controller.noteNavState(url, loading);
+      controller.noteNavState(url, false);
+      fireEvent.compositionStart(imeInput);
+      fireEvent.compositionEnd(imeInput, { data: "new page" });
+      controller.noteNavState(url, false);
+
+      controller.noteArmed(1);
+
+      expect(sent.filter((frame) => frame.kind === "insertText")).toMatchObject(
+        [{ text: "new page" }],
+      );
+    },
+  );
+
+  it("does not replay pre-arm text across an indistinguishable same-URL reload", () => {
+    const { controller, imeInput, sent } = mountController(undefined);
+    const url = "https://page.test";
+    controller.noteNavState(url, false);
+    controller.noteNavState(url, true);
+    fireEvent.compositionStart(imeInput);
+    fireEvent.compositionEnd(imeInput, { data: "old document" });
+    controller.noteNavState(url, true);
+    controller.noteArmed(1);
+
+    expect(sent.filter((frame) => frame.kind === "insertText")).toEqual([]);
+  });
+
+  it("discards a pre-arm composition that began during a reload and ended after it", () => {
+    const { controller, imeInput, sent } = mountController(undefined);
+    const url = "https://page.test";
+    controller.noteNavState(url, false);
+    controller.noteNavState(url, true);
+    fireEvent.compositionStart(imeInput);
+    controller.noteNavState(url, true);
+    controller.noteNavState(url, false);
+    fireEvent.compositionEnd(imeInput, { data: "old document" });
+    fireEvent.compositionStart(imeInput);
+    fireEvent.compositionEnd(imeInput, { data: "new document" });
+
+    controller.noteArmed(1);
+
+    expect(sent.filter((frame) => frame.kind === "insertText")).toMatchObject([
+      { text: "new document" },
+    ]);
+  });
+
   it("voids compositions when the reported page changes, keeping repeats eligible", () => {
     const mounted = mountController(undefined);
     const { controller, imeInput, sent } = mounted;

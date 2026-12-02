@@ -2,6 +2,7 @@ import { useCallback, useRef, type RefCallback } from "react";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { cssEscape } from "@/lib/dom/css-escape";
 import { hasPrimaryFocusIntent } from "@/lib/focus/primary-focus-coordinator";
+import { sameBrowserGuest } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 
 type Focusable = HTMLElement | SVGElement;
 
@@ -38,9 +39,11 @@ const overlayReturnTargets = new WeakMap<Element, ReturnTargets>();
  * body, with no primary-focus request waiting to place it, does the first
  * recorded place that can still take it get it: the element, or the tile or
  * pane it was in when the element has gone or is hidden, or else the focused
- * surface's active pane. When focus has moved on into another open overlay (a dialog one of
- * the palette's commands opened), that overlay takes these places over, after
- * its own, for when it closes in turn.
+ * surface's active pane. The active pane is also where focus goes when the
+ * overlay opened with nothing focused and so recorded no place. When focus
+ * has moved on into another open overlay (a dialog one of the palette's
+ * commands opened), that overlay takes these places over, after its own, for
+ * when it closes in turn.
  */
 export function useOverlayFocusReturn<T extends Element>(
   contentRef: RefCallback<T>,
@@ -94,7 +97,6 @@ export function useOverlayFocusReturn<T extends Element>(
       returnTargetsRef.current = null;
       if (event.defaultPrevented || record === null) return;
       const { targets } = record;
-      if (targets.length === 0) return;
       queueMicrotask(() => {
         // A pending primary-focus request has somewhere to put focus, and a
         // focus moved here first would cancel it.
@@ -107,7 +109,15 @@ export function useOverlayFocusReturn<T extends Element>(
         for (const target of [...targets, ...activePaneTargets()]) {
           if (!canTakeFocus(target)) continue;
           target.focus({ preventScroll: true });
-          if (document.activeElement === target) return;
+          const landed = document.activeElement;
+          // A browser page's `<webview>` and its key catcher hand focus to
+          // each other as the page's input is held and released.
+          if (
+            landed !== null &&
+            (landed === target || sameBrowserGuest(target, landed))
+          ) {
+            return;
+          }
         }
       });
     },

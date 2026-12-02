@@ -131,6 +131,31 @@ function answerStatus(socket: FakeNativeWebSocket, request: object): void {
   );
 }
 
+function answerSentStatusFrames(
+  socket: FakeNativeWebSocket,
+  token: string,
+): { readonly first: Promise<object>; readonly frames: object[] } {
+  const frames: object[] = [];
+  let resolveFirst!: (frame: object) => void;
+  const first = new Promise<object>((resolve) => {
+    resolveFirst = resolve;
+  });
+  const send = socket.send.bind(socket);
+  socket.send = (raw) => {
+    send(raw);
+    const frame = frameOf(raw);
+    if (
+      fieldOf(frame, "method") !== "host.status" ||
+      fieldOf(frame, "token") !== token
+    )
+      return;
+    frames.push(frame);
+    if (frames.length === 1) resolveFirst(frame);
+    answerStatus(socket, frame);
+  };
+  return { first, frames };
+}
+
 describe("persistent RPC credential renewal", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -166,21 +191,24 @@ describe("persistent RPC credential renewal", () => {
     );
     expect(FakeNativeWebSocket.instances).toHaveLength(2);
 
+    const firstProbes = answerSentStatusFrames(first, "renewed-host-token");
+    const secondProbes = answerSentStatusFrames(second, "renewed-host-token");
     const renewal = client.renewSessionCredentials(HOST_ID, () => lease);
-    await vi.waitFor(() => expect(first.sent).toHaveLength(3));
-    await vi.waitFor(() => expect(second.sent).toHaveLength(3));
-
-    const firstProbe = frameOf(first.sent[2]);
-    const secondProbe = frameOf(second.sent[2]);
+    const [firstProbe, secondProbe] = await Promise.all([
+      firstProbes.first,
+      secondProbes.first,
+    ]);
     for (const probe of [firstProbe, secondProbe]) {
       expect(fieldOf(probe, "kind")).toBe("request");
       expect(fieldOf(probe, "method")).toBe("host.status");
       expect(fieldOf(probe, "token")).toBe("renewed-host-token");
     }
     expect(FakeNativeWebSocket.instances).toHaveLength(2);
-    answerStatus(first, firstProbe);
-    answerStatus(second, secondProbe);
     await renewal;
+    expect(first.sent).toHaveLength(3);
+    expect(second.sent).toHaveLength(3);
+    expect(firstProbes.frames).toEqual([firstProbe]);
+    expect(secondProbes.frames).toEqual([secondProbe]);
   });
 
   it("does not ask the minting bearer lookup when no held host bearer is usable", async () => {

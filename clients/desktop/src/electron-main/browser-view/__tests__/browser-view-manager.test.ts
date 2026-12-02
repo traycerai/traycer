@@ -7665,6 +7665,85 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     };
   }
 
+  /** A press or release that carries a button, as a click sends it. */
+  function buttonInputCommand(
+    kind: "cdpDispatchMouseEvent" | "cdpDispatchPointerEvent",
+    type: "mousePressed" | "mouseReleased",
+  ): BrowserViewElectronTabCdpDispatch["command"] {
+    if (kind === "cdpDispatchPointerEvent") {
+      return { ...REMOTE_POINTER_PRESS, type };
+    }
+    return {
+      kind,
+      type,
+      x: 12,
+      y: 34,
+      button: "left",
+      clickCount: 1,
+      deltaX: 0,
+      deltaY: 0,
+    };
+  }
+
+  const PNG_SCREENSHOT = {
+    kind: "cdpCaptureScreenshot",
+    format: "png",
+    quality: null,
+  } as const;
+
+  /**
+   * Answers the tab's frame tree as the root `FRAME-1` with `children` under
+   * it, read when the tree is asked for, and no out-of-process frame.
+   */
+  function serveFrameTree(view: FakeWebContents): { children: string[] } {
+    const frames = { children: ["FRAME-2"] };
+    const sendCommand = view.debugger.sendCommand.bind(view.debugger);
+    vi.spyOn(view.debugger, "sendCommand").mockImplementation(
+      (method, params, sessionId) => {
+        const sent = sendCommand(method, params, sessionId);
+        if (method === "Target.getTargets") {
+          return Promise.resolve({ targetInfos: [] });
+        }
+        if (method !== "Page.getFrameTree") return sent;
+        return Promise.resolve({
+          frameTree: {
+            frame: { id: "FRAME-1", url: "https://example.com/" },
+            childFrames: frames.children.map((id) => ({
+              frame: {
+                id,
+                parentId: "FRAME-1",
+                url: `https://example.com/${id}`,
+              },
+            })),
+          },
+        });
+      },
+    );
+    return frames;
+  }
+
+  async function readFrameTree(
+    harness: Harness,
+    capability: BrowserViewNativeTabCapability,
+  ): Promise<void> {
+    await expect(
+      harness.manager.dispatchElectronTabCdp(
+        screenshotDispatch(capability, { kind: "cdpGetFrameTree" }),
+      ),
+    ).resolves.toMatchObject({ ok: true });
+  }
+
+  function frameScreenshotDispatch(
+    capability: BrowserViewNativeTabCapability,
+    frameId: string,
+    parentFrameId: string,
+  ): BrowserViewElectronTabCdpDispatch {
+    return {
+      ...screenshotDispatch(capability, PNG_SCREENSHOT),
+      target: { kind: "frame", frameId, parentFrameId },
+    };
+  }
+
   async function attach(harness: Harness): Promise<{
     capability: BrowserViewNativeTabCapability;
     view: FakeWebContents;
@@ -7750,6 +7829,94 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     expect(view.resetCopyOptions).toEqual([{ stayHidden: true }]);
     expect(view.lifecycle).not.toContain("frameRehideRequested");
     expect(view.backgroundThrottlingStates).toEqual([false, true]);
+  });
+
+  it("copies the tab for a CDP screenshot of a frame still in it", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    serveFrameTree(view);
+    await readFrameTree(harness, capability);
+
+    await expect(
+      harness.manager.dispatchElectronTabCdp(
+        frameScreenshotDispatch(capability, "FRAME-2", "FRAME-1"),
+      ),
+    ).resolves.toEqual({
+      kind: "cdpCaptureScreenshot",
+      ok: true,
+      dataBase64: Buffer.from([1, 2, 3]).toString("base64"),
+    });
+    expect(view.debugger.commands.map(({ method }) => method)).not.toContain(
+      "Page.captureScreenshot",
+    );
+    expect(view.pngCaptures).toBe(1);
+  });
+
+  it.each([
+    {
+      name: "a frame that left the tab",
+      parentFrameId: "FRAME-1",
+      message:
+        "Cannot resolve frame FRAME-2: frame is not present in the recorded tree.",
+    },
+    {
+      name: "a frame named under another parent",
+      parentFrameId: "FRAME-OTHER",
+      message:
+        "Cannot resolve frame FRAME-2: expected parent FRAME-1, received FRAME-OTHER.",
+    },
+  ])(
+    "refuses a CDP screenshot of $name, and copies nothing",
+    async ({ parentFrameId, message }) => {
+      const harness = createHarness();
+      const { capability, view } = await attach(harness);
+      const frames = serveFrameTree(view);
+      await readFrameTree(harness, capability);
+      if (parentFrameId === "FRAME-1") {
+        frames.children = [];
+        await readFrameTree(harness, capability);
+      }
+
+      await expect(
+        harness.manager.dispatchElectronTabCdp(
+          frameScreenshotDispatch(capability, "FRAME-2", parentFrameId),
+        ),
+      ).resolves.toEqual({
+        kind: "cdpCaptureScreenshot",
+        ok: false,
+        error: { kind: "cdp_error", message, code: null },
+      });
+      expect(view.lifecycle).not.toContain("drawHoldRequested");
+      expect(view.lifecycle).not.toContain("capturePage");
+      expect(harness.heldDrawingWindowIds).toEqual([]);
+    },
+  );
+
+  it("refuses a CDP screenshot of a frame that left the tab while the guest drew, and copies nothing", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    const frames = serveFrameTree(view);
+    await readFrameTree(harness, capability);
+    view.deferFrameFences = true;
+
+    const dispatch = harness.manager.dispatchElectronTabCdp(
+      frameScreenshotDispatch(capability, "FRAME-2", "FRAME-1"),
+    );
+    await vi.waitFor(() => expect(view.lifecycle).toContain("frameFence"));
+    frames.children = [];
+    await readFrameTree(harness, capability);
+    view.resolveNextFrameFence();
+
+    await expect(dispatch).resolves.toEqual({
+      kind: "cdpCaptureScreenshot",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: "Browser target route changed before command dispatch.",
+        code: null,
+      },
+    });
+    expect(view.lifecycle).not.toContain("capturePage");
   });
 
   it("asks the page to re-hide a guest whose window is hidden, and copies nothing to do it", async () => {
@@ -8127,9 +8294,36 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
   );
 
   it.each([
-    { kind: "cdpDispatchMouseEvent" as const, type: "mousePressed" as const },
+    { kind: "cdpDispatchMouseEvent" as const },
+    { kind: "cdpDispatchPointerEvent" as const },
+  ])(
+    "refuses a $kind press in a window that runs no guard, and takes no drawing hold",
+    async ({ kind }) => {
+      const harness = createHarness();
+      const { capability, view } = await attach(harness);
+
+      await expect(
+        harness.manager.dispatchElectronTabCdp(
+          screenshotDispatch(
+            capability,
+            buttonInputCommand(kind, "mousePressed"),
+          ),
+        ),
+      ).resolves.toMatchObject({ kind, ok: false });
+
+      expect(
+        view.debugger.commands.some(
+          (command) => command.method === "Input.dispatchMouseEvent",
+        ),
+      ).toBe(false);
+      expect(view.lifecycle).not.toContain("drawHoldRequested");
+      expect(view.backgroundThrottlingStates).toEqual([]);
+      expect(harness.heldDrawingWindowIds).toEqual([]);
+    },
+  );
+
+  it.each([
     { kind: "cdpDispatchMouseEvent" as const, type: "mouseReleased" as const },
-    { kind: "cdpDispatchPointerEvent" as const, type: "mousePressed" as const },
     {
       kind: "cdpDispatchPointerEvent" as const,
       type: "mouseReleased" as const,
@@ -8138,10 +8332,18 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     const harness = createHarness();
     const { capability, view } = await attach(harness);
 
-    await harness.manager.dispatchElectronTabCdp(
-      screenshotDispatch(capability, mouseInputCommand(kind, type)),
-    );
+    await expect(
+      harness.manager.dispatchElectronTabCdp(
+        screenshotDispatch(capability, buttonInputCommand(kind, type)),
+      ),
+    ).resolves.toMatchObject({ ok: true });
 
+    expect(view.debugger.commands).toContainEqual(
+      expect.objectContaining({
+        method: "Input.dispatchMouseEvent",
+        params: expect.objectContaining({ type, button: "left" }),
+      }),
+    );
     expect(view.lifecycle).not.toContain("drawHoldRequested");
     expect(view.backgroundThrottlingStates).toEqual([]);
     expect(harness.heldDrawingWindowIds).toEqual([]);

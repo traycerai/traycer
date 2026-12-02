@@ -1219,6 +1219,7 @@ import {
   browserSavedLoginSitesV10,
   browserScreencastV20,
   browserScreencastV21,
+  browserScreencastV22,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
@@ -16773,13 +16774,16 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: browserScreencastV20,
         },
         1: {
           contract: browserScreencastV21,
+        },
+        2: {
+          contract: browserScreencastV22,
         },
       },
     },
