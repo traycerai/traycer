@@ -5,7 +5,12 @@ import {
 } from "@/hooks/auth/use-auth-identity-transition";
 import type { VoiceEngine } from "@/lib/voice/engine";
 import type { SpeechActivity } from "@/lib/voice/scheduler";
-import { useAuthStore, type AuthState } from "@/stores/auth/auth-store";
+import { accountBucketHash } from "@traycer-clients/shared/auth/account-bucket-hash";
+import {
+  admitsLocalPlane,
+  useAuthStore,
+  type AuthState,
+} from "@/stores/auth/auth-store";
 
 /**
  * The call's one state, in memory only (Call Tracy, VC3). A call has no
@@ -599,6 +604,28 @@ useAuthStore.subscribe((state) => {
     useVoiceSessionStore.getState().retireSignIn();
   }
 });
+
+/**
+ * Main reported that `accountHash`'s credential was retired (a sign-out
+ * receipt, from the CLI or another window). A window that shows no session
+ * but still holds that account as its sign-in - a credentials read fault
+ * withdrew the session without naming a retirement - held a sign-in that has
+ * now ended, so what its last call left is not the next sign-in's. A window
+ * whose session is live judges its own sign-out when it hears it.
+ */
+export function retireVoiceSignInOfRetiredAccount(accountHash: string): void {
+  const held = compareAgainst;
+  if (
+    admitsLocalPlane(useAuthStore.getState().status) ||
+    held === null ||
+    held.userId === null ||
+    !admitsLocalPlane(held.status) ||
+    accountBucketHash(held.userId) !== accountHash
+  )
+    return;
+  compareAgainst = { status: "signed-out", userId: null };
+  useVoiceSessionStore.getState().retireSignIn();
+}
 
 /**
  * What the call's toggle (the shortcut on a bot's message box)

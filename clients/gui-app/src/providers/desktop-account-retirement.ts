@@ -10,6 +10,7 @@ import {
 import { publishWorktreeStagingScope } from "@/lib/worktree/worktree-staging-lifetime";
 import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { retireVoiceSignInOfRetiredAccount } from "@/stores/voice/voice-session-store";
 
 const accountPrefixes = ACCOUNT_PREFERENCE_KEYS.map((key) => `${key}:`);
 // Staging never adopts an email-named bucket, but an old one still goes.
@@ -84,6 +85,7 @@ export function startDesktopAccountRetirements(options: {
       }
       if (seen.get(receipt.accountHash) !== receipt.id) {
         retireCapturedWrites(receipt.accountHash);
+        retireVoiceSignInOfRetiredAccount(receipt.accountHash);
         seen.set(receipt.accountHash, receipt.id);
       }
     }
