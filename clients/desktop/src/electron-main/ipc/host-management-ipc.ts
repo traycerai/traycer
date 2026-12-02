@@ -1,3 +1,4 @@
+import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
 import { randomUUID } from "node:crypto";
 import { readFile, stat, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -355,7 +356,7 @@ function okOrDeclined<TOk>(
   | { readonly kind: "ok"; readonly value: TOk }
   | { readonly kind: "declined"; readonly message: string } {
   if (outcome.kind === "deferred") {
-    return { kind: "declined", message: outcome.message };
+    return { kind: "declined", message: scrubSupportText(outcome.message) };
   }
   return { kind: "ok", value: okOrThrow(outcome) };
 }
@@ -375,7 +376,7 @@ function queuedDoctorRepairResultOf<TOk>(
 ): QueuedDoctorRepairResult {
   if (outcome.kind === "ok") return { kind: "applied" };
   if (outcome.kind === "abandoned" || outcome.kind === "deferred") {
-    return { kind: "declined", message: outcome.message };
+    return { kind: "declined", message: scrubSupportText(outcome.message) };
   }
   throw new Error(outcome.message);
 }
@@ -475,7 +476,10 @@ export function projectDoctorReport(raw: unknown): HostDoctorReport {
           ? issue.severity
           : "warning",
       title: typeof issue.title === "string" ? issue.title : "",
-      message: typeof issue.message === "string" ? issue.message : "",
+      message:
+        typeof issue.message === "string"
+          ? scrubSupportText(issue.message)
+          : "",
       fixAction: typeof issue.fixAction === "string" ? issue.fixAction : null,
       terminalCommand:
         typeof issue.terminalCommand === "string"
@@ -702,7 +706,8 @@ function buildUpdateState(
     installedVersion: cache.installedVersion,
     updateAvailable: updateReady,
     reachable: cache.reachable,
-    errorMessage: cache.errorMessage,
+    errorMessage:
+      cache.errorMessage === null ? null : scrubSupportText(cache.errorMessage),
   };
 }
 
@@ -1017,7 +1022,7 @@ async function probeRegistry(): Promise<RegistryUpdateCacheFile> {
       latestVersion: null,
       installedVersion,
       reachable: false,
-      errorMessage: message,
+      errorMessage: scrubSupportText(message),
     };
   }
 }
@@ -1356,7 +1361,7 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       // and the fallback confirm.
       const run = await respawnWatchedLocalHost(bridge, raw, "force");
       return run.kind === "refused"
-        ? { kind: "declined", message: run.message }
+        ? { kind: "declined", message: scrubSupportText(run.message) }
         : restartRequestResultFromOutcome(run.outcome);
     },
   );
@@ -1368,7 +1373,7 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       // refusing admission, with the host's busy veto left standing.
       const run = await respawnWatchedLocalHost(bridge, raw, "if-idle");
       return run.kind === "refused"
-        ? { kind: "declined", message: run.message }
+        ? { kind: "declined", message: scrubSupportText(run.message) }
         : serviceRestartResultFromOutcome(run.outcome);
     },
   );
@@ -1671,7 +1676,10 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       const expectedHostId = optionalString(raw, "expectedHostId") ?? "";
       const identity = await checkLocalHostIsStill(bridge, expectedHostId);
       if (!identity.ok) {
-        return { kind: "declined", message: identity.message };
+        return {
+          kind: "declined",
+          message: scrubSupportText(identity.message),
+        };
       }
       if (repair === "refresh-service") {
         // "Update service": the same `host service refresh` lane call a
@@ -1702,7 +1710,7 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
           ),
         );
         return result.kind === "declined"
-          ? { kind: "declined", message: result.message }
+          ? { kind: "declined", message: scrubSupportText(result.message) }
           : { kind: "applied" };
       }
       // Clicking Install host or Register service on a Doctor report IS an
@@ -1759,7 +1767,10 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       }
       const identity = await checkLocalHostIsStill(bridge, expectedHostId);
       if (!identity.ok) {
-        return { kind: "host-changed", message: identity.message };
+        return {
+          kind: "host-changed",
+          message: scrubSupportText(identity.message),
+        };
       }
       // The Doctor sheet's LIFECYCLE repairs, refused rather than queued for
       // the same reason a watched restart is: `converge-latest` converges to
@@ -1798,7 +1809,10 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       // already has for one caught before submission - and it rides the
       // SHARED outcome, so a coalesced waiter classifies it identically.
       if (outcome.kind === "abandoned") {
-        return { kind: "host-changed", message: outcome.message };
+        return {
+          kind: "host-changed",
+          message: scrubSupportText(outcome.message),
+        };
       }
       return {
         kind: "dispatched",
@@ -1905,7 +1919,10 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       const expectedHostId = optionalString(raw, "expectedHostId") ?? "";
       const identity = await checkLocalHostIsStill(bridge, expectedHostId);
       if (!identity.ok) {
-        return { kind: "host-changed", message: identity.message };
+        return {
+          kind: "host-changed",
+          message: scrubSupportText(identity.message),
+        };
       }
       const port = optionalNumber(raw, "port");
       const pid = optionalNumber(raw, "pid");
@@ -1944,7 +1961,10 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       // THROWS, and `okOrThrow` throws the late `abandoned` too, so early
       // and late refusals already look alike there.
       if (outcome.kind === "abandoned") {
-        return { kind: "host-changed", message: outcome.message };
+        return {
+          kind: "host-changed",
+          message: scrubSupportText(outcome.message),
+        };
       }
       return {
         kind: "dispatched",

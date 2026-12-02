@@ -1,3 +1,4 @@
+import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -45,7 +46,7 @@ export function restartRequestResultFromOutcome<TOk>(
     outcome.kind === "deferred" ||
     outcome.kind === "abandoned"
   ) {
-    return { kind: "declined", message: outcome.message };
+    return { kind: "declined", message: scrubSupportText(outcome.message) };
   }
   throw new Error(outcome.message);
 }

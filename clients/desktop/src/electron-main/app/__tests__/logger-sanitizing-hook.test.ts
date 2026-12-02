@@ -48,7 +48,7 @@ vi.mock("../desktop-log-level", () => ({
 }));
 
 import { scrubLogTail } from "@traycer/protocol/utils/text/support-scrub";
-import { initLogger, isDebugEnabled } from "../logger";
+import { initLogger, isDebugEnabled, log } from "../logger";
 
 /** What every installed hook does to one log call's arguments. */
 function throughHooks(data: unknown[]): unknown[] {
@@ -59,6 +59,7 @@ function throughHooks(data: unknown[]): unknown[] {
 describe("electron-log sanitizing hook", () => {
   beforeEach(() => {
     hooks.length = 0;
+    vi.mocked(log.info).mockClear();
     transports.file.level = "info";
     transports.console.level = "info";
     initLogger();
@@ -66,6 +67,34 @@ describe("electron-log sanitizing hook", () => {
 
   it("is installed by initLogger", () => {
     expect(hooks).toHaveLength(1);
+  });
+
+  it("keeps the log destination on the transport and gives the startup line only its basename", () => {
+    const call = vi.mocked(log.info).mock.calls[0];
+    if (call === undefined) throw new Error("Logger did not report startup");
+    expect(throughHooks(call)).toEqual([
+      "[desktop] logger initialised",
+      { file: "traycer-desktop.log" },
+    ]);
+    expect(transports.file.resolvePathFn()).toBe(
+      "/tmp/traycer-desktop-logger-test/traycer-desktop.log",
+    );
+  });
+
+  it("scrubs paths from text, object keys, values, and errors before transport", () => {
+    const path = "/home/alice/.config/Traycer Staging/traycer-desktop.log";
+    const data = throughHooks([
+      `[desktop] could not read '${path}'`,
+      { args: [`--state=${path}`], [path]: new Error(`open '${path}'`) },
+    ]);
+    expect(JSON.stringify(data)).not.toContain("/home/alice");
+    expect(data).toMatchObject([
+      "[desktop] could not read '<path-1>'",
+      {
+        args: ["--state=<path-1>"],
+        "<path-1>": { message: "open '<path-1>'" },
+      },
+    ]);
   });
 
   it("redacts a secret inside an object argument no call site remembered to scrub", () => {

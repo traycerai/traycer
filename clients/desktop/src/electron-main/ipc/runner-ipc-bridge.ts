@@ -1,3 +1,4 @@
+import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
 import type { DesktopStateInvokeFailure } from "../../ipc-contracts/desktop-state-fault";
 import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
@@ -1403,8 +1404,22 @@ export class RunnerIpcBridge {
         // Electron logs rejected invokes before sending the reply.
         return { desktopStateFault: error };
       }
-      log.warn(message, { channel, error: describeLogError(err) });
-      throw err;
+      const fields = describeLogError(err);
+      log.warn(message, { channel, error: fields });
+      const safe = new Error(
+        scrubSupportText(err instanceof Error ? err.message : String(err)),
+      );
+      if (err instanceof Error) safe.name = scrubSupportText(err.name);
+      // Electron prints a rejected handler's error before delivering its message.
+      safe.stack = undefined;
+      if (typeof err === "object" && err !== null && "code" in err) {
+        const code = err.code;
+        if (typeof code === "number" || typeof code === "string")
+          Object.assign(safe, {
+            code: typeof code === "string" ? scrubSupportText(code) : code,
+          });
+      }
+      throw safe;
     };
     ipcMain.handle(channel, (event, ...args) => {
       if (!this.isTrustedIpcSender(event)) {
