@@ -3,77 +3,70 @@ import type {
   AccountCacheAuthority,
   AccountCacheLease,
 } from "@traycer-clients/shared/auth/account-caches";
-import { appLogger, describeLogError } from "@/lib/logger";
+import { appLogger } from "@/lib/logger";
 import {
   encodeProvisionalSnapshot,
   parseProvisionalSnapshot,
 } from "./provisional-session-snapshot";
 
-interface HeldLease {
-  readonly accountId: string;
-  readonly token: string;
-  readonly lease: AccountCacheLease;
-}
+/** An identity lease a validation took when it started; `null` when main held it. */
+export type PinnedIdentityLease = Promise<AccountCacheLease | null>;
 
 /**
  * The desktop's last validated identity, kept by main under the preference
  * ledger and sealed with the OS keychain. It replaces both the provisional
  * snapshot and the verified-profile map there.
  *
- * Every read and write goes through a lease main grants only for the admitted
- * account, in its current cache generation, while main holds the same bearer.
- * So a validation that outlived its credential writes nothing under the next
- * one, and what a read returned stops being used once its lease is revoked:
- * a sign-out receipt or a Clear ends the generation the identity was read in.
+ * Every read and write goes through an identity lease, which main grants for
+ * the account whose credential it holds on disk, in that account's current
+ * cache generation, while that credential's bearer is the one asked for. A
+ * validation pins its lease when it starts, so a result that outlived its
+ * bearer or a Clear is saved nowhere. Only a sign-out receipt or a Clear
+ * retires a saved identity: a sign-out in this window releases the lease and
+ * forgets what it read, nothing more.
  */
 export class DesktopIdentityCache {
   private readonly authority: AccountCacheAuthority;
-  private held: HeldLease | null = null;
-  private requesting: {
-    readonly accountId: string;
-    readonly token: string;
-    readonly lease: Promise<AccountCacheLease | null>;
-  } | null = null;
   private primed: {
     readonly accountId: string;
     readonly user: AuthenticatedUser;
-    readonly leaseId: string;
+    readonly lease: AccountCacheLease;
   } | null = null;
   private readonly stopRevoked: () => void;
 
   constructor(authority: AccountCacheAuthority) {
     this.authority = authority;
     this.stopRevoked = authority.onRevoked((leaseId) => {
-      if (this.held?.lease.leaseId !== leaseId) return;
-      this.dropHeld();
+      if (this.primed?.lease.leaseId === leaseId) this.drop();
     });
   }
 
   /**
-   * The identity saved for `accountId`, read under a lease bound to `token`;
-   * `null` when main holds none for it now. It stays available to
-   * {@link savedUser} until that lease ends.
+   * The identity saved for `accountId` under the credential `token`; `null`
+   * when main keeps none for it now. It stays available to {@link savedUser}
+   * until its lease ends or this window signs out.
    */
   async read(
     accountId: string,
     token: string,
   ): Promise<AuthenticatedUser | null> {
-    const lease = await this.leaseFor(accountId, token);
+    const lease = await this.pin(token);
     if (lease === null) return null;
-    let raw: string | null;
-    try {
-      raw = await this.authority.readIdentity(lease.leaseId);
-    } catch (error) {
-      appLogger.warn("[auth] saved identity unreadable", {
-        error: describeLogError(error),
-      });
+    let raw: string | null = null;
+    if (lease.accountId === accountId) {
+      try {
+        raw = await this.authority.readIdentity(lease.leaseId);
+      } catch {
+        appLogger.warn("[auth] saved identity unreadable", {});
+      }
+    }
+    const user = raw === null ? null : parseProvisionalSnapshot(raw, accountId);
+    if (user === null) {
+      this.release(lease);
       return null;
     }
-    // Applied only while the lease it was read under holds.
-    if (raw === null || this.held?.lease !== lease) return null;
-    const user = parseProvisionalSnapshot(raw, accountId);
-    if (user === null) return null;
-    this.primed = { accountId, user, leaseId: lease.leaseId };
+    this.drop();
+    this.primed = { accountId, user, lease };
     return user;
   }
 
@@ -82,95 +75,63 @@ export class DesktopIdentityCache {
     return this.primed?.accountId === accountId ? this.primed.user : null;
   }
 
-  /**
-   * Save `user`, validated with `token` by a validation that started at
-   * `validatedAt`. Never throws: a lost write costs one slow launch.
-   */
-  remember(user: AuthenticatedUser, token: string, validatedAt: number): void {
-    void this.write(user, token, validatedAt).catch((error: unknown) => {
-      appLogger.warn("[auth] saved identity write failed", {
-        error: describeLogError(error),
-      });
+  /** The lease a validation of `token` takes as it starts. */
+  pin(token: string): PinnedIdentityLease {
+    return this.authority.lease({ purpose: "identity", token }).then(
+      (result) => (result.kind === "granted" ? result.lease : null),
+      () => null,
+    );
+  }
+
+  /** A pinned lease no identity will be saved under. */
+  unpin(pinned: PinnedIdentityLease): void {
+    void pinned.then((lease) => {
+      if (lease !== null) this.release(lease);
     });
   }
 
-  /** Remove what this credential saved, as the provisional snapshot's clear did. */
-  forget(accountId: string, token: string): void {
-    this.primed = null;
+  /**
+   * Save `user` under the lease its validation pinned when it started at
+   * `validatedAt`. Never throws: a lost write costs one slow launch.
+   */
+  remember(
+    user: AuthenticatedUser,
+    pinned: PinnedIdentityLease,
+    validatedAt: number,
+  ): void {
     void (async () => {
-      const lease = await this.leaseFor(accountId, token);
-      if (lease !== null) await this.authority.forgetIdentity(lease.leaseId);
-    })().catch((error: unknown) => {
-      appLogger.warn("[auth] saved identity clear failed", {
-        error: describeLogError(error),
-      });
+      const lease = await pinned;
+      if (lease === null) return;
+      try {
+        const encoded = encodeProvisionalSnapshot(user);
+        if (encoded !== null && lease.accountId === user.user.id)
+          await this.authority.writeIdentity(
+            lease.leaseId,
+            encoded,
+            validatedAt,
+          );
+      } finally {
+        this.release(lease);
+      }
+    })().catch(() => {
+      appLogger.warn("[auth] saved identity write failed", {});
     });
+  }
+
+  /** This window no longer shows the identity it read. */
+  drop(): void {
+    const primed = this.primed;
+    this.primed = null;
+    if (primed !== null) this.release(primed.lease);
   }
 
   dispose(): void {
     this.stopRevoked();
-    this.dropHeld();
+    this.drop();
   }
 
-  private async write(
-    user: AuthenticatedUser,
-    token: string,
-    validatedAt: number,
-  ): Promise<void> {
-    const encoded = encodeProvisionalSnapshot(user);
-    const lease = await this.leaseFor(user.user.id, token);
-    if (lease === null) return;
-    if (encoded === null) {
-      await this.authority.forgetIdentity(lease.leaseId);
-      return;
-    }
-    await this.authority.writeIdentity(lease.leaseId, encoded, validatedAt);
-  }
-
-  private async leaseFor(
-    accountId: string,
-    token: string,
-  ): Promise<AccountCacheLease | null> {
-    const held = this.held;
-    if (held !== null && held.accountId === accountId && held.token === token)
-      return held.lease;
-    const pending = this.requesting;
-    if (
-      pending !== null &&
-      pending.accountId === accountId &&
-      pending.token === token
-    )
-      return pending.lease;
-    const lease = this.request(accountId, token);
-    this.requesting = { accountId, token, lease };
-    try {
-      return await lease;
-    } finally {
-      this.settleRequest(lease);
-    }
-  }
-
-  private settleRequest(lease: Promise<AccountCacheLease | null>): void {
-    if (this.requesting?.lease === lease) this.requesting = null;
-  }
-
-  private async request(
-    accountId: string,
-    token: string,
-  ): Promise<AccountCacheLease | null> {
-    const result = await this.authority.lease({ accountId, token });
-    if (result.kind === "held") return null;
-    this.dropHeld();
-    this.held = { accountId, token, lease: result.lease };
-    return result.lease;
-  }
-
-  private dropHeld(): void {
-    const held = this.held;
-    if (held === null) return;
-    this.held = null;
-    if (this.primed?.leaseId === held.lease.leaseId) this.primed = null;
-    void this.authority.release(held.lease.leaseId).catch(() => {
+  private release(lease: AccountCacheLease): void {
+    void this.authority.release(lease.leaseId).catch(() => {
       // Main releases a closed window's leases itself.
     });
   }

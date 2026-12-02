@@ -50,7 +50,11 @@ export interface DesktopStateIpcBridge {
   readonly authTokenStore?: Partial<
     Pick<
       FileTokenStore,
-      "onCredentialRemoved" | "onCredentialAbsent" | "onAccountRetirements"
+      | "onCredentialRemoved"
+      | "onCredentialAbsent"
+      | "onAccountRetirements"
+      | "get"
+      | "subscribe"
     >
   >;
   readonly disposeFns: Array<() => void>;

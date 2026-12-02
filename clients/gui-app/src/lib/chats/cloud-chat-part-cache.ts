@@ -184,14 +184,19 @@ export function browserChatPartCacheStorage():
  * nothing (see {@link clearChatPartCache}).
  */
 let activeCache: ChatPartCache | null = null;
-/** The account `activeCache` serves on the desktop; unused elsewhere. */
+/** The desktop adapter for `activeAccountId`; unused elsewhere. */
+let activeAdapter: LeasedChatPartCache | null = null;
 let activeAccountId: string | null = null;
 let leasing: ChatPartLeasing | null = null;
 
 /**
- * The store for `accountId`'s reads. Elsewhere every viewer shares one store
- * (see the header); on the desktop each account reads only its own bucket,
- * under main's lease, and a signed-out window keeps parts for the session only.
+ * The store for one read of `accountId`'s chat. Elsewhere every viewer shares
+ * one store (see the header). On the desktop each account reads only its own
+ * bucket, and each read is pinned to the lease current when it started: if
+ * that lease ends before the read is done, the rest of the read neither
+ * answers from the cache nor fills it, so bytes a read fetched before a Clear
+ * never reach the bucket after it. A signed-out window keeps parts for the
+ * session only.
  */
 export function activeChatPartCache(accountId: string | null): ChatPartCache {
   if (leasing === null) {
@@ -199,18 +204,26 @@ export function activeChatPartCache(accountId: string | null): ChatPartCache {
       activeCache ?? resolveChatPartCache(browserChatPartCacheStorage());
     return activeCache;
   }
-  if (activeCache !== null && activeAccountId === accountId) return activeCache;
-  dropActiveCache();
-  activeAccountId = accountId;
-  activeCache =
-    accountId === null || leasing.storage === undefined
-      ? new InMemoryChatPartCache()
-      : new LeasedChatPartCache(leasing, leasing.storage, accountId);
-  return activeCache;
+  if (activeAccountId !== accountId || activeCache === null) {
+    dropActiveCache();
+    activeAccountId = accountId;
+    if (accountId === null || leasing.storage === undefined) {
+      activeCache = new InMemoryChatPartCache();
+    } else {
+      activeAdapter = new LeasedChatPartCache(
+        leasing,
+        leasing.storage,
+        accountId,
+      );
+      activeCache = activeAdapter;
+    }
+  }
+  return activeAdapter === null ? activeCache : activeAdapter.view();
 }
 
 function dropActiveCache(): void {
-  if (activeCache instanceof LeasedChatPartCache) activeCache.end();
+  activeAdapter?.end();
+  activeAdapter = null;
   activeCache = null;
   activeAccountId = null;
 }
@@ -338,7 +351,7 @@ export function startChatPartLeases(
     for (const adapter of current.adapters) adapter.authorityChanged();
     sweep();
   });
-  void authority.begin().then(sweep, sweep);
+  sweep();
   return () => {
     stopped = true;
     cancelRetry?.();
@@ -357,6 +370,23 @@ export function startChatPartLeases(
  * nothing in this window can open its bucket again.
  */
 class LeasedChatPartCache implements ChatPartCache {
+  /** One read's face: every operation under the lease current when it began. */
+  view(): ChatPartCache {
+    const pinned = this.currentLease();
+    return {
+      get: (sha256) => this.getUnder(pinned, sha256),
+      put: (sha256, bytes) => this.putUnder(pinned, sha256, bytes),
+    };
+  }
+
+  get(sha256: string): Promise<Uint8Array | null> {
+    return this.getUnder(this.currentLease(), sha256);
+  }
+
+  put(sha256: string, bytes: Uint8Array): Promise<void> {
+    return this.putUnder(this.currentLease(), sha256, bytes);
+  }
+
   private readonly leasing: ChatPartLeasing;
   private readonly storage: ChatPartCacheStorage;
   private readonly accountId: string;
@@ -381,9 +411,12 @@ class LeasedChatPartCache implements ChatPartCache {
     leasing.adapters.add(this);
   }
 
-  async get(sha256: string): Promise<Uint8Array | null> {
-    const lease = await this.currentLease();
-    if (lease === null) return null;
+  private async getUnder(
+    pinned: Promise<AccountCacheLease | null>,
+    sha256: string,
+  ): Promise<Uint8Array | null> {
+    const lease = await pinned;
+    if (lease === null || !this.holds(lease)) return null;
     this.begin(lease);
     try {
       const hit = await (await this.store(lease)).match(requestFor(sha256));
@@ -398,9 +431,13 @@ class LeasedChatPartCache implements ChatPartCache {
     }
   }
 
-  async put(sha256: string, bytes: Uint8Array): Promise<void> {
-    const lease = await this.currentLease();
-    if (lease === null) return;
+  private async putUnder(
+    pinned: Promise<AccountCacheLease | null>,
+    sha256: string,
+    bytes: Uint8Array,
+  ): Promise<void> {
+    const lease = await pinned;
+    if (lease === null || !this.holds(lease)) return;
     this.begin(lease);
     try {
       const body = new ArrayBuffer(bytes.byteLength);
@@ -451,8 +488,8 @@ class LeasedChatPartCache implements ChatPartCache {
     let result: AccountCacheLeaseResult;
     try {
       result = await this.leasing.authority.lease({
+        purpose: "chat-parts",
         accountId: this.accountId,
-        token: null,
       });
     } catch {
       return null;
@@ -474,6 +511,8 @@ class LeasedChatPartCache implements ChatPartCache {
   private store(lease: AccountCacheLease): Promise<ChatPartCacheStore> {
     if (!this.holds(lease))
       return Promise.reject(new Error("chat part lease ended"));
+    if (lease.bucket === null)
+      return Promise.reject(new Error("not a chat part lease"));
     this.opened ??= this.storage.open(lease.bucket);
     return this.opened;
   }

@@ -23,6 +23,16 @@ export interface AccountCacheAdmissions {
   onAdmission(listener: () => void): () => void;
 }
 
+/** The credential main holds on disk (`FileTokenStore`). */
+export interface AccountCacheCredentials {
+  /** The account and bearer the credentials file names now, or `null`. */
+  current(): Promise<{
+    readonly accountId: string;
+    readonly token: string;
+  } | null>;
+  onChange(listener: () => void): () => void;
+}
+
 /** OS-backed encryption of the saved identity; never the renderer's bundled key. */
 export interface IdentitySealer {
   available(): boolean;
@@ -42,27 +52,40 @@ export interface IdentityFiles {
 export interface AccountCacheAuthorityOptions {
   readonly ledger: AccountCacheLedger;
   readonly admissions: AccountCacheAdmissions;
-  /** The bearer main's session holds now. */
-  readonly currentToken: () => string | null;
+  readonly credentials: AccountCacheCredentials;
   readonly sealer: IdentitySealer;
   readonly files: IdentityFiles;
   readonly notifyRevoked: (windowId: string, leaseId: string) => void;
   readonly broadcastChanged: () => void;
   readonly newLeaseId: () => string;
   readonly schedule: (delayMs: number, run: () => void) => () => void;
-  readonly warn: (message: string, error: unknown) => void;
+  /** Logged without the error itself: a filesystem error names the account's file. */
+  readonly warn: (message: string, code: string | null) => void;
 }
 
-interface Lease {
+interface ChatPartsLease {
+  readonly purpose: "chat-parts";
   readonly leaseId: string;
   readonly windowId: string;
   readonly accountId: string;
-  readonly hash: string;
   readonly admissionId: number;
   readonly generation: number;
   readonly bucket: string;
   revoked: boolean;
 }
+
+interface IdentityLease {
+  readonly purpose: "identity";
+  readonly leaseId: string;
+  readonly windowId: string;
+  readonly accountId: string;
+  readonly hash: string;
+  readonly token: string;
+  readonly generation: number;
+  revoked: boolean;
+}
+
+type Lease = ChatPartsLease | IdentityLease;
 
 interface SavedIdentity {
   readonly generation: number;
@@ -71,11 +94,17 @@ interface SavedIdentity {
 }
 
 const IDENTITY_FORMAT_VERSION = 1;
-const IDENTITY_FILE = /^([0-9a-f]{16})\.json$/;
+const IDENTITY_FILE = /^([0-9a-f]{16})\.json(\.tmp)?$/;
 const SWEEP_RETRY_MS = 30_000;
 
 function identityFileName(hash: string): string {
   return `${hash}.json`;
+}
+
+function errorCode(error: unknown): string | null {
+  if (typeof error !== "object" || error === null) return null;
+  const code: unknown = Reflect.get(error, "code");
+  return typeof code === "string" ? code : null;
 }
 
 function parseSavedIdentity(raw: string): SavedIdentity | null {
@@ -107,17 +136,20 @@ function parseSavedIdentity(raw: string): SavedIdentity | null {
  * Main's authority over account caches, under the preference ledger.
  *
  * A window reads or writes an account's caches only under a lease for the
- * admitted account's current cache generation. Main revokes a lease the
- * moment its admission or generation ends, and a revoked lease reads and
- * writes nothing here. The window drops what it opened under it and then
- * releases it, so a bucket is offered for deletion only once no window can
- * open it again: a retired generation is never granted, and every lease that
- * named it has been released.
+ * account's current cache generation, and main revokes a lease the moment
+ * that generation ends. A chat-parts lease is also bound to the admission it
+ * was granted under. An identity lease is bound to the credential main holds
+ * on disk, checked again at every operation: a launch that has not published
+ * its session yet can read what that credential saved, and a sibling's new
+ * bearer for the same account ends the old one's reads and writes.
+ *
+ * A revoked chat-parts lease opens nothing more, and its window releases it
+ * once what it started has settled. A bucket is offered for deletion only
+ * when its generation is below the proven floor and no lease names it, so a
+ * retired generation can never be opened again.
  *
  * Retirement is the ledger's own commit. Nothing here deletes by account or
- * by what a window last saw: a bucket or identity file goes only when its
- * generation is below the proven floor, so a late event for an older
- * credential cannot reach what a newer one keeps.
+ * by what a window last saw.
  */
 export class AccountCacheAuthority {
   private readonly options: AccountCacheAuthorityOptions;
@@ -132,32 +164,34 @@ export class AccountCacheAuthority {
     this.stops.push(
       options.ledger.onCacheAuthorityChanged(() => this.revalidate()),
       options.admissions.onAdmission(() => this.revalidate()),
+      options.credentials.onChange(() => this.revalidate()),
     );
     this.sweepIdentities();
   }
 
-  lease(
+  async lease(
     windowId: string,
     request: AccountCacheLeaseRequest,
-  ): AccountCacheLeaseResult {
-    const admission = this.options.admissions.current();
-    if (this.disposed || admission.accountId !== request.accountId)
-      return { kind: "held" };
-    if (request.token !== null && this.options.currentToken() !== request.token)
+  ): Promise<AccountCacheLeaseResult> {
+    if (this.disposed) return { kind: "held" };
+    if (request.purpose === "chat-parts") {
+      return this.leaseChatParts(windowId, request.accountId);
+    }
+    const credential = await this.currentCredential();
+    if (this.disposed || credential?.token !== request.token)
       return { kind: "held" };
     const generation = this.options.ledger.accountCacheGeneration(
-      request.accountId,
+      credential.accountId,
     );
     if (generation === null) return { kind: "held" };
-    const hash = credentialAccountHash(request.accountId);
-    const lease: Lease = {
+    const lease: IdentityLease = {
+      purpose: "identity",
       leaseId: this.options.newLeaseId(),
       windowId,
-      accountId: request.accountId,
-      hash,
-      admissionId: admission.admissionId,
+      accountId: credential.accountId,
+      hash: credentialAccountHash(credential.accountId),
+      token: credential.token,
       generation,
-      bucket: chatPartBucketName(hash, generation),
       revoked: false,
     };
     this.leases.set(lease.leaseId, lease);
@@ -166,7 +200,7 @@ export class AccountCacheAuthority {
       lease: {
         leaseId: lease.leaseId,
         accountId: lease.accountId,
-        bucket: lease.bucket,
+        bucket: null,
       },
     };
   }
@@ -175,10 +209,11 @@ export class AccountCacheAuthority {
     const lease = this.leases.get(leaseId);
     if (lease === undefined || lease.windowId !== windowId) return;
     this.leases.delete(leaseId);
-    if (lease.revoked) this.options.broadcastChanged();
+    if (lease.revoked && lease.purpose === "chat-parts")
+      this.options.broadcastChanged();
   }
 
-  /** A closed or crashed window opens nothing more. */
+  /** A closed window opens nothing more. */
   windowClosed(windowId: string): void {
     let released = false;
     for (const lease of [...this.leases.values()]) {
@@ -191,7 +226,9 @@ export class AccountCacheAuthority {
 
   retiredBuckets(names: readonly string[]): readonly string[] {
     const named = new Set<string>();
-    for (const lease of this.leases.values()) named.add(lease.bucket);
+    for (const lease of this.leases.values()) {
+      if (lease.purpose === "chat-parts") named.add(lease.bucket);
+    }
     return names.filter((name) => {
       if (named.has(name)) return false;
       if (name === LEGACY_CHAT_PART_BUCKET) return true;
@@ -208,15 +245,24 @@ export class AccountCacheAuthority {
     windowId: string,
     leaseId: string,
   ): Promise<string | null> {
-    const lease = this.liveLease(windowId, leaseId);
-    if (lease === null || !this.options.sealer.available()) return null;
-    const saved = await this.enqueue(() => this.readSaved(lease.hash));
-    // Answered only while the lease still holds: a read that straddled a
-    // retirement returns nothing.
-    if (saved === null || this.liveLease(windowId, leaseId) === null)
+    if (!this.options.sealer.available()) return null;
+    try {
+      return await this.enqueue(async () => {
+        const lease = await this.liveIdentity(windowId, leaseId);
+        if (lease === null) return null;
+        const saved = await this.readSaved(lease.hash);
+        // Answered only while the lease still holds after the read.
+        if (saved?.generation !== lease.generation) return null;
+        if ((await this.liveIdentity(windowId, leaseId)) === null) return null;
+        return this.options.sealer.open(saved.sealed);
+      });
+    } catch (error) {
+      this.options.warn(
+        "[account-caches] identity read failed",
+        errorCode(error),
+      );
       return null;
-    if (saved.generation !== lease.generation) return null;
-    return this.options.sealer.open(saved.sealed);
+    }
   }
 
   async writeIdentity(
@@ -226,37 +272,34 @@ export class AccountCacheAuthority {
     validatedAt: number,
   ): Promise<void> {
     if (!this.options.sealer.available()) return;
-    await this.enqueue(async () => {
-      const lease = this.liveLease(windowId, leaseId);
-      if (lease === null) return;
-      const saved = await this.readSaved(lease.hash);
-      if (
-        saved !== null &&
-        saved.generation === lease.generation &&
-        saved.validatedAt > validatedAt
-      )
-        return;
-      if (this.liveLease(windowId, leaseId) === null) return;
-      await this.options.files.write(
-        identityFileName(lease.hash),
-        `${JSON.stringify({
-          formatVersion: IDENTITY_FORMAT_VERSION,
-          generation: lease.generation,
-          validatedAt,
-          sealed: this.options.sealer.seal(identity),
-        })}\n`,
+    try {
+      await this.enqueue(async () => {
+        const lease = await this.liveIdentity(windowId, leaseId);
+        if (lease === null) return;
+        const saved = await this.readSaved(lease.hash);
+        if (
+          saved !== null &&
+          saved.generation === lease.generation &&
+          saved.validatedAt > validatedAt
+        )
+          return;
+        if ((await this.liveIdentity(windowId, leaseId)) === null) return;
+        await this.options.files.write(
+          identityFileName(lease.hash),
+          `${JSON.stringify({
+            formatVersion: IDENTITY_FORMAT_VERSION,
+            generation: lease.generation,
+            validatedAt,
+            sealed: this.options.sealer.seal(identity),
+          })}\n`,
+        );
+      });
+    } catch (error) {
+      this.options.warn(
+        "[account-caches] identity write failed",
+        errorCode(error),
       );
-    });
-  }
-
-  async forgetIdentity(windowId: string, leaseId: string): Promise<void> {
-    await this.enqueue(async () => {
-      const lease = this.liveLease(windowId, leaseId);
-      if (lease === null) return;
-      const saved = await this.readSaved(lease.hash);
-      if (saved?.generation !== lease.generation) return;
-      await this.options.files.remove(identityFileName(lease.hash));
-    });
+    }
   }
 
   dispose(): void {
@@ -267,14 +310,75 @@ export class AccountCacheAuthority {
     this.leases.clear();
   }
 
-  private liveLease(windowId: string, leaseId: string): Lease | null {
-    const lease = this.leases.get(leaseId);
-    if (lease === undefined || lease.windowId !== windowId || lease.revoked)
-      return null;
-    return this.holds(lease) ? lease : null;
+  private leaseChatParts(
+    windowId: string,
+    accountId: string,
+  ): AccountCacheLeaseResult {
+    const admission = this.options.admissions.current();
+    if (admission.accountId !== accountId) return { kind: "held" };
+    const generation = this.options.ledger.accountCacheGeneration(accountId);
+    if (generation === null) return { kind: "held" };
+    const lease: ChatPartsLease = {
+      purpose: "chat-parts",
+      leaseId: this.options.newLeaseId(),
+      windowId,
+      accountId,
+      admissionId: admission.admissionId,
+      generation,
+      bucket: chatPartBucketName(credentialAccountHash(accountId), generation),
+      revoked: false,
+    };
+    this.leases.set(lease.leaseId, lease);
+    return {
+      kind: "granted",
+      lease: {
+        leaseId: lease.leaseId,
+        accountId: lease.accountId,
+        bucket: lease.bucket,
+      },
+    };
   }
 
-  private holds(lease: Lease): boolean {
+  private async currentCredential(): Promise<{
+    readonly accountId: string;
+    readonly token: string;
+  } | null> {
+    try {
+      return await this.options.credentials.current();
+    } catch (error) {
+      this.options.warn(
+        "[account-caches] credentials unreadable",
+        errorCode(error),
+      );
+      return null;
+    }
+  }
+
+  /** The identity lease, while its generation and its credential both hold. */
+  private async liveIdentity(
+    windowId: string,
+    leaseId: string,
+  ): Promise<IdentityLease | null> {
+    const lease = this.leases.get(leaseId);
+    if (
+      lease?.purpose !== "identity" ||
+      lease.windowId !== windowId ||
+      lease.revoked
+    )
+      return null;
+    const credential = await this.currentCredential();
+    if (
+      lease.revoked ||
+      credential?.token !== lease.token ||
+      credential.accountId !== lease.accountId ||
+      this.options.ledger.accountCacheGeneration(lease.accountId) !==
+        lease.generation
+    )
+      return null;
+    return lease;
+  }
+
+  private chatPartsHolds(lease: ChatPartsLease): boolean {
     const admission = this.options.admissions.current();
     return (
       admission.admissionId === lease.admissionId &&
@@ -287,12 +391,31 @@ export class AccountCacheAuthority {
   private revalidate(): void {
     if (this.disposed) return;
     for (const lease of this.leases.values()) {
-      if (lease.revoked || this.holds(lease)) continue;
-      lease.revoked = true;
-      this.options.notifyRevoked(lease.windowId, lease.leaseId);
+      if (lease.revoked) continue;
+      if (lease.purpose === "chat-parts") {
+        if (this.chatPartsHolds(lease)) continue;
+        this.revoke(lease);
+        continue;
+      }
+      if (
+        this.options.ledger.accountCacheGeneration(lease.accountId) !==
+        lease.generation
+      ) {
+        this.revoke(lease);
+        continue;
+      }
+      void this.currentCredential().then((credential) => {
+        if (!lease.revoked && credential?.token !== lease.token)
+          this.revoke(lease);
+      });
     }
     this.options.broadcastChanged();
     this.sweepIdentities();
+  }
+
+  private revoke(lease: Lease): void {
+    lease.revoked = true;
+    this.options.notifyRevoked(lease.windowId, lease.leaseId);
   }
 
   private async readSaved(hash: string): Promise<SavedIdentity | null> {
@@ -300,7 +423,11 @@ export class AccountCacheAuthority {
     return raw === null ? null : parseSavedIdentity(raw);
   }
 
-  /** Delete every saved identity whose generation the proven floor retired. */
+  /**
+   * Delete every saved identity whose generation the proven floor retired,
+   * and every write a failed rename left behind. On the identity lane, so no
+   * write is in flight while it looks.
+   */
   private sweepIdentities(): void {
     void this.enqueue(async () => {
       if (this.disposed) return;
@@ -308,21 +435,28 @@ export class AccountCacheAuthority {
       for (const name of await this.options.files.list()) {
         const match = IDENTITY_FILE.exec(name);
         if (match === null) continue;
+        if (match[2] !== undefined) {
+          await this.options.files.remove(name);
+          continue;
+        }
         const floor = this.options.ledger.provenAccountCacheFloor(match[1]);
         if (floor === null) {
           owed = true;
           continue;
         }
         const raw = await this.options.files.read(name);
-        const saved = raw === null ? null : parseSavedIdentity(raw);
-        if (saved !== null && saved.generation >= floor) continue;
         if (raw === null) continue;
+        const saved = parseSavedIdentity(raw);
         // An unreadable file cannot prove its generation, so it is retired.
+        if (saved !== null && saved.generation >= floor) continue;
         await this.options.files.remove(name);
       }
       if (owed) this.retrySweep();
     }).catch((error: unknown) => {
-      this.options.warn("[account-caches] identity sweep failed", error);
+      this.options.warn(
+        "[account-caches] identity sweep failed",
+        errorCode(error),
+      );
       this.retrySweep();
     });
   }

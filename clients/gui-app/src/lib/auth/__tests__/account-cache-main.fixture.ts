@@ -13,6 +13,7 @@ import {
 } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import {
   AccountCacheAuthority,
+  type AccountCacheCredentials,
   type IdentityFiles,
 } from "../../../../../desktop/src/electron-main/account-caches/account-cache-authority";
 
@@ -78,14 +79,23 @@ export interface AccountCacheMain {
   window(windowId: string): RendererAccountCacheAuthority;
   /** A sign-out receipt for `accountId`, applied and proven as main does. */
   retireByReceipt(accountId: string, receiptId: string): Promise<void>;
+  /** Quit and launch main again: same folder and saved identities, nothing published. */
+  restart(): Promise<AccountCacheMain>;
   dispose(): Promise<void>;
 }
 
-export async function startAccountCacheMain(
-  accountId: string,
-  token: string,
+interface MainOptions {
+  /** What a window has published to main's session, or `null` for a cold launch. */
+  readonly published: DesktopAuthSessionSnapshot | null;
+  /** The credentials file, as main reads it. */
+  readonly credentials: AccountCacheCredentials["current"];
+}
+
+async function launchMain(
+  directory: string,
+  identities: MemoryIdentityFiles,
+  options: MainOptions,
 ): Promise<AccountCacheMain> {
-  const directory = await mkdtemp(join(tmpdir(), "account-cache-main-"));
   const service = new DesktopStateService({
     directory,
     routes: DESKTOP_STATE_ROUTES,
@@ -95,13 +105,12 @@ export async function startAccountCacheMain(
   });
   await service.load();
   const session = new DesktopAuthSession();
-  session.set(signedIn(accountId, token));
+  if (options.published !== null) session.set(options.published);
   const admissions = new DesktopStateAdmissions(session);
   admissions.trackRetirementReceipts(
     (id) => service.accountRetirementReceipt(id),
     () => service.stagingCutoffs(),
   );
-  const identities = new MemoryIdentityFiles();
   const revokeListeners = new Map<string, Set<(leaseId: string) => void>>();
   const changeListeners = new Set<() => void>();
   let leases = 0;
@@ -112,7 +121,10 @@ export async function startAccountCacheMain(
   const authority = new AccountCacheAuthority({
     ledger: service,
     admissions,
-    currentToken: () => session.get().token,
+    credentials: {
+      current: options.credentials,
+      onChange: () => () => undefined,
+    },
     sealer: {
       available: () => true,
       seal: (plain) => `sealed:${plain}`,
@@ -134,11 +146,7 @@ export async function startAccountCacheMain(
     warn: () => undefined,
   });
   const window = (windowId: string): RendererAccountCacheAuthority => ({
-    begin: () => {
-      authority.windowClosed(windowId);
-      return Promise.resolve();
-    },
-    lease: (request) => Promise.resolve(authority.lease(windowId, request)),
+    lease: (request) => authority.lease(windowId, request),
     release: (leaseId) => {
       authority.release(windowId, leaseId);
       return Promise.resolve();
@@ -147,7 +155,6 @@ export async function startAccountCacheMain(
     readIdentity: (leaseId) => authority.readIdentity(windowId, leaseId),
     writeIdentity: (leaseId, identity, validatedAt) =>
       authority.writeIdentity(windowId, leaseId, identity, validatedAt),
-    forgetIdentity: (leaseId) => authority.forgetIdentity(windowId, leaseId),
     onRevoked: (listener) => {
       const listeners = revokeListeners.get(windowId) ?? new Set();
       listeners.add(listener);
@@ -163,6 +170,11 @@ export async function startAccountCacheMain(
       };
     },
   });
+  const stop = async (): Promise<void> => {
+    authority.dispose();
+    admissions.dispose();
+    await service.flush();
+  };
   return {
     service,
     session,
@@ -179,11 +191,23 @@ export async function startAccountCacheMain(
       ]);
       await service.flush();
     },
+    restart: async () => {
+      await stop();
+      return launchMain(directory, identities, {
+        published: null,
+        credentials: options.credentials,
+      });
+    },
     dispose: async () => {
-      authority.dispose();
-      admissions.dispose();
-      await service.flush();
+      await stop();
       await rm(directory, { recursive: true, force: true });
     },
   };
+}
+
+export async function startAccountCacheMain(
+  options: MainOptions,
+): Promise<AccountCacheMain> {
+  const directory = await mkdtemp(join(tmpdir(), "account-cache-main-"));
+  return launchMain(directory, new MemoryIdentityFiles(), options);
 }

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
+import type { StoredCredentials } from "@traycer/protocol/config/credentials";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -12,7 +13,7 @@ import {
   type IdentityFiles,
   type IdentitySealer,
 } from "../account-caches/account-cache-authority";
-import { describeLogError, log } from "../app/logger";
+import { log } from "../app/logger";
 
 /** Where saved identities live and how they are sealed; production passes Electron's. */
 export interface AccountCacheIo {
@@ -21,7 +22,11 @@ export interface AccountCacheIo {
 }
 
 export interface AccountCacheIpcBridge {
-  readonly authSession: { get(): { readonly token: string | null } };
+  /** The credentials file; without it no identity lease is granted. */
+  readonly authTokenStore?: {
+    readonly get?: () => Promise<StoredCredentials | null>;
+    readonly subscribe?: (listener: () => void) => () => void;
+  };
   readonly disposeFns: Array<() => void>;
   readonly windowRegistry: {
     getRecordById(windowId: string): { readonly windowId: string } | null;
@@ -46,14 +51,16 @@ const MAX_IDENTITY_LENGTH = 256 * 1024;
 const MAX_BUCKETS = 4096;
 
 const idSchema = z.string().min(1).max(MAX_ID_LENGTH);
-const leaseRequestSchema = z.strictObject({
-  accountId: idSchema,
-  token: z
-    .string()
-    .min(1)
-    .max(64 * 1024)
-    .nullable(),
-});
+const leaseRequestSchema = z.discriminatedUnion("purpose", [
+  z.strictObject({ purpose: z.literal("chat-parts"), accountId: idSchema }),
+  z.strictObject({
+    purpose: z.literal("identity"),
+    token: z
+      .string()
+      .min(1)
+      .max(64 * 1024),
+  }),
+]);
 const bucketNamesSchema = z
   .array(z.string().max(MAX_ID_LENGTH))
   .max(MAX_BUCKETS);
@@ -64,6 +71,11 @@ const validatedAtSchema = z.number().finite();
  * The account cache surface: leases, bucket retirement and the saved
  * identity, every one judged against the window that asked
  * (`AccountCacheAuthority`).
+ *
+ * A window's leases are released by the window, or all at once when it
+ * closes. A runtime restarted inside a live window keeps the old runtime's
+ * leases until its adapters release them, so a bucket one of them still has
+ * open is never offered for deletion.
  */
 export function registerAccountCacheIpc(
   bridge: AccountCacheIpcBridge,
@@ -71,10 +83,24 @@ export function registerAccountCacheIpc(
   admissions: AccountCacheAdmissions,
   io: AccountCacheIo,
 ): AccountCacheAuthority {
+  const store = bridge.authTokenStore;
   const authority = new AccountCacheAuthority({
     ledger,
     admissions,
-    currentToken: () => bridge.authSession.get().token,
+    credentials: {
+      current: async () => {
+        const stored = store?.get === undefined ? null : await store.get();
+        return stored === null
+          ? null
+          : { accountId: stored.user.id, token: stored.token };
+      },
+      onChange: (listener) =>
+        store?.subscribe === undefined
+          ? () => undefined
+          : store.subscribe(() => {
+              listener();
+            }),
+    },
     sealer: io.sealer,
     files: io.files,
     notifyRevoked: (windowId, leaseId) => {
@@ -94,15 +120,14 @@ export function registerAccountCacheIpc(
         clearTimeout(timer);
       };
     },
-    warn: (message, error) => {
-      log.warn(message, { error: describeLogError(error) });
+    warn: (message, code) => {
+      log.warn(message, { code });
     },
   });
   const windowOf = (event: IpcMainInvokeEvent): string | null =>
     bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)?.windowId ??
     null;
 
-  // A closed window's leases go with it, so their buckets can be deleted.
   const known = new Set<string>();
   const releaseClosedWindows = (): void => {
     for (const windowId of [...known]) {
@@ -111,12 +136,6 @@ export function registerAccountCacheIpc(
       authority.windowClosed(windowId);
     }
   };
-  bridge.handleInvoke(RunnerHostInvoke.accountCachesBegin, (event) => {
-    const windowId = windowOf(event);
-    if (windowId === null) return;
-    known.add(windowId);
-    authority.windowClosed(windowId);
-  });
   bridge.handleInvoke(RunnerHostInvoke.accountCachesLease, (event, raw) => {
     const windowId = windowOf(event);
     if (windowId === null) return { kind: "held" };
@@ -152,15 +171,6 @@ export function registerAccountCacheIpc(
       );
     },
   );
-  bridge.handleInvoke(
-    RunnerHostInvoke.accountCachesForgetIdentity,
-    (event, raw) => {
-      const windowId = windowOf(event);
-      if (windowId === null) return;
-      return authority.forgetIdentity(windowId, idSchema.parse(raw));
-    },
-  );
-
   bridge.windowRegistry.on("change", releaseClosedWindows);
   bridge.disposeFns.push(() => {
     bridge.windowRegistry.off("change", releaseClosedWindows);

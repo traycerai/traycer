@@ -12,6 +12,7 @@ import {
   type ChatPartCacheStore,
 } from "@/lib/chats/cloud-chat-part-cache";
 import {
+  signedIn,
   startAccountCacheMain,
   type AccountCacheMain,
 } from "@/lib/auth/__tests__/account-cache-main.fixture";
@@ -29,9 +30,12 @@ const DIGEST =
 class FakeCacheStorage implements ChatPartCacheDirectory {
   readonly buckets = new Map<string, Map<string, Uint8Array>>();
   readonly events: string[] = [];
+  /** Every open as it is asked for, before any hold. */
+  readonly openRequests: string[] = [];
   holdNextOpen: Promise<void> | null = null;
 
   async open(name: string): Promise<ChatPartCacheStore> {
+    this.openRequests.push(name);
     const held = this.holdNextOpen;
     this.holdNextOpen = null;
     if (held !== null) await held;
@@ -73,9 +77,18 @@ afterEach(async () => {
 });
 
 async function launch(storage: FakeCacheStorage): Promise<AccountCacheMain> {
-  main = await startAccountCacheMain(ACCOUNT, "user-1-token");
+  main = await startAccountCacheMain({
+    published: signedIn(ACCOUNT, "user-1-token"),
+    credentials: () =>
+      Promise.resolve({ accountId: ACCOUNT, token: "user-1-token" }),
+  });
   stop = startChatPartLeases(main.window("window-1"), storage);
   return main;
+}
+
+/** Main's revocations and changes arrive after the replies sent before them. */
+function delivered(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 10));
 }
 
 describe("desktop chat parts under main's leases", () => {
@@ -104,7 +117,7 @@ describe("desktop chat parts under main's leases", () => {
 
     await running.retireByReceipt(ACCOUNT, "receipt-1");
     // The lease is revoked while its open is still out.
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await delivered();
     expect(storage.events).toEqual([]);
     openGate.resolve(undefined);
 
@@ -115,6 +128,48 @@ describe("desktop chat parts under main's leases", () => {
     expect(storage.buckets.has(before)).toBe(false);
   });
 
+  it("keeps a read begun before a Clear from filling the bucket after it", async () => {
+    const storage = new FakeCacheStorage();
+    const running = await launch(storage);
+    const read = activeChatPartCache(ACCOUNT);
+    expect(await read.get(DIGEST)).toBeNull();
+
+    // The read's host fetch is still out when the Clear is proven.
+    await running.service.clear({ requestId: "clear" });
+    await delivered();
+    const after = chatPartBucketName(HASH, 1);
+    expect(await activeChatPartCache(ACCOUNT).get(DIGEST)).toBeNull();
+    expect(storage.buckets.has(after)).toBe(true);
+
+    await read.put(DIGEST, new Uint8Array([1]));
+    expect(storage.buckets.get(after)?.size).toBe(0);
+    expect(await activeChatPartCache(ACCOUNT).get(DIGEST)).toBeNull();
+  });
+
+  it("lets a runtime restarted in the same window delete the old bucket only after the old one's open settles", async () => {
+    const storage = new FakeCacheStorage();
+    const running = await launch(storage);
+    const before = chatPartBucketName(HASH, 0);
+    const openGate = Promise.withResolvers<undefined>();
+    storage.holdNextOpen = openGate.promise;
+    const reading = activeChatPartCache(ACCOUNT).get(DIGEST);
+    await vi.waitFor(() => {
+      expect(storage.openRequests).toEqual([before]);
+    });
+
+    stop?.();
+    stop = startChatPartLeases(running.window("window-1"), storage);
+    await running.retireByReceipt(ACCOUNT, "receipt-1");
+    await delivered();
+    expect(storage.events).toEqual([]);
+
+    openGate.resolve(undefined);
+    expect(await reading).toBeNull();
+    await vi.waitFor(() => {
+      expect(storage.events).toEqual([`open ${before}`, `delete ${before}`]);
+    });
+  });
+
   it("keeps the account's bucket when only this window signs out", async () => {
     const storage = new FakeCacheStorage();
     await launch(storage);
@@ -122,7 +177,7 @@ describe("desktop chat parts under main's leases", () => {
     await activeChatPartCache(ACCOUNT).put(DIGEST, new Uint8Array([1]));
 
     await clearChatPartCache(storage);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await delivered();
 
     expect(storage.buckets.get(current)?.size).toBe(1);
   });

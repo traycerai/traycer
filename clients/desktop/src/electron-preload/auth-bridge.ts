@@ -943,8 +943,6 @@ export interface AuthSessionBridgeSurface {
 
 function buildAccountCachesBridge(): AccountCacheAuthority {
   return {
-    begin: () =>
-      ipcRenderer.invoke(RunnerHostInvoke.accountCachesBegin) as Promise<void>,
     lease: (request) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.accountCachesLease,
@@ -971,11 +969,6 @@ function buildAccountCachesBridge(): AccountCacheAuthority {
         leaseId,
         identity,
         validatedAt,
-      ) as Promise<void>,
-    forgetIdentity: (leaseId) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.accountCachesForgetIdentity,
-        leaseId,
       ) as Promise<void>,
     onRevoked: (listener) => {
       const subscription = subscribe<string>(

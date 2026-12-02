@@ -7,7 +7,6 @@ import {
 import { AuthService } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  signedIn,
   startAccountCacheMain,
   type AccountCacheMain,
 } from "./account-cache-main.fixture";
@@ -44,6 +43,8 @@ const PATHS = [
 ] as const;
 
 let authnAnswers = false;
+/** While set, authn answers nothing until it resolves. */
+let authnGate: Promise<void> | null = null;
 let main: AccountCacheMain | null = null;
 const services: AuthService[] = [];
 
@@ -84,19 +85,18 @@ function userPayload(): unknown {
   };
 }
 
-function answer(input: unknown): Promise<Response> {
+async function answer(input: unknown): Promise<Response> {
   const url = typeof input === "string" ? input : String(input);
+  if (url === NEGOTIATED_URL && authnGate !== null) await authnGate;
   if (url !== NEGOTIATED_URL || !authnAnswers)
-    return Promise.resolve(new Response(null, { status: 500 }));
-  return Promise.resolve(
-    new Response(JSON.stringify(userPayload()), {
-      status: 200,
-      headers: {
-        "Content-Type": "application/json",
-        "x-traycer-user-record-version": "2.0",
-      },
-    }),
-  );
+    return new Response(null, { status: 500 });
+  return new Response(JSON.stringify(userPayload()), {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json",
+      "x-traycer-user-record-version": "2.0",
+    },
+  });
 }
 
 function makeHost(): MockRunnerHost {
@@ -110,6 +110,45 @@ function makeHost(): MockRunnerHost {
     hasLocalHost: undefined,
     traycerCli: undefined,
   });
+}
+
+/** Saves `token` for USER in the credentials file both main and the renderer read. */
+async function saveCredential(
+  host: MockRunnerHost,
+  token: string,
+): Promise<void> {
+  await host.tokenStore.signIn(
+    { token, refreshToken: `${token}-refresh` },
+    { id: USER, email: `${USER}@example.com`, name: "File Name" },
+  );
+}
+
+/** Main cold, reading `host`'s credentials file: no window has published yet. */
+async function coldMain(host: MockRunnerHost): Promise<AccountCacheMain> {
+  vi.useRealTimers();
+  const running = await startAccountCacheMain({
+    published: null,
+    credentials: async () => {
+      const stored = await host.tokenStore.get();
+      return stored === null
+        ? null
+        : { accountId: stored.user.id, token: stored.token };
+    },
+  });
+  vi.useFakeTimers();
+  main = running;
+  return running;
+}
+
+/** Quit and relaunch main over the same folder; nothing published again. */
+async function restartMain(
+  running: AccountCacheMain,
+): Promise<AccountCacheMain> {
+  vi.useRealTimers();
+  const next = await running.restart();
+  vi.useFakeTimers();
+  main = next;
+  return next;
 }
 
 /** One launch of a window on `host`, until its startup validation settles. */
@@ -130,20 +169,14 @@ async function launch(
   return service;
 }
 
-/** A first launch that validated, and so saved its identity with main. */
+/** A first launch that validated with `token`, and so saved its identity. */
 async function launchOnceVerified(token: string): Promise<{
   readonly running: AccountCacheMain;
   readonly host: MockRunnerHost;
 }> {
-  vi.useRealTimers();
-  const running = await startAccountCacheMain(USER, token);
-  main = running;
-  vi.useFakeTimers();
   const host = makeHost();
-  await host.tokenStore.signIn(
-    { token, refreshToken: `${token}-refresh` },
-    { id: USER, email: `${USER}@example.com`, name: "File Name" },
-  );
+  await saveCredential(host, token);
+  const running = await coldMain(host);
   authnAnswers = true;
   const first = await launch(running, host, "first");
   expect(useAuthStore.getState().status).toBe("signed-in");
@@ -153,12 +186,13 @@ async function launchOnceVerified(token: string): Promise<{
   first.dispose();
   useAuthStore.getState().setSignedOut();
   authnAnswers = false;
-  return { running, host };
+  return { running: await restartMain(running), host };
 }
 
 beforeEach(() => {
   vi.useFakeTimers();
   authnAnswers = false;
+  authnGate = null;
   vi.stubGlobal("fetch", answer);
   useAuthStore.getState().setSignedOut();
 });
@@ -173,7 +207,7 @@ afterEach(async () => {
 });
 
 describe.each(PATHS)(
-  "desktop startup through the $path paints only the identity main still keeps",
+  "a cold desktop launch through the $path paints only the identity main still keeps",
   ({ status, token }) => {
     it("paints the saved picture for the same credential", async () => {
       const { running, host } = await launchOnceVerified(token(""));
@@ -188,12 +222,8 @@ describe.each(PATHS)(
       const { running, host } = await launchOnceVerified(token(""));
       vi.useRealTimers();
       await running.retireByReceipt(USER, "receipt-1");
-      running.session.set(signedIn(USER, token("2")));
       vi.useFakeTimers();
-      await host.tokenStore.signIn(
-        { token: token("2"), refreshToken: "refresh-2" },
-        { id: USER, email: `${USER}@example.com`, name: "File Name" },
-      );
+      await saveCredential(host, token("2"));
 
       await launch(running, host, "second");
 
@@ -215,3 +245,29 @@ describe.each(PATHS)(
     });
   },
 );
+
+describe("a validation that outlived its cache generation", () => {
+  it("saves nothing when a Clear is proven while it is out", async () => {
+    const host = makeHost();
+    await saveCredential(host, "user-1-token");
+    const running = await coldMain(host);
+    authnAnswers = true;
+    const gate = Promise.withResolvers<undefined>();
+    authnGate = gate.promise.then(() => undefined);
+    host.accountCaches = running.window("first");
+    const service = new AuthService({ runnerHost: host });
+    services.push(service);
+    const started = service.start();
+    await vi.advanceTimersByTimeAsync(10);
+
+    vi.useRealTimers();
+    await running.service.clear({ requestId: "clear" });
+    vi.useFakeTimers();
+    gate.resolve(undefined);
+    await started;
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(useAuthStore.getState().status).toBe("signed-in");
+    expect(running.identities.saved.size).toBe(0);
+  });
+});

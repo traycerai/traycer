@@ -243,7 +243,10 @@ import {
   readProvisionalSessionSnapshot,
   writeProvisionalSessionSnapshot,
 } from "./provisional-session-snapshot";
-import { DesktopIdentityCache } from "./desktop-identity-cache";
+import {
+  DesktopIdentityCache,
+  type PinnedIdentityLease,
+} from "./desktop-identity-cache";
 
 // Legacy encrypted-localStorage token slots (the old desktop store). Two
 // separate string slots — NOT one JSON blob — matching the retired
@@ -780,8 +783,14 @@ export class AuthService
   /** The desktop's sealed identity record; `null` where secure storage keeps it. */
   private readonly desktopIdentity: DesktopIdentityCache | null;
   private readonly stopChatPartLeases: (() => void) | null;
-  /** When each validated identity's validation started, so a later one wins. */
-  private readonly validationStarts = new WeakMap<AuthenticatedUser, number>();
+  /**
+   * When each validated identity's validation started, so a later one wins,
+   * and on the desktop the identity lease it pinned then.
+   */
+  private readonly validations = new WeakMap<
+    AuthenticatedUser,
+    { readonly startedAt: number; readonly pinned: PinnedIdentityLease | null }
+  >();
   private readonly tokenStore: AuthTokenStore;
   private readonly contextProvider: DefaultRequestContextProvider;
   private readonly listeners = new Set<AuthListener>();
@@ -1843,7 +1852,7 @@ export class AuthService
       // else on this path ever corrected them - `commitSubscriptionStatus`
       // above writes the entitlement alone.
       this.reprojectSameUserIdentity(outcome.user);
-      this.cacheValidatedIdentity(outcome.user, stored.token);
+      this.cacheValidatedIdentity(outcome.user);
       return;
     }
 
@@ -4701,7 +4710,7 @@ export class AuthService
         // `reprojectSameUserIdentity`'s notion of "changed" would couple the
         // snapshot's contents to a comparison over the PROJECTED fields, which
         // is a strict subset of what the snapshot stores.
-        this.cacheValidatedIdentity(outcome.user, currentToken);
+        this.cacheValidatedIdentity(outcome.user);
       }
       return outcome;
     }
@@ -6123,12 +6132,16 @@ export class AuthService
    */
   private async validateToken(token: string): Promise<ValidationOutcome> {
     const startedAt = Date.now();
+    // Pinned before the round trip: what it validates is saved only under
+    // the bearer and cache generation it started with.
+    const pinned = this.desktopIdentity?.pin(token) ?? null;
     const outcome = await this.runnerHost.validateAuthTokenIdentity(token);
     if (outcome.kind !== "network-error") {
       recordAuthServerTime(outcome.serverTime);
     }
     if (outcome.kind === "valid")
-      this.validationStarts.set(outcome.user, startedAt);
+      this.validations.set(outcome.user, { startedAt, pinned });
+    else if (pinned !== null) this.desktopIdentity?.unpin(pinned);
     return outcome;
   }
 
@@ -6164,22 +6177,26 @@ export class AuthService
     // snapshot is current" cannot drift apart. Not awaited and unable to
     // fail - the write swallows its own errors by contract, and the cost of
     // losing one is a boot exactly as slow as it was before.
-    this.cacheValidatedIdentity(user, bearerToken);
+    this.cacheValidatedIdentity(user);
   }
 
   /**
    * What a validated identity leaves behind for a later launch: the snapshot
    * the provisional apply paints with, and the picture and name a restored
    * session the file cannot name falls back on. On the desktop main keeps it,
-   * under a lease bound to `token`, the bearer that validated it.
+   * under the lease its validation pinned when it started; an identity no
+   * validation here produced is not saved.
    */
-  private cacheValidatedIdentity(user: AuthenticatedUser, token: string): void {
+  private cacheValidatedIdentity(user: AuthenticatedUser): void {
     if (this.desktopIdentity !== null) {
-      this.desktopIdentity.remember(
-        user,
-        token,
-        this.validationStarts.get(user) ?? Date.now(),
-      );
+      const validation = this.validations.get(user);
+      this.validations.delete(user);
+      if (validation !== undefined && validation.pinned !== null)
+        this.desktopIdentity.remember(
+          user,
+          validation.pinned,
+          validation.startedAt,
+        );
       return;
     }
     void writeProvisionalSessionSnapshot(this.runnerHost.secureStorage, user);
@@ -6394,8 +6411,6 @@ export class AuthService
     if (this.disposed) {
       return;
     }
-    const outgoingAccountId = this.currentProfile?.userId ?? null;
-    const outgoingBearer = this.currentBearer;
     this.committedPresentation = null;
     this.setDeviceProgress(null);
     this.setLinkLoginProgress(null);
@@ -6431,13 +6446,12 @@ export class AuthService
     // produces cannot leave a snapshot the next launch would paint with. A
     // recovery that gets the same user back re-writes it through
     // `applySignedIn`, so the cost of clearing eagerly is one slow boot. On
-    // the desktop only what this credential saved goes, and only while main
-    // still holds it: a late sign-out of an older credential leaves a newer
-    // sign-in's identity alone.
+    // the desktop the saved identity is the ledger's to retire, by a sign-out
+    // receipt or a Clear: this window only lets go of what it read.
     if (this.desktopIdentity === null) {
       void clearProvisionalSessionSnapshot(this.runnerHost.secureStorage);
-    } else if (outgoingAccountId !== null && outgoingBearer !== null) {
-      this.desktopIdentity.forget(outgoingAccountId, outgoingBearer);
+    } else {
+      this.desktopIdentity.drop();
     }
   }
 

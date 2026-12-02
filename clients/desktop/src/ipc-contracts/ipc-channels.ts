@@ -250,13 +250,11 @@ export const RunnerHostInvoke = {
   authSessionAcknowledgeAccountRetirements:
     "runnerHost:authSession:acknowledgeAccountRetirements",
   authSessionSet: "runnerHost:windows:authSession:set",
-  accountCachesBegin: "runnerHost:accountCaches:begin",
   accountCachesLease: "runnerHost:accountCaches:lease",
   accountCachesRelease: "runnerHost:accountCaches:release",
   accountCachesRetiredBuckets: "runnerHost:accountCaches:retiredBuckets",
   accountCachesReadIdentity: "runnerHost:accountCaches:readIdentity",
   accountCachesWriteIdentity: "runnerHost:accountCaches:writeIdentity",
-  accountCachesForgetIdentity: "runnerHost:accountCaches:forgetIdentity",
   authSessionRestoreLocal: "runnerHost:windows:authSession:restoreLocal",
   authSessionRevoke: "runnerHost:windows:authSession:revoke",
   supportSnapshotGet: "runnerHost:support:snapshot:get",

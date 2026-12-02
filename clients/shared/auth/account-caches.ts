@@ -47,28 +47,26 @@ export function parseChatPartBucketName(name: string): ChatPartBucket | null {
 export interface AccountCacheLease {
   readonly leaseId: string;
   readonly accountId: string;
-  /** The Cache Storage bucket this lease may open. */
-  readonly bucket: string;
+  /** The Cache Storage bucket a chat-parts lease may open; `null` for identity. */
+  readonly bucket: string | null;
 }
 
 export type AccountCacheLeaseResult =
   | { readonly kind: "granted"; readonly lease: AccountCacheLease }
-  /** Not now: no admission for this account, or its cutoff is unproven. */
+  /** Not now: the account is not admitted, its bearer is not the saved one, or its cutoff is unproven. */
   | { readonly kind: "held" };
 
-export interface AccountCacheLeaseRequest {
-  readonly accountId: string;
+export type AccountCacheLeaseRequest =
+  /** The admitted account's chat parts, in its current generation. */
+  | { readonly purpose: "chat-parts"; readonly accountId: string }
   /**
-   * The bearer the work started with. An identity lease is granted only while
-   * main holds this bearer, so a validation that outlived its credential
-   * cannot write under the next one. `null` for chat parts.
+   * The saved identity of the account whose credential main holds on disk,
+   * while that credential's bearer is `token`. A validation takes it when it
+   * starts, so its result cannot be saved under a later bearer or generation.
    */
-  readonly token: string | null;
-}
+  | { readonly purpose: "identity"; readonly token: string };
 
 export interface AccountCacheAuthority {
-  /** This page starts holding nothing: leases an earlier page left are released. */
-  begin(): Promise<void>;
   lease(request: AccountCacheLeaseRequest): Promise<AccountCacheLeaseResult>;
   /** The window holds nothing open under `leaseId` and opens nothing more. */
   release(leaseId: string): Promise<void>;
@@ -88,8 +86,6 @@ export interface AccountCacheAuthority {
     identity: string,
     validatedAt: number,
   ): Promise<void>;
-  /** Remove the identity saved under the lease's generation. */
-  forgetIdentity(leaseId: string): Promise<void>;
   /** Main ended a lease this window holds. */
   onRevoked(listener: (leaseId: string) => void): () => void;
   /** What main may grant or retire changed; a held window asks again. */
