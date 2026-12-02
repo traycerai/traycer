@@ -802,6 +802,28 @@ function aimOn(mounted: MountedController, onVideo: boolean): void {
 }
 
 describe("a press its page moved under before the grant", () => {
+  it("sends a finger held across a switch to video on the frame it landed on, raising no keyboard", () => {
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent, setVideoPainting } = mounted;
+    armViaGesture(mounted, 1);
+    controller.notePresentedFrame(presentedAt(7));
+    const touch = { pointerId: 2, pointerType: "touch", ...CLICK_POINT };
+
+    fireEvent.pointerDown(overlay, { ...touch, button: 0, buttons: 1 });
+    setVideoPainting(true);
+    controller.setCaptureMode("video");
+    controller.noteViewportEpoch(7);
+    fireEvent.pointerUp(overlay, { ...touch, button: 0, buttons: 0 });
+    fireInput(imeInput, "insertText", "typed after the lost press");
+
+    expect(pointerFrames(sent)).toEqual([
+      expect.objectContaining({ type: "down", ...ON_FRAME_7 }),
+      expect.objectContaining({ type: "up", ...ON_FRAME_7 }),
+    ]);
+    expect(document.activeElement).not.toBe(imeInput);
+    expect(sent.filter((frame) => frame.kind === "insertText")).toEqual([]);
+  });
+
   it.each([
     { plane: "JPEG", onVideo: false, stamp: ON_FRAME_7 },
     { plane: "video", onVideo: true, stamp: ON_EPOCH_7 },
