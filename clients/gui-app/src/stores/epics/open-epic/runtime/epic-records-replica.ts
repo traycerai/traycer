@@ -351,6 +351,12 @@ export interface EpicRecordsReplica extends Replica<
   peekTuiAgentIngestSeq(): number;
   beginPendingChatCreation(pending: PendingChatCreation): void;
   carryPendingChatCreations(creations: readonly RetainedChatCreation[]): void;
+  /**
+   * The creations the chat table holds open now, for a session swap. Read by
+   * a bridge call, so the answer follows every command this replica applied
+   * before it.
+   */
+  readPendingChatCreations(): readonly RetainedChatCreation[];
   clearPendingChatCreation(chatId: string): void;
   expirePendingChatCreationForCloudRow(row: PendingChatCreationCloudRow): void;
   republishRecordsForCurrentUser(): void;
@@ -534,7 +540,7 @@ export function createEpicRecordsReplica(
       tuiAgentSnapshotIncompleteSeq: tuiTable.snapshotIncompleteSeq(),
       chatDeltaIncompleteSeq: chatTable.deltaIncompleteSeq(),
       tuiAgentDeltaIncompleteSeq: tuiTable.deltaIncompleteSeq(),
-      pendingChatCreations: chatTable.retainedCreations(),
+      holdsPendingChatCreations: chatTable.holdsPendingCreations(),
     });
   }
 
@@ -751,7 +757,7 @@ export function createEpicRecordsReplica(
     const ingestSeqBefore = table.ingestSeq();
     const incompleteSeqBefore = table.snapshotIncompleteSeq();
     const deltaIncompleteSeqBefore = table.deltaIncompleteSeq();
-    const creationsBefore = chatTable.retainedCreations();
+    const holdsCreationsBefore = chatTable.holdsPendingCreations();
     const publication = apply();
     const sizeAfter = retainedRecordSize();
     if (
@@ -768,7 +774,7 @@ export function createEpicRecordsReplica(
       table.ingestSeq() === ingestSeqBefore &&
       table.snapshotIncompleteSeq() === incompleteSeqBefore &&
       table.deltaIncompleteSeq() === deltaIncompleteSeqBefore &&
-      chatTable.retainedCreations() === creationsBefore
+      chatTable.holdsPendingCreations() === holdsCreationsBefore
     ) {
       return;
     }
@@ -776,21 +782,21 @@ export function createEpicRecordsReplica(
   }
 
   /**
-   * Run one pending-creation change and publish what it produced. The held
-   * creations are projected by {@link publish} and can move while the change
-   * gate holds - a stand-in retained or dropped behind a served row changes no
-   * slice - so that move is published on its own.
+   * Run one pending-creation change and publish what it produced. Whether any
+   * creation is held is projected by {@link publish} and can move while the
+   * change gate holds - a stand-in retained or dropped behind a served row
+   * changes no slice - so that move is published on its own.
    */
   function publishPendingCreationChange(
     apply: () => ChatRecordPublication | null,
   ): void {
-    const creationsBefore = chatTable.retainedCreations();
+    const holdsCreationsBefore = chatTable.holdsPendingCreations();
     const publication = apply();
     if (publication !== null) {
       publishRecordSlice({ chatRecords: publication.chatRecords });
       return;
     }
-    if (chatTable.retainedCreations() !== creationsBefore) publish({});
+    if (chatTable.holdsPendingCreations() !== holdsCreationsBefore) publish({});
   }
 
   function retainedRecordSize(): RetainedValueSize {
@@ -2075,6 +2081,8 @@ export function createEpicRecordsReplica(
         chatTable.beginPendingCreation(pending),
       );
     },
+
+    readPendingChatCreations: () => chatTable.retainedCreations(),
 
     carryPendingChatCreations(creations): void {
       if (isDisposed()) return;

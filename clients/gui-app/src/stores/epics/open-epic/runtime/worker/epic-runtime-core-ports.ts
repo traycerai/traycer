@@ -214,6 +214,7 @@ export interface EpicRuntimeCorePortSource {
   markTuiAgentRecordListNotAuthoritative(): void;
   beginPendingChatCreation(pending: PendingChatCreation): void;
   carryPendingChatCreations(creations: readonly RetainedChatCreation[]): void;
+  readPendingChatCreations(): readonly RetainedChatCreation[];
   clearPendingChatCreation(chatId: string): void;
   expirePendingChatCreationForCloudRow(row: PendingChatCreationCloudRow): void;
   republishRecordsForCurrentUser(): void;
@@ -1070,6 +1071,9 @@ export function buildEpicRuntimeCorePorts(
     releaseAllBodyHolds: () => {
       const held = [...heldLeases.keys(), ...awaitingDemand.keys()];
       for (const docKey of held) releaseBodyDemand(docKey);
+    },
+    chatCreations: {
+      read: () => source.readPendingChatCreations(),
     },
     root: {
       encode: () => source.encodeRootState(),

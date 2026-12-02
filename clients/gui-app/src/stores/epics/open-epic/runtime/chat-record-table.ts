@@ -120,11 +120,10 @@ export interface ChatRecordTable {
   carryPendingCreations(
     creations: readonly RetainedChatCreation[],
   ): ChatRecordPublication | null;
-  /**
-   * The creations this table still holds open. A new array exactly when the
-   * held set changed, so a publisher can tell a move by reference.
-   */
+  /** The creations this table still holds open, read at a session swap. */
   retainedCreations(): readonly RetainedChatCreation[];
+  /** Whether any creation is held open. */
+  holdsPendingCreations(): boolean;
   clearPendingCreation(chatId: string): ChatRecordPublication | null;
   /**
    * Retires the stand-in for a chat a PUBLISHED cloud row now serves, on the
@@ -145,10 +144,6 @@ export interface ChatRecordTable {
   /** Whether the record plane serves `nodeId` to this viewer right now. */
   servesNodeToViewer(nodeId: string, currentUserId: string | null): boolean;
 }
-
-const NO_RETAINED_CREATIONS: readonly RetainedChatCreation[] = Object.freeze(
-  [],
-);
 
 /**
  * A record identity is `(epicId, ownerUserId, chatId)`. The id is host-minted,
@@ -236,6 +231,15 @@ export function createChatRecordTable(
     readonly originHostId: string;
     readonly chatId: string;
   }): string => sessionKeyOf([row.ownerUserId, row.originHostId, row.chatId]);
+  /**
+   * Confirmed deletions by `(originHostId, chatId)`, the scope a deletion
+   * sweeps stand-ins at: a stand-in is filed under the viewer who created it,
+   * the deletion under the row's authoritative owner, and a host mints its chat
+   * ids, so the pair names the one chat whoever either is filed under.
+   */
+  const confirmedDeletionsOnHost = new Set<string>();
+  const hostChatKey = (originHostId: string, chatId: string): string =>
+    sessionKeyOf([originHostId, chatId]);
 
   /**
    * Locally initiated creations with no record back yet, keyed like the record
@@ -251,14 +255,6 @@ export function createChatRecordTable(
    * ordering rules are untouched and the union happens at publish.
    */
   const pendingCreations = new Map<string, RetainedChatCreation>();
-  /** {@link pendingCreations} as last read out; `null` once the map moved. */
-  let retainedView: readonly RetainedChatCreation[] | null =
-    NO_RETAINED_CREATIONS;
-  const deletePendingCreation = (key: string): boolean => {
-    if (!pendingCreations.delete(key)) return false;
-    retainedView = null;
-    return true;
-  };
 
   /**
    * The identity this table's rows were answered for, and the only one the
@@ -287,7 +283,7 @@ export function createChatRecordTable(
     for (const [key, retained] of pendingCreations) {
       if (retained.pending.chatId !== chatId) continue;
       if (retained.pending.hostId !== hostId) continue;
-      deletePendingCreation(key);
+      pendingCreations.delete(key);
       dropped = true;
     }
     return dropped;
@@ -310,7 +306,7 @@ export function createChatRecordTable(
    * same chat.
    */
   const expirePendingCreationForRecord = (record: HeldChatRecordRow): void => {
-    deletePendingCreation(recordKey(record.ownerUserId, record.chatId));
+    pendingCreations.delete(recordKey(record.ownerUserId, record.chatId));
     if (record.origin !== "own") return;
     dropPendingCreationsOnHost(record.chatId, record.originHostId);
   };
@@ -353,7 +349,7 @@ export function createChatRecordTable(
     let dropped = false;
     for (const [key, retained] of pendingCreations) {
       if (retained.pending.chatId !== chatId) continue;
-      deletePendingCreation(key);
+      pendingCreations.delete(key);
       dropped = true;
     }
     return dropped;
@@ -479,13 +475,7 @@ export function createChatRecordTable(
     // into view - the same absorbing rule the record paths apply.
     if (table.isRetracted(pending.chatId)) return false;
     if (
-      confirmedDeletions.has(
-        identityKey({
-          ownerUserId,
-          originHostId: pending.hostId,
-          chatId: pending.chatId,
-        }),
-      )
+      confirmedDeletionsOnHost.has(hostChatKey(pending.hostId, pending.chatId))
     )
       return false;
     // NOT gated on whether a served row for this chat is already held. It can
@@ -506,7 +496,6 @@ export function createChatRecordTable(
     const key = recordKey(ownerUserId, pending.chatId);
     if (pendingCreations.has(key)) return false;
     pendingCreations.set(key, retained);
-    retainedView = null;
     return true;
   }
 
@@ -560,6 +549,9 @@ export function createChatRecordTable(
         return published(table.applyPointRead(mutation.record));
       }
       confirmedDeletions.add(identityKey(mutation));
+      confirmedDeletionsOnHost.add(
+        hostChatKey(mutation.originHostId, mutation.chatId),
+      );
       const key = recordKey(mutation.ownerUserId, mutation.chatId);
       // By `(chatId, host)` rather than by `key`: the removal is filed under the
       // row's owner, and a stand-in for an environment-owned chat is filed
@@ -664,15 +656,9 @@ export function createChatRecordTable(
       return retained ? published(table.republish()) : null;
     },
 
-    retainedCreations() {
-      if (retainedView === null) {
-        retainedView =
-          pendingCreations.size === 0
-            ? NO_RETAINED_CREATIONS
-            : Array.from(pendingCreations.values());
-      }
-      return retainedView;
-    },
+    retainedCreations: () => Array.from(pendingCreations.values()),
+
+    holdsPendingCreations: () => pendingCreations.size > 0,
 
     clearPendingCreation(chatId) {
       if (!dropPendingCreationsForChat(chatId)) return null;

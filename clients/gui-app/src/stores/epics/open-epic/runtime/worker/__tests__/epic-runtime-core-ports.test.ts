@@ -85,6 +85,7 @@ function createSource(
     markTuiAgentRecordListNotAuthoritative: () => {},
     beginPendingChatCreation: () => {},
     carryPendingChatCreations: () => {},
+    readPendingChatCreations: () => [],
     clearPendingChatCreation: () => {},
     expirePendingChatCreationForCloudRow: () => {},
     republishRecordsForCurrentUser: () => {},

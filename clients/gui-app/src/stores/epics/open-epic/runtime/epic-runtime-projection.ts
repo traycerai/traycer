@@ -44,7 +44,6 @@ import type {
   TerminalAgentsSlice,
 } from "../types";
 import type { EpicWriteCommandIntent } from "./epic-write-command";
-import type { RetainedChatCreation } from "../pending-chat-creations";
 import type { EpicWriteAdoptionProof } from "./epic-write-adoption-baseline";
 import {
   EMPTY_ARTIFACT_ROOM_DIRTY,
@@ -199,11 +198,11 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
   /** Chats the record plane RETRACTED while this session was open, and why. */
   readonly chatRetractions: Readonly<Record<string, ChatRecordRemovalReason>>;
   /**
-   * Creations this session's chat table still holds open, as it retained
-   * them. Read when the session is swapped in place, so the successor can carry
-   * them on: a retired or retracted creation has already left this list.
+   * Whether this session's chat table holds any creation open. A swap reads
+   * the creations themselves from the worker only when this is true, so a swap
+   * with nothing pending waits for nothing.
    */
-  readonly pendingChatCreations: readonly RetainedChatCreation[];
+  readonly holdsPendingChatCreations: boolean;
   /** The host's registry-backed terminal-agent rows (`epic.listTuiAgents`). */
   readonly tuiAgentRecords: TerminalAgentsSlice;
   /** The terminal twin of {@link chatRetractions}. */
@@ -250,7 +249,7 @@ export const EMPTY_RECORDS_PROJECTION: EpicRecordsProjection = Object.freeze({
   tuiAgentDeltaIncompleteSeq: 0,
   tuiAgentSnapshotIncompleteSeq: 0,
   chatRetractions: EMPTY_CHAT_RETRACTIONS,
-  pendingChatCreations: Object.freeze([]),
+  holdsPendingChatCreations: false,
   tuiAgentRecords: EMPTY_TERMINAL_AGENTS_SLICE,
   // The same shared "nothing retracted" identity as the chats': one frozen
   // empty object serves both, so neither table's quiet state ever hands

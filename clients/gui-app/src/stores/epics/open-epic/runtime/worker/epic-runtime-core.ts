@@ -29,6 +29,7 @@
  * a guarantee the store already owns and stating it in a second, weaker place.
  */
 import type { SendOutcome } from "@traycer-clients/shared/replica-runtime/adapter";
+import type { RetainedChatCreation } from "../../pending-chat-creations";
 import {
   inertMutationResult,
   type ArtifactBodyCarryManifest,
@@ -214,6 +215,10 @@ export interface EpicRuntimeCorePorts {
    * and wrong about what this corner has to cover.
    */
   releaseAllBodyHolds(): void;
+  /** The chat creations held open, read when the session is swapped. */
+  readonly chatCreations: {
+    read(): readonly RetainedChatCreation[];
+  };
   /** The root replica's state, in and out, for session-to-session transfers. */
   readonly root: {
     encode(): Promise<Uint8Array>;
@@ -425,6 +430,12 @@ export function createEpicRuntimeWorkerCore(
     },
     cancelAttachmentAwait(awaitId) {
       return ports.attachments.cancel(awaitId);
+    },
+    readPendingChatCreations() {
+      // None while shutting down: a swap that reads nothing carries nothing,
+      // which loses a row rather than putting back one already removed.
+      if (!serving) return [];
+      return ports.chatCreations.read();
     },
     encodeRootState() {
       // Empty rather than a throw while shutting down: the caller is a

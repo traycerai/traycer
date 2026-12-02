@@ -92,6 +92,7 @@ function stubCore(
     adoptReplacementWrites: () => false,
     awaitAttachmentBytes: () => Promise.resolve(null),
     cancelAttachmentAwait: () => false,
+    readPendingChatCreations: () => [],
     encodeRootState: () => Promise.resolve(new Uint8Array()),
     applyRootUpdate: () => Promise.resolve(false),
     dispose: () => {},
