@@ -806,3 +806,133 @@ it("keeps a newer edit on a restored host draft when the old send confirms acros
     draftId,
   );
 });
+
+it.each([
+  "retires the successor after restart",
+  "replays delivery after a failed ledger write",
+  "keeps a third unsent edit",
+])(
+  "when a second send confirms after the original version, %s",
+  async (outcome) => {
+    const { main, ledger, renderer: first } = await start();
+    first.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, MESSAGE_CONTENT, null);
+    const { draftId } = first.composer.readComposerDraftSnapshot(address);
+    if (draftId === null) throw new Error("expected shared draft");
+    await main.flush();
+
+    const second = await openRenderer(main, ledger, "w2");
+    const firstId = dispatchCaptured(first);
+    second.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, editedContent, null);
+    await main.flush();
+    expect(second.composer.readComposerDraftSnapshot(address)).toMatchObject({
+      draftId,
+      content: editedContent,
+    });
+    const secondSend = second.session.handle.store.getState().sendMessage({
+      content: editedContent,
+      sender: { type: "user", userId: target.accountId },
+      settings: PICKED_SETTINGS,
+      attachments: [],
+      deliveryPolicy: "auto",
+      restore: {
+        content: editedContent,
+        browserAnnotations: [],
+        ...second.mirror.captureComposerDraftDeliveries(address, target.hostId),
+      },
+    });
+    if (secondSend === null) throw new Error("expected second send");
+    const confirm = (window: Renderer, messageId: string, revision: number) =>
+      window.session.callbacks().onMessageDeliveryChanged({
+        ...base,
+        kind: "messageDeliveryChanged",
+        delivery: {
+          messageId,
+          revision,
+          state: {
+            phase: "started",
+            turnId: "turn",
+            assistantMessageId: "assistant-message",
+          },
+          worktreeIntent: null,
+        },
+      });
+    if (outcome === "replays delivery after a failed ledger write") {
+      ledger.fs.failNext = "write";
+      confirm(first, firstId, 1);
+      expect(ledger.store.retiredState(draftId)).toBe("unknown");
+      confirm(second, secondSend.messageId, 2);
+      ledger.clock.advance(1_000);
+      await main.flush();
+      expect(
+        ledger.view().deliveries.map((receipt) => receipt.deleteTarget),
+      ).toEqual([target, target]);
+      const reopened = await openRenderer(main, ledger, "w3");
+      expect(
+        reopened.composer.readComposerDraftSnapshot(address).draftId,
+      ).toBeNull();
+      return;
+    }
+    confirm(first, firstId, 1);
+    await main.flush();
+    const before = await openRenderer(main, ledger, "w3");
+    const successor = before.composer.readComposerDraftSnapshot(address);
+    expect(successor.content).toEqual(editedContent);
+    if (successor.draftId === null)
+      throw new Error("expected a saved successor");
+    expect(successor.draftId).not.toBe(draftId);
+    const owner = "successor-owner";
+    before.composer.composerDraftRememberSynced(
+      successor.draftId,
+      1,
+      successor.generation,
+      owner,
+    );
+    const unsent = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "third edit" }] },
+      ],
+    };
+    if (outcome === "keeps a third unsent edit")
+      before.composer.useComposerDraftStore
+        .getState()
+        .replaceDraft(address, unsent, null);
+    await main.flush();
+    let active = ledger;
+    let observer = second;
+    if (outcome === "retires the successor after restart") {
+      await ledger.close();
+      active = await LandingSendsTestMain.attach(
+        main.service,
+        main.directory,
+        new ManualSendsClock(),
+      );
+      retirements = active;
+      observer = await openRenderer(main, active, "after-restart");
+    }
+    confirm(observer, secondSend.messageId, 2);
+    expect(
+      observer.session.handle.store.getState().messageDelivery?.messageId,
+    ).toBe(secondSend.messageId);
+    await main.flush();
+    expect(active.view().deliveries).toMatchObject([
+      { draftId, deleteTarget: target },
+      {
+        draftId: successor.draftId,
+        deleteTarget: { ...target, hostId: owner },
+      },
+    ]);
+    const after = await openRenderer(main, active, "w4");
+    const reopened = after.composer.readComposerDraftSnapshot(address);
+    if (outcome === "keeps a third unsent edit") {
+      expect(reopened.content).toEqual(unsent);
+      expect(reopened.draftId).not.toBe(successor.draftId);
+    } else {
+      expect(reopened.draftId).toBeNull();
+    }
+  },
+);

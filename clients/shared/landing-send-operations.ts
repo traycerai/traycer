@@ -310,6 +310,20 @@ export function mirroredDraftFingerprint(
   ]);
 }
 
+export function draftVersionAfter(
+  version: { readonly revision: number; readonly clearGeneration: number },
+  earlier: {
+    readonly sentRevision: number;
+    readonly sentClearGeneration: number;
+  },
+): boolean {
+  return (
+    version.clearGeneration > earlier.sentClearGeneration ||
+    (version.clearGeneration === earlier.sentClearGeneration &&
+      version.revision > earlier.sentRevision)
+  );
+}
+
 /** A later edit belongs to a fresh lineage once the sent version is retired. */
 export function rekeyMirroredDraft<
   T extends {
