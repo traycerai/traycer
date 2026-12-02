@@ -1,7 +1,15 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { writeAttemptRecordForEnvironment } from "./attempt-record-test-support";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import type { HostInstallRecord } from "../../manifest/host-install";
@@ -18,36 +26,45 @@ import type { KillConflictingPortOwnerResult } from "../../host/free-port-kill";
 // `host/free-port-kill.ts` and is exercised there; this file only
 // proves the command's own wiring and ordering.
 
-const mocks = vi.hoisted(() => ({
-  controllerCalls: [] as string[],
-  lockCalls: [] as Array<{ reason: string }>,
-  // The job the service manager runs for the label, when it is not the label.
-  serviceJobId: null as string | null,
-  lockEvents: [] as string[],
-  killCalls: [] as Array<{ pid: number; port: number; commandName: string }>,
-  killResult: {
-    killed: true,
-    killError: null,
-    release: "released",
-    releaseDetail: "port 51820 has no listener (pid 4242 released it)",
-    holderPid: null,
-  } as KillConflictingPortOwnerResult,
-  killThrows: null as Error | null,
-  // When set, the stub's restart crosses the REAL service spawn edge, which
-  // is what publishes the adoption proof - so the proof's origin becomes
-  // observable in `publishedOrigins`. Off by default: every other case pins
-  // command-level wiring and never publishes.
-  crossSpawnEdge: false,
-  publishedOrigins: [] as string[],
-  credentialProvisionMock: vi.fn(),
-}));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
+
+const mocks = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    controllerCalls: [] as string[],
+    lockCalls: [] as Array<{ reason: string }>,
+    // The job the service manager runs for the label, when it is not the label.
+    serviceJobId: null as string | null,
+    lockEvents: [] as string[],
+    killCalls: [] as Array<{ pid: number; port: number; commandName: string }>,
+    killResult: {
+      killed: true,
+      killError: null,
+      release: "released",
+      releaseDetail: "port 51820 has no listener (pid 4242 released it)",
+      holderPid: null,
+    } as KillConflictingPortOwnerResult,
+    killThrows: null as Error | null,
+    // When set, the stub's restart crosses the REAL service spawn edge, which
+    // is what publishes the adoption proof - so the proof's origin becomes
+    // observable in `publishedOrigins`. Off by default: every other case pins
+    // command-level wiring and never publishes.
+    crossSpawnEdge: false,
+    publishedOrigins: [] as string[],
+    credentialProvisionMock: vi.fn(),
+  })),
+);
 
 vi.mock("../../host/install-auth", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../host/install-auth")>();
   return {
     ...actual,
-    maybeProvisionCredential: mocks.credentialProvisionMock,
+    maybeProvisionCredential: (
+      ...args: Parameters<typeof actual.maybeProvisionCredential>
+    ) => mocks.credentialProvisionMock(...args),
   };
 });
 
@@ -151,7 +168,7 @@ import type { CommandContext } from "../../runner/runner";
 // under it - without redirecting this, every test in this file would read
 // and lock-contend the actual operator's `~/.traycer/host-home`, not a
 // sandbox. Mirrors `host-restart.test.ts`'s identical fixture.
-const osHome = vi.hoisted(() => ({ current: "" }));
+const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
@@ -159,7 +176,6 @@ vi.mock("node:os", async (importOriginal) => {
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
-let workHome: string;
 
 function fakeCtx(): CommandContext {
   return {
@@ -207,21 +223,23 @@ async function writeInstallRecordForAttestation(): Promise<HostInstallRecord> {
     signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
     signatureKeyId: "test-key",
     sizeBytes: 1,
-    executablePath: join(workHome, "host", "traycer-host"),
+    executablePath: join(osHome.current, "host", "traycer-host"),
     executableSha256: null,
   };
   await writeHostInstallRecord("production", record);
   return record;
 }
 
+aroundEach(commandTest.run);
+
 describe("buildHostFreePortAndRestartCommand", () => {
   beforeEach(async () => {
-    workHome = mkdtempSync(
+    osHome.current = mkdtempSync(
       join(tmpdir(), "traycer-host-free-port-and-restart-cmd-test-"),
     );
-    osHome.current = workHome;
-    process.env.HOME = workHome;
-    process.env.USERPROFILE = workHome;
+
+    process.env.HOME = osHome.current;
+    process.env.USERPROFILE = osHome.current;
     // `store/paths` captures `homedir()` once at module load - drop the
     // module cache so each test (and its dynamic import below) sees its
     // own tmp HOME, matching `host-restart.test.ts`'s identical pattern.
@@ -229,13 +247,14 @@ describe("buildHostFreePortAndRestartCommand", () => {
     // HOME-safety guard: prove the redirect actually took before any test
     // can touch a real path under it.
     const { hostHomeDir } = await import("../../store/paths");
-    expect(hostHomeDir("production").startsWith(workHome)).toBe(true);
+    expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
     mocks.crossSpawnEdge = false;
     mocks.publishedOrigins = [];
     mocks.credentialProvisionMock.mockReset().mockResolvedValue({
       kind: "active",
       minted: true,
     });
+    await import("../host-free-port-and-restart");
   });
 
   afterEach(() => {
@@ -249,7 +268,7 @@ describe("buildHostFreePortAndRestartCommand", () => {
     } else {
       process.env.USERPROFILE = ORIGINAL_USERPROFILE;
     }
-    rmSync(workHome, { recursive: true, force: true });
+    rmSync(osHome.current, { recursive: true, force: true });
   });
 
   it("with no pid, restarts inside one cli-lock acquisition without touching the kill helper", async () => {

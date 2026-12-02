@@ -4,13 +4,27 @@
  * local placement.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  HostTransportFailureError,
+  RetryableTransportError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  earlierRefusalOf,
+  withEarlierRefusal,
+} from "@traycer-clients/shared/host-transport/retrying-messenger";
+import { markReleasedSignInRefusal } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { fetchRegisteredHostsViaHttp } from "../../../../shared/host-client/remote-fetcher";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
-import { resolveEndpoint } from "../host-rpc";
+import {
+  callHostRpcAtResolvedEndpoint,
+  PLAIN_DISPATCH,
+  resolveEndpoint,
+} from "../host-rpc";
 import {
   localTaskPlacement,
   openTaskPlacement,
   readTaskHosts,
+  requestPlacedModelCatalog,
   selectTaskHost,
 } from "../task-placement";
 import {
@@ -41,6 +55,46 @@ vi.mock(
 
 const hostsMock = vi.mocked(fetchRegisteredHostsViaHttp);
 const endpointMock = vi.mocked(resolveEndpoint);
+const placedRpcMock = vi.mocked(callHostRpcAtResolvedEndpoint);
+const AUTH = {
+  token: "signed-in-token",
+  authnBaseUrl: "https://authn.test",
+  userId: "user-1",
+};
+const HOST_ENDPOINT = {
+  hostId: "host-target",
+  websocketUrl: "ws://127.0.0.1:9/rpc",
+};
+const MODEL_REQUEST = {
+  epicId: null,
+  senderAgentId: null,
+  harnessId: "codex",
+} as const;
+const REFUSAL_MESSAGE = "host refused the credential";
+const EARLIER_ATTEMPT_MAY_HAVE_RUN =
+  "An earlier attempt may have gone through. Check before repeating it.";
+
+function signInRefusal(): HostTransportFailureError {
+  const refusal = new HostTransportFailureError({
+    code: "UNAUTHORIZED",
+    message: REFUSAL_MESSAGE,
+    requestId: "request-sign-in-refusal",
+    method: "agent.listHarnessModels",
+    fatalDetails: {
+      code: "UNAUTHORIZED",
+      reason: REFUSAL_MESSAGE,
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+      doorReason: "token_expired",
+    },
+  });
+  markReleasedSignInRefusal(refusal);
+  return refusal;
+}
+
+function placedTarget() {
+  return localTaskPlacement(HOST_ENDPOINT, AUTH, null, TASK_CLOUD_EMAIL);
+}
 
 afterEach(() => {
   vi.clearAllMocks();
@@ -125,6 +179,107 @@ describe("readTaskHosts", () => {
       readTaskHosts(taskCloud(TASK_CLOUD_EMAIL)),
     );
     expect(error.code).toBe(CLI_ERROR_CODES.AUTH_NETWORK);
+  });
+});
+
+describe("requestPlacedModelCatalog", () => {
+  it("keeps the terminal sign-in refusal attached to a signed-in placement", async () => {
+    placedRpcMock.mockRejectedValueOnce(
+      new HostTransportFailureError({
+        code: "RPC_ERROR",
+        message: "Remote session is closed",
+        requestId: "request-closed-session",
+        method: "agent.listHarnessModels",
+        fatalDetails: {
+          code: "UNAUTHORIZED",
+          reason: REFUSAL_MESSAGE,
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          doorReason: "not_provisioned",
+        },
+      }),
+    );
+
+    const error = await rejection(() =>
+      requestPlacedModelCatalog(placedTarget(), MODEL_REQUEST, PLAIN_DISPATCH),
+    );
+
+    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
+    expect(error.message).toBe(REFUSAL_MESSAGE);
+    expect(placedRpcMock).toHaveBeenCalledWith(
+      "agent.listHarnessModels",
+      MODEL_REQUEST,
+      HOST_ENDPOINT,
+      AUTH,
+      PLAIN_DISPATCH,
+    );
+  });
+
+  it("uses the earlier sign-in refusal and keeps the caution after a frame timeout", async () => {
+    const refusal = signInRefusal();
+    const timeout = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "WebSocket frame timed out after 15000ms",
+      requestId: "request-timeout",
+      method: "agent.listHarnessModels",
+      fatalDetails: null,
+    });
+    withEarlierRefusal(timeout, refusal);
+    expect(earlierRefusalOf(timeout)).toBe(refusal);
+    placedRpcMock.mockRejectedValueOnce(timeout);
+
+    const error = await rejection(() =>
+      requestPlacedModelCatalog(placedTarget(), MODEL_REQUEST, PLAIN_DISPATCH),
+    );
+
+    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
+    expect(error.message).toBe(
+      `${REFUSAL_MESSAGE} ${EARLIER_ATTEMPT_MAY_HAVE_RUN}`,
+    );
+  });
+
+  it("does not add the caution when an earlier sign-in refusal ends in a pre-dispatch retryable failure", async () => {
+    const refusal = signInRefusal();
+    const retryable = new RetryableTransportError({
+      code: "RPC_ERROR",
+      message: "dial failed before request dispatch",
+      requestId: "request-retryable",
+      method: "agent.listHarnessModels",
+      fatalDetails: null,
+      replaySafetyFromKey: false,
+    });
+    withEarlierRefusal(retryable, refusal);
+    expect(earlierRefusalOf(retryable)).toBe(refusal);
+    placedRpcMock.mockRejectedValueOnce(retryable);
+
+    const error = await rejection(() =>
+      requestPlacedModelCatalog(placedTarget(), MODEL_REQUEST, PLAIN_DISPATCH),
+    );
+
+    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
+    expect(error.message).toBe(REFUSAL_MESSAGE);
+  });
+
+  it("keeps a no-refusal pre-dispatch failure safely rerunnable", async () => {
+    placedRpcMock.mockRejectedValueOnce(
+      new RetryableTransportError({
+        code: "RPC_ERROR",
+        message: "dial failed before request dispatch",
+        requestId: "request-no-refusal",
+        method: "agent.listHarnessModels",
+        fatalDetails: null,
+        replaySafetyFromKey: false,
+      }),
+    );
+
+    const error = await rejection(() =>
+      requestPlacedModelCatalog(placedTarget(), MODEL_REQUEST, PLAIN_DISPATCH),
+    );
+
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+    expect(error.message).toBe(
+      "traycer: couldn't reach the requested computer.",
+    );
   });
 });
 

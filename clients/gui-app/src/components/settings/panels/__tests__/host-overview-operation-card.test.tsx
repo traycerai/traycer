@@ -84,6 +84,7 @@ import type {
 } from "@traycer/protocol/config/installation-records";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { hostControllerStatusQueryOptions } from "@/hooks/runner/use-runner-host-controller-status-query";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { resetHostServiceWriteLatchesForTest } from "@/components/settings/panels/host-service-write-latch-store";
 import {
@@ -94,6 +95,7 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import {
   buildOverviewHostFixture,
+  overviewHostDirectoryFixture,
   selectHostOverviewTab,
   type OverviewHostFixture,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
@@ -156,11 +158,7 @@ function scopeFrom(
 function bindingWith(hostClient: unknown): HostBindingMock {
   return {
     hostClient,
-    directory: {
-      list: () => Promise.resolve([]),
-      onChange: () => ({ dispose: () => undefined }),
-      getLocalEntry: () => null,
-    },
+    directory: overviewHostDirectoryFixture(),
   };
 }
 
@@ -839,6 +837,69 @@ describe("HostOverviewOperationCard — a refused completion write is not a fail
 // exactly one control per park - Restart for activation debt, Force update…
 // for a staged wait blocked on live work.
 describe("HostOverviewOperationCard — record-derived parks", () => {
+  it("uses the exact local Desktop poll when the host does not advertise idle activation", async () => {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: true,
+      hostVersion: "1.5.0",
+      overrideHandlers: {
+        "host.status": () =>
+          statusWith(
+            attemptOperation({
+              phase: "waiting-to-activate",
+              execution: "parked",
+              continuation: "activate",
+              busySessionCount: 0,
+            }),
+          ),
+      },
+    });
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    const client = renderPanel();
+    const phase = await screen.findByTestId("host-overview-operation-phase");
+    expect(phase.textContent).toBe("Update installed — restart host to finish");
+
+    act(() => {
+      client.setQueryData(hostControllerStatusQueryOptions(null).queryKey, {
+        download: null,
+        mutation: null,
+        installedVersion: "2.1.0",
+        latestVersion: "2.1.0",
+        stagedVersion: null,
+        installedRuntimeVersion: "2.1.0",
+        runningRuntimeVersion: "1.5.0",
+        updateReady: false,
+        activation: "pendingActivation",
+        reachable: true,
+        removedByUser: false,
+        checkedAt: "2026-05-15T00:00:00Z",
+        lastEnsureFailure: null,
+        updateDeferral: null,
+        activationPollGeneration: 1,
+        localAttempt: {
+          attemptId: "attempt-1",
+          generation: 1,
+          sequence: 1,
+          activationInstallGeneration: "install-2.1.0",
+          targetVersion: "2.1.0",
+          phase: "waiting-to-activate",
+          continuation: "activate",
+          updatedAt: "2026-05-15T00:00:00Z",
+          error: null,
+          liveness: "live",
+          livenessObservedAtMs: Date.now(),
+        },
+      });
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("host-overview-operation-phase").textContent,
+      ).toBe("Update waits for work to finish"),
+    );
+  });
+
   it("activation debt (kind:'none' peer) renders the restart sentence and ONLY the Restart control", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
@@ -2248,9 +2309,8 @@ describe("HostOverviewOperationCard — capability gates", () => {
  * The WIRING for the CLI-floor park sentence, from a matrix run on real
  * hardware: an rc-era CLI in the slot (below the projected release's floor), a
  * host sitting `Online · Idle`, and an attempt parked at `waiting-for-work`
- * with a claim. The card read "Update waits for 0 sessions to finish" — a
- * sentence naming a blocker that did not exist, while the host's reconciler
- * refused the resume every tick for the one that did.
+ * with a claim. The page must use its own CLI-floor finding for the remedy;
+ * the zero session count does not name the reason the host cannot resume.
  *
  * `host-update-operation-copy.test.ts` pins the substitution RULE against the
  * copy table directly. What that cannot see is whether this surface passes the
@@ -2273,8 +2333,8 @@ describe("HostOverviewOperationCard — a work park under an unmet CLI floor", (
       ),
       overrideHandlers: {
         // The observed shape: NOT busy, zero blocking sessions, and an attempt
-        // parked with a claim. `busy: false` is load-bearing — it is what makes
-        // the count sentence a lie rather than merely unhelpful.
+        // parked with a claim. `busy: false` distinguishes this zero-count
+        // case from active work that the session total does not include.
         "host.status": () =>
           statusWithBusy(
             "1.3.0-rc.2",
@@ -2329,7 +2389,7 @@ describe("HostOverviewOperationCard — a work park under an unmet CLI floor", (
     ).toBeTruthy();
   });
 
-  it("positive control — the SAME park with the floor met keeps the count sentence", async () => {
+  it("positive control — the SAME zero-count park with the floor met stays unquantified", async () => {
     // Discriminates on the floor rather than on the park: everything but the
     // manifest is identical, so a `cliFloorBlocked` hard-wired to `true` (or a
     // substitution that ignored the flag) turns this red.
@@ -2342,7 +2402,7 @@ describe("HostOverviewOperationCard — a work park under an unmet CLI floor", (
     await waitFor(() => {
       expect(
         screen.getByTestId("host-overview-operation-phase").textContent,
-      ).toBe("Update waits for 0 sessions to finish");
+      ).toBe("Update waits for work to finish");
     });
   });
 });
@@ -2383,7 +2443,7 @@ describe("HostOverviewOperationCard — the floor sentence and its affordance", 
 
   // ── J1: the sentence must not outlive the button it names ────────────────
 
-  it("(J1a) a RETIRED updates region shows no help button, so the park keeps the count sentence", async () => {
+  it("(J1a) a RETIRED updates region shows no help button, so the zero-count park stays unquantified", async () => {
     // `installDegrade` (no `host.update.install` negotiated) retires the
     // region: `HostOverviewUpdatesRegion` short-circuits to the degraded
     // notice and renders no remedy row at all. The card is behind no such
@@ -2427,7 +2487,7 @@ describe("HostOverviewOperationCard — the floor sentence and its affordance", 
     ).toBeNull();
     expect(
       screen.getByTestId("host-overview-operation-phase").textContent,
-    ).toBe("Update waits for 0 sessions to finish");
+    ).toBe("Update waits for work to finish");
   });
 
   it("(J1b) a scope that turns UNUSABLE takes the help button with it, and the retained sentence drops the floor clause", async () => {
