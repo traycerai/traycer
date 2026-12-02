@@ -465,12 +465,6 @@ interface ControllerEntry {
   originalHostId: string | null;
   retryGeneration: number;
   poolRetry: PoolRetry | null;
-  /**
-   * An automatic return from the pool that is restarting after its deadline
-   * held it (`holdPoolReturn`): the next run keeps presenting the pool
-   * session as ready instead of `establishing`, so the window stays usable.
-   */
-  heldPoolReturn: boolean;
   presentation: EpicSessionPresentationState;
   /**
    * One ladder per entry, so handle replacement cannot reset its owner-level
@@ -1056,7 +1050,6 @@ function createEpicSessionController(): EpicSessionController {
       originalHostId: null,
       retryGeneration: 0,
       poolRetry: null,
-      heldPoolReturn: false,
       presentation: {
         kind: "establishing",
         targetHostId: requestedHostId ?? servingHostId,
@@ -2006,28 +1999,30 @@ function createEpicSessionController(): EpicSessionController {
   }
 
   /**
-   * Whether a re-point is an AUTOMATIC return from a serving pool session:
-   * the serving peer moved back to a computer and nobody asked for a host.
-   * An explicit host (Open on original host, a named host) keeps the
-   * deadline's failure; see `holdPoolReturn` in `startRepoint`. A return
-   * restarting after its deadline held it keeps the pool presented as ready.
+   * Whether a re-point is an AUTOMATIC return from a pool session: the
+   * serving peer moved back to a computer and nobody asked for a host. An
+   * explicit host (Open on original host, a named host) is a request a person
+   * made, and keeps `establishing` and the deadline's failure.
    */
-  function readPoolReturn(
+  function isAutomaticPoolReturn(
     entry: ControllerEntry,
     current: MountedSessionState | null,
     targetHostId: string,
-  ): { automaticPoolReturn: boolean; continuesHeldReturn: boolean } {
-    const automaticPoolReturn =
+  ): current is MountedSessionState {
+    return (
       current !== null &&
       current.hostId === POOL_HOST_ID &&
       targetHostId !== POOL_HOST_ID &&
-      entry.requestedHostId === null;
-    const continuesHeldReturn =
-      automaticPoolReturn &&
-      entry.heldPoolReturn &&
-      entry.presentation.kind === "ready" &&
-      entry.presentation.targetHostId === POOL_HOST_ID;
-    return { automaticPoolReturn, continuesHeldReturn };
+      entry.requestedHostId === null
+    );
+  }
+
+  /** The mounted pool session is still serving its task. */
+  function poolSessionServes(current: MountedSessionState): boolean {
+    return (
+      !isEpicSessionHandleDead(current.handle) &&
+      current.handle.store.getState().poolTaskStatus !== "failed"
+    );
   }
 
   function startRepoint(args: {
@@ -2046,12 +2041,11 @@ function createEpicSessionController(): EpicSessionController {
       targetHostId === POOL_HOST_ID
         ? (poolRetry?.deadline ?? Date.now() + ESTABLISHING_DEADLINE_MS)
         : null;
-    const { automaticPoolReturn, continuesHeldReturn } = readPoolReturn(
+    const automaticPoolReturn = isAutomaticPoolReturn(
       entry,
       current,
       targetHostId,
     );
-    entry.heldPoolReturn = false;
     // The previous handle remains registered and published while its
     // successor establishes. The successor is deliberately outside the
     // registry until a complete snapshot makes an atomic replacement possible.
@@ -2075,7 +2069,17 @@ function createEpicSessionController(): EpicSessionController {
       attributeEpicSessionTransportClose(nextHandle, "repoint");
       nextHandle.dispose();
     };
-    if (!continuesHeldReturn) {
+    // An automatic return never freezes the window: while the pool session
+    // serves, it stays presented as ready - typeable - for the whole return,
+    // and the swap carries what was typed. `establishing` (read-only) is for
+    // a re-point a person asked for, or one with no serving session.
+    if (automaticPoolReturn && poolSessionServes(current)) {
+      present(entry, {
+        kind: "ready",
+        targetHostId: current.hostId,
+        originalHostId: entry.originalHostId,
+      });
+    } else {
       present(entry, {
         kind: "establishing",
         targetHostId,
@@ -2446,7 +2450,6 @@ function createEpicSessionController(): EpicSessionController {
       : false;
     let recoveredBeforeDeadline = false;
     const restartHeldReturn = (): void => {
-      entry.heldPoolReturn = true;
       bumpRetry(entry);
     };
     const stopReadinessWatch = automaticPoolReturn
@@ -2469,8 +2472,7 @@ function createEpicSessionController(): EpicSessionController {
       if (
         current === null ||
         entry.session !== current ||
-        isEpicSessionHandleDead(current.handle) ||
-        current.handle.store.getState().poolTaskStatus === "failed" ||
+        !poolSessionServes(current) ||
         isEpicSessionHandleDead(nextHandle)
       )
         return false;
