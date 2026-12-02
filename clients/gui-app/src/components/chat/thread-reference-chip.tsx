@@ -28,8 +28,6 @@ import { cn } from "@/lib/utils";
 export function ThreadReferenceChip(props: {
   readonly referenceId: string;
   readonly display: "text" | "code";
-  /** False for a token that named more than one of the open task's agents. */
-  readonly askHost: boolean;
 }): ReactNode {
   const queryClient = useContext(QueryClientContext);
   if (queryClient === undefined) return <TaskReferenceChip {...props} />;
@@ -40,10 +38,8 @@ function HeldThreadReference(props: {
   readonly queryClient: QueryClient;
   readonly referenceId: string;
   readonly display: "text" | "code";
-  /** False for a token that named more than one of the open task's agents. */
-  readonly askHost: boolean;
 }): ReactNode {
-  const { queryClient, referenceId, display, askHost } = props;
+  const { queryClient, referenceId, display } = props;
   const subscribe = useCallback(
     (onStoreChange: () => void) =>
       subscribeToHeldBotThreads(queryClient, onStoreChange),
@@ -53,13 +49,7 @@ function HeldThreadReference(props: {
     findHeldBotThread(queryClient, referenceId),
   );
   if (held === null) {
-    return (
-      <TaskReferenceChip
-        referenceId={referenceId}
-        display={display}
-        askHost={askHost}
-      />
-    );
+    return <TaskReferenceChip referenceId={referenceId} display={display} />;
   }
   return <ThreadReferenceButton held={held} />;
 }

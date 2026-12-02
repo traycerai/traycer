@@ -130,8 +130,8 @@ describe("host.chatRecords.subscribe@1.0 contract", () => {
       major: 1,
       minor: 0,
     });
-    // The manifest names the newest installed minor - @1.5 since the chat
-    // upsert row says who started the chat. @1.0 through @1.4 stay installed
+    // The manifest names the newest installed minor - @1.6 since the chat
+    // upsert row states its public id. @1.0 through @1.5 stay installed
     // beneath it for clients that negotiated the frozen sets.
     expect(
       buildStreamManifest(hostStreamRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR)[
@@ -139,7 +139,7 @@ describe("host.chatRecords.subscribe@1.0 contract", () => {
       ],
     ).toEqual({
       major: 1,
-      minor: 5,
+      minor: 6,
     });
   });
 

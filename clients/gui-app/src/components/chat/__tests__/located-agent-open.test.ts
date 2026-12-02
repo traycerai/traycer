@@ -9,25 +9,23 @@ import {
   decideAgentOpen,
   decideAgentChipClick,
   decideOfflineAgentChipClick,
-  listedAgentRecord,
+  listedAgentMatch,
   sameAgentAddress,
   type AgentChipSource,
   type AgentOpenVerdict,
-  type ListedAgentRecord,
+  type ListedAgentMatch,
   type OpenTaskView,
 } from "@/components/chat/located-agent-open";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  HOST_ID,
+  artifactProjection,
+  listedRefRow,
+  listedTuiAgent,
+  noopStreamClientFactory,
+} from "@/components/chat/__tests__/agent-reference-chip-support";
+import type { ChatRecordRefRow } from "@/stores/epics/open-epic/chat-record-refs";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 const TASK = "task-1";
 const HOST = "host-1";
@@ -44,19 +42,15 @@ function agent(overrides: Partial<ReferencedAgent>): ReferencedAgent {
 }
 
 /** The open task listing `listed`, with `tileOpen` as whether its chat tile is open. */
-function openTask(listed: ListedAgentRecord, tileOpen: boolean): OpenTaskView {
+function openTask(listed: ListedAgentMatch, tileOpen: boolean): OpenTaskView {
   return {
     epicId: TASK,
-    listedFor: () => listed,
+    matchFor: () => listed,
     hasOpenChatTile: () => tileOpen,
   };
 }
 
-const LISTED_SAME: ListedAgentRecord = {
-  kind: "chat",
-  userId: "owner-1",
-  hostId: HOST,
-};
+const LISTED_SAME: ListedAgentMatch = "same";
 
 describe("sameAgentAddress", () => {
   it("ignores the title", () => {
@@ -94,7 +88,7 @@ describe("decideAgentOpen in another task", () => {
   it("opens elsewhere only for an answer that carries its public id", () => {
     const elsewhere: OpenTaskView = {
       epicId: "another-task",
-      listedFor: () => ({ kind: "absent" }),
+      matchFor: () => "absent",
       hasOpenChatTile: () => false,
     };
 
@@ -145,7 +139,7 @@ describe("decideAgentOpen for an agent of the open task", () => {
       decideAgentOpen({
         ...LIST,
         agent: agent({ publicId: null }),
-        openTask: openTask({ kind: "absent" }, false),
+        openTask: openTask("absent", false),
         servingChatSubscribeVersion: null,
       }),
     ).toEqual({ kind: "not-checked" });
@@ -195,7 +189,7 @@ describe("decideAgentOpen for an agent of the open task", () => {
       decideAgentOpen({
         ...LIST,
         agent: agent({}),
-        openTask: openTask({ kind: "absent" }, true),
+        openTask: openTask("absent", true),
         servingChatSubscribeVersion: null,
       }),
     ).toMatchObject({
@@ -208,7 +202,7 @@ describe("decideAgentOpen for an agent of the open task", () => {
     const asked: Array<readonly [string, string]> = [];
     const task: OpenTaskView = {
       epicId: TASK,
-      listedFor: () => LISTED_SAME,
+      matchFor: () => LISTED_SAME,
       hasOpenChatTile: (chatId, hostId) => {
         asked.push([chatId, hostId]);
         return false;
@@ -386,15 +380,34 @@ describe("decideAgentChipClick", () => {
   });
 });
 
+describe("decideAgentOpen when the task's list collides with the agent", () => {
+  it("is not identified whatever the public id, source or open tile", () => {
+    for (const source of ["list", "host"] as const) {
+      for (const publicId of ["agt-public-1", null]) {
+        expect(
+          decideAgentOpen({
+            source,
+            legacyWinner: true,
+            agent: agent({ publicId }),
+            openTask: openTask("collides", true),
+            servingChatSubscribeVersion: null,
+          }),
+        ).toEqual({ kind: "not-identified" });
+      }
+    }
+  });
+});
+
 describe("decideOfflineAgentChipClick", () => {
   const shown = agent({});
 
-  it("opens a list chip unpinned only when the old lookup names the same chat", () => {
+  it("opens a list chip unpinned only when the old lookup names the same chat and the task lists that one row", () => {
     expect(
       decideOfflineAgentChipClick({
         shown,
         source: "list",
         legacyWinner: true,
+        listed: "same",
       }),
     ).toEqual({ kind: "open-here", agent: shown, expected: null });
     expect(
@@ -402,8 +415,22 @@ describe("decideOfflineAgentChipClick", () => {
         shown,
         source: "list",
         legacyWinner: false,
+        listed: "same",
       }),
     ).toEqual({ kind: "not-checked" });
+  });
+
+  it("opens nothing for the old lookup's winner when the task lists nothing under the chat or a record collides", () => {
+    for (const listed of ["absent", "collides"] as const) {
+      expect(
+        decideOfflineAgentChipClick({
+          shown,
+          source: "list",
+          legacyWinner: true,
+          listed,
+        }),
+      ).toEqual({ kind: "not-checked" });
+    }
   });
 
   it("never opens a host chip", () => {
@@ -412,29 +439,17 @@ describe("decideOfflineAgentChipClick", () => {
         shown,
         source: "host",
         legacyWinner: true,
+        listed: "same",
       }),
     ).toEqual({ kind: "not-checked" });
   });
 });
 
-describe("listedAgentRecord", () => {
-  const NO_HOST_CHAT = {
-    id: "chat-1",
-    title: "Fix the build",
-    parentId: null,
-    createdAt: 0,
-    updatedAt: 0,
-    userId: "owner-1",
-    ownedByViewer: true,
-    hostId: null,
-    isTitleEditedByUser: false,
-    docResident: false,
-    archivedAt: null,
-    settings: null,
-  } satisfies ChatProjection;
+describe("listedAgentMatch", () => {
+  const OTHER_HOST = "host-other";
 
-  it("serves a chat with no host of its own from the fallback host", () => {
-    const handle = openStoreForTest({
+  function emptyStore() {
+    return openStoreForTest({
       epicId: TASK,
       userId: null,
       factories: {
@@ -443,15 +458,122 @@ describe("listedAgentRecord", () => {
       },
       writeCommand: null,
     });
+  }
+
+  function listing(rows: ReadonlyArray<ChatRecordRefRow>) {
+    const handle = emptyStore();
+    handle.store.getState().applyChatRecordRefs(rows, null, true);
+    return handle;
+  }
+
+  const row = (ownerUserId: string) =>
+    listedRefRow({
+      chatId: "chat-1",
+      ownerUserId,
+      publicId: "agt-public-1",
+      title: "Fix the build",
+    });
+  const served = agent({ ownerHostId: HOST_ID });
+
+  it("is absent when nothing is listed under the chat id", () => {
+    expect(
+      listedAgentMatch(emptyStore().store.getState(), served, "fallback-host"),
+    ).toBe("absent");
+  });
+
+  it("is the same when the one row listed under the chat id is this agent's owner and host", () => {
+    expect(
+      listedAgentMatch(
+        listing([row("owner-1")]).store.getState(),
+        served,
+        "fallback-host",
+      ),
+    ).toBe("same");
+  });
+
+  it("collides when another owner's row is listed under the chat id, beside this agent's or instead of it", () => {
+    for (const rows of [[row("owner-1"), row("owner-2")], [row("owner-2")]]) {
+      expect(
+        listedAgentMatch(
+          listing(rows).store.getState(),
+          served,
+          "fallback-host",
+        ),
+      ).toBe("collides");
+    }
+  });
+
+  it("collides when the row under the chat id is served from another host", () => {
+    expect(
+      listedAgentMatch(
+        listing([
+          { ...row("owner-1"), originHostId: OTHER_HOST },
+        ]).store.getState(),
+        served,
+        "fallback-host",
+      ),
+    ).toBe("collides");
+  });
+
+  it("collides with a terminal agent under the chat id, though the chat row is this agent's", () => {
+    const handle = listing([row("owner-1")]);
     handle.store.setState({
-      chats: { allIds: ["chat-1"], byId: { "chat-1": NO_HOST_CHAT } },
+      tuiAgents: {
+        allIds: ["chat-1"],
+        byId: { "chat-1": listedTuiAgent("chat-1") },
+      },
     });
 
     expect(
-      listedAgentRecord(handle.store.getState(), "chat-1", "fallback-host"),
-    ).toEqual({ kind: "chat", userId: "owner-1", hostId: "fallback-host" });
+      listedAgentMatch(handle.store.getState(), served, "fallback-host"),
+    ).toBe("collides");
+  });
+
+  it("collides with an artifact under the chat id, though the chat row is this agent's", () => {
+    const handle = listing([row("owner-1")]);
+    handle.store.setState({
+      artifacts: {
+        allIds: ["chat-1"],
+        byId: { "chat-1": artifactProjection("chat-1") },
+      },
+    });
+
     expect(
-      listedAgentRecord(handle.store.getState(), "unlisted", "fallback-host"),
-    ).toEqual({ kind: "absent" });
+      listedAgentMatch(handle.store.getState(), served, "fallback-host"),
+    ).toBe("collides");
+  });
+
+  describe("a projection chat the list does not hold", () => {
+    const NO_HOST_CHAT = {
+      id: "chat-1",
+      title: "Fix the build",
+      parentId: null,
+      createdAt: 0,
+      updatedAt: 0,
+      userId: "owner-1",
+      ownedByViewer: true,
+      hostId: null,
+      isTitleEditedByUser: false,
+      docResident: false,
+      archivedAt: null,
+      settings: null,
+    } satisfies ChatProjection;
+
+    it("is served from the fallback host when it has none of its own", () => {
+      const handle = emptyStore();
+      handle.store.setState({
+        chats: { allIds: ["chat-1"], byId: { "chat-1": NO_HOST_CHAT } },
+      });
+      const state = handle.store.getState();
+
+      expect(
+        listedAgentMatch(
+          state,
+          agent({ ownerHostId: "fallback-host" }),
+          "fallback-host",
+        ),
+      ).toBe("same");
+      expect(listedAgentMatch(state, served, "fallback-host")).toBe("collides");
+    });
   });
 });

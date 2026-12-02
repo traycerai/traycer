@@ -1,3 +1,4 @@
+import { EMPTY_CHAT_RECORD_REFS } from "@/stores/epics/open-epic/chat-record-refs";
 import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
@@ -565,7 +566,7 @@ function createDirtyEpicHandle(
     chatRecords: EMPTY_CHATS_SLICE,
     chatRecordHeads: {},
     chatRecordStarters: {},
-    chatRecordPublicIds: {},
+    chatRecordRefs: EMPTY_CHAT_RECORD_REFS,
     evictedChatIds: new Set(),
     chatRecordListAuthoritative: true,
     chatRecordListFailed: false,
@@ -649,7 +650,7 @@ function createDirtyEpicHandle(
     applyChatRecords: () => undefined,
     applyChatRecordTouches: () => undefined,
     applyChatRecordEvictions: () => undefined,
-    applyChatRecordPublicIds: () => undefined,
+    applyChatRecordRefs: () => undefined,
     peekChatIngestSeq: () => 0,
     markChatRecordListAuthoritative: () => undefined,
     setChatRecordListFailed: (failed) => {

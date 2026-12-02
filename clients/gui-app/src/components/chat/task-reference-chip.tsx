@@ -1,3 +1,4 @@
+import { referenceIdAsWritten } from "@/components/chat/reference-id-as-written";
 import { ListTodo } from "lucide-react";
 import {
   useCallback,
@@ -69,30 +70,22 @@ const COMPLETE_ID =
  * never a task's chip, so a complete id in one is looked up as an agent's
  * only. Until the title is known the token is drawn as written, and markdown
  * that renders with no host or query client behind it (the layout editor's
- * sample transcript) keeps it. A token that named more than one of the open
- * task's agents (`askHost` false) is never looked up as an agent.
+ * sample transcript) keeps it.
  */
 export function TaskReferenceChip(props: {
   readonly referenceId: string;
   readonly display: "text" | "code";
-  readonly askHost: boolean;
 }): ReactNode {
-  const { referenceId, display, askHost } = props;
-  if (display === "code") {
-    return <CodeReference referenceId={referenceId} askHost={askHost} />;
-  }
-  return <TaskTitleSourcesGate referenceId={referenceId} askHost={askHost} />;
+  const { referenceId, display } = props;
+  if (display === "code") return <CodeReference referenceId={referenceId} />;
+  return <TaskTitleSourcesGate referenceId={referenceId} />;
 }
 
-function CodeReference(props: {
-  readonly referenceId: string;
-  readonly askHost: boolean;
-}): ReactNode {
+function CodeReference(props: { readonly referenceId: string }): ReactNode {
   const queryClient = useContext(QueryClientContext);
   const hostClient = useOptionalHostClient();
   const asWritten = referenceIdAsWritten(props.referenceId, "code");
   if (
-    !props.askHost ||
     queryClient === undefined ||
     hostClient === null ||
     !COMPLETE_ID.test(props.referenceId)
@@ -110,7 +103,6 @@ function CodeReference(props: {
 
 function TaskTitleSourcesGate(props: {
   readonly referenceId: string;
-  readonly askHost: boolean;
 }): ReactNode {
   const queryClient = useContext(QueryClientContext);
   const hostClient = useOptionalHostClient();
@@ -125,15 +117,11 @@ function TaskTitleSourcesGate(props: {
         referenceId={props.referenceId}
         hostClient={hostClient}
         notATask={
-          props.askHost ? (
-            <LocatedAgentReferenceChip
-              publicId={props.referenceId}
-              hostClient={hostClient}
-              fallback={asWritten}
-            />
-          ) : (
-            asWritten
-          )
+          <LocatedAgentReferenceChip
+            publicId={props.referenceId}
+            hostClient={hostClient}
+            fallback={asWritten}
+          />
         }
       />
     );
@@ -493,12 +481,4 @@ function cachedLookupTitle(
 function nonEmptyTitle(title: string | null): string | null {
   const trimmed = title?.trim() ?? "";
   return trimmed.length > 0 ? trimmed : null;
-}
-
-function referenceIdAsWritten(
-  referenceId: string,
-  display: "text" | "code",
-): ReactNode {
-  if (display === "code") return <code>{referenceId}</code>;
-  return <>{referenceId}</>;
 }

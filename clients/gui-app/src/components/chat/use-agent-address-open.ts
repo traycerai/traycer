@@ -1,5 +1,10 @@
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useRef, type MouseEvent } from "react";
+import {
+  useCallback,
+  useRef,
+  useSyncExternalStore,
+  type MouseEvent,
+} from "react";
 import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -32,7 +37,7 @@ import {
   AGENT_NOT_IDENTIFIED_NOTICE,
   decideAgentChipClick,
   decideOfflineAgentChipClick,
-  listedAgentRecord,
+  listedAgentMatch,
   type AgentChipSource,
   type AgentOpenVerdict,
   type OpenTaskView,
@@ -48,9 +53,11 @@ const METHOD = "agent.resolveReference";
  * Every click checks with this computer's host first, an open tile included,
  * asking with the text as written and the open task. Whether the host can be
  * asked is decided before the click: a host that is not connected, or does
- * not have the method, takes {@link decideOfflineAgentChipClick}. A re-check
- * that cannot answer is not tried again. `shown` is the agent as the chip
- * stands at the click: the host's draw-time answer, or the list's row read then.
+ * not have the method, takes {@link decideOfflineAgentChipClick}; a host whose
+ * method support is not known yet opens nothing. A re-check that cannot answer
+ * is not tried again. `shown` is the agent the chip stands for: the host's
+ * draw-time answer, or the address and public id of the list row it was drawn
+ * from.
  */
 export function useAgentAddressOpen(args: {
   readonly source: AgentChipSource;
@@ -69,8 +76,30 @@ export function useAgentAddressOpen(args: {
   const navigate = useNavigate();
   const tracyOrigin = useTracyTranscriptOrigin();
   const readiness = useReactiveHostReadiness(hostClient);
-  const supported = useHostMethodSupport(readiness.hostId, METHOD) === true;
-  const online = hostClient !== null && readiness.isReady && supported;
+  // Decided before the click, from what is known then. Unknown support (the
+  // handshake has not answered) is not absent: it opens nothing rather than
+  // taking the unpinned exception. The open task's own host link stands for
+  // the connection when it is this same host.
+  const support = useHostMethodSupport(readiness.hostId, METHOD);
+  const watchedLink =
+    handle !== null &&
+    canvasHostId !== null &&
+    canvasHostId === readiness.hostId
+      ? handle
+      : null;
+  const linkDown = useSyncExternalStore(
+    useCallback(
+      (onChange: () => void) =>
+        watchedLink?.store.subscribe(onChange) ?? (() => undefined),
+      [watchedLink],
+    ),
+    () =>
+      watchedLink !== null &&
+      watchedLink.store.getState().hostTransportStatus !== "open",
+  );
+  const reachable = readiness.canExecute && !linkDown;
+  const askClient = reachable && support === true ? hostClient : null;
+  const offline = !reachable || support === false;
   // One click at a time: a second press while the first is asking again
   // would open the tile twice.
   const asking = useRef(false);
@@ -147,12 +176,32 @@ export function useAgentAddressOpen(args: {
             return;
         }
       };
-      if (!online) {
-        act(decideOfflineAgentChipClick({ shown, source, legacyWinner }));
+      if (askClient === null) {
+        if (!offline) {
+          toast.error(AGENT_NOT_CHECKED_NOTICE);
+          return;
+        }
+        act(
+          decideOfflineAgentChipClick({
+            shown,
+            source,
+            legacyWinner,
+            listed:
+              handle === null || canvasHostId === null
+                ? "absent"
+                : listedAgentMatch(
+                    handle.store.getState(),
+                    shown,
+                    canvasHostId,
+                  ),
+          }),
+        );
         return;
       }
       asking.current = true;
-      void reaskAgentReference(hostClient, askedTaskId, askedText)
+      // Once started, a re-check that cannot answer opens nothing: there is
+      // no second, unpinned attempt.
+      void reaskAgentReference(askClient, askedTaskId, askedText)
         .then((reask) => {
           if (reask.kind === "fault") {
             toastFromHostError(reask.error, AGENT_NOT_CHECKED_NOTICE);
@@ -171,10 +220,10 @@ export function useAgentAddressOpen(args: {
               ? null
               : {
                   epicId: handle.epicId,
-                  listedFor: (chatId) =>
-                    listedAgentRecord(
+                  matchFor: (agent) =>
+                    listedAgentMatch(
                       handle.store.getState(),
-                      chatId,
+                      agent,
                       canvasHostId,
                     ),
                   hasOpenChatTile: (chatId, hostId) =>
@@ -207,9 +256,9 @@ export function useAgentAddressOpen(args: {
       legacyWinner,
       askedTaskId,
       askedText,
-      hostClient,
       label,
-      online,
+      askClient,
+      offline,
       handle,
       canvasHostId,
       openTile,

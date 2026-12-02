@@ -1,78 +1,174 @@
 import { useMemo } from "react";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { useEpicArtifactRecords } from "@/lib/epic-selectors";
+import {
+  useEpicArtifactRecords,
+  type EpicTreeRecord,
+} from "@/lib/epic-selectors";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import type { ChatRecordRef } from "@/stores/epics/open-epic/chat-record-refs";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import type {
-  AgentTreeRecord,
-  ListedChatRow,
-} from "./agent-reference-resolution";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type { ListedChatRow } from "./agent-reference-resolution";
 
 /**
- * A listed chat as it stands when its chip is clicked, read from the store
- * then rather than kept from the render: gone from the list, without an owner
- * on record (a legacy or pending chat, which has no address to check and
- * opens as it did before), or the agent at its address with the list's public
- * id. A pending chat whose record lands before the click is checked like any
- * other.
+ * The open task's chats as the agent-reference chip matches them, one row per
+ * owner and chat: every row the record list serves (`chatRecordRefs`), then
+ * each chat of the task's own projection the list does not hold under its
+ * owner (a document chat, a pending one, or every chat of a host without the
+ * list). A projection chat with no owner joins only when the list holds no
+ * row under its id.
+ */
+export function listedChatRows(
+  refs: Readonly<Record<string, ChatRecordRef>>,
+  chatsById: Readonly<Record<string, ChatProjection>>,
+  treeRecords: ReadonlyArray<EpicTreeRecord>,
+): ReadonlyArray<ListedChatRow> {
+  const listedChatIds = new Set<string>();
+  const rows: ListedChatRow[] = [];
+  for (const ref of Object.values(refs)) {
+    listedChatIds.add(ref.chatId);
+    rows.push({
+      record: {
+        id: ref.chatId,
+        parentId: null,
+        name: ref.title,
+        type: "chat",
+        status: null,
+        hostId: ref.hostId,
+      },
+      ownerUserId: ref.ownerUserId,
+      publicId: ref.publicId,
+    });
+  }
+  for (const record of treeRecords) {
+    if (record.type !== "chat" || !Object.hasOwn(chatsById, record.id)) {
+      continue;
+    }
+    const ownerUserId = chatsById[record.id].userId;
+    const held =
+      ownerUserId === null
+        ? listedChatIds.has(record.id)
+        : Object.hasOwn(refs, chatRecordKey(ownerUserId, record.id));
+    if (held) continue;
+    rows.push({
+      record: { ...record, type: "chat" },
+      ownerUserId,
+      publicId: undefined,
+    });
+  }
+  return rows;
+}
+
+export function useListedChatRows(): ReadonlyArray<ListedChatRow> {
+  const treeRecords = useEpicArtifactRecords();
+  const chatsById = useEpicStore((state) => state.chats.byId);
+  const refs = useEpicStore((state) => state.chatRecordRefs.byKey);
+  return useMemo(
+    () => listedChatRows(refs, chatsById, treeRecords),
+    [refs, chatsById, treeRecords],
+  );
+}
+
+/**
+ * What a click on a listed chat's chip stands on, read from the store at the
+ * click against the row the chip was drawn from.
+ *
+ * - A chip drawn from an owned row keeps that row's address and public id:
+ *   the click checks with the host against them, and the row must still be
+ *   listed under that owner and host. A row that lost its owner since never
+ *   opens directly.
+ * - A chip drawn from a row with no owner opens directly while the chat still
+ *   has none and its storage id still matches the text as written. A pending
+ *   chat whose owner landed since is checked like any owned row, by the one
+ *   row it now has.
  */
 export type ListedChatAtClick =
   | { readonly kind: "gone" }
   | { readonly kind: "ownerless" }
   | { readonly kind: "owned"; readonly shown: ReferencedAgent };
 
-export function listedChatAtClick(
-  state: OpenEpicState,
-  epicId: string,
-  record: AgentTreeRecord,
-): ListedChatAtClick {
-  if (!Object.hasOwn(state.chats.byId, record.id)) return { kind: "gone" };
-  const chat = state.chats.byId[record.id];
-  if (chat.userId === null) return { kind: "ownerless" };
-  const key = chatRecordKey(chat.userId, record.id);
-  return {
-    kind: "owned",
-    shown: {
-      identity: { taskId: epicId, chatId: record.id, ownerUserId: chat.userId },
-      ownerHostId: chat.hostId ?? record.hostId,
-      publicId: Object.hasOwn(state.chatRecordPublicIds, key)
-        ? state.chatRecordPublicIds[key]
-        : null,
-      title: record.name,
-    },
-  };
+export function listedChatAtClick(input: {
+  readonly state: OpenEpicState;
+  readonly epicId: string;
+  readonly drawn: ListedChatRow;
+  readonly askedText: string;
+}): ListedChatAtClick {
+  const { state, epicId, drawn, askedText } = input;
+  const chatId = drawn.record.id;
+  const owners = listedOwnersOf(state, chatId);
+  if (drawn.ownerUserId !== null) {
+    const still = owners.some(
+      (row) =>
+        row.ownerUserId === drawn.ownerUserId &&
+        (row.hostId === null || row.hostId === drawn.record.hostId),
+    );
+    if (!still) return { kind: "gone" };
+    return {
+      kind: "owned",
+      shown: {
+        identity: { taskId: epicId, chatId, ownerUserId: drawn.ownerUserId },
+        ownerHostId: drawn.record.hostId,
+        publicId: drawn.publicId ?? null,
+        title: drawn.record.name,
+      },
+    };
+  }
+  const owned = owners.filter(
+    (row): row is ListedOwner & { readonly ownerUserId: string } =>
+      row.ownerUserId !== null,
+  );
+  if (owned.length === 1) {
+    const [row] = owned;
+    return {
+      kind: "owned",
+      shown: {
+        identity: { taskId: epicId, chatId, ownerUserId: row.ownerUserId },
+        ownerHostId: row.hostId ?? drawn.record.hostId,
+        publicId: row.publicId ?? null,
+        title: drawn.record.name,
+      },
+    };
+  }
+  if (owned.length > 1 || owners.length === 0) return { kind: "gone" };
+  return chatId.startsWith(askedText)
+    ? { kind: "ownerless" }
+    : { kind: "gone" };
 }
 
-/**
- * The open epic's chats as the agent-reference chip reads them: each with its
- * owner and the public id the record list carries for it (absent when the
- * host's list predates the field).
- */
-export function useListedChatRows(): ReadonlyArray<ListedChatRow> {
-  const records = useEpicArtifactRecords();
-  const chatsById = useEpicStore((state) => state.chats.byId);
-  const publicIds = useEpicStore((state) => state.chatRecordPublicIds);
-  return useMemo(
-    () =>
-      records.flatMap((record): ListedChatRow[] => {
-        if (record.type !== "chat" || !Object.hasOwn(chatsById, record.id)) {
-          return [];
-        }
-        const ownerUserId = chatsById[record.id].userId;
-        const key =
-          ownerUserId === null ? null : chatRecordKey(ownerUserId, record.id);
-        return [
-          {
-            record: { ...record, type: "chat" },
-            ownerUserId,
-            publicId:
-              key !== null && Object.hasOwn(publicIds, key)
-                ? publicIds[key]
-                : undefined,
-          },
-        ];
-      }),
-    [records, chatsById, publicIds],
-  );
+export interface ListedOwner {
+  readonly ownerUserId: string | null;
+  /** `null` for a projection chat with no host of its own. */
+  readonly hostId: string | null;
+  readonly publicId: string | null | undefined;
+}
+
+/** Every row listed under a chat id now: the record list's, then the projection's when the list does not hold it. */
+export function listedOwnersOf(
+  state: OpenEpicState,
+  chatId: string,
+): ReadonlyArray<ListedOwner> {
+  const rows: ListedOwner[] = [];
+  for (const ref of Object.values(state.chatRecordRefs.byKey)) {
+    if (ref.chatId !== chatId) continue;
+    rows.push({
+      ownerUserId: ref.ownerUserId,
+      hostId: ref.hostId,
+      publicId: ref.publicId,
+    });
+  }
+  if (!Object.hasOwn(state.chats.byId, chatId)) return rows;
+  const chat = state.chats.byId[chatId];
+  const held =
+    chat.userId === null
+      ? rows.length > 0
+      : rows.some((row) => row.ownerUserId === chat.userId);
+  if (!held) {
+    rows.push({
+      ownerUserId: chat.userId,
+      hostId: chat.hostId,
+      publicId: undefined,
+    });
+  }
+  return rows;
 }

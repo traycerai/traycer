@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { useStore } from "zustand";
-import { useShallow } from "zustand/react/shallow";
 import {
   isTransientHostRpcFailure,
   type HostRpcError,
@@ -11,8 +10,7 @@ import {
   AGENT_NOT_CHECKED_NOTICE,
   AGENT_NOT_IDENTIFIED_NOTICE,
   decideAgentOpen,
-  listedAgentRecord,
-  type ListedAgentRecord,
+  listedAgentMatch,
 } from "@/components/chat/located-agent-open";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import {
@@ -82,7 +80,6 @@ const NONE: AgentFocusRequest = { kind: "none" };
 const ASKING: PendingFocusRequest = { kind: "pending", asking: true };
 const NOT_ASKING: PendingFocusRequest = { kind: "pending", asking: false };
 const REFUSED: AgentFocusRequest = { kind: "refused" };
-const NO_RECORD: ListedAgentRecord = { kind: "absent" };
 
 /**
  * Each mounted request's standing, published by the component that asks
@@ -264,13 +261,10 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   const result = answer.data?.result;
   const agent = result?.match === "agent" ? result.agent : null;
   const answeredChatId = agent?.identity.chatId ?? null;
-  const listed = useStore(
-    handle.store,
-    useShallow((state) =>
-      answeredChatId === null || sessionHostId === null
-        ? NO_RECORD
-        : listedAgentRecord(state, answeredChatId, sessionHostId),
-    ),
+  const listed = useStore(handle.store, (state) =>
+    agent === null || sessionHostId === null
+      ? "absent"
+      : listedAgentMatch(state, agent, sessionHostId),
   );
   const answeredHostId = agent?.ownerHostId ?? null;
   const answeredTileOpen = useEpicCanvasStore((state) =>
@@ -299,7 +293,15 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       return { kind: "fault", error };
     }
     if (result === undefined) return askable ? ASKING : NOT_ASKING;
-    if (agent === null || agent.identity.taskId !== epicId) {
+    // The request names the public id the click proved. An answer for any
+    // other agent - one this task's list knows the text as a storage id of, or
+    // one whose public id changed - opens nothing, focuses nothing and files
+    // no expectation.
+    if (
+      agent === null ||
+      agent.identity.taskId !== epicId ||
+      agent.publicId !== publicId
+    ) {
       return { kind: "refused", notice: AGENT_NOT_IDENTIFIED_NOTICE };
     }
     const target = {
@@ -313,7 +315,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       legacyWinner: false,
       openTask: {
         epicId,
-        listedFor: () => listed,
+        matchFor: () => listed,
         hasOpenChatTile: () => answeredTileOpen,
       },
       servingChatSubscribeVersion: servingVersion,
@@ -337,6 +339,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     agent,
     askable,
     epicId,
+    publicId,
     listed,
     answeredTileOpen,
     servingVersion,

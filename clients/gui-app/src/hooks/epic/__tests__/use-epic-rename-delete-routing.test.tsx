@@ -31,7 +31,7 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import type { ChatRecordSummaryV14 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type {
@@ -137,9 +137,9 @@ interface TuiAgentFixtureRow {
 interface RoutingFixture {
   readonly queryClient: QueryClient;
   readonly handle: OpenedStoreForTest;
-  readonly localRecords: ChatRecordSummaryV14[];
-  readonly remoteRecords: ChatRecordSummaryV14[];
-  readonly viewerForeign: ChatRecordSummaryV14[];
+  readonly localRecords: ChatRecordSummaryV17[];
+  readonly remoteRecords: ChatRecordSummaryV17[];
+  readonly viewerForeign: ChatRecordSummaryV17[];
   readonly localTuiAgents: TuiAgentFixtureRow[];
   readonly remoteTuiAgents: TuiAgentFixtureRow[];
   readonly renameChatCalls: MutationCall[];
@@ -164,8 +164,8 @@ interface RoutingFixture {
 }
 
 function record(
-  overrides: Partial<ChatRecordSummaryV14>,
-): ChatRecordSummaryV14 {
+  overrides: Partial<ChatRecordSummaryV17>,
+): ChatRecordSummaryV17 {
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
@@ -183,6 +183,7 @@ function record(
     origin: "own",
     docResident: false,
     evicted: false,
+    publicId: null,
     ...overrides,
   };
 }
@@ -261,9 +262,9 @@ function createRoutingFixture(): RoutingFixture {
       mutations: { retry: false },
     },
   });
-  const localRecords: ChatRecordSummaryV14[] = [];
-  const remoteRecords: ChatRecordSummaryV14[] = [];
-  const viewerForeign: ChatRecordSummaryV14[] = [];
+  const localRecords: ChatRecordSummaryV17[] = [];
+  const remoteRecords: ChatRecordSummaryV17[] = [];
+  const viewerForeign: ChatRecordSummaryV17[] = [];
   const localTuiAgents: TuiAgentFixtureRow[] = [];
   const remoteTuiAgents: TuiAgentFixtureRow[] = [];
   const renameChatCalls: MutationCall[] = [];

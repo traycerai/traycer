@@ -670,13 +670,16 @@ export type ListChatRecordsResponseV16 = z.infer<
  * change to it moves the viewer's list stamp for that task, so an `unchanged`
  * answer never hides one.
  *
- * Null: a host on this minor that knows no public id for the row. Absent: a
- * host before it. The upgrade path leaves it absent rather than stating null
- * for a peer that never said so.
+ * Required at this minor: null when the host knows no public id for the row.
+ * A host before it sends no key; the list's upgrade path fills null for it, so
+ * a client that must tell "an older host" from "no known public id" reads the
+ * negotiated minor ({@link CHAT_RECORD_PUBLIC_ID_LIST_MINOR}), not the value.
+ * A stream frame below the minor parses at its own minor and keeps no key.
  */
-const chatRecordPublicIdSchema = lazySchema(() =>
-  z.string().min(1).nullable().optional(),
-);
+const chatRecordPublicIdSchema = lazySchema(() => z.string().min(1).nullable());
+
+/** The first `epic.listChatRecords` minor whose rows state `publicId`. */
+export const CHAT_RECORD_PUBLIC_ID_LIST_MINOR = 7;
 
 /** The `@1.7` row: the `@1.5` row plus `publicId`. */
 export const chatRecordSummaryV17Schema = lazySchema(() =>

@@ -25,7 +25,7 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import type { ChatRecordSummaryV14 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type {
@@ -186,11 +186,11 @@ interface RoutingFixture {
   readonly queryClient: QueryClient;
   readonly handle: OpenedStoreForTest;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
-  readonly localRecords: ChatRecordSummaryV14[];
-  readonly remoteRecords: ChatRecordSummaryV14[];
+  readonly localRecords: ChatRecordSummaryV17[];
+  readonly remoteRecords: ChatRecordSummaryV17[];
   /** The records OTHER holds; it enacts a write on these and only these. */
-  readonly otherRecords: ChatRecordSummaryV14[];
-  readonly viewerForeign: ChatRecordSummaryV14[];
+  readonly otherRecords: ChatRecordSummaryV17[];
+  readonly viewerForeign: ChatRecordSummaryV17[];
   readonly archiveCalls: MutationCall[];
   readonly deleteCalls: MutationCall[];
   readonly listCallsByHost: Record<string, number>;
@@ -205,8 +205,8 @@ interface RoutingFixture {
 }
 
 function record(
-  overrides: Partial<ChatRecordSummaryV14>,
-): ChatRecordSummaryV14 {
+  overrides: Partial<ChatRecordSummaryV17>,
+): ChatRecordSummaryV17 {
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
@@ -224,6 +224,7 @@ function record(
     origin: "own",
     docResident: false,
     evicted: false,
+    publicId: null,
     ...overrides,
   };
 }
@@ -304,7 +305,7 @@ function withHostId(
   };
 }
 
-function staleViewerReplica(): ChatRecordSummaryV14 {
+function staleViewerReplica(): ChatRecordSummaryV17 {
   return record({
     chatId: REMOTE_CHAT_ID,
     originHostId: REMOTE.hostId,
@@ -315,7 +316,7 @@ function staleViewerReplica(): ChatRecordSummaryV14 {
 
 function deliverStaleList(
   handle: OpenedStoreForTest,
-  rows: readonly ChatRecordSummaryV14[],
+  rows: readonly ChatRecordSummaryV17[],
 ): void {
   const issuedAtSeq = handle.store.getState().peekChatIngestSeq();
   handle.store.getState().applyChatRecords(rows, issuedAtSeq);
@@ -368,7 +369,7 @@ function lastCallHost(messenger: MockHostMessenger<HostRpcRegistry>): string {
 }
 
 function bumpArchived(
-  rows: ChatRecordSummaryV14[],
+  rows: ChatRecordSummaryV17[],
   chatId: string,
   archived: boolean,
 ): void {
@@ -389,10 +390,10 @@ function createRoutingFixture(): RoutingFixture {
       mutations: { retry: false },
     },
   });
-  const localRecords: ChatRecordSummaryV14[] = [];
-  const remoteRecords: ChatRecordSummaryV14[] = [];
-  const otherRecords: ChatRecordSummaryV14[] = [];
-  const viewerForeign: ChatRecordSummaryV14[] = [];
+  const localRecords: ChatRecordSummaryV17[] = [];
+  const remoteRecords: ChatRecordSummaryV17[] = [];
+  const otherRecords: ChatRecordSummaryV17[] = [];
+  const viewerForeign: ChatRecordSummaryV17[] = [];
   const archiveCalls: MutationCall[] = [];
   const deleteCalls: MutationCall[] = [];
   const listCallsByHost: Record<string, number> = {};

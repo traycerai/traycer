@@ -803,7 +803,7 @@ describe("epic.listChatRecords@1.7 publicId", () => {
     publicationRedirectRevision: null,
   });
 
-  it("E1: a row carries publicId as a string or null, may omit it, and refuses an empty one", () => {
+  it("E1: a row states publicId as a string or null, refuses a row without the key, and refuses an empty one", () => {
     for (const publicId of ["agt-public-1", null]) {
       const snapshot = snapshotWith([{ ...V16_ROW, publicId }]);
       expect(listChatRecordsResponseV17Schema.parse(snapshot)).toEqual(
@@ -813,7 +813,7 @@ describe("epic.listChatRecords@1.7 publicId", () => {
     expect(
       listChatRecordsResponseV17Schema.safeParse(snapshotWith([V16_ROW]))
         .success,
-    ).toBe(true);
+    ).toBe(false);
     expect(
       listChatRecordsResponseV17Schema.safeParse(
         snapshotWith([{ ...V16_ROW, publicId: "" }]),
@@ -831,7 +831,7 @@ describe("epic.listChatRecords@1.7 publicId", () => {
     expect(Object.hasOwn(parsed.chats[0] ?? {}, "publicId")).toBe(false);
   });
 
-  it("E3: the upgrade from @1.6 leaves both arms as they were, rows without a publicId key", () => {
+  it("E3: the upgrade from @1.6 states null on every row of a snapshot and leaves the unchanged arm as it was", () => {
     const snapshot = {
       kind: "snapshot" as const,
       listStamp: STAMP,
@@ -840,10 +840,13 @@ describe("epic.listChatRecords@1.7 publicId", () => {
     };
     const upgraded =
       epicListChatRecordsUpgradeV16ToV17.upgradeResponse(snapshot);
-    expect(upgraded).toEqual(snapshot);
+    expect(upgraded).toEqual({
+      ...snapshot,
+      chats: [{ ...V16_ROW, publicId: null }],
+    });
     const reparsed = listChatRecordsResponseV17Schema.parse(upgraded);
     if (reparsed.kind !== "snapshot") throw new Error("expected a snapshot");
-    expect(Object.hasOwn(reparsed.chats[0] ?? {}, "publicId")).toBe(false);
+    expect(reparsed.chats[0]?.publicId).toBeNull();
 
     const unchanged = {
       kind: "unchanged" as const,
@@ -893,7 +896,7 @@ describe("host.chatRecords.subscribe@1.6 publicId", () => {
     record: { ...CHAT_STREAM_ROW, publicId: "agt-public-1" },
   };
 
-  it("E5: the @1.6 upsert carries publicId as a string or null and refuses an empty one", () => {
+  it("E5: the @1.6 upsert states publicId as a string or null, refuses a record without the key, and refuses an empty one", () => {
     for (const publicId of ["agt-public-1", null]) {
       const frame = hostChatRecordsSubscribeServerFrameSchemaV16.parse({
         ...upsert,
@@ -906,6 +909,13 @@ describe("host.chatRecords.subscribe@1.6 publicId", () => {
       hostChatRecordsSubscribeServerFrameSchemaV16.safeParse({
         ...upsert,
         record: { ...upsert.record, publicId: "" },
+      }).success,
+    ).toBe(false);
+    const { publicId: _stated, ...unstated } = upsert.record;
+    expect(
+      hostChatRecordsSubscribeServerFrameSchemaV16.safeParse({
+        ...upsert,
+        record: unstated,
       }).success,
     ).toBe(false);
   });

@@ -63,11 +63,13 @@ import {
   applyChatRecordStarterRows,
 } from "./chat-record-starters";
 import {
-  EMPTY_CHAT_RECORD_PUBLIC_IDS,
-  applyChatRecordPublicIdUpsert,
-  chatRecordPublicIdsFromSnapshot,
-  type ChatRecordPublicIdRow,
-} from "./chat-record-public-ids";
+  applyChatRecordRefRemoval,
+  applyChatRecordRefUpsert,
+  chatRecordRefsFromSnapshot,
+  EMPTY_CHAT_RECORD_REFS,
+  type ChatRecordRefRow,
+  type ChatRecordRefs,
+} from "./chat-record-refs";
 import {
   EMPTY_EVICTED_CHAT_IDS,
   evictedChatIdsOfSnapshot,
@@ -402,11 +404,11 @@ export interface OpenEpicState {
   /** Main-thread, like {@link OpenEpicState.chatRecordHeads}. */
   readonly chatRecordStarters: Readonly<Record<string, string>>;
   /**
-   * The public id the record list carries for each chat, keyed like
-   * {@link OpenEpicState.chatRecordHeads}: `null` when the host knows none, no
-   * entry when its list predates the field. Every snapshot restates it.
+   * Every chat row the record list serves, one per owner and chat, with its
+   * public id: what an agent reference matches and collides with. Main-thread,
+   * like {@link OpenEpicState.chatRecordHeads}; see `./chat-record-refs`.
    */
-  readonly chatRecordPublicIds: Readonly<Record<string, string | null>>;
+  readonly chatRecordRefs: ChatRecordRefs;
   /**
    * The chats whose records the serving host has dropped (cold eviction), by
    * `chatId`, as its last `epic.listChatRecords@1.4` snapshot listed them.
@@ -791,11 +793,15 @@ export interface OpenEpicState {
    */
   applyChatRecordEvictions: (rows: readonly ChatRecordEvictionRow[]) => void;
   /**
-   * Restates {@link OpenEpicState.chatRecordPublicIds} from the rows of an
+   * Restates {@link OpenEpicState.chatRecordRefs} from the rows of an
    * `epic.listChatRecords` SNAPSHOT, replacing every held value. Never called
    * for the `unchanged` arm, which keeps them as they stand.
    */
-  applyChatRecordPublicIds: (rows: readonly ChatRecordPublicIdRow[]) => void;
+  applyChatRecordRefs: (
+    rows: readonly ChatRecordRefRow[],
+    issuedAtSeq: number | null,
+    publicIdStated: boolean,
+  ) => void;
   /**
    * The chat-record ingest counter as it stands now - the value a list
    * request captures at dispatch and passes back to
@@ -2214,7 +2220,7 @@ export function createOpenEpicStore(
           // until a list answer or a delta carries one.
           chatRecordHeads: EMPTY_CHAT_RECORD_HEADS,
           chatRecordStarters: EMPTY_CHAT_RECORD_STARTERS,
-          chatRecordPublicIds: EMPTY_CHAT_RECORD_PUBLIC_IDS,
+          chatRecordRefs: EMPTY_CHAT_RECORD_REFS,
           // List-only, like the head: restated by each snapshot.
           evictedChatIds: EMPTY_EVICTED_CHAT_IDS,
           chatRecordListFailed: false,
@@ -2366,10 +2372,15 @@ export function createOpenEpicStore(
             const next = evictedChatIdsOfSnapshot(held, rows);
             if (next !== held) set({ evictedChatIds: next });
           },
-          applyChatRecordPublicIds: (rows) => {
-            const held = get().chatRecordPublicIds;
-            const next = chatRecordPublicIdsFromSnapshot(held, rows);
-            if (next !== held) set({ chatRecordPublicIds: next });
+          applyChatRecordRefs: (rows, issuedAtSeq, publicIdStated) => {
+            const held = get().chatRecordRefs;
+            const next = chatRecordRefsFromSnapshot(
+              held,
+              rows,
+              issuedAtSeq,
+              publicIdStated,
+            );
+            if (next !== held) set({ chatRecordRefs: next });
           },
           applyChatRecordTouches: (patches) => {
             // No head plane to fold in, unlike the rows path above: a recency
@@ -2462,13 +2473,22 @@ export function createOpenEpicStore(
                 : dropChatRecordEntriesForChat(heldStarters, delta.chatId);
             if (starters !== heldStarters)
               set({ chatRecordStarters: starters });
-            const heldPublicIds = get().chatRecordPublicIds;
-            const publicIds =
-              delta.kind === "upsert"
-                ? applyChatRecordPublicIdUpsert(heldPublicIds, delta.record)
-                : dropChatRecordEntriesForChat(heldPublicIds, delta.chatId);
-            if (publicIds !== heldPublicIds)
-              set({ chatRecordPublicIds: publicIds });
+            // Ordered by the stream, not by revision: an upsert restates its
+            // own row, its public id stated when the frame's minor carries the
+            // key, and a removal drops every owner's row under the chat id.
+            set({
+              chatRecordRefs:
+                delta.kind === "upsert"
+                  ? applyChatRecordRefUpsert(
+                      get().chatRecordRefs,
+                      delta.record,
+                      Object.hasOwn(delta.record, "publicId"),
+                    )
+                  : applyChatRecordRefRemoval(
+                      get().chatRecordRefs,
+                      delta.chatId,
+                    ),
+            });
             runtime.command({
               kind: "apply-chat-record-delta",
               payload: { delta },

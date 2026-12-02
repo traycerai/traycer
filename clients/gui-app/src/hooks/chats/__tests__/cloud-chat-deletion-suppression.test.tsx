@@ -30,7 +30,7 @@ import { createElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import * as Y from "yjs";
-import type { ChatRecordSummaryV14 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { DeleteChatResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -116,8 +116,8 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 
 function record(
-  overrides: Partial<ChatRecordSummaryV14>,
-): ChatRecordSummaryV14 {
+  overrides: Partial<ChatRecordSummaryV17>,
+): ChatRecordSummaryV17 {
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
@@ -135,6 +135,7 @@ function record(
     origin: "own",
     docResident: false,
     evicted: false,
+    publicId: null,
     ...overrides,
   };
 }
@@ -250,7 +251,7 @@ interface Fixture {
   readonly targetRedirects: {
     value: Array<{ chatId: string; publicationChatId: string }>;
   };
-  readonly records: ChatRecordSummaryV14[];
+  readonly records: ChatRecordSummaryV17[];
   readonly cloudRows: CloudChatSummary[];
   readonly deleteGate: DeleteGate;
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
@@ -291,7 +292,7 @@ function defaultCloudRows(): CloudChatSummary[] {
 function createFixture(
   overrides: { readonly cloudRows?: readonly CloudChatSummary[] } | undefined,
 ): Fixture {
-  const records: ChatRecordSummaryV14[] = [
+  const records: ChatRecordSummaryV17[] = [
     record({ chatId: "chat-1", title: "Mine" }),
   ];
   const cloudRows: CloudChatSummary[] = [

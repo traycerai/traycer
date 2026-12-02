@@ -8,6 +8,7 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { listedOwnersOf } from "./use-listed-chat-rows";
 
 /** The notice for a click whose agent changed since the chip was drawn, or collides. */
 export const AGENT_NOT_IDENTIFIED_NOTICE = "This agent could not be identified";
@@ -39,44 +40,43 @@ export function sameAgentAddress(
 }
 
 /**
- * What the open task's own records hold under a chat id: nothing, a record of
- * another kind (a terminal agent or an artifact), or a chat with its owner and
- * the host it is served from. Flat, so a store selector can return it.
+ * How the open task's list relates to an agent at an address: nothing listed
+ * under its chat id, the one row listed there is this very agent, or a record
+ * collides with it - a terminal agent or an artifact under the id, or a chat
+ * row under the id with another owner or host, beside it or instead of it.
+ * Every owner's row counts (`listedOwnersOf`), since tiles and sessions are
+ * keyed by the bare chat id. A string, so a store selector can return it.
  */
-export type ListedAgentRecord =
-  | { readonly kind: "absent" }
-  | { readonly kind: "other-kind" }
-  | {
-      readonly kind: "chat";
-      readonly userId: string | null;
-      readonly hostId: string;
-    };
+export type ListedAgentMatch = "absent" | "same" | "collides";
 
-/** `fallbackHostId` is the host a chat without its own `hostId` is served from. */
-export function listedAgentRecord(
+/** `fallbackHostId` is the host a projection chat without its own `hostId` is served from. */
+export function listedAgentMatch(
   state: OpenEpicState,
-  chatId: string,
+  agent: ReferencedAgent,
   fallbackHostId: string,
-): ListedAgentRecord {
+): ListedAgentMatch {
+  const { chatId, ownerUserId } = agent.identity;
   if (
     Object.hasOwn(state.tuiAgents.byId, chatId) ||
     Object.hasOwn(state.artifacts.byId, chatId)
   ) {
-    return { kind: "other-kind" };
+    return "collides";
   }
-  if (!Object.hasOwn(state.chats.byId, chatId)) return { kind: "absent" };
-  const chat = state.chats.byId[chatId];
-  return {
-    kind: "chat",
-    userId: chat.userId,
-    hostId: chat.hostId ?? fallbackHostId,
-  };
+  const rows = listedOwnersOf(state, chatId);
+  if (rows.length === 0) return "absent";
+  return rows.every(
+    (row) =>
+      row.ownerUserId === ownerUserId &&
+      (row.hostId ?? fallbackHostId) === agent.ownerHostId,
+  )
+    ? "same"
+    : "collides";
 }
 
 /** The open task, as an open by address reads it. */
 export interface OpenTaskView {
   readonly epicId: string;
-  readonly listedFor: (chatId: string) => ListedAgentRecord;
+  readonly matchFor: (agent: ReferencedAgent) => ListedAgentMatch;
   /** Whether a chat tile at this chat id and bound host is open in the task. */
   readonly hasOpenChatTile: (chatId: string, hostId: string) => boolean;
 }
@@ -145,10 +145,7 @@ export function decideAgentOpen(input: {
       ? NOT_CHECKED
       : { kind: "open-elsewhere", agent, publicId: agent.publicId };
   }
-  const listed = listedAgentMatch(
-    openTask.listedFor(agent.identity.chatId),
-    agent,
-  );
+  const listed = openTask.matchFor(agent);
   if (listed === "collides") return NOT_IDENTIFIED;
   if (
     agent.publicId === null &&
@@ -216,38 +213,22 @@ export function decideAgentChipClick(input: {
 /**
  * What a click does when this computer's host was not connected, or did not
  * have the method, before it: the chip opens unpinned only when the list drew
- * it and the app's old lookup names this same chat, which is what the chip
- * opened before the host could be asked. Anything else is not checked.
+ * it, the app's old lookup names this same chat, and the open task's list
+ * holds that one row under the chat id with no collision (`listed`), which is
+ * what the chip opened before the host could be asked. Anything else is not
+ * checked.
  */
 export function decideOfflineAgentChipClick(input: {
   readonly shown: ReferencedAgent;
   readonly source: AgentChipSource;
   readonly legacyWinner: boolean;
+  readonly listed: ListedAgentMatch;
 }): AgentOpenVerdict {
-  return input.source === "list" && input.legacyWinner
+  return input.source === "list" &&
+    input.legacyWinner &&
+    input.listed === "same"
     ? { kind: "open-here", agent: input.shown, expected: null }
     : NOT_CHECKED;
-}
-
-/**
- * How the open task's record relates to the agent: none holds its chat id,
- * the viewer's list holds this very agent, or a record collides with it.
- */
-function listedAgentMatch(
-  listed: ListedAgentRecord,
-  agent: ReferencedAgent,
-): "absent" | "same" | "collides" {
-  switch (listed.kind) {
-    case "absent":
-      return "absent";
-    case "other-kind":
-      return "collides";
-    case "chat":
-      return listed.userId === agent.identity.ownerUserId &&
-        listed.hostId === agent.ownerHostId
-        ? "same"
-        : "collides";
-  }
 }
 
 function lineBelowExpectation(version: SchemaVersion | null): boolean {

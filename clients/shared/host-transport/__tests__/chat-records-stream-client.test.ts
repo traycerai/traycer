@@ -864,7 +864,8 @@ describe("ChatRecordsStreamClient", () => {
         expect(h.deltas).toHaveLength(1);
         const delta = h.deltas[0];
         if (delta.kind !== "upsert") throw new Error("expected upsert");
-        expect(delta.record.publicId).toBe(publicId);
+        // The key's presence is what says the frame stated it, a null included.
+        expect(delta.record).toHaveProperty("publicId", publicId);
         h.client.close();
       },
     );

@@ -42,7 +42,7 @@ import type {
   RecordListRecencyPatch,
   RecordListStamp,
 } from "@traycer/protocol/host/epic/record-list-revision";
-import type { ChatRecordSummaryV14 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { TuiAgentRecordSummaryV11 } from "@traycer/protocol/host/epic/tui-agent-records";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
@@ -65,6 +65,7 @@ import {
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { queryKeys } from "@/lib/query-keys";
 import { createAppQueryClient } from "@/lib/query-client";
 import {
@@ -98,6 +99,7 @@ import {
   invalidateChatPublicationTargets,
   useChatPublicationTargets,
 } from "@/hooks/chats/use-chat-publication-targets";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { publishRecordListDeltaStamp } from "@/lib/records/record-list-delta-stamps";
 
 const EPIC_ID = "epic-revision-gating";
@@ -139,9 +141,10 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 
 function chatRow(
-  overrides: Partial<ChatRecordSummaryV14>,
-): ChatRecordSummaryV14 {
+  overrides: Partial<ChatRecordSummaryV17>,
+): ChatRecordSummaryV17 {
   return {
+    publicId: null,
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
     originHostId: HOST_ID,
@@ -437,6 +440,17 @@ function createFixture(queuedBridge: boolean): Fixture {
   };
 }
 
+/**
+ * The list poll's refetch: the list read again with no mutation behind it, so
+ * a held stamp goes out. A mutation's invalidation
+ * (`invalidateEpicChatRecords`) asks for a snapshot instead.
+ */
+function repollChatRecords(queryClient: QueryClient): void {
+  void queryClient.invalidateQueries({
+    queryKey: hostQueryKeys.methodScope(HOST_ID, "epic.listChatRecords"),
+  });
+}
+
 function chatCalls(
   messenger: MockHostMessenger<HostRpcRegistry>,
 ): ChatListRequest[] {
@@ -550,7 +564,7 @@ describe("R1 - the first dispatch holds nothing, and a snapshot's stamp is sent 
       );
     });
 
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     invalidateEpicTuiAgentRecords(fixture.queryClient, HOST_ID);
 
     await waitFor(() => {
@@ -619,7 +633,7 @@ describe("R2 - an unchanged answer's patches move only the rows they name", () =
       listStamp: { epoch: "F", revision: 1, touchRevision: 2 },
       touched: tuiPatches,
     });
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     invalidateEpicTuiAgentRecords(fixture.queryClient, HOST_ID);
 
     await waitFor(() => {
@@ -721,7 +735,7 @@ describe("R3 - a new touchRevision is what the next dispatch carries", () => {
         { id: "tui-a", ownerUserId: VIEWER_ID, updatedAt: 123, revision: 2 },
       ],
     });
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     invalidateEpicTuiAgentRecords(fixture.queryClient, HOST_ID);
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
@@ -740,7 +754,7 @@ describe("R3 - a new touchRevision is what the next dispatch carries", () => {
       ).toBe(123);
     });
 
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     invalidateEpicTuiAgentRecords(fixture.queryClient, HOST_ID);
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(3);
@@ -779,7 +793,7 @@ describe("R4 - a snapshot with no revision to report keeps the client on knownRe
     expect(chatCalls(fixture.messenger)[0]?.knownRevision).toBeNull();
     expect(tuiCalls(fixture.messenger)[0]?.knownRevision).toBeNull();
 
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     invalidateEpicTuiAgentRecords(fixture.queryClient, HOST_ID);
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
@@ -1062,7 +1076,7 @@ describe("R8 - an answer the store did not take whole does not license `unchange
         ],
       };
     };
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     // The barrier, and a claim in its own right: waiting on the projected
     // INCOMPLETE counter is what proves the second answer was applied (a title
     // wait would be satisfied by the delta alone, and the invalidate below
@@ -1087,7 +1101,7 @@ describe("R8 - an answer the store did not take whole does not license `unchange
         }),
       ],
     });
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(3);
     });
@@ -1100,7 +1114,7 @@ describe("R8 - an answer the store did not take whole does not license `unchange
         fixture.handle.store.getState().chats.byId["chat-seed"]?.title,
       ).toBe("renamed");
     });
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(4);
     });
@@ -1248,7 +1262,7 @@ describe("R10 - the push stream's stamp", () => {
     // the time this assertion runs.
     expect(chatCalls(fixture.messenger)).toHaveLength(1);
 
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
     });
@@ -1390,7 +1404,7 @@ describe("R10 - the push stream's stamp", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(chatCalls(fixture.messenger)).toHaveLength(1);
 
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
     });
@@ -1520,7 +1534,7 @@ describe("R10 - the push stream's stamp", () => {
         ],
       };
     };
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await waitFor(() => {
       expect(fixture.handle.store.getState().chatSnapshotIncompleteSeq).toBe(1);
     });
@@ -1529,7 +1543,7 @@ describe("R10 - the push stream's stamp", () => {
     // re-binding `advance` this would be held as `{E, 6}` and sent.
     publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 6 });
 
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(3);
     });
@@ -1675,7 +1689,7 @@ describe("publication targets follow the real chat-record revision", () => {
         fatalDetails: null,
       });
     };
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(100);
     });
@@ -1785,7 +1799,7 @@ describe("publication targets follow the real chat-record revision", () => {
       listStamp: null,
       chats: [chatRow({ chatId: "chat-a" }), chatRow({ chatId: "chat-b" })],
     });
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await vi.waitFor(() => {
       expect(chatCalls(fixture.messenger).length).toBeGreaterThan(
         callsBeforeAdoption,
@@ -2001,7 +2015,7 @@ describe("publication targets follow the real chat-record revision", () => {
       HOST_ID,
       "epic.listChatRecords",
     );
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await waitFor(() => {
       expect(
         fixture.messenger.calls.filter(
@@ -2092,7 +2106,7 @@ describe("publication targets follow the real chat-record revision", () => {
         fatalDetails: null,
       });
     };
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
       expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
@@ -2157,7 +2171,7 @@ describe("publication targets follow the real chat-record revision", () => {
         fatalDetails: null,
       });
     };
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(100);
     });
@@ -2224,7 +2238,7 @@ describe("publication targets follow the real chat-record revision", () => {
       fixture.chatHandler.impl = () => {
         throw listError;
       };
-      invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+      repollChatRecords(fixture.queryClient);
       await vi.waitFor(() => {
         expect(store.getState().chatRecordListFailed).toBe(true);
         expect(store.getState().chatPublicationRedirectRevisionSupported).toBe(
@@ -2297,7 +2311,7 @@ describe("publication targets follow the real chat-record revision", () => {
       listStamp: null,
       chats: [chatRow({ chatId: "chat-a" }), chatRow({ chatId: "chat-b" })],
     });
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     const expectedRequests = [
       ["chat-a"],
       ["chat-a", "chat-b"],
@@ -2321,7 +2335,7 @@ describe("publication targets follow the real chat-record revision", () => {
     fixture.targetRedirects.value = [
       { chatId: "chat-b", publicationChatId: "published-b" },
     ];
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await vi.waitFor(() => {
       expect(store.getState().chatRecordListAnswerSequence).toBeGreaterThan(
         answerSequence,
@@ -2388,7 +2402,7 @@ describe("publication targets follow the real chat-record revision", () => {
       listStamp: null,
       chats: [chatRow({ chatId: "chat-a" })],
     });
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await vi.waitFor(() => {
       expect(store.getState().chatRecordListAnswerSequence).toBeGreaterThan(
         answerSequence,
@@ -2451,7 +2465,7 @@ describe("publication targets follow the real chat-record revision", () => {
     };
     try {
       poll("redirect-r2");
-      invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+      repollChatRecords(fixture.queryClient);
       await vi.waitFor(() => {
         expect(store.getState().chatPublicationRedirectRevision).toBe(
           "redirect-r2",
@@ -2461,7 +2475,7 @@ describe("publication targets follow the real chat-record revision", () => {
       });
 
       poll("redirect-r3");
-      invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+      repollChatRecords(fixture.queryClient);
       await vi.waitFor(() => {
         expect(store.getState().chatPublicationRedirectRevision).toBe(
           "redirect-r3",
@@ -2599,7 +2613,7 @@ describe("publication targets follow the real chat-record revision", () => {
 
     fixture.targetFailure.value = true;
     fixture.chatHandler.impl = () => snapshot("redirect-r2");
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await vi.waitFor(() => {
       expect(fixture.targetRequests).toHaveLength(4);
       expect(targets.result.current.error?.code).toBe("RPC_ERROR");
@@ -2717,7 +2731,7 @@ describe("publication targets follow the real chat-record revision", () => {
       listStamp: null,
       chats: [chatRow({ chatId: "chat-a" }), chatRow({ chatId: "chat-clone" })],
     });
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await waitFor(() => {
       expect(
         fixture.handle.store.getState().chatRecordListAnswerSequence,
@@ -2762,7 +2776,7 @@ describe("publication targets follow the real chat-record revision", () => {
         ],
       };
     };
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await waitFor(() => {
       expect(
         fixture.handle.store.getState().chatPublicationRedirectRevision,
@@ -2820,7 +2834,7 @@ describe("publication targets follow the real chat-record revision", () => {
         chatRow({ chatId: "chat-x", revision: 9, docResident: false }),
       ],
     });
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await waitFor(() => {
       expect(
         fixture.handle.store.getState().chatRecordListAnswerSequence,
@@ -2845,7 +2859,7 @@ describe("publication targets follow the real chat-record revision", () => {
         touched: [],
       });
       act(() => {
-        invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+        repollChatRecords(fixture.queryClient);
       });
       await waitFor(() => {
         expect(
@@ -2875,7 +2889,7 @@ describe("publication targets follow the real chat-record revision", () => {
       { chatId: "chat-clone", publicationChatId: "published-redecided" },
     ];
     act(() => {
-      invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+      repollChatRecords(fixture.queryClient);
     });
     await waitFor(() => {
       expect(fixture.targetRequests).toHaveLength(3);
@@ -2934,7 +2948,7 @@ describe("publication targets follow the real chat-record revision", () => {
     });
     const previousSequence =
       fixture.handle.store.getState().chatRecordListAnswerSequence;
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await waitFor(() => {
       expect(
         fixture.handle.store.getState().chatRecordListAnswerSequence,
@@ -3004,7 +3018,7 @@ describe("publication targets follow the real chat-record revision", () => {
       });
       const dispatch = chatCalls(fixture.messenger).length;
       act(() => {
-        invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+        repollChatRecords(fixture.queryClient);
       });
       await waitFor(() => {
         expect(
@@ -3102,7 +3116,7 @@ describe("publication targets follow the real chat-record revision", () => {
       touched: [],
     });
     act(() => {
-      invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+      repollChatRecords(fixture.queryClient);
     });
     await waitFor(() => {
       expect(
@@ -3127,7 +3141,7 @@ describe("publication targets follow the real chat-record revision", () => {
       touched: [],
     });
     act(() => {
-      invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+      repollChatRecords(fixture.queryClient);
     });
     await waitFor(() => {
       expect(
@@ -3197,7 +3211,7 @@ describe("publication targets follow the real chat-record revision", () => {
       listStamp: null,
       chats: [chatRow({ chatId: "chat-a" }), chatRow({ chatId: "chat-b" })],
     });
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await waitFor(() => {
       expect(fixture.handle.store.getState().chats.allIds).toEqual([
         "chat-a",
@@ -3273,7 +3287,7 @@ describe("publication targets follow the real chat-record revision", () => {
       listStamp,
       touched: [],
     });
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await waitFor(() => {
       expect(fixture.targetRequests).toHaveLength(4);
       expect(first.result.current.isFetching).toBe(false);
@@ -3325,7 +3339,7 @@ describe("publication targets follow the real chat-record revision", () => {
     fixture.targetRedirects.value = [
       { chatId: "chat-a", publicationChatId: "published-new" },
     ];
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await waitFor(() => {
       expect(fixture.targetRequests).toHaveLength(5);
       expect(first.result.current.data?.redirected).toEqual([
@@ -3342,7 +3356,7 @@ describe("publication targets follow the real chat-record revision", () => {
       listStamp,
       chats: [chatRow({ chatId: "chat-a" })],
     });
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await waitFor(() => {
       expect(fixture.targetRequests).toHaveLength(6);
       expect(first.result.current.data?.redirected).toEqual([
@@ -3450,7 +3464,7 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
 
     // Self-healing ONCE: the repaired snapshot was a complete apply, so the
     // gating is back on and the next dispatch carries its stamp.
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(3);
     });
@@ -3503,7 +3517,7 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
     expect(chatCalls(fixture.messenger)).toHaveLength(1);
 
     // And the advanced stamp is what the next dispatch carries.
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
     await waitFor(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
     });
@@ -3580,7 +3594,7 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
       record: streamRow,
     });
     publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 });
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    repollChatRecords(fixture.queryClient);
 
     await waitFor(() => {
       expect(chatCalls(fixture.messenger).length).toBeGreaterThanOrEqual(2);
@@ -3698,5 +3712,176 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
     late.unmount();
     sibling.unmount();
     arriving.store.getState().dispose();
+  });
+});
+
+describe("R12 - what forces a snapshot instead of the held stamp, and what an older host's snapshot states", () => {
+  const STAMP: RecordListStamp = { epoch: "E", revision: 3, touchRevision: 1 };
+
+  /** Answers a snapshot under `STAMP` that lists the chat named by the call's ordinal. */
+  function answerSnapshots(publicId: string | null): void {
+    let answered = 0;
+    fixture.chatHandler.impl = () => {
+      answered += 1;
+      return {
+        kind: "snapshot",
+        publicationRedirectRevision: null,
+        listStamp: STAMP,
+        chats: [chatRow({ chatId: `chat-${String(answered)}`, publicId })],
+      };
+    };
+  }
+
+  /** The nth answer is dispatched, answered and applied to the store. */
+  async function untilApplied(answers: number): Promise<void> {
+    await waitFor(() => {
+      expect(chatCalls(fixture.messenger)).toHaveLength(answers);
+      expect(fixture.handle.store.getState().chats.allIds).toContain(
+        `chat-${String(answers)}`,
+      );
+    });
+  }
+
+  async function mountAndAnswerOnce(): Promise<{ unmount: () => void }> {
+    // The link is up from the start: the first connect is not a return.
+    fixture.handle.store.setState({ hostTransportStatus: "open" });
+    answerSnapshots(null);
+    const view = renderHook(useBothRecordSyncHooks, {
+      wrapper: fixture.Wrapper,
+    });
+    await untilApplied(1);
+    return view;
+  }
+
+  it("sends the held stamp on a plain re-read, and an unconditional snapshot after a mutation invalidated the list", async () => {
+    const view = await mountAndAnswerOnce();
+
+    repollChatRecords(fixture.queryClient);
+    await untilApplied(2);
+    expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(STAMP);
+
+    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+    await untilApplied(3);
+    expect(chatCalls(fixture.messenger)[2]?.knownRevision).toBeNull();
+
+    repollChatRecords(fixture.queryClient);
+    await untilApplied(4);
+    expect(chatCalls(fixture.messenger)[3]?.knownRevision).toEqual(STAMP);
+
+    view.unmount();
+  });
+
+  it("sends an unconditional snapshot once the task's host link came back after dropping", async () => {
+    const view = await mountAndAnswerOnce();
+
+    act(() => {
+      fixture.handle.store.setState({ hostTransportStatus: "reconnecting" });
+    });
+    act(() => {
+      fixture.handle.store.setState({ hostTransportStatus: "open" });
+    });
+    repollChatRecords(fixture.queryClient);
+    await untilApplied(2);
+    expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
+
+    repollChatRecords(fixture.queryClient);
+    await untilApplied(3);
+    expect(chatCalls(fixture.messenger)[2]?.knownRevision).toEqual(STAMP);
+
+    view.unmount();
+  });
+
+  it("keeps the held stamp across a link that never dropped", async () => {
+    const view = await mountAndAnswerOnce();
+
+    act(() => {
+      fixture.handle.store.setState({ hostTransportStatus: "open" });
+    });
+    repollChatRecords(fixture.queryClient);
+    await untilApplied(2);
+
+    expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(STAMP);
+
+    view.unmount();
+  });
+
+  it("sends an unconditional snapshot once the negotiated version of the list changed", async () => {
+    const view = await mountAndAnswerOnce();
+
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.listChatRecords": { major: 1, minor: 7 },
+    });
+    repollChatRecords(fixture.queryClient);
+    await untilApplied(2);
+    expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
+
+    repollChatRecords(fixture.queryClient);
+    await untilApplied(3);
+    expect(chatCalls(fixture.messenger)[2]?.knownRevision).toEqual(STAMP);
+
+    view.unmount();
+  });
+
+  describe("at a downgrade to @1.6", () => {
+    const key = chatRecordKey(VIEWER_ID, "chat-1");
+
+    it("states no public id after the snapshot, and no unchanged reply keeps the richer value", async () => {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "epic.listChatRecords": { major: 1, minor: 7 },
+      });
+      // A @1.7 answer states the public id; once the host is @1.6 its rows
+      // upgrade to `null` and an unconditional request is answered in full,
+      // while a conditional one would be answered `unchanged`.
+      const downgraded = { current: false };
+      fixture.chatHandler.impl = (params) =>
+        params.knownRevision !== null
+          ? {
+              kind: "unchanged",
+              publicationRedirectRevision: null,
+              listStamp: STAMP,
+              touched: [],
+            }
+          : {
+              kind: "snapshot",
+              publicationRedirectRevision: null,
+              listStamp: STAMP,
+              chats: [
+                chatRow({
+                  chatId: "chat-1",
+                  publicId: downgraded.current ? null : "pub-1",
+                }),
+              ],
+            };
+      const view = renderHook(useBothRecordSyncHooks, {
+        wrapper: fixture.Wrapper,
+      });
+      await waitFor(() => {
+        expect(
+          fixture.handle.store.getState().chatRecordRefs.byKey[key]?.publicId,
+        ).toBe("pub-1");
+      });
+
+      downgraded.current = true;
+      recordNegotiatedHostManifest(HOST_ID, {
+        "epic.listChatRecords": { major: 1, minor: 6 },
+      });
+      repollChatRecords(fixture.queryClient);
+
+      await waitFor(() => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(2);
+        expect(
+          Object.hasOwn(
+            fixture.handle.store.getState().chatRecordRefs.byKey,
+            key,
+          ),
+        ).toBe(true);
+        expect(
+          fixture.handle.store.getState().chatRecordRefs.byKey[key]?.publicId,
+        ).toBeUndefined();
+      });
+      expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
+
+      view.unmount();
+    });
   });
 });

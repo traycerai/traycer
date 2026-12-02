@@ -10,12 +10,14 @@ import type {
   ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { handleHostIds } from "@/lib/registries/epic-session-registry";
+import type { ChatRecordRefRow } from "@/stores/epics/open-epic/chat-record-refs";
 import type {
   EpicStreamClientFactory,
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type {
+  ArtifactProjection,
   ChatProjection,
   TuiAgentProjection,
 } from "@/stores/epics/open-epic/types";
@@ -279,6 +281,7 @@ export function openEpicListing(listing: {
   });
   handleHostIds.set(handle, HOST_ID);
   handle.store.setState({
+    hostTransportStatus: "open",
     chats: {
       allIds: listing.chats.map((chat) => chat.id),
       byId: Object.fromEntries(listing.chats.map((c) => [c.id, c])),
@@ -289,4 +292,44 @@ export function openEpicListing(listing: {
     },
   });
   return handle;
+}
+
+/** An artifact of the open task, which a chat id may collide with. */
+export function artifactProjection(id: string): ArtifactProjection {
+  return {
+    id,
+    kind: "spec",
+    title: "A spec",
+    folderName: "",
+    parentId: null,
+    artifactRoomId: null,
+    createdAt: 0,
+    updatedAt: 0,
+    status: null,
+    createdManually: false,
+  };
+}
+
+/** One row of the record list: `chatId` under `ownerUserId`, served from `HOST_ID`. */
+export function listedRefRow(row: {
+  readonly chatId: string;
+  readonly ownerUserId: string;
+  readonly publicId: string | null;
+  readonly title: string;
+}): ChatRecordRefRow {
+  return {
+    chatId: row.chatId,
+    ownerUserId: row.ownerUserId,
+    originHostId: HOST_ID,
+    title: row.title,
+    publicId: row.publicId,
+  };
+}
+
+/** The list answers with exactly these rows, as a snapshot issued with no delta since. */
+export function answerListWith(
+  handle: OpenEpicStoreHandle,
+  rows: ReadonlyArray<ChatRecordRefRow>,
+): void {
+  handle.store.getState().applyChatRecordRefs(rows, null, true);
 }

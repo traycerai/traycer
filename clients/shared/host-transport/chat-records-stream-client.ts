@@ -6,6 +6,7 @@ import {
   hostChatRecordsSubscribeServerFrameSchemaV15,
   hostChatRecordsSubscribeServerFrameSchemaV16,
   type ChatRecordRemovalReason,
+  type ChatRecordSummaryStreamV15,
   type ChatRecordSummaryStreamV16,
   type HostChatRecordsSubscribeServerFrameV13,
   type HostChatRecordsSubscribeServerFrameV14,
@@ -61,11 +62,13 @@ export type ChatRecordDelta =
        * a delta may not state (see `chatRecordSummaryStreamV13Schema`). The
        * consumer seeds that field from what it already holds.
        *
-       * Typed as the `@1.6` row so its `starterUserId` and `publicId` are
-       * named; below the minor that adds each the key is absent, as `head` is
-       * below `@1.3`.
+       * Typed as the `@1.5` row with `publicId` optional, so `starterUserId`
+       * and `publicId` are named; below the minor that adds each the key is
+       * absent, as `head` is below `@1.3`. `publicId` is required on the
+       * `@1.6` wire, so the key's presence says the frame stated it.
        */
-      readonly record: ChatRecordSummaryStreamV16;
+      readonly record: ChatRecordSummaryStreamV15 &
+        Partial<Pick<ChatRecordSummaryStreamV16, "publicId">>;
     }
   | {
       readonly kind: "remove";

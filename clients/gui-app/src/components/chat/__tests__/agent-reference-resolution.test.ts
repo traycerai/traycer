@@ -176,6 +176,27 @@ describe("resolveAgentReference: a row with no owner on record", () => {
       kind: "tie",
     });
   });
+
+  it("ties at the prefix step with an owned row that matches by its public id or by its storage id", () => {
+    const ownerlessPrefix = chatRow("storage-1-ownerless", null, null);
+    const ownedByPublicId = chatRow(
+      "zzz-storage",
+      "storage-1-public",
+      "owner-1",
+    );
+    const ownedByStorageId = chatRow("storage-1-longer", null, "owner-1");
+
+    expect(resolveGui("storage-1", [ownerlessPrefix, ownedByPublicId])).toEqual(
+      { kind: "tie" },
+    );
+    expect(
+      resolveGui("storage-1", [ownerlessPrefix, ownedByStorageId]),
+    ).toEqual({ kind: "tie" });
+    expect(resolveGui("storage-1", [ownerlessPrefix])).toMatchObject({
+      kind: "listed-chat",
+      chat: { record: { id: "storage-1-ownerless" } },
+    });
+  });
 });
 
 describe("resolveAgentReference: the boundary with role claims and terminal agents", () => {

@@ -348,7 +348,7 @@ describe("a route that names an agent by its public id", () => {
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   });
 
-  it("refuses an answer with no public id for an agent the task lists at that address: a route never opens on the owner alone", async () => {
+  it("refuses an answer with no public id for an agent the task lists at that address: a route never opens on the owner alone, the public id it asked about being unconfirmed", async () => {
     answerWith({ ...agentAnswer({ taskId: TASK_ID }), publicId: null });
 
     mountWith(
@@ -384,7 +384,7 @@ describe("a route that names an agent by its public id", () => {
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith(
-        "Couldn't check this agent",
+        "This agent could not be identified",
         expect.anything(),
       );
     });
@@ -427,6 +427,88 @@ describe("a route that names an agent by its public id", () => {
       }),
     ).toBeNull();
   });
+
+  it.each([
+    ["not open", false],
+    ["already open", true],
+  ])(
+    "refuses an answer for another chat of this task whose public id differs from the requested one, with that chat's tile %s: nothing opens, focuses or is expected",
+    async (_name, tileOpen) => {
+      const OTHER_CHAT_ID = "chat-storage-2";
+      const base = agentAnswer({ taskId: TASK_ID });
+      answerWith({
+        ...base,
+        identity: { ...base.identity, chatId: OTHER_CHAT_ID },
+        publicId: "agt-public-other",
+      });
+      if (tileOpen) {
+        useEpicCanvasStore
+          .getState()
+          .openEpicTabWithId("tab-open", TASK_ID, "Task");
+        useEpicCanvasStore.getState().openTileInTab(
+          "tab-open",
+          makeOpenableNodeRef({
+            id: OTHER_CHAT_ID,
+            instanceId: "inst-open",
+            type: "chat",
+            name: "Another chat",
+            hostId: HOST_ID,
+          }),
+        );
+      }
+
+      mountWith(
+        {
+          focusArtifactId: undefined,
+          focusAgentPublicId: PUBLIC_ID,
+          active: null,
+        },
+        (handle) => {
+          handle.store.setState({
+            chats: {
+              allIds: [OTHER_CHAT_ID],
+              byId: {
+                [OTHER_CHAT_ID]: {
+                  id: OTHER_CHAT_ID,
+                  title: "Another chat",
+                  parentId: null,
+                  createdAt: 0,
+                  updatedAt: 0,
+                  userId: OWNER_KEY,
+                  ownedByViewer: true,
+                  hostId: HOST_ID,
+                  isTitleEditedByUser: false,
+                  docResident: false,
+                  archivedAt: null,
+                  settings: null,
+                },
+              },
+            },
+          });
+        },
+      );
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith(
+          "This agent could not be identified",
+          expect.anything(),
+        );
+      });
+      expect(latestRequest()).toMatchObject({
+        asking: false,
+        requestedArtifactId: undefined,
+        agentTarget: null,
+      });
+      expect(
+        readChatOpenExpectation({
+          epicId: TASK_ID,
+          chatId: OTHER_CHAT_ID,
+          hostId: HOST_ID,
+        }),
+      ).toBeNull();
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    },
+  );
 
   it("refuses with a could-not-check notice when the question cannot be checked", async () => {
     answerWith("unchecked");

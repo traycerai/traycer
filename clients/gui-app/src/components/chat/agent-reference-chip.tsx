@@ -6,8 +6,10 @@ import {
   resolveLegacyAgentReference,
   type AgentTreeRecord,
   type LegacyAgentReference,
+  type ListedChatRow,
 } from "@/components/chat/agent-reference-resolution";
 import { AGENT_NOT_IDENTIFIED_NOTICE } from "@/components/chat/located-agent-open";
+import { referenceIdAsWritten } from "@/components/chat/reference-id-as-written";
 import { ThreadReferenceChip } from "@/components/chat/thread-reference-chip";
 import { useAgentAddressOpen } from "@/components/chat/use-agent-address-open";
 import {
@@ -43,12 +45,12 @@ interface AgentReferenceChipProps {
  * otherwise it is a thread's, a task's or another task's agent's chip, or the
  * id as written ({@link ThreadReferenceChip}), which is also all it can be
  * with no open epic behind it (a bot's channel, the layout editor's sample
- * transcript). A token that names more than one of the open epic's agents
- * goes the same way but is never asked of the host.
+ * transcript). A token that names more than one of the open epic's agents is
+ * drawn as written at once: no thread, task or agent is looked up for it.
  */
 export function AgentReferenceChip(props: AgentReferenceChipProps) {
   return (
-    <EpicSessionGate fallback={notAnAgent(props, true)}>
+    <EpicSessionGate fallback={notAnAgent(props)}>
       <ResolvedAgentReferenceChip {...props} />
     </EpicSessionGate>
   );
@@ -68,24 +70,18 @@ function ResolvedAgentReferenceChip(props: AgentReferenceChipProps) {
 
   switch (resolution.kind) {
     case "none":
-      return notAnAgent(props, true);
+      return notAnAgent(props);
     case "tie":
-      return notAnAgent(props, false);
+      return referenceIdAsWritten(props.agentId, props.display);
     case "legacy":
       return (
-        <TooltipWrapper
-          label={referenceTooltip(resolution)}
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <LegacyAgentReferenceButton
-            agent={resolution.agent}
-            epicId={epicId}
-            label={resolution.label}
-            roleClaimId={resolution.roleClaim?.claimId ?? null}
-          />
-        </TooltipWrapper>
+        <LegacyAgentReferenceButton
+          agent={resolution.agent}
+          epicId={epicId}
+          label={resolution.label}
+          tooltip={referenceTooltip(resolution)}
+          roleClaimId={resolution.roleClaim?.claimId ?? null}
+        />
       );
     case "listed-chat": {
       const legacy = resolveLegacyAgentReference({
@@ -95,25 +91,18 @@ function ResolvedAgentReferenceChip(props: AgentReferenceChipProps) {
       });
       const { record } = resolution.chat;
       return (
-        <TooltipWrapper
-          label={`${record.name}\n${record.id}`}
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <ListedChatReferenceButton
-            record={record}
-            epicId={epicId}
-            askedText={props.agentId}
-            label={resolution.label}
-            legacyWinner={
-              legacy !== null &&
-              legacy.roleClaim === null &&
-              legacy.agent.type === "chat" &&
-              legacy.agent.id === record.id
-            }
-          />
-        </TooltipWrapper>
+        <ListedChatReferenceButton
+          drawn={resolution.chat}
+          epicId={epicId}
+          askedText={props.agentId}
+          label={resolution.label}
+          legacyWinner={
+            legacy !== null &&
+            legacy.roleClaim === null &&
+            legacy.agent.type === "chat" &&
+            legacy.agent.id === record.id
+          }
+        />
       );
     }
   }
@@ -167,6 +156,7 @@ function LegacyAgentReferenceButton(props: {
   readonly agent: AgentTreeRecord;
   readonly epicId: string;
   readonly label: string;
+  readonly tooltip: string;
   readonly roleClaimId: string | null;
 }) {
   const openAgent = useDirectAgentOpen(props.agent, props.epicId);
@@ -174,6 +164,7 @@ function LegacyAgentReferenceButton(props: {
     <AgentReferenceButton
       agent={props.agent}
       label={props.label}
+      tooltip={props.tooltip}
       roleClaimId={props.roleClaimId}
       onOpen={openAgent}
     />
@@ -181,20 +172,22 @@ function LegacyAgentReferenceButton(props: {
 }
 
 /**
- * A chat of the open task the list names. What a click does is decided from
- * the row as it stands then ({@link listedChatAtClick}): a chat at an address
- * opens once this computer's host confirms it ({@link useAgentAddressOpen});
- * a chat with no owner on record has no address to check and opens directly,
- * the one click that skips the check.
+ * A chat of the open task the list names, `drawn` from its row. What a click
+ * does is decided at the click against that row ({@link listedChatAtClick}): a
+ * chat at an address opens once this computer's host confirms it
+ * ({@link useAgentAddressOpen}); a chat that still has no owner on record, and
+ * whose storage id still matches the text, has no address to check and opens
+ * directly, the one click that skips the check.
  */
 function ListedChatReferenceButton(props: {
-  readonly record: AgentTreeRecord;
+  readonly drawn: ListedChatRow;
   readonly epicId: string;
   readonly askedText: string;
   readonly label: string;
   readonly legacyWinner: boolean;
 }) {
-  const { record, epicId } = props;
+  const { drawn, epicId, askedText } = props;
+  const { record } = drawn;
   const handle = useOpenEpicHandle();
   const hostClient = useOptionalHostClient();
   const openDirectly = useDirectAgentOpen(record, epicId);
@@ -202,13 +195,18 @@ function ListedChatReferenceButton(props: {
     source: "list",
     legacyWinner: props.legacyWinner,
     askedTaskId: epicId,
-    askedText: props.askedText,
+    askedText,
     hostClient,
     label: props.label,
   });
   const onOpen = useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {
-      const row = listedChatAtClick(handle.store.getState(), epicId, record);
+      const row = listedChatAtClick({
+        state: handle.store.getState(),
+        epicId,
+        drawn,
+        askedText,
+      });
       switch (row.kind) {
         case "gone":
           toast.error(AGENT_NOT_IDENTIFIED_NOTICE);
@@ -221,21 +219,28 @@ function ListedChatReferenceButton(props: {
           return;
       }
     },
-    [handle, epicId, record, openDirectly, openByAddress],
+    [handle, epicId, drawn, askedText, openDirectly, openByAddress],
   );
   return (
     <AgentReferenceButton
       agent={record}
       label={props.label}
+      // The label only: neither the storage id nor the public id is shown.
+      tooltip={props.label}
       roleClaimId={null}
       onOpen={onOpen}
     />
   );
 }
 
+/**
+ * The chip itself, inside its tooltip: the tooltip's trigger hands its props
+ * and ref to its direct child, which has to be the button that takes them.
+ */
 function AgentReferenceButton(props: {
   readonly agent: AgentTreeRecord;
   readonly label: string;
+  readonly tooltip: string;
   readonly roleClaimId: string | null;
   readonly onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
@@ -243,36 +248,39 @@ function AgentReferenceButton(props: {
   const tuiHarnessId = useMaybeEpicTuiAgentHarnessId(props.agent.id);
   const harnessId = chatHarnessId ?? tuiHarnessId;
   return (
-    <button
-      type="button"
-      onClick={props.onOpen}
-      onAuxClick={onMiddleClick(props.onOpen)}
-      className={cn(
-        "mx-0.25 inline-flex max-w-[min(26rem,80vw)] items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-1.5 py-0.5 align-baseline",
-        "text-ui-sm font-medium text-primary transition-colors hover:bg-primary/15 hover:text-primary focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
-      )}
-      data-agent-reference={props.agent.id}
-      data-role-claim-reference={props.roleClaimId}
-      // Excluded from quote selection: it's an interactive chip inside quotable
-      // prose, so a drag across it must not append its label as quoted text.
-      data-quote-exclude=""
+    <TooltipWrapper
+      label={props.tooltip}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
     >
-      {harnessId === null ? (
-        <Bot className="size-3 shrink-0" aria-hidden />
-      ) : (
-        <HarnessIcon harnessId={harnessId} className="size-3 shrink-0" />
-      )}
-      <span className="truncate">{props.label}</span>
-    </button>
+      <button
+        type="button"
+        onClick={props.onOpen}
+        onAuxClick={onMiddleClick(props.onOpen)}
+        className={cn(
+          "mx-0.25 inline-flex max-w-[min(26rem,80vw)] items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-1.5 py-0.5 align-baseline",
+          "text-ui-sm font-medium text-primary transition-colors hover:bg-primary/15 hover:text-primary focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
+        )}
+        data-agent-reference={props.agent.id}
+        data-role-claim-reference={props.roleClaimId}
+        // Excluded from quote selection: it's an interactive chip inside quotable
+        // prose, so a drag across it must not append its label as quoted text.
+        data-quote-exclude=""
+      >
+        {harnessId === null ? (
+          <Bot className="size-3 shrink-0" aria-hidden />
+        ) : (
+          <HarnessIcon harnessId={harnessId} className="size-3 shrink-0" />
+        )}
+        <span className="truncate">{props.label}</span>
+      </button>
+    </TooltipWrapper>
   );
 }
 
-function notAnAgent(props: AgentReferenceChipProps, askHost: boolean) {
+function notAnAgent(props: AgentReferenceChipProps) {
   return (
-    <ThreadReferenceChip
-      referenceId={props.agentId}
-      display={props.display}
-      askHost={askHost}
-    />
+    <ThreadReferenceChip referenceId={props.agentId} display={props.display} />
   );
 }

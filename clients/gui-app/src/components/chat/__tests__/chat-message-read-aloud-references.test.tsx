@@ -16,7 +16,9 @@ import {
 } from "@/components/chat/__tests__/fake-speech-synthesis";
 import {
   OWNER_KEY,
+  answerListWith,
   chatProjection,
+  listedRefRow,
   openEpicListing,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
@@ -105,11 +107,14 @@ function handle(): OpenEpicStoreHandle {
     tuiAgents: [],
   });
   handleHostIds.set(value, "host-1");
-  value.store
-    .getState()
-    .applyChatRecordPublicIds([
-      { ownerUserId: OWNER_KEY, chatId: AGENT_ID, publicId: PUBLIC_ID },
-    ]);
+  answerListWith(value, [
+    listedRefRow({
+      chatId: AGENT_ID,
+      ownerUserId: OWNER_KEY,
+      publicId: PUBLIC_ID,
+      title: "Planner",
+    }),
+  ]);
   return value;
 }
 
