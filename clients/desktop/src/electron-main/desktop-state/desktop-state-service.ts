@@ -1,5 +1,6 @@
 import {
   accountSendKeys,
+  normalizeLegacySendHeaders,
   undeliveredSendAccountHashes,
 } from "./undelivered-send-retirement";
 import { randomUUID } from "node:crypto";
@@ -3185,7 +3186,7 @@ export class DesktopStateService {
       throw new Error("the legacy sends stage is not read");
     if (pending.stage.kind === "undecodable") {
       // A missing stage under an import mark tells Chromium to delete its source.
-      if (!(await this.unmarkLegacy("sends")) || this.ledger.syncOwed !== null)
+      if (!(await this.unmarkLegacy("sends")))
         throw new Error("could not prove the legacy sends stage was unmarked");
       await this.unlinkRevokedSendsStage(stem);
       return;
@@ -5492,8 +5493,9 @@ function withoutRetiredLegacySends(
   const entries = new Map(
     Object.entries(legacyBatchSchemas.sends.parse(batch).entries),
   );
+  const headers = normalizeLegacySendHeaders(entries);
   const removed = accountSendKeys(entries, retire(entries), orphanedStages);
-  if (removed.size === 0) return batch;
+  if (headers.length === 0 && removed.size === 0) return batch;
   for (const key of removed) entries.delete(key);
   return { entries: Object.fromEntries(entries) };
 }

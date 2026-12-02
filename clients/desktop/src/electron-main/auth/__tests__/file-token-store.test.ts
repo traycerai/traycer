@@ -653,21 +653,29 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       initial,
       "other-account\u001flegacy",
     );
-    const kept = JSON.stringify({
+    const healthyRecord = {
       userId: "other-account",
       content: "only copy of B's send",
-    });
+    };
+    const kept = JSON.stringify(healthyRecord);
     const batch = {
       family: "sends",
       scan: {
         kind: "complete",
         batch: {
           entries: {
-            [outgoing]: JSON.stringify({
-              userId: IDENTITY.id,
-              content: "outgoing staged text",
+            [initial]: JSON.stringify({
+              state: {
+                handoffs: {
+                  [IDENTITY.id + "\u001flegacy"]: {
+                    userId: IDENTITY.id,
+                    content: "outgoing staged text",
+                  },
+                  ["other-account\u001flegacy"]: healthyRecord,
+                },
+              },
+              version: 1,
             }),
-            [healthy]: kept,
           },
         },
       },

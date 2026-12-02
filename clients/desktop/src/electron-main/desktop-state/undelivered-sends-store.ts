@@ -41,6 +41,7 @@ import {
 import {
   accountSendKeys,
   failedHandoffExpiresAt,
+  normalizeLegacySendHeaders,
   sendEntryOwnedBy,
   undeliveredSendAccountHashes,
 } from "./undelivered-send-retirement";
@@ -537,6 +538,7 @@ export class UndeliveredSendsStore {
       const archive = this.readQuarantinedFile(name);
       if (archive === null) continue;
       const { entries, text } = archive;
+      normalizeLegacySendHeaders(entries);
       for (const key of accountSendKeys(entries, accounts, "keep"))
         entries.delete(key);
       const next: ReadyState = {
@@ -577,18 +579,26 @@ export class UndeliveredSendsStore {
     // still name the account in their initial-chat keys.
     const disk =
       this.retiredAccounts.size === 0 ? null : parseFile(this.text, 0);
-    const saved = disk?.kind === "ok" ? disk.entries : current.entries;
+    const saved = new Map(disk?.kind === "ok" ? disk.entries : current.entries);
+    const entries = new Map(current.entries);
+    const headers =
+      this.retiredAccounts.size === 0
+        ? []
+        : normalizeLegacySendHeaders(entries);
+    if (this.retiredAccounts.size > 0) normalizeLegacySendHeaders(saved);
     const keys = accountSendKeys(saved, this.retiredAccounts, "remove");
+    for (const key of accountSendKeys(entries, this.retiredAccounts, "remove"))
+      keys.add(key);
     const now = this.options.clock.now();
     for (const [key, value] of current.entries) {
       const expires = failedHandoffExpiresAt(key, value);
       if (expires !== null && expires <= now) keys.add(key);
     }
     const removed = [...keys].filter(
-      (key) => saved.has(key) || current.entries.has(key),
+      (key) => saved.has(key) || entries.has(key),
     );
-    if (removed.length === 0) return true;
-    const entries = new Map(current.entries);
+    const changed = [...headers, ...removed];
+    if (changed.length === 0) return true;
     for (const key of removed) entries.delete(key);
     const next = { ...current, entries };
     const text = fileText(next, fence.generation, this.replayedJournals);
@@ -606,11 +616,11 @@ export class UndeliveredSendsStore {
     this.text = text;
     this.seq += 1;
     for (const key of removed) this.tombstones.delete(key);
-    const stores = new Set(removed.map(undeliveredSendStoreOf));
+    const stores = new Set(changed.map(undeliveredSendStoreOf));
     for (const windowId of this.observations.keys())
       for (const name of stores)
         if (name !== null) this.raiseFloor(windowId, name, this.seq);
-    this.emit(removed);
+    this.emit(changed);
     return true;
   }
 
@@ -639,6 +649,7 @@ export class UndeliveredSendsStore {
     offered: Readonly<Record<string, string>>,
   ): ReadonlyMap<string, string> {
     const entries = new Map(Object.entries(offered));
+    normalizeLegacySendHeaders(entries);
     for (const key of accountSendKeys(
       entries,
       this.legacyRetiredAccounts(entries),
@@ -1108,6 +1119,7 @@ export class UndeliveredSendsStore {
         ).entries,
       );
     }
+    if (this.retiredAccounts.size > 0) normalizeLegacySendHeaders(entries);
     for (const key of accountSendKeys(entries, this.retiredAccounts, "remove"))
       entries.delete(key);
     const next: ReadyState = {

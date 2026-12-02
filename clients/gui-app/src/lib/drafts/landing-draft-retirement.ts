@@ -177,7 +177,7 @@ export function landingDraftAdmission(draftId: string): LandingDraftAdmission {
     false,
   )
     ? "retired"
-    : current;
+    : desktopLandingDraftAdmission(draftId);
 }
 
 export function landingDraftMayRestore(draftId: string): boolean {
@@ -237,11 +237,21 @@ export function landingDraftPresentation(
   return desktopLandingDraftPresentation(draftId, view);
 }
 
+function pendingLandingRetirement(
+  draftId: string,
+): LandingDraftRetirement | undefined {
+  const receipt = readRetirement(draftId);
+  if (receipt?.pendingDelete !== true) return undefined;
+  return !desktopLandingSends() ||
+    desktopLandingDraftAdmission(draftId) === "retired"
+    ? receipt
+    : undefined;
+}
+
 export function pendingLandingDraftDeleteHostId(
   draftId: string,
 ): string | null {
-  const receipt = readRetirement(draftId);
-  return receipt?.pendingDelete ? receipt.hostId : null;
+  return pendingLandingRetirement(draftId)?.hostId ?? null;
 }
 
 /** Every receipt still pending a request through `hostId`, with its kind. */
@@ -250,8 +260,8 @@ export function pendingLandingDraftDeletesForHost(
 ): readonly PendingHostDelete[] {
   const out: PendingHostDelete[] = [];
   for (const draftId of retiredIds()) {
-    const receipt = readRetirement(draftId);
-    if (receipt?.pendingDelete !== true || receipt.hostId !== hostId) continue;
+    const receipt = pendingLandingRetirement(draftId);
+    if (receipt?.hostId !== hostId) continue;
     out.push({ draftId, retract: receipt.retract });
   }
   return out;
