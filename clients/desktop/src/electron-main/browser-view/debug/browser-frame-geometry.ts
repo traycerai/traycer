@@ -296,8 +296,8 @@ export const WATCH_LIMIT_MS = 30_000;
  * frame runs and with each box rounded as it is drawn. Any of them unlike its
  * first read, a scroll of the document or of an element the owner is in, an
  * animation that may move a box (anything but opacity and colours) running or
- * about to on any of those elements, or a view transition running in the
- * document, is a move. `end()` answers whether none was seen.
+ * about to on any of those elements, or a view transition running on any of
+ * them, the root included, is a move. `end()` answers whether none was seen.
  */
 const WATCH_OWNER = `function () {
   const readClips = ${READ_CLIPS};
@@ -316,11 +316,12 @@ const WATCH_OWNER = `function () {
   const box = (r) => [r.x, r.y, r.width, r.height];
   const rect = (element) => box(element.getBoundingClientRect());
   const read = () => {
-    // A view transition draws its elements' images where its own animations
-    // put them, wherever layout has them.
-    if (document.documentElement.matches(":active-view-transition")) return null;
     const chain = [];
     for (let node = owner; node !== null; node = parentOf(node)) chain.push(node);
+    // A view transition, of the document or scoped to an element, draws the
+    // images of the elements in it where its own animations put them,
+    // wherever layout has them.
+    if (chain.some((node) => node.matches(":active-view-transition"))) return null;
     if (chain.some((node) => node.getAnimations().some(moves))) return null;
     const [clips, ...elements] = readClips.call(owner);
     const view = visualViewport;
@@ -861,21 +862,30 @@ export async function watchFrameOwners(
     await Promise.all(started.map(({ end }) => end().catch(() => false)));
     throw failure.reason;
   }
-  const endAll = async (ends: readonly InPageEnd[]): Promise<boolean> =>
-    (await Promise.all(ends.map(({ end }) => end()))).every(Boolean);
+  const endAll = (
+    ends: readonly InPageEnd[],
+  ): Promise<PromiseSettledResult<boolean>[]> =>
+    Promise.allSettled(ends.map(({ end }) => end()));
   return {
     end: async () => {
-      const still =
-        (await endAll(started.filter((watch) => watch.drawn))) &&
-        (await endAll(started.filter((watch) => !watch.drawn)));
-      // A frame that came in the meantime may be out of the watch's reach.
-      return (
-        still &&
-        (await inputDocuments(frameId, documents, port).then(
-          () => true,
-          () => false,
-        ))
+      // Every watch ends, the drawn ones first: their last frame hands the
+      // other documents in their renderer the input it queued for them.
+      const ended = [
+        ...(await endAll(started.filter((watch) => watch.drawn))),
+        ...(await endAll(started.filter((watch) => !watch.drawn))),
+      ];
+      const failed = ended.find((watch) => watch.status === "rejected");
+      if (failed !== undefined) throw failed.reason;
+      if (
+        !ended.every((watch) => watch.status === "fulfilled" && watch.value)
+      ) {
+        return false;
+      }
+      // A document that came in the meantime was not listened to.
+      const now = await inputDocuments(frameId, documents, port).catch(
+        () => null,
       );
+      return now !== null && now.every((id) => listened.includes(id));
     },
   };
 }

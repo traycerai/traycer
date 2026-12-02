@@ -7990,7 +7990,10 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     frameCallbacks: ((time: number) => void)[];
     /** The observers reads made, in the order they were made. */
     observers: FakeObserver[];
-    /** Owners whose document has a view transition running. */
+    /**
+     * Where a view transition is running: an owner's key for its document's,
+     * or `<key>><localName>` for one scoped to an element holding it.
+     */
     viewTransitions: string[];
     /** What `performance.now()` answers in the owners' documents. */
     clock: number;
@@ -8004,12 +8007,15 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     /** The input listeners in each document, by `session:frameId`. */
     inputListeners: Map<string, Map<string, () => void>>;
     /**
-     * Raises a scroll event in an owner's document, on the document or on an
-     * element the owner is not in; by owner.
+     * Raises a scroll event in an owner's document, on the document, on the
+     * nearest of `ownerAncestors`, or on an element the owner is not in; by
+     * owner.
      */
-    scrolls: Map<string, (target: "document" | "elsewhere") => void>;
+    scrolls: Map<string, (target: "document" | "holder" | "elsewhere") => void>;
     /** Input a renderer holds back until the first frame at or after `at`. */
     heldInput: { world: string; type: string; at: number } | null;
+    /** Documents, by `session:frameId`, that navigated away from their reads. */
+    navigated: string[];
   }
 
   /**
@@ -8329,6 +8335,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       },
     );
     let below = owner;
+    let holder: FakeNode | null = null;
     for (const ancestor of frames.ownerAncestors[key] ?? []) {
       const node = fakeNode(
         ancestor.localName,
@@ -8337,6 +8344,12 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
         true,
         drawnAs(ancestor),
       );
+      const { matches } = node;
+      node.matches = (selector) =>
+        selector === ":active-view-transition"
+          ? frames.viewTransitions.includes(`${key}>${ancestor.localName}`)
+          : matches(selector);
+      holder ??= node;
       below.parentNode = ancestor.hostsShadowOfChild
         ? { nodeType: 11, host: node }
         : node;
@@ -8379,7 +8392,14 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       (type: string, listener: (event: { target: unknown }) => void) => {
         if (type !== "scroll") return;
         frames.scrolls.set(key, (target) => {
-          listener({ target: target === "document" ? document : {} });
+          listener({
+            target:
+              target === "document"
+                ? document
+                : target === "holder"
+                  ? holder
+                  : {},
+          });
         });
       },
       (type: string) => {
@@ -8399,7 +8419,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     world: string,
     expression: string,
     objects: Map<string, unknown>,
-  ): unknown {
+  ): { result: { type: "object"; objectId: string } } {
     const listeners = new Map<string, () => void>();
     frames.inputListeners.set(world, listeners);
     const answer: unknown = new Function(
@@ -8413,8 +8433,8 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     )(
       (type: string, listener: () => void) => listeners.set(type, listener),
       (type: string) => listeners.delete(type),
-      () => 0,
-      () => undefined,
+      setTimeout,
+      clearTimeout,
       (callback: (time: number) => void) =>
         frames.frameCallbacks.push(callback),
       { now: () => frames.clock },
@@ -8509,6 +8529,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       inputListeners: new Map(),
       scrolls: new Map(),
       heldInput: null,
+      navigated: [],
     };
     // Each document's isolated world, by its execution context.
     const worlds = new Map<number, string>();
@@ -8534,6 +8555,8 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       for (const observer of of("intersection")) observer.deliver();
     };
     const objects = new Map<string, unknown>();
+    // The document each read answered in, by the object it answered.
+    const objectWorlds = new Map<string, string>();
     const owners: string[] = [];
     const ownerAt = (
       backendNodeId: number,
@@ -8607,9 +8630,14 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
             if (expression.includes("addEventListener")) {
               const world = worlds.get(Number(params.contextId)) ?? "";
               frames.steps.push(`input:${world}`);
-              return Promise.resolve(
-                runDocumentRead(frames, world, expression, objects),
+              const answered = runDocumentRead(
+                frames,
+                world,
+                expression,
+                objects,
               );
+              objectWorlds.set(answered.result.objectId, world);
+              return Promise.resolve(answered);
             }
             frames.steps.push(`fence:${session}`);
             if (stalls("fence")) return new Promise<never>(() => undefined);
@@ -8684,6 +8712,12 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
               // A read on what an earlier read answered by reference.
               frames.steps.push("watched");
               if (stalls("watch")) return new Promise<never>(() => undefined);
+              const world = objectWorlds.get(String(params.objectId));
+              if (world !== undefined && frames.navigated.includes(world)) {
+                return Promise.reject(
+                  new Error("Cannot find context with specified id"),
+                );
+              }
               const read: unknown = new Function(`return ${declaration};`)();
               if (typeof read !== "function") {
                 return Promise.reject(new Error("Not a function."));
@@ -10051,6 +10085,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
 
   it.each([
     { target: "document", result: MOVED },
+    { target: "holder", result: MOVED },
     { target: "elsewhere", result: CROPPED_SCREENSHOT },
   ] as const)(
     "answers a CDP screenshot of a frame whose document gets a scroll event on the $target while it is copied",
@@ -10058,6 +10093,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       const { result: answered } = await screenshotCutFrame(
         WIDE_FRAME,
         (frames) => {
+          frames.ownerAncestors["root:FRAME-2"] = [ANCESTOR];
           frames.onFence = () => {
             frames.onFence = null;
             frames.scrolls.get("root:FRAME-2")?.(target);
@@ -10082,6 +10118,18 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
         frames.onFence = (drawFrame) => {
           frames.onFence = null;
           frames.viewTransitions = ["root:FRAME-2"];
+          drawFrame(QUIET_PAGE);
+          frames.viewTransitions = [];
+        };
+      },
+    },
+    {
+      name: "scoped to an element holding it runs while it is copied",
+      setup: (frames: FrameFixture) => {
+        frames.ownerAncestors["root:FRAME-2"] = [ANCESTOR];
+        frames.onFence = (drawFrame) => {
+          frames.onFence = null;
+          frames.viewTransitions = ["root:FRAME-2>div"];
           drawFrame(QUIET_PAGE);
           frames.viewTransitions = [];
         };
@@ -10558,6 +10606,101 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
 
     expect(result).toEqual(MOVED);
     expect(view.crops).toEqual([]);
+  });
+
+  it("refuses a CDP screenshot of a frame in a cross-site frame that comes to hold another document while it is copied", async () => {
+    const { result, view } = await screenshotNestedFrame((frames) => {
+      nestInCrossSiteFrame(frames);
+      frames.onFence = () => {
+        frames.onFence = null;
+        frames.subframes = { "FRAME-2": ["FRAME-3", "FRAME-4"] };
+      };
+    });
+
+    expect(result).toEqual(MOVED);
+    expect(view.crops).toEqual([]);
+  });
+
+  it("refuses a CDP screenshot of a frame in a cross-site frame when a document listened to there navigates while it is copied", async () => {
+    const { result, view } = await screenshotNestedFrame((frames) => {
+      nestInCrossSiteFrame(frames);
+      frames.subframes = { "FRAME-2": ["FRAME-3", "FRAME-4"] };
+      frames.onFence = () => {
+        frames.onFence = null;
+        frames.navigated = ["oopif:FRAME-2:FRAME-4"];
+      };
+    });
+
+    expect(result).toMatchObject({ ok: false });
+    expect(view.crops).toEqual([]);
+  });
+
+  it("refuses a CDP screenshot of a frame in a cross-site frame when a document there not drawn gets input its renderer held past the second fence", async () => {
+    const { result, view } = await screenshotNestedFrame((frames) => {
+      nestInCrossSiteFrame(frames);
+      frames.subframes = { "FRAME-2": ["FRAME-3", "FRAME-4"] };
+      frames.onFence = () => {
+        if (!frames.steps.includes("copy")) return;
+        frames.onFence = null;
+        frames.heldInput = {
+          world: "oopif:FRAME-2:FRAME-4",
+          type: "wheel",
+          at: frames.clock + 150,
+        };
+      };
+    });
+
+    expect(result).toEqual(MOVED);
+    expect(view.crops).toEqual([]);
+  });
+
+  it("stops listening in every document of a cross-site frame once one of them gets input", async () => {
+    const { result, frames } = await screenshotNestedFrame((served) => {
+      nestInCrossSiteFrame(served);
+      served.subframes = { "FRAME-2": ["FRAME-3", "FRAME-4"] };
+      served.onFence = () => {
+        served.onFence = null;
+        served.inputListeners.get("oopif:FRAME-2:FRAME-2")?.get("wheel")?.();
+      };
+    });
+
+    expect(result).toEqual(MOVED);
+    expect(
+      [...frames.inputListeners.values()].map((types) => types.size),
+    ).toEqual([0, 0, 0]);
+  });
+
+  it("stops listening in a cross-site frame whose watch never ends once it is older than its limit", async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = createHarness();
+      const { capability, view } = await attach(harness);
+      const frames = serveFrameTree(view);
+      frames.subframes["FRAME-2"] = ["FRAME-3"];
+      nestInCrossSiteFrame(frames);
+      await readFrameTree(harness, capability, ROOT_TARGET);
+      await readFrameTree(harness, capability, {
+        kind: "frame",
+        frameId: "FRAME-2",
+        parentFrameId: "FRAME-1",
+      });
+      frames.stall = { read: "watch", afterCopy: true };
+
+      const dispatch = harness.manager.dispatchElectronTabCdp(
+        frameScreenshotDispatch(capability, "FRAME-3", "FRAME-2"),
+      );
+      while (!frames.stalled) await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(FRAME_READ_DEADLINE_MS);
+      await expect(dispatch).resolves.toMatchObject({ ok: false });
+      expect(frames.inputListeners.get("oopif:FRAME-2:FRAME-2")?.size).toBe(5);
+
+      await vi.advanceTimersByTimeAsync(WATCH_LIMIT_MS);
+      expect(
+        [...frames.inputListeners.values()].map((types) => types.size),
+      ).toEqual([0, 0]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("crops a CDP screenshot of a frame in a cross-site frame beside which the tab holds another cross-site frame", async () => {
