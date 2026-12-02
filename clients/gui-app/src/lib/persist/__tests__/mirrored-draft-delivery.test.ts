@@ -14,7 +14,11 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS } from "@/lib/drafts/draft-capability";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { DesktopStateTestMain } from "./desktop-state-test-bridge";
+import {
+  DesktopStateTestAuthSession,
+  DesktopStateTestMain,
+} from "./desktop-state-test-bridge";
+import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import { launchDesktopDraftWindow } from "./desktop-draft-window";
 import { LandingSendsTestMain } from "./landing-sends-test-main";
 import { ManualSendsClock } from "./undelivered-sends-test-main";
@@ -899,11 +903,65 @@ async function beginSuccessorUpsert(
   };
 }
 
+async function clearWithUnreadSendLedger(
+  main: DesktopStateTestMain,
+  ledger: LandingSendsTestMain,
+  requestId: string,
+): Promise<void> {
+  const read = vi.spyOn(ledger.fs, "readFile").mockImplementation(() => {
+    throw new Error("temporarily unreadable landing sends");
+  });
+  try {
+    ledger.store.load();
+    expect(ledger.store.retirementReady()).toBe(false);
+    const before = main.service.publishedClearRevision();
+    const cleared = await main.service.clear({ requestId });
+    expect(cleared.revision).toBeGreaterThan(before);
+  } finally {
+    read.mockRestore();
+  }
+}
+
+async function reopenSuccessorObserver(
+  main: DesktopStateTestMain,
+  ledger: LandingSendsTestMain,
+  unreadLedger: boolean,
+) {
+  await ledger.close();
+  let activeMain = main;
+  if (unreadLedger) {
+    await main.quit();
+    activeMain = await DesktopStateTestMain.createIn(
+      main.directory,
+      new DesktopStateTestAuthSession(),
+      nodeDesktopStateFs,
+    );
+    preferences = activeMain;
+  }
+  const active = await LandingSendsTestMain.attach(
+    activeMain.service,
+    activeMain.directory,
+    new ManualSendsClock(),
+  );
+  retirements = active;
+  if (unreadLedger) {
+    await clearWithUnreadSendLedger(activeMain, active, "second-clear");
+    active.store.load();
+    await activeMain.service.clear({ requestId: "clear-after-recovery" });
+  }
+  return {
+    activeMain,
+    active,
+    observer: await openRenderer(activeMain, active, "after-restart"),
+  };
+}
+
 it.each([
   "retires the successor after restart",
   "replays delivery after a failed ledger write",
   "keeps a third unsent edit",
   "keeps a saved owner across Clear and restart",
+  "keeps a saved owner across repeated Clears with an unread send ledger",
   "keeps the dispatch route while the owner ACK is delayed across Clear",
 ])(
   "when a second send confirms after the original version, %s",
@@ -1005,31 +1063,40 @@ it.each([
     await main.flush();
     let active = ledger;
     let observer = second;
-    const clearWithOwner =
-      outcome === "keeps a saved owner across Clear and restart";
-    if (clearWithOwner || lateAck) {
+    const unreadLedger =
+      outcome ===
+      "keeps a saved owner across repeated Clears with an unread send ledger";
+    const savedOwnerClears = [
+      "keeps a saved owner across Clear and restart",
+      "keeps a saved owner across repeated Clears with an unread send ledger",
+    ];
+    let activeMain = main;
+    if (savedOwnerClears.includes(outcome) || lateAck) {
       expect(main.service.mirroredDraftOwner(successor.draftId)).toBe(
         lateAck ? null : owner,
       );
-      await main.service.clear({ requestId: "sibling-clear" });
+      if (unreadLedger)
+        await clearWithUnreadSendLedger(main, ledger, "sibling-clear");
+      else await main.service.clear({ requestId: "sibling-clear" });
       expect(main.service.mirroredDraftOwner(successor.draftId)).toBeNull();
     }
-    if (clearWithOwner || outcome === "retires the successor after restart") {
-      await ledger.close();
-      active = await LandingSendsTestMain.attach(
-        main.service,
-        main.directory,
-        new ManualSendsClock(),
-      );
-      retirements = active;
-      observer = await openRenderer(main, active, "after-restart");
+    if (
+      [...savedOwnerClears, "retires the successor after restart"].includes(
+        outcome,
+      )
+    ) {
+      ({ activeMain, active, observer } = await reopenSuccessorObserver(
+        main,
+        ledger,
+        unreadLedger,
+      ));
     }
     confirm(observer, secondSend.messageId, 2);
-    if (releaseAck !== null) await releaseAck();
+    await releaseAck?.();
     expect(
       observer.session.handle.store.getState().messageDelivery?.messageId,
     ).toBe(secondSend.messageId);
-    await main.flush();
+    await activeMain.flush();
     expect(active.view().deliveries).toMatchObject([
       { draftId, deleteTarget: target },
       {
@@ -1037,7 +1104,7 @@ it.each([
         deleteTarget: { ...target, hostId: owner },
       },
     ]);
-    const after = await openRenderer(main, active, "w4");
+    const after = await openRenderer(activeMain, active, "w4");
     const reopened = after.composer.readComposerDraftSnapshot(address);
     if (outcome === "keeps a third unsent edit") {
       expect(reopened.content).toEqual(unsent);

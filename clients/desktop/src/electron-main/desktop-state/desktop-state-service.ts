@@ -421,6 +421,8 @@ interface Cutoffs {
   readonly accountRetirements: ReadonlyMap<string, string>;
   /** Names captured by clear so even set-aside and unopened files are swept. */
   readonly clearFiles: readonly string[];
+  /** Only IDs and host routes a Clear could not join to the send ledger. */
+  readonly clearedMirroredDraftOwners: ReadonlyMap<string, string>;
   /**
    * The clear cutoff when a build whose draft image store follows the ledger
    * first read it: a clear past it was one that store owes a deletion for,
@@ -554,6 +556,7 @@ const EMPTY_CUTOFFS: Cutoffs = {
   accountChoiceCutoffs: new Map(),
   accountRetirements: new Map(),
   clearFiles: [],
+  clearedMirroredDraftOwners: new Map(),
   draftImagesFrom: 0,
   legacyMarks: new Map(),
   receiptsJudgedThrough: 0,
@@ -1971,13 +1974,12 @@ export class DesktopStateService {
       clearedAccounts,
     );
     // A sign-out still held or queued during the commit is retried on top.
-    if (
-      this.landingStagingRetirements?.preserveMirroredDraftOwnersForClear?.() ===
-      false
-    )
-      throw new Error(
-        "desktop state could not save draft deletion routes; not cleared",
-      );
+    const routesSaved =
+      this.landingStagingRetirements?.preserveMirroredDraftOwnersForClear?.();
+    const clearedMirroredDraftOwners =
+      routesSaved === true
+        ? new Map<string, string>()
+        : this.snapshotMirroredDraftOwners(previous);
     const outcome = await this.commitClear(
       keys,
       {
@@ -1987,6 +1989,7 @@ export class DesktopStateService {
         accountChoiceCutoffs,
         accountRetirements,
         clearFiles: files,
+        clearedMirroredDraftOwners,
         draftImagesFrom: previous.draftImagesFrom,
         receiptsJudgedThrough: previous.receiptsJudgedThrough,
         accountsProven: proven,
@@ -4626,6 +4629,13 @@ export class DesktopStateService {
           ),
           accountRetirements: Object.fromEntries(cutoffs.accountRetirements),
           clearFiles: cutoffs.clearFiles,
+          ...(cutoffs.clearedMirroredDraftOwners.size === 0
+            ? {}
+            : {
+                clearedMirroredDraftOwners: Object.fromEntries(
+                  cutoffs.clearedMirroredDraftOwners,
+                ),
+              }),
           draftImagesFrom: cutoffs.draftImagesFrom,
           legacyMarks: Object.fromEntries(cutoffs.legacyMarks),
           receiptsJudgedThrough: cutoffs.receiptsJudgedThrough,
@@ -5207,7 +5217,22 @@ export class DesktopStateService {
     return null;
   }
 
-  private *admittedMirroredRows(draftId: string) {
+  clearedMirroredDraftOwner(draftId: string): string | null {
+    return this.ledger.cutoffs.clearedMirroredDraftOwners.get(draftId) ?? null;
+  }
+
+  private snapshotMirroredDraftOwners(
+    previous: Cutoffs,
+  ): ReadonlyMap<string, string> {
+    const owners = new Map(previous.clearedMirroredDraftOwners);
+    for (const row of this.admittedMirroredRows(null)) {
+      if (typeof row.ownerHostId === "string" && row.ownerHostId.length > 0)
+        owners.set(row.draftId, row.ownerHostId);
+    }
+    return owners;
+  }
+
+  private *admittedMirroredRows(draftId: string | null) {
     for (const unit of this.records.values()) {
       const field = mirroredDraftField(unit);
       if (field === null) continue;
@@ -5216,7 +5241,8 @@ export class DesktopStateService {
       if (rows === null) continue;
       for (const [key, raw] of Object.entries(rows)) {
         const row = serializedDraftRow(raw, mirroredComposerChatId(unit, key));
-        if (row?.draftId === draftId) yield row;
+        if (row !== null && (draftId === null || row.draftId === draftId))
+          yield row;
       }
     }
   }
@@ -6138,6 +6164,16 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     }
     accountsProven = { through, accounts };
   }
+  const clearedMirroredDraftOwners = new Map<string, string>();
+  if (fields.clearedMirroredDraftOwners !== undefined) {
+    const owners = asRecordValue(fields.clearedMirroredDraftOwners);
+    if (owners === null) return null;
+    for (const [id, hostId] of Object.entries(owners)) {
+      if (id.length === 0 || typeof hostId !== "string" || hostId.length === 0)
+        return null;
+      clearedMirroredDraftOwners.set(id, hostId);
+    }
+  }
   return {
     clearGeneration: generation,
     clearCutoff: clear,
@@ -6145,6 +6181,7 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     accountChoiceCutoffs,
     accountRetirements,
     clearFiles,
+    clearedMirroredDraftOwners,
     draftImagesFrom,
     legacyMarks,
     receiptsJudgedThrough: judgedThrough,

@@ -139,6 +139,7 @@ export interface LandingSendsLedger {
     fingerprint: string,
   ): { readonly revision: number | null; readonly clearGeneration: number };
   mirroredDraftOwner?(draftId: string): string | null;
+  clearedMirroredDraftOwner?(draftId: string): string | null;
   clearFence(): {
     readonly revision: number;
     readonly generation: number;
@@ -756,7 +757,7 @@ export class LandingSendStore {
   }
 
   private replayChatDeliveries(): boolean {
-    if (this.status.kind !== "ready") return false;
+    if (!this.retirementReady()) return false;
     let changed = false;
     for (const [key, evidence] of [...this.unverifiedChatDeliveries]) {
       this.unverifiedChatDeliveries.delete(key);
@@ -772,7 +773,7 @@ export class LandingSendStore {
     messageIds: ReadonlySet<string>,
     windowId: string | null,
   ): LandingSendsAnswer {
-    if (this.status.kind !== "ready") {
+    if (this.status.kind !== "ready" || this.indexHeld) {
       this.holdChatDelivery(scope, messageIds);
       return unchanged({ kind: "unavailable", reason: "the ledger is unread" });
     }
@@ -880,11 +881,10 @@ export class LandingSendStore {
 
   /** Capture owners already recorded in preferences before their rows are cleared. */
   preserveMirroredDraftOwnersForClear(): boolean {
-    if (this.status.kind !== "ready") return true;
+    if (this.status.kind !== "ready" || this.indexHeld) return false;
     const { state } = this.status;
-    const chatSends = withSuccessorOwners(
-      state.chatSends,
-      (draftId) => this.options.ledger.mirroredDraftOwner?.(draftId) ?? null,
+    const chatSends = withSuccessorOwners(state.chatSends, (draftId) =>
+      this.knownMirroredDraftOwner(draftId),
     );
     return (
       chatSends === state.chatSends ||
@@ -898,8 +898,16 @@ export class LandingSendStore {
     target: LandingDraftDeleteTarget,
   ): LandingDraftDeleteTarget {
     if (draftId === sourceId) return target;
-    const owner = this.options.ledger.mirroredDraftOwner?.(draftId);
-    return owner == null ? target : { ...target, hostId: owner };
+    const owner = this.knownMirroredDraftOwner(draftId);
+    return owner === null ? target : { ...target, hostId: owner };
+  }
+
+  private knownMirroredDraftOwner(draftId: string): string | null {
+    return (
+      this.options.ledger.mirroredDraftOwner?.(draftId) ??
+      this.options.ledger.clearedMirroredDraftOwner?.(draftId) ??
+      null
+    );
   }
 
   private canUseFreshIndexSend(request: LandingSendsRequest): boolean {
