@@ -516,6 +516,7 @@ describe("account records", () => {
       scan({ [RUN_KEY]: JSON.stringify(record("before-missed-sign-out")) }),
     );
     expect(valueOf(loaded, RUN_KEY)).toBeNull();
+    await reopened.flush();
   });
 
   it("answers no account choice for an account the WAL cannot prove until it is retired", async () => {

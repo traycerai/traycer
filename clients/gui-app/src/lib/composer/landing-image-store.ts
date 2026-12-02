@@ -309,7 +309,7 @@ export async function sha256Hex(bytes: ImageBytes): Promise<string> {
 /**
  * Desktop: the clear revision this window's drafts live under, adopted only
  * once every draft store has emptied for it. `null` until the preferences
- * open; a write begun before then has no known lifetime and is refused.
+ * open. A new paste starts under revision zero until main can prove a Clear.
  */
 let appliedClearRevision: number | null = null;
 const clearRevisionWaiters: Array<() => void> = [];
@@ -376,7 +376,8 @@ type WriteLifetime = {
 function lifetimeCurrent(lifetime: WriteLifetime): boolean {
   return (
     lifetime === null ||
-    (lifetime.revision !== null && lifetime.revision === appliedClearRevision)
+    (lifetime.revision !== null &&
+      lifetime.revision === (appliedClearRevision ?? 0))
   );
 }
 
@@ -396,9 +397,11 @@ export interface LandingImageRestore {
 }
 
 /** The lifetime an operation beginning now writes under. */
-function beginLifetime(): WriteLifetime {
+function beginLifetime(allowDefault: boolean): WriteLifetime {
   const desktop = desktopDraftImages();
-  return desktop === null ? null : { desktop, revision: appliedClearRevision };
+  return desktop === null
+    ? null
+    : { desktop, revision: appliedClearRevision ?? (allowDefault ? 0 : null) };
 }
 
 /**
@@ -407,7 +410,7 @@ function beginLifetime(): WriteLifetime {
  * (`LandingImageWriteSuperseded`).
  */
 export function startImageWrite(): LandingImageWrite {
-  const lifetime = beginLifetime();
+  const lifetime = beginLifetime(true);
   return { put: (bytes) => putUnder(lifetime, bytes) };
 }
 
@@ -428,7 +431,7 @@ export function startImageWriteUnder(revision: number): LandingImageWrite {
  * `startImageWrite` begins a write.
  */
 export function startImageRestore(): LandingImageRestore {
-  const lifetime = beginLifetime();
+  const lifetime = beginLifetime(false);
   return {
     putAtHash: async (hash, bytes) => {
       if ((await sha256Hex(bytes)) !== hash) return false;
@@ -528,10 +531,11 @@ async function writeUntilDurable(
     if (lifetime.revision === null) throw new LandingImageWriteSuperseded();
     const since = deletions;
     const outcome = await lifetime.desktop.put(hash, bytes, lifetime.revision);
-    if (outcome.kind !== "stored" || !lifetimeCurrent(lifetime)) {
+    if (outcome.kind === "fenced" || !lifetimeCurrent(lifetime)) {
       throw new LandingImageWriteSuperseded();
     }
-    observedDurable(hash, bytes.byteLength, since);
+    if (outcome.kind === "stored")
+      observedDurable(hash, bytes.byteLength, since);
     return;
   }
   let since: number;
@@ -569,7 +573,7 @@ export async function getImageBytes(
   if (retained !== undefined) return retained;
   const desktop = desktopDraftImages();
   if (desktop !== null) {
-    const revision = await desktopClearRevisionKnown();
+    const revision = appliedClearRevision ?? 0;
     const since = deletions;
     let read = await desktop.get(hash);
     // Bytes an earlier build kept in IndexedDB arrive with the import.
@@ -577,7 +581,7 @@ export async function getImageBytes(
       read.bytes === null &&
       read.revision === revision &&
       (await legacyImportCompleted()) &&
-      appliedClearRevision === revision
+      (appliedClearRevision ?? 0) === revision
     ) {
       read = await desktop.get(hash);
     }
@@ -586,12 +590,12 @@ export async function getImageBytes(
     if (
       read.bytes === null ||
       read.revision !== revision ||
-      appliedClearRevision !== revision
+      (appliedClearRevision ?? 0) !== revision
     ) {
       return undefined;
     }
     const bytes = new Uint8Array(read.bytes);
-    observedDurable(hash, bytes.byteLength, since);
+    if (!read.buffered) observedDurable(hash, bytes.byteLength, since);
     return bytes;
   }
   const since = deletions;

@@ -38,7 +38,11 @@ import {
   tabSourceRefs,
 } from "@/stores/tabs/source-refs";
 import type { SystemTab, TabRef } from "@/stores/tabs/types";
-import { isTracyPath, tracyPathname } from "@/lib/routes";
+import { isTracyPath, readDraftIdFromPath, tracyPathname } from "@/lib/routes";
+import {
+  desktopLandingDraftPresentation,
+  desktopLandingSends,
+} from "@/lib/persist/landing-sends-port";
 import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import {
   parseTabCustomizations,
@@ -102,16 +106,47 @@ export function hydrateDesktopTabs(
   // reconstruction. A browser-local v1 marker is never allowed to select
   // focus after either desktop authority path wins.
   discardLegacyTabsSourceActiveSelection();
-  const layout =
+  let layout =
     compatible && hasPersistedV2Layout(snapshot.tabStripLayout)
       ? sanitizeDesktopLayout(
           migrateTabsPersistedState(snapshot.tabStripLayout),
         )
       : legacyDesktopLayout(snapshot, legacyHistoryRoute);
+  const savedRef = routeRef(routePath(snapshot.activeRoute ?? null));
+  if (
+    savedRef?.kind === "draft" &&
+    savedRef.id === snapshot.activeLandingDraftId &&
+    (layoutHomeIsActive(layout) || !refIsInLayout(layout, savedRef)) &&
+    tabSourceRefs().some(
+      (ref) => ref.kind === "draft" && ref.id === savedRef.id,
+    )
+  ) {
+    layout = focusLayoutRef(createLayoutItem(layout, savedRef), savedRef);
+  }
   tabCommandCoordinator.restoreHydratedLayout(layout);
-  const restoredRoute = restoreRoute(layout, snapshot.activeRoute ?? null);
+  const heldDraftId = heldDesktopDraftId(snapshot, savedRef);
+  const restoredRoute =
+    heldDraftId === undefined
+      ? restoreRoute(layout, snapshot.activeRoute ?? null)
+      : `/draft/${encodeURIComponent(heldDraftId)}`;
   pendingRestoredRoute = restoredRoute;
   return { route: restoredRoute, revision: snapshot.revision ?? 0 };
+}
+
+function heldDesktopDraftId(
+  snapshot: DesktopPerWindowSnapshot,
+  savedRef: TabRef | null,
+): string | undefined {
+  if (snapshot.pendingLandingDraftId !== undefined)
+    return snapshot.pendingLandingDraftId;
+  if (
+    savedRef?.kind === "draft" &&
+    savedRef.id === snapshot.activeLandingDraftId &&
+    desktopLandingSends() &&
+    desktopLandingDraftPresentation(savedRef.id, undefined) === "unavailable"
+  )
+    return savedRef.id;
+  return undefined;
 }
 
 export function consumeDesktopRestoredRoute(): string | null {
@@ -675,9 +710,7 @@ function routeRef(route: string | null): TabRef | null {
     return tabId === null ? null : { kind: "epic", id: tabId };
   }
   if (pathname !== null && isTracyPath(pathname)) return TRACY_TAB_REF;
-  const draftMatch = pathname?.match(/^\/draft\/([^/]+)\/?$/);
-  if (draftMatch === null || draftMatch === undefined) return null;
-  const draftId = decodeRouteSegment(draftMatch[1]);
+  const draftId = pathname === null ? null : readDraftIdFromPath(pathname);
   return draftId === null ? null : { kind: "draft", id: draftId };
 }
 

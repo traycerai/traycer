@@ -30,6 +30,7 @@ export interface DraftImageListing {
 export interface DraftImageRead {
   readonly revision: number;
   readonly bytes: Uint8Array | null;
+  readonly buffered?: true;
 }
 
 /** Every image main holds, as of clear revision `revision`. */
@@ -40,6 +41,8 @@ export interface DraftImageList {
 
 export type DraftImageWriteOutcome =
   | { readonly kind: "stored" }
+  /** Main keeps these new bytes in memory until the startup index reads. */
+  | { readonly kind: "buffered" }
   /** The write began under another clear revision than main's `revision`. */
   | { readonly kind: "fenced"; readonly revision: number };
 

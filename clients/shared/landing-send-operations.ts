@@ -43,6 +43,7 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
       .strictObject({ hostId: idSchema, accountId: idSchema })
       .nullable(),
     hostDeleted: z.boolean(),
+    legacy: z.strictObject({ confirmedAt: z.number().nullable() }).optional(),
   }),
   z.strictObject({ kind: z.literal("check-draft"), draftId: idSchema }),
   /**
@@ -137,6 +138,12 @@ export interface LandingDraftRetirementSnapshot {
   readonly revision: number;
   /** Null holds existing IDs while the retirement ledger is unread. */
   readonly retiredIds: readonly string[] | null;
+  /** The revision that started the current unread period. */
+  readonly heldSinceRevision?: number;
+  /** Main-allocated IDs that can be used during this hold, across windows. */
+  readonly freshIds?: readonly string[];
+  /** IDs whose retirement is known but has yet to be saved. */
+  readonly pendingIds?: readonly string[];
 }
 
 export type LandingSendsResponse =

@@ -300,6 +300,7 @@ export interface InstallLandingDraftInput {
 
 interface LandingDraftStoreState {
   readonly drafts: ReadonlyArray<LandingDraftTab>;
+  readonly pendingLandingDraftId: string | null;
   readonly activeDraftId: string | null;
   /**
    * The draft THIS device's "New task" comes back to: the one it last minted
@@ -563,6 +564,12 @@ export function applyLandingDraftDesktopProjection(
     };
   }
   if (snapshot.landingDraftLineageOnly === true) return;
+  useLandingDraftStore.setState((state) => {
+    const pendingLandingDraftId = snapshot.pendingLandingDraftId ?? null;
+    return state.pendingLandingDraftId === pendingLandingDraftId
+      ? state
+      : { pendingLandingDraftId };
+  });
   if (applyLandingDraftsRemoved(snapshot)) return;
   if (
     snapshot.landingDraftsRestored !== undefined &&
@@ -628,20 +635,7 @@ export function applyLandingDraftDesktopProjection(
   // IndexedDB read that lost to a transient error must be retried on the next
   // projection, otherwise a moved draft's images stay unavailable for the rest
   // of the session even though the handoff is still sitting there.
-  for (const draft of drafts) {
-    if (imageAdoptionAttemptedDraftIds.has(draft.id)) continue;
-    imageAdoptionAttemptedDraftIds.add(draft.id);
-    void adoptDraftImageHandoff(
-      draft.id,
-      draftImageHashes(draft.content),
-    ).catch((error: unknown) => {
-      imageAdoptionAttemptedDraftIds.delete(draft.id);
-      appLogger.warn("[landing-draft] draft-move image adoption failed", {
-        draftId: draft.id,
-        error: loggableDesktopStateIpcError(error),
-      });
-    });
-  }
+  for (const draft of drafts) adoptProjectedLandingImages(draft);
   // [B2] A non-empty authoritative snapshot confirms the landing roots are real,
   // so the GC's deleting sweep may run (reaping genuine orphans) without risking
   // freshly-restored bytes.
@@ -649,6 +643,20 @@ export function applyLandingDraftDesktopProjection(
   // [C1] Desktop drafts arrive asynchronously over IPC, so the orphan sweep is
   // gated until they do: the FIRST projection means the draft set is now known.
   markLandingDraftsReady();
+}
+
+function adoptProjectedLandingImages(draft: LandingDraftTab): void {
+  if (imageAdoptionAttemptedDraftIds.has(draft.id)) return;
+  imageAdoptionAttemptedDraftIds.add(draft.id);
+  void adoptDraftImageHandoff(draft.id, draftImageHashes(draft.content)).catch(
+    (error: unknown) => {
+      imageAdoptionAttemptedDraftIds.delete(draft.id);
+      appLogger.warn("[landing-draft] draft-move image adoption failed", {
+        draftId: draft.id,
+        error: loggableDesktopStateIpcError(error),
+      });
+    },
+  );
 }
 
 /**
@@ -702,7 +710,7 @@ function applyLandingDraftsRemoved(
 ): boolean {
   const removed = snapshot.landingDraftsRemoved;
   if (removed === undefined) return false;
-  for (const draftId of removed) removeDeliveredCopy(draftId);
+  for (const draftId of removed) removeProjectedLandingDraftCopy(draftId);
   if (snapshot.landingDraftsRestored !== undefined)
     applyRestoredLandingDrafts(snapshot, snapshot.landingDraftsRestored);
   return true;
@@ -713,7 +721,8 @@ export function dropSentLandingDraft(
   draftId: string,
   fingerprint: string,
 ): void {
-  if (holdsAsSent(draftId, fingerprint)) removeDeliveredCopy(draftId);
+  if (holdsAsSent(draftId, fingerprint))
+    removeProjectedLandingDraftCopy(draftId);
 }
 
 function holdsAsSent(draftId: string, fingerprint: string): boolean {
@@ -723,7 +732,7 @@ function holdsAsSent(draftId: string, fingerprint: string): boolean {
   return draft !== undefined && landingDraftFingerprint(draft) === fingerprint;
 }
 
-function removeDeliveredCopy(id: string): void {
+function removeProjectedLandingDraftCopy(id: string): void {
   const { drafts, activeDraftId } = useLandingDraftStore.getState();
   if (!drafts.some((draft) => draft.id === id)) return;
   draftRuntimeRegistry.flush(id);
@@ -748,7 +757,15 @@ function applyLandingDraftOwnershipChange(
   draftId: string,
 ): void {
   const row = snapshot.landingDrafts.find((draft) => draft.id === draftId);
-  if (row === undefined) return;
+  if (row === undefined) {
+    applyingDesktopProjection = true;
+    try {
+      removeProjectedLandingDraftCopy(draftId);
+    } finally {
+      applyingDesktopProjection = false;
+    }
+    return;
+  }
   const restored = readProjectedDrafts({
     ...snapshot,
     landingDrafts: [row],
@@ -770,6 +787,7 @@ function applyLandingDraftOwnershipChange(
   } finally {
     applyingDesktopProjection = false;
   }
+  adoptProjectedLandingImages(restored);
 }
 
 function readProjectedDrafts(
@@ -1173,6 +1191,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
   persist(
     (set, get) => ({
       drafts: [],
+      pendingLandingDraftId: null,
       activeDraftId: null,
       resumeDraftId: null,
 
@@ -1265,7 +1284,8 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         // that is still in flight, not the last flushed document.
         draftRuntimeRegistry.flush(sourceId);
         const source = get().drafts.find((draft) => draft.id === sourceId);
-        if (source === undefined) return false;
+        if (source === undefined || !landingDraftMayRestore(sourceId))
+          return false;
         const next: LandingDraftTab = {
           id: nextId,
           ...(accountPreferencesServedByMainProcess()
@@ -1450,7 +1470,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         // copy goes, as a delivery takes it.
         const draft = get().drafts.find((d) => d.id === id);
         if (draft !== undefined && desktopLandingDraftIsDelivered(id)) {
-          removeDeliveredCopy(id);
+          removeProjectedLandingDraftCopy(id);
           return;
         }
         destroyLandingDraft(

@@ -152,6 +152,7 @@ import {
   landingDraftMayRestore,
   pendingLandingDraftDeleteHostId,
   pendingLandingDraftDeletesForHost,
+  pendingLandingDraftRetractHostId,
   retireLandingDraft,
   retireLandingDraftForRetract,
   resolveLandingDraftRetirementOwner,
@@ -705,6 +706,11 @@ const sink: DraftMirrorSink = {
 function rejectRetiredLandingDocument(document: DraftDocument): boolean {
   if (document.kind !== "landing" || landingDraftMayRestore(document.draftId))
     return false;
+  const retractHost = pendingLandingDraftRetractHostId(document.draftId);
+  if (retractHost !== null) {
+    void retractDraftThroughHost(retractHost, document.draftId);
+    return true;
+  }
   if (desktopLandingDraftIsDelivered(document.draftId)) {
     const accountId = currentDraftBlobOwnerId();
     if (accountId !== null)
@@ -1312,6 +1318,13 @@ function routeLocalDelete(draftId: string): void {
   // own row through the host that holds it, whichever host the landing
   // placement points at) and takes precedence over the placement rule.
   const explicitHostId = pendingLandingDraftDeleteHostId(draftId);
+  if (
+    explicitHostId !== null &&
+    pendingLandingDraftRetractHostId(draftId) !== null
+  ) {
+    void retractDraftThroughHost(explicitHostId, draftId);
+    return;
+  }
   const landing = useLandingDraftStore
     .getState()
     .drafts.find((draft) => draft.id === draftId);

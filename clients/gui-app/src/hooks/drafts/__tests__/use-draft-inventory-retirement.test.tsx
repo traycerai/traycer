@@ -169,12 +169,20 @@ it("keeps a fresh draft allowed when a queued ready view predates its held alloc
     listener({ revision: 2, retiredIds: ["older"] });
   for (const listener of notices) listener({ revision: 3, retiredIds: null });
   expect(desktopLandingDraftPresentation(fresh, undefined)).toBe("allowed");
-  for (const listener of notices) listener({ revision: 4, retiredIds: [] });
-  for (const listener of notices) listener({ revision: 5, retiredIds: null });
+  for (const listener of notices)
+    listener({
+      revision: 4,
+      retiredIds: null,
+      heldSinceRevision: 3,
+      pendingIds: ["older"],
+    });
+  expect(desktopLandingDraftPresentation(fresh, undefined)).toBe("allowed");
+  for (const listener of notices) listener({ revision: 5, retiredIds: [] });
+  for (const listener of notices) listener({ revision: 6, retiredIds: null });
   expect(desktopLandingDraftPresentation(fresh, undefined)).toBe("unavailable");
 });
 
-it("uses main's live verdict while a legacy retirement write is refused", async () => {
+it("holds a legacy retirement while main cannot save it", async () => {
   vi.useFakeTimers();
   const draftId = "legacy-receipt";
   const key = `${persistKey(STORE_KEYS.landingDraftRetirement)}:${draftId}`;
@@ -192,7 +200,7 @@ it("uses main's live verdict while a legacy retirement write is refused", async 
     if (request.kind === "retirement-view") {
       return {
         kind: "retirement-view",
-        snapshot: { revision: 1, retiredIds: [] },
+        snapshot: { revision: 1, retiredIds: [], pendingIds: [draftId] },
       };
     }
     if (request.kind === "check-draft")
@@ -218,7 +226,8 @@ it("uses main's live verdict while a legacy retirement write is refused", async 
     expect(call).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "retire-draft", draftId }),
     );
-    expect(landingDraftPresentation(draftId, undefined)).toBe("allowed");
+    expect(landingDraftPresentation(draftId, undefined)).toBe("unavailable");
+    expect(landingDraftMayRestore(draftId)).toBe(false);
     expect(pendingLandingDraftDeletesForHost("legacy-host")).toEqual([]);
     call.mockClear();
     await act(() => vi.advanceTimersByTimeAsync(1_000));
@@ -237,5 +246,40 @@ it("uses main's live verdict while a legacy retirement write is refused", async 
     localStorage.removeItem(key);
     vi.clearAllTimers();
     vi.useRealTimers();
+  }
+});
+
+it("holds a legacy draft when its retirement request fails to reach main at bootstrap", () => {
+  const draftId = "bootstrap-legacy";
+  const key = `${persistKey(STORE_KEYS.landingDraftRetirement)}:${draftId}`;
+  localStorage.setItem(
+    key,
+    JSON.stringify({
+      hostId: "legacy-host",
+      pendingDelete: true,
+      ownerResolved: true,
+    }),
+  );
+  try {
+    installDesktopLandingSends({
+      call: (request) => {
+        if (request.kind === "retire-draft")
+          throw new Error("retirement IPC did not answer");
+        if (request.kind === "retirement-view")
+          return {
+            kind: "retirement-view",
+            snapshot: { revision: 1, retiredIds: [] },
+          };
+        if (request.kind === "check-draft")
+          return { kind: "draft-checked", delivered: false };
+        return { kind: "unavailable", reason: "fixture" };
+      },
+      onChange: () => ({ dispose: () => undefined }),
+      onRetirementsChange: () => ({ dispose: () => undefined }),
+    });
+    expect(landingDraftMayRestore(draftId)).toBe(false);
+    expect(landingDraftPresentation(draftId, undefined)).toBe("unavailable");
+  } finally {
+    localStorage.removeItem(key);
   }
 });
