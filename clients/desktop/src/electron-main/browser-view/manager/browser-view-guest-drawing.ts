@@ -94,8 +94,13 @@ export class BrowserViewGuestDrawingHolds {
    * and it leaves a hidden guest hidden: a copy that never gets a frame keeps
    * nothing awake.
    * `null` when no frame came (the machine is asleep, or the guest is wedged).
+   * `beforeCopy` runs immediately before the copy, after every wait; a throw
+   * from it rejects the read and copies nothing.
    */
-  readFrame(entry: BrowserViewEntry): Promise<BrowserViewCapturedImage | null> {
+  readFrame(
+    entry: BrowserViewEntry,
+    beforeCopy: () => void,
+  ): Promise<BrowserViewCapturedImage | null> {
     return this.drawWhile(entry, async (drawing) => {
       let timer: NodeJS.Timeout | undefined;
       const abandoned = new Promise<null>((resolve) => {
@@ -112,6 +117,7 @@ export class BrowserViewGuestDrawingHolds {
           false,
         );
         if (!drawing.isHeld()) return abandoned;
+        beforeCopy();
         return entry.webContents.capturePage(undefined, { stayHidden: true });
       })();
       // A copy the abandon time outran may still reject; nobody is waiting.
