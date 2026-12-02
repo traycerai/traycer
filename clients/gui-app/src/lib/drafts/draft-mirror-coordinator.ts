@@ -3,7 +3,11 @@ import type { VersionedHostRequester } from "@traycer-clients/shared/host-client
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
-import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
+import type {
+  DraftDocument,
+  DraftsUpsertResponse,
+  DraftWrite,
+} from "@traycer/protocol/host";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   holdPendingIngestImageHash,
@@ -165,6 +169,9 @@ type SessionEntry = {
 };
 
 const sessions = new Map<string, SessionEntry>();
+// Releasing a mirror stops queued work, but its host can still apply an
+// upsert that crossed the wire. Keep those requests in the delivery drain.
+const dispatchedUpserts = new Map<Promise<DraftsUpsertResponse>, string>();
 const sessionClients = new Map<
   string,
   VersionedHostRequester<HostRpcRegistry>
@@ -1440,9 +1447,16 @@ setLandingPlacementHostReader(() => landingAdoptionHostId);
 export async function drainDeliveredDraftWrites(
   draftIds: readonly string[],
 ): Promise<void> {
-  await Promise.all(
-    [...sessions.values()].map(({ session }) => session.drainWrites(draftIds)),
-  );
+  const ids = new Set(draftIds);
+  const dispatched = [...dispatchedUpserts]
+    .filter(([, id]) => ids.has(id))
+    .map(([request]) => request);
+  await Promise.all([
+    Promise.allSettled(dispatched),
+    ...[...sessions.values()].map(({ session }) =>
+      session.drainWrites(draftIds),
+    ),
+  ]);
 }
 
 export async function deleteDeliveredLandingDraft(
@@ -1509,12 +1523,19 @@ export function acquireDraftMirrorSession(
         setCloudScopeId(args.hostId, listed.scopeId ?? null);
         return listed;
       },
-      upsert: (draft) =>
-        args.client.requestAsVersion(
-          "drafts.upsert",
-          { draft },
-          RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
-        ),
+      upsert: (draft) => {
+        const request = args.client
+          .requestAsVersion(
+            "drafts.upsert",
+            { draft },
+            RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
+          )
+          .finally(() => {
+            dispatchedUpserts.delete(request);
+          });
+        dispatchedUpserts.set(request, draft.draftId);
+        return request;
+      },
       delete: (draftId) =>
         args.client.requestAsVersion(
           "drafts.delete",
@@ -1644,6 +1665,7 @@ export function resetDraftMirrorCoordinatorForTests(): void {
     entry.session.close();
   }
   sessions.clear();
+  dispatchedUpserts.clear();
   sessionClients.clear();
   knownLandingDraftIds.clear();
   cloudScopeIdByHost.clear();

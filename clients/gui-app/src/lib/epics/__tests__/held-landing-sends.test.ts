@@ -111,6 +111,8 @@ class FakeHost {
   /** The epics it was asked about, in order. */
   readonly asked: string[] = [];
   readonly rows = new Map<string, DraftDocument>();
+  readonly upsertAttempts = new Set<string>();
+  beforeUpsert: Promise<void> | null = null;
   readonly deleteAttempts: string[] = [];
   listCalls = 0;
   deleteBlocked = false;
@@ -130,6 +132,17 @@ class FakeHost {
         snapshotSeq: 1,
       };
     });
+    messenger.setHandlerAtVersion(
+      "drafts.upsert",
+      { major: 2, minor: 0 },
+      async ({ draft }) => {
+        this.upsertAttempts.add(draft.draftId);
+        await this.beforeUpsert;
+        const row = adoptedOffer(draft.draftId, HOST);
+        this.rows.set(draft.draftId, row);
+        return { draft: row };
+      },
+    );
     messenger.setHandlerAtVersion(
       "drafts.delete",
       { major: 1, minor: 0 },
@@ -1007,6 +1020,42 @@ describe("a landing Send on the desktop", () => {
     // A stale listing may finish after the owning host acknowledged deletion.
     await after.mirror.applyIncomingDraftDocument(adoptedOffer(DRAFT, HOST));
     expect(shownDrafts(after)).toEqual([]);
+  });
+
+  it("drains a released mirror's dispatched upsert before deleting a delivered draft", async () => {
+    const host = new FakeHost();
+    const reply = Promise.withResolvers<void>();
+    host.beforeUpsert = reply.promise;
+    const main = await startMain(null);
+    const sender = await openWindow(main, { id: "w1", userId: BOB, host });
+    sender.bindMirror();
+    sender.mirror.bindLandingAdoptionHost(HOST);
+    try {
+      await writeDraft(sender, DRAFT, "ship it");
+      await vi.waitFor(() => expect(host.upsertAttempts.has(DRAFT)).toBe(true));
+      sender.mirror.releaseDraftMirrorSession(HOST);
+      const send = await pressSend(sender, "epic-a", BOB, DRAFT);
+      if (send.kind !== "send") throw new Error(send.reason);
+      expect(await send.send.settle("landed")).toBe("settled");
+      sender.driveWithoutMirror();
+      await landed(sender.drafts.flushLandingDraftProjection());
+      await elapse(SETTLE_RETRY_MS);
+      expect(main.view().deliveries).toMatchObject([
+        {
+          draftId: DRAFT,
+          final: false,
+          deleteTarget: { hostId: HOST, accountId: BOB },
+        },
+      ]);
+      expect(host.deleteAttempts).toEqual([]);
+
+      reply.resolve();
+      await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+      expect(host.deleteAttempts).toEqual([DRAFT]);
+      expect(host.rows.has(DRAFT)).toBe(false);
+    } finally {
+      reply.resolve();
+    }
   });
 
   it.each(["with a mirror", "without a mirror"] as const)(
