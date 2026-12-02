@@ -24,14 +24,11 @@ import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
 export {
   attributeEpicSessionTransportClose,
   isEpicSessionHandleDead,
-  readEpicSessionReleaseCause,
+  readEpicSessionTransportCloseTrigger,
   trackEpicSessionHandleLiveness,
   trackEpicSessionTransportCloseAttribution,
 } from "@/stores/epics/open-epic/session-registry";
-export type {
-  EpicSessionReleaseCause,
-  EpicSessionTransportCloseTrigger,
-} from "@/stores/epics/open-epic/session-registry";
+export type { EpicSessionTransportCloseTrigger } from "@/stores/epics/open-epic/session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";

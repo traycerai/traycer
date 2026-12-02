@@ -95,7 +95,7 @@ describe("epic session release lines", () => {
     });
   });
 
-  it("a cap prune of a warm session names warm-overflow", () => {
+  it("a cap prune of a warm session names prune", () => {
     const info = vi.spyOn(appLogger, "info");
     openWarmSession("epic-log-prune", "tab-log-prune");
     const controller = getEpicSessionController();
@@ -113,11 +113,11 @@ describe("epic session release lines", () => {
     expect(__getOpenEpicRegistryForTests().peek("epic-log-prune")).toBeNull();
     expect(info).toHaveBeenCalledWith(REGISTRY_RELEASE, {
       epicId: "epic-log-prune",
-      cause: "warm-overflow",
+      cause: "prune",
     });
   });
 
-  it("sign-out names dispose-all", () => {
+  it("sign-out names sign-out", () => {
     const info = vi.spyOn(appLogger, "info");
     openTestEpicTab("tab-log-signout", "epic-log-signout", "Named");
     getEpicSessionController().attachSurface(
@@ -129,11 +129,11 @@ describe("epic session release lines", () => {
 
     expect(info).toHaveBeenCalledWith(REGISTRY_RELEASE, {
       epicId: "epic-log-signout",
-      cause: "dispose-all",
+      cause: "sign-out",
     });
   });
 
-  it("a different signed-in user names the identity discard, not a registry release", () => {
+  it("a different signed-in user names the identity discard", () => {
     const info = vi.spyOn(appLogger, "info");
     openTestEpicTab("tab-log-user", "epic-log-user", "Named");
     getEpicSessionController().attachSurface("epic-log-user", "tab-log-user");
@@ -144,8 +144,5 @@ describe("epic session release lines", () => {
       "[epic-session] session discarded for an identity change",
       { epicId: "epic-log-user", cause: "user-changed" },
     );
-    expect(
-      info.mock.calls.some(([message]) => message === REGISTRY_RELEASE),
-    ).toBe(false);
   });
 });

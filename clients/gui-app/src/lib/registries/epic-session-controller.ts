@@ -139,7 +139,7 @@ import {
   handleHostIds,
   handleStreamClients,
   isEpicSessionHandleDead,
-  readEpicSessionReleaseCause,
+  readEpicSessionTransportCloseTrigger,
   subscribeEpicOwnershipReleased,
   type EpicSessionPresentationState,
 } from "@/lib/registries/epic-session-registry";
@@ -270,6 +270,12 @@ type OwnerIdentityVerdict =
   | { readonly kind: "rotated" };
 
 const OWNER_IDENTITY_STABLE: OwnerIdentityVerdict = { kind: "stable" };
+
+/** Why a held session was discarded as belonging to another identity. */
+type IdentityDiscardCause =
+  | "user-changed"
+  | "owner-identity-rotated"
+  | "below-version-floor";
 
 /**
  * INVARIANT (R-1): a tuple's `ownerIdentityKey` is the owner identity OF its
@@ -1636,15 +1642,14 @@ function createEpicSessionController(): EpicSessionController {
   function discardForIdentityChange(
     entry: ControllerEntry,
     current: MountedSessionState,
-    userId: string | null,
+    cause: IdentityDiscardCause,
   ): void {
-    const userChanged = current.handle.userId !== userId;
     appLogger.info("[epic-session] session discarded for an identity change", {
       epicId: entry.epicId,
-      cause: userChanged ? "user-changed" : "owner-identity-rotated",
+      cause,
     });
     forgetSession(entry);
-    if (userChanged) {
+    if (cause === "user-changed") {
       registry.releaseForSignOut(entry.epicId, "discard", null);
       return;
     }
@@ -1810,10 +1815,17 @@ function createEpicSessionController(): EpicSessionController {
     }
     const current = entry.session;
     if (current === null) return null;
-    const identityChanged =
-      current.handle.userId !== inputs.userId || verdict.kind === "rotated";
-    if (!identityChanged) return current;
-    discardForIdentityChange(entry, current, inputs.userId);
+    const userChanged = current.handle.userId !== inputs.userId;
+    if (!userChanged && verdict.kind !== "rotated") return current;
+    // A host below the floor arrives as `rotated` too; only the log tells
+    // the two apart.
+    let cause: IdentityDiscardCause = "owner-identity-rotated";
+    if (userChanged) {
+      cause = "user-changed";
+    } else if (!inputs.ownerFloorAdmitted) {
+      cause = "below-version-floor";
+    }
+    discardForIdentityChange(entry, current, cause);
     return null;
   }
 
@@ -2225,7 +2237,8 @@ function createEpicSessionController(): EpicSessionController {
       }
       appLogger.info("[epic-session] registry released the session", {
         epicId: entry.epicId,
-        cause: readEpicSessionReleaseCause(session.handle) ?? "unknown",
+        cause:
+          readEpicSessionTransportCloseTrigger(session.handle) ?? "unknown",
       });
       cancelRun(entry);
       forgetSession(entry);

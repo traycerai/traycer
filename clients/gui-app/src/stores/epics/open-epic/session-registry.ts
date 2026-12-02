@@ -171,29 +171,30 @@ export function trackEpicSessionTransportCloseAttribution(
   handleTransportCloseAttribution.set(handle, attribute);
 }
 
+/**
+ * The first trigger attributed to each handle, the one its transport closes
+ * with, kept readable for the controller's release log.
+ */
+const handleFirstCloseTrigger = new WeakMap<
+  OpenEpicStoreHandle,
+  EpicSessionTransportCloseTrigger
+>();
+
 /** Records the next close trigger without widening the store-handle API. */
 export function attributeEpicSessionTransportClose(
   handle: OpenEpicStoreHandle,
   trigger: EpicSessionTransportCloseTrigger,
 ): void {
+  if (!handleFirstCloseTrigger.has(handle)) {
+    handleFirstCloseTrigger.set(handle, trigger);
+  }
   handleTransportCloseAttribution.get(handle)?.(trigger);
 }
 
-/**
- * Why the registry took a handle out, as the controller's release log names
- * it: the shared disposal cause, or `park`, which travels under `released`.
- */
-export type EpicSessionReleaseCause = SessionDisposeCause | "park";
-
-const handleReleaseCause = new WeakMap<
-  OpenEpicStoreHandle,
-  EpicSessionReleaseCause
->();
-
-export function readEpicSessionReleaseCause(
+export function readEpicSessionTransportCloseTrigger(
   handle: OpenEpicStoreHandle,
-): EpicSessionReleaseCause | null {
-  return handleReleaseCause.get(handle) ?? null;
+): EpicSessionTransportCloseTrigger | null {
+  return handleFirstCloseTrigger.get(handle) ?? null;
 }
 
 function transportCloseTriggerForCause(
@@ -839,11 +840,6 @@ export class OpenEpicSessionRegistry {
           attributeEpicSessionTransportClose(
             session.handle,
             transportCloseTriggerForCause(cause),
-          );
-          // Read before `pendingPark` is cleared below.
-          handleReleaseCause.set(
-            session.handle,
-            session.pendingPark ? "park" : cause,
           );
           // Same teardown for every route out of the registry, retention
           // included: the entry's subscriptions close over it and call
