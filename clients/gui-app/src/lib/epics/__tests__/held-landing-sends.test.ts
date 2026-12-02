@@ -1431,6 +1431,121 @@ describe("a landing Send on the desktop", () => {
     expect(main.draftIds("w2")).toEqual([]);
   });
 
+  it.each(["before", "after"])(
+    "keeps an edited copy recovered from the unread window file, with the driver started %s recovery",
+    async (startDriver) => {
+      const host = new FakeHost();
+      const main = await startMain(null);
+      const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+      const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
+      await writeDraft(sender, DRAFT, "ship it");
+      await writeDraft(sibling, DRAFT, "ship it, with my edit");
+      const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
+      if (sent.kind !== "send") throw new Error(sent.reason);
+      expect(await sent.send.settle("landed")).toBe("settled");
+      sent.send.dropAsSent();
+      await landed(main.disk.flush());
+      expect(main.view().deliveries).toMatchObject([{ kept: true }]);
+      await landed(main.close());
+      mains.splice(mains.indexOf(main), 1);
+
+      const windowFile = join(main.directory, "desktop-windows.json");
+      await rename(windowFile, `${windowFile}.saved`);
+      await mkdir(windowFile);
+      const relaunched = await startMain(main.directory);
+      expect(relaunched.disk.loadedAuthoritatively()).toBe(false);
+      const other = await openWindow(relaunched, {
+        id: "w3",
+        userId: ALICE,
+        host,
+      });
+      if (startDriver === "before") other.drive();
+      await quiet(relaunched);
+      const beforeRecovery: unknown = JSON.parse(
+        await readFile(join(main.directory, "landing-sends.json"), "utf8"),
+      );
+      const locallyRetiredWhileUnread =
+        other.retirement.landingDraftIsRetired(DRAFT);
+
+      await rmdir(windowFile);
+      await rename(`${windowFile}.saved`, windowFile);
+      await writeDraft(other, "new-draft", "the next write");
+      await landed(relaunched.disk.flush());
+      await quiet(relaunched);
+      expect(relaunched.disk.loadedAuthoritatively()).toBe(true);
+      const keptAtRecovery = relaunched
+        .view()
+        .deliveries.some(({ draftId, kept }) => draftId === DRAFT && kept);
+      if (startDriver === "after") {
+        other.drive();
+        await quiet(relaunched);
+      }
+      const reopened = await openWindow(relaunched, {
+        id: "w2",
+        userId: ALICE,
+        host,
+      });
+      const saved: unknown = JSON.parse(await readFile(windowFile, "utf8"));
+      expect(beforeRecovery).toHaveProperty("body.retiring", {});
+      expect({
+        locallyRetiredWhileUnread,
+        keptAtRecovery,
+        retiredAfterRecovery: other.retirement.landingDraftIsRetired(DRAFT),
+        reopened: textOf(reopened, DRAFT),
+      }).toEqual({
+        locallyRetiredWhileUnread: false,
+        keptAtRecovery: true,
+        retiredAfterRecovery: false,
+        reopened: doc("ship it, with my edit"),
+      });
+      expect(saved).toMatchObject({
+        windows: {
+          w2: { landingDrafts: [{ content: doc("ship it, with my edit") }] },
+        },
+      });
+    },
+  );
+
+  it("retires a delivery no window keeps once the window file unread at launch reads, not before", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(sender, DRAFT, "ship it");
+    const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send") throw new Error(sent.reason);
+    expect(await sent.send.settle("landed")).toBe("settled");
+    sent.send.dropAsSent();
+    await landed(main.disk.flush());
+    // The app quits before any window retired it.
+    globalThis.localStorage.clear();
+    await landed(main.close());
+    mains.splice(mains.indexOf(main), 1);
+
+    const windowFile = join(main.directory, "desktop-windows.json");
+    await rename(windowFile, `${windowFile}.saved`);
+    await mkdir(windowFile);
+    const relaunched = await startMain(main.directory);
+    const other = await openWindow(relaunched, {
+      id: "w3",
+      userId: ALICE,
+      host,
+    });
+    other.drive();
+    await quiet(relaunched);
+    expect(relaunched.view().deliveries).toMatchObject([
+      { draftId: DRAFT, final: true, kept: true },
+    ]);
+    expect(other.retirement.landingDraftIsRetired(DRAFT)).toBe(false);
+
+    await rmdir(windowFile);
+    await rename(`${windowFile}.saved`, windowFile);
+    await writeDraft(other, "new-draft", "the next write");
+    await landed(relaunched.disk.flush());
+    await quiet(relaunched);
+    expect(other.retirement.landingDraftIsRetired(DRAFT)).toBe(true);
+    expect(relaunched.view().deliveries).toEqual([]);
+  });
+
   it("retires a delivery no window keeps once the only window that had not acknowledged it closes", async () => {
     const host = new FakeHost();
     const main = await startMain(null);

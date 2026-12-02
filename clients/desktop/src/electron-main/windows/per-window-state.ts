@@ -589,11 +589,21 @@ export class PerWindowState {
     return this.commitDelivered(delivered, writerWindowId);
   }
 
-  /** Whether any window still holds a copy of `draftId`. */
+  /**
+   * Whether any window may still hold a copy of `draftId`: a live window's,
+   * or one the window file holds for a window not open, recovered ones
+   * included. While that file is not read, any may.
+   */
   holdsLandingDraft(draftId: string): boolean {
+    if (this.store?.loadedAuthoritatively() === false) return true;
+    const holds = (snapshot: PerWindowSnapshot): boolean =>
+      snapshot.landingDrafts.some((draft) => draft.id === draftId);
     for (const snapshot of this.snapshots.values())
-      if (snapshot.landingDrafts.some((draft) => draft.id === draftId))
-        return true;
+      if (holds(snapshot)) return true;
+    for (const [windowId, snapshot] of Object.entries(
+      this.store?.getWindowSnapshots() ?? {},
+    ))
+      if (!this.snapshots.has(windowId) && holds(snapshot)) return true;
     return false;
   }
 
