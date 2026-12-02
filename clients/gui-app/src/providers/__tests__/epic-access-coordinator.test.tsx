@@ -82,8 +82,8 @@ const fakeFactory: EpicStreamClientFactory = () => ({
   close: () => {},
 });
 
-function registerSession(epicId: string): OpenedStoreForTest {
-  const handle = openStoreForTest({
+function openSession(epicId: string): OpenedStoreForTest {
+  return openStoreForTest({
     epicId: epicId,
     userId: null,
     // The factories go to the COMPOSITION now: the store stopped
@@ -95,8 +95,30 @@ function registerSession(epicId: string): OpenedStoreForTest {
     },
     writeCommand: null,
   });
+}
+
+function registerSession(epicId: string): OpenedStoreForTest {
+  const handle = openSession(epicId);
   __getOpenEpicRegistryForTests().acquire(epicId, () => handle);
   return handle;
+}
+
+/** Swaps the mounted handle in place, as a re-point of an open epic does. */
+function replaceSession(
+  epicId: string,
+  outgoing: OpenedStoreForTest,
+): OpenedStoreForTest {
+  const registry = __getOpenEpicRegistryForTests();
+  const successor = openSession(epicId);
+  act(() => {
+    registry.replaceMounted(epicId, outgoing, successor, {
+      hostStamp: TEST_HOST_ID,
+      ownerIdentityKey: "owner-1",
+      editsTransferredToReplacement: false,
+    });
+  });
+  expect(registry.peek(epicId)).toBe(successor);
+  return successor;
 }
 
 function seedTabs(
@@ -345,6 +367,64 @@ describe("EpicAccessCoordinator", () => {
     expect(toastInfo).toHaveBeenCalledWith(
       expect.stringContaining("no longer have access"),
       { id: "epic-access:epic-1", cancel: null },
+    );
+  });
+
+  it("closes the tab on a revoke published by the session that replaced the one it opened with", async () => {
+    const opened = registerSession("epic-1");
+    seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
+    const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+    );
+    const successor = replaceSession("epic-1", opened);
+
+    act(() => {
+      successor.store.setState({ accessLost: true });
+    });
+
+    await waitFor(() =>
+      expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
+    );
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(toastInfo).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("no longer have access"),
+      { id: "epic-access:epic-1", cancel: null },
+    );
+  });
+
+  it("keeps the tab open on a revoke published by a session that was replaced", async () => {
+    const opened = registerSession("epic-1");
+    const bystander = registerSession("epic-2");
+    seedTabs(
+      [
+        { tabId: "tab-1", epicId: "epic-1", name: "Epic One" },
+        { tabId: "tab-2", epicId: "epic-2", name: "Epic Two" },
+      ],
+      "tab-1",
+    );
+    const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+    );
+    replaceSession("epic-1", opened);
+
+    // Deferred closes run in the order their signals asked for them, so once
+    // the later revoke has closed its tab, a close for the retired session's
+    // signal would have run too.
+    act(() => {
+      opened.store.setState({ accessLost: true });
+      bystander.store.setState({ accessLost: true });
+    });
+
+    await waitFor(() =>
+      expect(useEpicCanvasStore.getState().openTabOrder).not.toContain("tab-2"),
+    );
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual(["tab-1"]);
+    expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+    expect(toastInfo).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("no longer have access"),
+      { id: "epic-access:epic-2", cancel: null },
     );
   });
 

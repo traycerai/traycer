@@ -1,5 +1,5 @@
 import type { Editor, EditorEvents } from "@tiptap/core";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useEpicRenameArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import { readWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { writeFieldKey } from "@/stores/epics/open-epic/write-field-key";
@@ -105,6 +105,18 @@ export function nextTitleFollow(params: {
 }
 
 /**
+ * A rename a run still owed when its session ended its writes. The next run
+ * that can rename this task's artifact takes it.
+ */
+interface CarriedTitleFollow {
+  readonly epicId: string;
+  readonly artifactId: string;
+  readonly pendingTitle: string | null;
+  readonly deferredHeading: boolean;
+  readonly lastRequestedTitle: string | null;
+}
+
+/**
  * Notion-style title inheritance for hand-created artifacts: while the
  * artifact's title still *follows* the document, editing the doc's leading
  * `# ` heading renames the artifact, so the canvas tab / sidebar / breadcrumb
@@ -142,16 +154,23 @@ export function useArtifactDocTitleFollow(params: {
   const renameArtifactInTab = useEpicCanvasStore((s) => s.renameArtifactInTab);
   const renameArtifact = useEpicRenameArtifact(null, false);
   const persistRename = renameArtifact.mutateAsync;
+  const carriedFollow = useRef<CarriedTitleFollow | null>(null);
 
   useEffect(() => {
     if (editor === null || !editable) return;
     if (!isMarkdownArtifactKind(nodeType)) return;
+    const carried =
+      carriedFollow.current?.epicId === epicId &&
+      carriedFollow.current.artifactId === artifactId
+        ? carriedFollow.current
+        : null;
+    carriedFollow.current = null;
     const activeEditor = editor;
     const defaultTitle = DEFAULT_EPIC_NODE_NAMES[nodeType];
     let lastDocTitle = leadingDocTitle(editor);
-    let pendingPersistTitle: string | null = null;
+    let pendingPersistTitle: string | null = carried?.pendingTitle ?? null;
     let persistTimer: number | null = null;
-    let deferredHeading = false;
+    let deferredHeading = carried?.deferredHeading ?? false;
     let settling = false;
     let disposed = false;
     const key = writeFieldKey("rename", artifactId);
@@ -168,7 +187,7 @@ export function useArtifactDocTitleFollow(params: {
      * heading, so typing "A" then "B" leaves the artifact reading "A" against a
      * tracked "B" and the check would discard a perfectly ordinary rename.
      */
-    let lastRequestedTitle: string | null = null;
+    let lastRequestedTitle: string | null = carried?.lastRequestedTitle ?? null;
 
     function persist(title: string): void {
       const supersededTitle = lastRequestedTitle;
@@ -210,10 +229,12 @@ export function useArtifactDocTitleFollow(params: {
 
     const flushPersist = (): void => {
       persistTimer = null;
+      // Kept for the cleanup to carry: the timer can fire after the session
+      // ended its writes and before this run is cleaned up.
+      if (handle.store.getState().writeSessionEnded) return;
       const title = pendingPersistTitle;
       pendingPersistTitle = null;
       if (title === null) return;
-      if (handle.store.getState().writeSessionEnded) return;
       if (busy()) {
         deferredHeading = true;
         return;
@@ -272,6 +293,12 @@ export function useArtifactDocTitleFollow(params: {
     };
 
     editor.on("update", onUpdate);
+    if (pendingPersistTitle !== null) {
+      persistTimer = window.setTimeout(
+        flushPersist,
+        RENAME_PERSIST_DEBOUNCE_MS,
+      );
+    }
     const unsubscribe = handle.store.subscribe((state, previous) => {
       const occupied = state.occupiedWriteFields[key] === true;
       if (occupied === (previous.occupiedWriteFields[key] === true)) return;
@@ -284,14 +311,28 @@ export function useArtifactDocTitleFollow(params: {
         deferredHeading = true;
       }
     });
+    if (deferredHeading) checkDeferredHeading();
     return () => {
       disposed = true;
       unsubscribe();
       editor.off("update", onUpdate);
-      if (persistTimer !== null) {
-        window.clearTimeout(persistTimer);
-        flushPersist();
+      if (persistTimer !== null) window.clearTimeout(persistTimer);
+      // A session replaced in place has ended its writes. A rename this run
+      // still owes goes to the next run, which sends it through the
+      // successor; when the task closed instead, no next run reads it.
+      if (handle.store.getState().writeSessionEnded) {
+        if (pendingPersistTitle !== null || deferredHeading) {
+          carriedFollow.current = {
+            epicId,
+            artifactId,
+            pendingTitle: pendingPersistTitle,
+            deferredHeading,
+            lastRequestedTitle,
+          };
+        }
+        return;
       }
+      if (persistTimer !== null) flushPersist();
     };
   }, [
     editor,

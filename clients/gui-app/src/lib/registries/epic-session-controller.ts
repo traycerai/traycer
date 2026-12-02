@@ -1641,6 +1641,9 @@ function createEpicSessionController(): EpicSessionController {
           requestReconcile(entry.epicId);
         } else if (
           state.poolTaskStatus === "failed" &&
+          // A session that lost the task is closed by the access coordinator.
+          !state.accessLost &&
+          state.epicDeleted === null &&
           entry.presentation.targetHostId === session.hostId &&
           entry.presentation.kind === "ready"
         ) {
@@ -1680,8 +1683,9 @@ function createEpicSessionController(): EpicSessionController {
   ): () => OpenEpicStoreHandle {
     const { epicId } = entry;
     const { targetHostId, userId } = inputs;
-    return () =>
-      createEpicSessionHandle({
+    return () => {
+      let built: OpenEpicStoreHandle | null = null;
+      built = createEpicSessionHandle({
         epicId,
         // The host THIS handle is constructed against, passed as the
         // handle's own host so its requester keeps meaning that host after
@@ -1714,6 +1718,9 @@ function createEpicSessionController(): EpicSessionController {
         // factory has already marked the handle so the next acquisition pass
         // retires it rather than re-presenting the corpse as `ready`.
         onRuntimeFatal: () => {
+          // A session that has ended no longer speaks for the tab: the
+          // registry can retain a replaced one as a buffer, worker and all.
+          if (built?.store.getState().writeSessionEnded === true) return;
           present(entry, {
             kind: "failed",
             targetHostId,
@@ -1721,6 +1728,8 @@ function createEpicSessionController(): EpicSessionController {
           });
         },
       });
+      return built;
+    };
   }
 
   /**
@@ -2144,6 +2153,9 @@ function createEpicSessionController(): EpicSessionController {
       const state = nextHandle.store.getState();
       if (targetHostId !== POOL_HOST_ID) return state.snapshotLoaded;
       if (state.accessLost || state.epicDeleted !== null) {
+        // A replacement that proves the task gone is installed, so the mounted
+        // session carries the verdict and the access coordinator closes the tab.
+        if (current !== null) return true;
         failPending(false);
         return false;
       }

@@ -2,6 +2,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import { returnedSandboxFor } from "@/lib/sandboxes/returned-sandbox";
 import { restedTaskMessageLine } from "@/lib/sandboxes/sandbox-strings";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -9,17 +10,17 @@ import { useNewConversationModalStore } from "@/stores/epics/new-conversation-mo
 
 /** False until the task's snapshot has loaded: chats not read yet are not none. */
 export function useTaskHasNoChats(epicId: string): boolean {
-  const handle = getOpenEpicRegistry().get(epicId);
   const subscribe = useCallback(
     (listener: () => void) =>
-      handle === null ? () => undefined : handle.store.subscribe(listener),
-    [handle],
+      subscribeToRegisteredEpics(getOpenEpicRegistry(), [epicId], listener),
+    [epicId],
   );
   const getSnapshot = useCallback((): boolean => {
+    const handle = getOpenEpicRegistry().peek(epicId);
     if (handle === null) return false;
     const { snapshotLoaded, chats } = handle.store.getState();
     return snapshotLoaded && chats.allIds.length === 0;
-  }, [handle]);
+  }, [epicId]);
   return useSyncExternalStore(subscribe, getSnapshot);
 }
 
