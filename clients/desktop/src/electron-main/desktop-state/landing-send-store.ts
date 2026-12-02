@@ -144,6 +144,7 @@ export class LandingSendStore {
   private status: StoreStatus = { kind: "unread" };
   private readonly changeListeners = new Set<() => void>();
   private readonly retiredAccounts = new Set<string>();
+  private accountEvidenceReady = (): boolean => true;
   private readonly freshDraftIds = new Set<string>();
   private retirementView: LandingDraftRetirementSnapshot = {
     revision: 0,
@@ -384,9 +385,18 @@ export class LandingSendStore {
     this.prune();
   }
 
+  setAccountRetirementEvidence(ready: () => boolean): void {
+    this.accountEvidenceReady = ready;
+  }
+
+  accountRetirementEvidenceChanged(): void {
+    this.emit();
+  }
+
   /** What every window hears: the stamps, and the deliveries still kept. */
   view(): LandingSendsView | null {
-    if (this.status.kind !== "ready") return null;
+    if (!this.accountEvidenceReady() || this.status.kind !== "ready")
+      return null;
     return this.viewOf(this.status.state);
   }
 
@@ -414,6 +424,11 @@ export class LandingSendStore {
         ? unchanged({ kind: "unavailable", reason: "the ledger is unread" })
         : unchanged({ kind: "draft-checked", delivered: state === "retired" });
     }
+    if (!this.accountEvidenceReady())
+      return unchanged({
+        kind: "unavailable",
+        reason: "account retirements are unread",
+      });
     // A file that could not be read is tried again on every call.
     if (this.status.kind === "held") this.load();
     const status = this.status;

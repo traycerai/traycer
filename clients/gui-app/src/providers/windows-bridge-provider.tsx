@@ -38,6 +38,7 @@ import {
   configureDesktopTabsAuthority,
   drainDesktopTabsPersistence,
   hydrateDesktopTabs,
+  applyDesktopOrganizationLayout,
   installDesktopTabsPersistence,
   isDesktopTabsCapabilitySupported,
   shouldApplyDesktopTabsSnapshot,
@@ -88,6 +89,7 @@ interface DesktopTabsVerification {
 }
 
 interface DesktopSnapshotObservation {
+  organizationNotice: DesktopPerWindowSnapshot | null;
   latest: DesktopPerWindowSnapshot | null;
 }
 
@@ -265,9 +267,23 @@ function installDesktopWindowsBridge(
     window.addEventListener("beforeunload", flushProjection);
   }
 
-  const snapshotObservation: DesktopSnapshotObservation = { latest: null };
+  const snapshotObservation: DesktopSnapshotObservation = {
+    latest: null,
+    organizationNotice: null,
+  };
 
   const applyNewestSnapshot = (snapshot: DesktopPerWindowSnapshot): void => {
+    if (snapshot.organizationLayoutOnly) {
+      if (
+        (snapshot.organizationLayoutRevision ?? 0) >
+        (snapshotObservation.organizationNotice?.organizationLayoutRevision ??
+          0)
+      ) {
+        snapshotObservation.organizationNotice = snapshot;
+        applyDesktopOrganizationLayout(snapshot);
+      }
+      return;
+    }
     if (
       snapshotObservation.latest !== null &&
       (snapshot.revision ?? 0) < (snapshotObservation.latest.revision ?? 0)
@@ -347,6 +363,11 @@ function installDesktopWindowsBridge(
           bridge,
           Math.max(hydratedTabs.revision, verification.acknowledgedRevision),
         );
+        applyDesktopOrganizationLayout(hydrationSnapshot);
+        if (snapshotObservation.organizationNotice !== null)
+          applyDesktopOrganizationLayout(
+            snapshotObservation.organizationNotice,
+          );
       }
       trackAppOpenedOnce(
         hydrationSnapshot.epicTabs.length > 0 ||

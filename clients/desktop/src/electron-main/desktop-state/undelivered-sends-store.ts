@@ -232,6 +232,8 @@ export interface UndeliveredSendsAnswer {
   readonly evictedKeys: readonly string[];
 }
 
+const NO_RETIRED_ACCOUNTS: ReadonlySet<string> = new Set();
+
 /**
  * The desktop's only copy of a message a person sent before it was
  * delivered: initial-chat handoffs, staged sandbox creates and pending
@@ -252,6 +254,9 @@ export class UndeliveredSendsStore {
   private retry: DesktopStateTimer | null = null;
   private expiry: DesktopStateTimer | null = null;
   private readonly retiredAccounts = new Set<string>();
+  private accountEvidenceReady = (): boolean => true;
+  private legacyRetiredAccounts = (): ReadonlySet<string> =>
+    NO_RETIRED_ACCOUNTS;
   private retryAttempt = 0;
   private unreadableJournalReported = false;
   private writeFailures = 0;
@@ -354,8 +359,22 @@ export class UndeliveredSendsStore {
     });
   }
 
+  setAccountRetirementEvidence(
+    ready: () => boolean,
+    retiredAccounts: () => ReadonlySet<string>,
+  ): void {
+    this.accountEvidenceReady = ready;
+    this.legacyRetiredAccounts = retiredAccounts;
+  }
+
+  accountRetirementEvidenceChanged(): void {
+    if (this.accountEvidenceReady() && this.state.kind !== "ready") this.load();
+    else this.emitAll();
+  }
+
   /** Read the file. Called once the service has loaded, before any window exists. */
   load(): void {
+    if (!this.accountEvidenceReady()) return;
     const fence = this.options.ledger.clearFence();
     if (fence === null) {
       if (this.state.kind !== "journaling") this.startJournal();
@@ -517,6 +536,15 @@ export class UndeliveredSendsStore {
     );
   }
 
+  private legacyEntries(
+    offered: Readonly<Record<string, string>>,
+  ): ReadonlyMap<string, string> {
+    const entries = new Map(Object.entries(offered));
+    for (const key of accountSendKeys(entries, this.legacyRetiredAccounts()))
+      entries.delete(key);
+    return entries;
+  }
+
   private retiredEntry(key: string, value: string): boolean {
     for (const hash of this.retiredAccounts)
       if (sendEntryOwnedBy(key, value, hash)) return true;
@@ -548,7 +576,7 @@ export class UndeliveredSendsStore {
    * held, which makes image collection hold.
    */
   rootHashes(): Iterable<string> {
-    if (this.state.kind !== "ready") {
+    if (!this.accountEvidenceReady() || this.state.kind !== "ready") {
       throw new Error("undelivered sends are not readable");
     }
     return undeliveredSendImageHashes(this.state.entries);
@@ -558,6 +586,8 @@ export class UndeliveredSendsStore {
     request: UndeliveredSendsRequest,
     caller: UndeliveredSendsCaller,
   ): UndeliveredSendsAnswer {
+    if (!this.accountEvidenceReady())
+      return unavailable("account retirements are unread");
     this.forgetClosedWindows(caller.liveWindowIds);
     if (
       request.kind === "write" &&
@@ -616,7 +646,7 @@ export class UndeliveredSendsStore {
           };
         const entries = new Map(ready.entries);
         const changed: string[] = [];
-        for (const [key, value] of Object.entries(request.entries)) {
+        for (const [key, value] of this.legacyEntries(request.entries)) {
           if (
             undeliveredSendStoreOf(key) === null ||
             entries.has(key) ||
@@ -763,7 +793,7 @@ export class UndeliveredSendsStore {
         // Not served: whether the file already took an import is unknown
         // until the ledger reads, and copies of an import must not come back.
         const offered: Record<string, string> = {};
-        for (const [key, value] of Object.entries(request.entries)) {
+        for (const [key, value] of this.legacyEntries(request.entries)) {
           if (undeliveredSendStoreOf(key) !== null) offered[key] = value;
         }
         const seq = this.journalSeq(held.journal);
@@ -914,7 +944,7 @@ export class UndeliveredSendsStore {
     let imported = base.imported;
     for (const journal of journals) {
       if (journal.imported !== null && !imported) {
-        for (const [key, value] of Object.entries(journal.imported)) {
+        for (const [key, value] of this.legacyEntries(journal.imported)) {
           if (!entries.has(key)) entries.set(key, value);
         }
         imported = true;

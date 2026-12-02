@@ -321,6 +321,36 @@ describe("undelivered sends on the desktop", () => {
     expect(await claim(after, id, "chat-2")).toBe(false);
   });
 
+  it("saves the stage account on the first write before it publishes the send", async () => {
+    const snapshots: string[] = [];
+    const fs: UndeliveredSendsFs = {
+      ...nodeUndeliveredSendsFs,
+      rename(from, to) {
+        nodeUndeliveredSendsFs.rename(from, to);
+        const text = nodeUndeliveredSendsFs.readFile(to);
+        if (text.includes(recordKey(STAGES, "pending-send:")))
+          snapshots.push(text);
+      },
+    };
+    const main = await start(null, fs);
+    const window = await openWindow(main, "w1");
+    const id = handSend(window, MESSAGE_CONTENT, true, 1_000);
+    if (id === null) throw new Error("not handed");
+
+    const published = z
+      .object({
+        body: z.object({ entries: z.record(z.string(), z.string()) }),
+      })
+      .parse(JSON.parse(snapshots[0] ?? "null")).body.entries;
+    expect(published).not.toHaveProperty(recordKey(SENDS, id));
+    const stage =
+      published[recordKey(STAGES, window.pending.pendingSendSurfaceKey(id))];
+    expect(JSON.parse(stage)).toMatchObject({
+      userId: USER,
+      target: TARGET,
+    });
+  });
+
   it("lets no stale window roll back another window's create key or claim", async () => {
     const main = await start(null, nodeUndeliveredSendsFs);
     const owner = await openWindow(main, "w1");

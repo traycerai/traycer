@@ -19,6 +19,38 @@ export function bindDesktopAccountRetirement(
     readonly liveWindows: () => PerWindowState | null;
   },
 ): () => void {
+  const ready = (): boolean => service.sharedAccountRecordsReady();
+  records.undelivered.setAccountRetirementEvidence(ready, () =>
+    service.sharedAccountRetirements(),
+  );
+  records.landing.setAccountRetirementEvidence(ready);
+  records.windows.setAccountRetirementEvidence(ready);
+  const resume = (projection: VerifiedDesktopAuthSessionSnapshot): void => {
+    if (
+      !projection.verified ||
+      projection.status !== "signed-in" ||
+      projection.profile === null
+    )
+      return;
+    const hash = credentialAccountHash(projection.profile.userId);
+    records.undelivered.resumeAccount(hash);
+    records.landing.resumeAccount(hash);
+    records.windows.resumeAccount(hash);
+  };
+  let sessionChangedWhileHeld = false;
+  let wasReady = ready();
+  const stopEvidence = service.onRetirementLifetimeChanged(() => {
+    const next = ready();
+    if (next === wasReady) return;
+    wasReady = next;
+    if (next && sessionChangedWhileHeld) {
+      sessionChangedWhileHeld = false;
+      resume(session.get());
+    }
+    records.undelivered.accountRetirementEvidenceChanged();
+    records.landing.accountRetirementEvidenceChanged();
+    records.liveWindows()?.accountRetirementEvidenceChanged();
+  });
   const stop = service.onAccountRetirementCleanup(async (hash, fence) => {
     const results = await Promise.allSettled([
       Promise.resolve().then(() =>
@@ -35,20 +67,13 @@ export function bindDesktopAccountRetirement(
       if (result.status === "rejected") throw result.reason;
   });
   const change = (projection: VerifiedDesktopAuthSessionSnapshot): void => {
-    if (
-      !projection.verified ||
-      projection.status !== "signed-in" ||
-      projection.profile === null
-    )
-      return;
-    const hash = credentialAccountHash(projection.profile.userId);
-    records.undelivered.resumeAccount(hash);
-    records.landing.resumeAccount(hash);
-    records.windows.resumeAccount(hash);
+    if (ready()) resume(projection);
+    else sessionChangedWhileHeld = true;
   };
   session.on("change", change);
   return () => {
     stop();
+    stopEvidence();
     session.off("change", change);
   };
 }

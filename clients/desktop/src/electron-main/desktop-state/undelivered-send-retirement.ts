@@ -8,6 +8,8 @@ import { isRecord } from "../browser-view/guards";
 
 const [INITIAL, STAGED, PENDING] = UNDELIVERED_SEND_STORE_NAMES;
 const INITIAL_PREFIX = undeliveredSendRecordPrefix(INITIAL);
+const STAGED_PREFIX = undeliveredSendRecordPrefix(STAGED);
+const PENDING_STAGE = "pending-send:";
 const PENDING_PREFIX = undeliveredSendRecordPrefix(PENDING);
 const RETRY = "retry-request:";
 const FAILED_HANDOFF_LIFETIME_MS = 24 * 60 * 60 * 1_000;
@@ -55,15 +57,33 @@ export function accountSendKeys(
   const keys = new Set<string>();
   if (hashes.size === 0) return keys;
   for (const [key, value] of entries) {
-    if (![...hashes].some((hash) => sendEntryOwnedBy(key, value, hash)))
-      continue;
+    const owned = [...hashes].some((hash) =>
+      sendEntryOwnedBy(key, value, hash),
+    );
+    const stageId = decodedRecordId(key, STAGED_PREFIX);
+    if (
+      stageId?.startsWith(PENDING_STAGE) &&
+      typeof readSendEntry(value)?.userId !== "string"
+    ) {
+      // Older writers could crash after moving the stage but before naming
+      // its account in the send. Keep stages with a surviving parent.
+      const parent = undeliveredSendRecordKey(
+        PENDING,
+        stageId.slice(PENDING_STAGE.length),
+      );
+      if (readSendEntry(entries.get(parent) ?? "null") === null) {
+        keys.add(key);
+        keys.add(undeliveredSendRecordKey(STAGED, RETRY + stageId));
+      }
+    }
+    if (!owned) continue;
     keys.add(key);
     const id = decodedRecordId(key, PENDING_PREFIX);
     if (id === null || id.startsWith(RETRY)) continue;
-    const stageId = `pending-send:${id}`;
+    const pendingStageId = PENDING_STAGE + id;
     keys.add(undeliveredSendRecordKey(PENDING, RETRY + id));
-    keys.add(undeliveredSendRecordKey(STAGED, stageId));
-    keys.add(undeliveredSendRecordKey(STAGED, RETRY + stageId));
+    keys.add(undeliveredSendRecordKey(STAGED, pendingStageId));
+    keys.add(undeliveredSendRecordKey(STAGED, RETRY + pendingStageId));
   }
   return keys;
 }

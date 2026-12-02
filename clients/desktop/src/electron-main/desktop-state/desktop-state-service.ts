@@ -648,6 +648,7 @@ export class DesktopStateService {
       this.loaded = this.turn(async () => {
         await this.loadFiles();
         this.loadDone = true;
+        this.announceRetirementLifetime();
       });
       void this.refreshAccountRetirements("join").catch((error: unknown) => {
         this.options.logger.warn(
@@ -1662,6 +1663,19 @@ export class DesktopStateService {
     return (
       accountChoiceCutoffs.get(hash) ?? (accountRetirements.has(hash) ? 1 : 0)
     );
+  }
+
+  sharedAccountRecordsReady(): boolean {
+    return this.accountCutoffsReadable() && this.accountFences.size === 0;
+  }
+
+  /** Durable account lifetimes used to screen legacy shared records. */
+  sharedAccountRetirements(): ReadonlySet<string> {
+    const { accountChoiceCutoffs, accountRetirements } = this.ledger.cutoffs;
+    return new Set([
+      ...accountChoiceCutoffs.keys(),
+      ...accountRetirements.keys(),
+    ]);
   }
 
   private accountCutoffsReadable(): boolean {

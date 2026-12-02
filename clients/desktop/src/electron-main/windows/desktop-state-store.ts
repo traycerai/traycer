@@ -12,6 +12,7 @@ import { basename, dirname, join } from "node:path";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { config } from "../../config";
 import type {
+  JsonValue,
   OwnershipEntry,
   PerWindowSnapshot,
 } from "../../ipc-contracts/window-types";
@@ -26,6 +27,18 @@ import {
   loggableError,
 } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { environmentSubdir } from "../host/host-paths";
+
+const ORGANIZATION_LAYOUT_FIELDS = ["groups", "customizations"] as const;
+
+function layoutRows(value: JsonValue | undefined): [string, JsonValue][] {
+  return isRecord(value) ? Object.entries<JsonValue>(value) : [];
+}
+
+function organizationOwner(row: unknown): string | null {
+  return isRecord(row) && typeof row.organizationOwnerId === "string"
+    ? row.organizationOwnerId
+    : null;
+}
 
 const DESKTOP_STATE_VERSION = 2;
 /** A failed write is tried again after these delays; the last one repeats. */
@@ -156,6 +169,9 @@ export function resolveDesktopStateFilePath(): string {
 export class DesktopStateStore {
   private readonly filePath: string;
   private readonly retiredOrganizations = new Set<string>();
+  private accountEvidenceReady = (): boolean => true;
+  private organizationLayoutRevision = 0;
+  private organizationLayoutProjected = false;
   private readonly logger: DesktopStateStoreLogger;
   private payload: DesktopStatePayload = {
     version: DESKTOP_STATE_VERSION,
@@ -305,7 +321,64 @@ export class DesktopStateStore {
     return this.authoritative;
   }
 
+  setAccountRetirementEvidence(ready: () => boolean): void {
+    this.accountEvidenceReady = ready;
+  }
+
+  accountRetirementEvidenceChanged(): boolean {
+    if (!this.organizationLayoutProjected) return false;
+    this.organizationLayoutRevision += 1;
+    return true;
+  }
+
+  projectOrganizationLayout(snapshot: PerWindowSnapshot): PerWindowSnapshot {
+    this.organizationLayoutProjected = true;
+    const projected = this.accountEvidenceReady()
+      ? this.withoutRetiredOrganizations(snapshot)
+      : this.filterOrganizationOwners(snapshot, () => true);
+    return this.organizationLayoutRevision === 0
+      ? projected
+      : {
+          ...projected,
+          organizationLayoutRevision: this.organizationLayoutRevision,
+        };
+  }
+
+  admitOrganizationLayout(
+    proposed: JsonValue | null,
+    current: PerWindowSnapshot,
+    revision: number,
+  ): JsonValue | null | undefined {
+    if (
+      this.accountEvidenceReady() &&
+      revision === this.organizationLayoutRevision
+    )
+      return proposed;
+    // A queued layout can still update tabs, but cannot replace the account
+    // fields the document had not reconciled when it authored the layout.
+    if (!isRecord(proposed)) return current.tabStripLayout;
+    const saved = current.tabStripLayout;
+    const next = { ...proposed };
+    for (const field of ORGANIZATION_LAYOUT_FIELDS) {
+      const offered = proposed[field];
+      const prior = isRecord(saved) ? saved[field] : undefined;
+      const priorOrganizations = layoutRows(prior).filter(
+        ([, row]) => organizationOwner(row) !== null,
+      );
+      if (!isRecord(offered) && priorOrganizations.length === 0) continue;
+      next[field] = Object.fromEntries([
+        ...layoutRows(offered).filter(
+          ([, row]) => organizationOwner(row) === null,
+        ),
+        ...priorOrganizations,
+      ]);
+    }
+    return next;
+  }
+
   async retireAccount(hash: string): Promise<void> {
+    if (!this.retiredOrganizations.has(hash))
+      this.organizationLayoutRevision += 1;
     this.retiredOrganizations.add(hash);
     let changed = false;
     const windows = Object.fromEntries(
@@ -331,30 +404,33 @@ export class DesktopStateStore {
   }
 
   withoutRetiredOrganizations(snapshot: PerWindowSnapshot): PerWindowSnapshot {
+    if (this.retiredOrganizations.size === 0) return snapshot;
+    return this.filterOrganizationOwners(snapshot, (owner) =>
+      this.retiredOrganizations.has(credentialAccountHash(owner)),
+    );
+  }
+
+  private filterOrganizationOwners(
+    snapshot: PerWindowSnapshot,
+    remove: (owner: string) => boolean,
+  ): PerWindowSnapshot {
     const layout = snapshot.tabStripLayout;
-    if (this.retiredOrganizations.size === 0 || !isRecord(layout))
-      return snapshot;
+    if (!isRecord(layout)) return snapshot;
     let next = layout;
-    for (const field of ["groups", "customizations"]) {
-      const rows = layout[field];
-      if (!isRecord(rows)) continue;
-      const kept = Object.fromEntries(
-        Object.entries(rows).filter(([, row]) => {
-          const owner = isRecord(row) ? row.organizationOwnerId : null;
-          return (
-            typeof owner !== "string" ||
-            !this.retiredOrganizations.has(credentialAccountHash(owner))
-          );
-        }),
-      );
-      if (Object.keys(rows).length !== Object.keys(kept).length)
-        next = { ...next, [field]: kept };
+    for (const field of ORGANIZATION_LAYOUT_FIELDS) {
+      const rows = layoutRows(layout[field]);
+      const kept = rows.filter(([, row]) => {
+        const owner = organizationOwner(row);
+        return owner === null || !remove(owner);
+      });
+      if (rows.length !== kept.length)
+        next = { ...next, [field]: Object.fromEntries(kept) };
     }
     return next === layout
       ? snapshot
       : {
           ...snapshot,
-          tabStripLayout: parseJsonValue(next) ?? null,
+          tabStripLayout: next,
         };
   }
 
@@ -365,7 +441,10 @@ export class DesktopStateStore {
   getRestorableWindowEntries(): readonly RestorableWindowEntry[] {
     return Object.entries(this.payload.windows)
       .sort(([left], [right]) => left.localeCompare(right))
-      .map(([windowId, snapshot]) => ({ windowId, snapshot }));
+      .map(([windowId, snapshot]) => ({
+        windowId,
+        snapshot: this.projectOrganizationLayout(snapshot),
+      }));
   }
 
   getOwnershipEntries(): readonly OwnershipEntry[] {

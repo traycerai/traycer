@@ -130,6 +130,8 @@ export type StagedSandboxFailure =
     });
 
 export interface StagedSandbox {
+  /** Account that owns a persisted pending-send stage. */
+  readonly userId?: string | null;
   /** The original create bound and this driver's post-preflight clock; absent on legacy stages. */
   readonly createAttempt?: {
     readonly budgetMs: number;
@@ -289,7 +291,11 @@ interface StagedSandboxStoreState {
    * its task takes the composer's stage (its key included, so a create the
    * server may have accepted is named again) and the composer stages nothing.
    */
-  readonly adopt: (fromSurfaceKey: string, toSurfaceKey: string) => void;
+  readonly adopt: (
+    fromSurfaceKey: string,
+    toSurfaceKey: string,
+    userId: string | null,
+  ) => void;
   /** Rewrites the staged target in place (the shape sheet's Use this shape). */
   readonly setTarget: (surfaceKey: string, target: StagedSandboxTarget) => void;
   /**
@@ -494,13 +500,16 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         void retireStageCreates(stage, { kind: "close" });
         return stage.target;
       },
-      adopt: (fromSurfaceKey, toSurfaceKey) =>
+      adopt: (fromSurfaceKey, toSurfaceKey, userId) =>
         set((state) => {
           const stage = state.bySurface[fromSurfaceKey];
           if (stage === undefined) return state;
           // A pending send takes ownership even if its draft is later returned.
           stageCreates.delete(stage);
-          const next = { ...state.bySurface, [toSurfaceKey]: stage };
+          const next = {
+            ...state.bySurface,
+            [toSurfaceKey]: { ...stage, userId },
+          };
           delete next[fromSurfaceKey];
           return { bySurface: next };
         }),
@@ -767,6 +776,7 @@ export function stagedCreateKeySaved(
 export function handOverStagedSandbox(
   fromSurfaceKey: string,
   toSurfaceKey: string,
+  userId: string | null,
 ): () => void {
   const stage = readStagedSandbox(fromSurfaceKey);
   const creates = stage === null ? undefined : stageCreates.get(stage);
@@ -780,7 +790,9 @@ export function handOverStagedSandbox(
     if (creates !== undefined) stageCreates.set(stage, creates);
   };
   try {
-    useStagedSandboxStore.getState().adopt(fromSurfaceKey, toSurfaceKey);
+    useStagedSandboxStore
+      .getState()
+      .adopt(fromSurfaceKey, toSurfaceKey, userId);
   } catch (error) {
     if (desktopUndeliveredSends()) restore();
     throw error;

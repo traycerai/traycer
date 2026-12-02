@@ -40,6 +40,10 @@ import {
 import type { SystemTab, TabRef } from "@/stores/tabs/types";
 import { isTracyPath, tracyPathname } from "@/lib/routes";
 import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
+import {
+  parseTabCustomizations,
+  parseTabGroups,
+} from "@/stores/tabs/tab-groups";
 import { TRACY_TAB_REF } from "@/stores/tabs/kinds/tracy";
 
 const DEBOUNCE_MS = 100;
@@ -49,6 +53,7 @@ interface DesktopTabsPersistenceController {
   flush(): Promise<DesktopPerWindowStateUpdateAcknowledgement>;
   canApplySnapshot(snapshot: DesktopPerWindowSnapshot): boolean;
   commitAppliedSnapshot(snapshot: DesktopPerWindowSnapshot): void;
+  applyOrganizationLayout(snapshot: DesktopPerWindowSnapshot): void;
   hasPending(): boolean;
   dispose(): void;
 }
@@ -113,6 +118,12 @@ export function consumeDesktopRestoredRoute(): string | null {
   const route = pendingRestoredRoute;
   pendingRestoredRoute = null;
   return route;
+}
+
+export function applyDesktopOrganizationLayout(
+  snapshot: DesktopPerWindowSnapshot,
+): void {
+  activeController?.applyOrganizationLayout(snapshot);
 }
 
 export function installDesktopTabsPersistence(
@@ -189,6 +200,7 @@ function createDesktopTabsPersistenceController(
   initialRevision: number,
 ): DesktopTabsPersistenceController {
   let activeRoute: string | null = null;
+  let organizationLayoutRevision = 0;
   let latestSequence = 0;
   let acknowledgedSequence = 0;
   // One floor spans negotiated handshake revisions, durable local write acks,
@@ -263,12 +275,16 @@ function createDesktopTabsPersistenceController(
       );
     }
     const projection = desktopLayoutJson(layout);
+    const organizationRevision = organizationLayoutRevision;
     const write = writeChain
       .catch(() => null)
       .then(async () => {
         const acknowledgement = await bridge.perWindowState.update({
           tabStripLayout: projection,
           activeRoute: route,
+          ...(organizationRevision === 0
+            ? {}
+            : { organizationLayoutRevision: organizationRevision }),
         });
         if (!isAcknowledgement(acknowledgement)) {
           throw new Error(
@@ -315,11 +331,34 @@ function createDesktopTabsPersistenceController(
     flush,
     canApplySnapshot: (snapshot) =>
       (snapshot.revision ?? 0) > revisionFloor &&
+      (snapshot.organizationLayoutRevision ?? 0) >=
+        organizationLayoutRevision &&
       latestSequence === acknowledgedSequence,
+    applyOrganizationLayout: (snapshot) => {
+      const revision = snapshot.organizationLayoutRevision ?? 0;
+      if (revision <= organizationLayoutRevision) return;
+      organizationLayoutRevision = revision;
+      const layout = snapshot.tabStripLayout;
+      const organizations = isRecord(layout) ? layout : {};
+      useTabsStore.setState((state) => ({
+        groups: reconcileOrganizationRows(
+          state.groups,
+          parseTabGroups(organizations.groups),
+        ),
+        customizations: reconcileOrganizationRows(
+          state.customizations,
+          parseTabCustomizations(organizations.customizations),
+        ),
+      }));
+    },
     commitAppliedSnapshot: (snapshot) => {
       const revision = snapshot.revision ?? 0;
       if (revision <= revisionFloor) return;
       revisionFloor = revision;
+      organizationLayoutRevision = Math.max(
+        organizationLayoutRevision,
+        snapshot.organizationLayoutRevision ?? 0,
+      );
     },
     hasPending: () => pending,
     dispose: () => {
@@ -328,6 +367,22 @@ function createDesktopTabsPersistenceController(
       unsubscribe();
     },
   };
+}
+
+function reconcileOrganizationRows<
+  T extends { readonly organizationOwnerId?: string | null },
+>(
+  current: Readonly<Record<string, T>> | undefined,
+  saved: Readonly<Record<string, T>>,
+): Readonly<Record<string, T>> {
+  return Object.fromEntries([
+    ...Object.entries(current ?? {}).filter(
+      ([, row]) => typeof row.organizationOwnerId !== "string",
+    ),
+    ...Object.entries(saved).filter(
+      ([, row]) => typeof row.organizationOwnerId === "string",
+    ),
+  ]);
 }
 
 function hasPersistedV2Layout(

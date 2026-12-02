@@ -6,7 +6,11 @@ import type {
   LandingSendsResponse,
 } from "@traycer-clients/shared/landing-send-operations";
 import { useDraftInventory } from "@/hooks/drafts/use-draft-inventory";
-import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
+import {
+  allocateLandingDraftId,
+  desktopLandingDraftPresentation,
+  installDesktopLandingSends,
+} from "@/lib/persist/landing-sends-port";
 import { landingDraftMayRestore } from "@/lib/drafts/landing-draft-retirement";
 import {
   setLandingDraftDesktopProjectionBridge,
@@ -130,4 +134,37 @@ it("presents 40 draft rows and header tabs from pushed retirement state without 
   });
   expect(counts()).toEqual([37, 39]);
   expect(call).not.toHaveBeenCalled();
+});
+
+it("keeps a fresh draft allowed when a queued ready view predates its held allocation", () => {
+  const notices = new Set<(next: LandingDraftRetirementSnapshot) => void>();
+  installDesktopLandingSends({
+    call: (request) => {
+      if (request.kind === "retirement-view")
+        return {
+          kind: "retirement-view",
+          snapshot: { revision: 1, retiredIds: [] },
+        };
+      if (request.kind === "allocate-draft")
+        return { kind: "draft-allocated", draftId: "fresh", heldRevision: 3 };
+      return { kind: "unavailable", reason: "fixture" };
+    },
+    onChange: () => ({ dispose: () => undefined }),
+    onRetirementsChange: (listener) => {
+      notices.add(listener);
+      return {
+        dispose: () => {
+          notices.delete(listener);
+        },
+      };
+    },
+  });
+  const fresh = allocateLandingDraftId();
+  for (const listener of notices)
+    listener({ revision: 2, retiredIds: ["older"] });
+  for (const listener of notices) listener({ revision: 3, retiredIds: null });
+  expect(desktopLandingDraftPresentation(fresh, undefined)).toBe("allowed");
+  for (const listener of notices) listener({ revision: 4, retiredIds: [] });
+  for (const listener of notices) listener({ revision: 5, retiredIds: null });
+  expect(desktopLandingDraftPresentation(fresh, undefined)).toBe("unavailable");
 });

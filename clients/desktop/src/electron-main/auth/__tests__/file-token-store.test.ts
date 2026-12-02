@@ -471,7 +471,95 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     rmSync(homeDir, { recursive: true, force: true });
   });
 
-  it.each(["live", "while quit"] as const)(
+  it("keeps retired text out of a first legacy import after sign-out and restart", async () => {
+    const auth = makeStore();
+    const token = "before-sign-out";
+    const options = { seedPicks: false, sharedRecords: true } as const;
+    await auth.signIn({ token, refreshToken: "fixture-refresh" }, IDENTITY);
+    const first = await registerAccountRetirement(auth, token, options);
+    try {
+      await expect(
+        first.invoke(
+          RunnerHostInvoke.authTokenStoreDeleteIfAccount,
+          IDENTITY.id,
+        ),
+      ).resolves.toMatchObject({ kind: "deleted" });
+    } finally {
+      await first.dispose();
+    }
+
+    const nextAuth = makeStore();
+    const nextToken = "after-sign-out";
+    await nextAuth.signIn(
+      { token: nextToken, refreshToken: "new-refresh" },
+      IDENTITY,
+    );
+    const second = await registerAccountRetirement(
+      nextAuth,
+      nextToken,
+      options,
+    );
+    try {
+      if (second.shared === null) throw new Error("missing shared stores");
+      const { undelivered } = second.shared;
+      const [initial] = UNDELIVERED_SEND_STORE_NAMES;
+      const old = undeliveredSendRecordKey(
+        initial,
+        IDENTITY.id + "\u001flegacy",
+      );
+      const healthy = undeliveredSendRecordKey(
+        initial,
+        "other-account\u001flegacy",
+      );
+      const fresh = undeliveredSendRecordKey(
+        initial,
+        IDENTITY.id + "\u001fnew",
+      );
+      const send = (userId: string, content: string): string =>
+        JSON.stringify({ userId, status: "pending", content });
+      const keep = send("other-account", "healthy legacy text");
+      const now = send(IDENTITY.id, "new after sign-in");
+      const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+      expect(
+        undelivered.call(
+          {
+            kind: "import",
+            entries: {
+              [old]: send(IDENTITY.id, "outgoing legacy text"),
+              [healthy]: keep,
+            },
+          },
+          writer,
+        ).response.kind,
+      ).toBe("imported");
+      expect(
+        undelivered.call(
+          {
+            kind: "write",
+            clearRevision: 0,
+            writes: [{ kind: "create", key: fresh, value: now }],
+          },
+          writer,
+        ).response.kind,
+      ).toBe("written");
+      expect(
+        undelivered.call({ kind: "list", name: initial }, writer).response,
+      ).toMatchObject({
+        kind: "list",
+        entries: { [healthy]: keep, [fresh]: now },
+      });
+      expect(
+        readFileSync(
+          join(homeDir, "desktop-state", UNDELIVERED_SENDS_FILE_NAME),
+          "utf8",
+        ),
+      ).not.toContain("outgoing legacy text");
+    } finally {
+      await second.dispose();
+    }
+  });
+
+  it.each(["live", "while quit", "while quit with unread WAL"] as const)(
     "retires shared account records after real sign-out (%s)",
     async (when) => {
       const [initial, staged, pending] = UNDELIVERED_SEND_STORE_NAMES;
@@ -487,6 +575,19 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       );
       const send = undeliveredSendRecordKey(pending, "owned-send");
       const stage = undeliveredSendRecordKey(staged, "pending-send:owned-send");
+      const oldOrphan = undeliveredSendRecordKey(
+        staged,
+        "pending-send:orphan-on-upgrade",
+      );
+      const ownedOrphan = undeliveredSendRecordKey(
+        staged,
+        "pending-send:orphan-now",
+      );
+      const otherSend = undeliveredSendRecordKey(pending, "other-pending");
+      const otherStage = undeliveredSendRecordKey(
+        staged,
+        "pending-send:other-pending",
+      );
       const retry = undeliveredSendRecordKey(
         staged,
         "retry-request:pending-send:owned-send",
@@ -516,6 +617,15 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
               [active]: sendText("pending"),
               [send]: sendText("sending"),
               [stage]: JSON.stringify({ target: "connected-stage" }),
+              [oldOrphan]: JSON.stringify({ target: "legacy-orphan-pick" }),
+              [ownedOrphan]: JSON.stringify({
+                target: "owned-orphan-pick",
+                userId: IDENTITY.id,
+              }),
+              [otherSend]: JSON.stringify({ userId: other }),
+              [otherStage]: JSON.stringify({
+                target: "healthy-connected-pick",
+              }),
               [retry]: JSON.stringify({ id: "own-retry" }),
               [keep]: JSON.stringify({ userId: other, content: "keep this" }),
             },
@@ -571,8 +681,12 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         },
       };
       await liveWindows.update("w1", { tabStripLayout: layout });
+      const beforeSignOut =
+        liveWindows.get("w1").organizationLayoutRevision ?? 0;
 
       let current = first;
+      let restoreWal: (() => void) | null = null;
+      const coldAuth = when === "live" ? auth : makeStore();
       if (when === "live") {
         await expect(
           first.invoke(
@@ -584,10 +698,40 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       } else {
         await first.dispose();
         expect((await auth.deleteIfAccount(IDENTITY.id)).kind).toBe("deleted");
-        current = await registerAccountRetirement(makeStore(), null, options);
+        if (when === "while quit with unread WAL") {
+          const failure = vi
+            .spyOn(coldAuth, "readAccountRetirements")
+            .mockRejectedValue(
+              Object.assign(new Error("retirement history unreadable"), {
+                code: "EIO",
+              }),
+            );
+          restoreWal = () => failure.mockRestore();
+        }
+        current = await registerAccountRetirement(coldAuth, null, options);
       }
       try {
-        expect(current.shared).not.toBeNull();
+        if (current.shared === null) throw new Error("missing shared stores");
+        if (restoreWal !== null) {
+          const { undelivered, landing, liveWindows } = current.shared;
+          expect(
+            undelivered.call({ kind: "list", name: initial }, writer).response
+              .kind,
+          ).toBe("unavailable");
+          expect(landing.view()).toBeNull();
+          expect(landing.retiredState("delivered-draft")).toBe("retired");
+          expect(liveWindows.get("w1").tabStripLayout).toEqual({
+            ...layout,
+            customizations: {},
+          });
+          await liveWindows.update("w1", {
+            tabStripLayout: { ...layout, customizations: {} },
+          });
+          restoreWal();
+          await current.state.observeAccountRetirements(
+            await coldAuth.readAccountRetirements(),
+          );
+        }
         if (when === "live" && current.shared !== null) {
           await current.shared.liveWindows.update("w1", {
             tabStripLayout: layout,
@@ -612,6 +756,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         expect(file).not.toContain(dropText);
         expect(file).not.toContain(encodeURIComponent(IDENTITY.id + ""));
         expect(file).not.toContain("connected-stage");
+        expect(file).not.toContain("legacy-orphan-pick");
+        expect(file).not.toContain("owned-orphan-pick");
+        expect(file).toContain("healthy-connected-pick");
         expect(file).not.toContain("own-retry");
         expect(file).toContain("keep this");
         expect(current.shared?.liveWindows.get("w1").tabStripLayout).toEqual({
@@ -636,6 +783,54 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           "utf8",
         );
         expect(landingFile).not.toContain("active-epic");
+        if (when === "live") {
+          const nextToken = "verified-again";
+          await auth.signIn(
+            { token: nextToken, refreshToken: "next-token" },
+            IDENTITY,
+          );
+          const next = {
+            status: "signed-in",
+            token: nextToken,
+            profile: {
+              userId: IDENTITY.id,
+              userName: IDENTITY.name,
+              email: IDENTITY.email,
+            },
+            credentialVersion: 1,
+          } as const;
+          expect(
+            current.session.setVerified(
+              next,
+              current.session.beginCredentialSet(next),
+            ),
+          ).toBe(true);
+          await current.shared.liveWindows.update("w1", {
+            tabStripLayout: layout,
+            organizationLayoutRevision: beforeSignOut,
+          });
+          const after = current.shared.liveWindows.get("w1");
+          expect(after.tabStripLayout).toEqual({
+            ...layout,
+            customizations: { other: layout.customizations.other },
+          });
+          await current.shared.liveWindows.update("w1", {
+            tabStripLayout: {
+              ...layout,
+              customizations: {
+                other: layout.customizations.other,
+                fresh: { organizationOwnerId: IDENTITY.id },
+              },
+            },
+            organizationLayoutRevision: after.organizationLayoutRevision,
+          });
+          const newLayout = readFileSync(
+            join(homeDir, "desktop-windows.json"),
+            "utf8",
+          );
+          expect(newLayout).toContain('"fresh"');
+          expect(newLayout).not.toContain('"outgoing"');
+        }
       } finally {
         await current.dispose();
       }

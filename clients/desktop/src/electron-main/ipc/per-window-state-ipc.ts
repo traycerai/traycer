@@ -118,7 +118,11 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
     beginEchoSuppression(windowId);
     try {
       const answer = await answerUnwritten(
-        bridge.perWindowState.update(windowId, { ...empty, canvasByTabId }),
+        bridge.perWindowState.update(windowId, {
+          ...empty,
+          canvasByTabId,
+          organizationLayoutRevision: current.organizationLayoutRevision,
+        }),
       );
       return answer !== undefined && "unwritten" in answer ? answer : undefined;
     } finally {

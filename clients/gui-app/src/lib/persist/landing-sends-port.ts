@@ -40,13 +40,13 @@ export const useLandingSendStamps = create<LandingSendsMirror>()(() => ({
 export interface LandingDraftRetirementMirror {
   readonly revision: number;
   readonly retiredIds: ReadonlySet<string> | null;
-  readonly freshIds: ReadonlySet<string>;
+  readonly freshIds: ReadonlyMap<string, number>;
 }
 
 const UNREAD_RETIREMENTS: LandingDraftRetirementMirror = {
   revision: -1,
   retiredIds: null,
-  freshIds: new Set(),
+  freshIds: new Map(),
 };
 
 export const useLandingDraftRetirements =
@@ -59,7 +59,13 @@ function hearRetirements(snapshot: LandingDraftRetirementSnapshot): void {
     revision: snapshot.revision,
     retiredIds:
       snapshot.retiredIds === null ? null : new Set(snapshot.retiredIds),
-    freshIds: snapshot.retiredIds === null ? current.freshIds : new Set(),
+    freshIds: new Map(
+      [...current.freshIds].filter(([, heldRevision]) =>
+        snapshot.retiredIds === null
+          ? heldRevision >= snapshot.revision
+          : heldRevision > snapshot.revision,
+      ),
+    ),
   });
 }
 
@@ -144,7 +150,10 @@ export function allocateLandingDraftId(): string {
   const state = useLandingDraftRetirements.getState();
   if (answer.heldRevision !== null && answer.heldRevision >= state.revision)
     useLandingDraftRetirements.setState({
-      freshIds: new Set([...state.freshIds, answer.draftId]),
+      freshIds: new Map(state.freshIds).set(
+        answer.draftId,
+        answer.heldRevision,
+      ),
     });
   return answer.draftId;
 }
