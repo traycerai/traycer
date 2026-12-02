@@ -25,10 +25,6 @@ import {
 } from "@/hooks/bots/use-bot-mutations";
 import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
 import { dictationCaptureConstraints } from "@/hooks/composer/dictation-capture-constraints";
-import {
-  useAuthIdentityTransition,
-  type AuthIdentityTransition,
-} from "@/hooks/auth/use-auth-identity-transition";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import {
@@ -858,9 +854,15 @@ export function CallController(): ReactNode {
       let lastWords = NOTHING_LEFT;
       if (reason === "ended") lastWords = finishLocal(null);
       // Whatever stops the first opening before it goes live ends nothing:
-      // the call never began.
+      // the call never began. A change of the call's sign-in session is said
+      // as that, as the dial's own checks say it.
       else if (firstOpeningRef.current) {
-        refuseLocal(reason === "playback" ? "playback" : "unavailable", null);
+        refuseLocal(
+          reason === "playback" || reason === "session-changed"
+            ? reason
+            : "unavailable",
+          null,
+        );
       } else lastWords = finishLocal(reason);
       // A switch of account ends the call to tell the person now signed in
       // why it stopped, so its line is theirs to see.
@@ -1629,28 +1631,13 @@ export function CallController(): ReactNode {
     };
   }, [end, runnerHost]);
 
-  // A call is minted and billed under one account. A switch leaves the shell
-  // standing, so the switch ends the call here.
-  const authStatus = useAuthStore((state) => state.status);
-  const authUserId = useAuthStore(
-    (state) => state.contextMetadata?.userId ?? null,
-  );
-  const onIdentityTransition = useCallback(
-    (transition: AuthIdentityTransition) => {
-      if (transition.kind === "userSwitched") end("account");
-    },
-    [end],
-  );
-  useAuthIdentityTransition(authStatus, authUserId, onIdentityTransition);
-
-  // A call no longer owned by the sign-in now current ends in the same step
-  // that moved the sign-in: every surface draws a call only for the sign-in
-  // it was placed under, so one left running past it would keep its
-  // microphone open with nothing showing it, whatever the render or effect
-  // order (several identity changes in one commit leave no transition for
-  // the effect above to see). The switch's own end when another account now
-  // holds the window, else a session change. Only the voice store is written
-  // from here.
+  // A call is minted and billed under one account, and every surface draws it
+  // only for the sign-in it was placed under. So a call no longer owned by
+  // the sign-in now current ends in the same step that moved the sign-in,
+  // inside the auth-store write (a switch leaves the shell standing; several
+  // identity changes in one commit leave no transition a render could see).
+  // The switch's own end when another account now holds the window, else a
+  // session change. Only the voice store is written from here.
   useEffect(
     () =>
       useVoiceSessionStore.subscribe((state, previous) => {

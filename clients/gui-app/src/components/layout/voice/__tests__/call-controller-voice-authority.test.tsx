@@ -866,29 +866,46 @@ describe("a call's one authority", () => {
       expect(fake.sentTexts).toEqual(["Hold the build"]);
     });
 
-    describe.each(REVOCATIONS.filter(({ name }) => !name.includes("disposed")))(
-      "when $name while the call is live",
-      ({ revoke }) => {
-        it("ends a refused renewal as session-changed and sends none of them", async () => {
-          await dial();
-          expect(useVoiceSessionStore.getState().phase).toBe("live");
-          speak("Hold the build");
-          await revoke();
-          expect(useVoiceSessionStore.getState().phase).toBe("live");
+    // A revocation with no identity transition leaves the call live until
+    // its renewal asks: a sign-out waiting on its storage bumps the
+    // generation and writes nothing to the auth store.
+    describe.each(
+      REVOCATIONS.filter(({ name }) => name.includes("waits on its storage")),
+    )("when $name while the call is live", ({ revoke }) => {
+      it("ends a refused renewal as session-changed and sends none of them", async () => {
+        await dial();
+        expect(useVoiceSessionStore.getState().phase).toBe("live");
+        speak("Hold the build");
+        await revoke();
+        expect(useVoiceSessionStore.getState().phase).toBe("live");
 
-          act(() => {
-            engine().events?.onClosed("connection");
-          });
-          await settle();
-
-          const state = useVoiceSessionStore.getState();
-          expect(state.phase).toBe("idle");
-          expect(state.endReason).toBe("session-changed");
-          expect(fake.sentTexts).toEqual([]);
-          expect(mint).toHaveBeenCalledTimes(1);
+        act(() => {
+          engine().events?.onClosed("connection");
         });
-      },
-    );
+        await settle();
+
+        const state = useVoiceSessionStore.getState();
+        expect(state.phase).toBe("idle");
+        expect(state.endReason).toBe("session-changed");
+        expect(fake.sentTexts).toEqual([]);
+        expect(mint).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("ends the call at a confirmed sign-out, as session-changed, before any renewal and with nothing sent", async () => {
+      await dial();
+      expect(useVoiceSessionStore.getState().phase).toBe("live");
+      speak("Hold the build");
+
+      await signOutAndBackIn("user-1-again");
+
+      const state = useVoiceSessionStore.getState();
+      expect(state.phase).toBe("idle");
+      expect(state.endReason).toBe("session-changed");
+      expect(fake.sentTexts).toEqual([]);
+      expect(mint).toHaveBeenCalledTimes(1);
+      expect(engine().close).toHaveBeenCalled();
+    });
 
     describe.each<{
       readonly name: string;

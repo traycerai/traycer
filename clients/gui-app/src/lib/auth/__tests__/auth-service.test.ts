@@ -3951,6 +3951,8 @@ describe("AuthService", () => {
 
         expect(useAuthStore.getState().status).toBe("signed-out");
         expect(useVoiceSessionStore.getState().endReason).toBeNull();
+        // One listener moves the sign-in once, after the module resets above.
+        expect(useVoiceSessionStore.getState().signIn).toBe(1);
       });
 
       it("keeps the line when the same account's session is replaced, and forgets it for another account's", async () => {
@@ -3969,6 +3971,7 @@ describe("AuthService", () => {
         );
         expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-2");
         expect(useVoiceSessionStore.getState().endReason).toBeNull();
+        expect(useVoiceSessionStore.getState().signIn).toBe(1);
       });
     });
 

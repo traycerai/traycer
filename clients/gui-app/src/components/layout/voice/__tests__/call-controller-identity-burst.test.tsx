@@ -443,44 +443,103 @@ function signIn(userId: string): void {
   );
 }
 
+/** Records every end the controller writes to the voice store, with its reason. */
+function recordEnds(): () => ReadonlyArray<string | null> {
+  const original = useVoiceSessionStore.getState().sessionEnded;
+  const reasons: Array<string | null> = [];
+  useVoiceSessionStore.setState({
+    sessionEnded: (reason) => {
+      reasons.push(reason);
+      original(reason);
+    },
+  });
+  return () => reasons;
+}
+
+/** An auth write with no act of its own, for steps that share one act. */
+function setAuth(userId: string): void {
+  useAuthStore.setState({
+    status: "signed-in",
+    signedOutCause: null,
+    profile: { userId, userName: userId, email: `${userId}@example.com` },
+    contextMetadata: { userId, username: userId },
+  });
+}
+
 describe("two identity changes landing in one commit, with a call live", () => {
   afterEach(() => {
+    cleanup();
     act(() => useAuthStore.setState(useAuthStore.getInitialState(), true));
   });
 
   it.each([
-    [
-      "signed in, signed out and signed in again as the same person",
-      () => {
-        signIn("user-alice");
+    {
+      label: "signed in, signed out and signed in again as the same person",
+      burst: () => {
+        setAuth("user-alice");
         useAuthStore.getState().setSignedOut();
-        signIn("user-alice");
+        setAuth("user-alice");
       },
-    ],
-    [
-      "signed in as one person, another, and the first again",
-      () => {
-        signIn("user-alice");
-        signIn("user-bob");
-        signIn("user-alice");
+      endsAs: "session-changed",
+    },
+    {
+      label: "signed in as one person, another, and the first again",
+      burst: () => {
+        setAuth("user-alice");
+        setAuth("user-bob");
+        setAuth("user-alice");
       },
-    ],
+      endsAs: "account",
+    },
   ])(
-    "ends the call, and does not leave it live and hidden, when %s",
-    async (_label, burst) => {
+    "ends the call inside the auth write itself, and shows nobody a line, when $label",
+    async ({ burst, endsAs }) => {
       signIn("user-alice");
       await dialLive(CHANNEL_CALL);
       expect(fake.track.enabled).toBe(true);
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <VoiceOutcomeLine surface="composer" />
+        </QueryClientProvider>,
+      );
+      const ends = recordEnds();
 
       act(() => burst());
-      await settle();
 
-      const state = useVoiceSessionStore.getState();
-      expect(state.phase).toBe("idle");
+      // Before anything awaits: a teardown deferred to a render, an effect or
+      // a promise would not have run yet.
       expect(fake.track.stop).toHaveBeenCalledTimes(1);
       expect(engine().close).toHaveBeenCalledTimes(1);
+      expect(useVoiceSessionStore.getState().phase).toBe("idle");
+      expect(ends()).toEqual([endsAs]);
+
+      await settle();
+
+      expect(fake.track.stop).toHaveBeenCalledTimes(1);
+      expect(engine().close).toHaveBeenCalledTimes(1);
+      expect(ends()).toEqual([endsAs]);
+      expect(screen.queryByTestId("voice-outcome")).toBeNull();
     },
   );
+
+  it("leaves a call started under the new account live, when it starts in the same commit as the switch that ended the old one", async () => {
+    signIn("user-alice");
+    await dialLive(CHANNEL_CALL);
+
+    act(() => {
+      setAuth("user-bob");
+      driverOf().start(CHANNEL_CALL);
+    });
+    await settle();
+
+    const state = useVoiceSessionStore.getState();
+    expect(fake.engines).toHaveLength(2);
+    expect(state.phase).toBe("live");
+    expect(ownsLastCall(state)).toBe(true);
+    // Only the first call's microphone was stopped.
+    expect(fake.track.stop).toHaveBeenCalledTimes(1);
+    expect(engine().close).not.toHaveBeenCalled();
+  });
 });
 
 describe("how many times a call that lost its sign-in is torn down", () => {
@@ -510,7 +569,7 @@ describe("how many times a call that lost its sign-in is torn down", () => {
     return () => ends;
   }
 
-  it("tears a live call down exactly once on a switch of account, whichever of the two ends comes later", async () => {
+  it("tears a live call down exactly once on a switch of account, inside the auth write that moves the sign-in", async () => {
     signIn("user-alice");
     await dialLive(CHANNEL_CALL);
     const ends = countEnds();
@@ -578,11 +637,6 @@ describe("how many times a call that lost its sign-in is torn down", () => {
   it("claims nothing when the sign-in moves again while the end is being written", async () => {
     signIn("user-alice");
     await dialLive(CHANNEL_CALL);
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <VoiceOutcomeLine surface="composer" />
-      </QueryClientProvider>,
-    );
     let retired = false;
     onTestFinished(
       useVoiceSessionStore.subscribe((state, previous) => {
@@ -605,6 +659,6 @@ describe("how many times a call that lost its sign-in is torn down", () => {
     const state = useVoiceSessionStore.getState();
     expect(state.phase).toBe("idle");
     expect(ownsLastCall(state)).toBe(false);
-    expect(screen.queryByTestId("voice-outcome")).toBeNull();
+    expect(state.lastCallSignIn).not.toBe(state.signIn);
   });
 });

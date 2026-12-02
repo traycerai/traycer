@@ -3305,11 +3305,11 @@ describe("the last call's line, under the sign-in it belongs to", () => {
       // The sign-out ended the dial itself: nothing is left for the microphone to refuse.
       expect(useVoiceSessionStore.getState()).toMatchObject({
         phase: "idle",
-        refusal: "unavailable",
+        refusal: "session-changed",
       });
       microphone.refuse();
       await settle();
-      expect(useVoiceSessionStore.getState().refusal).toBe("unavailable");
+      expect(useVoiceSessionStore.getState().refusal).toBe("session-changed");
 
       signIn(next);
       await settle();
