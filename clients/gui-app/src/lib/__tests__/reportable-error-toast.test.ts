@@ -1,3 +1,4 @@
+import { HOST_LOGIN_ITEM_APPROVAL_REQUIRED } from "@traycer-clients/shared/platform/runner-host";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -221,6 +222,18 @@ describe("shared error helpers", () => {
       code: null,
       source: "Desktop",
     });
+  });
+
+  it("restores login item approval instructions from the desktop fault code", () => {
+    toastFromRunnerError(
+      new Error(
+        `Runner host fault: Error (${HOST_LOGIN_ITEM_APPROVAL_REQUIRED.code})`,
+      ),
+      "Couldn't restart host",
+    );
+    expect(readToastOptions().description).toBe(
+      HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message,
+    );
   });
 
   it("keeps user identifiers out of authentication report context", () => {

@@ -1155,8 +1155,8 @@ describe("preload new-capability wiring", () => {
     },
     {
       kind: "resolved invoke fault",
-      reply: { desktopStateFault: { code: "EIO", name: "Error" } },
-      message: "Desktop state fault: Error (EIO)",
+      reply: { runnerHostFault: { code: "EIO", name: "Error" } },
+      message: "Runner host fault: Error (EIO)",
     },
   ])("rejects a $kind with safe details", async ({ reply, message }) => {
     const invokeFn = vi.fn(async () => reply);

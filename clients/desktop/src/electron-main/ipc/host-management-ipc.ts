@@ -1,3 +1,4 @@
+import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
 import { randomUUID } from "node:crypto";
 import { readFile, stat, mkdir, writeFile } from "node:fs/promises";
@@ -633,11 +634,11 @@ async function readRegistryCache(): Promise<RegistryUpdateCacheFile | null> {
   try {
     const parsed: unknown = JSON.parse(text);
     if (!isPlainObject(parsed)) {
-      log.warn("[host-management] registry cache has invalid shape", { path });
+      log.warn("[host-management] registry cache has invalid shape");
       return null;
     }
     if (typeof parsed.checkedAt !== "string") {
-      log.warn("[host-management] registry cache missing checkedAt", { path });
+      log.warn("[host-management] registry cache missing checkedAt");
       return null;
     }
     // Defence-in-depth: even though the filename is environment-scoped, also
@@ -651,7 +652,6 @@ async function readRegistryCache(): Promise<RegistryUpdateCacheFile | null> {
       log.debug(
         "[host-management] ignored registry cache for other environment",
         {
-          path,
           cacheEnvironment: parsed.environment,
           activeEnvironment,
         },
@@ -733,7 +733,7 @@ function isVerifyDisabledForBuild(err: unknown): boolean {
   if (activeEnvironment !== "dev") {
     log.warn(
       "[host-management] registry probe rejected with E_HOST_VERIFY_FAILED on a build that should carry trusted pubkeys - normalising as 'no updates available' in the UI, but release engineering should investigate",
-      { environment: activeEnvironment, message: err.message },
+      { environment: activeEnvironment, error: loggableError(err) },
     );
   }
   return true;
@@ -2147,7 +2147,7 @@ async function readSystemSourceMarker(): Promise<SystemMarkerSnapshot | null> {
       parsed = JSON.parse(raw);
     } catch {
       log.warn("[host-management] system source marker is not valid JSON", {
-        path,
+        source,
       });
       continue;
     }

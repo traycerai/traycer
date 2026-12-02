@@ -1,8 +1,8 @@
-import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
-import type { DesktopStateInvokeFailure } from "../../ipc-contracts/desktop-state-fault";
+import type { RunnerHostInvokeFailure } from "../../ipc-contracts/runner-host-fault";
 import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
   loggableError,
+  type LoggableError,
 } from "@traycer-clients/shared/platform/desktop-state-fault";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
 import type { CredentialRetirementHistory } from "@traycer/protocol/config/credentials-wal";
@@ -27,13 +27,12 @@ import {
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { canRecordSoundtrack, config } from "../../config";
-import { describeLogError, log } from "../app/logger";
+import { log } from "../app/logger";
 import { resolveIapKeyFilePath } from "../auth/iap-proxy-token";
 import type { DesktopTrayController } from "../tray/tray";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
-  RunnerHostSync,
 } from "../../ipc-contracts/ipc-channels";
 import type { ZoomPercent } from "../../ipc-contracts/zoom-types";
 import type { DesktopPublishedHostSnapshot } from "../../ipc-contracts/host-types";
@@ -744,6 +743,37 @@ interface FreshSnapshotWaiter {
   readonly resolveStale: () => void;
 }
 
+const UNTRUSTED_IPC_SENDER: LoggableError = {
+  code: null,
+  name: "IpcSenderNotTrustedError",
+};
+
+function runnerIpcFaultLog(
+  channel: string,
+  operation: string,
+): (error: LoggableError | null) => void {
+  let failures = 0;
+  return (error) => {
+    if (error === null) {
+      if (failures > 0) {
+        failures = 0;
+        log.info(`[runner-ipc] ${operation} available again`, { channel });
+      }
+      return;
+    }
+    if (failures === 0) {
+      log.warn(`[runner-ipc] ${operation} handler failed`, { channel, error });
+    } else if (failures % DESKTOP_STATE_FAULT_LOG_EVERY === 0) {
+      log.warn(`[runner-ipc] ${operation} still failing`, {
+        channel,
+        error,
+        retries: failures,
+      });
+    }
+    failures += 1;
+  };
+}
+
 /**
  * Installs `ipcMain.handle` endpoints that back the preload `contextBridge`
  * surface. Each handler mirrors the shape of `IRunnerHost` from
@@ -1384,7 +1414,7 @@ export class RunnerIpcBridge {
       try {
         fn();
       } catch (err) {
-        log.warn("[runner-ipc] dispose error", err);
+        log.warn("[runner-ipc] dispose error", { error: loggableError(err) });
       }
     }
     this.disposeFns.length = 0;
@@ -1411,74 +1441,28 @@ export class RunnerIpcBridge {
       ...args: unknown[]
     ) => unknown | Promise<unknown>,
   ): void {
-    const desktopState =
-      channel.startsWith("runnerHost:draftImages:") ||
-      channel.startsWith("runnerHost:desktopState:") ||
-      channel.startsWith("runnerHost:windows:perWindowState:") ||
-      channel === RunnerHostInvoke.windowsRequestOpenDraftInNewWindow ||
-      channel === RunnerHostInvoke.authSessionReadAccountRetirements ||
-      channel === RunnerHostInvoke.authSessionAcknowledgeAccountRetirements;
-    let rejected = 0;
-    const logsFaults =
-      desktopState && channel !== RunnerHostInvoke.draftImagesClearCompleted;
-    const reject = (
-      err: unknown,
-      message: string,
-    ): DesktopStateInvokeFailure => {
-      if (desktopState) {
-        const error = loggableError(err);
-        // The image store logs its own clear retry streak.
-        if (logsFaults) {
-          if (rejected === 0) log.warn(message, { channel, error });
-          else if (rejected % DESKTOP_STATE_FAULT_LOG_EVERY === 0)
-            log.warn("[runner-ipc] invoke still failing", {
-              channel,
-              error,
-              retries: rejected,
-            });
-          rejected += 1;
-        }
-        // Electron logs rejected invokes before sending the reply.
-        return { desktopStateFault: error };
-      }
-      const fields = describeLogError(err);
-      log.warn(message, { channel, error: fields });
-      const safe = new Error(
-        scrubSupportText(err instanceof Error ? err.message : String(err)),
-      );
-      if (err instanceof Error) safe.name = scrubSupportText(err.name);
-      // Electron prints a rejected handler's error before delivering its message.
-      safe.stack = undefined;
-      if (typeof err === "object" && err !== null && "code" in err) {
-        const code = err.code;
-        if (typeof code === "number" || typeof code === "string")
-          Object.assign(safe, {
-            code: typeof code === "string" ? scrubSupportText(code) : code,
-          });
-      }
-      throw safe;
-    };
-    ipcMain.handle(channel, (event, ...args) => {
+    // The image store owns the clear retry log.
+    const reportFault =
+      channel === RunnerHostInvoke.draftImagesClearCompleted
+        ? null
+        : runnerIpcFaultLog(channel, "invoke");
+    const reportUntrusted = runnerIpcFaultLog(channel, "untrusted invoke");
+    ipcMain.handle(channel, async (event, ...args) => {
       if (!this.isTrustedIpcSender(event)) {
-        log.warn("[ipc] rejected untrusted sender", {
-          channel,
-          senderUrl: event.senderFrame?.url,
-        });
-        throw new Error(`IPC sender not trusted for channel ${channel}`);
+        reportUntrusted(UNTRUSTED_IPC_SENDER);
+        return {
+          runnerHostFault: UNTRUSTED_IPC_SENDER,
+        } satisfies RunnerHostInvokeFailure;
       }
       try {
-        return Promise.resolve(handler(event, ...args)).then(
-          (answer) => {
-            if (rejected > 0) {
-              rejected = 0;
-              log.info("[runner-ipc] invoke available again", { channel });
-            }
-            return answer;
-          },
-          (err: unknown) => reject(err, "[runner-ipc] invoke handler failed"),
-        );
+        const answer = await handler(event, ...args);
+        reportFault?.(null);
+        return answer;
       } catch (err) {
-        return reject(err, "[runner-ipc] invoke handler threw");
+        const error = loggableError(err);
+        reportFault?.(error);
+        // Electron logs rejected invokes before sending the reply.
+        return { runnerHostFault: error } satisfies RunnerHostInvokeFailure;
       }
     });
   }
@@ -1507,26 +1491,19 @@ export class RunnerIpcBridge {
     channel: string,
     compute: (event: IpcMainEvent, ...args: unknown[]) => unknown,
   ): void {
+    const reportFault = runnerIpcFaultLog(channel, "sync");
+    const reportUntrusted = runnerIpcFaultLog(channel, "untrusted sync");
     const listener = (event: IpcMainEvent, ...args: unknown[]): void => {
       if (!this.isTrustedIpcSender(event)) {
-        log.warn("[ipc] rejected untrusted sender (sync)", {
-          channel,
-          senderUrl: event.senderFrame?.url,
-        });
+        reportUntrusted(UNTRUSTED_IPC_SENDER);
         event.returnValue = null;
         return;
       }
       try {
         event.returnValue = compute(event, ...args);
+        reportFault(null);
       } catch (err) {
-        const desktopState =
-          channel === RunnerHostSync.landingSends ||
-          channel === RunnerHostSync.undeliveredSends ||
-          channel === RunnerHostSync.desktopStateNoticeFrom;
-        log.warn("[runner-ipc] sync handler failed", {
-          channel,
-          ...(desktopState ? { error: loggableError(err) } : { err }),
-        });
+        reportFault(loggableError(err));
         event.returnValue = null;
       }
     };
@@ -1635,7 +1612,7 @@ export class RunnerIpcBridge {
     } catch (err) {
       log.warn("[runner-ipc] webContents.send failed", {
         channel,
-        err,
+        error: loggableError(err),
         windowId,
       });
       return false;

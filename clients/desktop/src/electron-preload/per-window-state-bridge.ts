@@ -1,8 +1,8 @@
-import { invokeDesktopState } from "./desktop-state-invoke";
+import { invokeRunnerHost } from "./runner-host-invoke";
 import {
   desktopStateFaultMessage,
   parseDesktopStateFault,
-} from "../ipc-contracts/desktop-state-fault";
+} from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -48,19 +48,19 @@ export interface PerWindowStateBridgeSurface {
 export function buildPerWindowStateBridge(): PerWindowStateBridgeSurface {
   return {
     get: () =>
-      invokeDesktopState(
+      invokeRunnerHost(
         RunnerHostInvoke.perWindowStateGet,
       ) as Promise<PerWindowSnapshot>,
     capabilities: () =>
-      invokeDesktopState(
+      invokeRunnerHost(
         RunnerHostInvoke.perWindowStateCapabilities,
       ) as Promise<PerWindowStateCapabilities>,
     update: (patch) =>
-      invokeDesktopState(RunnerHostInvoke.perWindowStateUpdate, patch).then(
+      invokeRunnerHost(RunnerHostInvoke.perWindowStateUpdate, patch).then(
         rejectUnwritten,
       ) as Promise<PerWindowStateUpdateAcknowledgement | void>,
     clear: () =>
-      invokeDesktopState(RunnerHostInvoke.perWindowStateClear)
+      invokeRunnerHost(RunnerHostInvoke.perWindowStateClear)
         .then(rejectUnwritten)
         .then(() => undefined),
     onChange: (handler) =>

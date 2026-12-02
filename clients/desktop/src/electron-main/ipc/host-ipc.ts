@@ -1,3 +1,4 @@
+import { HOST_LOGIN_ITEM_APPROVAL_REQUIRED } from "@traycer-clients/shared/platform/runner-host";
 import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
 import {
   RunnerHostEvent,
@@ -48,7 +49,15 @@ export function restartRequestResultFromOutcome<TOk>(
   ) {
     return { kind: "declined", message: scrubSupportText(outcome.message) };
   }
-  throw new Error(outcome.message);
+  // Preserve the action the user can take for this canonical controller outcome.
+  const code = outcome.kind === "failed" ? outcome.errorCode : null;
+  const approvalCode =
+    outcome.message === HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message
+      ? HOST_LOGIN_ITEM_APPROVAL_REQUIRED.code
+      : null;
+  throw Object.assign(new Error(outcome.message), {
+    code: code ?? approvalCode,
+  });
 }
 
 // The idle-gated service restart's wire result. The one difference from

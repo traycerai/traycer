@@ -3008,6 +3008,14 @@ export interface HostEnsureFailure {
 // of the consumed apply/pin.
 export type BusyContinuation = "retry-with-force" | "activate";
 
+export const HOST_LOGIN_ITEM_APPROVAL_REQUIRED = {
+  code: "E_HOST_LOGIN_ITEM_APPROVAL_REQUIRED",
+  message:
+    "Traycer's background host is registered but disabled by macOS. " +
+    "Open System Settings → General → Login Items & Extensions and turn on " +
+    'Traycer under "Allow in the Background", then click Retry.',
+} as const;
+
 // Result of an explicit restart request (`requestHostRespawn` /
 // `IHostManagement.restartHost`). `declined` is a resolved value, not an
 // error: the host was deliberately NOT restarted - it denied the shutdown

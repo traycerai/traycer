@@ -1,5 +1,7 @@
 import { createElement, Fragment } from "react";
 import type { ExternalToast } from "sonner";
+import { HOST_LOGIN_ITEM_APPROVAL_REQUIRED } from "@traycer-clients/shared/platform/runner-host";
+import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { readErrorMessage } from "@/lib/read-error-message";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
@@ -21,7 +23,10 @@ function showRunnerErrorToast(
   fallback: string,
   options: ExternalToast | undefined,
 ): void {
-  const message = readErrorMessage(error);
+  const message =
+    loggableIpcError(error).code === HOST_LOGIN_ITEM_APPROVAL_REQUIRED.code
+      ? HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message
+      : readErrorMessage(error);
   let description: ExternalToast["description"] = options?.description;
   if (message !== null) {
     if (options?.description === undefined) {

@@ -2216,17 +2216,18 @@ async function configureAppIdentity(iconPath: string): Promise<void> {
   try {
     buffer = await readFile(iconPath);
   } catch (err) {
-    log.warn("[desktop] app icon missing or unreadable", { iconPath, err });
+    log.warn("[desktop] app icon missing or unreadable", {
+      error: loggableError(err),
+    });
     return;
   }
   const image = nativeImage.createFromBuffer(buffer);
   if (image.isEmpty()) {
-    log.warn("[desktop] app icon decoded empty", { iconPath });
+    log.warn("[desktop] app icon decoded empty");
     return;
   }
   app.dock?.setIcon(image);
   log.debug("[desktop] configured app identity", {
     appName: app.getName(),
-    iconPath,
   });
 }

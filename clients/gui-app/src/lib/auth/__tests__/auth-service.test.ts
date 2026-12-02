@@ -1,3 +1,4 @@
+import { appLogger } from "@/lib/logger";
 import {
   afterEach,
   beforeEach,
@@ -5023,15 +5024,51 @@ describe("AuthService", () => {
       );
     });
 
-    it("start() maps get() faults to store-unavailable (resolves, no runtime teardown)", async () => {
+    it("keeps startup alive and bounds credential read warnings until recovery", async () => {
+      vi.useFakeTimers();
       const { service, host } = makeService();
-      host.tokenStore.get = (): Promise<StoredCredentials | null> =>
-        Promise.reject(new Error("EACCES: credentials unreadable"));
+      const read = vi
+        .spyOn(host.tokenStore, "get")
+        .mockRejectedValue(new Error("Runner host fault: Error (EACCES)"));
+      const warn = vi
+        .spyOn(appLogger, "warn")
+        .mockImplementation(() => undefined);
+      const info = vi
+        .spyOn(appLogger, "info")
+        .mockImplementation(() => undefined);
+      try {
+        await expect(service.start()).resolves.toBeUndefined();
+        expect(useAuthStore.getState().status).toBe("signed-out");
+        expect(service.getLastError()).toBe(AUTH_ERROR_STORE_UNAVAILABLE);
+        let delayMs = 1_000;
+        for (let retry = 1; retry <= 20; retry += 1) {
+          await vi.advanceTimersByTimeAsync(delayMs);
+          delayMs = Math.min(delayMs * 2, 30_000);
+        }
 
-      // Must resolve (not reject) so HostRuntimeProvider keeps the runtime.
-      await expect(service.start()).resolves.toBeUndefined();
-      expect(useAuthStore.getState().status).toBe("signed-out");
-      expect(service.getLastError()).toBe(AUTH_ERROR_STORE_UNAVAILABLE);
+        const error = { code: "EACCES", name: "Error" };
+        expect(warn.mock.calls).toEqual([
+          ["[auth] token store unreadable", { context: "start.get", error }],
+          [
+            "[auth] token store still unreadable",
+            { context: "recovery.get", error, retries: 10 },
+          ],
+          [
+            "[auth] token store still unreadable",
+            { context: "recovery.get", error, retries: 20 },
+          ],
+        ]);
+        read.mockResolvedValue(null);
+        await vi.advanceTimersByTimeAsync(delayMs);
+        expect(info).toHaveBeenCalledWith(
+          "[auth] token store readable again",
+          {},
+        );
+      } finally {
+        read.mockRestore();
+        warn.mockRestore();
+        info.mockRestore();
+      }
     });
 
     it("start() leaves a newer pending sign-in intact when its held get() faults", async () => {

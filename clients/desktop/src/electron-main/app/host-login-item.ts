@@ -580,7 +580,6 @@ async function registerHostLoginItemUnserialized(
     return "deferred-busy";
   }
 
-  const plistPath = inAppLaunchAgentPlistPath();
   // Snapshot before the first legacy bootout/removal. It is authoritative
   // evidence for deciding whether we may begin, but it is never used to
   // compensate after authority loss: Electron exposes no BTM transaction/CAS
@@ -659,7 +658,6 @@ async function registerHostLoginItemUnserialized(
     const cleared = readHostLoginItemStatus();
     log.info("[host-login-item] SMAppService cleared prior registration", {
       serviceName: HOST_SERVICE_NAME,
-      plistPath,
       status: cleared,
     });
   }
@@ -683,7 +681,6 @@ async function registerHostLoginItemUnserialized(
   const status = await pollRegisterStatusUntilSettled();
   log.info("[host-login-item] SMAppService register result", {
     serviceName: HOST_SERVICE_NAME,
-    plistPath,
     status,
   });
   if (status === "enabled") {

@@ -365,8 +365,7 @@ export async function runTraycerCliPlainJson<T>(
     const salvaged = parseCompleteJson<T>(stdout);
     if (salvaged !== null) {
       log.warn("[traycer-cli] non-zero exit after complete plain JSON", {
-        args: augmented,
-        stderrTail: stderr.slice(-512),
+        error: loggableError(err),
       });
       return salvaged.value;
     }
@@ -1086,10 +1085,8 @@ async function streamTraycerCliJsonWithInvocation<T>(
           signal !== null
         ) {
           log.warn("[traycer-cli] non-zero exit after a successful result", {
-            args: augmentedArgs,
             exitCode,
             signal,
-            stderrTail: stderrTail.slice(-512),
           });
         }
         resolve({ data: terminalResult as T });

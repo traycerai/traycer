@@ -234,6 +234,10 @@ import {
 } from "@/lib/analytics";
 import { projectShareableTeams } from "@/hooks/epic/use-epic-shareable-teams";
 import { onWakeReconnect } from "@/lib/host/wake-reconnect";
+import {
+  DESKTOP_STATE_FAULT_LOG_EVERY,
+  loggableIpcError,
+} from "@traycer-clients/shared/platform/desktop-state-fault";
 import { appLogger, describeLogError } from "@/lib/logger";
 import {
   recordAuthServerTime,
@@ -1010,6 +1014,7 @@ export class AuthService
   private sessionRecoveryTimer: number | null = null;
   private sessionRecoveryDelayMs: number = SESSION_RECOVERY_INITIAL_DELAY_MS;
   private sessionRecoveryAttempt: number = 0;
+  private tokenStoreReadFailures = 0;
   // Single-flight for the ASYNC probe, distinct from `sessionRecoveryTimer`
   // which only covers the WAIT before it. The timer nulls
   // itself the instant it fires, so between that and the probe settling there
@@ -1634,15 +1639,18 @@ export class AuthService
       }
       let stored: StoredCredentials | null;
       try {
-        stored = await this.tokenStore.get();
-      } catch (error) {
+        stored = await this.readTokenStore(
+          "start.get",
+          () => !this.shouldStopStartFlow(startGeneration),
+        );
+      } catch {
         if (this.shouldStopStartFlow(startGeneration)) {
           return;
         }
         // Unreadable store (EACCES/EIO/…) must never escape start() — the host
         // runtime provider would dispose the entire runtime. UI-only signed-out
         // + store-unavailable; no file write.
-        this.markStoreUnavailable("start.get", error);
+        this.projectStoreUnavailable("start.get");
         return;
       }
       if (this.shouldStopStartFlow(startGeneration)) {
@@ -2268,11 +2276,13 @@ export class AuthService
         : SESSION_RECOVERY_MAX_DELAY_MS;
     this.sessionRecoveryDelayMs = Math.min(delayMs * 2, maxDelayMs);
     this.sessionRecoveryAttempt += 1;
-    appLogger.info("[auth] stored-session recovery scheduled", {
-      trigger,
-      delayMs,
-      attempt: this.sessionRecoveryAttempt,
-    });
+    if (trigger !== "recovery:store-unavailable") {
+      appLogger.info("[auth] stored-session recovery scheduled", {
+        trigger,
+        delayMs,
+        attempt: this.sessionRecoveryAttempt,
+      });
+    }
     const generation = this.identityGeneration;
     this.sessionRecoveryTimer = AuthService.scheduleTimeout(() => {
       this.sessionRecoveryTimer = null;
@@ -2422,14 +2432,13 @@ export class AuthService
     }
     let stored: StoredCredentials | null;
     try {
-      stored = await this.tokenStore.get();
-    } catch (error) {
+      stored = await this.readTokenStore("recovery.get", () =>
+        this.isIdentityCurrent(generation),
+      );
+    } catch {
       if (!this.isIdentityCurrent(generation)) {
         return;
       }
-      appLogger.warn("[auth] stored-session recovery could not read store", {
-        error: describeLogError(error),
-      });
       this.scheduleSessionRecovery("recovery:store-unavailable");
       return;
     }
@@ -2583,8 +2592,11 @@ export class AuthService
    * loop retries), adopting a session that is gone is not.
    */
   private async storedSessionStillOnDisk(token: string): Promise<boolean> {
+    const generation = this.identityGeneration;
     try {
-      const latest = await this.tokenStore.get();
+      const latest = await this.readTokenStore("verify.get", () =>
+        this.isIdentityCurrent(generation),
+      );
       return latest !== null && latest.token === token;
     } catch {
       return false;
@@ -5071,16 +5083,52 @@ export class AuthService
     }
   }
 
+  private async readTokenStore(
+    context: string,
+    current: () => boolean,
+  ): Promise<StoredCredentials | null> {
+    try {
+      const stored = await this.tokenStore.get();
+      if (this.tokenStoreReadFailures > 0 && current()) {
+        this.tokenStoreReadFailures = 0;
+        appLogger.info("[auth] token store readable again", {});
+      }
+      return stored;
+    } catch (error) {
+      if (current()) {
+        const retries = this.tokenStoreReadFailures;
+        this.tokenStoreReadFailures += 1;
+        if (retries === 0) {
+          appLogger.warn("[auth] token store unreadable", {
+            context,
+            error: loggableIpcError(error),
+          });
+        } else if (retries % DESKTOP_STATE_FAULT_LOG_EVERY === 0) {
+          appLogger.warn("[auth] token store still unreadable", {
+            context,
+            error: loggableIpcError(error),
+            retries,
+          });
+        }
+      }
+      throw error;
+    }
+  }
+
+  private markStoreUnavailable(context: string, error: unknown): void {
+    appLogger.warn(`[auth] token store unavailable (${context})`, {
+      error: loggableIpcError(error),
+    });
+    this.projectStoreUnavailable(context);
+  }
+
   /**
    * Credentials-file store fault (EACCES/EIO/malformed sidecar/…): surface
    * store-unavailable and project a UI-only signed-out. Never rethrows — a
    * fault must not tear down HostRuntimeProvider's startup, and never writes
    * or deletes the shared file.
    */
-  private markStoreUnavailable(context: string, error: unknown): void {
-    appLogger.warn(`[auth] token store unavailable (${context})`, {
-      error: describeLogError(error),
-    });
+  private projectStoreUnavailable(context: string): void {
     this.setLastError(AUTH_ERROR_STORE_UNAVAILABLE);
     // An unreadable store shows nothing about the identity.
     this.clearUiSession();
@@ -5166,12 +5214,12 @@ export class AuthService
 
     let stored: StoredCredentials | null;
     try {
-      stored = await this.tokenStore.get();
-    } catch (error) {
+      stored = await this.readTokenStore("reconcile.get", current);
+    } catch {
       if (!current()) {
         return;
       }
-      this.markStoreUnavailable("reconcile.get", error);
+      this.projectStoreUnavailable("reconcile.get");
       return;
     }
     if (!current()) return;
