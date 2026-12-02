@@ -1370,8 +1370,6 @@ describe("BrowserViewAgentFocus", () => {
 
   it("reads every press on a tile as injected while the run has a DevTools port open", () => {
     const h = new FocusHarness();
-    expect(h.personPressesAgentTile()).toBe(false);
-
     h.isRemoteDebuggingOn = true;
     expect(h.personPressesAgentTile()).toBe(true);
   });

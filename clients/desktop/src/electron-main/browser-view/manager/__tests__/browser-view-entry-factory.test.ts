@@ -69,7 +69,8 @@ interface HarnessClock {
   now: number;
 }
 
-function createHarness(clock: HarnessClock, remoteDebugging: { on: boolean }) {
+function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
+  const isRemoteDebuggingOn = (): boolean => remoteDebuggingOn;
   const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
   const send = (): boolean => false;
   const debugSessions = new BrowserViewDebugSessions({
@@ -80,7 +81,7 @@ function createHarness(clock: HarnessClock, remoteDebugging: { on: boolean }) {
     entries,
     debugSessions,
     getWindow: () => null,
-    isRemoteDebuggingOn: () => remoteDebugging.on,
+    isRemoteDebuggingOn,
     send,
   });
   const observed: string[] = [];
@@ -89,7 +90,7 @@ function createHarness(clock: HarnessClock, remoteDebugging: { on: boolean }) {
   const reloadKey = { runs: false };
   const userActivation = new BrowserViewUserActivation(
     () => clock.now,
-    () => remoteDebugging.on,
+    isRemoteDebuggingOn,
   );
   // `userActivated` of each status report, as the manager reads it.
   const reports: boolean[] = [];
@@ -128,7 +129,7 @@ function createHarness(clock: HarnessClock, remoteDebugging: { on: boolean }) {
     closeEntry: () => undefined,
     observeDesktopInput: (_entry, trigger) => observed.push(trigger),
     observeGuestScroll: () => observed.push("scroll"),
-    isRemoteDebuggingOn: () => remoteDebugging.on,
+    isRemoteDebuggingOn,
     runReloadKey: (_entry, input) => {
       reloads.push(input.key);
       return reloadKey.runs;
@@ -157,10 +158,7 @@ function createHarness(clock: HarnessClock, remoteDebugging: { on: boolean }) {
 
 describe("BrowserViewEntryFactory", () => {
   it("claims a focused guest's key that runs a menu reload item, and passes on one that does not", () => {
-    const { contents, reloads, reloadKey } = createHarness(
-      { now: 0 },
-      { on: false },
-    );
+    const { contents, reloads, reloadKey } = createHarness({ now: 0 }, false);
     let prevented = 0;
     const event = {
       preventDefault: (): void => {
@@ -179,7 +177,7 @@ describe("BrowserViewEntryFactory", () => {
   it("runs a reload key agent-focus holds for another tab only when it is sent on", () => {
     const { agentFocus, contents, reloads, reloadKey } = createHarness(
       { now: 0 },
-      { on: false },
+      false,
     );
     reloadKey.runs = true;
     const ctrlR = { ...personKey("r", "KeyR"), control: true };
@@ -196,10 +194,7 @@ describe("BrowserViewEntryFactory", () => {
   });
 
   it("calls preventDefault exactly when handleGuestMouse drops the press", () => {
-    const { agentFocus, contents, observed } = createHarness(
-      { now: 0 },
-      { on: false },
-    );
+    const { agentFocus, contents, observed } = createHarness({ now: 0 }, false);
     const handleGuestMouse = vi.spyOn(agentFocus, "handleGuestMouse");
     handleGuestMouse.mockReturnValueOnce(true);
     handleGuestMouse.mockReturnValueOnce(false);
@@ -211,10 +206,7 @@ describe("BrowserViewEntryFactory", () => {
   });
 
   it("does not observe an injected press as desktop input", () => {
-    const { agentFocus, contents, observed } = createHarness(
-      { now: 0 },
-      { on: false },
-    );
+    const { agentFocus, contents, observed } = createHarness({ now: 0 }, false);
     vi.spyOn(agentFocus, "takeInjectedPress").mockReturnValueOnce(true);
 
     expect(deliver(contents, mouseDown("left"))).toBe(0);
@@ -225,7 +217,7 @@ describe("BrowserViewEntryFactory", () => {
   });
 
   it("observes no press, wheel or touch as desktop input while the run has a DevTools port open, and still a key", () => {
-    const { contents, observed } = createHarness({ now: 0 }, { on: true });
+    const { contents, observed } = createHarness({ now: 0 }, true);
 
     deliver(contents, mouseDown("left"));
     // `Input.synthesizeScrollGesture` there sends a wheel or a touch unmarked.
@@ -242,7 +234,7 @@ describe("BrowserViewEntryFactory", () => {
   });
 
   it("observes a wheel the person made as desktop input, and none a debugger sent", () => {
-    const { contents, observed } = createHarness({ now: 0 }, { on: false });
+    const { contents, observed } = createHarness({ now: 0 }, false);
 
     contents.emit("input-event", {}, guestInput("mouseWheel", FROM_DEBUGGER));
     contents.emit("input-event", {}, guestInput("gestureScrollBegin", 0));
@@ -253,7 +245,7 @@ describe("BrowserViewEntryFactory", () => {
   });
 
   it("observes a touch the person made as desktop input, and none a debugger sent", () => {
-    const { contents, observed } = createHarness({ now: 0 }, { on: false });
+    const { contents, observed } = createHarness({ now: 0 }, false);
 
     contents.emit("input-event", {}, guestInput("touchStart", FROM_DEBUGGER));
     contents.emit("input-event", {}, guestInput("touchMove", FROM_DEBUGGER));
@@ -265,7 +257,7 @@ describe("BrowserViewEntryFactory", () => {
   });
 
   it("does not observe a buttonless press as desktop input", () => {
-    const { contents, observed } = createHarness({ now: 0 }, { on: false });
+    const { contents, observed } = createHarness({ now: 0 }, false);
 
     expect(deliver(contents, mouseDown("none"))).toBe(0);
     expect(observed).toEqual([]);
@@ -422,7 +414,7 @@ describe("BrowserViewEntryFactory", () => {
   });
 
   it("reports the top frame's cross-document starts, reloads and commits for its captures, and nothing for a hash change or a subframe", () => {
-    const { contents, navigations } = createHarness({ now: 0 }, { on: false });
+    const { contents, navigations } = createHarness({ now: 0 }, false);
     const url = "https://example.test/";
     // A hash change: a same-document start, then an in-page commit.
     contents.emit("did-start-navigation", {}, `${url}#b`, true, true, 1, 2);
@@ -499,9 +491,9 @@ function debuggerKeyDown(key: string): Input {
 describe("BrowserViewEntryFactory userActivated", () => {
   const prevent = { preventDefault: (): void => undefined };
 
-  function activationHarness(remoteDebugging: { on: boolean }) {
+  function activationHarness(remoteDebuggingOn: boolean) {
     const clock: HarnessClock = { now: 1_000 };
-    const harness = createHarness(clock, remoteDebugging);
+    const harness = createHarness(clock, remoteDebuggingOn);
     const { agentFocus, contents, reports } = harness;
     return {
       clock,
@@ -529,7 +521,7 @@ describe("BrowserViewEntryFactory userActivated", () => {
   const DISPATCHED = { injected: true, person: false };
 
   it("marks the commit of a navigation that follows the person's local press", () => {
-    const h = activationHarness({ on: false });
+    const h = activationHarness(false);
     h.press(LOCAL);
     h.clock.now += 400;
     h.navigate("https://example.test/next");
@@ -538,7 +530,7 @@ describe("BrowserViewEntryFactory userActivated", () => {
   });
 
   it("marks only the commit after the local press when dispatched presses interleave", () => {
-    const h = activationHarness({ on: false });
+    const h = activationHarness(false);
     h.press(DISPATCHED);
     h.navigate("https://example.test/agent");
     h.clock.now += 5_000;
@@ -552,7 +544,7 @@ describe("BrowserViewEntryFactory userActivated", () => {
   });
 
   it("never marks a navigation after a dispatched press, key or text", () => {
-    const h = activationHarness({ on: false });
+    const h = activationHarness(false);
     h.press(DISPATCHED);
     h.navigate("https://example.test/press");
     // `Input.dispatchKeyEvent` reaches the guest marked as a debugger's.
@@ -566,7 +558,7 @@ describe("BrowserViewEntryFactory userActivated", () => {
   });
 
   it("never marks a navigation after a press with no exact reading", () => {
-    const h = activationHarness({ on: false });
+    const h = activationHarness(false);
     // An unguarded window, or an unmarked press still in flight to the guest.
     h.press({ injected: false, person: false });
     h.navigate("https://example.test/next");
@@ -575,7 +567,7 @@ describe("BrowserViewEntryFactory userActivated", () => {
   });
 
   it("marks nothing while remote debugging is on, a press or a key", () => {
-    const h = activationHarness({ on: true });
+    const h = activationHarness(true);
     h.press(LOCAL);
     h.navigate("https://example.test/press");
     h.key(keyInput("keyDown", "Enter"));
@@ -584,19 +576,8 @@ describe("BrowserViewEntryFactory userActivated", () => {
     expect(h.reports).toEqual([false, false]);
   });
 
-  it("drops a mark made before remote debugging came on, at the next input", () => {
-    const remoteDebugging = { on: false };
-    const h = activationHarness(remoteDebugging);
-    h.key(keyInput("keyDown", "Enter"));
-    remoteDebugging.on = true;
-    h.key(keyInput("keyDown", "Enter"));
-    h.navigate("https://example.test/next");
-
-    expect(h.reports).toEqual([false]);
-  });
-
   it("marks a navigation after a key-down, but not after Escape, a lone modifier or a key-up", () => {
-    const h = activationHarness({ on: false });
+    const h = activationHarness(false);
     h.key(keyInput("keyDown", "Escape"));
     h.navigate("https://example.test/escape");
     h.key(keyInput("keyDown", "Shift"));
@@ -610,7 +591,7 @@ describe("BrowserViewEntryFactory userActivated", () => {
   });
 
   it("never marks a navigation after a wheel, a move or a release", () => {
-    const h = activationHarness({ on: false });
+    const h = activationHarness(false);
     h.emit("input-event", { type: "mouseWheel" });
     h.emit("input-event", { type: "gestureScrollBegin" });
     h.emit("before-mouse-event", { type: "mouseMove", x: 1, y: 2 });
@@ -626,7 +607,7 @@ describe("BrowserViewEntryFactory userActivated", () => {
   });
 
   it("never marks a navigation that starts after the window", () => {
-    const h = activationHarness({ on: false });
+    const h = activationHarness(false);
     h.press(LOCAL);
     h.clock.now += 1_001;
     h.navigate("https://example.test/late");
@@ -635,7 +616,7 @@ describe("BrowserViewEntryFactory userActivated", () => {
   });
 
   it("never marks a subframe or a same-document navigation", () => {
-    const h = activationHarness({ on: false });
+    const h = activationHarness(false);
     h.press(LOCAL);
     h.emit("did-start-navigation", "https://example.test/frame", false, false);
     h.emit("did-navigate-in-page", "https://example.test/#hash", true);
@@ -646,7 +627,7 @@ describe("BrowserViewEntryFactory userActivated", () => {
   });
 
   it("marks only the first of two navigations one press is followed by", () => {
-    const h = activationHarness({ on: false });
+    const h = activationHarness(false);
     h.press(LOCAL);
     h.navigate("https://example.test/first");
     h.clock.now += 200;
@@ -656,7 +637,7 @@ describe("BrowserViewEntryFactory userActivated", () => {
   });
 
   it("marks one commit for each activated start, and no later report", () => {
-    const h = activationHarness({ on: false });
+    const h = activationHarness(false);
     h.press(LOCAL);
     h.navigate("https://example.test/next");
     h.emit("did-navigate", "https://example.test/again", 200, "OK");

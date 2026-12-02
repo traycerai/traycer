@@ -931,8 +931,6 @@ interface Harness {
   readonly pagePrompts: Array<
     BrowserViewPagePromptChange & { readonly windowId: string }
   >;
-  /** Whether the harness's run reads as having a DevTools port open. */
-  readonly setRemoteDebuggingOn: (on: boolean) => void;
   readonly guestInputHeld: Array<
     BrowserViewGuestInputHeld & { readonly windowId: string }
   >;
@@ -974,6 +972,8 @@ type HarnessOptions = {
   readonly onRendererReset?: (windowId: string) => void;
   readonly hostPlatform?: "darwin" | "other";
   readonly requireLoadedTargetForPageCommands?: boolean;
+  /** Whether the run has a DevTools port or pipe open, from its start. */
+  readonly remoteDebuggingOn?: boolean;
   /** This desktop's local host id; tabs default to owner "host-1" (co-located). */
   readonly localHostId?: string | null;
 };
@@ -1033,7 +1033,7 @@ function createHarnessWithOptions(
   const interactedTiles: BrowserViewTileKey[] = [];
   const interactionWindowIds: string[] = [];
   const guestInputHeld: Harness["guestInputHeld"] = [];
-  let remoteDebuggingOn = false;
+  const remoteDebuggingOn = harnessOptions?.remoteDebuggingOn ?? false;
   const pagePrompts: Harness["pagePrompts"] = [];
   const heldDrawingWindowIds: string[] = [];
   const windowDrawingReleases: string[] = [];
@@ -1367,9 +1367,6 @@ function createHarnessWithOptions(
     interactedTiles,
     interactionWindowIds,
     guestInputHeld,
-    setRemoteDebuggingOn: (on) => {
-      remoteDebuggingOn = on;
-    },
     pagePrompts,
     heldDrawingWindowIds,
     windowDrawingReleases,
@@ -1615,6 +1612,43 @@ const STALE_TYPING_DOCUMENT = {
   navigationGeneration: 2,
   viewGeneration: null,
 };
+
+/** A native tab whose confirm dialog a remote device has taken over. */
+async function openRemoteOwnedDialog(harness: Harness) {
+  const { capability, view } = await attachNativeTab(
+    harness,
+    "window-1",
+    BASE_KEY,
+    "https://example.com/",
+  );
+  const takeovers: unknown[] = [];
+  const dialogs: BrowserViewNativeDialogEvent[] = [];
+  harness.manager.onNativeTabTakeover((takeover) => takeovers.push(takeover));
+  harness.manager.onNativeTabDialog((event) => dialogs.push(event));
+  const source = harness.manager.createNativeCaptureSource(capability);
+  if (source === null) throw new Error("expected native capture source");
+  source.start(
+    { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+    {
+      frame: () => undefined,
+      drawState: () => undefined,
+      failed: () => undefined,
+    },
+  );
+  view.emit(
+    "-run-dialog",
+    { dialogType: "confirm", messageText: "Continue?" },
+    () => undefined,
+  );
+  const opened = dialogs[0];
+  if (opened?.kind !== "opened") throw new Error("expected a dialog");
+  harness.manager.setNativeTabDialogOwner(
+    capability,
+    opened.dialog.dialogId,
+    "remote",
+  );
+  return { capability, view, takeovers, opened, source };
+}
 
 describe("BrowserViewManager native tab lifecycle", () => {
   it("reports a deliberate guest press as an interaction to its surface window", async () => {
@@ -2201,38 +2235,8 @@ describe("BrowserViewManager native tab lifecycle", () => {
       .spyOn(Date, "now")
       .mockImplementation(() => started + elapsed);
     const harness = createHarness();
-    const { capability, view } = await attachNativeTab(
-      harness,
-      "window-1",
-      BASE_KEY,
-      "https://example.com/",
-    );
-    const takeovers: unknown[] = [];
-    const dialogs: BrowserViewNativeDialogEvent[] = [];
-    harness.manager.onNativeTabTakeover((takeover) => takeovers.push(takeover));
-    harness.manager.onNativeTabDialog((event) => dialogs.push(event));
-    const source = harness.manager.createNativeCaptureSource(capability);
-    if (source === null) throw new Error("expected native capture source");
-    source.start(
-      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
-      {
-        frame: () => undefined,
-        drawState: () => undefined,
-        failed: () => undefined,
-      },
-    );
-    view.emit(
-      "-run-dialog",
-      { dialogType: "confirm", messageText: "Continue?" },
-      () => undefined,
-    );
-    const opened = dialogs[0];
-    if (opened?.kind !== "opened") throw new Error("expected a dialog");
-    harness.manager.setNativeTabDialogOwner(
-      capability,
-      opened.dialog.dialogId,
-      "remote",
-    );
+    const { capability, view, takeovers, opened, source } =
+      await openRemoteOwnedDialog(harness);
     const { registrationId } = capability;
     expect(harness.guestInputHeld).toEqual([
       { windowId: "window-1", registrationId, held: true },
@@ -2281,19 +2285,6 @@ describe("BrowserViewManager native tab lifecycle", () => {
     }
     expect(takeovers).toHaveLength(3);
 
-    harness.setRemoteDebuggingOn(true);
-    for (const report of reports) {
-      harness.manager.reportHeldGuestInput("window-1", report);
-      elapsed += 500;
-    }
-    expect(takeovers).toHaveLength(3);
-    harness.manager.reportHeldGuestInput("window-1", {
-      kind: "focused",
-      registrationId,
-    });
-    expect(isHeldGuestFocused(view)).toBe(true);
-    harness.setRemoteDebuggingOn(false);
-
     harness.manager.setNativeTabDialogOwner(
       capability,
       opened.dialog.dialogId,
@@ -2307,6 +2298,32 @@ describe("BrowserViewManager native tab lifecycle", () => {
     expect(takeovers).toHaveLength(3);
     source.stop();
     clock.mockRestore();
+  });
+
+  it("reads no input on a held guest as a takeover while the run has a DevTools port open, and still follows its focus", async () => {
+    const harness = createHarnessWithOptions({ remoteDebuggingOn: true });
+    const { capability, view, takeovers, source } =
+      await openRemoteOwnedDialog(harness);
+    const { registrationId } = capability;
+
+    for (const kind of ["pointer", "wheel"] as const) {
+      harness.manager.reportHeldGuestInput("window-1", {
+        kind,
+        registrationId,
+      });
+    }
+    harness.manager.reportHeldGuestInput("window-1", {
+      kind: "key",
+      registrationId,
+      input: HELD_KEY,
+    });
+    expect(takeovers).toEqual([]);
+    harness.manager.reportHeldGuestInput("window-1", {
+      kind: "focused",
+      registrationId,
+    });
+    expect(isHeldGuestFocused(view)).toBe(true);
+    source.stop();
   });
 
   it("shows a page's prompt in its window until answered there, or closed", async () => {
@@ -3388,8 +3405,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
   );
 
   it("reports a tileChrome navigate unmarked while remote debugging is on", async () => {
-    const harness = createHarness();
-    harness.setRemoteDebuggingOn(true);
+    const harness = createHarnessWithOptions({ remoteDebuggingOn: true });
     const { capability, view } = await attachNativeTab(
       harness,
       "window-1",

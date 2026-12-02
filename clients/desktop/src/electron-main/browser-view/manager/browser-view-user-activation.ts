@@ -43,10 +43,7 @@ export class BrowserViewUserActivation {
    * however sure its source, says who started the next navigation.
    */
   activated(entry: BrowserViewEntry): void {
-    if (this.isRemoteDebuggingOn()) {
-      this.driven(entry);
-      return;
-    }
+    if (this.isRemoteDebuggingOn()) return;
     if (this.isDriven(entry)) return;
     this.activatedAt.set(entry, this.now());
   }
