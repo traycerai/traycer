@@ -1,3 +1,4 @@
+import type { LegacyFamilyApplier } from "../desktop-state-service";
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -170,8 +171,8 @@ describe("draft images the draft records name", () => {
   it("keeps an image only a pending stash stage names, after a relaunch before its apply", async () => {
     const staged = image("named by a staged stash row");
     // The apply waits, as it does while main cannot read its deliveries.
-    const held = {
-      admit: () => Promise.resolve(true),
+    const held: LegacyFamilyApplier = {
+      prepare: (batch) => Promise.resolve(batch),
       apply: () =>
         Promise.reject(new Error("the landing deliveries are not read")),
     };

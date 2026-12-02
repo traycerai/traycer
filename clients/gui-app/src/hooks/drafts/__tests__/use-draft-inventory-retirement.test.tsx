@@ -11,7 +11,12 @@ import {
   desktopLandingDraftPresentation,
   installDesktopLandingSends,
 } from "@/lib/persist/landing-sends-port";
-import { landingDraftMayRestore } from "@/lib/drafts/landing-draft-retirement";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
+import {
+  landingDraftPresentation,
+  landingDraftMayRestore,
+  pendingLandingDraftDeletesForHost,
+} from "@/lib/drafts/landing-draft-retirement";
 import {
   setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
@@ -167,4 +172,70 @@ it("keeps a fresh draft allowed when a queued ready view predates its held alloc
   for (const listener of notices) listener({ revision: 4, retiredIds: [] });
   for (const listener of notices) listener({ revision: 5, retiredIds: null });
   expect(desktopLandingDraftPresentation(fresh, undefined)).toBe("unavailable");
+});
+
+it("uses main's live verdict while a legacy retirement write is refused", async () => {
+  vi.useFakeTimers();
+  const draftId = "legacy-receipt";
+  const key = `${persistKey(STORE_KEYS.landingDraftRetirement)}:${draftId}`;
+  localStorage.setItem(
+    key,
+    JSON.stringify({
+      hostId: "legacy-host",
+      pendingDelete: true,
+      ownerResolved: true,
+    }),
+  );
+  let retired = false;
+  const notices = new Set<(next: LandingDraftRetirementSnapshot) => void>();
+  const call = vi.fn((request: LandingSendsRequest): LandingSendsResponse => {
+    if (request.kind === "retirement-view") {
+      return {
+        kind: "retirement-view",
+        snapshot: { revision: 1, retiredIds: [] },
+      };
+    }
+    if (request.kind === "check-draft")
+      return { kind: "draft-checked", delivered: retired };
+    return { kind: "unavailable", reason: "retirement could not save" };
+  });
+  try {
+    await act(async () => {
+      installDesktopLandingSends({
+        call,
+        onChange: () => ({ dispose: () => undefined }),
+        onRetirementsChange: (listener) => {
+          notices.add(listener);
+          return {
+            dispose: () => {
+              notices.delete(listener);
+            },
+          };
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(call).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "retire-draft", draftId }),
+    );
+    expect(landingDraftPresentation(draftId, undefined)).toBe("allowed");
+    expect(pendingLandingDraftDeletesForHost("legacy-host")).toEqual([]);
+    call.mockClear();
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(call).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "retire-draft", draftId }),
+    );
+    retired = true;
+    for (const listener of notices)
+      listener({ revision: 2, retiredIds: [draftId] });
+    expect(landingDraftPresentation(draftId, undefined)).toBe("retired");
+    expect(pendingLandingDraftDeletesForHost("legacy-host")).toEqual([
+      { draftId, retract: false },
+    ]);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+  } finally {
+    localStorage.removeItem(key);
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
 });

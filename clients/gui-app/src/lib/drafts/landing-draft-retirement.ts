@@ -177,35 +177,45 @@ export function landingDraftAdmission(draftId: string): LandingDraftAdmission {
     false,
   )
     ? "retired"
-    : "unavailable";
+    : desktopLandingDraftAdmission(draftId);
 }
 
 export function landingDraftMayRestore(draftId: string): boolean {
   return landingDraftAdmission(draftId) === "allowed";
 }
 
-const legacyDesktopRetirements = new Set<string>();
+const LEGACY_RETIREMENT_RETRY_MS = 1_000;
 let migrationScheduled = false;
 
 function scheduleLegacyRetirementMigration(): void {
   if (!desktopLandingSends() || migrationScheduled) return;
-  for (const id of retiredIds()) legacyDesktopRetirements.add(id);
   migrationScheduled = true;
   queueMicrotask(() => {
     migrationScheduled = false;
     if (useLandingDraftRetirements.getState().retiredIds === null) return;
-    for (const id of legacyDesktopRetirements) {
+    let retry = false;
+    for (const id of retiredIds()) {
       const receipt = readRetirement(id);
       if (
         receipt === undefined ||
         desktopLandingDraftPresentation(id, undefined) === "retired"
       )
         continue;
-      recordDesktopLandingDraftRetirement(
-        id,
-        receipt.retract ? null : receipt.hostId,
-        false,
-      );
+      if (
+        !recordDesktopLandingDraftRetirement(
+          id,
+          receipt.retract ? null : receipt.hostId,
+          false,
+        )
+      )
+        retry = true;
+    }
+    if (retry) {
+      migrationScheduled = true;
+      setTimeout(() => {
+        migrationScheduled = false;
+        scheduleLegacyRetirementMigration();
+      }, LEGACY_RETIREMENT_RETRY_MS);
     }
   });
 }
@@ -224,15 +234,24 @@ export function landingDraftPresentation(
 ): LandingDraftAdmission {
   if (!desktopLandingSends())
     return readRetirement(draftId) === undefined ? "allowed" : "retired";
-  if (legacyDesktopRetirements.has(draftId)) return "retired";
   return desktopLandingDraftPresentation(draftId, view);
+}
+
+function pendingLandingRetirement(
+  draftId: string,
+): LandingDraftRetirement | undefined {
+  const receipt = readRetirement(draftId);
+  if (receipt?.pendingDelete !== true) return undefined;
+  return !desktopLandingSends() ||
+    desktopLandingDraftAdmission(draftId) === "retired"
+    ? receipt
+    : undefined;
 }
 
 export function pendingLandingDraftDeleteHostId(
   draftId: string,
 ): string | null {
-  const receipt = readRetirement(draftId);
-  return receipt?.pendingDelete ? receipt.hostId : null;
+  return pendingLandingRetirement(draftId)?.hostId ?? null;
 }
 
 /** Every receipt still pending a request through `hostId`, with its kind. */
@@ -241,8 +260,8 @@ export function pendingLandingDraftDeletesForHost(
 ): readonly PendingHostDelete[] {
   const out: PendingHostDelete[] = [];
   for (const draftId of retiredIds()) {
-    const receipt = readRetirement(draftId);
-    if (receipt?.pendingDelete !== true || receipt.hostId !== hostId) continue;
+    const receipt = pendingLandingRetirement(draftId);
+    if (receipt?.hostId !== hostId) continue;
     out.push({ draftId, retract: receipt.retract });
   }
   return out;
@@ -267,5 +286,4 @@ export function resetLandingDraftRetirementsForTests(): void {
     window.localStorage.removeItem(retirementKey(draftId));
   }
   volatileRetirements.clear();
-  legacyDesktopRetirements.clear();
 }

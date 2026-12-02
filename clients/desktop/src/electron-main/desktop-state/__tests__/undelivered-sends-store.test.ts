@@ -336,8 +336,9 @@ describe("UndeliveredSendsStore", () => {
     expect(read(reopened, key)).toBeNull();
     const path = join(directory, UNDELIVERED_SENDS_FILE_NAME);
     expect(await readFile(path, "utf8")).toContain(key);
-    const stop = reopened.service.onAccountRetirementCleanup((hash, fence) =>
-      reopened.store.retireAccount(hash, fence),
+    const stop = reopened.service.onAccountRetirementCleanup(
+      (hash, fence, stagedSends) =>
+        reopened.store.retireAccount(hash, fence, stagedSends),
     );
     try {
       await reopened.service.retireAccount({
