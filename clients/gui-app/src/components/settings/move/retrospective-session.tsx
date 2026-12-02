@@ -3,6 +3,7 @@ import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-
 import { useCallback, useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ReviewChoiceOutcome } from "@traycer-clients/shared/environment/environment-review";
+import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
 import type { ConfigurationWriteIssue } from "@/components/settings/environment/configuration-write-issue";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -16,9 +17,10 @@ import {
   roomSharedLine,
   sharedInUseFromItems,
 } from "@/components/settings/move/review-inventory";
-import type {
-  HeldApplyChoice,
-  ReviewEvidence,
+import {
+  RETROSPECTIVE_GOT_IT,
+  type HeldApplyChoice,
+  type ReviewEvidence,
 } from "@/components/settings/move/retrospective-copy";
 import {
   RetrospectiveSheet,
@@ -32,10 +34,19 @@ import {
   planesOfferStopSharing,
 } from "@/components/settings/move/status-planes";
 import { TeamEnvironmentReviewSession } from "@/components/settings/move/team-environment-review-session";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEnvironmentHostLists } from "@/hooks/bots/use-environment-host-lists-query";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useEnvironmentReviewHeldApplyMutation } from "@/hooks/environment/use-environment-review-held-apply-mutation";
 import { useEnvironmentReviewRecordMutation } from "@/hooks/environment/use-environment-review-record-mutation";
 import {
@@ -74,26 +85,65 @@ interface RetrospectiveSessionProps {
 
 /**
  * Only an upload no person accepted is told as one: the computer the rows came
- * from says so in its planes. For any other computer, one that cannot be read
- * included, the same holds open in Personal's review.
+ * from says so in its planes. Once that computer is read, or is settled as one
+ * that cannot be, any other upload's holds open in Personal's review; until
+ * then nothing is drawn. The Stop the sheet offers outlives the switch, since
+ * the Stop itself turns the planes to `stopped`.
  */
 export function RetrospectiveSession(
   props: RetrospectiveSessionProps,
 ): ReactNode {
+  const [stopOpen, setStopOpen] = useState(false);
   const status = useEnvironmentStatusRead(
     props.stopClient,
     props.stopHostId,
     props.open && props.stopHostId !== null,
   );
-  const planes = status.data === null ? null : planesFromStatus(status.data);
-  if (!sharedWithoutAsking(planes))
-    return (
-      <PersonalHoldsReview
-        open={props.open}
-        onOpenChange={props.onOpenChange}
+  const source = sourceUpload(props, status);
+  return (
+    <>
+      {source === "unasked" ? (
+        <UnaskedUploadSession
+          {...props}
+          onStopSharing={() => {
+            props.onOpenChange(false);
+            setStopOpen(true);
+          }}
+        />
+      ) : null}
+      {source === "other" ? (
+        <PersonalHoldsReview
+          open={props.open}
+          onOpenChange={props.onOpenChange}
+        />
+      ) : null}
+      <StopSharingSession
+        client={props.stopClient}
+        hostId={props.stopHostId}
+        hostName={props.hostName}
+        open={stopOpen}
+        onOpenChange={setStopOpen}
       />
-    );
-  return <UnaskedUploadSession {...props} />;
+    </>
+  );
+}
+
+/**
+ * Whether the source computer's planes record an upload no person accepted:
+ * `pending` until they are read or settled as unreadable (no computer, a host
+ * without the read, a failed read, or an answer with no planes).
+ */
+function sourceUpload(
+  props: RetrospectiveSessionProps,
+  status: EnvironmentRead<EnvironmentStatusResponseV13>,
+): "unasked" | "other" | "pending" {
+  if (props.stopClient === null || props.stopHostId === null) return "other";
+  if (status.data !== null)
+    return sharedWithoutAsking(planesFromStatus(status.data))
+      ? "unasked"
+      : "other";
+  if (status.supported === false || status.isError) return "other";
+  return "pending";
 }
 
 /** Personal's own review (`TeamEnvironmentReviewSession`), one mount per opening. */
@@ -101,7 +151,7 @@ function PersonalHoldsReview(props: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
-  const environments = useEnvironmentListQuery(props.open);
+  const personal = usePersonalEnvironment(props.open);
   const viewerId = useCloudChatViewerId();
   const signedInUserId = useAuthStore(
     (state) => state.contextMetadata?.userId ?? null,
@@ -112,22 +162,26 @@ function PersonalHoldsReview(props: {
       open: props.open,
       id: props.open ? opening.id + 1 : opening.id,
     });
-  const environmentId =
-    environments.data?.environments.find(
-      (environment) => environment.ownerKind === "user",
-    )?.environmentId ?? null;
   // As `TeamReviewRow` opens it: only for the sign-in the window shows.
   if (
-    environmentId === null ||
+    !personal.resolved ||
     viewerId.length === 0 ||
     signedInUserId !== viewerId
   )
     return null;
+  if (personal.environmentId === null)
+    return (
+      <PersonalUnread
+        open={props.open}
+        onOpenChange={props.onOpenChange}
+        onRetry={personal.retry}
+      />
+    );
   return (
     <TeamEnvironmentReviewSession
       key={opening.id}
       target={{
-        environmentId,
+        environmentId: personal.environmentId,
         environmentName: "Personal",
         viewerId,
         opening: opening.id,
@@ -138,7 +192,42 @@ function PersonalHoldsReview(props: {
   );
 }
 
-function UnaskedUploadSession(props: RetrospectiveSessionProps): ReactNode {
+/** Personal's review when Personal's id could not be read: the review's failed read. */
+function PersonalUnread(props: {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly onRetry: () => void;
+}): ReactNode {
+  return (
+    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+      <DialogContent layout="banded">
+        <DialogHeader>
+          <DialogTitle>Review</DialogTitle>
+          <DialogDescription>Personal</DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-col gap-4 px-5 pb-5">
+          <TeamReadFailed
+            message="Couldn't read these settings."
+            onRetry={props.onRetry}
+          />
+        </div>
+        <DialogFooter>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => props.onOpenChange(false)}
+          >
+            {RETROSPECTIVE_GOT_IT}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function UnaskedUploadSession(
+  props: RetrospectiveSessionProps & { readonly onStopSharing: () => void },
+): ReactNode {
   const review = useEnvironmentReviewRead(
     props.client,
     props.reviewHostId,
@@ -158,7 +247,6 @@ function UnaskedUploadSession(props: RetrospectiveSessionProps): ReactNode {
     void invalidateEnvironmentReads(queryClient, ["environment.review"]);
   };
   const openMoveSheet = useMoveSheetStore((state) => state.openSheet);
-  const [stopOpen, setStopOpen] = useState(false);
   const [opening, setOpening] = useState<SheetOpening>({
     open: props.open,
     id: 0,
@@ -217,58 +305,42 @@ function UnaskedUploadSession(props: RetrospectiveSessionProps): ReactNode {
   };
 
   return (
-    <>
-      <RetrospectiveSheet
-        open={props.open}
-        inventoryReady={inventoryReady(review, source)}
-        hostName={props.hostName}
-        evidence={evidence}
-        sharedInUse={sharedInUse}
-        roomShared={roomShared}
-        appliedOn={appliedOn}
-        held={held}
-        stillLocal={stillLocal}
-        heldPendingId={heldPendingId}
-        heldApproveRefused={opening.conflicted}
-        heldIssue={heldApplyIssue(heldApply.data)}
-        inventoryRead={inventoryReadLine(review, props.hostName, retryReview)}
-        onOpenChange={props.onOpenChange}
-        onShown={onShown}
-        onAcknowledged={() => {
-          recordMutate({ event: "acknowledged" });
-        }}
-        onHeldApply={onHeldApply}
-        // Each leads elsewhere, so the sheet closes first: what it says about
-        // this computer is out of date once the move or the stop is done.
-        onMoveToPersonal={
-          teamOwned
-            ? null
-            : () => {
-                if (props.stopHostId === null) return;
-                props.onOpenChange(false);
-                openMoveSheet({
-                  hostId: props.stopHostId,
-                  hostName: props.hostName,
-                });
-              }
-        }
-        onStopSharing={
-          offerStop
-            ? () => {
-                props.onOpenChange(false);
-                setStopOpen(true);
-              }
-            : null
-        }
-      />
-      <StopSharingSession
-        client={props.stopClient}
-        hostId={props.stopHostId}
-        hostName={props.hostName}
-        open={stopOpen}
-        onOpenChange={setStopOpen}
-      />
-    </>
+    <RetrospectiveSheet
+      open={props.open}
+      inventoryReady={inventoryReady(review, source)}
+      hostName={props.hostName}
+      evidence={evidence}
+      sharedInUse={sharedInUse}
+      roomShared={roomShared}
+      appliedOn={appliedOn}
+      held={held}
+      stillLocal={stillLocal}
+      heldPendingId={heldPendingId}
+      heldApproveRefused={opening.conflicted}
+      heldIssue={heldApplyIssue(heldApply.data)}
+      inventoryRead={inventoryReadLine(review, props.hostName, retryReview)}
+      onOpenChange={props.onOpenChange}
+      onShown={onShown}
+      onAcknowledged={() => {
+        recordMutate({ event: "acknowledged" });
+      }}
+      onHeldApply={onHeldApply}
+      // Each leads elsewhere, so the sheet closes first: what it says about
+      // this computer is out of date once the move or the stop is done.
+      onMoveToPersonal={
+        teamOwned
+          ? null
+          : () => {
+              if (props.stopHostId === null) return;
+              props.onOpenChange(false);
+              openMoveSheet({
+                hostId: props.stopHostId,
+                hostName: props.hostName,
+              });
+            }
+      }
+      onStopSharing={offerStop ? props.onStopSharing : null}
+    />
   );
 }
 
@@ -321,18 +393,14 @@ function planeFacts(planes: EnvironmentPlanes | null): {
 
 /**
  * Whether the inventory the sheet shows has loaded: the held rows' review has
- * answered, and the source computer's has answered or will not be (a host
- * that does not serve it, or a failed read). The sheet opens only once that
- * computer's status has answered.
+ * answered, and the source computer's has answered or failed. The sheet opens
+ * only once that computer's status has answered.
  */
 function inventoryReady(
   review: EnvironmentRead<unknown>,
   source: EnvironmentRead<unknown>,
 ): boolean {
-  return (
-    review.data !== null &&
-    (source.data !== null || source.supported === false || source.isError)
-  );
+  return review.data !== null && (source.data !== null || source.isError);
 }
 
 /** Whether an earlier version shared the computer with no one asked. */
@@ -349,11 +417,7 @@ function reviewEvidence(
 }
 
 function useAppliedOnHosts(open: boolean): readonly string[] {
-  const environments = useEnvironmentListQuery(open);
-  const personalEnvironmentId =
-    environments.data?.environments.find(
-      (environment) => environment.ownerKind === "user",
-    )?.environmentId ?? null;
+  const personalEnvironmentId = usePersonalEnvironment(open).environmentId;
   const hostLists = useEnvironmentHostLists(
     personalEnvironmentId === null ? [] : [personalEnvironmentId],
     open && personalEnvironmentId !== null,
