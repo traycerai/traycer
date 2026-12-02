@@ -36,6 +36,27 @@ export interface TaskAgentLink {
   readonly parentId: string | null;
 }
 
+/** A terminal agent, with what archiving or restoring it needs. */
+export interface TaskTerminalAgentRow extends TaskAgentLink {
+  readonly title: string;
+  readonly hostId: string;
+  readonly archivedAt: number | null;
+}
+
+/** One chat or terminal agent that goes with a bot, and the host it is on. */
+export interface BotGroupMember {
+  readonly id: string;
+  readonly title: string;
+  readonly hostId: string | null;
+}
+
+/** A bot's threads and agents, in one archive state. */
+export interface BotGroup {
+  readonly threads: ReadonlyArray<BotGroupMember>;
+  /** Started under the bot or under one of its threads, at any depth. */
+  readonly agents: ReadonlyArray<BotGroupMember>;
+}
+
 export type TaskBotState =
   | { readonly kind: "needs-you"; readonly reason: NeedsYouReason }
   | { readonly kind: "working"; readonly agents: number }
@@ -232,6 +253,8 @@ export function writtenThreadsOnly(
 export interface ArchivedTaskBot {
   readonly chat: TaskChatRow;
   readonly threadIds: ReadonlyArray<string>;
+  /** Its archived agents, which Restore brings back with it. */
+  readonly agents: ReadonlyArray<BotGroupMember>;
 }
 
 /**
@@ -246,13 +269,13 @@ function restorable(chat: TaskChatRow): boolean {
 /** The task's archived bots that were used, most recently archived first. */
 export function archivedTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
-  readonly terminalAgentIds: ReadonlyArray<string>;
+  readonly terminalAgents: ReadonlyArray<TaskTerminalAgentRow>;
   /** `null` for a task whose artifacts are not known. */
   readonly artifactIds: ReadonlyArray<string> | null;
 }): ReadonlyArray<ArchivedTaskBot> {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
-    terminalAgentIds: input.terminalAgentIds,
+    terminalAgentIds: input.terminalAgents.map((agent) => agent.id),
     artifactIds: input.artifactIds,
   });
   const threadIdsByBot = archivedThreadIdsByBot(input.chats);
@@ -267,7 +290,59 @@ export function archivedTaskBots(input: {
     .map(({ chat }) => ({
       chat,
       threadIds: threadIdsByBot.get(chat.id) ?? [],
+      agents: botGroup({ ...input, botId: chat.id, archived: true }).agents,
     }));
+}
+
+/**
+ * A bot's threads and the agents started under it or under one of its
+ * threads (the subtree {@link summarizeTaskBots} counts as the bot's agents):
+ * the archived ones when `archived` is true, else the ones that are not.
+ */
+export function botGroup(input: {
+  readonly botId: string;
+  readonly chats: ReadonlyArray<TaskChatRow>;
+  readonly terminalAgents: ReadonlyArray<TaskTerminalAgentRow>;
+  /** `null` for a task whose artifacts are not known. */
+  readonly artifactIds: ReadonlyArray<string> | null;
+  readonly archived: boolean;
+}): BotGroup {
+  const census = censusOf({
+    chatIds: input.chats.map((chat) => chat.id),
+    terminalAgentIds: input.terminalAgents.map((agent) => agent.id),
+    artifactIds: input.artifactIds,
+  });
+  const threads = input.chats.filter(
+    (chat) =>
+      chat.threadOf === input.botId && roleOf(chat, census) === "thread",
+  );
+  const children = childrenByParent(
+    input.chats.filter((chat) => roleOf(chat, census) === "agent"),
+    input.terminalAgents,
+  );
+  const agentIds = new Set(
+    [input.botId, ...threads.map((thread) => thread.id)].flatMap((id) =>
+      agentSubtree(id, children),
+    ),
+  );
+  const inState = (archivedAt: number | null): boolean =>
+    (archivedAt !== null) === input.archived;
+  const member = (row: BotGroupMember): BotGroupMember => ({
+    id: row.id,
+    title: row.title,
+    hostId: row.hostId,
+  });
+  return {
+    threads: threads.filter((thread) => inState(thread.archivedAt)).map(member),
+    agents: [
+      ...input.chats.filter(
+        (chat) => agentIds.has(chat.id) && inState(chat.archivedAt),
+      ),
+      ...input.terminalAgents.filter(
+        (agent) => agentIds.has(agent.id) && inState(agent.archivedAt),
+      ),
+    ].map(member),
+  };
 }
 
 /** Each bot's archived threads that were used, by the bot's id. */

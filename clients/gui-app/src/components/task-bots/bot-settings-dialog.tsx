@@ -6,6 +6,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { CHAT_MEMORY_MAX_BYTES } from "@traycer/protocol/host/epic/chat-memory";
+import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { MascotEditor } from "@/components/task-bots/mascot-editor";
@@ -38,10 +39,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useChatRunSettings } from "@/hooks/chats/use-chat-run-settings-query";
 import { SET_CHAT_ARCHIVED_METHOD } from "@/hooks/epic/use-chat-archive-support";
 import { useEpicChatMemory } from "@/hooks/epic/use-epic-chat-memory-query";
-import {
-  useEpicArchiveChats,
-  useEpicUpdateChatRunSettings,
-} from "@/hooks/epic/use-epic-chat-mutations";
+import { useEpicUpdateChatRunSettings } from "@/hooks/epic/use-epic-chat-mutations";
 import { useRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appearance-mutation";
@@ -54,7 +52,6 @@ import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { displayTitle } from "@/lib/display-title";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   botsForPane,
@@ -75,8 +72,6 @@ import {
   drawsSameMascot,
   savedChatAppearance,
 } from "@/lib/task-bots/mascot-mark";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useBotSlackStore } from "@/stores/task-bots/bot-slack-store";
 
@@ -390,7 +385,7 @@ function BotSettingsForm(props: {
   );
 }
 
-/** Archive bot, Cancel and Save, or Archive's inline confirm in their place. */
+/** Archive bot, Cancel and Save; Archive bot opens its confirm. */
 function EditFooterActions(props: {
   readonly epicId: string;
   readonly chat: ChatProjection;
@@ -401,18 +396,19 @@ function EditFooterActions(props: {
 }): ReactNode {
   const { epicId, chat, hostId, saving } = props;
   const [confirmingArchive, setConfirmingArchive] = useState(false);
-  if (confirmingArchive) {
-    return (
-      <ArchiveConfirm
-        epicId={epicId}
-        chat={chat}
-        hostId={hostId}
-        onKeep={() => setConfirmingArchive(false)}
-      />
-    );
-  }
+  const last = useTaskBots().length < 2;
   return (
     <>
+      {confirmingArchive ? (
+        <ArchiveBotDialog
+          epicId={epicId}
+          bot={chat}
+          hostId={hostId}
+          last={last}
+          onOpenChange={setConfirmingArchive}
+          onArchived={() => closeSettingsOf(chat.id)}
+        />
+      ) : null}
       <ArchiveBotButton
         hostId={hostId}
         disabled={saving}
@@ -876,22 +872,6 @@ function SlackField(props: {
   );
 }
 
-/** The bot and its threads, the chats Archive bot archives. */
-function useBotChatIds(botChatId: string): ReadonlyArray<string> {
-  const allIds = useEpicStore((state) => state.chats.allIds);
-  const byId = useEpicStore((state) => state.chats.byId);
-  return useMemo(
-    () =>
-      allIds.filter((id) => {
-        if (!Object.hasOwn(byId, id)) return false;
-        const row = byId[id];
-        if (row.archivedAt !== null) return false;
-        return id === botChatId || row.threadOf === botChatId;
-      }),
-    [allIds, byId, botChatId],
-  );
-}
-
 /** The task's active bots, as {@link botsForPane} reads them. */
 function useTaskBots(): ReadonlyArray<ChatProjection> {
   const chats = useEpicStore((state) => state.chats);
@@ -966,116 +946,4 @@ function ArchiveBotButton(props: {
       <span className="flex mr-auto">{button}</span>
     </TooltipWrapper>
   );
-}
-
-function ArchiveConfirm(props: {
-  readonly epicId: string;
-  readonly chat: ChatProjection;
-  readonly hostId: string;
-  readonly onKeep: () => void;
-}): ReactNode {
-  const { epicId, chat, hostId } = props;
-  const chatIds = useBotChatIds(chat.id);
-  const last = useTaskBots().length < 2;
-  const archiveChats = useEpicArchiveChats();
-  // Threads first, and the bot only once every thread is archived: a thread
-  // whose archive is refused keeps its bot, and with it this Archive.
-  const archiveBot = useMutation<boolean>({
-    mutationKey: epicMutationKeys.removeBot(),
-    mutationFn: async () => {
-      const threadIds = chatIds.filter((chatId) => chatId !== chat.id);
-      const archived = new Set<string>();
-      const archive = async (ids: ReadonlyArray<string>): Promise<void> => {
-        if (ids.length === 0) return;
-        const results = await archiveChats.mutateAsync({
-          epicId,
-          archived: true,
-          chats: ids.map((chatId) => ({
-            chatId,
-            hostId,
-            selectedRows: 1,
-            coveredRows: () => 1,
-          })),
-        });
-        for (const [index, chatId] of ids.entries()) {
-          if (results[index].status === "fulfilled") archived.add(chatId);
-        }
-      };
-      await archive(threadIds);
-      if (archived.size === threadIds.length) await archive([chat.id]);
-      closeChatTiles(epicId, archived, hostId);
-      return archived.has(chat.id);
-    },
-    onSuccess: (archived) => {
-      if (archived) closeSettingsOf(chat.id);
-    },
-  });
-  return (
-    <>
-      <span className="text-ui-sm text-foreground mr-auto">
-        {archiveBot.data === false
-          ? `Couldn't archive ${displayTitle(chat.title, "bot")}. Try again.`
-          : `Archive ${displayTitle(chat.title, "bot")}? Its threads go with it. You can restore it from the panel's menu, Show archived bots.`}
-      </span>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        disabled={archiveBot.isPending}
-        onClick={props.onKeep}
-      >
-        Cancel
-      </Button>
-      <Button
-        type="button"
-        variant="destructive"
-        size="sm"
-        disabled={last || archiveBot.isPending}
-        onClick={() => archiveBot.mutate()}
-      >
-        Archive
-        {archiveBot.isPending ? (
-          <AgentSpinningDots
-            className="ml-1"
-            testId={undefined}
-            variant={undefined}
-          />
-        ) : null}
-      </Button>
-    </>
-  );
-}
-
-/** Closes every open tile of these chats in this task's tabs. */
-function closeChatTiles(
-  epicId: string,
-  chatIds: ReadonlySet<string>,
-  hostId: string,
-): void {
-  const state = useEpicCanvasStore.getState();
-  const targets: Array<{
-    readonly tabId: string;
-    readonly paneId: string;
-    readonly instanceId: string;
-  }> = [];
-  for (const [tabId, tab] of Object.entries(state.tabsById)) {
-    if (tab?.epicId !== epicId) continue;
-    const canvas = state.canvasByTabId[tabId];
-    if (canvas === undefined) continue;
-    for (const pane of collectPanes(canvas.root)) {
-      for (const instanceId of pane.tabInstanceIds) {
-        const tile = canvas.tilesByInstanceId[instanceId];
-        if (
-          tile?.type === "chat" &&
-          chatIds.has(tile.id) &&
-          tile.hostId === hostId
-        ) {
-          targets.push({ tabId, paneId: pane.id, instanceId });
-        }
-      }
-    }
-  }
-  for (const { tabId, paneId, instanceId } of targets) {
-    state.closeCanvasTab(tabId, paneId, instanceId);
-  }
 }

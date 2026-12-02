@@ -34,6 +34,7 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { botStateLine } from "../task-thread-state";
+import { botGroup, type TaskChatRow } from "../task-bots-model";
 import {
   useFrontBotChatId,
   useInFrontOnCanvas,
@@ -342,5 +343,92 @@ describe("what a task's panel marks as in front", () => {
     expect(renderHook(() => useFrontBotChatId(tabId)).result.current).toBe(
       BOT.id,
     );
+  });
+});
+
+describe("what goes with a bot when it is archived", () => {
+  function row(
+    id: string,
+    facts: Pick<TaskChatRow, "parentId" | "threadOf" | "chatKind">,
+    archivedAt: number | null,
+  ): TaskChatRow {
+    return {
+      id,
+      title: id,
+      ...facts,
+      appearance: undefined,
+      createdAt: 1,
+      updatedAt: 1,
+      archivedAt,
+      ownedByViewer: true,
+      hostId: "host-1",
+      userId: null,
+    };
+  }
+  const chats: ReadonlyArray<TaskChatRow> = [
+    row("bot", { parentId: null, threadOf: null, chatKind: "bot" }, null),
+    row(
+      "thread",
+      { parentId: null, threadOf: "bot", chatKind: "thread" },
+      null,
+    ),
+    row("of-bot", { parentId: "bot", threadOf: null, chatKind: "agent" }, null),
+    row(
+      "of-thread",
+      { parentId: "thread", threadOf: null, chatKind: "agent" },
+      null,
+    ),
+    row(
+      "nested",
+      { parentId: "of-thread", threadOf: null, chatKind: "agent" },
+      null,
+    ),
+    row("put-away", { parentId: "bot", threadOf: null, chatKind: "agent" }, 5),
+    row("person", { parentId: "bot", threadOf: null, chatKind: "bot" }, null),
+    row("other", { parentId: null, threadOf: null, chatKind: "bot" }, null),
+    row(
+      "of-other",
+      { parentId: "other", threadOf: null, chatKind: "agent" },
+      null,
+    ),
+  ];
+  const terminalAgents = [
+    {
+      id: "terminal",
+      parentId: "of-bot",
+      title: "terminal",
+      hostId: "host-1",
+      archivedAt: null,
+    },
+  ];
+  const ids = (members: ReadonlyArray<{ readonly id: string }>) =>
+    members.map((member) => member.id);
+
+  it("takes its threads and every agent started under it or a thread, not a person's chat under it nor another bot's agent", () => {
+    const group = botGroup({
+      botId: "bot",
+      chats,
+      terminalAgents,
+      artifactIds: [],
+      archived: false,
+    });
+    expect(ids(group.threads)).toEqual(["thread"]);
+    expect(ids(group.agents)).toEqual([
+      "of-bot",
+      "of-thread",
+      "nested",
+      "terminal",
+    ]);
+  });
+
+  it("brings back only its archived agents on Restore", () => {
+    const group = botGroup({
+      botId: "bot",
+      chats,
+      terminalAgents,
+      artifactIds: [],
+      archived: true,
+    });
+    expect(ids(group.agents)).toEqual(["put-away"]);
   });
 });

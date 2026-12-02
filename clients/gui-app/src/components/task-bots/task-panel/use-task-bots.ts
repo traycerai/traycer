@@ -22,14 +22,17 @@ import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
   archivedTaskBots,
+  botGroup,
   needsYouByChat,
   stoppedAtByChat,
   summarizeTaskBots,
   taskChatRowOf,
   type ArchivedTaskBot,
+  type BotGroup,
   type TaskAgentLink,
   type TaskBotSummary,
   type TaskChatRow,
+  type TaskTerminalAgentRow,
   threadsOf,
   writtenThreadsOnly,
 } from "./task-bots-model";
@@ -109,20 +112,59 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
   return bots;
 }
 
-/** The open task's archived bots, each with its archived threads. */
+/** The open task's terminal agents, as rows. */
+function useOpenTaskTerminalAgentRows(): ReadonlyArray<TaskTerminalAgentRow> {
+  const terminalAgents = useEpicStore((state) => state.tuiAgents);
+  return useMemo(() => {
+    const rows: TaskTerminalAgentRow[] = [];
+    for (const id of terminalAgents.allIds) {
+      if (!Object.hasOwn(terminalAgents.byId, id)) continue;
+      const agent = terminalAgents.byId[id];
+      rows.push({
+        id: agent.id,
+        parentId: agent.parentId,
+        title: agent.title,
+        hostId: agent.hostId,
+        archivedAt: agent.archivedAt,
+      });
+    }
+    return rows;
+  }, [terminalAgents]);
+}
+
+/** The open task's archived bots, each with its archived threads and agents. */
 export function useArchivedTaskBots(): ReadonlyArray<ArchivedTaskBot> {
   const rows = useOpenTaskChatRows();
-  const terminalAgentIds = useEpicStore((state) => state.tuiAgents.allIds);
+  const terminalAgents = useOpenTaskTerminalAgentRows();
   const artifacts = useEpicStore((state) => state.artifacts);
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   return useMemo(
     () =>
       archivedTaskBots({
         chats: rows,
-        terminalAgentIds,
+        terminalAgents,
         artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
       }),
-    [artifacts, deletedArtifacts, rows, terminalAgentIds],
+    [artifacts, deletedArtifacts, rows, terminalAgents],
+  );
+}
+
+/** The threads and agents of one of the open task's bots that are not archived. */
+export function useActiveBotGroup(botId: string): BotGroup {
+  const rows = useOpenTaskChatRows();
+  const terminalAgents = useOpenTaskTerminalAgentRows();
+  const artifacts = useEpicStore((state) => state.artifacts);
+  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
+  return useMemo(
+    () =>
+      botGroup({
+        botId,
+        chats: rows,
+        terminalAgents,
+        artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+        archived: false,
+      }),
+    [artifacts, botId, deletedArtifacts, rows, terminalAgents],
   );
 }
 

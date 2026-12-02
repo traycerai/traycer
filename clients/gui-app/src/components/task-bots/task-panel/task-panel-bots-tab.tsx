@@ -157,10 +157,10 @@ function restoreTarget(hostId: string, chatId: string) {
 }
 
 /**
- * An archived bot, with Restore: the bot first, then its archived threads, the
- * reverse of Archive bot's order, so a thread never comes back without its bot.
- * Its name wraps rather than truncates: the name is how the person tells which
- * bot to bring back.
+ * An archived bot, with Restore: the bot first, then its archived threads,
+ * then its archived agents, the reverse of Archive bot's order, so nothing
+ * comes back without its bot. Its name wraps rather than truncates: the name
+ * is how the person tells which bot to bring back.
  */
 function ArchivedBotRow(props: {
   readonly epicId: string;
@@ -180,17 +180,27 @@ function ArchivedBotRow(props: {
         archived: false,
         chats: [target(bot.chat.id)],
       });
-      if (restored.status !== "fulfilled" || bot.threadIds.length === 0) {
-        return;
+      if (restored.status !== "fulfilled") return;
+      if (bot.threadIds.length > 0) {
+        await archiveChats.mutateAsync({
+          epicId,
+          archived: false,
+          chats: bot.threadIds.map(target),
+        });
       }
-      await archiveChats.mutateAsync({
-        epicId,
-        archived: false,
-        chats: bot.threadIds.map(target),
-      });
+      if (bot.agents.length > 0) {
+        await archiveChats.mutateAsync({
+          epicId,
+          archived: false,
+          chats: bot.agents.map((agent) =>
+            restoreTarget(agent.hostId ?? hostId, agent.id),
+          ),
+        });
+      }
     },
   });
   const threads = bot.threadIds.length;
+  const agents = bot.agents.length;
   return (
     <div
       data-testid="task-panel-archived-bot-row"
@@ -207,7 +217,12 @@ function ArchivedBotRow(props: {
           {displayTitle(bot.chat.title, "bot")}
         </span>
         <span className="truncate text-ui-xs text-muted-foreground">
-          {threads === 1 ? "1 thread" : `${String(threads)} threads`}
+          {[
+            threads === 1 ? "1 thread" : `${String(threads)} threads`,
+            ...(agents === 0
+              ? []
+              : [agents === 1 ? "1 agent" : `${String(agents)} agents`]),
+          ].join(", ")}
         </span>
       </div>
       {canRestore ? (
