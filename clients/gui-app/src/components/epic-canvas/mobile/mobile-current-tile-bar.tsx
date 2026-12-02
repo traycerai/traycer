@@ -179,13 +179,6 @@ function MobileCurrentTileBarBody(
   const displayTitle =
     browserPresentation?.title ??
     terminalTabDisplayTitle(terminalControl, fallbackDisplayTitle);
-  const titleRename = useTileTitleRename({
-    epicId,
-    tabId,
-    tile,
-    terminalControl,
-    terminalHostClient,
-  });
 
   // A chat is the one tile kind whose own stream can be away while its content
   // stays on screen with nothing said about it. Terminals already overlay
@@ -256,12 +249,13 @@ function MobileCurrentTileBarBody(
         {onSwitch === null ? (
           <>
             {icon}
-            <InlineTitleField
-              value={displayTitle}
-              editable={titleRename.editable}
-              onCommit={titleRename.commit}
-              inputLabel="Tab title"
-              testId="mobile-current-tile-title"
+            <MobileTileTitleField
+              epicId={epicId}
+              tabId={tabId}
+              tile={tile}
+              title={displayTitle}
+              terminalControl={terminalControl}
+              terminalHostClient={terminalHostClient}
               className={titleClassName}
             />
           </>
@@ -306,25 +300,22 @@ function MobileCurrentTileBarBody(
   );
 }
 
-interface TileTitleRename {
-  readonly editable: boolean;
-  readonly commit: (next: string) => void;
-}
-
 /**
- * Whether the tile's title may be edited, and the rename each kind takes: the
- * canvas tab rename for agents and artifacts, the host authority for a raw
- * terminal (nothing while it is still deciding, the legacy `terminal.rename`
- * only off a capable host).
+ * The bar's title, renamed in place on a hold: the canvas tab rename for agents
+ * and artifacts, the host authority for a raw terminal (nothing while it is
+ * still deciding, the legacy `terminal.rename` only off a capable host). Its
+ * own component so the pane header, which never renames, reads none of it.
  */
-function useTileTitleRename(args: {
+function MobileTileTitleField(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly tile: EpicCanvasTileRef;
+  readonly title: string;
   readonly terminalControl: TerminalTabControl | null;
   readonly terminalHostClient: HostClient<HostRpcRegistry> | null;
-}): TileTitleRename {
-  const { epicId, tabId, tile, terminalControl, terminalHostClient } = args;
+  readonly className: string;
+}) {
+  const { epicId, tabId, tile, terminalControl, terminalHostClient } = props;
   const canMutate = isEditableRole(useEpicPermissionRole());
   // A chat the host's chat store cannot address must not become EDITABLE:
   // refusing at commit would discard what was typed. A same-id row on another
@@ -343,23 +334,31 @@ function useTileTitleRename(args: {
   const rename = useRenameCanvasTab(epicId, tabId);
   const { mutate: renameLegacyTerminal } =
     useTerminalRenameFor(terminalHostClient);
-  return {
-    editable:
-      tileRenameKind(tile) !== null &&
-      canMutate &&
-      chatWriteRoute !== "unavailable" &&
-      terminalRenamable,
-    commit: (next) => {
-      if (tile.type !== "terminal") {
-        rename(tile, next);
-        return;
-      }
-      if (terminalControl?.mode === "capable") {
-        terminalControl.rename(next);
-        return;
-      }
-      if (terminalControl?.mode === "unknown") return;
-      renameLegacyTerminal({ sessionId: tile.id, title: next });
-    },
+  const commit = (next: string): void => {
+    if (tile.type !== "terminal") {
+      rename(tile, next);
+      return;
+    }
+    if (terminalControl?.mode === "capable") {
+      terminalControl.rename(next);
+      return;
+    }
+    if (terminalControl?.mode === "unknown") return;
+    renameLegacyTerminal({ sessionId: tile.id, title: next });
   };
+  const editable =
+    tileRenameKind(tile) !== null &&
+    canMutate &&
+    chatWriteRoute !== "unavailable" &&
+    terminalRenamable;
+  return (
+    <InlineTitleField
+      value={props.title}
+      editable={editable}
+      onCommit={commit}
+      inputLabel="Tab title"
+      testId="mobile-current-tile-title"
+      className={props.className}
+    />
+  );
 }
