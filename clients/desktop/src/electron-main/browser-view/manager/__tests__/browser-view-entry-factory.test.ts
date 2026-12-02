@@ -82,6 +82,7 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     debugSessions,
     getWindow: () => null,
     isRemoteDebuggingOn,
+    notePageKey: () => undefined,
     send,
   });
   const observed: string[] = [];
@@ -263,6 +264,7 @@ describe("BrowserViewEntryFactory", () => {
       debugSessions,
       getWindow: () => null,
       isRemoteDebuggingOn: () => false,
+      notePageKey: () => undefined,
       send,
     });
     const annotations = new BrowserViewAnnotationHost({

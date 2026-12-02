@@ -178,9 +178,9 @@ interface BrowserViewManagerOptions {
   readonly getFocusWindow: (windowId: string) => BrowserViewFocusWindow | null;
   /** `isRemoteDebuggingOn` in `app/remote-debugging-port.ts`. */
   readonly isRemoteDebuggingOn: () => boolean;
-  /** `noteGuestReloadKey` in `menu/reload-keys.ts`. */
-  readonly noteGuestKey: (
-    guest: BrowserViewWebContents,
+  /** `notePageKey` in `menu/accelerator-keys.ts`, for window `windowId`. */
+  readonly notePageKey: (
+    windowId: string,
     input: Input,
     byPerson: boolean,
   ) => void;
@@ -413,6 +413,7 @@ export class BrowserViewManager {
       debugSessions: this.debugSessions,
       getWindow: options.getFocusWindow,
       isRemoteDebuggingOn: options.isRemoteDebuggingOn,
+      notePageKey: options.notePageKey,
       send: options.send,
     });
     this.annotations = new BrowserViewAnnotationHost({
@@ -525,7 +526,7 @@ export class BrowserViewManager {
       },
       isRemoteDebuggingOn: options.isRemoteDebuggingOn,
       noteGuestKey: (entry, input, byPerson) => {
-        options.noteGuestKey(entry.webContents, input, byPerson);
+        options.notePageKey(entry.identity.lifecycleWindowId, input, byPerson);
       },
       observeNavigation: (entry, event) => {
         this.nativeCapture.observeNavigation(entry, event);
@@ -1499,14 +1500,6 @@ export class BrowserViewManager {
       entry.surface !== null &&
       isEntryViewed(entry) &&
       this.isWindowShown(entry.surface.windowId)
-    );
-  }
-
-  /** The window holding the tile guest `webContentsId` is, if it is one. */
-  tileGuestWindowId(webContentsId: number): string | null {
-    return (
-      this.findEntryByWebContentsId(webContentsId)?.identity
-        .lifecycleWindowId ?? null
     );
   }
 

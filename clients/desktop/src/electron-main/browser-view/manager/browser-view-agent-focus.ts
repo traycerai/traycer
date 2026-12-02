@@ -105,6 +105,16 @@ interface BrowserViewAgentFocusOptions {
    * who sent it.
    */
   readonly isRemoteDebuggingOn: () => boolean;
+  /**
+   * A key-down a DevTools client sent a window's own page: one of the
+   * person's this guard sends on there, or an agent's that reached it.
+   * `notePageKey` in `menu/accelerator-keys.ts`.
+   */
+  readonly notePageKey: (
+    windowId: string,
+    input: Input,
+    byPerson: boolean,
+  ) => void;
   readonly send: BrowserViewSend;
 }
 
@@ -440,6 +450,7 @@ export class BrowserViewAgentFocus {
    */
   private readonly committing = new WeakMap<NavigatingPage, Set<string>>();
   private readonly isRemoteDebuggingOn: () => boolean;
+  private readonly notePageKey: BrowserViewAgentFocusOptions["notePageKey"];
   /** Takes each window page's navigation listeners off it, by window. */
   private readonly appNavigation = new Map<string, () => void>();
   /**
@@ -454,6 +465,7 @@ export class BrowserViewAgentFocus {
     this.debugSessions = options.debugSessions;
     this.getWindow = options.getWindow;
     this.isRemoteDebuggingOn = options.isRemoteDebuggingOn;
+    this.notePageKey = options.notePageKey;
     this.send = options.send;
   }
 
@@ -2139,12 +2151,11 @@ export class BrowserViewAgentFocus {
     if (at === "app" && !guarded) {
       this.syncThenReleaseIfIdle(window, Promise.resolve());
     }
+    const page = at === "app" ? window.app : at.webContents;
     // The frame Chromium sends them to.
-    const into = liveFrameKey(
-      (at === "app" ? window.app : at.webContents).focusedFrame,
-    );
+    const into = liveFrameKey(page.focusedFrame);
     if (into === null) return;
-    const sentOn = at === "app" ? null : this.sendingOnTo(at.webContents);
+    const sentOn = this.sendingOnTo(page);
     for (const key of sending) {
       if (key.frame !== into) continue;
       // Before it goes: Chromium may hand it to the page while it is sent.
@@ -2308,7 +2319,12 @@ export class BrowserViewAgentFocus {
       input: Input,
     ): void => {
       if (input.type !== "keyDown" && input.type !== "keyUp") return;
-      if (isFromDebugger(input)) return;
+      if (isFromDebugger(input)) {
+        if (input.type === "keyDown") {
+          this.notePageKey(windowId, input, this.takePersonsKey(app, input));
+        }
+        return;
+      }
       if (!isHolding()) {
         // Typed where focus is the person's or app code's: a take-back
         // answered after it leaves focus there.

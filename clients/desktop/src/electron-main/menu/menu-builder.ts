@@ -3,7 +3,6 @@ import {
   type BaseWindow,
   type MenuItemConstructorOptions,
 } from "electron";
-import type { ChordString } from "@traycer-clients/shared/keybindings/chord-core";
 import {
   desktopTopLevelMenuItemId,
   type MenuCommandId,
@@ -16,6 +15,12 @@ import type { MenuState } from "./menu-state";
 
 export interface MenuBuildActions {
   command(command: MenuCommandId, senderWindow: BaseWindow | null): void;
+  /** `acceleratorKeyRuns` in `accelerator-keys.ts`. */
+  acceleratorKeyRuns(
+    senderWindow: BaseWindow | undefined,
+    accelerator: string,
+    runsForAppPage: boolean,
+  ): boolean;
   toggleAppDevTools(senderWindow: BaseWindow | undefined): void;
   focusWindow(windowId: string): void;
   openExternal(url: string): void;
@@ -25,16 +30,58 @@ export function buildApplicationMenu(
   state: MenuState,
   actions: MenuBuildActions,
 ): Electron.Menu {
-  return Menu.buildFromTemplate(
-    [
-      ...buildAppMenu(state, actions),
-      buildFileMenu(state, actions),
-      buildEditMenu(state, actions),
-      buildViewMenu(state, actions),
-      buildWindowMenu(state, actions),
-      buildHelpMenu(state, actions),
-    ].filter(isMenuItem),
+  const template = [
+    ...buildAppMenu(state, actions),
+    buildFileMenu(state, actions),
+    buildEditMenu(state, actions),
+    buildViewMenu(state, actions),
+    buildWindowMenu(state, actions),
+    buildHelpMenu(state, actions),
+  ].filter(isMenuItem);
+  if (state.platform === "darwin") return Menu.buildFromTemplate(template);
+  const tabKeysOnly = new Set(
+    viewReloadItems(state.platform)
+      .filter((item) => !item.runsForAppPage)
+      .map((item) => item.accelerator),
   );
+  return Menu.buildFromTemplate(
+    gateAcceleratorKeys(template, actions, tabKeysOnly),
+  );
+}
+
+/**
+ * Off macOS a registered accelerator fires only for a key its page leaves
+ * unconsumed, which may be a key an agent sent a browser tab's page: each
+ * item's click runs for its accelerator only as `acceleratorKeyRuns` allows.
+ */
+function gateAcceleratorKeys(
+  items: readonly MenuItemConstructorOptions[],
+  actions: MenuBuildActions,
+  tabKeysOnly: ReadonlySet<string>,
+): MenuItemConstructorOptions[] {
+  return items.map((item) => {
+    const { accelerator, click, submenu } = item;
+    const gated = Array.isArray(submenu)
+      ? { ...item, submenu: gateAcceleratorKeys(submenu, actions, tabKeysOnly) }
+      : item;
+    if (accelerator === undefined || click === undefined) return gated;
+    return {
+      ...gated,
+      click: (menuItem, window, event) => {
+        if (
+          event.triggeredByAccelerator === true &&
+          !actions.acceleratorKeyRuns(
+            window,
+            accelerator,
+            !tabKeysOnly.has(accelerator),
+          )
+        ) {
+          return;
+        }
+        click(menuItem, window, event);
+      },
+    };
+  });
 }
 
 function buildAppMenu(
@@ -191,10 +238,12 @@ export interface ViewReloadItem {
   readonly label: string;
   readonly command: "view.reload" | "view.forceReload";
   readonly accelerator: string;
-  /** `accelerator` as a chord, which the shared key matching reads. */
-  readonly chord: ChordString;
-  /** Whether the native menu claims the accelerator on this platform. */
-  readonly registerAccelerator: boolean;
+  /**
+   * Whether the accelerator runs the item for a key the app page leaves
+   * unconsumed. Off macOS a terminal or composer keeps Ctrl+R, so Reload's
+   * runs for a browser tab's key only.
+   */
+  readonly runsForAppPage: boolean;
 }
 
 /** The View menu's reload items. */
@@ -206,15 +255,13 @@ export function viewReloadItems(
       label: "Reload",
       command: "view.reload",
       accelerator: "CmdOrCtrl+R",
-      chord: "mod+r",
-      registerAccelerator: registerTerminalConflictingAccelerator(platform),
+      runsForAppPage: platform === "darwin",
     },
     {
       label: "Force Reload",
       command: "view.forceReload",
       accelerator: "Shift+CmdOrCtrl+R",
-      chord: "mod+shift+r",
-      registerAccelerator: true,
+      runsForAppPage: true,
     },
   ];
 }
@@ -228,15 +275,21 @@ function buildViewMenu(
       ? []
       : [
           { type: "separator" } satisfies MenuItemConstructorOptions,
-          { role: "togglefullscreen" } satisfies MenuItemConstructorOptions,
+          // Electron's `togglefullscreen` role, as an item whose click its
+          // accelerator gate can hold back (`gateAcceleratorKeys`).
+          {
+            label: "Toggle Full Screen",
+            accelerator: "F11",
+            click: (_item, window) => {
+              window?.setFullScreen(!window.isFullScreen());
+            },
+          } satisfies MenuItemConstructorOptions,
         ];
   const submenu: MenuItemConstructorOptions[] = [
     ...viewReloadItems(state.platform).map(
       (item): MenuItemConstructorOptions => ({
-        id: item.command,
         label: item.label,
         accelerator: item.accelerator,
-        registerAccelerator: item.registerAccelerator,
         click: (_item, window) => actions.command(item.command, window ?? null),
       }),
     ),
@@ -256,8 +309,8 @@ function buildViewMenu(
       click: (_item, browserWindow) =>
         actions.command("view.zoomOut", browserWindow ?? null),
     },
-    // macOS injects a native full screen item into the View menu; adding the
-    // Electron role here creates duplicate "Toggle Full Screen" rows.
+    // macOS injects a native full screen item into the View menu; adding one
+    // here creates duplicate "Toggle Full Screen" rows.
     ...fullscreenSection,
   ];
   return {
@@ -388,10 +441,12 @@ function registerTerminalConflictingAccelerator(
 }
 
 /**
- * Electron's role defaults register these Ctrl accelerators before the
- * renderer can apply its focused-terminal policy. Keep the native menu action,
- * but release its accelerator on Windows/Linux so the renderer or xterm owns
- * the key event. macOS keeps its native menu key equivalents.
+ * Off macOS a registered accelerator fires only for a key the focused page
+ * leaves unconsumed. These roles' Ctrl keys are the page's there: xterm types
+ * them in a terminal, and the renderer's keybindings decide them elsewhere.
+ * Registered, one the page left would also close the window, quit, or select
+ * all. Keep the native menu action, but release its accelerator on
+ * Windows/Linux. macOS keeps its native menu key equivalents.
  */
 function terminalConflictingRole(
   role: "close" | "quit" | "selectAll",

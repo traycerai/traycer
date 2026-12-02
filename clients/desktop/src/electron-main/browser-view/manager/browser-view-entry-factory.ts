@@ -92,7 +92,7 @@ interface BrowserViewEntryFactoryOptions {
   readonly isRemoteDebuggingOn: () => boolean;
   /**
    * A key-down that reaches the guest's page: the person's own, or one a
-   * DevTools client sent (an agent's). `menu/reload-keys.ts`.
+   * DevTools client sent (an agent's). `menu/accelerator-keys.ts`.
    */
   readonly noteGuestKey: (
     entry: BrowserViewEntry,

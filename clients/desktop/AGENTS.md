@@ -114,14 +114,14 @@ local checks and watch automatic CI.
   The same policy holds there: the app hears only the app-forwarded chords,
   main runs the browser-scoped ones, and Reload targets the guest
   (`app/held-guest-focus.ts`), from a card drawn over the page too. Off
-  macOS the menu leaves Ctrl+R unregistered for terminals, so main runs the
-  reload items whose keys the native menu does not claim
-  (`menu/reload-keys.ts`), for the person's own key only: for a focused
-  guest once its page, in whichever frame has the key, has left it
-  unprevented, as Chrome does (the guest preload reports it from every frame,
-  `electron-preload/guest-page-keys.ts`, and main asks the focused frame
-  whether it may run script at all); and in `MenuController` while a
-  guest's focus is held. An agent's key is its page's alone. Editing
+  macOS a registered menu accelerator fires only for a key the focused page,
+  the app's or a tile guest's, leaves unconsumed, so a page or terminal that
+  takes Ctrl+R keeps it. A key an agent sends a tile's page comes back the
+  same way, so off macOS each accelerator click runs only as
+  `acceleratorKeyRuns` (`menu/accelerator-keys.ts`) allows: for the person's
+  own key, as the guest's `before-input-event` recorded it, and Reload's
+  Ctrl+R never for the app page's key. While a guest's focus is held,
+  `MenuController` runs Reload for that key itself. Editing
   roles (cut/copy/paste, select-all) remain native.
   Help → Toggle Developer Tools is app-scoped and resolves a registered
   Traycer window in `MenuController`; never use the guest-focused Electron

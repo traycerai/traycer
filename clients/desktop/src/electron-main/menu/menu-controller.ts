@@ -1,7 +1,7 @@
 import { requestWindowReload } from "./window-reload-controller";
 import { heldGuestIn, reloadFocusedPage } from "./reload-focused-page";
 import { holdsAppKey } from "../app/held-guest-focus";
-import { unregisteredReloadItemFor } from "./reload-keys";
+import { acceleratorKeyRuns, heldReloadItemFor } from "./accelerator-keys";
 import { BrowserWindow, Menu, app, type BaseWindow } from "electron";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
 import { canOpenDevTools, isDevBuild } from "../../config";
@@ -105,7 +105,7 @@ export class MenuController {
   constructor(options: MenuControllerOptions) {
     this.options = options;
     this.routesReloadKeys = viewReloadItems(options.platform).some(
-      (item) => !item.registerAccelerator,
+      (item) => !item.runsForAppPage,
     );
   }
 
@@ -176,6 +176,13 @@ export class MenuController {
     const menu = buildApplicationMenu(state, {
       command: (command, senderWindow) =>
         this.handleCommand(command, senderWindow, null),
+      acceleratorKeyRuns: (senderWindow, accelerator, runsForAppPage) =>
+        acceleratorKeyRuns(
+          senderWindow,
+          accelerator,
+          runsForAppPage,
+          this.options.platform,
+        ),
       toggleAppDevTools: (senderWindow) => this.toggleAppDevTools(senderWindow),
       focusWindow: (windowId) => {
         this.options.windowRegistry.focusById(windowId);
@@ -229,10 +236,10 @@ export class MenuController {
   }
 
   /**
-   * The View menu's reload keys the native menu leaves unregistered (Ctrl+R
-   * off macOS, for terminals) run their item while the app page holds a
-   * guest's focus: the card over a page waiting on `prompt()`, or the key
-   * catcher. No terminal has the key then, and the native menu never sees it.
+   * The View menu's reload keys whose accelerators run nothing for the app
+   * page's key (Ctrl+R off macOS, for terminals) run their item while the app
+   * page holds a guest's focus: the card over a page waiting on `prompt()`, or
+   * the key catcher. No terminal has the key then.
    */
   private routeHeldGuestReloadKeys(window: MenuManagedWindow): void {
     if (!(window instanceof BrowserWindow) || window.isDestroyed()) return;
@@ -240,7 +247,7 @@ export class MenuController {
     if (this.reloadKeyListeners.has(host)) return;
     const onKey = (event: Electron.Event, input: Electron.Input): void => {
       if (input.type !== "keyDown") return;
-      const item = unregisteredReloadItemFor(input, this.options.platform);
+      const item = heldReloadItemFor(input, this.options.platform);
       // A key agent-focus holds runs when it is sent on, after the keys
       // typed before it, and so once.
       if (
