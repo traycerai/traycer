@@ -31,9 +31,7 @@ import type { Environment } from "../runner/environment";
  * nothing is running (`rearmStopTarget`).
  */
 interface StopTarget {
-  readonly verb: string;
-  readonly environment: Environment;
-  readonly host: RestartTargetHost;
+  readonly verify: (progress: StopTargetProgress) => Promise<void>;
   // The next actuator call is the one a spawn edge guards.
   spawnPending: boolean;
   // A spawn-edge call returned: the command's own host may now be published.
@@ -75,33 +73,36 @@ export function withStopTarget<T>(
 ): Promise<T> {
   return host === null
     ? run()
-    : stopTarget.run(
-        {
-          verb,
-          environment,
-          host,
-          spawnPending: false,
-          launched: false,
-          progress: "nothing",
-        },
+    : withStopTargetGuard(
+        (progress) =>
+          refuseUnlessRestartTarget(
+            verb,
+            environment,
+            host,
+            PROGRESS_REPORT[progress],
+          ),
         run,
       );
 }
 
+export function withStopTargetGuard<T>(
+  verify: (progress: StopTargetProgress) => Promise<void>,
+  run: () => Promise<T>,
+): Promise<T> {
+  return stopTarget.run(
+    { verify, spawnPending: false, launched: false, progress: "nothing" },
+    run,
+  );
+}
+
 /**
- * Refuses `E_HOST_RESTART_TARGET_CHANGED` inside a `withStopTarget` scope
- * whose host is no longer the one published; does nothing outside one, or
- * once the scope's own launch has been issued.
+ * Rechecks the bound host at the actuator edge until this scope's own
+ * launch has been issued.
  */
 export async function assertStopTarget(): Promise<void> {
   const target = stopTarget.getStore();
   if (target === undefined || target.launched) return;
-  await refuseUnlessRestartTarget(
-    target.verb,
-    target.environment,
-    target.host,
-    PROGRESS_REPORT[target.progress],
-  );
+  await target.verify(target.progress);
 }
 
 /** Records how far the scope's command has got; no-op outside a scope. */
