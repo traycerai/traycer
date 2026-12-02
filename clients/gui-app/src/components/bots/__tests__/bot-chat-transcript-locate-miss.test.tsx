@@ -447,10 +447,6 @@ function failedHost(): HostRpcError {
 }
 
 beforeEach(() => {
-  // The reading position a chat's tab last saved is kept per chat, and
-  // restores into the next mount of it: a mount that follows the end must not
-  // inherit the position an earlier case left.
-  resetReadingPositionServiceForTests();
   installLegendListTestClock();
   vi.clearAllMocks();
   installLegendListViewportMetrics();
@@ -1309,6 +1305,15 @@ describe('an "in reply to" open, with no landing asked of the transcript', () =>
 });
 
 describe("a movement the list reports from inside the commit that sets a pending jump", () => {
+  // These cases need a mount that follows the end, and the reading position a
+  // chat's tab last saved is kept per chat and restores into the next mount of
+  // it. Not file-wide: a mount that follows the end keeps the list's end
+  // correction running while a case advances the clock, which the cases that
+  // cross the jump bound would pay for.
+  beforeEach(() => {
+    resetReadingPositionServiceForTests();
+  });
+
   /**
    * The browser has reported the view at the end, as it does once the list
    * follows it, and then scrolls it away with no report delivered yet: the
