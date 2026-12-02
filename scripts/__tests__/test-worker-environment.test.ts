@@ -1042,6 +1042,19 @@ describe("test worker environment guard", () => {
       expect(firstShared).toBeGreaterThanOrEqual(0);
       expect(secondShared).toBeGreaterThan(firstShared);
       expect(guarded.output).toContain("probe-isolated.probe.ts");
+      const isolatedTemp = readFileSync(
+        path.join(syntheticHome, "isolated-temp"),
+        "utf8",
+      );
+      const sharedTemp = readFileSync(
+        path.join(syntheticHome, "shared-temp"),
+        "utf8",
+      );
+      expect(path.dirname(isolatedTemp)).toBe(syntheticHome);
+      expect(path.dirname(sharedTemp)).toBe(syntheticHome);
+      expect(isolatedTemp).not.toBe(sharedTemp);
+      expect(existsSync(isolatedTemp)).toBe(false);
+      expect(existsSync(sharedTemp)).toBe(false);
     } finally {
       if (createdUnguardedConfig) {
         rmSync(unguardedConfig, { force: true });

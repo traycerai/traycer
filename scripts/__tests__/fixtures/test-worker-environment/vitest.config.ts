@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { BaseSequencer, type TestSpecification } from "vitest/node";
 import { defineConfig } from "vitest/config";
+import { vitestRunTemp } from "../../../../scripts/vitest-run-temp";
 
 class ProbeSequencer extends BaseSequencer {
   override sort(files: TestSpecification[]): Promise<TestSpecification[]> {
@@ -13,6 +14,7 @@ class ProbeSequencer extends BaseSequencer {
 }
 
 export default defineConfig({
+  plugins: [vitestRunTemp()],
   root: import.meta.dirname,
   test: {
     setupFiles: [
