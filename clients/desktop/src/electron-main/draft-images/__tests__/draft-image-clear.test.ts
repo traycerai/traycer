@@ -597,7 +597,7 @@ describe("legacy images between their put and their import", () => {
     const { service, images } = await launch();
     service.registerLegacyFamily(
       "stash",
-      stashLegacyApplier(new PerWindowState(null)),
+      stashLegacyApplier(new PerWindowState(null), service),
     );
     // The sends file cannot take the batch: it stays staged.
     service.registerLegacyFamily("sends", {

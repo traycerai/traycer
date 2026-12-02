@@ -511,9 +511,13 @@ export class LandingSendStore {
   private prune(): void {
     if (this.status.kind !== "ready" || this.windows === null) return;
     const { state } = this.status;
+    const { copies } = this.windows;
     const deliveries = state.deliveries.filter(({ draftId, revision }) => {
       const decided = state.retiring.get(draftId);
       return (
+        // A copy may still come back, a pending stash's included: the
+        // delivery is what keeps it from being served.
+        copies.kept(draftId) ||
         revision > this.removalsWrittenUpTo ||
         decided === undefined ||
         revision > decided.revision ||

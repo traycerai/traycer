@@ -16,6 +16,7 @@ import type {
   LegacyImportRequest,
 } from "@traycer-clients/shared/legacy-import";
 import { parseJsonValue } from "../../../ipc-contracts/window-state-parsers";
+import type { PerWindowLandingDraft } from "../../../ipc-contracts/window-types";
 import { DesktopStateStore } from "../../windows/desktop-state-store";
 import {
   PerWindowState,
@@ -24,9 +25,11 @@ import {
 import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { stashLegacyApplier } from "../legacy-appliers";
+import type { LandingSendsRequest } from "@traycer-clients/shared/landing-send-operations";
 import {
   LANDING_SENDS_FILE_NAME,
   LandingSendStore,
+  type LandingDraftCopies,
 } from "../landing-send-store";
 import { nodeUndeliveredSendsFs } from "../undelivered-sends-store";
 import {
@@ -53,12 +56,18 @@ const faults = {
   write: null as RegExp | null,
   /** An unlink of a file whose name matches fails. */
   unlink: null as RegExp | null,
+  /** A read of a file whose name matches fails. */
+  read: null as RegExp | null,
 };
 
 let lastWritten = "";
 
 const fs: DesktopStateFs = {
   ...nodeDesktopStateFs,
+  readFile: async (path) => {
+    if (faults.read?.test(basename(path)) === true) throw new Error("EIO");
+    return nodeDesktopStateFs.readFile(path);
+  },
   writeFile: async (path, data) => {
     if (faults.write?.test(basename(path)) === true) throw new Error("EIO");
     lastWritten = basename(path);
@@ -99,7 +108,13 @@ interface WindowsLaunch {
 }
 
 /** As desktop startup builds it: the service, then the windows' file and the stash's applier. */
-async function launchWithWindows(): Promise<WindowsLaunch> {
+function launchWithWindows(): Promise<WindowsLaunch> {
+  return launchWithWindowsIn(windowsDirectory);
+}
+
+async function launchWithWindowsIn(
+  windowsFolder: string,
+): Promise<WindowsLaunch> {
   const service = new DesktopStateService({
     directory,
     routes: DESKTOP_STATE_ROUTES,
@@ -109,14 +124,157 @@ async function launchWithWindows(): Promise<WindowsLaunch> {
   });
   await service.load();
   const windows = new DesktopStateStore({
-    filePath: join(windowsDirectory, "desktop-windows.json"),
+    filePath: join(windowsFolder, "desktop-windows.json"),
     logger: new RecordingLogger(),
   });
   await windows.load();
   const perWindow = new PerWindowState(windows);
-  service.registerLegacyFamily("stash", stashLegacyApplier(perWindow));
+  service.registerLegacyFamily("stash", stashLegacyApplier(perWindow, service));
   await service.recoverLegacy();
   return { service, windows, perWindow };
+}
+
+/**
+ * An earlier launch staged `rows` under a durable mark and stopped before any
+ * window file took them. Its window store retries its write on a real timer,
+ * so that file is one nothing else reads, and stays unwritable.
+ */
+async function stageUnappliedStash(rows: readonly StashRow[]): Promise<void> {
+  const stopped = join(directory, "stopped-windows");
+  await mkdir(stopped, { mode: 0o500 });
+  const first = await launchWithWindowsIn(stopped);
+  expect(await first.service.importLegacy(stash(rows))).toEqual({
+    kind: "unsettled",
+  });
+  stopMain();
+}
+
+interface HeldDeliveriesLaunch extends WindowsLaunch {
+  readonly deliveries: LandingSendStore;
+  /** Main's copies, as the landing sends' channel judges a call by them. */
+  readonly copies: LandingDraftCopies;
+  /** Every change the windows heard, from before the legacy recovery on. */
+  readonly changes: PerWindowStateChange[];
+  /** The deliveries read from the next try on. */
+  readable(): void;
+}
+
+const openedDeliveries: LandingSendStore[] = [];
+
+/**
+ * As desktop startup builds it, the landing deliveries bound before the
+ * stash's applier, their file unreadable until `readable`.
+ */
+async function launchWithHeldDeliveries(): Promise<HeldDeliveriesLaunch> {
+  const windows = new DesktopStateStore({
+    filePath: join(windowsDirectory, "desktop-windows.json"),
+    logger: new RecordingLogger(),
+  });
+  await windows.load();
+  const service = new DesktopStateService({
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs,
+    clock,
+    logger: new RecordingLogger(),
+  });
+  await service.load();
+  let unread = true;
+  const deliveries = new LandingSendStore({
+    directory,
+    fs: {
+      ...nodeUndeliveredSendsFs,
+      readFile: (path) => {
+        if (unread && basename(path) === LANDING_SENDS_FILE_NAME)
+          throw Object.assign(new Error("EIO"), { code: "EIO" });
+        return nodeUndeliveredSendsFs.readFile(path);
+      },
+    },
+    clock,
+    logger: new RecordingLogger(),
+    ledger: service,
+  });
+  openedDeliveries.push(deliveries);
+  deliveries.load();
+  const perWindow = new PerWindowState(windows);
+  perWindow.bindDeliveredLandingDrafts(deliveries);
+  const copies: LandingDraftCopies = {
+    fingerprint: () => null,
+    kept: (draftId) => perWindow.holdsLandingDraft(draftId),
+  };
+  deliveries.attachWindows(() => ["w1"], copies);
+  const changes: PerWindowStateChange[] = [];
+  perWindow.on("change", (change) => changes.push(change));
+  service.registerLegacyFamily("stash", stashLegacyApplier(perWindow, service));
+  await service.recoverLegacy();
+  return {
+    service,
+    windows,
+    perWindow,
+    deliveries,
+    copies,
+    changes,
+    readable: () => {
+      unread = false;
+    },
+  };
+}
+
+/**
+ * `landing-sends.json` as an earlier launch left it: `draftId` delivered as
+ * an empty doc at revision 1, and its retirement decided at `decidedAt`
+ * where not `null`.
+ */
+async function writeDelivered(
+  draftId: string,
+  decidedAt: number | null,
+): Promise<void> {
+  await writeFile(
+    join(directory, LANDING_SENDS_FILE_NAME),
+    `${JSON.stringify({
+      formatVersion: 1,
+      generation: 0,
+      body: {
+        stamps: {},
+        deliveries: [
+          {
+            draftId,
+            epicId: "epic-1",
+            fingerprint: landingDraftContentFingerprint({ type: "doc" }),
+            revision: 1,
+          },
+        ],
+        deliveryRevision: decidedAt ?? 1,
+        retiring:
+          decidedAt === null ? {} : { [draftId]: { revision: 1, decidedAt } },
+      },
+    })}\n`,
+  );
+}
+
+/** The draft ids each landing restore told a window of, in order. */
+function restoredIds(changes: readonly PerWindowStateChange[]): unknown[] {
+  return changes
+    .filter(({ origin }) => origin === "landing-restore")
+    .map(({ snapshot }) => snapshot.landingDraftsRestored);
+}
+
+/** A landing draft the window wrote itself, as an empty doc. */
+function ownDraft(id: string): PerWindowLandingDraft {
+  return {
+    id,
+    content: { type: "doc" },
+    selection: null,
+    lastTouchedAt: 0,
+    settings: null,
+    composerMode: null,
+    workspace: null,
+    closed: null,
+  };
+}
+
+function shownIds(perWindow: PerWindowState): string[] {
+  return perWindow.landingProjection("w1").landingDrafts.map(({ id }) => id);
 }
 
 type StashRow = LegacyBatch<"stash">["rows"][number];
@@ -197,6 +355,11 @@ async function marks(): Promise<Record<string, unknown>> {
   return ledger.legacyMarks ?? {};
 }
 
+/** Main stops: no retry it owed runs again. */
+function stopMain(): void {
+  clock = new FakeClock(clock.now());
+}
+
 /** Runs every retry the clock owes, as time passes, each to its end. */
 async function passTime(service: DesktopStateService): Promise<void> {
   for (let step = 0; step < 5; step += 1) {
@@ -214,9 +377,11 @@ beforeEach(async () => {
   faults.syncAfter = null;
   faults.write = null;
   faults.unlink = null;
+  faults.read = null;
 });
 
 afterEach(async () => {
+  for (const deliveries of openedDeliveries.splice(0)) deliveries.dispose();
   await chmod(windowsDirectory, 0o700);
   await rm(directory, { recursive: true, force: true });
 });
@@ -260,17 +425,25 @@ describe("the legacy import's publication", () => {
 
   it("marks nothing for an empty scan or one that could not be read, and one mark per family after", async () => {
     const service = await launch();
-    const empty: LegacyImportRequest = {
-      family: "drafts",
-      scan: { kind: "complete", batch: { records: [] } },
-    };
-    expect(await service.importLegacy(empty)).toMatchObject({ kind: "kept" });
-    expect(
-      await service.importLegacy({
-        family: "drafts",
-        scan: { kind: "unavailable" },
-      }),
-    ).toMatchObject({ kind: "kept" });
+    // A degraded first launch reads nothing of any family.
+    const empty: readonly LegacyImportRequest[] = [
+      { family: "drafts", scan: { kind: "complete", batch: { records: [] } } },
+      { family: "sends", scan: { kind: "complete", batch: { entries: {} } } },
+      { family: "images", scan: { kind: "complete", batch: { hashes: [] } } },
+      stash([]),
+    ];
+    for (const request of empty) {
+      expect(await service.importLegacy(request)).toMatchObject({
+        kind: "kept",
+      });
+      expect(
+        await service.importLegacy({
+          family: request.family,
+          scan: { kind: "unavailable" },
+        }),
+      ).toMatchObject({ kind: "kept" });
+    }
+    expect(await readdir(directory)).not.toContain("import.json");
     expect(service.legacyImageCollection().held).toBe(true);
     expect(await service.importLegacy(drafts("visible later"))).toEqual({
       kind: "done",
@@ -489,75 +662,195 @@ describe("the legacy import's destinations and cutoffs", () => {
   });
 
   it("takes in no stash row until main has read its deliveries, then none it delivered", async () => {
-    const { service, perWindow } = await launchWithWindows();
     // An earlier send delivered "stash-sent" as the stash holds it.
-    await writeFile(
-      join(directory, LANDING_SENDS_FILE_NAME),
-      `${JSON.stringify({
-        formatVersion: 1,
-        generation: 0,
-        body: {
-          stamps: {},
-          deliveries: [
-            {
-              draftId: "stash-sent",
-              epicId: "epic-1",
-              fingerprint: landingDraftContentFingerprint({ type: "doc" }),
-              revision: 1,
-            },
-          ],
-          deliveryRevision: 1,
-          retiring: {},
-        },
-      })}\n`,
-    );
-    let deliveriesUnread = true;
-    const deliveries = new LandingSendStore({
-      directory,
-      fs: {
-        ...nodeUndeliveredSendsFs,
-        readFile: (path) => {
-          if (deliveriesUnread && basename(path) === LANDING_SENDS_FILE_NAME)
-            throw Object.assign(new Error("EIO"), { code: "EIO" });
-          return nodeUndeliveredSendsFs.readFile(path);
-        },
-      },
-      clock,
-      logger: new RecordingLogger(),
-      ledger: service,
-    });
-    deliveries.load();
-    // As startup binds it, before any stash is applied.
-    perWindow.bindDeliveredLandingDrafts(deliveries);
-    const changes: PerWindowStateChange[] = [];
-    perWindow.on("change", (change) => changes.push(change));
-    const restored = (): unknown[] =>
-      changes
-        .filter(({ origin }) => origin === "landing-restore")
-        .map(({ snapshot }) => snapshot.landingDraftsRestored);
-    try {
-      expect(
-        await service.importLegacy(
-          stash([
-            landingRow("stash-kept", { type: "doc" }),
-            landingRow("stash-sent", { type: "doc" }),
-          ]),
-        ),
-      ).toEqual({ kind: "unsettled" });
-      expect(perWindow.get("w1").landingDrafts).toEqual([]);
-      expect(restored()).toEqual([]);
-      expect(await readdir(directory)).toContain("legacy-stash.staged.json");
+    await writeDelivered("stash-sent", null);
+    const { service, perWindow, changes, readable } =
+      await launchWithHeldDeliveries();
+    expect(
+      await service.importLegacy(
+        stash([
+          landingRow("stash-kept", { type: "doc" }),
+          landingRow("stash-sent", { type: "doc" }),
+        ]),
+      ),
+    ).toEqual({ kind: "unsettled" });
+    expect(perWindow.get("w1").landingDrafts).toEqual([]);
+    expect(restoredIds(changes)).toEqual([]);
+    expect(await readdir(directory)).toContain("legacy-stash.staged.json");
 
-      deliveriesUnread = false;
-      await passTime(service);
-      expect(await savedStashIds()).toEqual(["stash-kept"]);
-      expect(restored()).toEqual([["stash-kept"]]);
-      expect(await service.importLegacy(status("stash"))).toEqual({
-        kind: "done",
-      });
-    } finally {
-      deliveries.dispose();
-    }
+    readable();
+    await passTime(service);
+    expect(await savedStashIds()).toEqual(["stash-kept"]);
+    expect(restoredIds(changes)).toEqual([["stash-kept"]]);
+    expect(await service.importLegacy(status("stash"))).toEqual({
+      kind: "done",
+    });
+  });
+
+  it("gives a window none of a pending stash's saved rows while main cannot read its deliveries, then none it delivered", async () => {
+    // An earlier launch saved the rows and their receipt, and stopped before
+    // removing the stage.
+    const first = await launchWithWindows();
+    faults.unlink = /^legacy-stash/u;
+    await first.service.importLegacy(
+      stash([
+        landingRow("stash-kept", { type: "doc" }),
+        landingRow("stash-sent", { type: "doc" }),
+      ]),
+    );
+    faults.unlink = null;
+    stopMain();
+    expect(await savedStashIds()).toEqual(["stash-kept", "stash-sent"]);
+    // A send of "stash-sent" landed; its removal from the window file did not.
+    await writeDelivered("stash-sent", null);
+
+    const { service, windows, perWindow, changes, readable } =
+      await launchWithHeldDeliveries();
+    // The first snapshot a window is given, by its ask or the ready push.
+    expect(shownIds(perWindow)).toEqual([]);
+    expect(restoredIds(changes)).toEqual([]);
+    // The window's own write names no row it was never shown, and drops none.
+    await perWindow.update("w1", { landingDrafts: [] });
+    expect(shownIds(perWindow)).toEqual([]);
+
+    readable();
+    await passTime(service);
+    expect(shownIds(perWindow)).toEqual(["stash-kept"]);
+    expect(restoredIds(changes)).toEqual([["stash-kept"]]);
+    await windows.flush();
+    expect(await savedStashIds()).toEqual(["stash-kept"]);
+    expect(await service.importLegacy(status("stash"))).toEqual({
+      kind: "done",
+    });
+  });
+
+  it("keeps a delivery a pending stash could still present, through acknowledgements and a retire, until the stash is applied", async () => {
+    await stageUnappliedStash([
+      landingRow("stash-kept", { type: "doc" }),
+      landingRow("stash-sent", { type: "doc" }),
+    ]);
+    await writeDelivered("stash-sent", null);
+
+    // The deliveries read; the stash's retry still cannot write the window file.
+    await chmod(windowsDirectory, 0o500);
+    const { service, deliveries, copies, changes, readable } =
+      await launchWithHeldDeliveries();
+    readable();
+    await passTime(service);
+    expect(deliveries.deliveriesRead()).toBe(true);
+    expect(await readdir(directory)).toContain("legacy-stash.staged.json");
+
+    // The window hears every revision and asks to retire the draft, as its
+    // channel asks.
+    const ask = (request: LandingSendsRequest): string =>
+      deliveries.call(request, "w1", copies).response.kind;
+    expect(ask({ kind: "ack", revision: 1 })).toBe("acknowledged");
+    expect(ask({ kind: "retire", draftId: "stash-sent", revision: 1 })).toBe(
+      "kept",
+    );
+    expect(ask({ kind: "ack", revision: 2 })).toBe("acknowledged");
+    expect(ask({ kind: "retired", draftId: "stash-sent", revision: 1 })).toBe(
+      "retired",
+    );
+    expect(deliveries.deliveredFingerprints("stash-sent").size).toBe(1);
+
+    await chmod(windowsDirectory, 0o700);
+    await passTime(service);
+    expect(await savedStashIds()).toEqual(["stash-kept"]);
+    expect(restoredIds(changes)).toEqual([["stash-kept"]]);
+  });
+
+  it("keeps every delivery while a pending stash's stage cannot be read, and none it delivered is taken in once it reads", async () => {
+    await stageUnappliedStash([
+      landingRow("stash-kept", { type: "doc" }),
+      landingRow("stash-sent", { type: "doc" }),
+    ]);
+    await writeDelivered("stash-sent", null);
+
+    faults.read = /^legacy-stash/u;
+    const { service, deliveries, copies, changes, readable } =
+      await launchWithHeldDeliveries();
+    readable();
+    await passTime(service);
+    expect(deliveries.deliveriesRead()).toBe(true);
+    // Any draft may be one of the stage's rows.
+    deliveries.call({ kind: "ack", revision: 1 }, "w1", copies);
+    expect(
+      deliveries.call(
+        { kind: "retire", draftId: "stash-sent", revision: 1 },
+        "w1",
+        copies,
+      ).response.kind,
+    ).toBe("kept");
+
+    faults.read = null;
+    await passTime(service);
+    expect(await savedStashIds()).toEqual(["stash-kept"]);
+    expect(restoredIds(changes)).toEqual([["stash-kept"]]);
+  });
+
+  it("shows a window its own drafts while an unreadable stash stage has saved none of its rows and the deliveries are unread", async () => {
+    const first = await launchWithWindows();
+    await first.perWindow.update("w1", { landingDrafts: [ownDraft("own")] });
+    stopMain();
+    await stageUnappliedStash([landingRow("stash-sent", { type: "doc" })]);
+    await writeDelivered("stash-sent", null);
+
+    faults.read = /^legacy-stash/u;
+    const { perWindow } = await launchWithHeldDeliveries();
+    expect(shownIds(perWindow)).toEqual(["own"]);
+  });
+
+  it("shows no row while an unreadable stash stage's receipt is saved and the deliveries are unread, then all but the delivered", async () => {
+    const first = await launchWithWindows();
+    await first.perWindow.update("w1", { landingDrafts: [ownDraft("own")] });
+    faults.unlink = /^legacy-stash/u;
+    await first.service.importLegacy(
+      stash([
+        landingRow("stash-kept", { type: "doc" }),
+        landingRow("stash-sent", { type: "doc" }),
+      ]),
+    );
+    faults.unlink = null;
+    stopMain();
+    await writeDelivered("stash-sent", null);
+
+    faults.read = /^legacy-stash/u;
+    const { service, perWindow, readable } = await launchWithHeldDeliveries();
+    // Any of the window's rows may be the stage's.
+    expect(shownIds(perWindow)).toEqual([]);
+
+    faults.read = null;
+    readable();
+    await passTime(service);
+    expect(shownIds(perWindow)).toEqual(["own", "stash-kept"]);
+  });
+
+  it("keeps a delivery and the retirement an earlier launch decided while a pending stash could present its draft", async () => {
+    await stageUnappliedStash([
+      landingRow("stash-kept", { type: "doc" }),
+      landingRow("stash-sent", { type: "doc" }),
+    ]);
+    await writeDelivered("stash-sent", 2);
+
+    // The stash's retry cannot write the window file while the window answers.
+    await chmod(windowsDirectory, 0o500);
+    const { service, deliveries, copies, changes, readable } =
+      await launchWithHeldDeliveries();
+    readable();
+    await passTime(service);
+    // The window hears the decision and stores its receipt.
+    for (const request of [
+      { kind: "ack", revision: 2 },
+      { kind: "retired", draftId: "stash-sent", revision: 1 },
+    ] as const)
+      deliveries.call(request, "w1", copies);
+    expect(deliveries.retiringDraft("stash-sent")).toBe(true);
+
+    await chmod(windowsDirectory, 0o700);
+    await passTime(service);
+    expect(await savedStashIds()).toEqual(["stash-kept"]);
+    expect(restoredIds(changes)).toEqual([["stash-kept"]]);
   });
 
   it("tells the window of stash rows another write saved after the apply's own write failed", async () => {

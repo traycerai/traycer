@@ -444,7 +444,7 @@ export interface LegacyFamilyApplier {
  * keeps it from being read; `undecodable` when it is there and holds no
  * batch this build can read, so its mark is taken back and the source kept.
  */
-type LegacyStage =
+export type LegacyStage =
   | { readonly kind: "read"; readonly batch: JsonValue }
   | { readonly kind: "unread" }
   | { readonly kind: "undecodable" };
@@ -712,6 +712,7 @@ export class DesktopStateService {
     LegacyFamilyApplier
   >();
   private readonly legacyPending = new Map<LegacyFamily, LegacyPending>();
+  private readonly legacyPendingListeners = new Set<() => void>();
   private readonly legacyWork: WriteStreak = {
     retry: null,
     retryAttempt: 0,
@@ -1664,6 +1665,7 @@ export class DesktopStateService {
       () => {
         this.settleGap(gap, size);
         this.legacyPending.clear();
+        this.announceLegacyPending();
         cancelRetry(this.legacyWork);
         this.acceptClear(
           request.requestId,
@@ -2679,6 +2681,7 @@ export class DesktopStateService {
           stage: { kind: "read", batch },
           generation,
         });
+        this.announceLegacyPending();
         if (family === "drafts") this.oweDraftApply(batch);
       },
     );
@@ -2784,6 +2787,7 @@ export class DesktopStateService {
       generation: pending.generation,
     };
     this.legacyPending.set(family, next);
+    this.announceLegacyPending();
     if (family === "drafts" && next.stage.kind === "read") {
       this.oweDraftApply(next.stage.batch);
     }
@@ -2793,6 +2797,7 @@ export class DesktopStateService {
   /** The family's stage is proven gone after its apply: it holds nothing back. */
   private settleLegacy(family: LegacyFamily): void {
     this.legacyPending.delete(family);
+    this.announceLegacyPending();
     if (family !== "drafts") return;
     for (const unit of this.deviceRecords()) unit.legacyApplyOwed = false;
   }
@@ -2917,6 +2922,33 @@ export class DesktopStateService {
   }
 
   /**
+   * The stage `family` still owes its apply or removal from, or `null` once
+   * settled. While the ledger is unread its marks are unknown: a stage file
+   * the folder listed, or one an unlistable folder may hold, is `unread`.
+   */
+  pendingLegacyStage(family: LegacyFamily): LegacyStage | null {
+    if (!this.loadDone || this.ledger.blocked) {
+      return this.accountsUndiscovered ||
+        this.startupNames.includes(`${legacyStem(family)}.json`)
+        ? { kind: "unread" }
+        : null;
+    }
+    return this.legacyPending.get(family)?.stage ?? null;
+  }
+
+  /** Hear every change to what {@link pendingLegacyStage} answers. */
+  onLegacyPendingChanged(listener: () => void): () => void {
+    this.legacyPendingListeners.add(listener);
+    return () => {
+      this.legacyPendingListeners.delete(listener);
+    };
+  }
+
+  private announceLegacyPending(): void {
+    for (const listener of [...this.legacyPendingListeners]) listener();
+  }
+
+  /**
    * What image collection may do: `held` while a legacy source this launch
    * could not be read whole may name any image; `pinLegacy` while a family
    * that names legacy images is undecided or still owes its apply.
@@ -2972,6 +3004,7 @@ export class DesktopStateService {
           ? { kind: "unread" }
           : decodedStage(family, read, mark.generation);
       this.legacyPending.set(family, { stage, generation: mark.generation });
+      this.announceLegacyPending();
       if (family === "drafts") {
         this.oweDraftApply(stage.kind === "read" ? stage.batch : null);
       }
@@ -3063,6 +3096,8 @@ export class DesktopStateService {
       }
     }
     await this.readLegacyStages();
+    // What the unread ledger could only call possible is now known.
+    this.announceLegacyPending();
     // A receipt that arrives while a delete commits is judged too, before
     // the ledger opens and held edits replay.
     do {

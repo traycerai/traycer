@@ -103,6 +103,35 @@ function withoutDraft(
   };
 }
 
+/** What a pending stash stage could still put in a window. */
+export type PendingStashDrafts =
+  | { readonly kind: "none" }
+  | { readonly kind: "rows"; readonly ids: ReadonlySet<string> }
+  /** Its stage cannot be read: any draft may be one of its rows. */
+  | { readonly kind: "unknown" };
+
+const NO_PENDING_STASH: PendingStashDrafts = { kind: "none" };
+
+function stashPresents(pending: PendingStashDrafts, draftId: string): boolean {
+  return (
+    pending.kind === "unknown" ||
+    (pending.kind === "rows" && pending.ids.has(draftId))
+  );
+}
+
+/**
+ * Two rules keep a sent draft from coming back, each held in one place:
+ *
+ * 1. While main cannot read its deliveries, no row a pending stash stage
+ *    could already have put in a window reaches a renderer
+ *    (`heldFromRenderers`, applied by `landingProjection` and every
+ *    restore). Once they read, a delivered copy goes before any held row is
+ *    shown. Other rows are served as before and filtered once the
+ *    deliveries read.
+ * 2. While a pending stash stage could present a draft id, a window may
+ *    still hold a copy of it (`holdsLandingDraft`), so its delivery and
+ *    retirement are kept.
+ */
 export class PerWindowState {
   private readonly events = new EventEmitter();
   private readonly store: DesktopStateStore | null;
@@ -114,6 +143,16 @@ export class PerWindowState {
   /** The last clear of local app state applied to the landing drafts. */
   private landingClearRevision = 0;
   private delivered: DeliveredLandingDrafts | null = null;
+  /** The deliveries are bound and not yet read. */
+  private deliveriesHeld = false;
+  private readPendingStash: () => PendingStashDrafts = () => NO_PENDING_STASH;
+  /** The pending stash as last heard: what rows are held under. */
+  private pendingStash: PendingStashDrafts = NO_PENDING_STASH;
+  /**
+   * Rows of the pending stash shown when the deliveries read: its apply
+   * announces them no second time.
+   */
+  private readonly revealedStashRows = new Set<string>();
   /**
    * Each window's rows a delivery took, by draft id: the base its edits
    * already on their way apply to. An edit away from the content sent brings
@@ -137,14 +176,7 @@ export class PerWindowState {
           const snapshot = store.getWindowSnapshots()[windowId];
           if (snapshot === undefined) continue;
           this.takeSnapshot(windowId, snapshot);
-          this.events.emit("change", {
-            windowId,
-            snapshot: {
-              ...this.landingProjection(windowId),
-              landingDraftsRestored: draftIds,
-            },
-            origin: "landing-restore",
-          });
+          this.emitRestored(windowId, draftIds);
         }
       });
     }
@@ -175,9 +207,10 @@ export class PerWindowState {
     return [...this.snapshots.values()];
   }
 
+  /** What a renderer is given of `windowId`'s state: rows held from it left out. */
   landingProjection(windowId: string): PerWindowSnapshot {
     const snapshot = {
-      ...this.get(windowId),
+      ...this.presented(this.get(windowId)),
       ...(this.landingClearRevision === 0
         ? {}
         : { landingClearRevision: this.landingClearRevision }),
@@ -256,7 +289,7 @@ export class PerWindowState {
       (patch.landingDrafts ?? []).length > 0;
     // A delivered draft's copy as sent never comes back, from a write the
     // window made before it heard of the delivery or from any other.
-    const landingDrafts = this.withoutDeliveredDrafts(
+    let landingDrafts = this.withoutDeliveredDrafts(
       staleList
         ? uniqueLandingDrafts(current.landingDrafts)
         : patch.landingDraftEdits !== undefined
@@ -273,6 +306,13 @@ export class PerWindowState {
               )
             : uniqueLandingDrafts(current.landingDrafts),
     );
+    // A row held from renderers is not a window's to drop: none has seen it.
+    const held = current.landingDrafts.filter(
+      (draft) =>
+        this.heldFromRenderers(draft.id) &&
+        !landingDrafts.some(({ id }) => id === draft.id),
+    );
+    if (held.length > 0) landingDrafts = [...landingDrafts, ...held];
     const activeLandingDraftId =
       "activeLandingDraftId" in patch && !staleList
         ? (patch.activeLandingDraftId ?? null)
@@ -426,19 +466,87 @@ export class PerWindowState {
   ): void {
     if (this.announcedStash === generation) return;
     this.announcedStash = generation;
-    const ids = new Set(rows.map(({ id }) => id));
-    const restored = this.get(windowId).landingDrafts.filter(({ id }) =>
-      ids.has(id),
+    this.emitRestored(
+      windowId,
+      rows.map(({ id }) => id).filter((id) => !this.revealedStashRows.has(id)),
     );
-    if (restored.length === 0) return;
+    this.revealedStashRows.clear();
+  }
+
+  /** Tell `windowId` of the rows among `draftIds` it may be given; returns them. */
+  private emitRestored(
+    windowId: string,
+    draftIds: readonly string[],
+  ): readonly string[] {
+    const projection = this.landingProjection(windowId);
+    const shown = new Set(projection.landingDrafts.map(({ id }) => id));
+    const restored = draftIds.filter((id) => shown.has(id));
+    if (restored.length === 0) return restored;
     this.events.emit("change", {
       windowId,
-      snapshot: {
-        ...this.landingProjection(windowId),
-        landingDraftsRestored: restored.map(({ id }) => id),
-      },
+      snapshot: { ...projection, landingDraftsRestored: restored },
       origin: "landing-restore",
     });
+    return restored;
+  }
+
+  /** Follow the pending stash stage the service reports. */
+  bindPendingStash(read: () => PendingStashDrafts): void {
+    this.readPendingStash = read;
+    this.pendingStash = read();
+  }
+
+  /** The stash stage changed or settled: rows it no longer holds are shown. */
+  pendingStashChanged(): void {
+    this.revealHeld(() => {
+      this.pendingStash = this.readPendingStash();
+    });
+  }
+
+  private heldFromRenderers(draftId: string): boolean {
+    if (!this.deliveriesHeld || !stashPresents(this.pendingStash, draftId))
+      return false;
+    // A stage that cannot be read names no rows; a window holds any of them
+    // only once a stash receipt is saved with them.
+    return (
+      this.pendingStash.kind === "rows" ||
+      (this.store?.getDurableLegacyStash() ?? null) !== null
+    );
+  }
+
+  private presented(snapshot: PerWindowSnapshot): PerWindowSnapshot {
+    if (!this.deliveriesHeld || this.pendingStash.kind === "none")
+      return snapshot;
+    const landingDrafts = snapshot.landingDrafts.filter(
+      ({ id }) => !this.heldFromRenderers(id),
+    );
+    if (landingDrafts.length === snapshot.landingDrafts.length) return snapshot;
+    return {
+      ...snapshot,
+      landingDrafts,
+      activeLandingDraftId:
+        snapshot.activeLandingDraftId !== null &&
+        this.heldFromRenderers(snapshot.activeLandingDraftId)
+          ? null
+          : snapshot.activeLandingDraftId,
+    };
+  }
+
+  /** Run `change`, then show each window the rows it stopped holding. */
+  private revealHeld(change: () => void): void {
+    const held = new Map<string, readonly string[]>();
+    for (const [windowId, snapshot] of this.snapshots)
+      held.set(
+        windowId,
+        snapshot.landingDrafts
+          .filter(({ id }) => this.heldFromRenderers(id))
+          .map(({ id }) => id),
+      );
+    change();
+    for (const [windowId, ids] of held)
+      for (const id of this.emitRestored(windowId, ids))
+        if (stashPresents(this.pendingStash, id))
+          this.revealedStashRows.add(id);
   }
 
   legacyLandingAccount(): string | null {
@@ -643,12 +751,19 @@ export class PerWindowState {
    */
   bindDeliveredLandingDrafts(delivered: DeliveredLandingDrafts): void {
     this.delivered = delivered;
+    this.deliveriesHeld = !delivered.deliveriesRead();
     const reconcile = (): void => {
       this.commitDelivered(null, null).catch(() => {
         // Not yet written: the deliveries are kept until it is.
       });
     };
-    delivered.onDeliveriesLoaded(reconcile);
+    delivered.onDeliveriesLoaded(() => {
+      // Delivered copies go first, synchronously; only then are held rows shown.
+      reconcile();
+      this.revealHeld(() => {
+        this.deliveriesHeld = false;
+      });
+    });
     // Windows a file unread at launch brings back are filtered as they come,
     // and their removals count once that file is written.
     this.store?.filterRecoveredWindows((snapshot) =>
@@ -678,6 +793,8 @@ export class PerWindowState {
    */
   holdsLandingDraft(draftId: string): boolean {
     if (this.store?.loadedAuthoritatively() === false) return true;
+    // A pending stash stage may still put a copy in a window.
+    if (stashPresents(this.pendingStash, draftId)) return true;
     const holds = (snapshot: PerWindowSnapshot): boolean =>
       snapshot.landingDrafts.some((draft) => draft.id === draftId);
     for (const snapshot of this.snapshots.values())

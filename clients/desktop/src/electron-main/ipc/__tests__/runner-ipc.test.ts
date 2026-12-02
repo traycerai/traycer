@@ -50,6 +50,7 @@ import {
 } from "../../windows/per-window-state";
 import type {
   DesktopAuthSessionSnapshot,
+  PerWindowLandingDraft,
   PerWindowStateUpdateAcknowledgement,
   WindowSummary,
 } from "../../../ipc-contracts/window-types";
@@ -6656,6 +6657,67 @@ describe("RunnerIpcBridge", () => {
       },
       { channel: RunnerHostEvent.zoomChange, payload: 100 },
     ]);
+    bridge.dispose();
+  });
+
+  it("replays to a window none of a pending stash's rows while main cannot read its deliveries", async () => {
+    const mod = await import("../register-runner-ipc");
+    const registry = new FakeWindowRegistry();
+    const windowA = buildWindow();
+    registry.add("window-a", 101, windowA);
+    const perWindowState = new PerWindowState(null);
+    perWindowState.bindDeliveredLandingDrafts({
+      deliveriesRead: () => false,
+      deliveredFingerprints: () => new Set(),
+      retiringDraft: () => false,
+      deliveryRevision: () => 0,
+      removalsWritten: () => undefined,
+      onDeliveriesLoaded: () => () => undefined,
+    });
+    perWindowState.bindPendingStash(() => ({
+      kind: "rows",
+      ids: new Set(["stash-a"]),
+    }));
+    const row = (id: string): PerWindowLandingDraft => ({
+      id,
+      content: { type: "doc" },
+      selection: null,
+      lastTouchedAt: 0,
+      settings: null,
+      composerMode: null,
+      workspace: null,
+      closed: null,
+    });
+    await perWindowState.update("window-a", {
+      landingDrafts: [row("stash-a"), row("draft-b")],
+      activeLandingDraftId: "stash-a",
+    });
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "https://authn.example.invalid",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      windowRegistry: registry,
+      ownership: new EpicWindowOwnership(null),
+      perWindowState,
+      authSession: new DesktopAuthSession(),
+      quitState: undefined,
+    });
+    bridge.install();
+    windowA.sentMessages.length = 0;
+
+    invokeSyncWithSender(RunnerHostSync.windowId, 101);
+    expect(
+      windowA.sentMessages.find(
+        ({ channel }) => channel === RunnerHostEvent.perWindowStateChange,
+      )?.payload,
+    ).toMatchObject({
+      landingDrafts: [{ id: "draft-b" }],
+      activeLandingDraftId: null,
+    });
     bridge.dispose();
   });
 

@@ -841,12 +841,39 @@ describe("drafts an earlier build left in Local Storage", () => {
   it("takes in none of them after main accepted the Clear and quit before Chromium's sweep, and removes them", async () => {
     writeInterviewSource("iv-before-clear");
     writeOlderBuildBotDrafts(ACCOUNT_A, { [ANCHOR]: "before the clear" });
+    window.localStorage.setItem(
+      COMPOSER_KEY,
+      JSON.stringify({
+        state: {
+          drafts: {
+            [chatDraftKey(ADDRESS)]: {
+              content: doc("composer text before the clear"),
+              selection: null,
+              draftId: "draft-before-clear",
+            },
+          },
+          pendingSubmittedDraftDeletes: {},
+        },
+        version: 1,
+      }),
+    );
     const main = await launchMain();
     await main.service.clear({ requestId: "clear" });
     await main.quit();
 
     const next = await launchMain();
     const relaunched = await openDraftWindow(next, "w1");
+    expect(composerText(relaunched, ADDRESS)).toBeUndefined();
+    await next.flush();
+    expect(
+      (await readdir(next.directory)).includes("composer-drafts-by-task.json")
+        ? await readFile(
+            join(next.directory, "composer-drafts-by-task.json"),
+            "utf8",
+          )
+        : "",
+    ).not.toContain("composer text before the clear");
+    expect(window.localStorage.getItem(COMPOSER_KEY)).toBeNull();
     expect(
       relaunched.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1"),
     ).toBeNull();
@@ -1059,6 +1086,28 @@ describe("drafts an earlier build left in Local Storage", () => {
     expect(
       after.window.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1"),
     ).toBeNull();
+  });
+
+  it("marks nothing at a launch that could not read Local Storage, and brings its 1.5.x drafts across at the next", async () => {
+    writeInterviewSource("iv-late");
+    const unreadable = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(() => {
+        throw new Error("SecurityError");
+      });
+    const main = await launchMain();
+    await openDraftWindow(main, "w1");
+    await main.quit();
+    unreadable.mockRestore();
+    expect(await draftsMark()).toBeUndefined();
+
+    const next = await launchMain();
+    const second = await openDraftWindow(next, "w1");
+    // Owner ruling, "Yes, bring it across once".
+    expect(
+      second.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1")?.draftId,
+    ).toBe("iv-late");
+    expect(await draftsMark()).toBeDefined();
   });
 
   it("serves main's draft at an address and takes the rest in when the mark failed the launch before", async () => {
