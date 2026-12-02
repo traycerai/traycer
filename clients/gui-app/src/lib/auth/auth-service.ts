@@ -6180,8 +6180,11 @@ export class AuthService
     this.setLinkLoginProgress(null);
     const liveContext = this.contextProvider.current();
     const sourceProfile = profileOverride ?? this.profileFromUser(user);
+    // Only the desktop bridge reads the mark, to hand main a provisional
+    // session as local rather than verified. Without main it would only make
+    // the same-user verdict a second announcement.
     const profile: AuthProfile =
-      entitlement === "defer"
+      entitlement === "defer" && this.mainAuthority !== "absent"
         ? { ...sourceProfile, displayCachedAvatar: true }
         : sourceProfile;
     const contextMetadata = this.contextMetadataFromUser(user);

@@ -19,6 +19,7 @@ import {
   parseLandingDrafts,
 } from "../../ipc-contracts/window-state-parsers";
 import { syncDirectory, writeFileDurably } from "../app/durable-file-write";
+import { loggableError } from "../desktop-state/loggable-error";
 import { environmentSubdir } from "../host/host-paths";
 
 const DESKTOP_STATE_VERSION = 2;
@@ -207,7 +208,7 @@ export class DesktopStateStore {
         if (failed !== null) {
           this.logger.error(
             "[desktop-state] could not set the unreadable state file aside",
-            { err: failed.error },
+            { err: loggableError(failed.error) },
           );
           this.unread = emptyUnreadChanges();
         }
@@ -216,7 +217,7 @@ export class DesktopStateStore {
       case "error":
         this.logger.error(
           "[desktop-state] could not read the state file; keeping it until it can be read",
-          { err: read.error },
+          { err: loggableError(read.error) },
         );
         this.unread = emptyUnreadChanges();
         break;
@@ -492,8 +493,8 @@ export class DesktopStateStore {
           this.logger.error(
             "[desktop-state] could not save the state file; will retry",
             {
-              err,
-              filePath: this.filePath,
+              err: loggableError(err),
+              file: basename(this.filePath),
             },
           );
         } else if (
@@ -502,7 +503,7 @@ export class DesktopStateStore {
         ) {
           this.logger.error(
             "[desktop-state] still cannot read the state file; keeping this launch's changes",
-            { attempts: this.retryAttempt, filePath: this.filePath },
+            { attempts: this.retryAttempt, file: basename(this.filePath) },
           );
         }
         this.scheduleRetry();
@@ -536,7 +537,7 @@ export class DesktopStateStore {
       } catch (err) {
         this.logger.error(
           "[desktop-state] could not publish the saved draft ownership",
-          { err },
+          { err: loggableError(err) },
         );
       }
     }
@@ -651,7 +652,7 @@ export class DesktopStateStore {
     this.logger.warn(
       "[desktop-state] read the state file again and kept its windows",
       {
-        filePath: this.filePath,
+        file: basename(this.filePath),
       },
     );
   }
@@ -831,7 +832,7 @@ export class DesktopStateStore {
     this.logger.warn(
       "[desktop-state] state file was unreadable and was set aside",
       {
-        aside,
+        aside: basename(aside),
       },
     );
     return null;

@@ -1,5 +1,5 @@
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
-import type { CredentialAccountRetirement } from "@traycer/protocol/config/credentials-wal";
+import type { CredentialRetirementHistory } from "@traycer/protocol/config/credentials-wal";
 import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
 import {
   createHostTokenSource,
@@ -303,6 +303,10 @@ export interface IpcDesktopAuthSession {
    * `DesktopAuthSession.beginSet`.
    */
   beginSet(): number;
+  /** A local restore of the stored pair the window holds. */
+  beginLocalSet(token: string): number;
+  /** A set ended, on every path, whether or not it landed. */
+  settleSet(generation: number): void;
   /**
    * Like `beginSet`, and records the credential version of this set so a
    * retirement can fence it before it commits. See
@@ -370,7 +374,7 @@ export interface IpcAuthTokenStore {
     listener: (previous: RemovedAccountCredentials) => void,
   ): () => void;
   onAccountRetirements?(
-    listener: (receipts: readonly CredentialAccountRetirement[] | null) => void,
+    listener: (history: CredentialRetirementHistory | null) => void,
   ): () => void;
   subscribe(listener: (change: TokenStoreChange) => void): () => void;
   migrateLegacyCredentials(

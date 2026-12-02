@@ -1,5 +1,6 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { inspect } from "node:util";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
@@ -28,7 +29,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       faults.tempOpens += 1;
       if (faults.tempOpenFailures > 0) {
         faults.tempOpenFailures -= 1;
-        return Promise.reject(new Error("injected write failure"));
+        // Named like Node's own error, which names the file.
+        return Promise.reject(
+          new Error(`injected write failure, open '${String(path)}'`),
+        );
       }
     }
     return actual.open(path, ...rest);
@@ -40,7 +44,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       faults.readFailures > 0
     ) {
       faults.readFailures -= 1;
-      const error: NodeJS.ErrnoException = new Error("injected EIO");
+      const error: NodeJS.ErrnoException = new Error(
+        `injected EIO, open '${String(path)}'`,
+      );
       error.code = "EIO";
       if (faults.holdRead !== null)
         return faults.holdRead.then(() => {
@@ -59,7 +65,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       faults.setAsideFailures > 0
     ) {
       faults.setAsideFailures -= 1;
-      const error: NodeJS.ErrnoException = new Error("injected EACCES");
+      const error: NodeJS.ErrnoException = new Error(
+        `injected EACCES, rename '${String(from)}' -> '${String(to)}'`,
+      );
       error.code = "EACCES";
       return Promise.reject(error);
     }
@@ -140,6 +148,35 @@ afterEach(async () => {
 });
 
 describe("DesktopStateStore writes", () => {
+  it("logs no profile path when the state file cannot be read, set aside or saved", async () => {
+    const seeded = new DesktopStateStore({ filePath, logger });
+    await seeded.load();
+    await afterBatch(
+      seeded.setWindowSnapshot("window-a", snapshotWithTab("tab-a", "Alpha")),
+    );
+    faults.readFailures = 1;
+    await new DesktopStateStore({ filePath, logger }).load();
+    await writeFile(filePath, "not json");
+    faults.setAsideFailures = 1;
+    await new DesktopStateStore({ filePath, logger }).load();
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    faults.tempOpenFailures = 1;
+    await expect(
+      afterBatch(
+        store.setWindowSnapshot("window-b", snapshotWithTab("tab-b", "Bravo")),
+      ),
+    ).rejects.toThrow(tempDir);
+
+    // A read failure, a failed and a successful set-aside, and a failed save.
+    expect(logger.error.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(logger.warn).toHaveBeenCalled();
+    const logged = inspect([logger.error.mock.calls, logger.warn.mock.calls], {
+      depth: 10,
+    });
+    expect(logged).not.toContain(tempDir);
+  });
+
   it("rejects a write that fails, keeps the change owed, and lands it on the next retry", async () => {
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();
