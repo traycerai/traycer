@@ -130,6 +130,39 @@ function sandboxOption(hostId: string, teamId: string | null): HostScopeOption {
   });
 }
 
+function teamMachineOption(
+  hostId: string,
+  isLocalMachine: boolean,
+): HostScopeOption {
+  return hostScopeOptionFixture({
+    hostId,
+    name: hostId,
+    kind: "machine",
+    isLocalMachine,
+    isActive: false,
+    connectable: true,
+    item: {
+      hostId,
+      displayName: hostId,
+      platform: "linux-x64",
+      kind: "machine",
+      publicKey: "pk",
+      createdAt: new Date(0).toISOString(),
+      updatePolicy: "manual",
+      status: {
+        connectivity: "connectable",
+        viewerReachability: "unknown",
+        clientCloud: "ok",
+        updateState: "current",
+        appVersion: "1.4.2",
+        lastSeenAt: new Date(0).toISOString(),
+      },
+      owner: { kind: "team", id: "team-a", name: "Alpha" },
+    },
+    sandbox: null,
+  });
+}
+
 function buildHost(): MockRunnerHost {
   return new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
@@ -470,6 +503,31 @@ describe("<UserMenu /> host section", () => {
     expect(
       screen.queryByTestId("user-menu-host-option-sandbox-team"),
     ).toBeNull();
+  });
+
+  it("lists a team's computer only when it is this app's own computer", async () => {
+    const active = hostScopeOptionFixture({
+      hostId: "host-active",
+      isActive: true,
+      connectable: true,
+    });
+    hostOptionsRef.value = hostOptionsFixture({
+      hosts: [
+        active,
+        teamMachineOption("team-elsewhere", false),
+        teamMachineOption("team-local", true),
+        hostScopeOptionFixture({ hostId: "personal", kind: "personal" }),
+      ],
+      activeHostId: active.hostId,
+    });
+
+    await openMenu();
+
+    expect(
+      screen.queryByTestId("user-menu-host-option-team-elsewhere"),
+    ).toBeNull();
+    expect(screen.getByTestId("user-menu-host-option-team-local")).toBeTruthy();
+    expect(screen.getByTestId("user-menu-host-option-personal")).toBeTruthy();
   });
 
   it("leaves a team's sandbox out of the list while its registry row has not arrived", async () => {
