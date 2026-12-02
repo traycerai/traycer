@@ -1,5 +1,5 @@
 import type { BrowserViewCropRect } from "../browser-view-port";
-import { numberValue, recordValue } from "../guards";
+import { invalidCdpResponse, numberValue, requireRecord } from "../guards";
 import type { ResolvedTargetRoute } from "./browser-frame-routes";
 
 export interface CssRect {
@@ -9,12 +9,15 @@ export interface CssRect {
   readonly height: number;
 }
 
-/** The part of a frame the tab shows, and how large the tab draws it. */
-export interface FrameInViewport {
+/** A part of the tab's viewport, and how large the tab draws it. */
+export interface ViewportRegion {
   /** In the tab viewport's CSS px. */
   readonly rect: CssRect;
   readonly devicePixelsPerCssPixel: number;
 }
+
+/** Chromium's refusal of `DOM.getBoxModel` for a node with no box. */
+const NO_BOX_MESSAGE = "Could not compute box model";
 
 interface FrameGeometryPort {
   /** The recorded parent, null for the tab's own frame; throws for a gone frame. */
@@ -33,22 +36,18 @@ interface Placement {
   readonly visible: CssRect | null;
 }
 
-interface Viewport {
-  readonly rect: CssRect;
-  readonly devicePixelsPerCssPixel: number;
-}
-
 /**
  * Where a frame's content box shows in the tab: its owner element's box,
  * measured by the session that holds the parent frame, clipped by the
  * viewport and by every frame above it. A session measures in its own top
  * frame's coordinates, so a box measured in an out-of-process frame's session
- * is moved by that frame's own origin. Null when none of the frame shows.
+ * is moved by that frame's own origin. Null when none of the frame shows,
+ * which includes an owner with no box at all (`display: none`).
  */
 export async function measureFrameInViewport(
   frameId: string,
   port: FrameGeometryPort,
-): Promise<FrameInViewport | null> {
+): Promise<ViewportRegion | null> {
   const viewport = readViewport(port);
   const placements = new Map<string, Promise<Placement>>();
   const place = (id: string): Promise<Placement> => {
@@ -70,6 +69,8 @@ export async function measureFrameInViewport(
       placeOwnerBox(id, parentFrameId),
       place(parentFrameId),
     ]);
+    // The origin goes unread: nothing inside a frame with no box shows.
+    if (rect === null) return { origin: { x: 0, y: 0 }, visible: null };
     return {
       origin: { x: rect.x, y: rect.y },
       visible: visible === null ? null : intersect(rect, visible),
@@ -78,12 +79,13 @@ export async function measureFrameInViewport(
   const placeOwnerBox = async (
     id: string,
     parentFrameId: string,
-  ): Promise<CssRect> => {
+  ): Promise<CssRect | null> => {
     const parent = await port.resolve(parentFrameId);
     const [local, session] = await Promise.all([
       measureOwnerBox(port, id, parent.sessionId ?? undefined),
       parent.childTargetId === null ? null : place(parent.childTargetId),
     ]);
+    if (local === null) return null;
     return {
       ...local,
       x: local.x + (session?.origin.x ?? 0),
@@ -98,26 +100,30 @@ export async function measureFrameInViewport(
   return visible === null ? null : { rect: visible, devicePixelsPerCssPixel };
 }
 
-/** The device-px rect of the copy a frame shows in, or null if it is off the copy. */
+/**
+ * The device-px rect of the copy a frame shows in, or null if it is off the
+ * copy. Each edge goes to the nearest pixel: the scale is a float, and
+ * rounding outward takes a row or column of the owner's border.
+ */
 export function frameRectInImage(
-  frame: FrameInViewport,
+  frame: ViewportRegion,
   image: { readonly width: number; readonly height: number },
 ): BrowserViewCropRect | null {
   const scale = frame.devicePixelsPerCssPixel;
-  const left = Math.floor(frame.rect.x * scale);
-  const top = Math.floor(frame.rect.y * scale);
+  const left = Math.round(frame.rect.x * scale);
+  const top = Math.round(frame.rect.y * scale);
   return intersect(
     {
       x: left,
       y: top,
-      width: Math.ceil((frame.rect.x + frame.rect.width) * scale) - left,
-      height: Math.ceil((frame.rect.y + frame.rect.height) * scale) - top,
+      width: Math.round((frame.rect.x + frame.rect.width) * scale) - left,
+      height: Math.round((frame.rect.y + frame.rect.height) * scale) - top,
     },
     { x: 0, y: 0, ...image },
   );
 }
 
-async function readViewport(port: FrameGeometryPort): Promise<Viewport> {
+async function readViewport(port: FrameGeometryPort): Promise<ViewportRegion> {
   const metrics = requireRecord(
     await port.send("Page.getLayoutMetrics", {}, undefined),
     "Page.getLayoutMetrics",
@@ -145,26 +151,37 @@ async function readViewport(port: FrameGeometryPort): Promise<Viewport> {
   };
 }
 
-/** A frame owner's content box, in its session's top frame's CSS px. */
+/**
+ * A frame owner's content box, in its session's top frame's CSS px. Null
+ * when the owner has no box.
+ */
 async function measureOwnerBox(
   port: FrameGeometryPort,
   frameId: string,
   sessionId: string | undefined,
-): Promise<CssRect> {
+): Promise<CssRect | null> {
   const owner = requireRecord(
     await port.send("DOM.getFrameOwner", { frameId }, sessionId),
     "DOM.getFrameOwner",
   );
-  const boxModel = requireRecord(
-    await port.send(
+  const boxModel = await port
+    .send(
       "DOM.getBoxModel",
       { backendNodeId: requireNumber(owner.backendNodeId, "backendNodeId") },
       sessionId,
-    ),
-    "DOM.getBoxModel",
-  );
+    )
+    .catch((error: unknown) => {
+      if (error instanceof Error && error.message.includes(NO_BOX_MESSAGE)) {
+        return null;
+      }
+      throw error;
+    });
+  if (boxModel === null) return null;
   return quadBounds(
-    requireRecord(boxModel.model, "DOM.getBoxModel.model").content,
+    requireRecord(
+      requireRecord(boxModel, "DOM.getBoxModel").model,
+      "DOM.getBoxModel.model",
+    ).content,
   );
 }
 
@@ -189,12 +206,6 @@ function quadBounds(value: unknown): CssRect {
   return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
 }
 
-function requireRecord(value: unknown, field: string): Record<string, unknown> {
-  const record = recordValue(value);
-  if (record === null) throw invalidCdpResponse(field);
-  return record;
-}
-
 function requireNumber(value: unknown, field: string): number {
   const number = numberValue(value);
   if (number === null) throw invalidCdpResponse(field);
@@ -205,8 +216,4 @@ function requirePositive(value: unknown, field: string): number {
   const number = requireNumber(value, field);
   if (number <= 0) throw invalidCdpResponse(field);
   return number;
-}
-
-function invalidCdpResponse(field: string): Error {
-  return new Error(`Malformed CDP response: ${field}`);
 }

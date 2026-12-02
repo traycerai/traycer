@@ -52,3 +52,17 @@ export function recordValue(value: unknown): Record<string, unknown> | null {
 export function arrayValue(value: unknown): readonly unknown[] {
   return Array.isArray(value) ? value : [];
 }
+
+/** A CDP reply field that is not what the protocol promises. */
+export function invalidCdpResponse(field: string): Error {
+  return new Error(`Malformed CDP response: ${field}`);
+}
+
+export function requireRecord(
+  value: unknown,
+  field: string,
+): Record<string, unknown> {
+  const record = recordValue(value);
+  if (record === null) throw invalidCdpResponse(field);
+  return record;
+}

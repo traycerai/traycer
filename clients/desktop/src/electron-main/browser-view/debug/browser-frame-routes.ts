@@ -5,10 +5,15 @@ import type {
 import type { BrowserViewDebugger } from "../browser-view-port";
 import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import { describeLogError, log } from "../../app/logger";
-import { recordValue, stringValue } from "../guards";
+import {
+  invalidCdpResponse,
+  recordValue,
+  requireRecord,
+  stringValue,
+} from "../guards";
 import {
   measureFrameInViewport,
-  type FrameInViewport,
+  type ViewportRegion,
 } from "./browser-frame-geometry";
 import { FileChooserInterception } from "./file-chooser-interception";
 
@@ -123,7 +128,7 @@ export class BrowserFrameRoutes {
   measureFrame(
     frameId: string,
     route: ResolvedTargetRoute,
-  ): Promise<FrameInViewport | null> {
+  ): Promise<ViewportRegion | null> {
     const { attachmentGeneration } = route;
     const current = (id: string): FrameRoute =>
       this.requireCurrentFrameRoute(id, null, attachmentGeneration);
@@ -1073,12 +1078,6 @@ function sameRouteBranch(
   return true;
 }
 
-function requireRecord(value: unknown, field: string): Record<string, unknown> {
-  const record = recordValue(value);
-  if (record === null) throw invalidCdpResponse(field);
-  return record;
-}
-
 function requireString(value: unknown, field: string): string {
   if (typeof value !== "string") throw invalidCdpResponse(field);
   return value;
@@ -1087,8 +1086,4 @@ function requireString(value: unknown, field: string): string {
 function requireArray(value: unknown, field: string): readonly unknown[] {
   if (!Array.isArray(value)) throw invalidCdpResponse(field);
   return value;
-}
-
-function invalidCdpResponse(field: string): Error {
-  return new Error(`Malformed CDP response: ${field}`);
 }

@@ -15,17 +15,9 @@ import {
   BrowserFrameRoutes,
   type ResolvedTargetRoute,
 } from "./browser-frame-routes";
-import type { FrameInViewport } from "./browser-frame-geometry";
+import type { ViewportRegion } from "./browser-frame-geometry";
 import { FileChooserInterception } from "./file-chooser-interception";
 import { isRecord, recordValue } from "../guards";
-
-/** What `answerForFrame` hands its answer, both bound to the resolved route. */
-interface AnsweredFrame {
-  /** Throws once the frame is gone or its route stale. */
-  readonly requireRoute: () => void;
-  /** Where the frame shows in the tab; null when none of it does. */
-  readonly measure: () => Promise<FrameInViewport | null>;
-}
 
 const INPUT_RESET_MESSAGE = "The tab's input was reset before this was sent.";
 const SET_DEVICE_METRICS = "Emulation.setDeviceMetricsOverride";
@@ -355,17 +347,19 @@ export class BrowserDebugSession {
   }
 
   /**
-   * For a command the desktop answers without sending it: `answer` runs only
-   * once the frame `target` names resolves to a current route, and calls
-   * `requireRoute` where {@link dispatch} would send, after its own waits. A
-   * frame that is gone, stale or under another parent at either point fails
-   * the command as `dispatch` would, whatever `answer` then returns. A throw
-   * from `answer` fails it the same way.
+   * For a command the desktop answers without sending it, about the frame
+   * `target` names: `answer` runs only once that frame resolves to a current
+   * route, and gets `measure`, which checks the route again before and after
+   * it reads. A frame that is gone, stale or under another parent at any of
+   * those points, or a read that fails, fails the command as {@link dispatch}
+   * would, whatever `answer` then returns.
    */
   async answerForFrame(
     target: Extract<BrowserCdpTarget, { kind: "frame" }>,
     command: BrowserCdpCommand,
-    answer: (frame: AnsweredFrame) => Promise<BrowserCdpResult>,
+    answer: (
+      measure: () => Promise<ViewportRegion | null>,
+    ) => Promise<BrowserCdpResult>,
   ): Promise<BrowserCdpResult> {
     if (!this.isReady()) {
       return cdpFailure(
@@ -382,26 +376,29 @@ export class BrowserDebugSession {
     } catch (error) {
       return this.commandFailure(command, error);
     }
-    const staleRoutes: unknown[] = [];
-    let result: BrowserCdpResult;
-    try {
-      result = await answer({
-        requireRoute: () => {
-          try {
-            this.frameRoutes.requireCurrentTargetRoute(route, false);
-          } catch (error) {
-            staleRoutes.push(error);
-            throw error;
-          }
-        },
-        measure: () => this.frameRoutes.measureFrame(target.frameId, route),
-      });
-    } catch (error) {
-      return this.commandFailure(command, error);
-    }
-    return staleRoutes.length === 0
+    const failures: unknown[] = [];
+    const failed = (error: unknown): never => {
+      failures.push(error);
+      throw error;
+    };
+    const requireRoute = (): void => {
+      try {
+        this.frameRoutes.requireCurrentTargetRoute(route, false);
+      } catch (error) {
+        failed(error);
+      }
+    };
+    const result = await answer(async () => {
+      requireRoute();
+      const region = await this.frameRoutes
+        .measureFrame(target.frameId, route)
+        .catch(failed);
+      requireRoute();
+      return region;
+    });
+    return failures.length === 0
       ? result
-      : this.commandFailure(command, staleRoutes[0]);
+      : this.commandFailure(command, failures[0]);
   }
 
   private commandFailure(
