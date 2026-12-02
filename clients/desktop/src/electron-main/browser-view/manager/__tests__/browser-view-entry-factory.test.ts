@@ -112,6 +112,7 @@ function createHarness(isRemoteDebuggingOn: boolean) {
     closeEntry: () => undefined,
     observeDesktopInput: (_entry, trigger) => observed.push(trigger),
     observeGuestScroll: () => observed.push("scroll"),
+    isRemoteDebuggingOn: () => isRemoteDebuggingOn,
     observeNavigation: (_entry, event) => navigations.push(event),
   });
   const contents = new FakeWebContents();
@@ -148,10 +149,13 @@ describe("BrowserViewEntryFactory", () => {
     expect(observed).toEqual(["pointer"]);
   });
 
-  it("observes no press as desktop input while the run has a DevTools port open, and still a key", () => {
+  it("observes no press, wheel or touch as desktop input while the run has a DevTools port open, and still a key", () => {
     const { contents, observed } = createHarness(true);
 
     deliver(contents, mouseDown("left"));
+    // `Input.synthesizeScrollGesture` there sends a wheel or a touch unmarked.
+    contents.emit("input-event", {}, guestInput("mouseWheel", 0));
+    contents.emit("input-event", {}, guestInput("touchStart", 0));
     expect(observed).toEqual([]);
 
     contents.emit(
@@ -239,6 +243,7 @@ describe("BrowserViewEntryFactory", () => {
       closeEntry: () => undefined,
       observeDesktopInput: () => undefined,
       observeGuestScroll: () => undefined,
+      isRemoteDebuggingOn: () => false,
       observeNavigation: () => undefined,
     });
     const contents = new FakeWebContents();

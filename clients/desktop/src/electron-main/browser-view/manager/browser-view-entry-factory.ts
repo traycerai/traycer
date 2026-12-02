@@ -85,6 +85,8 @@ interface BrowserViewEntryFactoryOptions {
     phase: BrowserViewGuestScrollPhase,
   ) => void;
   /** The guest's top frame changing documents, for its captures. */
+  /** `isRemoteDebuggingOn` in `app/remote-debugging-port.ts`. */
+  readonly isRemoteDebuggingOn: () => boolean;
   readonly observeNavigation: (
     entry: BrowserViewEntry,
     event: NativeCaptureNavigationEvent,
@@ -130,6 +132,7 @@ export class BrowserViewEntryFactory {
     entry: BrowserViewEntry,
     phase: BrowserViewGuestScrollPhase,
   ) => void;
+  private readonly isRemoteDebuggingOn: () => boolean;
   private readonly observeNavigation: (
     entry: BrowserViewEntry,
     event: NativeCaptureNavigationEvent,
@@ -152,6 +155,7 @@ export class BrowserViewEntryFactory {
     this.observeDesktopInput = options.observeDesktopInput;
     this.observeGuestScroll = options.observeGuestScroll;
     this.observeNavigation = options.observeNavigation;
+    this.isRemoteDebuggingOn = options.isRemoteDebuggingOn;
   }
 
   createFromWebContents(
@@ -186,8 +190,12 @@ export class BrowserViewEntryFactory {
         },
         "input-event": (_event: Event, input: InputEvent): void => {
           this.agentFocus.handleGuestInput(entry, input);
+          // A tool on an open DevTools port or pipe can synthesize a wheel
+          // or a touch Chromium leaves unmarked.
           const trigger = personGesture(input);
-          if (trigger !== null) this.observeDesktopInput(entry, trigger);
+          if (trigger !== null && !this.isRemoteDebuggingOn()) {
+            this.observeDesktopInput(entry, trigger);
+          }
           const phase = scrollPhase(input.type);
           if (phase !== null) this.observeGuestScroll(entry, phase);
         },

@@ -487,6 +487,7 @@ export class BrowserViewManager {
       observeGuestScroll: (entry, phase) => {
         this.nativeCapture.observeGuestScroll(entry, phase);
       },
+      isRemoteDebuggingOn: options.isRemoteDebuggingOn,
       observeNavigation: (entry, event) => {
         this.nativeCapture.observeNavigation(entry, event);
       },
