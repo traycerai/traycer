@@ -6,10 +6,13 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type {
-  EnvironmentHostListResponseV12,
-  EnvironmentHostRecordV11,
-} from "@traycer/protocol/host/environment/contracts";
+import {
+  shownConfigurationHosts,
+  type ConfigurationHostList,
+  type ShownConfigurationHostList,
+} from "@traycer-clients/shared/environment/configuration-hosts";
+import type { EnvironmentHostRecordV11 } from "@traycer/protocol/host/environment/contracts";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import {
   beginEnvironmentCloudOperation,
   environmentCloudQueryKey,
@@ -57,6 +60,7 @@ export function useEnvironmentHostLists(
 ): EnvironmentHostLists {
   const cloud = useEnvironmentCloud();
   const viewerUserId = useCloudChatViewerId();
+  const ownHostId = useReactiveLocalHostId();
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
@@ -69,9 +73,7 @@ export function useEnvironmentHostLists(
   // answer moves rather than new ones every render.
   const combine = useCallback(
     (
-      results: Array<
-        UseQueryResult<EnvironmentHostListResponseV12, HostRpcError>
-      >,
+      results: Array<UseQueryResult<ShownConfigurationHostList, HostRpcError>>,
     ): EnvironmentHostLists => {
       const hostsByEnvironmentId = new Map<
         string,
@@ -101,12 +103,22 @@ export function useEnvironmentHostLists(
     },
     [ids],
   );
+  // The cache keeps authn's whole answer; each read applies the shared
+  // reading with this app's computer as it is now.
+  const select = useCallback(
+    (list: ConfigurationHostList) => shownConfigurationHosts(list, ownHostId),
+    [ownHostId],
+  );
   return useQueries({
     queries: ids.map((environmentId) =>
-      // `cloud` is the sign-in of the viewer the key already names; adding it
-      // would refetch on its identity alone.
-      // eslint-disable-next-line @tanstack/query/exhaustive-deps
-      queryOptions<EnvironmentHostListResponseV12, HostRpcError>({
+      queryOptions<
+        ConfigurationHostList,
+        HostRpcError,
+        ShownConfigurationHostList
+        // `cloud` is the sign-in of the viewer the key already names; adding
+        // it would refetch on its identity alone.
+        // eslint-disable-next-line @tanstack/query/exhaustive-deps
+      >({
         queryKey: environmentCloudQueryKey(
           METHOD,
           { environmentId },
@@ -115,6 +127,7 @@ export function useEnvironmentHostLists(
         ),
         queryFn: () =>
           beginEnvironmentCloudOperation(cloud)(METHOD, { environmentId }),
+        select,
         enabled:
           enabled && cloud !== null && viewerUserId.length > 0 && authorized,
         refetchOnWindowFocus: false,

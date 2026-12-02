@@ -1,16 +1,29 @@
 // Which computers Personal's row names is `environment.host.list`'s answer,
-// read through the real hook from authn's hosts route; only that HTTP
-// boundary, the signed-in viewer and this app's own computer are the suite's.
+// read through the real hook from authn's hosts route and judged with this
+// app's own computer as the real host directory reports it. The suite's own
+// are that HTTP boundary, the signed-in viewer, the account's firsthand
+// computers and their statuses.
 const app = vi.hoisted(
   (): {
-    /** The host id of the computer this app runs on, `null` on none. */
-    localHostId: string | null;
+    /** The real directory over a mock runner host; set up per test. */
+    directory: HostDirectoryService | null;
     /** The `hosts` array authn's `GET /environments/:id/hosts` answers. */
     hostRows: unknown[];
-  } => ({ localHostId: null, hostRows: [] }),
+    /** How many times the hosts route was asked. */
+    hostRequests: number;
+    /** The computers this window reads firsthand, with their statuses. */
+    scopeHosts: HostScopeOption[];
+    statuses: Map<string, EnvironmentStatusResponseV11 | null>;
+  } => ({
+    directory: null,
+    hostRows: [],
+    hostRequests: 0,
+    scopeHosts: [],
+    statuses: new Map(),
+  }),
 );
 vi.mock("@/lib/host/local-host-id-snapshot", () => ({
-  readLocalHostIdSnapshot: () => app.localHostId,
+  readLocalHostIdSnapshot: () => app.directory?.getLocalHostId() ?? null,
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
@@ -23,24 +36,30 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostClient: () => null,
   useHostBinding: () => ({
     hostClient: null,
+    directory: app.directory,
     auth: {
       environmentCloud: () => ({
         authnBaseUrl: "https://authn.example.test",
         bearer: { kind: "cloud", getBearerToken: () => "picker-test-bearer" },
         onOriginSignIn: () => true,
-        transport: (request: { readonly url: string }) =>
-          Promise.resolve(
-            new URL(request.url).pathname.endsWith(
+        transport: (request: { readonly url: string }) => {
+          if (
+            !new URL(request.url).pathname.endsWith(
               "/environments/env-personal/hosts",
             )
-              ? { status: 200, text: JSON.stringify({ hosts: app.hostRows }) }
-              : { status: 404, text: "{}" },
-          ),
+          ) {
+            return Promise.resolve({ status: 404, text: "{}" });
+          }
+          app.hostRequests += 1;
+          return Promise.resolve({
+            status: 200,
+            text: JSON.stringify({ hosts: app.hostRows }),
+          });
+        },
       }),
     },
   }),
 }));
-// The account's host list is not under test: no computer is read firsthand.
 vi.mock(
   "@/components/settings/host-scope/use-host-scope",
   async (importOriginal) => {
@@ -50,15 +69,16 @@ vi.mock(
       ...(await importOriginal<
         typeof import("@/components/settings/host-scope/use-host-scope")
       >()),
-      useHostScopeFor: () => hostScopeFixture({ hosts: [] }),
+      useHostScopeFor: () => hostScopeFixture({ hosts: app.scopeHosts }),
     };
   },
 );
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
-  useRegisteredHostEnvironmentStatuses: () => new Map(),
+  useRegisteredHostEnvironmentStatuses: () => app.statuses,
 }));
 vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({
-  useHostNegotiatedMethodVersions: () => new Map(),
+  useHostNegotiatedMethodVersions: (hostIds: readonly string[]) =>
+    new Map(hostIds.map((hostId) => [hostId, { major: 1, minor: 1 }])),
 }));
 vi.mock("@/hooks/environment/use-environment-invitations", () => ({
   useEnvironmentInvitationsQuery: () => ({ data: { invitations: [] } }),
@@ -84,13 +104,25 @@ vi.mock("@/hooks/bots/use-environment-list-query", () => ({
 }));
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import { EnvironmentPicker } from "@/components/settings/environment-picker";
 import {
   hostScopeFixture,
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
+import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -119,8 +151,23 @@ function authnRow(
 const remoteOn = { remoteAccess: { enabled: true, epoch: 3 } };
 const remoteOff = { remoteAccess: { enabled: false, epoch: 4 } };
 
-/** Opens the menu and returns what Personal's row reads once the list answers. */
-async function personalRowText(): Promise<string> {
+let runnerHost: MockRunnerHost;
+
+/** This app's computer becomes `hostId`, as the shell announces its host. */
+function announceLocalHost(hostId: string): void {
+  runnerHost.setLocalHost({
+    hostId,
+    websocketUrl: "ws://127.0.0.1:4917/rpc",
+    version: "1.2.3",
+    pid: 4242,
+    systemHostName: "picker-test-machine",
+    displayName: "picker-test-machine",
+    availability: "available",
+  });
+}
+
+/** Opens the menu with the picker mounted; Personal's row is read by `personalRow`. */
+function renderPicker(): void {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -144,16 +191,43 @@ async function personalRowText(): Promise<string> {
     ctrlKey: false,
     pointerType: "mouse",
   });
-  const row = await screen.findByTestId("environment-picker-personal");
-  await vi.waitFor(() => {
-    expect(row.textContent).not.toBe("Personalyour settings");
-  });
-  return row.textContent;
 }
 
-beforeEach(() => {
-  app.localHostId = WINDOW_HOST_ID;
+const personalRow = (): string =>
+  screen.getByTestId("environment-picker-personal").textContent;
+
+/** Personal's row once the list has answered and named a computer. */
+async function namedPersonalRow(): Promise<string> {
+  renderPicker();
+  await waitFor(() => {
+    expect(personalRow()).not.toBe("Personalyour settings");
+  });
+  return personalRow();
+}
+
+beforeEach(async () => {
+  runnerHost = new MockRunnerHost({
+    signInUrl: "https://example.invalid/signin",
+    authnBaseUrl: "https://example.invalid",
+    localHost: null,
+    hosts: [],
+    workspaceFolderPickerPaths: undefined,
+    hasLocalHost: undefined,
+    traycerCli: undefined,
+  });
+  app.directory = new HostDirectoryService({
+    runnerHost,
+    onRegistryPollTick: null,
+    remoteFetcher: () => Promise.resolve({ kind: "hosts", entries: [] }),
+    authContextId: null,
+    credentialGeneration: null,
+    localHostIdSeeder: null,
+  });
+  await app.directory.startSeeded();
   app.hostRows = [];
+  app.hostRequests = 0;
+  app.scopeHosts = [];
+  app.statuses = new Map();
   useAuthStore.setState({ status: "signed-in" });
   useSettingsEnvironmentPickStore.setState({
     pick: null,
@@ -163,26 +237,30 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  app.directory?.dispose();
+  app.directory = null;
   useAuthStore.setState({ status: "signed-out" });
 });
 
 describe("<EnvironmentPicker /> and a computer with Remote access off", () => {
   it("does not name it under Personal on another computer", async () => {
+    announceLocalHost(WINDOW_HOST_ID);
     app.hostRows = [authnRow(A, remoteOn), authnRow(C, remoteOff)];
-    expect(await personalRowText()).toBe(
+    expect(await namedPersonalRow()).toBe(
       "Personalyour settings · on Studio Mac",
     );
   });
 
   it("names it under Personal on that computer itself", async () => {
-    app.localHostId = C.hostId;
+    announceLocalHost(C.hostId);
     app.hostRows = [authnRow(A, remoteOn), authnRow(C, remoteOff)];
-    expect(await personalRowText()).toBe(
+    expect(await namedPersonalRow()).toBe(
       "Personalyour settings · on Studio Mac, Garage PC",
     );
   });
 
   it("still names a sandbox and a computer whose row carries no Remote access", async () => {
+    announceLocalHost(WINDOW_HOST_ID);
     app.hostRows = [
       authnRow(A, { remoteAccess: undefined }),
       authnRow(
@@ -191,8 +269,45 @@ describe("<EnvironmentPicker /> and a computer with Remote access off", () => {
       ),
       authnRow(C, remoteOff),
     ];
-    expect(await personalRowText()).toBe(
+    expect(await namedPersonalRow()).toBe(
       "Personalyour settings · on Studio Mac, Build sandbox",
     );
+  });
+
+  it("does not add it back from a stale account list and status that still say it runs Personal", async () => {
+    announceLocalHost(WINDOW_HOST_ID);
+    app.scopeHosts = [
+      hostScopeOptionFixture({
+        hostId: C.hostId,
+        name: C.hostName,
+        isLocalMachine: false,
+      }),
+    ];
+    app.statuses = new Map([
+      [C.hostId, environmentStatusFixture({ principal: { kind: "personal" } })],
+    ]);
+    app.hostRows = [authnRow(A, remoteOn), authnRow(C, remoteOff)];
+
+    expect(await namedPersonalRow()).toBe(
+      "Personalyour settings · on Studio Mac",
+    );
+  });
+
+  it("is named once this app's computer is known to be it, with no new request to authn", async () => {
+    // The list answers while this app's computer is not yet known.
+    app.hostRows = [authnRow(A, remoteOn), authnRow(C, remoteOff)];
+    expect(await namedPersonalRow()).toBe(
+      "Personalyour settings · on Studio Mac",
+    );
+    const requestsBefore = app.hostRequests;
+
+    act(() => announceLocalHost(C.hostId));
+
+    await waitFor(() => {
+      expect(personalRow()).toBe(
+        "Personalyour settings · on Studio Mac, Garage PC",
+      );
+    });
+    expect(app.hostRequests).toBe(requestsBefore);
   });
 });

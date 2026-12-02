@@ -402,13 +402,14 @@ function useEmptyAccountLocalRecoveryZone(
   scope: SettingsHostScope,
   management: IHostManagement | null,
 ): ReactNode | null {
+  // The account's own lists decide: a configuration this app shows no
+  // computer of is no empty account, and its member read is not waited on.
   const emptyAccountLocalRecovery =
     scope.host === null &&
     scope.vanishedHostId === null &&
     scope.hosts.length === 0 &&
-    !scope.accountHasRegisteredHost &&
-    !scope.isLoading &&
-    !scope.listsFailed;
+    scope.accountListsAnswered &&
+    !scope.accountHasRegisteredHost;
   const installedRecord = useQuery(
     queryOptions<HostInstalledRecord | null>({
       queryKey:

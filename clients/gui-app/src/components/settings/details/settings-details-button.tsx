@@ -27,6 +27,7 @@ import { saveBlobToDisk } from "@/lib/files/save-blob-to-disk";
 import { settingsDetailsQueryKeys } from "@/lib/query-keys/settings-details-query-keys";
 import type { DetailsSubject } from "@/lib/settings-details-entry";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const DETAILS_LOAD_FAILED = "Couldn't load details.";
@@ -54,6 +55,7 @@ function DetailsSession(props: {
   const recovery = useDetailsRecovery();
   const itemRetry = useSecretRemovalRetry();
   const viewerUserId = useCloudChatViewerId();
+  const ownHostId = useReactiveLocalHostId();
   const [selected, setSelected] = useState<{
     readonly subject: DetailsSubject;
     readonly title: string;
@@ -68,11 +70,17 @@ function DetailsSession(props: {
       auth,
       environmentCloud: beginEnvironmentCloudOperation(environmentCloud),
       queryClient,
+      ownHostId,
     });
   };
   const entry = useQuery(
     queryOptions({
-      queryKey: settingsDetailsQueryKeys.entry(hostId, subject, viewerUserId),
+      queryKey: settingsDetailsQueryKeys.entry(
+        hostId,
+        subject,
+        viewerUserId,
+        ownHostId,
+      ),
       queryFn: load,
       staleTime: 0,
       gcTime: 0,

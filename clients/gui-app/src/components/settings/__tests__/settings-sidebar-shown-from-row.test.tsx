@@ -53,6 +53,8 @@ const harness = vi.hoisted(() => ({
   hostIds: [] as string[],
   activeHostId: "host-a" as string | null,
   personalMembershipHostIds: ["host-x"],
+  /** How the picked configuration's member read stands. */
+  membershipState: "ready" as "ready" | "loading" | "failed",
   clients: {} as Record<string, HostClient<HostRpcRegistry>>,
   currentClient: null as HostClient<HostRpcRegistry> | null,
   spine: null as HostClient<HostRpcRegistry> | null,
@@ -210,9 +212,9 @@ vi.mock(
         hostId,
         name: hostId === "host-x" ? "Host X" : "Host A",
       })),
-      state: "ready" as const,
+      state: harness.membershipState,
       thisComputerUnread: false,
-      readFailed: false,
+      readFailed: harness.membershipState === "failed",
       collisions: [],
       retry: () => undefined,
     }),
@@ -657,6 +659,7 @@ function resetState(): void {
   harness.hostIds = ["host-a", "host-x"];
   harness.activeHostId = "host-a";
   harness.personalMembershipHostIds = ["host-x"];
+  harness.membershipState = "ready";
   harness.clients = {};
   harness.currentClient = null;
   harness.spine = null;
@@ -1889,17 +1892,20 @@ describe("<HostSettingsPanel /> on a Personal pick that names no computer", () =
     expect(screen.queryByTestId("settings-remove-traycer")).toBeNull();
   });
 
-  it("offers removal for an account with no registered computer", async () => {
-    harness.hostIds = [];
-    harness.activeHostId = null;
-    harness.personalMembershipHostIds = [];
-    harness.management = makeInstalledManagement();
-    harness.showPanel = true;
-    renderPage(newQueryClient());
+  it.each(["loading", "failed"] as const)(
+    "offers removal to an empty account while the configuration's member read is %s",
+    async (membershipState) => {
+      harness.hostIds = [];
+      harness.activeHostId = null;
+      harness.personalMembershipHostIds = [];
+      harness.membershipState = membershipState;
+      harness.management = makeInstalledManagement();
+      harness.showPanel = true;
+      renderPage(newQueryClient());
 
-    expect(await screen.findByTestId("settings-remove-traycer")).not.toBeNull();
-    expect(screen.getByTestId("host-scope-empty").textContent).toBe(
-      NO_HOSTS_NOTICE,
-    );
-  });
+      expect(
+        await screen.findByTestId("settings-remove-traycer"),
+      ).not.toBeNull();
+    },
+  );
 });

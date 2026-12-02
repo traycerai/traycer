@@ -489,6 +489,7 @@ function loadSandboxDetails(queryClient: QueryClient, sandboxId: string) {
       auth: null,
       environmentCloud: beginEnvironmentCloudOperation(null),
       queryClient,
+      ownHostId: null,
     },
   );
 }

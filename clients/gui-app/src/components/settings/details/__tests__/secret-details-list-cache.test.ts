@@ -140,6 +140,7 @@ describe("loadSecretDetails for a removed secret whose host failed", () => {
           requireTeamEnvironmentAuthnBinding().auth.environmentCloud(),
         ),
         queryClient: harness.queryClient,
+        ownHostId: null,
       },
       STATUS,
     );
@@ -182,6 +183,7 @@ describe("loadSecretDetails for a removed secret whose host failed", () => {
           requireTeamEnvironmentAuthnBinding().auth.environmentCloud(),
         ),
         queryClient: harness.queryClient,
+        ownHostId: null,
       },
       STATUS,
     );
@@ -209,6 +211,7 @@ describe("loadSecretDetails for a removed secret whose host failed", () => {
           onOriginSignIn: () => onOriginSignIn,
         })),
         queryClient: harness.queryClient,
+        ownHostId: null,
       },
       STATUS,
     );

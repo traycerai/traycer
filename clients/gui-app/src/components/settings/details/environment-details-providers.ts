@@ -3,6 +3,7 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
+import { shownConfigurationHistory } from "@traycer-clients/shared/environment/configuration-hosts";
 import { ENVIRONMENT_ITEM_KINDS } from "@traycer/protocol/host/environment-schemas";
 import type {
   DetailsEntry,
@@ -161,10 +162,15 @@ async function loadEnvironmentDetails(
   context: DetailsProviderContext,
   diagnostics: boolean,
 ): Promise<DetailsEntry> {
-  const response = await context.environmentCloud("environment.history", {
-    environmentId: subject.environmentId,
-    subject: historySubject(subject),
-  });
+  // A computer with Remote access off is named only in its own app, judged
+  // by the history's own answer.
+  const response = shownConfigurationHistory(
+    await context.environmentCloud("environment.history", {
+      environmentId: subject.environmentId,
+      subject: historySubject(subject),
+    }),
+    context.ownHostId,
+  );
   const history = detailsHistory(response);
   const latest = history.entries.toSorted((a, b) => b.at - a.at).at(0);
   let title = TITLES[subject.kind] ?? "Settings";

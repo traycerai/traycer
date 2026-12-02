@@ -181,6 +181,8 @@ export interface SettingsHostScope extends HostScope {
    * account.
    */
   readonly accountHasRegisteredHost: boolean;
+  /** The account's own lists have answered, and their newest read did not fail. */
+  readonly accountListsAnswered: boolean;
 }
 
 /**
@@ -332,7 +334,20 @@ export function useHostScope(): SettingsHostScope {
         ? { name: selection.name, forget: () => chooseHost(pick, null) }
         : null,
     shownFromRow: fromRow !== null,
+    ...accountFacts(options),
+  };
+}
+
+/** What the account's own lists say, whichever configuration is picked. */
+function accountFacts(
+  options: HostOptions,
+): Pick<
+  SettingsHostScope,
+  "accountHasRegisteredHost" | "accountListsAnswered"
+> {
+  return {
     accountHasRegisteredHost: options.hosts.some((host) => host.registered),
+    accountListsAnswered: !options.isLoading && !options.listsFailed,
   };
 }
 

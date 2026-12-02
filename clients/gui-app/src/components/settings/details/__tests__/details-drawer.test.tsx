@@ -1,6 +1,11 @@
 const hoisted = vi.hoisted(() => ({
   recover: vi.fn<(recovery: { kind: string; hostId: string }) => void>(),
   saved: [] as { blob: Blob; name: string }[],
+  /** The computer this app runs on, as the host directory reports it. */
+  ownHostId: null as string | null,
+}));
+vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
+  useReactiveLocalHostId: () => hoisted.ownHostId,
 }));
 vi.mock("@/components/settings/details/use-details-recovery", () => ({
   useDetailsRecovery: () => ({ recover: hoisted.recover, pending: false }),
@@ -85,6 +90,7 @@ afterEach(() => {
   resetTeamPageHarness();
   useAuthStore.setState({ contextMetadata: null });
   hoisted.recover.mockReset();
+  hoisted.ownHostId = null;
 });
 
 function history(
@@ -1243,5 +1249,75 @@ describe("a destroyed host in History", () => {
       "secret_cleanup_confirmed · host_destroyed",
     );
     expect(row.textContent).toContain("Traycer");
+  });
+});
+
+interface RemoteAccessHostState {
+  readonly hostId: string;
+  readonly hostName: string;
+  readonly state: string;
+  readonly reason: string | null;
+  readonly at: number;
+  readonly lastReportedAt: number;
+  readonly remoteAccess?: { readonly enabled: boolean } | null;
+}
+
+describe("the drawer and a computer with Remote access off", () => {
+  const hostState = (
+    hostId: string,
+    hostName: string,
+    state: "applied" | "not_applied",
+    remoteAccess: { enabled: boolean } | null | undefined,
+  ): RemoteAccessHostState => ({
+    hostId,
+    hostName,
+    state,
+    reason: state === "applied" ? null : "permission_denied",
+    at: AT,
+    lastReportedAt: AT,
+    ...(remoteAccess === undefined ? {} : { remoteAccess }),
+  });
+  // `garage-pc` has not applied it: it is what the summary would name.
+  const REMOTE_OFF_HOSTS = [
+    hostState("host-a", "dev-box", "applied", { enabled: true }),
+    hostState("host-c", "garage-pc", "not_applied", { enabled: false }),
+  ];
+
+  function openHistoryOf(
+    hostStates: readonly RemoteAccessHostState[],
+  ): TeamPageHarness {
+    const harness = mountTeamPage(poolSource("admin"), {
+      "environment.history": () => history({ hostStates: [...hostStates] }),
+    });
+    openDrawer(harness, { kind: "variable", key: "FOO" }, "FOO");
+    return harness;
+  }
+
+  it("names and counts it on no other device, and reads no hosts route for it", async () => {
+    hoisted.ownHostId = "host-b";
+    const harness = openHistoryOf(REMOTE_OFF_HOSTS);
+
+    expect(await screen.findByText("Applied on 1 host")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("garage-pc");
+    expect(
+      harness.cloudRequests.filter((request) =>
+        new URL(request.url).pathname.endsWith("/hosts"),
+      ),
+    ).toEqual([]);
+  });
+
+  it("names it on that computer itself", async () => {
+    hoisted.ownHostId = "host-c";
+    openHistoryOf(REMOTE_OFF_HOSTS);
+
+    expect(await screen.findByText("1 not applied on garage-pc")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open garage-pc" })).toBeTruthy();
+  });
+
+  it("names a host whose answer says nothing of its Remote access, as an older sign-in service sends", async () => {
+    hoisted.ownHostId = "host-b";
+    openHistoryOf([hostState("host-d", "old-box", "not_applied", undefined)]);
+
+    expect(await screen.findByText("1 not applied on old-box")).toBeTruthy();
   });
 });
