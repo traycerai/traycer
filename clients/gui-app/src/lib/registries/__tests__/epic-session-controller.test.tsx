@@ -21556,6 +21556,115 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
           await expectCarriedOnce(rig, served, word);
           expect(writer.suspensions).not.toContain(true);
         });
+
+        /**
+         * B's first writer-open pin (empty cuts) reads stale once, after its
+         * manifest resolved and at the store's own freshness read, as a
+         * keystroke or an acknowledgement landing mid-read would. The read
+         * holds only proved work, so a stale read is no reason to seal.
+         */
+        function goStaleOnce(opened: TwoSources) {
+          const { rig, b } = opened;
+          const pinBodyCarry = b.handle.pinBodyCarry;
+          assertTestFixture(pinBodyCarry, "expected B's carry pin");
+          const seen = { writerOpenPins: 0, staleReads: 0 };
+          let staleArmed = true;
+          vi.spyOn(b.handle, "pinBodyCarry").mockImplementation(
+            (signal, scope) => {
+              const pin = pinBodyCarry(signal, scope);
+              const writerOpen =
+                scope?.artifactId === rig.artifactId &&
+                scope.cuts?.length === 0;
+              if (!writerOpen || !staleArmed) return pin;
+              staleArmed = false;
+              seen.writerOpenPins += 1;
+              let reads = 0;
+              return {
+                ...pin,
+                // Read 1 is the capture's own check; read 2 is the store's.
+                isCurrent: () => {
+                  reads += 1;
+                  if (reads === 2) {
+                    seen.staleReads += 1;
+                    return false;
+                  }
+                  return pin.isCurrent();
+                },
+              };
+            },
+          );
+          return seen;
+        }
+
+        it("is released without sealing when the writer-open capture goes stale while it is read", async () => {
+          const name = "unpositioned-two-stale";
+          const opened = await openTwoSources(name, 1461);
+          const { rig, writer } = opened;
+          const seen = goStaleOnce(opened);
+          const served = await takeOverFromB(opened, name);
+          const { pool, guid } = served;
+          await waitFor(() =>
+            expect(seen.staleReads).toBeGreaterThanOrEqual(1),
+          );
+          await served.serve(true);
+          await waitFor(() =>
+            expect(
+              rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+            ).toBeNull(),
+          );
+          expect(seen.writerOpenPins).toBeGreaterThanOrEqual(1);
+          expect(seen.staleReads).toBeGreaterThanOrEqual(1);
+          expect(
+            rig.sourceHandle.isBodyWriterSealed?.(rig.artifactId),
+          ).not.toBe(true);
+          expect(writer.suspensions).not.toContain(true);
+          expect(sentOnLane(pool, guid)).toHaveLength(0);
+          writer.stop();
+          await flushSource(rig);
+          await expectSettled(rig, pool, guid);
+          expect(sentOnLane(pool, guid)).toHaveLength(0);
+          expect(shownBy(pool.handle, rig.artifactId)).toEqual([
+            PUBLISHED,
+            A_WORD,
+          ]);
+        });
+
+        it("keeps a word typed after a stale writer-open capture released the display until a writable copy takes it once", async () => {
+          const name = "unpositioned-two-stale-rebind";
+          const word = "typed before the rebind";
+          const opened = await openTwoSources(name, 1471);
+          const { rig, writer } = opened;
+          const seen = goStaleOnce(opened);
+          const served = await takeOverFromB(opened, name);
+          const { pool, guid } = served;
+          await waitFor(() =>
+            expect(seen.staleReads).toBeGreaterThanOrEqual(1),
+          );
+          await served.serve(true);
+          await waitFor(() =>
+            expect(
+              rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+            ).toBeNull(),
+          );
+          expect(seen.staleReads).toBeGreaterThanOrEqual(1);
+          await flushSuccessor(pool);
+          expect(
+            rig.sourceHandle.isBodyWriterSealed?.(rig.artifactId),
+          ).not.toBe(true);
+          expect(writer.suspensions).not.toContain(true);
+          appendArtifactParagraph(sourceFragment(rig), word);
+          await flushSource(rig);
+          writer.stop();
+          await flushSource(rig);
+          await flushSuccessor(pool);
+          expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
+            rig.sourceHandle,
+          );
+          expect(sentOnLane(pool, guid)).toHaveLength(0);
+          await served.serve(false);
+          await expectCarriedOnce(rig, served, word);
+          expect(writer.suspensions).not.toContain(true);
+        });
       });
     });
 

@@ -3301,9 +3301,11 @@ export function createOpenEpicStore(
          * which `releasable` asks again at adoption, with the display's own
          * unacknowledged work. The display then follows the seed as
          * `followHeldBody` does, with no seal, and the archives settle after
-         * adoption, as any acknowledged archive does. Anything unconfirmed in
-         * the capture keeps today's sealed path, which stages it with the
-         * adoption.
+         * adoption, as any acknowledged archive does. A capture with nothing
+         * left to carry (its archives already credited) follows the same way.
+         * A wait or a stale capture is answered with a wait, never a seal.
+         * Only unconfirmed work in a current capture (or a blocked manifest)
+         * keeps today's sealed path, which stages it with the adoption.
          */
         async function handOffProvedArchive(
           heldBody: HeldArtifactBody,
@@ -3327,13 +3329,19 @@ export function createOpenEpicStore(
             writerOpen: true,
           });
           if (!isFresh()) return { kind: "wait", for: "proof" };
-          if (
-            capture.kind !== "captured" ||
-            !capture.isCurrent() ||
+          // A wait or a stale capture is no evidence for a seal: look again,
+          // unsealed. Only a blocked manifest is left to the sealed path's
+          // own capture, which pins as it always has.
+          if (capture.kind === "wait") return capture;
+          if (capture.kind !== "captured") return null;
+          if (!capture.isCurrent()) return { kind: "wait", for: "capture" };
+          // None left (an archive already credited) needs no seal either.
+          const proved =
             capture.placements.length === 0
-          )
-            return null;
-          const proved = provedArchiveSnapshot(capture.placements);
+              ? "none"
+              : provedArchiveSnapshot(capture.placements);
+          // Unconfirmed work in a current capture: the sealed path stages it
+          // with the adoption.
           if (proved === null) return null;
           // Acknowledged since this seed was proved: prove it again, unsealed.
           if (proved === "unproved") return { kind: "wait", for: "capture" };
