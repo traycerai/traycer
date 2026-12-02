@@ -15,7 +15,9 @@ import {
 import {
   measureFrameInViewport,
   settleFrameDocuments,
+  watchFrameOwners,
   type FrameGeometryPort,
+  type FrameWatch,
   type ViewportRegion,
 } from "./browser-frame-geometry";
 import { FileChooserInterception } from "./file-chooser-interception";
@@ -141,6 +143,11 @@ export class BrowserFrameRoutes {
    */
   settleFrame(frameId: string, route: ResolvedTargetRoute): Promise<void> {
     return settleFrameDocuments(frameId, this.geometryPort(route));
+  }
+
+  /** Watches a resolved frame's owners; see `watchFrameOwners`. */
+  watchFrame(frameId: string, route: ResolvedTargetRoute): Promise<FrameWatch> {
+    return watchFrameOwners(frameId, this.geometryPort(route));
   }
 
   private geometryPort({

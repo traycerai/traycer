@@ -15,7 +15,7 @@ import {
   BrowserFrameRoutes,
   type ResolvedTargetRoute,
 } from "./browser-frame-routes";
-import type { ViewportRegion } from "./browser-frame-geometry";
+import type { FrameWatch, ViewportRegion } from "./browser-frame-geometry";
 import { FileChooserInterception } from "./file-chooser-interception";
 import { isRecord, recordValue } from "../guards";
 
@@ -59,6 +59,8 @@ export interface FrameReads {
   readonly measure: () => Promise<ViewportRegion | null>;
   /** See `settleFrameDocuments`. */
   readonly settle: () => Promise<void>;
+  /** See `watchFrameOwners`. */
+  readonly watch: () => Promise<FrameWatch>;
 }
 
 export class BrowserDebugSession {
@@ -408,6 +410,8 @@ export class BrowserDebugSession {
         checked(() => this.frameRoutes.measureFrame(target.frameId, route)),
       settle: () =>
         checked(() => this.frameRoutes.settleFrame(target.frameId, route)),
+      watch: () =>
+        checked(() => this.frameRoutes.watchFrame(target.frameId, route)),
     });
     return failures.length === 0
       ? result

@@ -7979,11 +7979,111 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     fenceThrows: boolean;
     /**
      * A read that never answers, before the copy or after it: a measure, whose
-     * first command is `Page.getLayoutMetrics`, or a fence. `stalled` is set
-     * once it is sent.
+     * first command is `Page.getLayoutMetrics`, a fence, or a watch's start
+     * (before) or end (after). `stalled` is set once it is sent.
      */
-    stall: { read: "measure" | "fence"; afterCopy: boolean } | null;
+    stall: { read: FrameRead; afterCopy: boolean } | null;
     stalled: boolean;
+    /** The animations an owner's `getAnimations` answers. */
+    ownerAnimations: Record<string, FakeAnimation[]>;
+    /** Callbacks waiting for their documents' next frame. */
+    frameCallbacks: (() => void)[];
+    /** The observers reads made, in the order they were made. */
+    observers: FakeObserver[];
+    /**
+     * Run at each fence, once its two frames are drawn, with a way to draw
+     * another.
+     */
+    onFence: ((drawFrame: (page: PageInFrame) => void) => void) | null;
+  }
+
+  /**
+   * What the page's own script does in a frame: after the frame callbacks
+   * before it, and after the resize observers made before it.
+   */
+  interface PageInFrame {
+    readonly afterCallbacks: () => void;
+    readonly afterResizeObservers: () => void;
+  }
+
+  const QUIET_PAGE: PageInFrame = {
+    afterCallbacks: () => undefined,
+    afterResizeObservers: () => undefined,
+  };
+
+  /**
+   * A `ResizeObserver` or `IntersectionObserver`: a target observed since its
+   * last report is reported in the next frame.
+   */
+  class FakeObserver {
+    readonly fresh = new Set<FakeNode>();
+    readonly records: unknown[] = [];
+
+    constructor(
+      readonly kind: "resize" | "intersection",
+      private readonly report: (entries: unknown[]) => void,
+    ) {}
+
+    observe(target: FakeNode): void {
+      this.fresh.add(target);
+    }
+
+    unobserve(target: FakeNode): void {
+      this.fresh.delete(target);
+    }
+
+    disconnect(): void {
+      this.fresh.clear();
+      this.records.length = 0;
+    }
+
+    takeRecords(): unknown[] {
+      return this.records.splice(0);
+    }
+
+    /** Reports each fresh target, now or with its records. */
+    notice(): void {
+      const targets = [...this.fresh];
+      this.fresh.clear();
+      if (targets.length === 0) return;
+      if (this.kind === "resize") {
+        this.report(targets.map((target) => ({ target })));
+        return;
+      }
+      this.records.push(
+        ...targets.map((target) => {
+          const box = { ...target.getBoundingClientRect() };
+          return {
+            isIntersecting: true,
+            boundingClientRect: box,
+            intersectionRect: box,
+            rootBounds: { x: 0, y: 0, width: 160, height: 90 },
+          };
+        }),
+      );
+    }
+
+    /** Delivers its records, as the task after a frame does. */
+    deliver(): void {
+      const records = this.takeRecords();
+      if (records.length > 0) this.report(records);
+    }
+  }
+
+  type FrameRead = "measure" | "fence" | "watch";
+
+  interface FakeAnimation {
+    readonly playState: "running" | "paused" | "finished" | "idle";
+    readonly pending: boolean;
+    readonly effect: { getKeyframes(): Record<string, unknown>[] };
+  }
+
+  function fakeAnimation(
+    playState: FakeAnimation["playState"],
+    pending: boolean,
+    keyframes: Record<string, unknown>[],
+  ): FakeAnimation {
+    return { playState, pending, effect: { getKeyframes: () => keyframes } };
   }
 
   /** An element above a frame owner in its document's flat tree. */
@@ -8009,6 +8109,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     hostsShadowOfChild: boolean;
     /** The node below it is held by a slot in a closed shadow tree. */
     closedSlotsChild: boolean;
+    animations: FakeAnimation[];
   }
 
   const ANCESTOR: FakeAncestor = {
@@ -8023,6 +8124,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     scrolled: { x: 0, y: 0 },
     hostsShadowOfChild: false,
     closedSlotsChild: false,
+    animations: [],
   };
 
   /** Computed style as Chromium serialises it for an element with none set. */
@@ -8079,6 +8181,8 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     closedSlotted: boolean;
     checkVisibility(): boolean;
     matches(): boolean;
+    getBoundingClientRect(): CssRect;
+    getAnimations(): FakeAnimation[];
   }
 
   function fakeNode(
@@ -8086,9 +8190,15 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     style: Record<string, string>,
     ancestor: FakeAncestor | null,
     shown: boolean,
+    drawn: {
+      readonly box: () => CssRect;
+      readonly animations: () => FakeAnimation[];
+    },
   ): FakeNode {
     const topLayer = ancestor?.topLayer ?? false;
     return {
+      getBoundingClientRect: drawn.box,
+      getAnimations: drawn.animations,
       nodeType: 1,
       namespaceURI: "http://www.w3.org/1999/xhtml",
       localName,
@@ -8153,12 +8263,33 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     functionDeclaration: string,
     objects: Map<string, unknown>,
   ): unknown {
-    const html = fakeNode("html", frames.rootStyles[key] ?? {}, null, true);
+    const still = {
+      box: () => ({ x: 0, y: 0, width: 0, height: 0 }),
+      animations: (): FakeAnimation[] => [],
+    };
+    // Each read sees the fixture as it is when the read runs.
+    const drawnAs = (ancestor: FakeAncestor): typeof still => ({
+      box: () => ancestor.content,
+      animations: () => ancestor.animations,
+    });
+    const html = fakeNode(
+      "html",
+      frames.rootStyles[key] ?? {},
+      null,
+      true,
+      still,
+    );
     const bodyBox = frames.bodies[key];
     const body =
       bodyBox === undefined
-        ? fakeNode("body", {}, null, true)
-        : fakeNode("body", ancestorStyle(bodyBox), bodyBox, true);
+        ? fakeNode("body", {}, null, true, still)
+        : fakeNode(
+            "body",
+            ancestorStyle(bodyBox),
+            bodyBox,
+            true,
+            drawnAs(bodyBox),
+          );
     body.parentNode = html;
     const transform = frames.ownerTransforms[key];
     const owner = fakeNode(
@@ -8171,6 +8302,10 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       },
       null,
       !frames.hiddenOwners.includes(key),
+      {
+        box: () => frames.ownerBoxes[key] ?? still.box(),
+        animations: () => frames.ownerAnimations[key] ?? [],
+      },
     );
     let below = owner;
     for (const ancestor of frames.ownerAncestors[key] ?? []) {
@@ -8179,6 +8314,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
         ancestorStyle(ancestor),
         ancestor,
         true,
+        drawnAs(ancestor),
       );
       below.parentNode = ancestor.hostsShadowOfChild
         ? { nodeType: 11, host: node }
@@ -8190,6 +8326,13 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     const read: unknown = new Function(
       "getComputedStyle",
       "document",
+      "requestAnimationFrame",
+      "visualViewport",
+      "innerWidth",
+      "innerHeight",
+      "devicePixelRatio",
+      "ResizeObserver",
+      "IntersectionObserver",
       `return ${functionDeclaration};`,
     )(
       (node: FakeNode, pseudo: string | undefined) => ({
@@ -8199,12 +8342,32 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
           : node.style),
       }),
       { documentElement: html, body, scrollingElement: html },
+      (callback: () => void) => frames.frameCallbacks.push(callback),
+      { offsetLeft: 0, offsetTop: 0, scale: 1, width: 160, height: 90 },
+      160,
+      90,
+      frames.viewportDeviceWidth / 160,
+      observerOf(frames, "resize"),
+      observerOf(frames, "intersection"),
     );
     if (typeof read !== "function") throw new Error("Not a function.");
     const answer: unknown = Reflect.apply(read, owner, []);
     const id = `answer:${String(objects.size)}`;
     objects.set(id, answer);
     return { result: { type: "object", objectId: id } };
+  }
+
+  /** A fake observer class whose observers the fixture keeps. */
+  function observerOf(
+    frames: FrameFixture,
+    kind: FakeObserver["kind"],
+  ): new (report: (entries: unknown[]) => void) => FakeObserver {
+    return class extends FakeObserver {
+      constructor(report: (entries: unknown[]) => void) {
+        super(kind, report);
+        frames.observers.push(this);
+      }
+    };
   }
 
   const IDENTITY = [1, 0, 0, 1, 0, 0];
@@ -8267,6 +8430,23 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       fenceThrows: false,
       stall: null,
       stalled: false,
+      ownerAnimations: {},
+      frameCallbacks: [],
+      observers: [],
+      onFence: null,
+    };
+    // Frame callbacks, then layout and resize observers, then where each
+    // intersection observer's targets show, then the tasks after the frame.
+    const drawFrame = (page: PageInFrame): void => {
+      for (const callback of frames.frameCallbacks.splice(0)) callback();
+      page.afterCallbacks();
+      const observers = [...frames.observers];
+      const of = (kind: FakeObserver["kind"]): FakeObserver[] =>
+        observers.filter((observer) => observer.kind === kind);
+      for (const observer of of("resize")) observer.notice();
+      page.afterResizeObservers();
+      for (const observer of of("intersection")) observer.notice();
+      for (const observer of of("intersection")) observer.deliver();
     };
     const objects = new Map<string, unknown>();
     const owners: string[] = [];
@@ -8308,7 +8488,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
           frames.afterCopy = null;
         }
         const object = objects.get(String(params.objectId));
-        const stalls = (read: "measure" | "fence"): boolean => {
+        const stalls = (read: FrameRead): boolean => {
           const { stall } = frames;
           if (stall?.read !== read || stall.afterCopy !== copied) return false;
           frames.stalled = true;
@@ -8330,6 +8510,9 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
             if (params.contextId === undefined) return sent;
             frames.steps.push(`fence:${session}`);
             if (stalls("fence")) return new Promise<never>(() => undefined);
+            drawFrame(QUIET_PAGE);
+            drawFrame(QUIET_PAGE);
+            frames.onFence?.(drawFrame);
             return Promise.resolve(
               frames.fenceThrows
                 ? { exceptionDetails: { text: "Uncaught" } }
@@ -8393,13 +8576,39 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
           case "Runtime.releaseObjectGroup":
             return Promise.resolve({});
           case "Runtime.callFunctionOn": {
-            const owner = ownerAt(
-              Number(String(params.objectId).slice("node:".length)),
+            const declaration = String(params.functionDeclaration);
+            if (typeof object === "object" && object !== null) {
+              // A read on what an earlier read answered by reference.
+              frames.steps.push("watched");
+              if (stalls("watch")) return new Promise<never>(() => undefined);
+              const read: unknown = new Function(`return ${declaration};`)();
+              if (typeof read !== "function") {
+                return Promise.reject(new Error("Not a function."));
+              }
+              return Promise.resolve({
+                result: { value: Reflect.apply(read, object, []) },
+              });
+            }
+            const backendNodeId = Number(
+              String(params.objectId).slice("node:".length),
             );
+            const key = owners[backendNodeId - 1];
+            if (key === undefined) {
+              return Promise.reject(new Error("Could not find node."));
+            }
+            if (params.returnByValue !== true) {
+              if (declaration.includes("requestAnimationFrame")) {
+                frames.steps.push("watch");
+                if (stalls("watch")) return new Promise<never>(() => undefined);
+              }
+              return Promise.resolve(
+                runOwnerRead(frames, key, declaration, objects),
+              );
+            }
+            const owner = ownerAt(backendNodeId);
             if (owner === null) {
               return Promise.reject(new Error("Could not find node."));
             }
-            const declaration = String(params.functionDeclaration);
             if (declaration.includes("IntersectionObserver")) {
               // The border box as drawn, bounded, which is the client rect.
               const map = frames.clientMaps[owner.key] ?? {
@@ -8438,11 +8647,6 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
                   ],
                 },
               });
-            }
-            if (params.returnByValue !== true) {
-              return Promise.resolve(
-                runOwnerRead(frames, owner.key, declaration, objects),
-              );
             }
             // Runs the desktop's own read against the owner's computed style,
             // in its own CSS px.
@@ -9044,13 +9248,13 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
   /** In-process FRAME-2's screenshot, its owner at `box`, after `setup`. */
   async function screenshotCutFrame(
     box: CssRect,
-    setup: (frames: FrameFixture) => void,
+    setup: (frames: FrameFixture, view: FakeWebContents) => void,
   ): Promise<{ result: BrowserCdpResult; view: FakeWebContents }> {
     const harness = createHarness();
     const { capability, view } = await attach(harness);
     const frames = serveFrameTree(view);
     frames.ownerBoxes["root:FRAME-2"] = box;
-    setup(frames);
+    setup(frames, view);
     await readFrameTree(harness, capability, ROOT_TARGET);
     const result = await harness.manager.dispatchElectronTabCdp(
       frameScreenshotDispatch(capability, "FRAME-2", "FRAME-1"),
@@ -9594,7 +9798,276 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     },
   );
 
-  it("measures a frame, has its documents draw it, copies, has them draw again, and measures it again", async () => {
+  const MOVED = {
+    kind: "cdpCaptureScreenshot",
+    ok: false,
+    error: {
+      kind: "cdp_error",
+      message: "The frame moved while the tab was captured.",
+      code: null,
+    },
+  } as const;
+
+  /** A box that holds WIDE_FRAME and cuts nothing of it. */
+  const WIDE_HIDING_BOX = {
+    ...HIDING_BOX,
+    content: { x: 0, y: 0, width: 160, height: 90 },
+  };
+
+  /** Moves WIDE_FRAME down a px; answers how to put it back. */
+  function moveWideFrame(frames: FrameFixture): () => void {
+    frames.ownerBoxes["root:FRAME-2"] = { ...WIDE_FRAME, y: 21 };
+    return () => {
+      frames.ownerBoxes["root:FRAME-2"] = WIDE_FRAME;
+    };
+  }
+
+  it.each([
+    {
+      name: "moved",
+      setup: () => moveWideFrame,
+    },
+    {
+      name: "was cut",
+      setup: (frames: FrameFixture) => {
+        const box = { ...WIDE_HIDING_BOX };
+        frames.ownerAncestors["root:FRAME-2"] = [box];
+        return (): (() => void) => {
+          box.content = HIDING_BOX.content;
+          return () => {
+            box.content = WIDE_HIDING_BOX.content;
+          };
+        };
+      },
+    },
+  ])(
+    "refuses a CDP screenshot of a frame that $name and came back between the measures",
+    async ({ setup }) => {
+      const { result, view } = await screenshotCutFrame(
+        WIDE_FRAME,
+        (frames) => {
+          const change = setup(frames);
+          // Drawn one frame out of place, after the first fence.
+          frames.onFence = (drawFrame) => {
+            frames.onFence = null;
+            const restore = change(frames);
+            drawFrame(QUIET_PAGE);
+            restore();
+          };
+        },
+      );
+
+      expect(result).toEqual(MOVED);
+      expect(view.crops).toEqual([]);
+    },
+  );
+
+  it.each([
+    {
+      name: "the frame callbacks after the watch's",
+      page: (move: () => void): PageInFrame => ({
+        ...QUIET_PAGE,
+        afterCallbacks: move,
+      }),
+    },
+    {
+      name: "a resize observer made after the watch's",
+      page: (move: () => void): PageInFrame => ({
+        ...QUIET_PAGE,
+        afterResizeObservers: move,
+      }),
+    },
+  ])(
+    "refuses a CDP screenshot of a frame its document moves in $name, and puts back before its next frame",
+    async ({ page }) => {
+      const { result, view } = await screenshotCutFrame(
+        WIDE_FRAME,
+        (frames) => {
+          frames.onFence = (drawFrame) => {
+            frames.onFence = null;
+            let restore = (): void => undefined;
+            drawFrame(
+              page(() => {
+                restore = moveWideFrame(frames);
+              }),
+            );
+            restore();
+          };
+        },
+      );
+
+      expect(result).toEqual(MOVED);
+      expect(view.crops).toEqual([]);
+    },
+  );
+
+  const TRANSFORM_KEYFRAMES = [
+    {
+      offset: 0,
+      computedOffset: 0,
+      easing: "linear",
+      composite: "auto",
+      transform: "none",
+    },
+    {
+      offset: 1,
+      computedOffset: 1,
+      easing: "linear",
+      composite: "auto",
+      transform: "translateX(10px)",
+    },
+  ];
+
+  const OPACITY_KEYFRAMES = [
+    {
+      offset: 0,
+      computedOffset: 0,
+      easing: "linear",
+      composite: "auto",
+      opacity: "1",
+    },
+    {
+      offset: 1,
+      computedOffset: 1,
+      easing: "linear",
+      composite: "auto",
+      opacity: "0.5",
+    },
+  ];
+
+  it.each([
+    {
+      name: "its owner runs a transform animation",
+      setup: (frames: FrameFixture) => {
+        frames.ownerAnimations["root:FRAME-2"] = [
+          fakeAnimation("running", false, TRANSFORM_KEYFRAMES),
+        ];
+      },
+    },
+    {
+      name: "an element it is in has a transition of its position about to start",
+      setup: (frames: FrameFixture) => {
+        frames.ownerAncestors["root:FRAME-2"] = [
+          {
+            ...ANCESTOR,
+            animations: [
+              fakeAnimation("running", true, [
+                {
+                  offset: 0,
+                  computedOffset: 0,
+                  easing: "ease",
+                  composite: "replace",
+                  top: "0px",
+                },
+                {
+                  offset: 1,
+                  computedOffset: 1,
+                  easing: "ease",
+                  composite: "replace",
+                  top: "10px",
+                },
+              ]),
+            ],
+          },
+        ];
+      },
+    },
+    {
+      name: "an element it is in starts a transform animation while it is copied",
+      setup: (frames: FrameFixture) => {
+        const ancestor = { ...ANCESTOR };
+        frames.ownerAncestors["root:FRAME-2"] = [ancestor];
+        frames.onFence = () => {
+          frames.onFence = null;
+          ancestor.animations = [
+            fakeAnimation("running", false, TRANSFORM_KEYFRAMES),
+          ];
+        };
+      },
+    },
+  ])("refuses a CDP screenshot of a frame when $name", async ({ setup }) => {
+    const { result, view } = await screenshotCutFrame(WIDE_FRAME, setup);
+
+    expect(result).toEqual(MOVED);
+    expect(view.crops).toEqual([]);
+  });
+
+  it.each([
+    {
+      name: "an element it is in runs an opacity animation",
+      setup: (frames: FrameFixture) => {
+        frames.ownerAncestors["root:FRAME-2"] = [
+          {
+            ...ANCESTOR,
+            animations: [fakeAnimation("running", false, OPACITY_KEYFRAMES)],
+          },
+        ];
+      },
+    },
+    {
+      name: "its owner's transform animation is paused",
+      setup: (frames: FrameFixture) => {
+        frames.ownerAnimations["root:FRAME-2"] = [
+          fakeAnimation("paused", false, TRANSFORM_KEYFRAMES),
+        ];
+      },
+    },
+  ])("crops a CDP screenshot of a frame when $name", async ({ setup }) => {
+    const { result, view } = await screenshotCutFrame(WIDE_FRAME, setup);
+
+    expect(result).toEqual(CROPPED_SCREENSHOT);
+    expect(view.crops).toEqual([{ x: 20, y: 40, width: 200, height: 60 }]);
+  });
+
+  it.each([
+    { type: "mouseWheel" },
+    { type: "gestureScrollUpdate" },
+    { type: "gesturePinchUpdate" },
+    { type: "gestureFlingStart" },
+    { type: "touchMove" },
+    { type: "rawKeyDown" },
+    { type: "mouseDown" },
+    { type: "mouseMove", modifiers: ["leftbuttondown"] },
+  ])(
+    "refuses a CDP screenshot of a frame when the tab gets a $type that can scroll it while it is copied",
+    async (input) => {
+      const { result, view } = await screenshotCutFrame(
+        WIDE_FRAME,
+        (frames, guest) => {
+          frames.onFence = () => {
+            frames.onFence = null;
+            guest.emit("input-event", {}, input);
+          };
+        },
+      );
+
+      expect(result).toEqual(MOVED);
+      expect(view.crops).toEqual([]);
+    },
+  );
+
+  it.each([
+    { type: "mouseMove", modifiers: [] },
+    { type: "keyUp" },
+    { type: "char" },
+  ])(
+    "crops a CDP screenshot of a frame when the tab gets a $type while it is copied",
+    async (input) => {
+      const { result } = await screenshotCutFrame(
+        WIDE_FRAME,
+        (frames, guest) => {
+          frames.onFence = () => {
+            frames.onFence = null;
+            guest.emit("input-event", {}, input);
+          };
+        },
+      );
+
+      expect(result).toEqual(CROPPED_SCREENSHOT);
+    },
+  );
+
+  it("watches a frame's documents draw from before its first measure until they draw past the copy", async () => {
     const harness = createHarness();
     const { capability, view } = await attach(harness);
     const frames = serveFrameTree(view);
@@ -9607,10 +10080,12 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       ),
     ).resolves.toEqual(CROPPED_SCREENSHOT);
     expect(frames.steps).toEqual([
+      "watch",
       "measure",
       "fence:root",
       "copy",
       "fence:root",
+      "watched",
       "measure",
     ]);
   });
@@ -9707,6 +10182,51 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     );
     return { result, view };
   }
+
+  it.each([
+    {
+      name: "the frame holding it moved and came back",
+      during: (
+        frames: FrameFixture,
+        drawFrame: (page: PageInFrame) => void,
+      ) => {
+        frames.ownerBoxes["root:FRAME-2"] = { ...NESTED_PARENT, x: 21 };
+        drawFrame(QUIET_PAGE);
+        frames.ownerBoxes["root:FRAME-2"] = NESTED_PARENT;
+      },
+    },
+    {
+      name: "its owner in an out-of-process frame starts a transform animation",
+      during: (frames: FrameFixture) => {
+        frames.ownerAnimations["oopif:FRAME-2:FRAME-3"] = [
+          fakeAnimation("running", false, TRANSFORM_KEYFRAMES),
+        ];
+      },
+    },
+  ])(
+    "refuses a CDP screenshot of a nested frame when $name while it was copied",
+    async ({ during }) => {
+      const { result, view } = await screenshotNestedFrame((frames) => {
+        frames.outOfProcess = ["FRAME-2"];
+        frames.ownerBoxes["root:FRAME-2"] = NESTED_PARENT;
+        frames.ownerBoxes["oopif:FRAME-2:FRAME-3"] = {
+          x: 0,
+          y: 0,
+          width: 40,
+          height: 20,
+        };
+        frames.onFence = (drawFrame) => {
+          frames.onFence = null;
+          during(frames, drawFrame);
+        };
+      });
+
+      expect(result).toEqual(MOVED);
+      expect(view.crops).toEqual([]);
+    },
+  );
+
+  const NESTED_PARENT = { x: 20, y: 10, width: 100, height: 50 };
 
   it("crops a CDP screenshot of a frame whose edges land on half device px from a whole device px, at its own size rounded", async () => {
     // Laid out at device x 12.5 to 100, y 37.5 to 100.
@@ -10083,8 +10603,12 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
 
   it.each<{
     name: string;
-    stall: { read: "measure" | "fence"; afterCopy: boolean };
+    stall: { read: FrameRead; afterCopy: boolean };
   }>([
+    {
+      name: "a watch's start",
+      stall: { read: "watch", afterCopy: false },
+    },
     {
       name: "a measure before the copy (a page busy with a long task)",
       stall: { read: "measure", afterCopy: false },
@@ -10096,6 +10620,10 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     {
       name: "a draw after the copy",
       stall: { read: "fence", afterCopy: true },
+    },
+    {
+      name: "a watch's end",
+      stall: { read: "watch", afterCopy: true },
     },
     {
       name: "a measure after the copy",
@@ -10137,6 +10665,10 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
           },
         });
         expect(view.lifecycle.includes("capturePage")).toBe(stall.afterCopy);
+        // A watch that started is ended, whatever was late.
+        expect(frames.steps.includes("watched")).toBe(
+          stall.read !== "watch" || stall.afterCopy,
+        );
       } finally {
         vi.useRealTimers();
       }

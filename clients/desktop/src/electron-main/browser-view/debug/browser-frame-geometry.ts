@@ -278,6 +278,102 @@ const READ_SHOWN = `function () {
   });
 }`;
 
+/**
+ * How long a watch may run before it can no longer vouch for its frame, in
+ * ms: past every deadline of the reads it spans.
+ */
+const WATCH_LIMIT_MS = 30_000;
+
+/**
+ * Watches what places a frame owner in its document, read on the owner in an
+ * isolated world, from the call until `end()`. Each frame its document draws
+ * is read once it is laid out, after every frame callback: the owner's client
+ * rect, what {@link READ_CLIPS} reads and the client rect of each element it
+ * names, the scroll offset of the owner and of each element it is in, and the
+ * viewport. Where Chromium shows the owner in that frame, its box and the part
+ * of it its document shows, is read as its `IntersectionObserver` computes it:
+ * once the frame is painted, from where it is drawn, so after every script the
+ * frame runs and with each box rounded as it is drawn. Any of them unlike its
+ * first read, or an animation that may move a box (anything but opacity and
+ * colours) running or about to on any of those elements, is a move. `end()`
+ * answers whether none was seen.
+ */
+const WATCH_OWNER = `function () {
+  const readClips = ${READ_CLIPS};
+  const owner = this;
+  const started = performance.now();
+  const timing = new Set(["offset", "computedOffset", "easing", "composite"]);
+  const paintOnly = (name) => timing.has(name) || name === "opacity" || /color$/i.test(name);
+  const moves = (animation) => (animation.pending || animation.playState === "running") &&
+    animation.effect !== null && animation.effect.getKeyframes().some((frame) => !Object.keys(frame).every(paintOnly));
+  const parentOf = (node) => {
+    if (node.assignedSlot) return node.assignedSlot;
+    const parent = node.parentNode;
+    if (parent === null) return null;
+    return parent.nodeType === 11 ? parent.host : parent.nodeType === 1 ? parent : null;
+  };
+  const box = (r) => [r.x, r.y, r.width, r.height];
+  const rect = (element) => box(element.getBoundingClientRect());
+  const read = () => {
+    const chain = [];
+    for (let node = owner; node !== null; node = parentOf(node)) chain.push(node);
+    if (chain.some((node) => node.getAnimations().some(moves))) return null;
+    const [clips, ...elements] = readClips.call(owner);
+    const view = visualViewport;
+    return JSON.stringify([clips, rect(owner), elements.map(rect), chain.map((node) => [node.scrollLeft, node.scrollTop]),
+      [view.offsetLeft, view.offsetTop, view.scale, view.width, view.height, innerWidth, innerHeight, devicePixelRatio]]);
+  };
+  const first = read();
+  let firstShown = null;
+  let moved = first === null;
+  let watching = true;
+  const check = () => {
+    if (!watching) return;
+    if (performance.now() - started > ${String(WATCH_LIMIT_MS)}) moved = true;
+    if (!moved && read() !== first) moved = true;
+    if (moved) stop();
+  };
+  const compare = (entries) => {
+    for (const entry of entries) {
+      const seen = JSON.stringify([entry.isIntersecting, box(entry.boundingClientRect),
+        box(entry.intersectionRect), box(entry.rootBounds)]);
+      if (firstShown === null) firstShown = seen;
+      else if (seen !== firstShown) moved = true;
+    }
+    if (moved) stop();
+  };
+  // A new observation reports in the next frame: once it is laid out, and
+  // where it is drawn once it is painted.
+  const laidOut = new ResizeObserver(check);
+  const shown = new IntersectionObserver(compare, { root: document });
+  const stop = () => {
+    watching = false;
+    laidOut.disconnect();
+    shown.disconnect();
+  };
+  const frame = () => {
+    compare(shown.takeRecords());
+    check();
+    if (!watching) return;
+    laidOut.unobserve(owner);
+    laidOut.observe(owner);
+    shown.unobserve(owner);
+    shown.observe(owner);
+    requestAnimationFrame(frame);
+  };
+  frame();
+  return {
+    end: () => {
+      if (watching) compare(shown.takeRecords());
+      check();
+      stop();
+      return !moved;
+    },
+  };
+}`;
+
+const END_WATCH = `function () { return this.end(); }`;
+
 export interface FrameGeometryPort {
   /** The recorded parent, null for the tab's own frame; throws for a gone frame. */
   readonly parentOf: (frameId: string) => string | null;
@@ -668,6 +764,108 @@ export function sameRegion(
     before.rect.width === after.rect.width &&
     before.rect.height === after.rect.height
   );
+}
+
+export interface FrameWatch {
+  /** Stops the watch; answers whether nothing that places the frame changed. */
+  readonly end: () => Promise<boolean>;
+}
+
+/**
+ * Starts {@link WATCH_OWNER} on the frame's owner and on the owner of every
+ * frame above it, each in the document that holds it.
+ */
+export async function watchFrameOwners(
+  frameId: string,
+  port: FrameGeometryPort,
+): Promise<FrameWatch> {
+  const owners: { frameId: string; parentFrameId: string }[] = [];
+  let id = frameId;
+  for (let parent = port.parentOf(id); parent !== null;) {
+    owners.push({ frameId: id, parentFrameId: parent });
+    id = parent;
+    parent = port.parentOf(id);
+  }
+  const watches = await Promise.allSettled(
+    owners.map((owner) => watchOwner(port, owner)),
+  );
+  const ends = watches.flatMap((watch) =>
+    watch.status === "fulfilled" ? [watch.value] : [],
+  );
+  const failure = watches.find((watch) => watch.status === "rejected");
+  if (failure !== undefined) {
+    await Promise.all(ends.map((end) => end().catch(() => false)));
+    throw failure.reason;
+  }
+  return {
+    end: async () =>
+      (await Promise.all(ends.map((end) => end()))).every(Boolean),
+  };
+}
+
+async function watchOwner(
+  port: FrameGeometryPort,
+  { frameId, parentFrameId }: { frameId: string; parentFrameId: string },
+): Promise<() => Promise<boolean>> {
+  const sessionId = (await port.resolve(parentFrameId)).sessionId ?? undefined;
+  const [node, contextId] = await Promise.all([
+    port.send("DOM.getFrameOwner", { frameId }, sessionId),
+    isolatedWorld(port, parentFrameId, sessionId),
+  ]);
+  const objectGroup = `${WORLD_NAME}:${String((objectGroups += 1))}`;
+  const release = (): void => {
+    void port
+      .send("Runtime.releaseObjectGroup", { objectGroup }, sessionId)
+      .catch(() => undefined);
+  };
+  const call = async (
+    objectId: string,
+    functionDeclaration: string,
+    returnByValue: boolean,
+  ): Promise<Record<string, unknown>> => {
+    const called = requireRecord(
+      await port.send(
+        "Runtime.callFunctionOn",
+        { objectId, functionDeclaration, returnByValue },
+        sessionId,
+      ),
+      "Runtime.callFunctionOn",
+    );
+    if (called.exceptionDetails !== undefined) {
+      throw invalidCdpResponse("Runtime.callFunctionOn.result");
+    }
+    return requireRecord(called.result, "Runtime.callFunctionOn.result");
+  };
+  try {
+    const ownerId = await resolveOwner(
+      port,
+      requireNumber(
+        requireRecord(node, "DOM.getFrameOwner").backendNodeId,
+        "backendNodeId",
+      ),
+      contextId,
+      objectGroup,
+      sessionId,
+    );
+    const watchId = requireString(
+      (await call(ownerId, WATCH_OWNER, false)).objectId,
+      "Runtime.callFunctionOn.result.objectId",
+    );
+    return async () => {
+      try {
+        const { value } = await call(watchId, END_WATCH, true);
+        if (typeof value !== "boolean") {
+          throw invalidCdpResponse("Runtime.callFunctionOn.result.value");
+        }
+        return value;
+      } finally {
+        release();
+      }
+    };
+  } catch (error) {
+    release();
+    throw error;
+  }
 }
 
 /** The execution context of the desktop's isolated world in a frame. */
