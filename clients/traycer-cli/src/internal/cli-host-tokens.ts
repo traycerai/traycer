@@ -479,9 +479,12 @@ export interface CliHostTokens {
   heldTokenEnd(hostId: string): number | null;
   /**
    * Renews a usable held token that ends within
-   * {@link HOST_TOKEN_RENEWAL_LEAD_MS}: one fresh mint and, when its token
-   * still ends that soon (it ends with the sign-in that bought it), one
-   * refresh of that sign-in and one more. One per host process at a time
+   * {@link HOST_TOKEN_RENEWAL_LEAD_MS}. A sign-in that does not outlive the
+   * held token by that lead is refreshed first, and the host minted once
+   * with the refreshed one (none when the refresh neither rotates nor
+   * adopts); one that does is minted with at once. One whose end is unknown
+   * is minted with, and when the token bought still ends that soon, refreshed
+   * once and minted with once more. One per host process at a time
    * for this handle. Its asks tell this handle's listeners nothing, so it
    * ends no command: one that fails leaves the held token in force to its
    * end. Answers {@link heldTokenEnd} after it.
