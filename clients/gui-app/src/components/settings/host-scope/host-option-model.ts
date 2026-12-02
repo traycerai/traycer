@@ -794,11 +794,14 @@ export function pickableHostOptions(
 
 /**
  * The rows the app-wide host may be switched to (the account menu): personal
- * hosts, then the person's own pickable sandboxes. A team's sandbox is never
- * one - it serves its team's environment, and the selection authority refuses
- * it - so offering it would be a pick that does nothing. A team sandbox whose
- * registry row has not arrived lands in the own-sandbox group (grouping reads
- * the row's owner), so the directory's `teamOwned` fact excludes it too.
+ * hosts, a team's computer only when it is the one this app runs on, then the
+ * person's own pickable sandboxes. A team's computer elsewhere is never one:
+ * the selection authority refuses it (`team-host`) and a member reaches it in
+ * a tab, so offering it would be a pick that does nothing. Nor is a team's
+ * sandbox - it serves its team's environment, and the authority refuses it.
+ * A team sandbox whose registry row has not arrived lands in the own-sandbox
+ * group (grouping reads the row's owner), so the directory's `teamOwned` fact
+ * excludes it too. The row the app is on (`keepHostId`) always stays.
  */
 export function appWideHostOptions(
   hosts: readonly HostScopeOption[],
@@ -807,7 +810,11 @@ export function appWideHostOptions(
   const groups = groupHostOptions(hosts, false, null, keepHostId);
   return [
     ...groups.personal,
-    ...groups.teams.flatMap((team) => team.computers),
+    ...groups.teams.flatMap((team) =>
+      team.computers.filter(
+        (host) => host.isLocalMachine || host.hostId === keepHostId,
+      ),
+    ),
     ...groups.sandboxes.filter(
       (host) => host.sandbox === null || !host.sandbox.teamOwned,
     ),
