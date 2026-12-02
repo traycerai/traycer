@@ -82,6 +82,8 @@ export interface AccountCacheMain {
   window(windowId: string, documentId: string): RendererAccountCacheAuthority;
   /** A sign-out receipt for `accountId`, applied and proven as main does. */
   retireByReceipt(accountId: string, receiptId: string): Promise<void>;
+  /** Run every timer main has set, as if each one's time came. */
+  runScheduled(): void;
   /** Quit and launch main again: same folder and saved identities, nothing published. */
   restart(): Promise<AccountCacheMain>;
   dispose(): Promise<void>;
@@ -116,6 +118,7 @@ async function launchMain(
   );
   const revokeListeners = new Map<string, Set<(leaseId: string) => void>>();
   const changeListeners = new Set<() => void>();
+  const scheduled = new Set<() => void>();
   let leases = 0;
   // After any reply main already sent: IPC delivers events in send order.
   const deliver = (run: () => void): void => {
@@ -145,7 +148,12 @@ async function launchMain(
       for (const listener of changeListeners) deliver(listener);
     },
     newLeaseId: () => `lease-${++leases}`,
-    schedule: () => () => undefined,
+    schedule: (_delayMs, run) => {
+      scheduled.add(run);
+      return () => {
+        scheduled.delete(run);
+      };
+    },
     warn: () => undefined,
   });
   const window = (
@@ -189,6 +197,12 @@ async function launchMain(
     authority,
     identities,
     window,
+    runScheduled: () => {
+      for (const run of [...scheduled]) {
+        scheduled.delete(run);
+        run();
+      }
+    },
     retireByReceipt: async (retired, receiptId) => {
       await service.observeAccountRetirements([
         {

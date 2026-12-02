@@ -11,8 +11,8 @@ import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal"
 /** The ledger facts account caches follow (`DesktopStateService`). */
 export interface AccountCacheLedger {
   accountCacheGeneration(accountId: string): number | null;
-  /** `accountCacheGeneration` as it answers now, fixed against later changes. */
-  accountCacheGenerations(): (accountId: string) => number | null;
+  /** The newest generation issued; later ones are above it. `null` while unread. */
+  issuedAccountCacheGeneration(): number | null;
   provenAccountCacheFloor(hash: string): number | null;
   onCacheAuthorityChanged(listener: () => void): () => void;
 }
@@ -101,20 +101,22 @@ interface SavedIdentity {
   readonly sealed: string;
 }
 
-/** The documents a window has loaded: the live one, and those it replaced. */
-interface WindowDocuments {
-  current: string;
-  readonly replaced: Set<string>;
+/** The document a window shows now, and whether its renderer died. */
+interface WindowDocument {
+  readonly documentId: string;
+  ended: boolean;
 }
 
 const IDENTITY_FORMAT_VERSION = 2;
 const IDENTITY_FILE = /^([0-9a-f]{16})\.json(\.tmp)?$/;
 const SWEEP_RETRY_MS = 30_000;
 /**
- * A Cache Storage open a replaced document dispatched before it went can still
- * land after the bucket was deleted; windows sweep again once it has.
+ * A Cache Storage open a document dispatched before it went can still land
+ * after the bucket was deleted, and nothing reports when it has. Windows are
+ * asked to sweep again on this schedule; one landing later still is swept at
+ * the next launch.
  */
-const LATE_OPEN_SWEEP_MS = 5_000;
+const LATE_OPEN_SWEEPS_MS = [5_000, 30_000, 120_000, 600_000] as const;
 
 function identityFileName(hash: string): string {
   return `${hash}.json`;
@@ -172,7 +174,8 @@ function parseSavedIdentity(raw: string): SavedIdentity | null {
  * A revoked chat-parts lease opens nothing more, and its window releases it
  * once what it started has settled. A document a window replaced, by a reload
  * or a crash, holds nothing: its leases end when main hears it went, or when
- * the document after it first asks. A bucket is offered for deletion only
+ * the document after it first asks, and windows sweep again for an open it
+ * had already sent. A bucket is offered for deletion only
  * when its generation is below the proven floor and no lease names it, so a
  * retired generation can never be opened again.
  *
@@ -182,18 +185,12 @@ function parseSavedIdentity(raw: string): SavedIdentity | null {
 export class AccountCacheAuthority {
   private readonly options: AccountCacheAuthorityOptions;
   private readonly leases = new Map<string, Lease>();
-  private readonly documents = new Map<string, WindowDocuments>();
+  private readonly documents = new Map<string, WindowDocument>();
   private readonly boot: string;
-  /** Bumped at every ledger change, so a fence names the state it read. */
-  private ledgerVersion = 0;
-  private readonly generationsAt = new Map<
-    number,
-    (accountId: string) => number | null
-  >();
   private nextOrder = 0;
   private identityWork: Promise<void> = Promise.resolve();
   private cancelSweepRetry: (() => void) | null = null;
-  private readonly cancelLateSweeps = new Set<() => void>();
+  private cancelLateSweep: (() => void) | null = null;
   private readonly stops: Array<() => void> = [];
   private disposed = false;
 
@@ -201,10 +198,7 @@ export class AccountCacheAuthority {
     this.options = options;
     this.boot = options.newLeaseId();
     this.stops.push(
-      options.ledger.onCacheAuthorityChanged(() => {
-        this.ledgerVersion += 1;
-        this.revalidate();
-      }),
+      options.ledger.onCacheAuthorityChanged(() => this.revalidate()),
       options.admissions.onAdmission(() => this.revalidate()),
       options.credentials.onChange(() => this.revalidate()),
     );
@@ -267,10 +261,10 @@ export class AccountCacheAuthority {
    * first request replaces the one before it.
    */
   documentGone(windowId: string): void {
-    const documents = this.documents.get(windowId);
-    if (documents === undefined) return;
-    documents.replaced.add(documents.current);
-    this.releaseDocument(windowId, documents.current);
+    const current = this.documents.get(windowId);
+    if (current === undefined || current.ended) return;
+    current.ended = true;
+    this.releaseDocument(windowId, current.documentId);
   }
 
   /** A closed window opens nothing more. */
@@ -280,9 +274,9 @@ export class AccountCacheAuthority {
     for (const lease of [...this.leases.values()]) {
       if (lease.windowId !== windowId) continue;
       this.leases.delete(lease.leaseId);
-      released = true;
+      released ||= lease.purpose === "chat-parts";
     }
-    if (released) this.options.broadcastChanged();
+    if (released) this.sweepForLateOpens();
   }
 
   retiredBuckets(
@@ -337,15 +331,11 @@ export class AccountCacheAuthority {
    * issued before.
    */
   identityFence(): IdentityFence | null {
-    if (this.disposed) return null;
-    if (!this.generationsAt.has(this.ledgerVersion))
-      this.generationsAt.set(
-        this.ledgerVersion,
-        this.options.ledger.accountCacheGenerations(),
-      );
+    const ceiling = this.options.ledger.issuedAccountCacheGeneration();
+    if (this.disposed || ceiling === null) return null;
     const order = this.nextOrder;
     this.nextOrder += 1;
-    return { boot: this.boot, version: this.ledgerVersion, order };
+    return { boot: this.boot, ceiling, order };
   }
 
   async writeIdentity(
@@ -356,8 +346,10 @@ export class AccountCacheAuthority {
   ): Promise<void> {
     if (!this.options.sealer.available() || fence.boot !== this.boot) return;
     if (fence.order >= this.nextOrder) return;
-    const generation = this.generationsAt.get(fence.version)?.(accountId);
-    if (generation === undefined || generation === null) return;
+    // Every generation issued after the fence is above its ceiling, so one at
+    // or below it is the generation the account had at the fence.
+    const generation = this.options.ledger.accountCacheGeneration(accountId);
+    if (generation === null || generation > fence.ceiling) return;
     const hash = credentialAccountHash(accountId);
     try {
       await this.enqueue(async () => {
@@ -397,37 +389,30 @@ export class AccountCacheAuthority {
     for (const stop of this.stops.splice(0)) stop();
     this.cancelSweepRetry?.();
     this.cancelSweepRetry = null;
-    for (const cancel of this.cancelLateSweeps) cancel();
-    this.cancelLateSweeps.clear();
+    this.cancelLateSweep?.();
+    this.cancelLateSweep = null;
     this.leases.clear();
     this.documents.clear();
   }
 
   /**
-   * Whether `documentId` may act for `windowId`. The first request of a new
-   * document means every earlier one went: requests from one renderer arrive
-   * in the order it sent them. A replaced document is refused.
+   * Whether `documentId` may act for `windowId`. Main is asked only by a
+   * document still in its frame (the IPC layer refuses a frame that
+   * navigated), so a new document's first request means the one before it
+   * went. A document whose renderer died is refused.
    */
   private enter(windowId: string, documentId: string): boolean {
-    const documents = this.documents.get(windowId);
-    if (documents === undefined) {
-      this.documents.set(windowId, {
-        current: documentId,
-        replaced: new Set(),
-      });
-      return true;
-    }
-    if (documents.current === documentId) return true;
-    if (documents.replaced.has(documentId)) return false;
-    const previous = documents.current;
-    documents.replaced.add(previous);
-    documents.current = documentId;
-    this.releaseDocument(windowId, previous);
+    const current = this.documents.get(windowId);
+    if (current?.documentId === documentId) return !current.ended;
+    this.documents.set(windowId, { documentId, ended: false });
+    if (current !== undefined && !current.ended)
+      this.releaseDocument(windowId, current.documentId);
     return true;
   }
 
   private isCurrent(windowId: string, documentId: string): boolean {
-    return this.documents.get(windowId)?.current === documentId;
+    const current = this.documents.get(windowId);
+    return current?.documentId === documentId && !current.ended;
   }
 
   private releaseDocument(windowId: string, documentId: string): void {
@@ -438,13 +423,31 @@ export class AccountCacheAuthority {
       this.leases.delete(lease.leaseId);
       released ||= lease.purpose === "chat-parts";
     }
-    if (!released || this.disposed) return;
+    if (released) this.sweepForLateOpens();
+  }
+
+  /**
+   * Leases ended without their document letting go: windows sweep now, and
+   * again on the late-open schedule, which a newer ending starts over.
+   */
+  private sweepForLateOpens(): void {
+    if (this.disposed) return;
     this.options.broadcastChanged();
-    const cancel = this.options.schedule(LATE_OPEN_SWEEP_MS, () => {
-      this.cancelLateSweeps.delete(cancel);
-      this.options.broadcastChanged();
-    });
-    this.cancelLateSweeps.add(cancel);
+    this.cancelLateSweep?.();
+    const after = (step: number): void => {
+      if (step >= LATE_OPEN_SWEEPS_MS.length) {
+        this.cancelLateSweep = null;
+        return;
+      }
+      this.cancelLateSweep = this.options.schedule(
+        LATE_OPEN_SWEEPS_MS[step],
+        () => {
+          this.options.broadcastChanged();
+          after(step + 1);
+        },
+      );
+    };
+    after(0);
   }
 
   private leaseChatParts(

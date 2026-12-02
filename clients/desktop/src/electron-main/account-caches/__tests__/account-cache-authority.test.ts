@@ -46,6 +46,12 @@ function signedIn(userId: string, token: string): DesktopAuthSessionSnapshot {
   };
 }
 
+/** The credentials file as main reads it; a test can hold the next read. */
+interface CredentialsFile {
+  current: { accountId: string; token: string } | null;
+  heldRead: Promise<void> | null;
+}
+
 /** The identity folder in memory; a test can hold a read open or fail one. */
 class MemoryIdentityFiles implements IdentityFiles {
   readonly saved = new Map<string, string>();
@@ -116,14 +122,17 @@ async function boot(session: DesktopAuthSessionSnapshot | null) {
     (accountId) => service.accountRetirementReceipt(accountId),
     () => service.stagingCutoffs(),
   );
-  const file: { current: { accountId: string; token: string } | null } = {
+  const file: CredentialsFile = {
     current: { accountId: ACCOUNT_A, token: "token-a1" },
+    heldRead: null,
   };
   const fileListeners = new Set<() => void>();
   const files = new MemoryIdentityFiles();
   const sealer = { on: true };
   const revoked: string[] = [];
   const warnings: unknown[][] = [];
+  const sweepsAsked = { count: 0 };
+  const scheduled = new Set<() => void>();
   let ids = 0;
   /** Main's authority; called again, the authority of main launched anew. */
   const launch = (): AccountCacheAuthority => {
@@ -131,7 +140,13 @@ async function boot(session: DesktopAuthSessionSnapshot | null) {
       ledger: service,
       admissions,
       credentials: {
-        current: () => Promise.resolve(file.current),
+        current: async () => {
+          const credential = file.current;
+          const held = file.heldRead;
+          file.heldRead = null;
+          if (held !== null) await held;
+          return credential;
+        },
         onChange: (listener) => {
           fileListeners.add(listener);
           return () => {
@@ -149,9 +164,16 @@ async function boot(session: DesktopAuthSessionSnapshot | null) {
       notifyRevoked: (_windowId, leaseId) => {
         revoked.push(leaseId);
       },
-      broadcastChanged: () => undefined,
+      broadcastChanged: () => {
+        sweepsAsked.count += 1;
+      },
       newLeaseId: () => `id-${++ids}`,
-      schedule: () => () => undefined,
+      schedule: (_delayMs, run) => {
+        scheduled.add(run);
+        return () => {
+          scheduled.delete(run);
+        };
+      },
       warn: (...args) => {
         warnings.push(args);
       },
@@ -200,11 +222,21 @@ async function boot(session: DesktopAuthSessionSnapshot | null) {
   ) => {
     file.current = credential;
   };
+  /** Run every timer main has set, as if each one's time came. */
+  const runScheduled = () => {
+    for (const run of [...scheduled]) {
+      scheduled.delete(run);
+      run();
+    }
+  };
   return {
     service,
     authSession,
     authority,
     launch,
+    file,
+    sweepsAsked,
+    runScheduled,
     files,
     sealer,
     faults,
@@ -317,7 +349,7 @@ describe("chat part buckets", () => {
     expect(main.retired([a0.bucket ?? ""])).toEqual([a0.bucket]);
   });
 
-  it("ends a reloaded document's leases at the next document's first request, and refuses the old one after", async () => {
+  it("ends a reloaded document's leases at the next document's first request", async () => {
     const main = await boot(signedIn(ACCOUNT_A, "token-a1"));
     const a0 = await main.chatParts(ACCOUNT_A);
     await main.retireByReceipt(HASH_A, "receipt-a");
@@ -325,10 +357,18 @@ describe("chat part buckets", () => {
     expect(
       main.authority.retiredBuckets(WINDOW, RELOADED, [a0.bucket ?? ""]),
     ).toEqual([a0.bucket]);
-    expect(
-      await main.lease({ purpose: "chat-parts", accountId: ACCOUNT_A }),
-    ).toEqual({ kind: "held" });
-    expect(main.retired([a0.bucket ?? ""])).toEqual([]);
+  });
+
+  it("keeps asking windows to sweep after it ends leases a closed window never released", async () => {
+    const main = await boot(signedIn(ACCOUNT_A, "token-a1"));
+    await main.chatParts(ACCOUNT_A);
+    main.authority.windowClosed(WINDOW);
+    const asked = main.sweepsAsked.count;
+
+    for (let step = 0; step < 4; step += 1) main.runScheduled();
+    expect(main.sweepsAsked.count).toBe(asked + 4);
+    main.runScheduled();
+    expect(main.sweepsAsked.count).toBe(asked + 4);
   });
 
   it("ends a crashed document's leases when its renderer goes", async () => {
@@ -341,6 +381,20 @@ describe("chat part buckets", () => {
 
     main.authority.documentGone(WINDOW);
     expect(fromAnotherWindow()).toEqual([a0.bucket]);
+  });
+
+  it("grants nothing to a document whose renderer died while its request was out", async () => {
+    const main = await boot(signedIn(ACCOUNT_A, "token-a1"));
+    const gate = Promise.withResolvers<undefined>();
+    main.file.heldRead = gate.promise;
+    const asking = main.lease({ purpose: "identity", token: "token-a1" });
+
+    main.authority.documentGone(WINDOW);
+    gate.resolve(undefined);
+    expect(await asking).toEqual({ kind: "held" });
+    expect(
+      await main.lease({ purpose: "chat-parts", accountId: ACCOUNT_A }),
+    ).toEqual({ kind: "held" });
   });
 });
 

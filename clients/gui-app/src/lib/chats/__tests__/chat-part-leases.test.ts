@@ -173,7 +173,7 @@ describe("desktop chat parts under main's leases", () => {
     });
   });
 
-  it("deletes a bucket the page held when it reloaded, once the reloaded page sweeps", async () => {
+  it("deletes a bucket the page held when it reloaded, and again when the old page's open lands later", async () => {
     const storage = new FakeCacheStorage();
     const before = chatPartBucketName(HASH, 0);
     storage.buckets.set(before, new Map());
@@ -198,7 +198,16 @@ describe("desktop chat parts under main's leases", () => {
     await vi.waitFor(() => {
       expect(storage.buckets.has(before)).toBe(false);
     });
+
+    // The open the old page sent before it went lands after the delete.
     openGate.resolve(undefined);
+    await vi.waitFor(() => {
+      expect(storage.buckets.has(before)).toBe(true);
+    });
+    running.runScheduled();
+    await vi.waitFor(() => {
+      expect(storage.buckets.has(before)).toBe(false);
+    });
   });
 
   it("keeps the account's bucket when only this window signs out", async () => {

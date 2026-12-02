@@ -1581,25 +1581,14 @@ export class DesktopStateService {
   }
 
   /**
-   * {@link accountCacheGeneration} for every account as it answers now, fixed:
-   * later ledger changes do not move what it returns.
+   * The newest cache generation the ledger has issued, or `null` while it is
+   * unread or blocked. Every Clear or account retirement issues the next one,
+   * so no account's {@link accountCacheGeneration} moves to a value at or
+   * below what this answered before.
    */
-  accountCacheGenerations(): (accountId: string) => number | null {
-    if (!this.accountCutoffsReadable() || this.ledger.syncOwed !== null)
-      return () => null;
-    const { clearCutoff, accountChoiceCutoffs, accountRetirements } =
-      this.ledger.cutoffs;
-    const choices = new Map(accountChoiceCutoffs);
-    const retired = new Set(accountRetirements.keys());
-    const fenced = new Set(this.accountFences.keys());
-    return (accountId) => {
-      const hash = accountHash(accountId);
-      if (fenced.has(hash)) return null;
-      return Math.max(
-        clearCutoff,
-        choices.get(hash) ?? (retired.has(hash) ? 1 : 0),
-      );
-    };
+  issuedAccountCacheGeneration(): number | null {
+    if (!this.loadDone || this.ledger.blocked) return null;
+    return this.ledger.cutoffs.clearGeneration;
   }
 
   /**

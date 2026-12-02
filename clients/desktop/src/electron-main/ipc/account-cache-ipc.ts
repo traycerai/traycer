@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { z } from "zod";
 import type { StoredCredentials } from "@traycer/protocol/config/credentials";
 import {
@@ -21,6 +20,17 @@ export interface AccountCacheIo {
   readonly files: IdentityFiles;
 }
 
+/** What the handlers read of an invoke: the sender, and its frame while it still shows the document. */
+export interface AccountCacheIpcEvent {
+  /** `null` once the frame navigated away from the document that sent it. */
+  readonly senderFrame: object | null;
+  readonly sender: {
+    readonly id: number;
+    on(event: "render-process-gone", listener: () => void): unknown;
+    removeListener(event: "render-process-gone", listener: () => void): unknown;
+  };
+}
+
 export interface AccountCacheIpcBridge {
   /** The credentials file; without it no identity lease is granted. */
   readonly authTokenStore?: {
@@ -36,7 +46,7 @@ export interface AccountCacheIpcBridge {
   };
   handleInvoke(
     channel: string,
-    handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown,
+    handler: (event: AccountCacheIpcEvent, ...args: unknown[]) => unknown,
   ): void;
   fanOut(channel: string, payload: unknown): void;
   safeSendToWindow(
@@ -68,7 +78,7 @@ const bucketNamesSchema = z
 const identitySchema = z.string().min(1).max(MAX_IDENTITY_LENGTH);
 const fenceSchema = z.strictObject({
   boot: idSchema,
-  version: z.number().int().nonnegative(),
+  ceiling: z.number().int().nonnegative(),
   order: z.number().int().nonnegative(),
 });
 
@@ -130,13 +140,23 @@ export function registerAccountCacheIpc(
       log.warn(message, { code });
     },
   });
-  const windowOf = (event: IpcMainInvokeEvent): string | null =>
+  const windowOf = (event: AccountCacheIpcEvent): string | null =>
     bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)?.windowId ??
     null;
+  /**
+   * The window of a document still in its frame. A request a document sent
+   * before its frame navigated is answered as for no window, so a replaced
+   * document cannot take a lease or end the one that replaced it.
+   */
+  const liveWindowOf = (event: AccountCacheIpcEvent): string | null =>
+    event.senderFrame === null ? null : windowOf(event);
 
   /** Each window that asked, and how to stop hearing its renderer die. */
   const known = new Map<string, () => void>();
-  const observe = (windowId: string, contents: WebContents): void => {
+  const observe = (
+    windowId: string,
+    contents: AccountCacheIpcEvent["sender"],
+  ): void => {
     if (known.has(windowId)) return;
     const gone = (): void => {
       authority.documentGone(windowId);
@@ -160,7 +180,7 @@ export function registerAccountCacheIpc(
   bridge.handleInvoke(
     RunnerHostInvoke.accountCachesLease,
     (event, rawDocument, raw) => {
-      const windowId = windowOf(event);
+      const windowId = liveWindowOf(event);
       if (windowId === null) return { kind: "held" };
       observe(windowId, event.sender);
       return authority.lease(
@@ -177,7 +197,7 @@ export function registerAccountCacheIpc(
   bridge.handleInvoke(
     RunnerHostInvoke.accountCachesRetiredBuckets,
     (event, rawDocument, raw) => {
-      const windowId = windowOf(event);
+      const windowId = liveWindowOf(event);
       if (windowId === null) return [];
       observe(windowId, event.sender);
       return authority.retiredBuckets(

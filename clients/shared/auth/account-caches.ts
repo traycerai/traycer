@@ -75,8 +75,11 @@ export type AccountCacheLeaseRequest =
 export interface IdentityFence {
   /** The main process that issued it; a fence from another is refused. */
   readonly boot: string;
-  /** The ledger state main read when it issued the fence. */
-  readonly version: number;
+  /**
+   * The newest cache generation the ledger had issued. A save is refused for
+   * an account whose generation is above it: a Clear or retirement came after.
+   */
+  readonly ceiling: number;
   /** Strictly increasing within `boot`, in the order validations started. */
   readonly order: number;
 }
