@@ -3141,97 +3141,9 @@ export function createOpenEpicStore(
         if (!seedCoversOutgoingBody(requirement, seed.receipt, seed.update))
           return { kind: "wait", for: "proof" };
       }
-      return readyOrFollow({ held, owedCuts, archived, seed, isFresh });
-    }
-
-    /**
-     * The archive proved against the seed: ready to place, or, for a held
-     * display whose only work is the proved words, the unsealed follow.
-     */
-    function readyOrFollow({
-      held,
-      owedCuts,
-      archived,
-      seed,
-      isFresh,
-    }: {
-      readonly held: HeldArtifactBody | null;
-      readonly owedCuts: number;
-      readonly archived: readonly AcknowledgedSource[];
-      readonly seed: ArtifactBodyTakeoverSeed;
-      readonly isFresh: () => boolean;
-    }):
-      | {
-          readonly kind: "ready";
-          readonly seed: ArtifactBodyTakeoverSeed;
-          readonly archives: ReadonlyMap<object, AcknowledgedArchiveProof>;
-          readonly isFresh: () => boolean;
-        }
-      | HeldBodyFollow
-      | { readonly kind: "wait"; readonly for: "proof" } {
-      const archives = new Map<object, AcknowledgedArchiveProof>();
       if (!proveArchivedSources(archived, seed, archives))
         return { kind: "wait", for: "proof" };
-      return (
-        followByArchiveProof({ held, owedCuts, seed, isFresh, archives }) ?? {
-          kind: "ready",
-          seed,
-          archives,
-          isFresh,
-        }
-      );
-    }
-
-    /**
-     * The follow for a held display whose only work is acknowledged words
-     * this candidate proved by receipt or structure (its outgoing body
-     * covered by receipt or equality, as checked just before), or null. Such
-     * a display takes the same unsealed hand-off as one the position proves
-     * (`followHeldBody`): it owes nothing a capture must carry, and the
-     * archive left with the outgoing source settles after adoption. The
-     * sealed path stays for a display that owes an unacknowledged word.
-     * `releasable` asks again, live: no owed or unacknowledged work since,
-     * and every acknowledged word now archived is one this candidate proved.
-     */
-    function followByArchiveProof({
-      held,
-      owedCuts,
-      seed,
-      isFresh,
-      archives,
-    }: {
-      readonly held: HeldArtifactBody | null;
-      readonly owedCuts: number;
-      readonly seed: ArtifactBodyTakeoverSeed;
-      readonly isFresh: () => boolean;
-      readonly archives: ReadonlyMap<object, AcknowledgedArchiveProof>;
-    }): HeldBodyFollow | null {
-      // Only the held display's own source: another carry source's work is
-      // staged onto the seed with the adoption by the managed held path.
-      const onlyProvedWords = () =>
-        owedCuts === 0 &&
-        held?.source.mountedBodyOwesUnacknowledgedWork?.(artifactId) ===
-          false &&
-        heldContext
-          .readCarrySources()
-          .every((origin) => origin === held.source) &&
-        readAcknowledgedSources().every(({ origin, archive }) =>
-          archive.every(
-            ({ cutId }) => archives.get(origin)?.cuts.get(cutId) === true,
-          ),
-        );
-      if (held === null || archives.size === 0 || !onlyProvedWords())
-        return null;
-      const awaitsService = () =>
-        servedCarryGeneration(artifactId, seed.docGuid) !== seed.generation;
-      return {
-        kind: "follow",
-        held,
-        seed,
-        isFresh,
-        releasable: () => !awaitsService() && onlyProvedWords(),
-        awaitsService,
-      };
+      return { kind: "ready", seed, archives, isFresh };
     }
 
     /**
@@ -3338,6 +3250,10 @@ export function createOpenEpicStore(
         if (qualified.kind !== "ready") return qualified;
         const { seed, archives, isFresh } = qualified;
         if (!isFresh()) return { kind: "wait", for: "proof" };
+        if (held !== null && seed !== null) {
+          const handedOff = await handOffProvedArchive(held, seed);
+          if (handedOff !== null) return handedOff;
+        }
         let releaseWriter = held?.source.sealBodyWriter?.(artifactId);
         let adopted = false;
         const unseal = () => {
@@ -3374,6 +3290,71 @@ export function createOpenEpicStore(
           unseal();
         }
         return settlement;
+
+        /**
+         * The unsealed hand-off for a held display when every carry source's
+         * current work is a confirmed word this candidate proved, or null for
+         * the sealed path. Only a capture tells that apart from a source with
+         * unconfirmed or worker-only work, so one is taken here with the
+         * writer still open: it pins the cuts it reads, so it does not wait for
+         * the editor to leave. A keystroke after it makes the capture stale,
+         * which `releasable` asks again at adoption, with the display's own
+         * unacknowledged work. The display then follows the seed as
+         * `followHeldBody` does, with no seal, and the archives settle after
+         * adoption, as any acknowledged archive does. Anything unconfirmed in
+         * the capture keeps today's sealed path, which stages it with the
+         * adoption.
+         */
+        async function handOffProvedArchive(
+          heldBody: HeldArtifactBody,
+          heldSeed: ArtifactBodyTakeoverSeed,
+        ): Promise<BodyProgressResult | null> {
+          const owesNoUnacknowledged = () =>
+            heldBody.source.mountedBodyOwesUnacknowledgedWork?.(artifactId) ===
+            false;
+          if (cuts.length > 0 || !owesNoUnacknowledged()) return null;
+          const capture = await captureBodyProgress({
+            artifactId,
+            binding,
+            target,
+            cuts,
+            signal,
+            onCovered,
+            getOrigin,
+            retainedSources: heldContext.readCarrySources(),
+            retireCoveredSource: (source) =>
+              heldContext.retireCoveredSource(source),
+            writerOpen: true,
+          });
+          if (!isFresh()) return { kind: "wait", for: "proof" };
+          if (
+            capture.kind !== "captured" ||
+            !capture.isCurrent() ||
+            capture.placements.length === 0
+          )
+            return null;
+          const proved = provedArchiveSnapshot(capture.placements);
+          if (proved === null) return null;
+          // Acknowledged since this seed was proved: prove it again, unsealed.
+          if (proved === "unproved") return { kind: "wait", for: "capture" };
+          const awaitsService = () =>
+            servedCarryGeneration(artifactId, heldSeed.docGuid) !==
+            heldSeed.generation;
+          return followHeldBody(
+            {
+              kind: "follow",
+              held: heldBody,
+              seed: heldSeed,
+              isFresh,
+              releasable: () =>
+                !awaitsService() &&
+                capture.isCurrent() &&
+                owesNoUnacknowledged(),
+              awaitsService,
+            },
+            signal,
+          );
+        }
 
         async function placeCaptured(
           capture: ProgressCapture,

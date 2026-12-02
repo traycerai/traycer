@@ -29,6 +29,15 @@ interface CaptureBodyProgress<Origin extends CaptureSource> {
   readonly getOrigin: (cut: RendererBodyCutRef) => Origin | undefined;
   readonly retainedSources: readonly Origin[];
   readonly retireCoveredSource: (source: Origin) => void;
+  /**
+   * Pin a source that owes no cut at an empty set of cuts, so its pin does
+   * not wait for registered writers to leave. For a capture read with the
+   * writer still open, to decide a hand-off rather than to retire a source:
+   * a later keystroke or acknowledgement still makes the pin stale
+   * (`isCurrent`). Omitted, a source that owes nothing is pinned whole and
+   * waits for its writers, as a retirement needs.
+   */
+  readonly writerOpen?: true;
 }
 
 export interface ProgressCapture {
@@ -137,7 +146,8 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
   }
 
   for (const [origin, byBinding] of selectedSources.sources) {
-    const groups = byBinding.size === 0 ? [undefined] : byBinding.values();
+    const whole = input.writerOpen === true ? [] : undefined;
+    const groups = byBinding.size === 0 ? [whole] : byBinding.values();
     for (const selected of groups) {
       const wait = await captureGroup(origin, selected);
       if (wait !== null) return wait;

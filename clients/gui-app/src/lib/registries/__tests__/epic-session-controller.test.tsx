@@ -21316,6 +21316,247 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         });
         await expectCarriedOnce(rig, served, word);
       });
+
+      // Two carry sources, each holding a confirmed word with no position: A's
+      // from its window, B's typed in B's editor and acknowledged by B's lane.
+      // C's read-only copy holds what both had, A's also by A's receipt, so
+      // both archives settle with no write and the display is released
+      // without ever being sealed.
+      describe("held by two carry sources", () => {
+        const A_WORD = "tk1";
+        // B's window typed the same word: its archive holds what A's does.
+        const B_WORD = A_WORD;
+
+        function shownDoc(
+          handle: PoolCarrySuccessorRig["handle"],
+          rig: DirtyComputerBodyRig,
+        ) {
+          const doc = handle.store
+            .getState()
+            .getArtifactFragment(rig.artifactId)?.doc;
+          assertTestFixture(doc, "expected a shown Y.Doc");
+          return doc;
+        }
+
+        function sentOnLane(pool: PoolCarrySuccessorRig, guid: string) {
+          return pool.firstLane.updates.filter(
+            (update) => update.docGuid === guid,
+          );
+        }
+
+        interface TwoSources {
+          readonly rig: DirtyComputerBodyRig;
+          readonly writer: {
+            readonly stop: () => void;
+            readonly suspensions: boolean[];
+          };
+          readonly b: PoolCarrySuccessorRig;
+          readonly aGuid: string;
+        }
+
+        /** A: tk1 confirmed, no position. B serves the base and confirms its own word. */
+        async function openTwoSources(
+          name: string,
+          clientId: number,
+        ): Promise<TwoSources> {
+          const rig = await openMountedRig(name, clientId);
+          const writer = registerWriter(rig);
+          await acknowledgeWords(rig, name, clientId, [
+            { word: null, publishedSeq: undefined },
+          ]);
+          const aGuid = `${name}-computer-guid`;
+          const bEpoch = `${name}-b-epoch`;
+          const bGuid = `${name}-b-guid`;
+          rig.releaseSourceBody?.();
+          const b = await openPoolCarrySuccessor(rig, bEpoch);
+          const bSeed = paragraphBodyDoc(rig.artifactId, [PUBLISHED], clientId);
+          onTestFinished(() => bSeed.destroy());
+          await act(async () => {
+            deliverPositionedDoc(b.firstLane, bEpoch, {
+              docGuid: bGuid,
+              doc: bSeed,
+              publishedSeq: undefined,
+            });
+            await b.worker.flush();
+          });
+          await flushSuccessor(b);
+          const bFragment = b.handle.store
+            .getState()
+            .getArtifactFragment(rig.artifactId);
+          assertTestFixture(bFragment, "expected B's shown body");
+          const bWritesBefore = sentOnLane(b, bGuid).length;
+          appendArtifactParagraph(bFragment, B_WORD);
+          await flushSuccessor(b);
+          await waitFor(() =>
+            expect(sentOnLane(b, bGuid).length).toBeGreaterThan(bWritesBefore),
+          );
+          const bCopy = new Y.Doc();
+          onTestFinished(() => bCopy.destroy());
+          Y.applyUpdate(bCopy, Y.encodeStateAsUpdate(bSeed));
+          for (const write of sentOnLane(b, bGuid))
+            Y.applyUpdate(bCopy, write.update);
+          await act(async () => {
+            deliverPositionedDocAck(b.firstLane, bEpoch, {
+              docGuid: bGuid,
+              coverageStateVectorBase64: encodeDocStateVectorBase64(bCopy),
+              publishedSeq: undefined,
+            });
+            await b.worker.flush();
+          });
+          await flushSuccessor(b);
+          await waitFor(() =>
+            expect(b.handle.readOwedBodyCuts?.(rig.artifactId)).toHaveLength(0),
+          );
+          expect(
+            b.handle.readAcknowledgedBodyCarry?.(rig.artifactId),
+          ).toHaveLength(1);
+          return { rig, writer, b, aGuid };
+        }
+
+        /** C serves a read-only copy of both words, with A's receipt. */
+        async function takeOverFromB(opened: TwoSources, name: string) {
+          const { rig, b, aGuid } = opened;
+          const epoch = `${name}-c-epoch`;
+          const guid = `${name}-c-guid`;
+          const seed = new Y.Doc();
+          onTestFinished(() => seed.destroy());
+          Y.applyUpdate(
+            seed,
+            Y.encodeStateAsUpdate(shownDoc(rig.sourceHandle, rig)),
+          );
+          const receipt = snapshotCoverage(
+            aGuid,
+            shownDoc(rig.sourceHandle, rig),
+          );
+          setTestEffectiveHost("host-b", true);
+          await waitFor(() => expect(rig.spy.sessions).toHaveLength(3));
+          const session = rig.spy.sessions.at(2);
+          assertPoolTaskLanes(session, "expected C's task lanes");
+          act(() => {
+            session.status.onConnectionStatus("open", null, null, null);
+            session.state.onConnectionStatus("open", null, null, null);
+            session.status.onSnapshot(statusLaneSnapshot(epoch), true);
+            session.state.onSnapshot(
+              poolStateSnapshotWithArtifact({
+                authorityEpoch: epoch,
+                title: "Two carry sources",
+                artifactId: rig.artifactId,
+                artifactKind: undefined,
+                includeParent: undefined,
+                additionalArtifacts: rig.additionalArtifacts,
+              }),
+            );
+          });
+          await waitFor(() => {
+            const current = rig.registry.peek(rig.epicId);
+            expect(current).not.toBeNull();
+            expect(current).not.toBe(b.handle);
+          });
+          const handle = rig.registry.peek(rig.epicId);
+          assertTestFixture(handle, "expected C's handle");
+          const releaseBody = handle.store
+            .getState()
+            .acquireArtifactBodyLease(rig.artifactId);
+          onTestFinished(releaseBody);
+          const liveLane = () =>
+            session.bodyLanes.find(
+              (lane) =>
+                lane.artifactId === rig.artifactId &&
+                lane.authorityEpoch === epoch &&
+                !lane.closed,
+            );
+          await waitFor(() => expect(liveLane()).toBeDefined());
+          const firstLane = liveLane();
+          assertTestFixture(firstLane, "expected C's body lane");
+          const worker = rig.spy.workers.at(2);
+          assertTestFixture(worker, "expected C's worker");
+          const pool: PoolCarrySuccessorRig = {
+            session,
+            handle,
+            worker,
+            firstLane,
+          };
+          const serve = async (readOnly: boolean) => {
+            const frame = artifactSubscribeServerFrameSchemaV15.parse({
+              kind: "doc",
+              hasBinaryPayload: true,
+              authorityEpoch: epoch,
+              artifactId: rig.artifactId,
+              docGuid: guid,
+              stateVectorBase64: encodeDocStateVectorBase64(seed),
+              ...(readOnly ? { readOnly: true } : {}),
+              seedCoverage: receipt,
+            });
+            if (frame.kind !== "doc") throw new Error("expected doc frame");
+            await act(async () => {
+              pool.firstLane.callbacks.onDoc(
+                frame,
+                Y.encodeStateAsUpdate(seed),
+              );
+              await pool.worker.flush();
+            });
+            await flushSuccessor(pool);
+          };
+          await serve(true);
+          return { pool, epoch, guid, seed, serve };
+        }
+
+        it("is released without sealing its writer and both archives settle with no write", async () => {
+          const name = "unpositioned-two-settle";
+          const opened = await openTwoSources(name, 1441);
+          const { rig, writer } = opened;
+          const { pool, guid } = await takeOverFromB(opened, name);
+          await waitFor(() =>
+            expect(
+              rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+            ).toBeNull(),
+          );
+          expect(
+            rig.sourceHandle.isBodyWriterSealed?.(rig.artifactId),
+          ).not.toBe(true);
+          expect(writer.suspensions).not.toContain(true);
+          writer.stop();
+          await flushSource(rig);
+          await expectSettled(rig, pool, guid);
+          expect(shownBy(pool.handle, rig.artifactId)).toEqual([
+            PUBLISHED,
+            A_WORD,
+          ]);
+        });
+
+        it("keeps a word typed after the release and before the rebind until a writable copy takes it once", async () => {
+          const name = "unpositioned-two-rebind";
+          const word = "typed before the rebind";
+          const opened = await openTwoSources(name, 1451);
+          const { rig, writer } = opened;
+          const served = await takeOverFromB(opened, name);
+          const { pool, guid } = served;
+          await waitFor(() =>
+            expect(
+              rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+            ).toBeNull(),
+          );
+          await flushSuccessor(pool);
+          expect(
+            rig.sourceHandle.isBodyWriterSealed?.(rig.artifactId),
+          ).not.toBe(true);
+          expect(writer.suspensions).not.toContain(true);
+          appendArtifactParagraph(sourceFragment(rig), word);
+          await flushSource(rig);
+          writer.stop();
+          await flushSource(rig);
+          await flushSuccessor(pool);
+          // No read-only copy can take the word: it is kept, and nothing is sent.
+          expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
+            rig.sourceHandle,
+          );
+          expect(sentOnLane(pool, guid)).toHaveLength(0);
+          // The same copy, now writable: the word is carried once.
+          await served.serve(false);
+          await expectCarriedOnce(rig, served, word);
+          expect(writer.suspensions).not.toContain(true);
+        });
+      });
     });
 
     // Venue row 3: the first copy is behind the word, and a refresh brings
