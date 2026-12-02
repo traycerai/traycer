@@ -33,11 +33,11 @@ import {
   type SidecarState,
 } from "../credentials-wal";
 
-const renameFault = vi.hoisted(() => ({
-  path: "",
-  failuresRemaining: 0,
-  code: "EIO",
-}));
+const renameFault = vi.hoisted(() => {
+  // The shared worker may already have loaded credentials-fs with a different rename.
+  vi.resetModules();
+  return { path: "", failuresRemaining: 0, code: "EIO" };
+});
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
