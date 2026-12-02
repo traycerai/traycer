@@ -1277,151 +1277,184 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     }
   });
 
-  it("does not present an unsaved host token after its era moves during adopt", async () => {
-    const hostId = "era-unreadable-adopt-era-move";
-    const backing = createMemoryHostTokenPersistence();
-    let failNextUpdate = true;
-    let holdNextUpdate = false;
-    let updateIsHeld = false;
-    const releaseUpdate = deferred<void>();
-    const persistence: HostTokenPersistence = {
-      load: () => backing.load(),
-      update: async (change) => {
-        if (failNextUpdate) {
-          failNextUpdate = false;
-          throw new Error("The credentials lock stayed busy; nothing was saved");
-        }
-        if (holdNextUpdate) {
-          holdNextUpdate = false;
-          updateIsHeld = true;
-          await releaseUpdate.promise;
-        }
-        return backing.update(change);
-      },
-    };
-    const relay = new E17RelayHost(null);
-    const pending = await startPendingRelayMint(hostId, persistence, relay);
+  it(
+    "does not present an unsaved host token after its era moves during adopt",
+    async () => {
+      const hostId = "era-unreadable-adopt-era-move";
+      const backing = createMemoryHostTokenPersistence();
+      let failNextUpdate = true;
+      let holdNextUpdate = false;
+      let updateIsHeld = false;
+      const releaseUpdate = deferred<void>();
+      const persistence: HostTokenPersistence = {
+        load: () => backing.load(),
+        update: async (change) => {
+          if (failNextUpdate) {
+            failNextUpdate = false;
+            throw new Error(
+              "The credentials lock stayed busy; nothing was saved",
+            );
+          }
+          if (holdNextUpdate) {
+            holdNextUpdate = false;
+            updateIsHeld = true;
+            await releaseUpdate.promise;
+          }
+          return backing.update(change);
+        },
+      };
+      const relay = new E17RelayHost(null);
+      const pending = await startPendingRelayMint(hostId, persistence, relay);
 
-    try {
-      pending.answer(
-        relayGrantResponse("era-one-pass", "unsaved-era-one-token", 3_600),
-      );
-      await vi.waitFor(() => expect(pending.built.session.isReady()).toBe(true), WAIT);
-      expect(relay.openFrames[0]).toMatchObject({
-        authz: { grant: "unsaved-era-one-token" },
-      });
+      try {
+        pending.answer(
+          relayGrantResponse("era-one-pass", "unsaved-era-one-token", 3_600),
+        );
+        await vi.waitFor(
+          () => expect(pending.built.session.isReady()).toBe(true),
+          WAIT,
+        );
+        expect(relay.openFrames[0]).toMatchObject({
+          authz: { grant: "unsaved-era-one-token" },
+        });
 
-      holdNextUpdate = true;
-      pending.built.session.forceReconnect("credentials-era-moved");
-      await vi.waitFor(() => expect(pending.grantRequests()).toBe(2), WAIT);
-      pending.answerAt(
-        1,
-        relayGrantResponse("era-two-pass", "unsaved-era-two-token", 3_600),
-      );
-      await vi.waitFor(() => expect(updateIsHeld).toBe(true), WAIT);
+        holdNextUpdate = true;
+        pending.built.session.forceReconnect("credentials-era-moved");
+        await vi.waitFor(() => expect(pending.grantRequests()).toBe(2), WAIT);
+        pending.answerAt(
+          1,
+          relayGrantResponse("era-two-pass", "unsaved-era-two-token", 3_600),
+        );
+        await vi.waitFor(() => expect(updateIsHeld).toBe(true), WAIT);
 
-      await pending.tokens.forgetUser(pending.userId);
-      releaseUpdate.resolve();
+        await pending.tokens.forgetUser(pending.userId);
+        releaseUpdate.resolve();
 
-      await vi.waitFor(() => expect(relay.handshakes).toBe(2), WAIT);
+        await vi.waitFor(() => expect(relay.handshakes).toBe(2), WAIT);
 
-      expect(pending.socketUrls).toHaveLength(2);
-      expect(relay.openFrames.slice(1).map(grantOnOpen)).not.toContain(
-        "unsaved-era-one-token",
-      );
-      expect(pending.tokens.current(pending.userId, hostId)).toBeNull();
-      expect(await persistence.load()).toEqual(new Map());
-      expect(relay.errors).toEqual([]);
-    } finally {
-      releaseUpdate.resolve();
-      closeAndRetire(pending.built.session);
-    }
-  }, TEST_BUDGET_MS);
+        expect(pending.socketUrls).toHaveLength(2);
+        expect(relay.openFrames.slice(1).map(grantOnOpen)).not.toContain(
+          "unsaved-era-one-token",
+        );
+        expect(pending.tokens.current(pending.userId, hostId)).toBeNull();
+        expect(await persistence.load()).toEqual(new Map());
+        expect(relay.errors).toEqual([]);
+      } finally {
+        releaseUpdate.resolve();
+        closeAndRetire(pending.built.session);
+      }
+    },
+    TEST_BUDGET_MS,
+  );
 
-  it("uses a later saved token for the next credential read after an unsaved mint", async () => {
-    const hostId = "era-unreadable-adopt-later-save";
-    const backing = createMemoryHostTokenPersistence();
-    let failUpdate = true;
-    const persistence: HostTokenPersistence = {
-      load: () => backing.load(),
-      update: async (change) => {
-        if (failUpdate)
-          throw new Error("The credentials lock stayed busy; nothing was saved");
-        return backing.update(change);
-      },
-    };
-    const relay = new E17RelayHost(null);
-    const pending = await startPendingRelayMint(hostId, persistence, relay);
-    const laterToken: HostToken = {
-      token: "later-saved-host-token",
-      expiresAtMs: Date.now() + 3_600_000,
-    };
+  it(
+    "uses a later saved token for the next credential read after an unsaved mint",
+    async () => {
+      const hostId = "era-unreadable-adopt-later-save";
+      const backing = createMemoryHostTokenPersistence();
+      let failUpdate = true;
+      const persistence: HostTokenPersistence = {
+        load: () => backing.load(),
+        update: async (change) => {
+          if (failUpdate)
+            throw new Error(
+              "The credentials lock stayed busy; nothing was saved",
+            );
+          return backing.update(change);
+        },
+      };
+      const relay = new E17RelayHost(null);
+      const pending = await startPendingRelayMint(hostId, persistence, relay);
+      const laterToken: HostToken = {
+        token: "later-saved-host-token",
+        expiresAtMs: Date.now() + 3_600_000,
+      };
 
-    try {
-      pending.answer(
-        relayGrantResponse("initial-pass", "initial-unsaved-host-token", 3_600),
-      );
-      await vi.waitFor(() => expect(pending.built.session.isReady()).toBe(true), WAIT);
-      expect(relay.openFrames[0]).toMatchObject({
-        authz: { grant: "initial-unsaved-host-token" },
-      });
+      try {
+        pending.answer(
+          relayGrantResponse(
+            "initial-pass",
+            "initial-unsaved-host-token",
+            3_600,
+          ),
+        );
+        await vi.waitFor(
+          () => expect(pending.built.session.isReady()).toBe(true),
+          WAIT,
+        );
+        expect(relay.openFrames[0]).toMatchObject({
+          authz: { grant: "initial-unsaved-host-token" },
+        });
 
-      failUpdate = false;
-      await expect(
-        pending.tokens.adopt(
-          pending.userId,
-          hostId,
+        failUpdate = false;
+        await expect(
+          pending.tokens.adopt(
+            pending.userId,
+            hostId,
+            laterToken,
+            pending.tokens.era(pending.userId),
+            () => true,
+          ),
+        ).resolves.toBe(true);
+        await vi.waitFor(
+          () => expect(relay.credentialUpdates).toHaveLength(1),
+          WAIT,
+        );
+
+        expect(relay.credentialUpdates).toEqual([laterToken.token]);
+        expect(pending.tokens.current(pending.userId, hostId)).toEqual(
           laterToken,
-          pending.tokens.era(pending.userId),
-          () => true,
-        ),
-      ).resolves.toBe(true);
-      await vi.waitFor(() => expect(relay.credentialUpdates).toHaveLength(1), WAIT);
+        );
+        expect(relay.errors).toEqual([]);
+      } finally {
+        closeAndRetire(pending.built.session);
+      }
+    },
+    TEST_BUDGET_MS,
+  );
 
-      expect(relay.credentialUpdates).toEqual([laterToken.token]);
-      expect(pending.tokens.current(pending.userId, hostId)).toEqual(laterToken);
-      expect(relay.errors).toEqual([]);
-    } finally {
-      closeAndRetire(pending.built.session);
-    }
-  }, TEST_BUDGET_MS);
+  it(
+    "does not present an expired unsaved host token in OPEN",
+    async () => {
+      const hostId = "era-unreadable-adopt-expired";
+      let now = Date.now();
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      let writeStartedFlag = false;
+      const failWrite = deferred<void>();
+      const persistence: HostTokenPersistence = {
+        load: async () => new Map(),
+        update: async (_change) => {
+          writeStartedFlag = true;
+          await failWrite.promise;
+          throw new Error(
+            "The credentials lock stayed busy; nothing was saved",
+          );
+        },
+      };
+      const relay = new E17RelayHost(null);
+      const pending = await startPendingRelayMint(hostId, persistence, relay);
 
-  it("does not present an expired unsaved host token in OPEN", async () => {
-    const hostId = "era-unreadable-adopt-expired";
-    let now = Date.now();
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    let writeStartedFlag = false;
-    const failWrite = deferred<void>();
-    const persistence: HostTokenPersistence = {
-      load: async () => new Map(),
-      update: async (_change) => {
-        writeStartedFlag = true;
-        await failWrite.promise;
-        throw new Error("The credentials lock stayed busy; nothing was saved");
-      },
-    };
-    const relay = new E17RelayHost(null);
-    const pending = await startPendingRelayMint(hostId, persistence, relay);
+      try {
+        pending.answer(
+          relayGrantResponse("expired-pass", "expired-unsaved-host-token", 1),
+        );
+        await vi.waitFor(() => expect(writeStartedFlag).toBe(true), WAIT);
+        now += 2_000;
+        failWrite.resolve();
+        await vi.waitFor(() => expect(relay.handshakes).toBe(1), WAIT);
 
-    try {
-      pending.answer(
-        relayGrantResponse("expired-pass", "expired-unsaved-host-token", 1),
-      );
-      await vi.waitFor(() => expect(writeStartedFlag).toBe(true), WAIT);
-      now += 2_000;
-      failWrite.resolve();
-      await vi.waitFor(() => expect(relay.handshakes).toBe(1), WAIT);
-
-      expect(relay.openFrames.map(grantOnOpen)).not.toContain(
-        "expired-unsaved-host-token",
-      );
-      expect(pending.tokens.current(pending.userId, hostId)).toBeNull();
-      expect(relay.errors).toEqual([]);
-    } finally {
-      failWrite.resolve();
-      closeAndRetire(pending.built.session);
-    }
-  }, TEST_BUDGET_MS);
+        expect(relay.openFrames.map(grantOnOpen)).not.toContain(
+          "expired-unsaved-host-token",
+        );
+        expect(pending.tokens.current(pending.userId, hostId)).toBeNull();
+        expect(relay.errors).toEqual([]);
+      } finally {
+        failWrite.resolve();
+        closeAndRetire(pending.built.session);
+      }
+    },
+    TEST_BUDGET_MS,
+  );
 
   it("does not mint a relay pass when the host-token era is unissued", async () => {
     const hostId = "era-unissued-relay";
