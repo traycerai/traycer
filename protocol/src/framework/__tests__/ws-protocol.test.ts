@@ -702,6 +702,42 @@ describe("ws-protocol canonical Zod schemas", () => {
       }
     });
 
+    it("preserves the typed update cause on a restart tombstone", () => {
+      const details = {
+        code: HOST_RESTARTING_FATAL_CODE,
+        reason: "The host is restarting for an update",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "update-tombstone-1",
+          expiresAt: null,
+          cause: "update",
+        },
+      };
+
+      expect(fatalErrorDetailsSchema.parse(details).restartIntent).toEqual(
+        details.restartIntent,
+      );
+    });
+
+    it("rejects an unrecognised restart cause", () => {
+      const details = {
+        code: HOST_RESTARTING_FATAL_CODE,
+        reason: "The host is restarting",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "unknown-cause-tombstone",
+          expiresAt: null,
+          cause: "maintenance",
+        },
+      };
+
+      expect(fatalErrorDetailsSchema.safeParse(details).success).toBe(false);
+    });
+
     it("reads `restartIntent` as undefined on a frame from a host that predates the tombstone", () => {
       const details = {
         code: "UNAUTHORIZED" as const,

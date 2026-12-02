@@ -970,6 +970,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.deregisterHostFromAccount,
           RunnerHostInvoke.listRegisteredHosts,
           RunnerHostInvoke.updateHostVersionPolicy,
+          RunnerHostInvoke.updateSandboxVersionPolicy,
           // The sandbox control plane, for traycer-server's CORS reason.
           RunnerHostInvoke.listSandboxes,
           RunnerHostInvoke.listEnvironments,
@@ -1120,6 +1121,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.traycerHostConvergeReady,
           RunnerHostInvoke.traycerHostApplyStaged,
           RunnerHostInvoke.traycerHostActivateInstalled,
+          RunnerHostInvoke.traycerHostDeferIdleActivation,
           RunnerHostInvoke.traycerHostInstallVersion,
           RunnerHostInvoke.traycerHostUninstall,
           RunnerHostInvoke.traycerAppUninstall,

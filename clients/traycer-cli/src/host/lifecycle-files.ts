@@ -62,6 +62,7 @@ import { writeTextAtomically } from "./lifecycle-probe";
  * (`readInheritableRunOwnership`), which inherits only on an `absent`
  * `supervisor.json`.
  */
+
 export type LifecycleRecordRead<T> =
   | { readonly kind: "absent" }
   | { readonly kind: "valid"; readonly record: T }
@@ -230,8 +231,14 @@ export async function probeDesktopPresenceLiveness(
 export function readSupervisorRecord(
   environment: Environment,
 ): Promise<LifecycleRecordRead<SupervisorRecord>> {
+  return readSupervisorRecordIn(hostHomeDir(environment));
+}
+
+export function readSupervisorRecordIn(
+  home: string,
+): Promise<LifecycleRecordRead<SupervisorRecord>> {
   return readLifecycleRecord(
-    supervisorRecordPath(hostHomeDir(environment)),
+    supervisorRecordPath(home),
     parseSupervisorRecordText,
   );
 }

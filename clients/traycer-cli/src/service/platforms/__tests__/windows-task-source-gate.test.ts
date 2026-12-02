@@ -105,7 +105,12 @@ interface GateResultUse {
 }
 
 function gateResultUses(file: string, text: string): GateResultUse[] {
+  if (!GATE_FUNCTIONS.some((name) => text.includes(name))) return [];
   const source = parse(file, text);
+  const options: ts.CompilerOptions = { noLib: true, noResolve: true };
+  const host = ts.createCompilerHost(options);
+  host.getSourceFile = () => source;
+  const checker = ts.createProgram([file], options, host).getTypeChecker();
   const uses: GateResultUse[] = [];
   const visit = (node: ts.Node): void => {
     if (
@@ -113,7 +118,7 @@ function gateResultUses(file: string, text: string): GateResultUse[] {
       ts.isIdentifier(node.expression) &&
       GATE_FUNCTIONS.includes(node.expression.text)
     ) {
-      uses.push(describeGateUse(source, file, node));
+      uses.push(describeGateUse(source, file, node, checker));
     }
     ts.forEachChild(node, visit);
   };
@@ -139,6 +144,7 @@ function describeGateUse(
   source: ts.SourceFile,
   file: string,
   call: ts.CallExpression,
+  checker: ts.TypeChecker,
 ): GateResultUse {
   const line = source.getLineAndCharacterOfPosition(call.getStart()).line + 1;
   // Walk out through `await` / parentheses / a conditional's branch to the
@@ -161,15 +167,78 @@ function describeGateUse(
       identifierEscapes: true,
     };
   }
-  const name = parent.name.text;
   // The scope the name lives in: the nearest enclosing block or file.
   let scope: ts.Node = parent;
   while (!ts.isBlock(scope) && !ts.isSourceFile(scope)) scope = scope.parent;
+  const usage = scanGateBinding(scope, parent.name, checker, (identifier) => {
+    const reference = identifier.parent;
+    if (
+      file !== "service/platforms/windows.ts" ||
+      !ts.isCallExpression(reference) ||
+      !ts.isIdentifier(reference.expression) ||
+      reference.expression.text !== "rewriteWindowsTaskAction" ||
+      reference.arguments.length < 3 ||
+      reference.arguments[2] !== identifier
+    ) {
+      return null;
+    }
+    // This local helper owns the create execution. Follow the actual binding
+    // across the handoff, then apply the same use checks inside its body.
+    const helper = checker.getSymbolAtLocation(
+      reference.expression,
+    )?.valueDeclaration;
+    if (
+      helper === undefined ||
+      !ts.isFunctionDeclaration(helper) ||
+      helper.parent !== source
+    )
+      return null;
+    const parameter = helper.parameters[2]?.name;
+    if (
+      helper?.body === undefined ||
+      parameter === undefined ||
+      !ts.isIdentifier(parameter)
+    ) {
+      return null;
+    }
+    const forwarded = scanGateBinding(helper.body, parameter, checker, null);
+    return forwarded.properties.includes("exec") ? forwarded : null;
+  });
+  return { file, line, bound: parent.name.text, ...usage };
+}
+
+type GateBindingUsage = Pick<
+  GateResultUse,
+  "properties" | "execUsedAsCallee" | "identifierEscapes"
+>;
+
+function symbolAtIdentifier(
+  checker: ts.TypeChecker,
+  identifier: ts.Identifier,
+): ts.Symbol | undefined {
+  const parent = identifier.parent;
+  return ts.isShorthandPropertyAssignment(parent) && parent.name === identifier
+    ? checker.getShorthandAssignmentValueSymbol(parent)
+    : checker.getSymbolAtLocation(identifier);
+}
+
+function scanGateBinding(
+  scope: ts.Node,
+  binding: ts.Identifier,
+  checker: ts.TypeChecker,
+  follow: ((identifier: ts.Identifier) => GateBindingUsage | null) | null,
+): GateBindingUsage {
   const properties: string[] = [];
+  const symbol = checker.getSymbolAtLocation(binding);
   let execUsedAsCallee = true;
   let identifierEscapes = false;
   const scan = (node: ts.Node): void => {
-    if (ts.isIdentifier(node) && node.text === name && node !== parent.name) {
+    if (
+      ts.isIdentifier(node) &&
+      node !== binding &&
+      symbol !== undefined &&
+      symbolAtIdentifier(checker, node) === symbol
+    ) {
       const access = node.parent;
       if (ts.isPropertyAccessExpression(access) && access.expression === node) {
         properties.push(access.name.text);
@@ -180,20 +249,20 @@ function describeGateUse(
           }
         }
       } else if (!isNullComparison(access, node)) {
-        identifierEscapes = true;
+        const forwarded = follow?.(node) ?? null;
+        if (forwarded === null) {
+          identifierEscapes = true;
+        } else {
+          properties.push(...forwarded.properties);
+          execUsedAsCallee &&= forwarded.execUsedAsCallee;
+          identifierEscapes ||= forwarded.identifierEscapes;
+        }
       }
     }
     ts.forEachChild(node, scan);
   };
   scan(scope);
-  return {
-    file,
-    line,
-    bound: name,
-    properties,
-    execUsedAsCallee,
-    identifierEscapes,
-  };
+  return { properties, execUsedAsCallee, identifierEscapes };
 }
 
 describe("the Scheduled Task source gate: a mutating verb is spelled only in windows-task-gate.ts", () => {
@@ -250,7 +319,7 @@ describe("the Scheduled Task source gate: a mutating verb is spelled only in win
   // branches its own policy on (the install starts a task it could not
   // attribute and refuses another account's), a plain enumerated word, not a
   // way to reach a verb.
-  it("every gate result is bound and only read as kind / error / reason / task / exec, and exec is only ever called", () => {
+  it("every gate result is bound and only read as kind / error / reason / probe / task / exec, and exec is only ever called", () => {
     const uses: GateResultUse[] = [];
     for (const file of files) {
       const path = relativePath(file);
@@ -277,7 +346,9 @@ describe("the Scheduled Task source gate: a mutating verb is spelled only in win
       for (const property of use.properties) {
         expect({ where, property }).toEqual({
           where,
-          property: expect.stringMatching(/^(?:kind|error|reason|task|exec)$/),
+          property: expect.stringMatching(
+            /^(?:kind|error|reason|probe|task|exec)$/,
+          ),
         });
       }
     }
@@ -295,7 +366,55 @@ describe("the Scheduled Task source gate: a mutating verb is spelled only in win
       "async function f(l, d) { const end = await gateWindowsTaskVerb(l, 'end', d); other(end); }",
     );
     expect(passedOn[0]?.identifierEscapes).toBe(true);
+    const shorthand = gateResultUses(
+      "escape.ts",
+      "async function f(l, d) { const end = await gateWindowsTaskVerb(l, 'end', d); return { end }; }",
+    );
+    expect(shorthand[0]?.identifierEscapes).toBe(true);
   });
+  it("checks uses of the create gate inside the task action rewrite helper", () => {
+    const source = (helperBody: string) => `
+      async function refresh(label, run, deps) {
+        const create = await gateWindowsTaskVerb(label, "create", deps);
+        return rewriteWindowsTaskAction(label, run, create);
+      }
+      async function rewriteWindowsTaskAction(label, run, create) {
+        ${helperBody}
+      }
+    `;
+    const file = "service/platforms/windows.ts";
+    expect(
+      gateResultUses(file, source("return create.exec(run);"))[0],
+    ).toMatchObject({ identifierEscapes: false, execUsedAsCallee: true });
+    expect(
+      gateResultUses(file, source("create.exec(run); return create;"))[0],
+    ).toMatchObject({ identifierEscapes: true });
+    expect(
+      gateResultUses(file, source("create.exec(run); return create.exec;"))[0],
+    ).toMatchObject({ execUsedAsCallee: false });
+  });
+
+  it("does not treat a shadowing rewrite helper as forwarding the gate result", () => {
+    const file = "service/platforms/windows.ts";
+    const source = `
+      async function rewriteWindowsTaskAction(label, run, create) {
+        return create.exec(run);
+      }
+      async function refresh(label, run, deps) {
+        async function rewriteWindowsTaskAction(label, run, create) {
+          return create;
+        }
+        const create = await gateWindowsTaskVerb(label, "create", deps);
+        return rewriteWindowsTaskAction(label, run, create);
+      }
+    `;
+
+    expect(gateResultUses(file, source)[0]).toMatchObject({
+      identifierEscapes: true,
+      execUsedAsCallee: true,
+    });
+  });
+
   // The switch a task's owner set is theirs: only the explicit repair
   // (`host service install`) may write it back on, so no other command can
   // open the repair scope. `host install`, `host apply`, `host update` and

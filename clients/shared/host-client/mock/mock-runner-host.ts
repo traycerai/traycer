@@ -47,6 +47,7 @@ import {
   openSandboxAutomationViaHttp,
   patchSandboxViaHttp,
   runSandboxVerbViaHttp,
+  updateSandboxVersionPolicyViaHttp,
   type SandboxAutomationFetchResult,
   type SandboxAutomationOpenFetchResult,
   type SandboxCatalogueFetchResult,
@@ -56,6 +57,7 @@ import {
   type SandboxListFetchResult,
   type SandboxLifecycleVerbFetchResult,
   type SandboxVerbFetchResult,
+  type SandboxVersionPolicyFetchResult,
   type TraycerModelsFetchResult,
 } from "../sandbox-control";
 import {
@@ -1006,6 +1008,20 @@ export class MockRunnerHost implements IRunnerHost {
       null,
       sandboxId,
       request,
+    );
+  }
+
+  updateSandboxVersionPolicy(
+    bearerToken: string,
+    sandboxId: string,
+    input: UpdateHostVersionPolicyInput,
+  ): Promise<SandboxVersionPolicyFetchResult> {
+    return updateSandboxVersionPolicyViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      sandboxId,
+      input,
     );
   }
 

@@ -75,6 +75,7 @@ const MOCKS = vi.hoisted(() => ({
 }));
 vi.mock("../desktop-agent-shutdown", () => ({
   forceStopHostProcess: MOCKS.forceStopHostProcess,
+  requestCooperativeShutdownReporting: async () => ({ kind: "no-metadata" }),
   forceStopHostProcessReporting: (
     environment: string,
     operation: string,
@@ -218,6 +219,7 @@ function recordingRunner(failWhen: (call: RecordedCall) => boolean): {
 
 function installWith(runner: ProcessRunner): Promise<void> {
   return createLinuxController(runner).install({
+    windowsBootRunLevel: null,
     label,
     cli: { command: "/usr/local/bin/traycer", args: [] },
     enableLinger: true,

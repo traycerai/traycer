@@ -66,6 +66,30 @@ describe("sandboxFailureMessage", () => {
     );
   });
 
+  it.each(["firecracker-no-capacity", "no_capacity"])(
+    "names unavailable room for a failed create with %s",
+    (failureCode) => {
+      const failure = {
+        ...refused("provider_failed", NO_DETAIL),
+        status: 502,
+        failureCode,
+      };
+      expect(sandboxCreateFailureMessage(failure, null)).toBe(
+        "No room for a new sandbox right now. Try again in a few minutes.",
+      );
+    },
+  );
+
+  it("does not treat an unknown failure code as a full provider", () => {
+    const failure = {
+      ...refused("provider_failed", NO_DETAIL),
+      failureCode: "unexpected-no-capacity",
+    };
+    expect(sandboxCreateFailureMessage(failure, null)).toBe(
+      "Couldn't complete the sandbox action.",
+    );
+  });
+
   it("words the frozen and busy refusals the card and the tile surface", () => {
     expect(sandboxFailureMessage(refused("sandbox_frozen", NO_DETAIL))).toBe(
       "This sandbox is out of credits. Add credits to wake it.",

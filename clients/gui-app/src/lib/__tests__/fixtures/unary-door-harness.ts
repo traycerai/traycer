@@ -203,6 +203,7 @@ export async function unaryDoorHarness(
       createAuthAwareMessenger(raw, auth, "always"),
       DEFAULT_TRANSPORT_RETRY_POLICY,
       hostNobodySignedIn,
+      null,
     ),
   );
   return {
