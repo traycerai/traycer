@@ -24,6 +24,15 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useSettingsSave } from "@/hooks/environment/use-settings-save";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
+import {
+  useEnvironmentStatusRead,
+  type EnvironmentRead,
+} from "@/hooks/environment/use-environment-reads";
+import {
+  personalHostStateOf,
+  personalSaveRefusedHere,
+} from "@/components/settings/personal/personal-page-status";
+import type { EnvironmentStatusResponse } from "@traycer/protocol/host/environment-schemas";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
 import {
   useHostMethodSchemaVersion,
@@ -52,10 +61,7 @@ interface SaveTarget {
 
 /** Whether the act can offer the choice at all on its host. */
 export type OnboardingMemoryAvailability =
-  | "host-unavailable"
-  | "checking"
-  | "unsupported"
-  | "ready";
+  "host-unavailable" | "checking" | "unsupported" | "ready";
 
 export interface OnboardingAgentMemories extends OnboardingMemoryView {
   readonly availability: OnboardingMemoryAvailability;
@@ -117,10 +123,15 @@ export function useOnboardingAgentMemories(input: {
   const nativeReadable = providersListReportsNativeMemory(
     useHostMethodSchemaVersion(hostId, "providers.list"),
   );
+  const hostUsable = input.hostUsable && readiness.canExecute;
+  // Settings' rule for the person's own settings: a computer too old for them,
+  // or one running a team's, takes no choice here.
+  const hostStatus = useEnvironmentStatusRead(client, hostId, hostUsable);
   const availability = memoryAvailability({
-    hostUsable: input.hostUsable && readiness.canExecute,
+    hostUsable,
     getSupported,
     setSupported,
+    hostStatus,
   });
   const ready = availability === "ready";
 
@@ -373,13 +384,24 @@ function memoryAvailability(input: {
   readonly hostUsable: boolean;
   readonly getSupported: boolean | null;
   readonly setSupported: boolean | null;
+  readonly hostStatus: EnvironmentRead<EnvironmentStatusResponse>;
 }): OnboardingMemoryAvailability {
   if (!input.hostUsable) return "host-unavailable";
+  const { hostStatus } = input;
   // Both, because they negotiate independently: a host that can read the
   // setting but not write it would take a choice and save nothing.
-  if (input.getSupported === false || input.setSupported === false)
+  if (
+    input.getSupported === false ||
+    input.setSupported === false ||
+    personalSaveRefusedHere(personalHostStateOf(hostStatus))
+  )
     return "unsupported";
-  if (input.getSupported === null || input.setSupported === null)
+  if (
+    input.getSupported === null ||
+    input.setSupported === null ||
+    hostStatus.supported === null ||
+    (hostStatus.supported && hostStatus.data === null && !hostStatus.isError)
+  )
     return "checking";
   return "ready";
 }
