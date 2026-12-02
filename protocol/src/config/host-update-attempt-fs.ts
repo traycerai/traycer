@@ -418,10 +418,28 @@ async function readTextNoFollow(
  * object, so a link swapped in after a check is never followed. Any failure
  * other than absence is thrown as raised.
  */
-export async function readRegularFileBytesNoFollow(
+export function readRegularFileBytesNoFollow(
   path: string,
 ): Promise<RegularFileBytesRead> {
-  const opened = await openNoFollow(path, "not-there-yet");
+  return readBytesNoFollow(path, "not-there-yet");
+}
+
+/**
+ * {@link readRegularFileBytesNoFollow} for a decision that needs the name
+ * proven vacant: a file that appears between the open and the look after it
+ * is `not-regular`, never `absent`.
+ */
+export function readRegularFileBytesNoFollowProvingAbsence(
+  path: string,
+): Promise<RegularFileBytesRead> {
+  return readBytesNoFollow(path, "present");
+}
+
+async function readBytesNoFollow(
+  path: string,
+  appeared: AppearedAtOpen,
+): Promise<RegularFileBytesRead> {
+  const opened = await openNoFollow(path, appeared);
   if (opened.kind === "absent") return opened;
   if (opened.kind === "not-regular") return { kind: "not-regular" };
   try {

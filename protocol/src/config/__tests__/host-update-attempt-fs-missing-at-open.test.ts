@@ -8,6 +8,7 @@ import {
   __setBeforeRecordOpenHookForTest,
   __setRecordOpenPlatformForTest,
   readRegularFileBytesNoFollow,
+  readRegularFileBytesNoFollowProvingAbsence,
   readRegularFileBytesNoFollowSync,
   readRegularFileNoFollowProvingAbsence,
   readUpdateAttemptRecordAtPath,
@@ -184,6 +185,22 @@ describe("record readers when the open sees ENOENT", () => {
         kind: "unreadable",
         cause: "attempt-record-appeared-at-open",
       });
+    },
+  );
+
+  it.skipIf(isWindows)(
+    "refuses a regular file appearing in the async bytes open gap for absence decisions",
+    async () => {
+      const dir = await freshDir();
+      const path = join(dir, "record.json");
+      const staged = join(dir, "staged.json");
+      await writeFile(staged, "record bytes");
+      openGap.async = { path, step: () => rename(staged, path) };
+
+      const read = await readRegularFileBytesNoFollowProvingAbsence(path);
+
+      expect(openGap.async).toBeNull();
+      expect(read).toEqual({ kind: "not-regular" });
     },
   );
 

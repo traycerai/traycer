@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { link, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { link, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { readRegularFileNoFollowProvingAbsence } from "@traycer/protocol/config/host-update-attempt-fs";
 import {
@@ -424,6 +424,12 @@ export interface InheritedRunOwnership {
  * or a throw anywhere in between, puts the claim back while the name is still
  * vacant, so a refused run stays owed and a newer run state is never replaced.
  *
+ * Before the claim, a claim of either file whose claimant is gone - one a
+ * failed restore kept, or one held by a process killed before its restore -
+ * goes back while its name is vacant (`recoverAbandonedClaims`). So a run
+ * owed through a crash is still owed, and a `supervisor.json` a failed restore
+ * hid is read where it belongs.
+ *
  * Not closed here: a supervisor that publishes after that last read and before
  * this one publishes its own. It starts beside a run already taken - the
  * two-supervisor case the single-instance lock closes (`commands/host-start.ts`,
@@ -431,14 +437,15 @@ export interface InheritedRunOwnership {
  *
  * Never throws; every failure is `null`, which degrades to an unowned run -
  * the behaviour before this existed. An unowned run is adopted again by the
- * first live presence its observer sees. A process killed while it holds the
- * claim leaves it under the private name, which is that same unowned run.
+ * first live presence its observer sees.
  */
 export async function readInheritableRunOwnership(
   environment: Environment,
 ): Promise<InheritedRunOwnership | null> {
   const path = supervisorRunStatePath(environment);
-  const claimed = `${path}.${process.pid}.${randomUUID()}.inherit`;
+  await recoverAbandonedClaims(path);
+  await recoverAbandonedClaims(supervisorRecordPath(hostHomeDir(environment)));
+  const claimed = claimPath(path, "inherit");
   try {
     await rename(path, claimed);
   } catch {
@@ -486,10 +493,20 @@ async function inheritClaimedRunState(
   return { adopted: true, lastPresence: predecessor.lastPresence };
 }
 
+/** The suffixes of the private names records are claimed under. */
+const CLAIM_SUFFIXES = ["inherit", "owed", "release"] as const;
+type ClaimSuffix = (typeof CLAIM_SUFFIXES)[number];
+
+function claimPath(path: string, suffix: ClaimSuffix): string {
+  return `${path}.${process.pid}.${randomUUID()}.${suffix}`;
+}
+
 /**
  * Put a privately claimed record back at `path` only while that name is
- * vacant: `link` fails when it is taken, so a record written in between wins.
- * The private name is removed either way.
+ * vacant: `link` fails with EEXIST when it is taken, so a record written in
+ * between wins, and the claim is removed. Any other failure keeps the claim,
+ * so the record is never lost: {@link recoverAbandonedClaims} puts it back
+ * once its claimant is gone.
  */
 async function restoreWhileVacant(
   claimed: string,
@@ -497,10 +514,52 @@ async function restoreWhileVacant(
 ): Promise<void> {
   try {
     await link(claimed, path);
-  } catch {
-    // The canonical name was taken in between: that newer record wins.
+  } catch (cause) {
+    if (!isExistingFile(cause)) return;
   }
   await rm(claimed, { force: true }).catch(() => undefined);
+}
+
+/**
+ * Restore every claim of `path` whose claimant process is gone: one kept by
+ * a failed restore, or held by a process killed between its claim and its
+ * restore. Each goes back only while the name is vacant, so the first
+ * restored wins and a record there already wins over all of them. A claimant
+ * that is alive, or that cannot be checked, still holds its claim.
+ */
+async function recoverAbandonedClaims(path: string): Promise<void> {
+  const directory = dirname(path);
+  const prefix = `${basename(path)}.`;
+  let names: string[];
+  try {
+    names = await readdir(directory);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!name.startsWith(prefix)) continue;
+    const claimant = claimantPid(name.slice(prefix.length));
+    if (claimant === null) continue;
+    const verdict = await verifyProcessIdentityAsync({
+      pid: claimant,
+      startedAtMs: null,
+      startIdentity: null,
+    }).catch(() => null);
+    if (verdict !== "dead") continue;
+    await restoreWhileVacant(join(directory, name), path);
+  }
+}
+
+const CLAIM_NAME_PATTERN = new RegExp(
+  `^(\\d+)\\.[0-9a-f-]{36}\\.(?:${CLAIM_SUFFIXES.join("|")})$`,
+);
+
+/** The pid a private claim name was taken under, or `null` for another name. */
+function claimantPid(rest: string): number | null {
+  const match = CLAIM_NAME_PATTERN.exec(rest);
+  if (match === null) return null;
+  const pid = Number(match[1]);
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
 }
 
 /**
@@ -542,7 +601,7 @@ export async function markSupervisorRunOwed(
   supervisorPid: number,
 ): Promise<void> {
   const path = supervisorRunStatePath(environment);
-  const claimed = `${path}.${process.pid}.${randomUUID()}.owed`;
+  const claimed = claimPath(path, "owed");
   try {
     await rename(path, claimed);
   } catch {
@@ -688,7 +747,7 @@ async function removeIfOwned(
   path: string,
   owned: (text: string) => boolean,
 ): Promise<OwnedRecordRemoval> {
-  const claimed = `${path}.${process.pid}.${randomUUID()}.release`;
+  const claimed = claimPath(path, "release");
   try {
     await rename(path, claimed);
   } catch (cause) {
@@ -707,4 +766,8 @@ async function removeIfOwned(
 
 function isMissingFile(cause: unknown): boolean {
   return cause instanceof Error && "code" in cause && cause.code === "ENOENT";
+}
+
+function isExistingFile(cause: unknown): boolean {
+  return cause instanceof Error && "code" in cause && cause.code === "EEXIST";
 }
