@@ -22,6 +22,7 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
 import type {
   HostAvailableSnapshot,
   HostAvailableVersionEntry,
+  HostDoctorIssue,
   HostDoctorReport,
   HostGetInstallationInfoResponse,
   HostInstalledRecord,
@@ -488,6 +489,15 @@ function projectAvailableSnapshot(raw: unknown): HostAvailableSnapshot {
   };
 }
 
+function projectDoctorIssue(issue: HostDoctorIssue): HostDoctorIssue {
+  return {
+    ...issue,
+    title: scrubSupportText(issue.title),
+    message: scrubSupportText(issue.message),
+    details: deepScrubSupportValue(issue.details),
+  };
+}
+
 export function projectDoctorReport(raw: unknown): HostDoctorReport {
   const ranAt = new Date().toISOString();
   if (!isPlainObject(raw) || !Array.isArray(raw.issues)) {
@@ -495,27 +505,26 @@ export function projectDoctorReport(raw: unknown): HostDoctorReport {
   }
   return {
     ranAt,
-    issues: raw.issues.filter(isPlainObject).map((issue) => ({
-      code: typeof issue.code === "string" ? issue.code : "UNKNOWN",
-      severity:
-        issue.severity === "info" ||
-        issue.severity === "warning" ||
-        issue.severity === "error" ||
-        issue.severity === "fatal"
-          ? issue.severity
-          : "warning",
-      title: typeof issue.title === "string" ? issue.title : "",
-      message:
-        typeof issue.message === "string"
-          ? scrubSupportText(issue.message)
-          : "",
-      fixAction: typeof issue.fixAction === "string" ? issue.fixAction : null,
-      terminalCommand:
-        typeof issue.terminalCommand === "string"
-          ? issue.terminalCommand
-          : null,
-      details: isPlainObject(issue.details) ? issue.details : null,
-    })),
+    issues: raw.issues.filter(isPlainObject).map((issue) =>
+      projectDoctorIssue({
+        code: typeof issue.code === "string" ? issue.code : "UNKNOWN",
+        severity:
+          issue.severity === "info" ||
+          issue.severity === "warning" ||
+          issue.severity === "error" ||
+          issue.severity === "fatal"
+            ? issue.severity
+            : "warning",
+        title: typeof issue.title === "string" ? issue.title : "",
+        message: typeof issue.message === "string" ? issue.message : "",
+        fixAction: typeof issue.fixAction === "string" ? issue.fixAction : null,
+        terminalCommand:
+          typeof issue.terminalCommand === "string"
+            ? issue.terminalCommand
+            : null,
+        details: isPlainObject(issue.details) ? issue.details : null,
+      }),
+    ),
   };
 }
 
@@ -1649,12 +1658,7 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
         }
         return {
           status: "ok",
-          issues: issues.data.map((issue) => ({
-            ...issue,
-            title: scrubSupportText(issue.title),
-            message: scrubSupportText(issue.message),
-            details: deepScrubSupportValue(issue.details),
-          })),
+          issues: issues.data.map(projectDoctorIssue),
         };
       });
     },

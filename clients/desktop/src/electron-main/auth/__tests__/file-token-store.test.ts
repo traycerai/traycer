@@ -262,6 +262,63 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     return store;
   }
 
+  it("bounds watcher install warnings until a reinstall stays healthy", async () => {
+    const { log } = await import("../../app/logger");
+    vi.mocked(log.warn).mockClear();
+    vi.mocked(log.info).mockClear();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    let attempts = 0;
+    let canWatch = false;
+    const store = new FileTokenStore({
+      environment: ENVIRONMENT,
+      authnBaseUrl: AUTHN_BASE_URL,
+      watchImpl: (directory) => {
+        attempts += 1;
+        if (canWatch) return watch(directory, () => undefined);
+        throw Object.assign(new Error(`EACCES: watch '${directory}'`), {
+          code: "EACCES",
+        });
+      },
+    });
+    stores.push(store);
+    const stop = store.subscribe(() => undefined);
+    const warning = "[file-token-store] unable to install credentials watcher";
+    const stillHeld =
+      "[file-token-store] credentials watcher still unavailable";
+    const recovered = "[file-token-store] credentials watcher reinstalled";
+    try {
+      let delay = 1_000;
+      for (let retry = 1; retry <= 20; retry += 1) {
+        await vi.advanceTimersByTimeAsync(delay);
+        delay = Math.min(delay * 2, 30_000);
+      }
+      expect(attempts).toBe(21);
+      const error = { code: "EACCES", name: "Error" };
+      expect(
+        vi
+          .mocked(log.warn)
+          .mock.calls.filter(
+            ([message]) => message === warning || message === stillHeld,
+          ),
+      ).toEqual([
+        [warning, { error }],
+        [stillHeld, { error, retries: 10 }],
+        [stillHeld, { error, retries: 20 }],
+      ]);
+
+      canWatch = true;
+      await vi.advanceTimersByTimeAsync(delay);
+      expect(attempts).toBe(22);
+      expect(log.info).not.toHaveBeenCalledWith(recovered);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(log.info).toHaveBeenCalledWith(recovered);
+    } finally {
+      stop();
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("logs only the watcher read fault transitions and every tenth retry", async () => {
     const { log } = await import("../../app/logger");
     const path = credentialsPath();

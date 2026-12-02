@@ -23,14 +23,14 @@ import { redactSensitiveText, SENSITIVE_KEY_PATTERN } from "./redaction";
  * locations - are the dominant leak vector in that file and in stack traces.
  */
 
-// Separate tokens at prose punctuation while allowing spaces before a path
-// separator. For an unquoted final component, a capitalized continuation
-// or a filename extension distinguishes a spaced name from following prose.
-const PATH_WORD = String.raw`[^\s\/\\"'` + "`" + String.raw`<>|()[\]{},;]+`;
+// Apostrophes inside a name and balanced parenthetical qualifiers can be
+// path components. Outer quotes and stack-frame punctuation still delimit paths.
+const PATH_CHAR = String.raw`[^\s\/\\"'` + "`" + String.raw`<>|()[\]{},;]`;
+const PATH_WORD = String.raw`(?:${PATH_CHAR}|(?<=\w)'(?=\w)|\([^()\r\n\\/]+\))+`;
 const PATH_SEGMENT = String.raw`${PATH_WORD}(?:[ \t]+${PATH_WORD})*`;
 const FILE_WORD = String.raw`(?=${PATH_WORD}\.[A-Za-z0-9]{1,16}\b)${PATH_WORD}`;
-const PATH_END = String.raw`${PATH_WORD}(?:(?:[ \t]+${PATH_WORD})*[ \t]+${FILE_WORD}|(?:[ \t]+[A-Z]${PATH_WORD})*)`;
-const POSIX_START = String.raw`(?:file:\/\/(?:[^\/\s]+)?|~)?\/`;
+const PATH_END = String.raw`(?:${FILE_WORD}|(?:${PATH_WORD}[ \t]+)+${FILE_WORD}|${PATH_SEGMENT})`;
+const POSIX_START = String.raw`(?:file:\/\/(?:[^\/\s]+)?\/+|~\/+|(?<!:)\/{2,}|\/(?!\/))`;
 const WINDOWS_START = String.raw`(?:[A-Za-z]:[\\/]+|\\{2,})`;
 const POSIX_BODY = String.raw`(?:${PATH_SEGMENT}\/)*${PATH_END}`;
 const WINDOWS_BODY = String.raw`(?:${PATH_SEGMENT}[\\/]+)*${PATH_END}`;
@@ -40,12 +40,16 @@ const ABSOLUTE_PATH = new RegExp(
   "g",
 );
 
+const STANDALONE_PATH = new RegExp(
+  String.raw`^(?:${POSIX_START}|${WINDOWS_START})`,
+);
+
 // Quoted paths can contain spaces in the last component as well. A quote
 // must enclose a path at the start of its value.
 const QUOTED_PATH = new RegExp(
   String.raw`(["'` +
     "`" +
-    String.raw`])((?:${POSIX_START}|${WINDOWS_START})(?:(?!\1)[^\r\n])+)\1`,
+    String.raw`])((?:${POSIX_START}|${WINDOWS_START})(?:(?!\1(?=$|[\s,.:;)>}\]]))[^\r\n])+)\1`,
   "g",
 );
 
@@ -142,6 +146,13 @@ function pseudonymizeAbsolutePaths(
     pathPseudonyms.set(match, pseudonym);
     return pseudonym;
   };
+  // A complete path field has no surrounding prose to disambiguate. In
+  // free text an unquoted, extensionless name can be ambiguous, so scrub
+  // the whole segment up to the next delimiter rather than keep its tail.
+  const trimmed = text.trim();
+  if (STANDALONE_PATH.test(trimmed))
+    return text.replace(trimmed, replace(trimmed));
+
   const scrubPaths = (line: string): string =>
     line
       .replace(

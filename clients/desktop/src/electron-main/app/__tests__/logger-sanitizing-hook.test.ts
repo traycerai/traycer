@@ -97,6 +97,25 @@ describe("electron-log sanitizing hook", () => {
     ]);
   });
 
+  it.each([
+    "//fileserver/private-team/job/credentials",
+    "/mnt/Customer (Internal)/settings",
+    "/Volumes/customer legal files",
+    "/opt/Ada's Research/private.settings",
+  ])("removes the complete path from logger text and fields (%s)", (path) => {
+    expect(
+      throughHooks([
+        `[desktop] could not read ${path}`,
+        `[desktop] could not read '${path}'`,
+        { path },
+      ]),
+    ).toEqual([
+      "[desktop] could not read <path-1>",
+      "[desktop] could not read '<path-1>'",
+      { path: "<path-1>" },
+    ]);
+  });
+
   it("only logs code and class for a Node filesystem error", () => {
     const path = "/projects/private-folder/settings.json";
     const error = Object.assign(new Error(`EACCES: open '${path}'`), {

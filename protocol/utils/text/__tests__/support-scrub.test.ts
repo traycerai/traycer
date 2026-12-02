@@ -63,9 +63,7 @@ describe("scrubSupportText", () => {
 
   it("scrubs arbitrary absolute roots and directory names", () => {
     const input = "notes /homework/notes.txt and /dataset stay intact";
-    expect(scrubSupportText(input)).toBe(
-      "notes <path-1> and <path-2> stay intact",
-    );
+    expect(scrubSupportText(input)).toBe("notes <path-1> and <path-2>");
   });
 
   it("reuses the same path pseudonym for identical paths within one call", () => {
