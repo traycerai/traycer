@@ -574,14 +574,16 @@ async function startOverUpdateAttempt(
             }
             if (
               !state.installed ||
-              !state.registered ||
               state.running ||
               !(await versionSatisfied(
                 state,
                 opts.satisfaction,
                 yankLookup,
                 opts.recordVersionOverride,
-              ))
+              )) ||
+              // The start's own question, not `status`: the manager may hold
+              // a registration loaded whose file is gone.
+              (await controller.relaunchRegistration(label)).kind === "none"
             ) {
               throw yielded;
             }
@@ -735,7 +737,10 @@ async function restartServiceOverStalledSupervisor(
           ) {
             return { kind: "result", result: noopResult(state) };
           }
-          if (!state.installed || !state.registered) {
+          if (
+            !state.installed ||
+            (await controller.relaunchRegistration(label)).kind === "none"
+          ) {
             throw supervisorRelaunchingError(
               opts,
               stalledSupervisorPid,

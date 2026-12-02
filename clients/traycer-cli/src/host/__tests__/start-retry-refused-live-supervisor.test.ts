@@ -351,6 +351,7 @@ interface FakeStatus {
 
 interface FakeController {
   status: () => Promise<FakeStatus>;
+  relaunchRegistration: () => Promise<{ kind: "registered" | "none" }>;
   start: () => Promise<void>;
   hostStartAdoptionLabel: (label: ServiceLabel) => Promise<string>;
 }
@@ -389,6 +390,7 @@ function fakeManagedController(): FakeControllerHandle {
           pid: null,
         };
       },
+      relaunchRegistration: async () => ({ kind: "registered" }),
       start: async () => {
         calls.start += 1;
         await atServiceSpawnEdge();
@@ -425,6 +427,7 @@ function fakeManagedController(): FakeControllerHandle {
 
 interface FakeRelauncher {
   status: () => Promise<FakeStatus>;
+  relaunchRegistration: () => Promise<{ kind: "registered" | "none" }>;
   relaunchAfterRestart: (
     label: ServiceLabel,
     stop: RestartStop,
@@ -461,6 +464,7 @@ function fakeManagedRelauncher(): FakeRelauncherHandle {
           pid: null,
         };
       },
+      relaunchRegistration: async () => ({ kind: "registered" }),
       relaunchAfterRestart: async () => {
         calls.relaunch += 1;
         await atServiceSpawnEdge();
