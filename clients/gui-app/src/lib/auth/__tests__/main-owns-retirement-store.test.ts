@@ -539,13 +539,16 @@ describe("main owns retirement: store ownership", () => {
       // A new sign-out of A retires its records in main.
       const dispose = shared.registerDesktopStateRemovalIpc(pair);
       receipt = "new-sign-out-of-a";
-      await pair.main.service.observeAccountRetirements([
-        {
-          accountHash: credentialAccountHash(shared.ACCOUNT_A.id),
-          id: "new-sign-out-of-a",
-          epoch: 1,
-        },
-      ]);
+      await pair.main.service.observeAccountRetirements({
+        receipts: [
+          {
+            accountHash: credentialAccountHash(shared.ACCOUNT_A.id),
+            id: "new-sign-out-of-a",
+            epoch: 1,
+          },
+        ],
+        evictedThrough: 0,
+      });
       pair.main.admissions.renewAccountView();
       await vi.waitFor(() =>
         expect(shared.mountedStaging(pair.first)).toBeNull(),
@@ -583,13 +586,16 @@ describe("main owns retirement: store ownership", () => {
       shared.stageMounted(pair.first, "/picked-before-sign-out");
 
       // The CLI signs A out; the receipt waits for the ledger.
-      await pair.main.service.observeAccountRetirements([
-        {
-          accountHash: credentialAccountHash(shared.ACCOUNT_A.id),
-          id: "cli-sign-out-of-a",
-          epoch: 1,
-        },
-      ]);
+      await pair.main.service.observeAccountRetirements({
+        receipts: [
+          {
+            accountHash: credentialAccountHash(shared.ACCOUNT_A.id),
+            id: "cli-sign-out-of-a",
+            epoch: 1,
+          },
+        ],
+        evictedThrough: 0,
+      });
       expect(shared.mountedStaging(pair.first)).toMatchObject({
         entries: [{ workspacePath: "/picked-before-sign-out" }],
       });

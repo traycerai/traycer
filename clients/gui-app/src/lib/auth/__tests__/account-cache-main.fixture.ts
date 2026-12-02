@@ -204,13 +204,16 @@ async function launchMain(
       }
     },
     retireByReceipt: async (retired, receiptId) => {
-      await service.observeAccountRetirements([
-        {
-          accountHash: credentialAccountHash(retired),
-          id: receiptId,
-          epoch: 1,
-        },
-      ]);
+      await service.observeAccountRetirements({
+        receipts: [
+          {
+            accountHash: credentialAccountHash(retired),
+            id: receiptId,
+            epoch: 1,
+          },
+        ],
+        evictedThrough: 0,
+      });
       await service.flush();
     },
     restart: async () => {

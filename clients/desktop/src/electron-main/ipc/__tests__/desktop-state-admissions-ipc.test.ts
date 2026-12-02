@@ -3,7 +3,10 @@ import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
-import type { CredentialAccountRetirement } from "@traycer/protocol/config/credentials-wal";
+import {
+  EMPTY_RETIREMENT_HISTORY,
+  type CredentialRetirementHistory,
+} from "@traycer/protocol/config/credentials-wal";
 import type { IpcMainInvokeEvent } from "electron";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -33,6 +36,7 @@ import {
   RecordingLogger,
   type HeldWrite,
   type TrackedFs,
+  keptReceipts,
 } from "../../desktop-state/__tests__/desktop-state-test-support";
 import type {
   IpcManagedWindow,
@@ -136,14 +140,12 @@ class RecordingBridge {
   >();
 
   private readonly retirementListeners = new Set<
-    (receipts: readonly CredentialAccountRetirement[] | null) => void
+    (history: CredentialRetirementHistory | null) => void
   >();
 
   readonly authTokenStore = {
     onAccountRetirements: (
-      listener: (
-        receipts: readonly CredentialAccountRetirement[] | null,
-      ) => void,
+      listener: (history: CredentialRetirementHistory | null) => void,
     ): (() => void) => {
       this.retirementListeners.add(listener);
       return () => {
@@ -245,9 +247,7 @@ async function withHarnessUsingRoutes(
   serviceRoutes: readonly DesktopStateRoute[],
   run: (harness: Harness) => Promise<void>,
   options: {
-    readonly readAccountRetirements?: () => Promise<
-      readonly CredentialAccountRetirement[]
-    >;
+    readonly readAccountRetirements?: () => Promise<CredentialRetirementHistory>;
     readonly savedWindows?: (
       store: DesktopStateStore,
       directory: string,
@@ -962,9 +962,11 @@ describe("desktop state account ipc", () => {
         {
           readAccountRetirements: () =>
             Promise.resolve(
-              evidence === "cold credential receipt"
-                ? [removedWhileClosed]
-                : [],
+              keptReceipts(
+                evidence === "cold credential receipt"
+                  ? [removedWhileClosed]
+                  : [],
+              ),
             ),
           savedWindows: async (store, directory) => {
             if (evidence === "saved account-choice cutoff") {
@@ -1131,21 +1133,18 @@ describe("desktop state account ipc", () => {
   });
 
   it("resets an installed account and owns a fresh retry despite an older WAL read", async () => {
-    const olderRead =
-      Promise.withResolvers<readonly CredentialAccountRetirement[]>();
+    const olderRead = Promise.withResolvers<CredentialRetirementHistory>();
     const started = Promise.withResolvers<void>();
     let holdNext = false;
     let recoveryReads = 0;
-    const readRetirements = (): Promise<
-      readonly CredentialAccountRetirement[]
-    > => {
+    const readRetirements = (): Promise<CredentialRetirementHistory> => {
       if (holdNext) {
         holdNext = false;
         started.resolve();
         return olderRead.promise;
       }
       recoveryReads += 1;
-      return Promise.resolve([]);
+      return Promise.resolve(EMPTY_RETIREMENT_HISTORY);
     };
     await withHarnessUsingRoutes(
       new FsControl(),
@@ -1228,7 +1227,7 @@ describe("desktop state account ipc", () => {
 
           // The retry returns before the first read is released.
           await bindWindow(harness, CONTENTS_2, ACCOUNT_A, "after-owned-retry");
-          olderRead.resolve([]);
+          olderRead.resolve(EMPTY_RETIREMENT_HISTORY);
           await expect(supersededLoad).resolves.toMatchObject({
             kind: "stale",
           });
@@ -1236,7 +1235,7 @@ describe("desktop state account ipc", () => {
             "mounted-picks",
           );
         } finally {
-          olderRead.resolve([]);
+          olderRead.resolve(EMPTY_RETIREMENT_HISTORY);
         }
       },
       { readAccountRetirements: readRetirements },
@@ -1257,7 +1256,7 @@ describe("desktop state account ipc", () => {
         value: record("pick-during-wal-hold"),
       });
       expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
-      await service.observeAccountRetirements([]);
+      await service.observeAccountRetirements(EMPTY_RETIREMENT_HISTORY);
       await service.flush();
       expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
         "pick-during-wal-hold",
@@ -1307,7 +1306,7 @@ describe("desktop state account ipc", () => {
         id: "8b5fd151-a0a6-4c44-b7f8-fefa61ed8bbb",
         epoch: 1,
       };
-      await service.observeAccountRetirements([receipt]);
+      await service.observeAccountRetirements(keptReceipts([receipt]));
 
       expect(admissionFans(bridge).at(-1)).toMatchObject({
         accountId: afterClear.accountId,

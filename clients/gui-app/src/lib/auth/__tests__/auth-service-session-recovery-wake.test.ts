@@ -385,7 +385,8 @@ describe("AuthService terminal verdicts and the recovery loop", () => {
     await start;
     expect(useAuthStore.getState().status).toBe("unverified");
 
-    host.tokenStore.deleteIfAccount = () =>
+    // Sign-out of a known account removes it with the account-scoped delete.
+    host.tokenStore.deleteIfAccount = (): Promise<never> =>
       Promise.reject(new Error("EACCES: credentials locked"));
     await service.signOut();
     expect(useAuthStore.getState().status).toBe("unverified");
@@ -416,7 +417,8 @@ describe("AuthService terminal verdicts and the recovery loop", () => {
     await service.start();
     expect(useAuthStore.getState().status).toBe("unverified");
 
-    host.tokenStore.deleteIfAccount = () =>
+    // Sign-out of a known account removes it with the account-scoped delete.
+    host.tokenStore.deleteIfAccount = (): Promise<never> =>
       Promise.reject(new Error("EACCES: credentials locked"));
     await service.signOut();
     expect(useAuthStore.getState().status).toBe("unverified");

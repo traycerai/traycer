@@ -1,4 +1,8 @@
 import { basename } from "node:path";
+import type {
+  CredentialAccountRetirement,
+  CredentialRetirementHistory,
+} from "@traycer/protocol/config/credentials-wal";
 import { nodeDesktopStateFs } from "../desktop-state-service";
 import type {
   DesktopStateClock,
@@ -234,4 +238,11 @@ export function holdFirstWrite(
     return true;
   };
   return hold;
+}
+
+/** A WAL history whose cap has dropped nothing. */
+export function keptReceipts(
+  receipts: readonly CredentialAccountRetirement[],
+): CredentialRetirementHistory {
+  return { receipts, evictedThrough: 0 };
 }

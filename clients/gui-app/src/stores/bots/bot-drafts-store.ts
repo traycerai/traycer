@@ -1243,7 +1243,13 @@ if (draftsServedByMainProcess()) {
       generation: state.generation + 1,
     }));
     botBoxDraftsCleared();
-    if (readInFlight) void useBotDraftsStore.persist.rehydrate();
+    // A record served after the reset was written after the clear, by another
+    // window whose boxes this one had already read: read them back.
+    if (
+      readInFlight ||
+      preferenceStorage.getItem(BOT_BOX_DRAFTS_ROUTE_KEY) !== null
+    )
+      void useBotDraftsStore.persist.rehydrate();
   });
 }
 

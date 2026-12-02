@@ -209,7 +209,10 @@ async function boot(session: DesktopAuthSessionSnapshot | null) {
   const readAs = async (token: string) =>
     authority.readIdentity(WINDOW, (await identity(token)).leaseId);
   const retireByReceipt = async (accountHash: string, id: string) => {
-    await service.observeAccountRetirements([{ accountHash, id, epoch: 1 }]);
+    await service.observeAccountRetirements({
+      receipts: [{ accountHash, id, epoch: 1 }],
+      evictedThrough: 0,
+    });
     await service.flush();
   };
   const replaceCredential = (accountId: string, token: string) => {
