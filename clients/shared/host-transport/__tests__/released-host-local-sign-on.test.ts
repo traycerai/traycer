@@ -637,7 +637,9 @@ describe("released personal host, local stream", () => {
     const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
     const { factory, sockets } = makeStubSocketFactory();
     const { door, refusals } = recordingDoor();
-    const warnings = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const warnings = vi
+      .spyOn(console, "warn")
+      .mockImplementation(() => undefined);
     const client = makeStreamClientHolding(
       factory,
       () => null,
@@ -651,7 +653,8 @@ describe("released personal host, local stream", () => {
 
       await vi.waitFor(() => expect(sockets).toHaveLength(1), WAIT);
       expect((await openFrame(sockets[0])).token).toBe(NO_HOST_TOKEN_PROBE);
-      const wireText = "This computer does not know its owner yet. Reconnect in a moment.";
+      const wireText =
+        "This computer does not know its owner yet. Reconnect in a moment.";
       const registering = retryableNamedRefusal("registering");
       sockets[0].fireText({
         ...registering,
@@ -659,19 +662,20 @@ describe("released personal host, local stream", () => {
       });
       await vi.waitFor(() => expect(sockets).toHaveLength(2), WAIT);
       expect((await openFrame(sockets[1])).token).toBe(NO_HOST_TOKEN_PROBE);
-      expect(hosts.probeDeclined(USER_ID, mockLocalHostEntry.hostId)).toBe(false);
+      expect(hosts.probeDeclined(USER_ID, mockLocalHostEntry.hostId)).toBe(
+        false,
+      );
       expect(hosts.invitationWithdrawn(invitation)).toBe(false);
       expect(refusals).toEqual([]);
       expect(
-        warnings.mock.calls
-          .flatMap((args) => args.map(String))
-          .join("\n"),
+        warnings.mock.calls.flatMap((args) => args.map(String)).join("\n"),
       ).not.toContain(wireText);
 
       sockets[1].fireText(namedRefusal("owner_sign_in"));
       expect(
-        hosts.currentInstance(mockLocalHostEntry.hostId).registrationFor(USER_ID)
-          ?.pending,
+        hosts
+          .currentInstance(mockLocalHostEntry.hostId)
+          .registrationFor(USER_ID)?.pending,
       ).toBe(false);
       await vi.waitFor(() => expect(sockets).toHaveLength(3), WAIT);
       const admitted = await openFrame(sockets[2]);
@@ -679,12 +683,15 @@ describe("released personal host, local stream", () => {
       ack(sockets[2], admitted, ["credentialUpdate"]);
       await untilStatus(statuses, "open");
       expect(
-        hosts.currentInstance(mockLocalHostEntry.hostId).registrationFor(USER_ID)
-          ?.pending,
+        hosts
+          .currentInstance(mockLocalHostEntry.hostId)
+          .registrationFor(USER_ID)?.pending,
       ).toBe(false);
-      expect(
-        sockets.map((socket) => tokensOf(socket)[0]),
-      ).toEqual([NO_HOST_TOKEN_PROBE, NO_HOST_TOKEN_PROBE, SIGN_IN]);
+      expect(sockets.map((socket) => tokensOf(socket)[0])).toEqual([
+        NO_HOST_TOKEN_PROBE,
+        NO_HOST_TOKEN_PROBE,
+        SIGN_IN,
+      ]);
       expect(refusals).toEqual([]);
     } finally {
       warnings.mockRestore();

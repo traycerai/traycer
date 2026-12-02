@@ -325,7 +325,10 @@ interface InstanceMarks {
   declined: object | null;
 }
 
-type ObservedReleasedHostMemory = Omit<ReleasedHostMemory, "currentInstance"> & {
+type ObservedReleasedHostMemory = Omit<
+  ReleasedHostMemory,
+  "currentInstance"
+> & {
   readonly currentInstance: (hostId: string) => Required<HostInstance>;
 };
 

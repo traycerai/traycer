@@ -553,7 +553,9 @@ describe("CLI credential probe against a released host", () => {
     let probeAnswers = 0;
     const answerRegistration = async (): Promise<void> => {
       while (!stop.current) {
-        const pending = harness.sockets.filter((socket) => !answered.has(socket));
+        const pending = harness.sockets.filter(
+          (socket) => !answered.has(socket),
+        );
         if (pending.length === 0) {
           await waitForWork(stop);
           continue;
@@ -623,7 +625,9 @@ describe("CLI credential probe against a released host", () => {
     const answered = new Set<InstanceType<typeof harness.ScriptSocket>>();
     const answerRegistration = async (): Promise<void> => {
       while (!stop.current) {
-        const pending = harness.sockets.filter((socket) => !answered.has(socket));
+        const pending = harness.sockets.filter(
+          (socket) => !answered.has(socket),
+        );
         if (pending.length === 0) {
           await waitForWork(stop);
           continue;
