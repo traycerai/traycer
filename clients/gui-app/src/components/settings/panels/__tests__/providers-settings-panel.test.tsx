@@ -124,7 +124,7 @@ type AwaitLoginVariables = {
     readonly providerId: ProviderCliState["providerId"];
     readonly profileId: string | null;
   };
-  readonly signal: AbortSignal | undefined;
+  readonly signal: AbortSignal;
   readonly readsProfileOutcome: boolean;
 };
 type AwaitLoginOptions = {

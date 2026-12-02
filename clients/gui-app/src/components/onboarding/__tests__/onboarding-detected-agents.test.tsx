@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
@@ -58,14 +59,13 @@ type StartLoginMutate = (
 ) => void;
 
 // Mirrors `AwaitLoginVariables` (`use-providers-await-login-mutation.ts`): the
-// wire request plus the caller's `AbortSignal`, `undefined` for a wait that
-// only ever runs to the end (onboarding's).
+// wire request plus the caller's `AbortSignal`.
 type AwaitLoginVariables = {
   readonly request: {
     readonly providerId: string;
     readonly profileId: string | null;
   };
-  readonly signal: AbortSignal | undefined;
+  readonly signal: AbortSignal;
   readonly readsProfileOutcome: boolean;
 };
 type AwaitLoginCompletion = {
@@ -224,6 +224,7 @@ const fixtures = vi.hoisted(() => {
     useRealProviderList: false,
     useRealAwaitLogin: false,
     realAwaitLoginSuccess: false,
+    realAwaitLoginPending: false,
     providers: [] as ProviderCliState[],
     startLoginMutate: vi.fn<StartLoginMutate>(),
     startLoginPending: false,
@@ -287,6 +288,10 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
     useHostClient: () => fixtures.realHostClient,
     useAuthService: currentAuthService,
   };
+});
+vi.mock("@/lib/host-error-toast", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host-error-toast")>();
+  return { ...actual, toastFromHostError: fixtures.toastError };
 });
 
 beforeEach(() => {
@@ -376,6 +381,7 @@ vi.mock(
         if (fixtures.useRealAwaitLogin) {
           const result = actual.useHostScopedProvidersAwaitLogin();
           fixtures.realAwaitLoginSuccess = result.isSuccess;
+          fixtures.realAwaitLoginPending = result.isPending;
           return result;
         }
         return {
@@ -498,6 +504,25 @@ function RealProviderListObserver(): null {
   return null;
 }
 
+function waitForHostRecovery(
+  client: HostClient<HostRpcRegistry>,
+  hostId: string,
+): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let unsubscribe = (): void => undefined;
+    unsubscribe = client.onChange((event) => {
+      if (
+        event.reason !== "availability-recovered" ||
+        event.currentHostId !== hostId
+      ) {
+        return;
+      }
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
 /**
  * The whole mutable surface of `fixtures`, back to its declared state. Shared
  * by every block below: this suite mocks its hooks at module scope, so a value
@@ -509,6 +534,7 @@ function resetFixtures(): void {
   fixtures.useRealProviderList = false;
   fixtures.useRealAwaitLogin = false;
   fixtures.realAwaitLoginSuccess = false;
+  fixtures.realAwaitLoginPending = false;
   fixtures.providers = [];
   fixtures.startLoginMutate.mockReset();
   fixtures.startLoginPending = false;
@@ -540,10 +566,19 @@ function resetFixtures(): void {
  * caller has to let that microtask turn run before reading the result -
  * `act`'s async overload, given a returned promise, does exactly that.
  */
-async function startSignInAttempt(strict: boolean): Promise<RenderResult> {
+async function startSignInAttempt(
+  strict: boolean,
+  queryClient: QueryClient | null,
+): Promise<RenderResult> {
   fixtures.providers = [fixtures.signInProvider];
   const tree = <OnboardingDetectedAgents />;
-  const view = render(strict ? <StrictMode>{tree}</StrictMode> : tree);
+  const app = strict ? <StrictMode>{tree}</StrictMode> : tree;
+  const view =
+    queryClient === null
+      ? render(app)
+      : render(
+          <QueryClientProvider client={queryClient}>{app}</QueryClientProvider>,
+        );
   fireEvent.click(signInButton());
   const [, startOptions] = latestStartLoginCall();
   await act(() => {
@@ -897,6 +932,112 @@ describe("OnboardingDetectedAgents", () => {
 describe("SignInToEnableButton declined sign-in", () => {
   afterEach(resetFixtures);
 
+  function retryableTransportFailure(): RetryableTransportError {
+    return new RetryableTransportError({
+      replaySafetyFromKey: false,
+      code: "RPC_ERROR",
+      message: "The host connection ended.",
+      requestId: "req-onboarding-away",
+      method: "providers.awaitLogin",
+      fatalDetails: null,
+    });
+  }
+
+  it("keeps onboarding pending after host loss and enables after recovery", async () => {
+    fixtures.useRealAwaitLogin = true;
+    let awaits = 0;
+    const { client, spine, messenger } = buildEnvironmentClient({
+      hostId: "onboarding-host-away",
+      handlers: {
+        "providers.list": () => ({
+          providers: [fixtures.signInProvider],
+          native: null,
+        }),
+        "providers.awaitLogin": () => {
+          awaits += 1;
+          if (awaits === 1) throw retryableTransportFailure();
+          return authenticatedAwaitAnswer();
+        },
+      },
+    });
+    fixtures.realHostClient = client;
+    const view = await startSignInAttempt(
+      false,
+      new QueryClient({
+        defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        messenger.calls.filter((call) => call.method === "providers.awaitLogin"),
+      ).toHaveLength(1),
+    );
+    await waitFor(() => expect(fixtures.realAwaitLoginPending).toBe(true));
+    expect(signInButton()).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(fixtures.toastError).not.toHaveBeenCalled();
+
+    const recovered = waitForHostRecovery(client, "onboarding-host-away");
+    act(() => {
+      spine.notifyHostAvailabilityRecovered("onboarding-host-away", "reconnect");
+    });
+    await act(async () => recovered);
+    await waitFor(() =>
+      expect(fixtures.setEnabledMutate).toHaveBeenCalledWith({
+        providerId: "codex",
+        enabled: true,
+        profileAction: null,
+      }),
+    );
+    const awaitCalls = messenger.calls.filter(
+      (call) => call.method === "providers.awaitLogin",
+    );
+    expect(awaitCalls).toHaveLength(2);
+    expect(awaitCalls[1]?.params).toEqual(awaitCalls[0]?.params);
+    expect(fixtures.toastError).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("aborts onboarding's host-away wait on unmount", async () => {
+    fixtures.useRealAwaitLogin = true;
+    const { client, spine, messenger } = buildEnvironmentClient({
+      hostId: "onboarding-unmount-away",
+      handlers: {
+        "providers.list": () => ({
+          providers: [fixtures.signInProvider],
+          native: null,
+        }),
+        "providers.awaitLogin": () => {
+          throw retryableTransportFailure();
+        },
+      },
+    });
+    fixtures.realHostClient = client;
+    const view = await startSignInAttempt(
+      false,
+      new QueryClient({
+        defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        messenger.calls.filter((call) => call.method === "providers.awaitLogin"),
+      ).toHaveLength(1),
+    );
+    await waitFor(() => expect(fixtures.realAwaitLoginPending).toBe(true));
+
+    view.unmount();
+    const recovered = waitForHostRecovery(client, "onboarding-unmount-away");
+    act(() => {
+      spine.notifyHostAvailabilityRecovered("onboarding-unmount-away", "reconnect");
+    });
+    await act(async () => recovered);
+    expect(
+      messenger.calls.filter((call) => call.method === "providers.awaitLogin"),
+    ).toHaveLength(1);
+    expect(fixtures.toastError).not.toHaveBeenCalled();
+  });
+
   it("renders the inline alert and does not await login when the CLI declines to start", async () => {
     fixtures.providers = [fixtures.signInProvider];
     const view = render(<OnboardingDetectedAgents />);
@@ -938,11 +1079,12 @@ describe("SignInToEnableButton declined sign-in", () => {
     if (awaitCall === undefined) {
       throw new Error("Expected an awaitLogin call.");
     }
-    expect(awaitCall[0]).toStrictEqual({
+    const { signal, ...variables } = awaitCall[0];
+    expect(variables).toStrictEqual({
       request: { providerId: "codex", profileId: null },
-      signal: undefined,
       readsProfileOutcome: false,
     });
+    expect(signal).toBeInstanceOf(AbortSignal);
     // The options object carries the enable-on-authenticated chain; its
     // behaviour is pinned by the next test.
     expect(typeof awaitCall[1].onSuccess).toBe("function");
@@ -1159,11 +1301,12 @@ describe("SignInToEnableButton declined sign-in", () => {
     if (awaitCall === undefined) {
       throw new Error("Expected an awaitLogin call.");
     }
-    expect(awaitCall[0]).toStrictEqual({
+    const { signal, ...variables } = awaitCall[0];
+    expect(variables).toStrictEqual({
       request: { providerId: "codex", profileId: null },
-      signal: undefined,
       readsProfileOutcome: false,
     });
+    expect(signal).toBeInstanceOf(AbortSignal);
   });
 
   // The pack failure travels on the answer itself, not on `failure` - see
@@ -1210,7 +1353,7 @@ describe("SignInToEnableButton unsettled auth verdict", () => {
     // to enable" complete a successful sign-in and then silently not enable.
     vi.useFakeTimers();
     try {
-      await startSignInAttempt(false);
+      await startSignInAttempt(false, null);
       expect(fixtures.awaitLoginMutate).toHaveBeenCalledTimes(1);
 
       act(() => {
@@ -1255,7 +1398,7 @@ describe("SignInToEnableButton unsettled auth verdict", () => {
   it("spends the shared re-poll budget and then stops, without enabling", async () => {
     vi.useFakeTimers();
     try {
-      await startSignInAttempt(false);
+      await startSignInAttempt(false, null);
       // One completion per await: the initial one plus each re-poll. The last
       // iteration is the one whose completion finds the budget spent.
       for (
@@ -1295,7 +1438,7 @@ describe("SignInToEnableButton unsettled auth verdict", () => {
     // is still running has already answered this question.
     vi.useFakeTimers();
     try {
-      await startSignInAttempt(false);
+      await startSignInAttempt(false, null);
       act(() => {
         latestAwaitLoginOptions().onSuccess({
           state: {
@@ -1371,7 +1514,7 @@ describe("SignInToEnableButton unauthenticated outcome", () => {
 
   for (const { label, completion } of FAILED_OUTCOMES) {
     it(`states the outcome in the row after ${label}`, async () => {
-      settleWith(await startSignInAttempt(false), completion);
+      settleWith(await startSignInAttempt(false, null), completion);
 
       expect(fixtures.setEnabledMutate).not.toHaveBeenCalled();
       const alert = screen.getByRole("alert");
@@ -1381,7 +1524,7 @@ describe("SignInToEnableButton unauthenticated outcome", () => {
   }
 
   it("says nothing when the sign-in DID authenticate", async () => {
-    settleWith(await startSignInAttempt(false), {
+    settleWith(await startSignInAttempt(false, null), {
       state: {
         auth: { status: "authenticated" },
         authPending: false,
@@ -1400,7 +1543,7 @@ describe("SignInToEnableButton unauthenticated outcome", () => {
     // refuses to start one while already signed in answers `started: false`, so
     // the retry would report "sign-in did not start" and the button could never
     // do what it advertises.
-    const view = await startSignInAttempt(false);
+    const view = await startSignInAttempt(false, null);
     settleWith(view, {
       state: {
         auth: { status: "authenticated" },
@@ -1424,7 +1567,7 @@ describe("SignInToEnableButton unauthenticated outcome", () => {
     // `awaitLogin`, ends pending, and the row renders "did not start" AND "did
     // not complete" together - the second describing an attempt the user has
     // already moved on from.
-    const view = await startSignInAttempt(false);
+    const view = await startSignInAttempt(false, null);
     settleWith(view, { state: null });
     expect(screen.getByRole("alert").textContent).toContain("did not complete");
 
@@ -1451,7 +1594,7 @@ describe("SignInToEnableButton unauthenticated outcome", () => {
     // `startLogin.mutate` does not touch `awaitLogin`, so its `data` survives
     // into the retry it is no longer about. Without the pending gate the row
     // would accuse the attempt that is currently spinning.
-    const view = await startSignInAttempt(false);
+    const view = await startSignInAttempt(false, null);
     settleWith(view, { state: null });
     expect(screen.getByRole("alert").textContent).toContain("did not complete");
 
@@ -1472,7 +1615,7 @@ describe("SignInToEnableButton unauthenticated outcome", () => {
     // flight (`authPending: false`), so nothing re-polls. Reading only the
     // top-level status calls a successful sign-in a failure and states "did not
     // complete" over an account that is in fact signed in.
-    settleWith(await startSignInAttempt(false), {
+    settleWith(await startSignInAttempt(false, null), {
       state: {
         auth: { status: "unavailable" },
         authPending: false,
@@ -1492,7 +1635,7 @@ describe("SignInToEnableButton unauthenticated outcome", () => {
     // a credential fails, while the summary can still be carrying the previous
     // `authenticated`. Enabling on the stale half hands the user a provider
     // whose next turn cannot run.
-    settleWith(await startSignInAttempt(false), {
+    settleWith(await startSignInAttempt(false, null), {
       state: {
         auth: { status: "authenticated" },
         authPending: false,
@@ -1509,7 +1652,7 @@ describe("SignInToEnableButton unauthenticated outcome", () => {
     // MANAGED profile says nothing about whether the terminal account got an
     // account. A verdict that scanned every row would enable here on the
     // strength of a login this attempt never performed.
-    settleWith(await startSignInAttempt(false), {
+    settleWith(await startSignInAttempt(false, null), {
       state: {
         auth: { status: "unauthenticated" },
         authPending: false,
@@ -1534,7 +1677,7 @@ describe("SignInToEnableButton pending lifecycle", () => {
     // SET would then make every completion return early for the life of the
     // button - the sign-in completes and the provider silently stays off,
     // exactly where a developer would be looking at it.
-    await startSignInAttempt(true);
+    await startSignInAttempt(true, null);
 
     act(() => {
       latestAwaitLoginOptions().onSuccess({
@@ -1558,7 +1701,7 @@ describe("SignInToEnableButton pending lifecycle", () => {
     // once its refresh lands, so between those two moments the button would
     // otherwise re-arm - long enough for a second press to spawn a redundant
     // login child for a provider already being turned on.
-    const view = await startSignInAttempt(false);
+    const view = await startSignInAttempt(false, null);
 
     act(() => {
       latestAwaitLoginOptions().onSuccess({
@@ -1601,7 +1744,7 @@ describe("SignInToEnableButton mount survival", () => {
     // auth verdict deletes this row in exactly that window: the account
     // authenticates and the provider stays OFF, which is the single outcome
     // this button exists to prevent.
-    const view = await startSignInAttempt(false);
+    const view = await startSignInAttempt(false, null);
 
     // The overlay: authenticated now, still disabled.
     fixtures.providers = [

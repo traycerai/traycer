@@ -1539,8 +1539,9 @@ export function useProviderDestinationLoginFlow(
             }
             // The await rejected without a host verdict, so the attempt ends
             // on the "did not finish" copy; the reason is the only record of
-            // why. A closed word set: the coordinator's control-flow reason,
-            // or `rpc-error` for any other rejection.
+            // why. A host that went away is not among these: the hook asks
+            // again once it is back. A closed word set: the coordinator's
+            // control-flow reason, or `rpc-error` for any other rejection.
             appLogger.warn("[provider-login] await ended without a verdict", {
               provider: providerId,
               mode,
