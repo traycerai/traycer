@@ -689,8 +689,7 @@ describe("OpenOnThisPhoneButton", () => {
       url: PAGE,
       streamClient,
     });
-    support.resolve(WITHOUT_SUBDOMAINS);
-    await whenSupportSettles(queryClient);
+    await resolveSupportAndCommit(queryClient, support, WITHOUT_SUBDOMAINS);
     fireEvent.click(screen.getByRole("button", { name: LABEL }));
     await connected.promise;
 
