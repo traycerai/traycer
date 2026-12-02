@@ -11,18 +11,21 @@ async function fileEntries(): Promise<ReadonlyMap<string, string | null>> {
 }
 
 /**
- * The host-process variables in force (`readConfig`): an environment's, with
- * this computer's own file entries over them, where the placement is one;
- * else the running host's; else the file's. `null` is an explicit unset.
+ * The host-process variables in force (`readConfig`): the running host's,
+ * which are what its children get at spawn; with no host, an environment's,
+ * with this computer's own file entries for names it does not hold, where the
+ * placement is one; else the file's. `null` is an explicit unset.
  */
 export async function readEnvEntries(): Promise<
   ReadonlyMap<string, string | null>
 > {
   return readConfig<ReadonlyMap<string, string | null>>({
+    // A name the environment holds takes the environment's value, as at
+    // spawn: the file's entry, a mask included, applies only to other names.
     inEnvironment: async (target) =>
       new Map([
-        ...(await listEnvironmentVariables(target)),
         ...(await fileEntries()),
+        ...(await listEnvironmentVariables(target)),
       ]),
     viaHost: async (signIn) => {
       const answer = await listEnvViaRunningHost(signIn);
