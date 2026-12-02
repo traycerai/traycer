@@ -769,19 +769,33 @@ export interface ReplacedHandleDisposition extends RetainedHandleIdentity {
 }
 
 /**
+ * What a successor shows from the session it replaces until its own reads
+ * answer.
+ *
  * A created chat whose record has not arrived is held only by the outgoing
  * session's chat table. The successor starts with none, so the row would
  * vanish until the successor's own record stream serves it. Carried only from
  * a read no later input has overtaken, so a removal the outgoing session took
  * after the read cannot be undone by the carry.
+ *
+ * The rows the outgoing session shows are carried as they are on screen now,
+ * so the agents list is not empty until the successor's first list answer.
  */
-function carryPendingChatCreations(
+function carryIntoSuccessor(
   read: PendingChatCreationsRead | undefined,
+  previous: OpenEpicStoreHandle,
   successor: OpenEpicStoreHandle,
 ): void {
-  if (read === undefined || !read.isCurrent()) return;
-  if (read.creations.length === 0) return;
-  successor.store.getState().carryPendingChatCreations(read.creations);
+  const successorState = successor.store.getState();
+  if (read !== undefined && read.isCurrent() && read.creations.length > 0) {
+    successorState.carryPendingChatCreations(read.creations);
+  }
+  const shown = previous.store.getState();
+  successorState.carryProvisionalRecords(
+    shown.chats,
+    shown.tuiAgents,
+    shown.recordStandIns,
+  );
 }
 
 /**
@@ -1823,8 +1837,9 @@ export class OpenEpicSessionRegistry {
         entry.session.poolRecoverySuccessor = null;
         return false;
       }
-      carryPendingChatCreations(
+      carryIntoSuccessor(
         previousDisposition.pendingChatCreations,
+        previousHandle,
         nextHandle,
       );
       if (heldBodies.length > 0) {
