@@ -106,7 +106,10 @@ import {
   withoutUnclearedForgets,
 } from "../browser-view/storage/browser-forget-ledger";
 import { trustBrowserCertificate } from "../app/cert-trust";
-import { readDevToolsActivePort } from "../app/remote-debugging-port";
+import {
+  isRemoteDebuggingOn,
+  readDevToolsActivePort,
+} from "../app/remote-debugging-port";
 import {
   LOGIN_IMPORT_JAR_BARRIER_TIMEOUT_MS,
   createLoginImportService,
@@ -358,6 +361,7 @@ export function registerBrowserViewIpc(
       toBrowserViewWindow(
         bridge.windowRegistry.getRecordById(windowId)?.window,
       ),
+    isRemoteDebuggingOn,
     getFocusWindow: (windowId) => {
       const window = bridge.windowRegistry.getRecordById(windowId)?.window;
       return isElectronBrowserWindow(window) ? window : null;

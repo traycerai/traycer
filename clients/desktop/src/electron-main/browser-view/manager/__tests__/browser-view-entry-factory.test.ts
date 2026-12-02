@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { MouseInputEvent } from "electron";
+import type { InputEvent, MouseInputEvent } from "electron";
 import { BrowserViewDrawHolds } from "../browser-view-draw-holds";
 import {
   BrowserViewAgentFocus,
@@ -18,6 +18,7 @@ import { NativeBrowserViewLifecycle } from "../native-browser-view-lifecycle";
 import { BrowserViewPopups } from "../browser-view-popups";
 import { BrowserViewDebugSessions } from "../debug-session-for";
 import { FakeWebContents } from "../../debug/__tests__/browser-debug-session-test-support";
+import { FROM_DEBUGGER, personKey } from "./input-event-fixtures";
 
 function identity(registrationId: string): BrowserViewNativeIdentity {
   const lifecycle = new NativeBrowserViewLifecycle();
@@ -43,6 +44,12 @@ function mouseDown(button: string): MouseInputEvent {
   return mouse;
 }
 
+function guestInput(type: InputEvent["type"], modifiers: number): InputEvent {
+  const input: InputEvent = { type, modifiers: [] };
+  Reflect.set(input, "_modifiers", modifiers);
+  return input;
+}
+
 function deliver(contents: FakeWebContents, mouse: MouseInputEvent): number {
   let prevented = 0;
   contents.emit(
@@ -57,7 +64,7 @@ function deliver(contents: FakeWebContents, mouse: MouseInputEvent): number {
   return prevented;
 }
 
-function createHarness() {
+function createHarness(isRemoteDebuggingOn: boolean) {
   const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
   const send = (): boolean => false;
   const debugSessions = new BrowserViewDebugSessions({
@@ -68,6 +75,7 @@ function createHarness() {
     entries,
     debugSessions,
     getWindow: () => null,
+    isRemoteDebuggingOn: () => isRemoteDebuggingOn,
     send,
   });
   const observed: string[] = [];
@@ -118,7 +126,7 @@ function createHarness() {
 
 describe("BrowserViewEntryFactory", () => {
   it("calls preventDefault exactly when handleGuestMouse drops the press", () => {
-    const { agentFocus, contents, observed } = createHarness();
+    const { agentFocus, contents, observed } = createHarness(false);
     const handleGuestMouse = vi.spyOn(agentFocus, "handleGuestMouse");
     handleGuestMouse.mockReturnValueOnce(true);
     handleGuestMouse.mockReturnValueOnce(false);
@@ -130,7 +138,7 @@ describe("BrowserViewEntryFactory", () => {
   });
 
   it("does not observe an injected press as desktop input", () => {
-    const { agentFocus, contents, observed } = createHarness();
+    const { agentFocus, contents, observed } = createHarness(false);
     vi.spyOn(agentFocus, "takeInjectedPress").mockReturnValueOnce(true);
 
     expect(deliver(contents, mouseDown("left"))).toBe(0);
@@ -140,8 +148,33 @@ describe("BrowserViewEntryFactory", () => {
     expect(observed).toEqual(["pointer"]);
   });
 
+  it("observes no press as desktop input while the run has a DevTools port open, and still a key", () => {
+    const { contents, observed } = createHarness(true);
+
+    deliver(contents, mouseDown("left"));
+    expect(observed).toEqual([]);
+
+    contents.emit(
+      "before-input-event",
+      { preventDefault: () => undefined },
+      personKey("a", "KeyA"),
+    );
+    expect(observed).toEqual(["keyboard"]);
+  });
+
+  it("observes a wheel the person made as desktop input, and none a debugger sent", () => {
+    const { contents, observed } = createHarness(false);
+
+    contents.emit("input-event", {}, guestInput("mouseWheel", FROM_DEBUGGER));
+    contents.emit("input-event", {}, guestInput("gestureScrollBegin", 0));
+    expect(observed).toEqual(["scroll"]);
+
+    contents.emit("input-event", {}, guestInput("mouseWheel", 0));
+    expect(observed).toEqual(["scroll", "wheel"]);
+  });
+
   it("does not observe a buttonless press as desktop input", () => {
-    const { contents, observed } = createHarness();
+    const { contents, observed } = createHarness(false);
 
     expect(deliver(contents, mouseDown("none"))).toBe(0);
     expect(observed).toEqual([]);
@@ -158,6 +191,7 @@ describe("BrowserViewEntryFactory", () => {
       entries,
       debugSessions,
       getWindow: () => null,
+      isRemoteDebuggingOn: () => false,
       send,
     });
     const annotations = new BrowserViewAnnotationHost({
@@ -291,7 +325,7 @@ describe("BrowserViewEntryFactory", () => {
   });
 
   it("reports the top frame's cross-document starts, reloads and commits for its captures, and nothing for a hash change or a subframe", () => {
-    const { contents, navigations } = createHarness();
+    const { contents, navigations } = createHarness(false);
     const url = "https://example.test/";
     // A hash change: a same-document start, then an in-page commit.
     contents.emit("did-start-navigation", {}, `${url}#b`, true, true, 1, 2);

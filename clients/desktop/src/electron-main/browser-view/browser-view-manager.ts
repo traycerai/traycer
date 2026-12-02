@@ -151,6 +151,8 @@ interface BrowserViewManagerOptions {
   readonly getWindow: (windowId: string) => BrowserViewWindow | null;
   /** The same window, as the agent focus guard reads and drives it. */
   readonly getFocusWindow: (windowId: string) => BrowserViewFocusWindow | null;
+  /** `isRemoteDebuggingOn` in `app/remote-debugging-port.ts`. */
+  readonly isRemoteDebuggingOn: () => boolean;
   /**
    * Whether a host window is actually in front of a person: open, not hidden
    * to the tray and not minimized. A tile in a window that is not shown keeps
@@ -374,6 +376,7 @@ export class BrowserViewManager {
       entries: this.entries,
       debugSessions: this.debugSessions,
       getWindow: options.getFocusWindow,
+      isRemoteDebuggingOn: options.isRemoteDebuggingOn,
       send: options.send,
     });
     this.annotations = new BrowserViewAnnotationHost({
@@ -942,20 +945,16 @@ export class BrowserViewManager {
     }
     if (isBrowserCdpInputCommand(input.command)) {
       const command = input.command;
-      // Chromium reports this input's scrolls to the guest's listener as if
-      // the person made them; fenced, none is read as a desktop takeover.
       const dispatch = (
         refusal: () => string | null,
       ): Promise<BrowserCdpResult> =>
-        this.nativeCapture.withInjectedInput(entry, () =>
-          this.agentFocus.dispatchInput(
-            entry,
-            debugSession,
-            input.target,
-            command,
-            issuedAt,
-            refusal,
-          ),
+        this.agentFocus.dispatchInput(
+          entry,
+          debugSession,
+          input.target,
+          command,
+          issuedAt,
+          refusal,
         );
       if (!waitsForGuestFrame(command)) return dispatch(input.refusal);
       // Input still unsent when its drawing ends would land on a parked guest

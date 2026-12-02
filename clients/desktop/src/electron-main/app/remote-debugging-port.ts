@@ -15,6 +15,7 @@ import { log } from "./logger";
 const PREFERENCE_FILE_NAME = "remote-debugging-port.json";
 const ACTIVE_PORT_FILE_NAME = "DevToolsActivePort";
 const PORT_SWITCH = "remote-debugging-port";
+const PIPE_SWITCH = "remote-debugging-pipe";
 
 function turnedOnOnThisMachine(): boolean {
   let preference: unknown;
@@ -48,16 +49,22 @@ export function applyRemoteDebuggingPortPreference(
   if (environment !== "staging") return;
   // A port or pipe given at launch (a dev run, a person debugging by hand) is
   // theirs to keep; a second switch would only fight it.
-  if (
-    app.commandLine.hasSwitch(PORT_SWITCH) ||
-    app.commandLine.hasSwitch("remote-debugging-pipe")
-  ) {
-    return;
-  }
+  if (isRemoteDebuggingOn()) return;
   if (!turnedOnOnThisMachine()) return;
   app.commandLine.appendSwitch(PORT_SWITCH, "0");
   log.info(
     "[debugging-port] requested a DevTools port; read it from DevToolsActivePort in the user-data folder",
+  );
+}
+
+/**
+ * Whether this run opened a DevTools port or pipe, by switch presence alone.
+ * Fixed for the run: Chromium reads the switches once, at start.
+ */
+export function isRemoteDebuggingOn(): boolean {
+  return (
+    app.commandLine.hasSwitch(PORT_SWITCH) ||
+    app.commandLine.hasSwitch(PIPE_SWITCH)
   );
 }
 

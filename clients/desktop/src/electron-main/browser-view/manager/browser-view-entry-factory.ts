@@ -186,6 +186,11 @@ export class BrowserViewEntryFactory {
         },
         "input-event": (_event: Event, input: InputEvent): void => {
           this.agentFocus.handleGuestInput(entry, input);
+          // The wheel, not the scroll it starts: only the wheel carries the
+          // debugger's mark.
+          if (input.type === "mouseWheel" && !isFromDebugger(input)) {
+            this.observeDesktopInput(entry, "wheel");
+          }
           const phase = scrollPhase(input.type);
           if (phase !== null) this.observeGuestScroll(entry, phase);
         },
@@ -578,7 +583,7 @@ const BROWSER_ZOOM_FACTORS: readonly number[] = [
   0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2,
 ];
 
-/** A pinch moves the guest's content as a scroll does, but begins no takeover. */
+/** A pinch moves the guest's content as a scroll does. */
 function scrollPhase(
   type: InputEvent["type"],
 ): BrowserViewGuestScrollPhase | null {
