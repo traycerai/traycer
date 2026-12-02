@@ -5,6 +5,7 @@ import {
 } from "@traycer-clients/shared/platform/desktop-state-fault";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
 import type { CredentialRetirementHistory } from "@traycer/protocol/config/credentials-wal";
+import type { SignInRetirementKey } from "@traycer-clients/shared/auth/account-retirement";
 import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
 import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
@@ -363,6 +364,7 @@ export interface IpcAuthTokenStore {
   get(): Promise<StoredCredentials | null>;
   getSignInStorageLow(): boolean;
   reconcileAccountRetirements?(): Promise<void>;
+  readSignInKey?(token: string): Promise<SignInRetirementKey | null>;
   subscribeSignInStorageLow(listener: (low: boolean) => void): () => void;
   signIn(
     tokens: StoredAuthTokens,

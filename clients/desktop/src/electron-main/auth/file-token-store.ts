@@ -25,6 +25,7 @@ import {
   type SignInFileChange,
 } from "@traycer/protocol/config/credentials-mutation";
 import { isDiskFullSignInError } from "@traycer-clients/shared/auth/sign-in-storage";
+import type { SignInRetirementKey } from "@traycer-clients/shared/auth/account-retirement";
 import {
   credentialAccountHash,
   readSidecar,
@@ -115,6 +116,9 @@ const WATCHER_STABILITY_MS = 30_000;
 // read on backoff, including the catch-up after a watcher reinstall.
 const WATCH_READ_RETRY_INITIAL_MS = 1_000;
 const WATCH_READ_RETRY_MAX_MS = 30_000;
+// Bearers whose sign-in key is kept. A window asks about the bearer it holds,
+// which is the newest few; an older one is read again from disk or unknown.
+const SIGN_IN_KEYS_KEPT = 32;
 // §6 migration: overall abort deadline threaded through the probes, lock waits,
 // and the in-lock refresh. Set above one healthy probe + one refresh timeout
 // (~10s each is the inner bound) so a slow-but-alive rotate finishes on its own
@@ -158,6 +162,8 @@ export class FileTokenStore {
   // the bearer's fingerprint, so no superseded bearer is held.
   private readonly signInOwners = new Map<string, StoredCredentialsIdentity>();
   private lastSignIn: SignInFileChange | null = null;
+  /** Each bearer's sign-in key, by fingerprint, oldest first. */
+  private readonly signInKeys = new Map<string, SignInRetirementKey>();
   private signInStorageLow = false;
   private diskPressureRevision = 0;
   private readonly storagePressureListeners = new Set<(low: boolean) => void>();
@@ -440,6 +446,8 @@ export class FileTokenStore {
       clearTimeout(this.watchReadRetryTimer);
       this.watchReadRetryTimer = null;
     }
+    if (observation.kind === "present")
+      this.recordSignInKey(observation.file, observation.retirementHistory);
     const previous = this.fileIdentity;
     if (
       observation.kind !== "unavailable" &&
@@ -502,6 +510,8 @@ export class FileTokenStore {
       ) {
         throw new Error("credentials file is unavailable");
       }
+      if (observation.kind === "present")
+        this.recordSignInKey(observation.file, observation.retirementHistory);
       if (
         observation.kind === "present" &&
         this.rememberFile(observation.file, revision)
@@ -560,6 +570,7 @@ export class FileTokenStore {
             this.lastSignIn = change;
             const revision = ++this.nextObservation;
             this.rememberFile(change.saved, revision);
+            this.recordSignInKey(change.saved, change.retirementHistory);
             this.publishAccountRetirements(change.retirementHistory, revision);
           },
         );
@@ -813,6 +824,48 @@ export class FileTokenStore {
     return () => {
       this.retirementListeners.delete(listener);
     };
+  }
+
+  /**
+   * The sign-in `token` belongs to, or `null` when that cannot be told: the
+   * token is no longer on disk, or its WAL could not be read with it.
+   */
+  async readSignInKey(token: string): Promise<SignInRetirementKey | null> {
+    const fingerprint = bearerFingerprint(token);
+    const known = this.signInKeys.get(fingerprint);
+    if (known !== undefined) return known;
+    await this.recoveryGate;
+    const observation = await this.store.observe(null).catch(() => null);
+    if (observation?.kind === "present")
+      this.recordSignInKey(observation.file, observation.retirementHistory);
+    return this.signInKeys.get(fingerprint) ?? null;
+  }
+
+  /**
+   * `file` was on disk with `history`, both read in one WAL revision. A
+   * sign-out of its account would have removed it, so the account's newest
+   * receipt there came before this sign-in.
+   */
+  private recordSignInKey(
+    file: StoredCredentials | null,
+    history: CredentialRetirementHistory | undefined,
+  ): void {
+    if (file === null || history === undefined) return;
+    const hash = credentialAccountHash(file.user.id);
+    const receipt = history.receipts.findLast(
+      (item) => item.accountHash === hash,
+    );
+    this.keepSignInKey(file.token, { priorReceiptId: receipt?.id ?? null });
+  }
+
+  private keepSignInKey(token: string, key: SignInRetirementKey): void {
+    const fingerprint = bearerFingerprint(token);
+    this.signInKeys.delete(fingerprint);
+    this.signInKeys.set(fingerprint, key);
+    for (const oldest of this.signInKeys.keys()) {
+      if (this.signInKeys.size <= SIGN_IN_KEYS_KEPT) break;
+      this.signInKeys.delete(oldest);
+    }
   }
 
   private rememberFile(

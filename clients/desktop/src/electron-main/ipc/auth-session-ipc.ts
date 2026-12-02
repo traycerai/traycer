@@ -1,6 +1,6 @@
 import type { DesktopAuthSession } from "../auth/desktop-auth-session";
 import { createDesktopBearerVerifier } from "../auth/bearer-verifier";
-import { log } from "../app/logger";
+import { describeLogError, log } from "../app/logger";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -11,11 +11,13 @@ import type {
   DesktopAuthVerificationRevoked,
 } from "../../ipc-contracts/window-types";
 import { parseDesktopAuthSession } from "./ipc-parsers";
+import type { SignInRetirementKey } from "@traycer-clients/shared/auth/account-retirement";
 
 interface AuthSessionIpcBridge {
   readonly authTokenStore?:
     | {
         reconcileAccountRetirements?(): Promise<void>;
+        readSignInKey?(token: string): Promise<SignInRetirementKey | null>;
       }
     | undefined;
   readonly options: { readonly authnBaseUrl: string };
@@ -44,6 +46,25 @@ export function registerAuthSessionIpc(
 ): void {
   bridge.handleInvoke(RunnerHostInvoke.authSessionGet, () =>
     bridge.authSession.getProjection(),
+  );
+
+  // Which sign-in a window's bearer belongs to, so the window can tell two
+  // sign-ins of one account apart. `null` is evidence main cannot give.
+  bridge.handleInvoke(
+    RunnerHostInvoke.authSessionReadSignInKey,
+    async (_event, token: unknown): Promise<SignInRetirementKey | null> => {
+      const store = bridge.authTokenStore;
+      if (typeof token !== "string" || token.length === 0) return null;
+      if (store?.readSignInKey === undefined) return null;
+      try {
+        return await store.readSignInKey(token);
+      } catch (error) {
+        log.warn("[auth] could not read the sign-in key", {
+          error: describeLogError(error),
+        });
+        return null;
+      }
+    },
   );
 
   // Verification happens HERE, at the set, and not at the reads: main derives

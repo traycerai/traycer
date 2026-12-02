@@ -5,12 +5,8 @@ import {
 } from "@/hooks/auth/use-auth-identity-transition";
 import type { VoiceEngine } from "@/lib/voice/engine";
 import type { SpeechActivity } from "@/lib/voice/scheduler";
-import { accountBucketHash } from "@traycer-clients/shared/auth/account-bucket-hash";
-import {
-  admitsLocalPlane,
-  useAuthStore,
-  type AuthState,
-} from "@/stores/auth/auth-store";
+import type { SignInRetirementKey } from "@traycer-clients/shared/auth/account-retirement";
+import { useAuthStore, type AuthState } from "@/stores/auth/auth-store";
 
 /**
  * The call's one state, in memory only (Call Tracy, VC3). A call has no
@@ -236,6 +232,18 @@ export interface VoiceSessionState {
    * still `signIn`: see {@link ownsLastCall}.
    */
   readonly lastCallSignIn: number;
+  /**
+   * Which sign-in the window's bearer belongs to, from desktop main's
+   * credential evidence. `unkeyed` where there is none to ask (the web, an
+   * older shell): `signIn` alone decides. `held` while it is asked or main
+   * cannot tell: nothing the last call left is drawn until it is judged.
+   */
+  readonly signInKey: VoiceSignInKey;
+  /** The key `signIn` was bound to when its first key arrived. */
+  readonly boundKey: {
+    readonly signIn: number;
+    readonly priorReceiptId: string | null;
+  } | null;
 
   readonly setAvailability: (availability: VoiceAvailability) => void;
   readonly setVoiceNotice: (notice: CallVoiceNotice | null) => void;
@@ -302,7 +310,23 @@ export interface VoiceSessionState {
    * it.
    */
   readonly claimLastCallForSignIn: (signIn: number) => void;
+  /** The window's bearer changed to one whose sign-in is not known yet. */
+  readonly holdSignInKey: () => void;
+  /**
+   * Main's answer for the bearer now held. A key other than the one this
+   * sign-in was bound to is a later sign-in of the same account, after a
+   * sign-out this window never named: the sign-in moves on. `null` keeps the
+   * line held.
+   */
+  readonly settleSignInKey: (key: SignInRetirementKey | null) => void;
+  /** No key evidence any more: `signIn` alone decides. */
+  readonly unkeySignIn: () => void;
 }
+
+export type VoiceSignInKey =
+  | { readonly kind: "unkeyed" }
+  | { readonly kind: "held" }
+  | { readonly kind: "known"; readonly priorReceiptId: string | null };
 
 const CLEAR_ACTIVITY: SpeechActivity = {
   inputActiveUntil: null,
@@ -371,6 +395,8 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
   attestedVoice: null,
   signIn: 0,
   lastCallSignIn: 0,
+  signInKey: { kind: "unkeyed" },
+  boundKey: null,
 
   setAvailability: (availability) => set({ availability }),
   setVoiceNotice: (voiceNotice) => set({ voiceNotice }),
@@ -560,6 +586,25 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
     if (get().signIn !== signIn) return;
     set({ lastCallSignIn: signIn });
   },
+  holdSignInKey: () => set({ signInKey: { kind: "held" } }),
+  settleSignInKey: (key) => {
+    if (key === null) {
+      set({ signInKey: { kind: "held" } });
+      return;
+    }
+    const { boundKey, signIn } = get();
+    if (
+      boundKey?.signIn === signIn &&
+      boundKey.priorReceiptId !== key.priorReceiptId
+    ) {
+      get().retireSignIn();
+    }
+    set({
+      signInKey: { kind: "known", priorReceiptId: key.priorReceiptId },
+      boundKey: { signIn: get().signIn, priorReceiptId: key.priorReceiptId },
+    });
+  },
+  unkeySignIn: () => set({ signInKey: { kind: "unkeyed" }, boundKey: null }),
 }));
 
 /**
@@ -569,7 +614,9 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
  * under the next, whatever order the retirement and a late write arrive in.
  */
 export function ownsLastCall(state: VoiceSessionState): boolean {
-  return state.lastCallSignIn === state.signIn;
+  return (
+    state.lastCallSignIn === state.signIn && state.signInKey.kind !== "held"
+  );
 }
 
 function identityOf(state: AuthState): AuthIdentity {
@@ -604,28 +651,6 @@ useAuthStore.subscribe((state) => {
     useVoiceSessionStore.getState().retireSignIn();
   }
 });
-
-/**
- * Main reported that `accountHash`'s credential was retired (a sign-out
- * receipt, from the CLI or another window). A window that shows no session
- * but still holds that account as its sign-in - a credentials read fault
- * withdrew the session without naming a retirement - held a sign-in that has
- * now ended, so what its last call left is not the next sign-in's. A window
- * whose session is live judges its own sign-out when it hears it.
- */
-export function retireVoiceSignInOfRetiredAccount(accountHash: string): void {
-  const held = compareAgainst;
-  if (
-    admitsLocalPlane(useAuthStore.getState().status) ||
-    held === null ||
-    held.userId === null ||
-    !admitsLocalPlane(held.status) ||
-    accountBucketHash(held.userId) !== accountHash
-  )
-    return;
-  compareAgainst = { status: "signed-out", userId: null };
-  useVoiceSessionStore.getState().retireSignIn();
-}
 
 /**
  * What the call's toggle (the shortcut on a bot's message box)

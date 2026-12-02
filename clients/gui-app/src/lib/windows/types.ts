@@ -6,6 +6,7 @@ import type {
 import type {
   RendererAccountRetirement,
   RendererAccountRetirementStatus,
+  SignInRetirementKey,
 } from "@traycer-clients/shared/auth/account-retirement";
 import type {
   GlobalShortcutId,
@@ -1161,5 +1162,12 @@ export interface DesktopWindowsBridge {
     readonly acknowledgeAccountRetirements?: (
       receipts: readonly RendererAccountRetirement[],
     ) => Promise<void>;
+    /**
+     * The sign-in `token` belongs to, from the credentials WAL; `null` when
+     * main cannot tell. Absent on older shells.
+     */
+    readonly readSignInKey?: (
+      token: string,
+    ) => Promise<SignInRetirementKey | null>;
   };
 }
