@@ -38,6 +38,7 @@ import {
 } from "@/lib/sandbox/artifact-serving";
 import type {
   SandboxBridgeHost,
+  SandboxHtmlScroll,
   SandboxHtmlView,
   SandboxSize,
   SandboxStatus,
@@ -414,10 +415,19 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
   }
   const { currentPath } = current;
 
+  // An edit to the artifact loads a fresh document, which opens where the
+  // reader was on the one it replaced. Moving to another page drops it, so
+  // that page, and this one when the reader comes back, open at the top as a
+  // link's target does.
+  const scrollRef = useRef<{
+    readonly path: string;
+    readonly scroll: SandboxHtmlScroll;
+  } | null>(null);
   const pageNavigation: SandboxPageNavigation = {
     path: currentPath,
     visit: current.visit,
     onNavigate: (path) => {
+      if (scrollRef.current?.path !== path) scrollRef.current = null;
       setProvenPage({ path });
       setHistory((previous) =>
         path === previous.currentPath
@@ -545,6 +555,15 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
     // row would stay zoom-disabled until something else happened to send a view.
     // `tellReadyPage` reads the live scale, so the reader keeps theirs.
   }, [provenPage, commentingHere, fills]);
+  const restoreScroll = useEffectEvent(() => {
+    const kept = scrollRef.current;
+    if (!ready || provenPage === null || kept?.path !== provenPage.path) return;
+    bridgeRef.current?.restoreHtmlScroll(kept.scroll);
+  });
+  // After the view above: the offsets were taken at the reader's zoom.
+  useEffect(() => {
+    restoreScroll();
+  }, [provenPage]);
   const pages = pageNavigationFor(source.manifest, current);
   const zoom = fills ? { ready, scale } : null;
   const pageInsetTop = useControlsInset(controlsElement, fills, coarsePointer);
@@ -600,6 +619,10 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
           onHtmlZoom={(next) => {
             scaleRef.current = next;
             setScale(next);
+          }}
+          onHtmlScroll={(scroll) => {
+            if (provenPage !== null)
+              scrollRef.current = { path: provenPage.path, scroll };
           }}
           onTextSelection={(selection) => onTextSelection?.(selection)}
           onArtifactLink={openArtifactLink}
