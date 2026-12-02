@@ -85,10 +85,12 @@ const emptyStreamRegistry: VersionedStreamRpcRegistry =
 // test is what decides the outcome, not key parsing.
 const VALID_PUBLIC_KEY = "ab".repeat(32);
 
-function deferred<T>(): {
+interface Deferred<T> {
   readonly promise: Promise<T>;
   readonly resolve: (value: T) => void;
-} {
+}
+
+function deferred<T>(): Deferred<T> {
   let resolve = (_value: T): void => undefined;
   const promise = new Promise<T>((resolvePromise) => {
     resolve = resolvePromise;
@@ -983,10 +985,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     readonly request: (index: number) => Promise<PendingGrantResponse>;
   }> {
     const answers: PendingGrantResponse[] = [];
-    const requestWaiters = new Map<
-      number,
-      ReturnType<typeof deferred<PendingGrantResponse>>
-    >();
+    const requestWaiters = new Map<number, Deferred<PendingGrantResponse>>();
     const request = (index: number): Promise<PendingGrantResponse> => {
       const existing = answers[index];
       if (existing !== undefined) return Promise.resolve(existing);
