@@ -20,6 +20,7 @@
 import { toast } from "sonner";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type {
+  LandingSendSettlement,
   LandingSendStamp,
   LandingSendsView,
 } from "@traycer-clients/shared/landing-send-operations";
@@ -244,7 +245,7 @@ function deadlineOf(stamp: LandingSendStamp): number {
 export async function settleLandingSendOnce(
   draftId: string,
   stamp: LandingSendStamp,
-  outcome: LandingSendOutcome | "deadline-given-up",
+  outcome: LandingSendSettlement,
   signal: AbortSignal | null,
 ): Promise<"settled" | "stale" | "held-after-clear" | "stopped"> {
   for (;;) {
@@ -431,11 +432,16 @@ async function settleAtDeadline(
           const settled = await settleLandingSendOnce(
             draftId,
             stamp,
-            decided === "given-up" ? "deadline-given-up" : decided,
+            decided,
             signals.driver,
           );
           if (settled === "held-after-clear") return "retry";
-          if (settled === "settled") applySettled(draftId, stamp, decided);
+          if (settled === "settled")
+            applySettled(
+              draftId,
+              stamp,
+              decided === "landed" ? "landed" : "given-up",
+            );
         } finally {
           release?.();
         }
@@ -451,9 +457,9 @@ async function decideAtDeadline(
   stamp: LandingSendStamp,
   deps: HeldLandingSendsDeps,
   cleared: boolean,
-): Promise<LandingSendOutcome | "retry"> {
+): Promise<Exclude<LandingSendSettlement, "given-up"> | "retry"> {
   const before = sendingAccount(stamp);
-  const unavailable = cleared ? "retry" : "given-up";
+  const unavailable = cleared ? "retry" : "deadline-given-up";
   if (before === "loading") return "retry";
   if (before === "elsewhere") return unavailable;
   const client = deps.clientFor(stamp.hostId);
@@ -462,7 +468,7 @@ async function decideAtDeadline(
   if (sendingAccount(stamp) !== "signed-in") return unavailable;
   if (reading === "exists") return "landed";
   // Main decides whether a negative verdict can settle the current stamp.
-  return reading === "absent" ? "given-up" : unavailable;
+  return reading === "absent" ? "deadline-absent" : unavailable;
 }
 
 /**

@@ -163,6 +163,7 @@ export interface LandingDraftTab {
   readonly hostRevision: number;
   /** The last content edit made locally, compared with the host's write ACK. */
   readonly localContentGeneration?: number | undefined;
+  readonly localContentEditedAt?: number | undefined;
   readonly generation: number;
   readonly syncedGeneration: number;
   readonly ownerHostId: string | null;
@@ -792,6 +793,7 @@ function readProjectedDrafts(
           draft.mirrorHostId,
           draft.localContentEdit === true || draft.retainedEdit === true,
         ),
+        localContentEditedAt: draft.localContentEditedAt,
         ...(draft.runSettingsKey === undefined
           ? {}
           : { runSettingsKey: draft.runSettingsKey }),
@@ -1496,6 +1498,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         if (!contentChanged && sameDraftSelection(draft.selection, selection)) {
           return;
         }
+        const editedAt = Date.now();
         set((state) => ({
           drafts: state.drafts.map((d) =>
             d.id === id
@@ -1503,7 +1506,10 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
                   ...d,
                   content,
                   selection,
-                  lastTouchedAt: Date.now(),
+                  lastTouchedAt: editedAt,
+                  localContentEditedAt: contentChanged
+                    ? editedAt
+                    : d.localContentEditedAt,
                   generation: d.generation + 1,
                   localContentGeneration: contentChanged
                     ? d.generation + 1
@@ -2044,11 +2050,17 @@ function emptyForClear(revision: number): void {
 
 function projectLandingMirrorState(
   draft: LandingDraftTab,
-): Pick<DesktopPerWindowLandingDraft, "mirrorHostId" | "localContentEdit"> {
+): Pick<
+  DesktopPerWindowLandingDraft,
+  "mirrorHostId" | "localContentEdit" | "localContentEditedAt"
+> {
   const mirrorHostId =
     draft.ownerHostId ??
     (draft.adoption.state === "adopted" ? draft.adoption.hostId : null);
   return {
+    ...(draft.localContentEditedAt === undefined
+      ? {}
+      : { localContentEditedAt: draft.localContentEditedAt }),
     ...(mirrorHostId === null ? {} : { mirrorHostId }),
     ...((draft.localContentGeneration ?? 0) > draft.syncedGeneration
       ? { localContentEdit: true }
@@ -3054,6 +3066,10 @@ function landingRowFromHostDocument(
         ? emptyLandingDraftWorkspaceSnapshot()
         : document.workspace,
     adoption: { state: "adopted", hostId: document.adoption.hostId },
+    localContentEditedAt:
+      existing !== undefined && sameJsonContent(existing.content, content)
+        ? existing.localContentEditedAt
+        : undefined,
     hostRevision: document.revision,
     generation: existing?.generation ?? 0,
     syncedGeneration: existing?.generation ?? 0,

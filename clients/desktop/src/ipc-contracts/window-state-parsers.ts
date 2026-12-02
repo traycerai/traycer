@@ -173,6 +173,11 @@ export function parseLandingDraft(
       ? { mirrorHostId: obj.mirrorHostId }
       : {}),
     ...(obj.localContentEdit === true ? { localContentEdit: true } : {}),
+    ...(typeof obj.localContentEditedAt === "number" &&
+    Number.isSafeInteger(obj.localContentEditedAt) &&
+    obj.localContentEditedAt >= 0
+      ? { localContentEditedAt: obj.localContentEditedAt }
+      : {}),
     ...(obj.retainedEdit === true ? { retainedEdit: true } : {}),
     ...(sandboxSetupFixFile === undefined ? {} : { sandboxSetupFixFile }),
     ...(sandboxSetupOrigin === undefined ? {} : { sandboxSetupOrigin }),

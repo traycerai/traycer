@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type {
   LandingDraftDeleteTarget,
+  LandingSendSettlement,
   LandingSendStamp,
   LandingSendStamps,
   LandingSendsRequest,
@@ -72,14 +73,19 @@ export function desktopLandingDraftIsDelivered(draftId: string): boolean {
   return deliveredDraftIds.has(draftId);
 }
 
+export type LandingDraftAdmission = "allowed" | "retired" | "unavailable";
+
 /** A snapshot or host row can arrive before the delivery's broadcast. */
-export function desktopLandingDraftMayRestore(draftId: string): boolean {
-  if (desktopLandingDraftIsDelivered(draftId)) return false;
-  if (bridge === null) return true;
+export function desktopLandingDraftAdmission(
+  draftId: string,
+): LandingDraftAdmission {
+  if (desktopLandingDraftIsDelivered(draftId)) return "retired";
+  if (bridge === null) return "allowed";
   const answer = bridge.call({ kind: "check-draft", draftId });
-  if (answer.kind !== "draft-checked") return false;
-  if (answer.delivered) deliveredDraftIds.add(draftId);
-  return !answer.delivered;
+  if (answer.kind !== "draft-checked") return "unavailable";
+  if (!answer.delivered) return "allowed";
+  deliveredDraftIds.add(draftId);
+  return "retired";
 }
 
 function heard(response: LandingSendsResponse): void {
@@ -137,7 +143,7 @@ export type LandingSendSettleResult =
 export function settleLandingSend(input: {
   readonly draftId: string;
   readonly stamp: LandingSendStamp;
-  readonly outcome: "landed" | "given-up" | "deadline-given-up";
+  readonly outcome: LandingSendSettlement;
 }): LandingSendSettleResult {
   const answer = requireBridge().call({
     kind: "settle",

@@ -1,6 +1,7 @@
 import { dirname, join } from "node:path";
 import type {
   LandingDraftDeleteTarget,
+  LandingSendSettlement,
   LandingSendStamp,
   LandingSendsRequest,
   LandingSendsResponse,
@@ -38,6 +39,7 @@ interface StoredDelivery {
   readonly epicId: string;
   readonly deleteTarget: LandingDraftDeleteTarget | null;
   readonly fingerprint: string | null;
+  readonly sentAt: number | null;
   /** A Clear took the draft before the create settled. */
   readonly cleared: boolean;
   /** The delivery revision it raised the store to. */
@@ -118,6 +120,8 @@ export class LandingSendStore {
   private readonly acks = new Map<string, number>();
   /** Every delivery up to this revision is gone from the window file. */
   private removalsWrittenUpTo = 0;
+  /** Only this main process can have live originating Create callbacks. */
+  private readonly createWindows = new Map<string, string>();
   private liveWindows: (() => readonly string[]) | null = null;
 
   constructor(
@@ -223,6 +227,8 @@ export class LandingSendStore {
     const live = new Set(this.liveWindows?.() ?? []);
     for (const windowId of this.acks.keys())
       if (!live.has(windowId)) this.acks.delete(windowId);
+    for (const [draftId, windowId] of this.createWindows)
+      if (!live.has(windowId)) this.createWindows.delete(draftId);
     this.prune();
   }
 
@@ -248,6 +254,15 @@ export class LandingSendStore {
           ? [delivery.fingerprint]
           : [],
       ),
+    );
+  }
+
+  lastSentAt(draftId: string): number | null {
+    if (this.status.kind !== "ready") return null;
+    return (
+      this.status.state.deliveries.findLast(
+        (delivery) => delivery.draftId === draftId,
+      )?.sentAt ?? null
     );
   }
 
@@ -344,6 +359,7 @@ export class LandingSendStore {
     };
     if (!this.commit(next, "stamp"))
       return unchanged({ kind: "unavailable", reason: "not saved" });
+    this.createWindows.set(request.draftId, windowId);
     return {
       response: { kind: "stamped", view: this.viewOf(next) },
       changed: true,
@@ -376,8 +392,8 @@ export class LandingSendStore {
       });
     }
     if (
-      request.outcome === "deadline-given-up" &&
-      state.clearedStampIds.has(request.draftId)
+      state.clearedStampIds.has(request.draftId) &&
+      this.deadlineCannotSettleClearedSend(request.draftId, request.outcome)
     )
       return unchanged({ kind: "held-after-clear", view: this.viewOf(state) });
     const rest = new Map(state.stamps);
@@ -398,6 +414,7 @@ export class LandingSendStore {
               draftId: request.draftId,
               epicId: stamp.epicId,
               fingerprint: stamp.fingerprint,
+              sentAt: stamp.sentAt,
               deleteTarget: {
                 hostId: stamp.draftHostId ?? stamp.hostId,
                 accountId: stamp.accountId,
@@ -410,6 +427,7 @@ export class LandingSendStore {
     };
     if (!this.commit(next, "settle"))
       return unchanged({ kind: "unavailable", reason: "not saved" });
+    this.createWindows.delete(request.draftId);
     return {
       response: {
         kind: cleared ? "stale" : "settled",
@@ -418,6 +436,16 @@ export class LandingSendStore {
       changed: true,
       delivered: landed ? request.draftId : null,
     };
+  }
+
+  private deadlineCannotSettleClearedSend(
+    draftId: string,
+    outcome: LandingSendSettlement,
+  ): boolean {
+    return (
+      outcome === "deadline-given-up" ||
+      (outcome === "deadline-absent" && this.createWindows.has(draftId))
+    );
   }
 
   private resolveDeleteTarget(
@@ -728,6 +756,10 @@ function parseDelivery(value: unknown): StoredDelivery | null {
     revision: value.revision,
     fingerprint:
       typeof value.fingerprint === "string" ? value.fingerprint : null,
+    sentAt:
+      typeof value.sentAt === "number" && Number.isSafeInteger(value.sentAt)
+        ? value.sentAt
+        : null,
     cleared: value.cleared === true,
     deleteTarget: parseDeleteTarget(value.deleteTarget),
   };

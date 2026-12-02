@@ -37,6 +37,7 @@ export interface PerWindowStateChange {
 export interface DeliveredLandingDrafts {
   isDeliveredDraft(draftId: string): boolean;
   sentFingerprints(draftId: string): ReadonlySet<string>;
+  lastSentAt(draftId: string): number | null;
   deliveriesAvailable(): boolean;
 
   deliveryRevision(): number;
@@ -716,7 +717,8 @@ export class PerWindowState {
     windowId: string,
     draft: PerWindowLandingDraft,
   ): PerWindowLandingDraft | null {
-    if (draft.localContentEdit !== true) return null;
+    if (draft.localContentEdit !== true && !this.wasEditedSinceSend(draft))
+      return null;
     const sent = this.delivered?.sentFingerprints(draft.id);
     if (
       sent === undefined ||
@@ -735,6 +737,15 @@ export class PerWindowState {
       retainedEdit: true,
       runSettingsKey: draft.runSettingsKey ?? draft.id,
     };
+  }
+
+  private wasEditedSinceSend(draft: PerWindowLandingDraft): boolean {
+    const sentAt = this.delivered?.lastSentAt(draft.id);
+    return (
+      sentAt != null &&
+      draft.localContentEditedAt !== undefined &&
+      draft.localContentEditedAt >= sentAt
+    );
   }
 
   private withoutDeliveredDrafts(

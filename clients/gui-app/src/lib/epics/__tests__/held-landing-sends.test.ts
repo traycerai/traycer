@@ -972,6 +972,143 @@ describe("a landing Send on the desktop", () => {
     expect(host.deleteAttempts).toEqual([]);
   });
 
+  it("does not permanently block Send on an account draft the host confirms was never sent", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const offer = adoptedOffer(DRAFT, HOST);
+    await sender.mirror.applyIncomingDraftDocument(offer);
+    await landed(sender.drafts.flushLandingDraftProjection());
+    const initial = await pressSend(sender, "epic-never-created", ALICE, DRAFT);
+    if (initial.kind !== "send") throw new Error(initial.reason);
+    await landed(main.service.clear({ requestId: "clear-before-the-create" }));
+    await landed(main.close());
+    mains.splice(mains.indexOf(main), 1);
+
+    const restarted = await startMain(main.directory);
+    const w = await openWindow(restarted, { id: "w1", userId: ALICE, host });
+    await w.mirror.applyIncomingDraftDocument(offer);
+    host.reachable = false;
+    w.drive();
+    await elapse(DEADLINE_MS);
+    expect(restarted.view().clearedStamps).toHaveProperty(DRAFT);
+
+    host.reachable = true;
+    await elapse(SETTLE_RETRY_MS);
+    expect(host.asked).toEqual(["epic-never-created"]);
+    expect(shownDrafts(w)).toContain(DRAFT);
+    expect(await pressSend(w, "epic-next", ALICE, DRAFT)).toMatchObject({
+      kind: "send",
+    });
+  });
+
+  it("retains a real sibling edit when the host ack for it arrives between Send and delivery", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
+    const offer = adoptedOffer(DRAFT, HOST);
+    if (offer.kind !== "landing") throw new Error("not a landing draft");
+    await sender.mirror.applyIncomingDraftDocument(offer);
+    await sibling.mirror.applyIncomingDraftDocument(offer);
+    await landed(sender.drafts.flushLandingDraftProjection());
+    await landed(sibling.drafts.flushLandingDraftProjection());
+    const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send") throw new Error(sent.reason);
+
+    await writeDraft(sibling, DRAFT, "new unsent text");
+    expect(main.windows.get("w2").landingDrafts[0]?.localContentEdit).toBe(
+      true,
+    );
+    const edit = sibling.drafts.useLandingDraftStore
+      .getState()
+      .drafts.find(({ id }) => id === DRAFT);
+    if (edit === undefined) throw new Error("missing edit");
+    sibling.drafts.landingDraftRememberSynced(DRAFT, 5, edit.generation, HOST);
+    await sibling.mirror.applyIncomingDraftDocument({
+      ...offer,
+      revision: 5,
+      portable: { ...offer.portable, content: doc("new unsent text") },
+    });
+    await landed(sibling.drafts.flushLandingDraftProjection());
+    expect(main.windows.get("w2").landingDrafts[0]?.content).toEqual(
+      doc("new unsent text"),
+    );
+    expect(await sent.send.settle("landed")).toBe("settled");
+    await landed(main.disk.flush());
+    await elapse(0);
+    const replacement = main.windows.get("w2").landingDrafts.at(0);
+    expect(replacement?.content).toEqual(doc("new unsent text"));
+    expect(replacement?.id).not.toBe(DRAFT);
+  });
+
+  it("keeps recent-tab recovery when the delivery ledger is temporarily unreadable", async () => {
+    const host = new FakeHost();
+    const first = await startMain(null);
+    const closed = await openWindow(first, { id: "w1", userId: ALICE, host });
+    await writeDraft(closed, DRAFT, "keep this");
+    closed.drafts.useLandingDraftStore.getState().closeDraft(DRAFT);
+    const deliveredId = "already-delivered";
+    await writeDraft(closed, deliveredId, "send this");
+    const send = await pressSend(closed, "epic-delivered", ALICE, deliveredId);
+    if (send.kind !== "send") throw new Error(send.reason);
+    await send.send.settle("landed");
+    await landed(first.close());
+    mains.splice(mains.indexOf(first), 1);
+    const path = join(first.directory, "landing-sends.json");
+    await rename(path, `${path}.saved`);
+    await mkdir(path);
+    const main = await startMain(first.directory);
+    const reopened = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const history = await import("@/lib/tab-recovery/history");
+    const { reopenClosedTab } = await import("@/lib/tab-recovery/reopen");
+    const latest = {
+      kind: "draft" as const,
+      draftId: DRAFT,
+      hostId: null,
+      index: 0,
+    };
+    history.useTabRecoveryHistory.setState({
+      ready: true,
+      entries: [
+        {
+          kind: "header",
+          id: "saved",
+          items: [latest, { ...latest, draftId: deliveredId, index: 1 }],
+          bulk: true,
+        },
+      ],
+    });
+    const router = {
+      getPathname: () => "/",
+      navigateHome: vi.fn(),
+      navigateSettings: vi.fn(),
+      navigateToEpic: vi.fn(),
+      navigateToEpicTab: vi.fn(),
+      navigateToEpicList: vi.fn(),
+      navigateSettingsSection: vi.fn(),
+      navigateToTabIntent: vi.fn(),
+      goBack: vi.fn(),
+      goForward: vi.fn(),
+      isHistoryNavAvailable: () => false,
+      canGoBack: () => false,
+      canGoForward: () => false,
+    };
+    await reopenClosedTab(router);
+    expect(history.useTabRecoveryHistory.getState().entries).toMatchObject([
+      { id: "saved", items: [{ draftId: DRAFT }, { draftId: deliveredId }] },
+    ]);
+
+    await rmdir(path);
+    await rename(`${path}.saved`, path);
+    main.clock.advance(1_000);
+    await reopenClosedTab(router);
+    expect(history.useTabRecoveryHistory.getState().entries).toEqual([]);
+    expect(
+      reopened.drafts.useLandingDraftStore.getState().drafts,
+    ).toMatchObject([{ id: DRAFT, closed: false }]);
+  });
+
   it("filters a first snapshot serialized before the delivery", async () => {
     const host = new FakeHost();
     const main = await startMain(null);

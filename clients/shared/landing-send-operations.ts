@@ -54,7 +54,12 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     draftId: idSchema,
     epicId: idSchema,
     sentAt: z.number().int().nonnegative(),
-    outcome: z.enum(["landed", "given-up", "deadline-given-up"]),
+    outcome: z.enum([
+      "landed",
+      "given-up",
+      "deadline-absent",
+      "deadline-given-up",
+    ]),
   }),
   /**
    * Main holds every write this window made before it heard of the
@@ -82,6 +87,10 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
 ]);
 
 export type LandingSendsRequest = z.infer<typeof landingSendsRequestSchema>;
+export type LandingSendSettlement = Extract<
+  LandingSendsRequest,
+  { kind: "settle" }
+>["outcome"];
 
 export type LandingSendStamps = Readonly<Record<string, LandingSendStamp>>;
 

@@ -3,7 +3,8 @@ import { persistKey, scopedPersistKey, STORE_KEYS } from "@/lib/persist";
 import { appLogger, describeLogError } from "@/lib/logger";
 import {
   desktopLandingDraftIsDelivered,
-  desktopLandingDraftMayRestore,
+  desktopLandingDraftAdmission,
+  type LandingDraftAdmission,
 } from "@/lib/persist/landing-sends-port";
 import type { PendingHostDelete } from "./draft-mirror-session";
 
@@ -146,11 +147,14 @@ export function landingDraftIsRetired(draftId: string): boolean {
 }
 
 /** Admission for draft data that can lag a desktop delivery notice. */
+export function landingDraftAdmission(draftId: string): LandingDraftAdmission {
+  return readRetirement(draftId) === undefined
+    ? desktopLandingDraftAdmission(draftId)
+    : "retired";
+}
+
 export function landingDraftMayRestore(draftId: string): boolean {
-  return (
-    readRetirement(draftId) === undefined &&
-    desktopLandingDraftMayRestore(draftId)
-  );
+  return landingDraftAdmission(draftId) === "allowed";
 }
 
 export function pendingLandingDraftDeleteHostId(
