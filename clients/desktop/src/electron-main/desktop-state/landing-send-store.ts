@@ -11,6 +11,7 @@ import type {
   DesktopStateLogger,
   DesktopStateTimer,
 } from "./desktop-state-service";
+import { loggableError } from "./loggable-error";
 import type { UndeliveredSendsFs } from "./undelivered-sends-store";
 
 export const LANDING_SENDS_FILE_NAME = "landing-sends.json";
@@ -27,6 +28,8 @@ export const LANDING_SENDS_CLEARED_BY_STORE: ReadonlySet<string> = new Set([
 const FORMAT_VERSION = 1;
 const RETRY_BASE_MS = 1_000;
 const RETRY_MAX_MS = 30_000;
+/** While held, one line in this many retries says so again. */
+const STILL_HELD_LOG_EVERY = 10;
 
 /** A confirmed landing: copies still holding `fingerprint` are delivered. */
 interface StoredDelivery {
@@ -201,6 +204,10 @@ export class LandingSendStore {
     }
     this.retry?.cancel();
     this.retry = null;
+    if (this.status.kind === "held")
+      this.options.logger.info("[landing-sends] served again", {
+        retries: this.retryAttempt,
+      });
     this.retryAttempt = 0;
     this.status = {
       kind: "ready",
@@ -574,7 +581,7 @@ export class LandingSendStore {
     } catch (error) {
       this.options.logger.warn("[landing-sends] could not save", {
         what,
-        error,
+        error: loggableError(error),
       });
       return false;
     }
@@ -582,10 +589,23 @@ export class LandingSendStore {
     return true;
   }
 
+  /**
+   * Serve nothing until the file reads. A window's call reads it again, so
+   * only entering the hold is logged, and every so many retries after.
+   */
   private hold(reason: string, error: unknown): void {
+    if (this.status.kind !== "held")
+      this.options.logger.warn("[landing-sends] not served", {
+        reason,
+        error: loggableError(error),
+      });
     this.status = { kind: "held", reason };
-    this.options.logger.warn("[landing-sends] not served", { reason, error });
     if (this.retry !== null) return;
+    if (this.retryAttempt > 0 && this.retryAttempt % STILL_HELD_LOG_EVERY === 0)
+      this.options.logger.warn("[landing-sends] still not served", {
+        reason,
+        retries: this.retryAttempt,
+      });
     const delay = Math.min(
       RETRY_BASE_MS * 2 ** this.retryAttempt,
       RETRY_MAX_MS,

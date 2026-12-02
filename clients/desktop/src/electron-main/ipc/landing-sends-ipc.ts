@@ -4,6 +4,7 @@ import {
   type LandingSendsResponse,
 } from "@traycer-clients/shared/landing-send-operations";
 import { log } from "../app/logger";
+import { loggableError } from "../desktop-state/loggable-error";
 import type {
   LandingDraftCopies,
   LandingSendStore,
@@ -96,7 +97,7 @@ export function registerLandingSendsIpc(
           .catch((error: unknown) => {
             log.warn("[landing-sends] delivered draft not yet removed", {
               draftId,
-              error,
+              error: loggableError(error),
             });
           });
       }
