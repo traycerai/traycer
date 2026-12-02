@@ -71,6 +71,8 @@ interface NewStore {
   readonly seeded: boolean;
   /** The keys of the entries written in place. */
   readonly entries: readonly ts.Expression[];
+  /** The values of a Map's entries written in place. */
+  readonly values: readonly ts.Expression[];
 }
 
 type StoreCandidate = Candidate &
@@ -112,16 +114,14 @@ function storeOfNew(
     return null;
   }
   const isSet = constructorName.endsWith("Set");
-  const entries =
-    initial !== undefined
-      ? initial.elements.flatMap((element) =>
-          isSet
-            ? [element]
-            : ts.isArrayLiteralExpression(element)
-              ? element.elements.slice(0, 1)
-              : [],
-        )
-      : [];
+  // Each entry as [key, value]; a Set's item is its key.
+  const pairs = (initial?.elements ?? []).map((element) =>
+    isSet
+      ? [element]
+      : ts.isArrayLiteralExpression(element)
+        ? [...element.elements]
+        : [],
+  );
   const written = expression.typeArguments;
   const annotated = typeArguments(annotation);
   const args = written ?? annotated?.args ?? [];
@@ -130,7 +130,8 @@ function storeOfNew(
     keyKind: keyKindOf(constructorName, keyText),
     valueTypeText: args.length > 1 ? args[1].getText() : "",
     seeded: initial !== undefined,
-    entries,
+    entries: pairs.flatMap((pair) => pair.slice(0, 1)),
+    values: pairs.flatMap((pair) => pair.slice(1, 2)),
   };
 }
 
@@ -308,12 +309,14 @@ function collectScalarPairs(sourceFile: ts.SourceFile): Candidate[] {
 export const SCAN_IMPORT_PATHS: Readonly<Record<string, readonly string[]>> = {
   "@traycer-clients/shared/*": ["shared/*"],
   "@traycer-clients/desktop/*": ["desktop/src/*"],
-  "@traycer-clients/gui-app": ["gui-app/index"],
+  "@traycer-clients/gui-app": ["gui-app/index", "gui-app/index.ts"],
+  "@traycer-clients/gui-app/*": ["gui-app/*"],
+  "@traycer-clients/mobile/*": ["mobile/src/*"],
   "@traycer/cli/*": ["traycer-cli/src/*"],
   "@/*": ["gui-app/src/*"],
 };
 
-/** One program over the scanned files, so TypeScript answers which declaration a name means across them. */
+/** One program over the files read, so TypeScript answers which declaration a name means across them. */
 function bindProgram(
   files: ReadonlyMap<string, ts.SourceFile>,
 ): ts.TypeChecker {
@@ -362,6 +365,8 @@ interface Write {
   /** The store's name at the write, after any alias of it. */
   readonly store: ts.MemberName;
   readonly key: ts.Expression;
+  /** The value a Map's `.set(` writes; undefined for a Set's `.add(`. */
+  readonly value: ts.Expression | undefined;
 }
 
 interface KeyIndex {
@@ -373,7 +378,7 @@ interface KeyIndex {
     string,
     readonly { readonly name: ts.MemberName; readonly value: ts.Expression }[]
   >;
-  /** Every name in the scanned files, declarations and references, by its text. */
+  /** Every name in the program, declarations and references, by its text. */
   readonly names: ReadonlyMap<string, readonly ts.MemberName[]>;
   /** `referencesTo`'s answer per declaration, computed once. */
   readonly references: Map<ts.Declaration, readonly ts.MemberName[]>;
@@ -473,7 +478,11 @@ function indexKeys(files: readonly ts.SourceFile[]): KeyIndex {
       );
       const storeName = store === null ? null : nameOf(store);
       if (store !== null && storeName !== null) {
-        append(writes, storeName, { store, key: node.arguments[0] });
+        append(writes, storeName, {
+          store,
+          key: node.arguments[0],
+          value: node.arguments[1],
+        });
       }
     }
     ts.forEachChild(node, visit);
@@ -482,7 +491,7 @@ function indexKeys(files: readonly ts.SourceFile[]): KeyIndex {
   return { checker, writes, assignments, names, references: new Map() };
 }
 
-/** The names in the scanned files that mean the same declaration as `name`, but for its own. */
+/** The names in the program that mean the same declaration as `name`, but for its own. */
 function referencesTo(
   name: ts.MemberName,
   index: KeyIndex,
@@ -531,6 +540,100 @@ function flagsOf(declaration: ts.Declaration): ts.ModifierFlags {
   return ts.getCombinedModifierFlags(declaration);
 }
 
+/**
+ * The writes to a store: by its name in `file`, where it is declared, and in
+ * another file only when the receiver means the same declaration.
+ */
+function writesTo(
+  identifier: string,
+  declared: ts.Declaration | undefined,
+  file: ts.SourceFile,
+  index: KeyIndex,
+): readonly Write[] {
+  return (index.writes.get(identifier) ?? []).filter(
+    (write) =>
+      write.store.getSourceFile() === file ||
+      (declared !== undefined &&
+        declarationAt(write.store, index.checker) === declared),
+  );
+}
+
+/**
+ * The keys and values a Map or Set receiver holds, through any local alias
+ * of it: the entries it is built with and every write to it, by its declared
+ * type or the constructor it is built with; null for an array or anything
+ * else.
+ */
+function collectionOf(
+  receiver: ts.Expression,
+  index: KeyIndex,
+): {
+  readonly kind: "map" | "set";
+  readonly keys: readonly ts.Expression[];
+  readonly values: readonly ts.Expression[];
+} | null {
+  const read = withoutWrappers(receiver);
+  const store = ts.isNewExpression(read)
+    ? null
+    : storeWrittenBy(read, index.checker, new Set());
+  const declared =
+    store === null ? undefined : declarationAt(store, index.checker);
+  const holder =
+    declared !== undefined &&
+    (ts.isVariableDeclaration(declared) ||
+      ts.isPropertyDeclaration(declared) ||
+      ts.isParameter(declared) ||
+      ts.isPropertySignature(declared))
+      ? declared
+      : undefined;
+  const built = ts.isNewExpression(read)
+    ? read
+    : holder !== undefined &&
+        !ts.isPropertySignature(holder) &&
+        holder.initializer !== undefined
+      ? withoutWrappers(holder.initializer)
+      : undefined;
+  const constructorName =
+    built !== undefined && ts.isNewExpression(built)
+      ? built.expression.getText()
+      : "";
+  const typeName =
+    typeArguments(holder?.type)?.name ??
+    (STORE_CONSTRUCTORS.has(constructorName) ? constructorName : null);
+  if (typeName === null || typeName.startsWith("Weak")) return null;
+  const seeded = storeOfNew(built, holder?.type);
+  const identifier = store === null ? null : nameOf(store);
+  const writes =
+    holder === undefined || identifier === null
+      ? []
+      : writesTo(identifier, holder, holder.getSourceFile(), index);
+  return {
+    kind: typeName.endsWith("Set") ? "set" : "map",
+    keys: [...(seeded?.entries ?? []), ...writes.map(({ key }) => key)],
+    values: [
+      ...(seeded?.values ?? []),
+      ...writes.flatMap(({ value }) => (value === undefined ? [] : [value])),
+    ],
+  };
+}
+
+/**
+ * The items a for-of hands its variable, or element `slot` of each when the
+ * variable is destructured: a Set's items, a Map's keys (0) and values (1),
+ * else the collection itself.
+ */
+function loopItems(
+  loop: ts.ForOfStatement,
+  slot: number | null,
+  index: KeyIndex,
+): readonly ts.Expression[] {
+  const collection = collectionOf(loop.expression, index);
+  if (collection?.kind === "set" && slot === null) return collection.keys;
+  if (collection?.kind === "map" && slot === 0) return collection.keys;
+  if (collection?.kind === "map" && slot === 1) return collection.values;
+  return slot === null ? [loop.expression] : [];
+}
+
 /** The parameter position that receives each item, for an array method that takes a callback. */
 const CALLBACK_ITEM: ReadonlyMap<string, number> = new Map([
   ["forEach", 0],
@@ -548,9 +651,9 @@ const CALLBACK_ITEM: ReadonlyMap<string, number> = new Map([
 ]);
 
 /**
- * A parameter's values: the argument each call or `new` in the scanned files
- * passes, or the collection whose items a callback's item parameter
- * receives; and `open` when a caller the scan does not show can pass
+ * A parameter's values: the argument each call or `new` in the program
+ * passes, or the items a callback's item parameter receives (a Map's or a
+ * Set's as written to it, an array's as the array itself); and `open` when a caller the scan does not show can pass
  * another, because the function is exported, a class member that is not
  * private (an object literal's method counts as one, since its object can
  * be handed anywhere), or used other than by being called.
@@ -566,10 +669,27 @@ function argumentsFor(
     (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) &&
     ts.isCallExpression(call) &&
     call.arguments[0] === fn &&
-    ts.isPropertyAccessExpression(call.expression) &&
-    CALLBACK_ITEM.get(call.expression.name.text) === position
+    ts.isPropertyAccessExpression(call.expression)
   ) {
-    return { values: [call.expression.expression], open: false };
+    const method = call.expression.name.text;
+    const receiver = call.expression.expression;
+    if (method === "forEach" && position <= 1) {
+      const collection = collectionOf(receiver, index);
+      // A Map's forEach passes (value, key); a Set's passes (item, item).
+      if (collection !== null) {
+        return {
+          values: [
+            ...(collection.kind === "map" && position === 0
+              ? collection.values
+              : collection.keys),
+          ],
+          open: false,
+        };
+      }
+    }
+    if (CALLBACK_ITEM.get(method) === position) {
+      return { values: [receiver], open: false };
+    }
   }
   const callable = callableOf(fn);
   const name = callable.name;
@@ -629,9 +749,9 @@ interface WrittenKey {
 
 /**
  * Follows a key (`whole`) or a name it reads to each value its variable or
- * field is declared, destructured or assigned with, to the collection a loop
- * variable iterates, and to each argument a call or `new` in the scanned
- * files passes its parameter. A parameter another file can pass, or a field
+ * field is declared, destructured or assigned with, to the items of the
+ * collection a loop variable iterates, and to each argument a call or `new`
+ * in the program passes its parameter. A parameter another file can pass, or a field
  * another file can write, keeps its own name as a value.
  */
 function follow(
@@ -669,9 +789,25 @@ function follow(
       const loop = declaration.parent.parent;
       if (declaration.initializer !== undefined) {
         sources.push(declaration.initializer);
-      } else if (ts.isForOfStatement(loop) || ts.isForInStatement(loop)) {
+      } else if (ts.isForOfStatement(loop)) {
+        sources.push(...loopItems(loop, null, index));
+      } else if (ts.isForInStatement(loop)) {
         sources.push(loop.expression);
       }
+    }
+    if (
+      ts.isBindingElement(declaration) &&
+      ts.isArrayBindingPattern(declaration.parent) &&
+      ts.isVariableDeclaration(declaration.parent.parent) &&
+      ts.isForOfStatement(declaration.parent.parent.parent.parent)
+    ) {
+      sources.push(
+        ...loopItems(
+          declaration.parent.parent.parent.parent,
+          declaration.parent.elements.indexOf(declaration),
+          index,
+        ),
+      );
     }
     if (ts.isPropertyDeclaration(declaration)) {
       if (declaration.initializer !== undefined) {
@@ -755,6 +891,8 @@ interface ScanSource {
   /** Relative to `clients/`. */
   readonly path: string;
   readonly text: string;
+  /** Under a scan root: its stores are scanned. Every other source only calls them. */
+  readonly scanned: boolean;
 }
 
 /**
@@ -762,19 +900,24 @@ interface ScanSource {
  * callers and writers of every file scanned with it.
  */
 function findStoresIn(sources: readonly ScanSource[]): FoundStore[] {
+  // No rule reads a doc comment, and they are a fifth of the source.
   const files = sources.map(({ path, text }) =>
     ts.createSourceFile(
       `/${path}`,
       text,
-      ts.ScriptTarget.Latest,
+      {
+        languageVersion: ts.ScriptTarget.Latest,
+        jsDocParsingMode: ts.JSDocParsingMode.ParseNone,
+      },
       true,
       path.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
     ),
   );
   let index: KeyIndex | null = null;
   const stores = new Map<string, FoundStore>();
-  for (const file of files) {
-    const path = file.fileName.slice(1);
+  for (const [at, { path, scanned }] of sources.entries()) {
+    if (!scanned) continue;
+    const file = files[at];
     const keep = (candidate: Candidate): void => {
       const key = `${path}::${candidate.identifier}`;
       if (!stores.has(key)) {
@@ -796,17 +939,12 @@ function findStoresIn(sources: readonly ScanSource[]): FoundStore[] {
           ? declaredKeyKind(candidate.name, programIndex.checker)
           : candidate.keyKind;
       if (declaredKind !== "unknown" && declaredKind !== "string") continue;
-      const declared = declarationAt(candidate.name, programIndex.checker);
-      // A write in the store's own file is matched by name; one in another
-      // file only when its receiver means the same declaration.
-      const writes = (programIndex.writes.get(candidate.identifier) ?? [])
-        .filter(
-          (write) =>
-            write.store.getSourceFile() === file ||
-            (declared !== undefined &&
-              declarationAt(write.store, programIndex.checker) === declared),
-        )
-        .map((write) => write.key);
+      const writes = writesTo(
+        candidate.identifier,
+        declarationAt(candidate.name, programIndex.checker),
+        file,
+        programIndex,
+      ).map((write) => write.key);
       const keys = [...candidate.entries, ...writes].map((written) =>
         followKey(written, programIndex),
       );
@@ -834,7 +972,7 @@ export function findHostIdKeyedStores(
   path: string,
   sourceText: string,
 ): FoundStore[] {
-  return findStoresIn([{ path, text: sourceText }]);
+  return findStoresIn([{ path, text: sourceText, scanned: true }]);
 }
 
 /**
@@ -851,13 +989,6 @@ export function unexcludedClientSources(clientsRoot: string): string[] {
         !EXCLUDED_PATH.test(sep + relative(clientsRoot, file)),
     )
     .sort();
-}
-
-function scannedSources(clientsRoot: string): string[] {
-  const roots = SCAN_ROOTS.map((root) => join(clientsRoot, root) + sep);
-  return unexcludedClientSources(clientsRoot).filter((file) =>
-    roots.some((root) => file.startsWith(root)),
-  );
 }
 
 export interface DormantCaller {
@@ -971,11 +1102,20 @@ export function dormantCallers(
   return callers;
 }
 
+/**
+ * The stores under the scan roots, read in one program with every client
+ * source, since any of them can call a scanned store; the protocol cannot
+ * import one.
+ */
 export function scanHostIdKeyedStores(clientsRoot: string): FoundStore[] {
+  const roots = SCAN_ROOTS.map((root) => join(clientsRoot, root) + sep);
   return findStoresIn(
-    scannedSources(clientsRoot).map((file) => ({
-      path: relative(clientsRoot, file).split(sep).join("/"),
-      text: readFileSync(file, "utf8"),
-    })),
+    unexcludedClientSources(clientsRoot)
+      .filter((file) => file.startsWith(clientsRoot + sep))
+      .map((file) => ({
+        path: relative(clientsRoot, file).split(sep).join("/"),
+        text: readFileSync(file, "utf8"),
+        scanned: roots.some((root) => file.startsWith(root)),
+      })),
   );
 }

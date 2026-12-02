@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
@@ -28,14 +28,16 @@ import {
 // with entries in place and never written after is a constant table, which
 // counts only when a key reads a host id.
 //
-// The scanned files are read as one program. A key held in a variable or a
+// The scanned files are read as one program with every other client source,
+// since any of them can call a scanned store. A key held in a variable or a
 // `this` field is read at each value it was declared, destructured or
-// assigned with; a loop variable at the collection it iterates; an array
-// callback's item at the collection it is called on; and a parameter at each
-// argument a call or `new` in any scanned file passes. A write through a
-// local alias of a store is the store's. A parameter or field that code
-// outside the scan can reach keeps its own name too, so an owner key passed
-// to it does not make the store owner-keyed.
+// assigned with; a loop variable or a callback's item at the collection it
+// iterates (a Map's or a Set's at the keys, values or items written to it);
+// and a parameter at each argument a call or `new` in any client source
+// passes. A write through a local alias of a store is the store's. A
+// parameter or field that code outside the program can reach keeps its own
+// name too, so an owner key passed to it does not make the store
+// owner-keyed.
 //
 // A copy (`new Map(prev)`) is not a store: it is a call's own collection, or
 // the next version of a store whose own declaration the scan reads. Counting
@@ -61,6 +63,13 @@ const CROSS_FILE_CLIENTS_ROOT = join(
   THIS_DIR,
   "fixtures",
   "cross-file-key",
+  "clients",
+);
+/** A small `clients/` tree whose stores' only host-id callers are a gui-app component and a mobile source, outside the scan roots. */
+const OUTSIDE_CALLER_CLIENTS_ROOT = join(
+  THIS_DIR,
+  "fixtures",
+  "outside-caller",
   "clients",
 );
 
@@ -456,6 +465,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "DORMANT",
     constructor: "createLocalOpenAuth",
   },
+  "shared/notifications/feed-delivery.ts::keys": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Bounded receipts of the notification occurrences this client already showed, so a reconnect does not show one twice; the client's own delivery record, not a host or mint answer",
+  },
   "shared/host-transport/local-unary-session.ts::slots": {
     class: "NOT-AN-ANSWER",
     reason:
@@ -631,7 +645,11 @@ describe("host-id-keyed stores of host and mint answers", () => {
         paths: z.record(z.string(), z.array(z.string())),
       }),
     });
-    for (const project of ["shared", "gui-app", "desktop", "traycer-cli"]) {
+    const projects = readdirSync(CLIENTS_ROOT).filter((project) =>
+      existsSync(join(CLIENTS_ROOT, project, "tsconfig.json")),
+    );
+    expect(projects).toContain("mobile");
+    for (const project of projects) {
       const path = join(CLIENTS_ROOT, project, "tsconfig.json");
       const { paths } = tsconfig.parse(
         ts.parseConfigFileTextToJson(path, readFileSync(path, "utf8")).config,
@@ -895,12 +913,66 @@ describe("host-id-keyed stores of host and mint answers", () => {
       ).toEqual(["aliased", "each", "folded", "looped"]);
     });
 
+    it("finds a store written from a Map's or a Set's forEach or for-of, through the keys, values or items written to it", () => {
+      expect(
+        scan(`
+          const keyed = new Set<string>();
+          const aliased = new Set<string>();
+          const paired = new Set<string>();
+          class K {
+            private readonly counts = new Map<string, number>();
+            note(hostId: string) { this.counts.set(hostId, 1); }
+            copy() { this.counts.forEach((count, key) => keyed.add(key)); }
+            alias() { const m = this.counts; m.forEach((count, key) => aliased.add(key)); }
+            pairs() { for (const [key] of this.counts) paired.add(key); }
+          }
+          const valued = new Set<string>();
+          class V {
+            private readonly owners = new Map<number, string>();
+            put(slot: number, hostId: string) { this.owners.set(slot, hostId); }
+            copy() { this.owners.forEach((owner) => valued.add(owner)); }
+          }
+          const items = new Set<string>();
+          const looped = new Set<string>();
+          const seededItems = new Set<string>();
+          function s(row: Row) {
+            const ids = new Set<string>();
+            ids.add(row.hostId);
+            ids.forEach((id) => items.add(id));
+            for (const id of ids) looped.add(id);
+            new Set([row.hostId]).forEach((id) => seededItems.add(id));
+          }
+        `).sort(),
+      ).toEqual([
+        "aliased",
+        "counts",
+        "ids",
+        "items",
+        "keyed",
+        "looped",
+        "paired",
+        "seededItems",
+        "valued",
+      ]);
+    });
+
     it("finds a store whose key a caller in another scanned file passes a host id", () => {
       expect(
         scanHostIdKeyedStores(CROSS_FILE_CLIENTS_ROOT).map(
           (store) => store.key,
         ),
       ).toEqual(["shared/host-transport/answer-directory.ts::answers"]);
+    });
+
+    it("finds a store whose only host-id caller is a gui-app component or a mobile source outside the scan roots", () => {
+      expect(
+        scanHostIdKeyedStores(OUTSIDE_CALLER_CLIENTS_ROOT).map(
+          (store) => store.key,
+        ),
+      ).toEqual([
+        "shared/host-transport/answer-book.ts::answers",
+        "shared/host-transport/answer-book.ts::notes",
+      ]);
     });
 
     it("passes an owner key held in a variable or a helper's parameter, and a key of the same name in another function", () => {
