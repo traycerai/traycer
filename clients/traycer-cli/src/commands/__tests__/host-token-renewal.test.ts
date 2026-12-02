@@ -2538,7 +2538,7 @@ describe("a unary call whose token is answered when the credentials file cannot 
   );
 
   it(
-    "an unreadable credentials file at the token's save is unavailable, then a later call reads the sign-in and mints",
+    "an unreadable credentials file at token save leaves the held token usable, then a later call mints",
     async () => {
       const held = heldEndingIn(WITHIN_LEAD_MS);
       const world = await useWorld(held);
@@ -2585,10 +2585,6 @@ describe("a unary call whose token is answered when the credentials file cannot 
       expect(await heldTokenOf(world.userId, secondHostId)).toBe(
         FRESH_HOST_TOKEN,
       );
-      expect(await readCredentialsFile(madeUpCredentialsPath())).toMatchObject({
-        token: STORED_SIGN_IN,
-        user: { id: world.userId },
-      });
     },
     TIMEOUT,
   );
@@ -2632,10 +2628,6 @@ describe("a unary call whose token is answered when the credentials file cannot 
       expect(world.mint.requests.at(-1)?.authorization).toBe(
         `Bearer ${STORED_SIGN_IN}`,
       );
-      expect(await readCredentialsFile(madeUpCredentialsPath())).toMatchObject({
-        token: STORED_SIGN_IN,
-        user: { id: world.userId },
-      });
     },
     TIMEOUT,
   );

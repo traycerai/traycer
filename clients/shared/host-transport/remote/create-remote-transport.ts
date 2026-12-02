@@ -319,26 +319,21 @@ export function createRemoteHostTransport<
         readonly token: HostToken;
         readonly era: number;
       } | null = null;
-      // The session's delivery of a new host token; bound once it exists.
-      let announceToken = (): void => undefined;
-      // The store wins once it holds a token issued later: another process's
-      // token can reach this process's table with no change announced for
-      // this host, when this process writes the shared file.
+      // The store's token wins over the session's own only when it was
+      // issued later: another process's token can reach this process's table
+      // with no change announced for this host, when this process writes the
+      // shared file. An older one never does, even once the session's own
+      // has ended.
       const hostToken = (): string | null => {
+        // Read first: reading the era can drop the person's tokens, and the
+        // announce of that clears the session's own.
+        const era = options.hostTokens.era(options.userId);
         const held = options.hostTokens.current(options.userId, options.hostId);
-        if (
-          lastMinted !== null &&
-          held !== null &&
-          hostTokenIssuedLater(held, lastMinted.token)
-        )
-          lastMinted = null;
-        const own =
-          lastMinted !== null &&
-          options.hostTokens.era(options.userId) === lastMinted.era &&
-          isUsableHostToken(lastMinted.token, Date.now())
-            ? lastMinted.token
-            : held;
-        return own?.token ?? null;
+        const own = lastMinted;
+        if (own === null || own.era !== era) return held?.token ?? null;
+        if (held !== null && hostTokenIssuedLater(held, own.token))
+          return held.token;
+        return isUsableHostToken(own.token, Date.now()) ? own.token.token : null;
       };
       const onState: HostTokenStateSink = (stateHostId, kind) => {
         if (!sessionClosed) options.onState(stateHostId, kind);
@@ -426,8 +421,6 @@ export function createRemoteHostTransport<
         if (minted.kind === "ok") {
           const own = { token: minted.hostToken, era };
           lastMinted = own;
-          // Kept, refused (a sign-out, another sign-in in the file, a later
-          // token held, the attach retired), or not saved.
           const kept = await options.hostTokens
             .adopt(
               options.userId,
@@ -437,11 +430,14 @@ export function createRemoteHostTransport<
               stillAsked,
             )
             .catch(() => null);
-          if (kept === false && lastMinted === own) lastMinted = null;
-          // A kept token reaches a session already open through its store
-          // change; anything else, a later token the refusal read in
-          // included, is announced here.
-          if (kept !== true) announceToken();
+          // A store change for this host, or a later mint, has replaced it
+          // and announced itself. Otherwise the token to present now is
+          // announced here: this one, kept or not saved, or after a refusal
+          // whatever the store holds.
+          if (lastMinted === own) {
+            if (kept === false) lastMinted = null;
+            created.notifyBearerRotated();
+          }
           return { kind: "ok", grant: minted.grant };
         }
         if (minted.kind === "not-admitted" || minted.kind === "not-a-member")
@@ -508,7 +504,6 @@ export function createRemoteHostTransport<
           created.notifyBearerRotated();
         }
       });
-      announceToken = () => created.notifyBearerRotated();
       // A team host ends a removed member's session with this fatal; the app
       // turns the first report for a team into its one toast and one close of
       // the team's tiles. Once per session: the session is shared by every
