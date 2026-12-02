@@ -47,7 +47,7 @@ export type AuthIdentityTransition =
   | { readonly kind: "userSwitched"; readonly userId: string | null };
 
 /** The identity one classification compares the next against. */
-export interface AuthIdentity {
+interface AuthIdentity {
   readonly status: AuthStatus;
   readonly userId: string | null;
 }
@@ -55,11 +55,9 @@ export interface AuthIdentity {
 /**
  * One classification of the identity `next` against `prior` (`null` before
  * the first one): the transition it makes, if any, and the identity the next
- * classification compares against. Shared by `useAuthIdentityTransition` and
- * by a subscriber that has to see a transition at the store write itself, so
- * the two can never disagree on what a transition is.
+ * classification compares against.
  */
-export function classifyAuthIdentity(
+function classifyAuthIdentity(
   prior: AuthIdentity | null,
   next: AuthIdentity,
   namedRetirementAccountId: string | null,

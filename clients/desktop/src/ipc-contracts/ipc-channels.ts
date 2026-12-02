@@ -248,7 +248,6 @@ export const RunnerHostInvoke = {
     "runnerHost:authSession:readAccountRetirements",
   authSessionAcknowledgeAccountRetirements:
     "runnerHost:authSession:acknowledgeAccountRetirements",
-  authSessionReadSignInKey: "runnerHost:authSession:readSignInKey",
   authSessionSet: "runnerHost:windows:authSession:set",
   accountCachesLease: "runnerHost:accountCaches:lease",
   accountCachesRelease: "runnerHost:accountCaches:release",

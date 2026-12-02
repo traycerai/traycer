@@ -7,8 +7,6 @@ import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import { authSessionRefusedToast } from "@/lib/toast/channels";
 import { onWakeReconnect } from "@/lib/host/wake-reconnect";
 import { startDesktopAccountRetirements } from "@/providers/desktop-account-retirement";
-import { startVoiceSignInKeys } from "@/providers/voice-sign-in-key";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import type { AuthSessionSnapshot } from "@/lib/auth/auth-service";
 import type {
   DesktopAuthProjection,
@@ -388,28 +386,6 @@ export function WindowsBridgeAuthSessionBridge(
                 cause: loggableDesktopStateIpcError(error),
               }),
           });
-    const readSignInKey = bridge.authSession.readSignInKey;
-    const stopVoiceSignInKeys =
-      readSignInKey === undefined
-        ? null
-        : startVoiceSignInKeys({
-            read: readSignInKey,
-            subscribe: (listener) => {
-              const snapshots = auth.onSessionSnapshotChange(listener);
-              const stopAuth = useAuthStore.subscribe(listener);
-              return () => {
-                snapshots.dispose();
-                stopAuth();
-              };
-            },
-            current: () => {
-              const snapshot = auth.getCurrentSessionSnapshot();
-              return {
-                token: snapshot.token,
-                userId: snapshot.profile?.userId ?? null,
-              };
-            },
-          });
     const retiredFanOut =
       bridge.authSession.onAccountRetired?.((retirement) => {
         if (retirements !== null) {
@@ -469,7 +445,6 @@ export function WindowsBridgeAuthSessionBridge(
       revokeSubscription.dispose();
       verdictLossSubscription?.dispose();
       retirements?.dispose();
-      stopVoiceSignInKeys?.();
       retiredFanOut?.dispose();
       presentationSubscription?.dispose();
     };

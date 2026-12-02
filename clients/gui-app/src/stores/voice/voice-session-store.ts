@@ -1,12 +1,11 @@
 import { create } from "zustand";
-import {
-  classifyAuthIdentity,
-  type AuthIdentity,
-} from "@/hooks/auth/use-auth-identity-transition";
 import type { VoiceEngine } from "@/lib/voice/engine";
 import type { SpeechActivity } from "@/lib/voice/scheduler";
-import type { SignInRetirementKey } from "@traycer-clients/shared/auth/account-retirement";
-import { useAuthStore, type AuthState } from "@/stores/auth/auth-store";
+import {
+  admitsLocalPlane,
+  useAuthStore,
+  type AuthState,
+} from "@/stores/auth/auth-store";
 
 /**
  * The call's one state, in memory only (Call Tracy, VC3). A call has no
@@ -232,18 +231,6 @@ export interface VoiceSessionState {
    * still `signIn`: see {@link ownsLastCall}.
    */
   readonly lastCallSignIn: number;
-  /**
-   * Which sign-in the window's bearer belongs to, from desktop main's
-   * credential evidence. `unkeyed` where there is none to ask (the web, an
-   * older shell): `signIn` alone decides. `held` while it is asked or main
-   * cannot tell: nothing the last call left is drawn until it is judged.
-   */
-  readonly signInKey: VoiceSignInKey;
-  /** The key `signIn` was bound to when its first key arrived. */
-  readonly boundKey: {
-    readonly signIn: number;
-    readonly priorReceiptId: string | null;
-  } | null;
 
   readonly setAvailability: (availability: VoiceAvailability) => void;
   readonly setVoiceNotice: (notice: CallVoiceNotice | null) => void;
@@ -310,23 +297,7 @@ export interface VoiceSessionState {
    * it.
    */
   readonly claimLastCallForSignIn: (signIn: number) => void;
-  /** The window's bearer changed to one whose sign-in is not known yet. */
-  readonly holdSignInKey: () => void;
-  /**
-   * Main's answer for the bearer now held. A key other than the one this
-   * sign-in was bound to is a later sign-in of the same account, after a
-   * sign-out this window never named: the sign-in moves on. `null` keeps the
-   * line held.
-   */
-  readonly settleSignInKey: (key: SignInRetirementKey | null) => void;
-  /** No key evidence any more: `signIn` alone decides. */
-  readonly unkeySignIn: () => void;
 }
-
-export type VoiceSignInKey =
-  | { readonly kind: "unkeyed" }
-  | { readonly kind: "held" }
-  | { readonly kind: "known"; readonly priorReceiptId: string | null };
 
 const CLEAR_ACTIVITY: SpeechActivity = {
   inputActiveUntil: null,
@@ -395,8 +366,6 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
   attestedVoice: null,
   signIn: 0,
   lastCallSignIn: 0,
-  signInKey: { kind: "unkeyed" },
-  boundKey: null,
 
   setAvailability: (availability) => set({ availability }),
   setVoiceNotice: (voiceNotice) => set({ voiceNotice }),
@@ -586,25 +555,6 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
     if (get().signIn !== signIn) return;
     set({ lastCallSignIn: signIn });
   },
-  holdSignInKey: () => set({ signInKey: { kind: "held" } }),
-  settleSignInKey: (key) => {
-    if (key === null) {
-      set({ signInKey: { kind: "held" } });
-      return;
-    }
-    const { boundKey, signIn } = get();
-    if (
-      boundKey?.signIn === signIn &&
-      boundKey.priorReceiptId !== key.priorReceiptId
-    ) {
-      get().retireSignIn();
-    }
-    set({
-      signInKey: { kind: "known", priorReceiptId: key.priorReceiptId },
-      boundKey: { signIn: get().signIn, priorReceiptId: key.priorReceiptId },
-    });
-  },
-  unkeySignIn: () => set({ signInKey: { kind: "unkeyed" }, boundKey: null }),
 }));
 
 /**
@@ -614,42 +564,45 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
  * under the next, whatever order the retirement and a late write arrive in.
  */
 export function ownsLastCall(state: VoiceSessionState): boolean {
-  return (
-    state.lastCallSignIn === state.signIn && state.signInKey.kind !== "held"
-  );
+  return state.lastCallSignIn === state.signIn;
 }
 
-function identityOf(state: AuthState): AuthIdentity {
-  return {
-    status: state.status,
-    userId: state.contextMetadata?.userId ?? null,
-  };
+/** The account whose bearer this window holds, `null` for none. */
+function bearerAccountOf(state: AuthState): string | null {
+  return admitsLocalPlane(state.status)
+    ? (state.contextMetadata?.userId ?? null)
+    : null;
 }
 
 /**
  * One listener for the window, installed at import: the sign-in moves at the
- * auth-store write itself, with nothing mounted, so a confirmed sign-out or a
+ * auth-store write itself, with nothing mounted, so a lost sign-in or a
  * switch of account is never missed and the shell's unmount, the call
  * controller's own switch handling and a late answer to a dial are all judged
  * against the sign-in already current.
+ *
+ * A call belongs to the sign-in it was placed under, and that sign-in ends
+ * when this window loses its bearer or another account takes the window.
+ * A `signed-out` projection drops the bearer, a credentials read fault's
+ * unclassified one too. Account data holds through that projection, but a
+ * call's line does not, as on main. Two states drop no held bearer:
+ * `signing-in`, and a failed attempt's `signed-out`, which a window holding a
+ * session never reaches because the attempt restores that session. The
+ * projection after them decides. A same-account bearer replacement does not
+ * move the store and keeps the sign-in, so a rotation by another window or
+ * the CLI leaves a live call running.
  */
-let compareAgainst = classifyAuthIdentity(
-  null,
-  identityOf(useAuthStore.getState()),
-  useAuthStore.getState().namedRetirementAccountId,
-  true,
-).compareNextAgainst;
+let heldAccount = bearerAccountOf(useAuthStore.getState());
 useAuthStore.subscribe((state) => {
-  const { transition, compareNextAgainst } = classifyAuthIdentity(
-    compareAgainst,
-    identityOf(state),
-    state.namedRetirementAccountId,
-    false,
-  );
-  compareAgainst = compareNextAgainst;
-  if (transition?.kind === "signedOut" || transition?.kind === "userSwitched") {
-    useVoiceSessionStore.getState().retireSignIn();
-  }
+  if (
+    state.status === "signing-in" ||
+    (state.status === "signed-out" && state.signedOutCause === "attempt-failed")
+  )
+    return;
+  const next = bearerAccountOf(state);
+  const ended = heldAccount !== null && next !== heldAccount;
+  heldAccount = next;
+  if (ended) useVoiceSessionStore.getState().retireSignIn();
 });
 
 /**

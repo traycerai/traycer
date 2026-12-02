@@ -2,7 +2,6 @@ import { invokeDesktopState } from "./desktop-state-invoke";
 import type {
   RendererAccountRetirement,
   RendererAccountRetirementStatus,
-  SignInRetirementKey,
 } from "@traycer-clients/shared/auth/account-retirement";
 import type {
   AccountCacheAuthority,
@@ -955,8 +954,6 @@ export interface AuthSessionBridgeSurface {
   acknowledgeAccountRetirements(
     receipts: readonly RendererAccountRetirement[],
   ): Promise<void>;
-  /** The sign-in `token` belongs to; `null` when main cannot tell. */
-  readSignInKey(token: string): Promise<SignInRetirementKey | null>;
   readonly accountCaches: AccountCacheAuthority;
 }
 
@@ -1042,11 +1039,6 @@ export function buildAuthSessionBridge(): AuthSessionBridgeSurface {
         RunnerHostInvoke.authSessionAcknowledgeAccountRetirements,
         receipts,
       ),
-    readSignInKey: (token) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.authSessionReadSignInKey,
-        token,
-      ) as Promise<SignInRetirementKey | null>,
     restoreLocal: (expected) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.authSessionRestoreLocal,

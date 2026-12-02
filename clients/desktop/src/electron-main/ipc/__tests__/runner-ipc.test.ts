@@ -1080,7 +1080,6 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.perWindowStateUpdate,
           RunnerHostInvoke.perWindowStateClear,
           RunnerHostInvoke.authSessionGet,
-          RunnerHostInvoke.authSessionReadSignInKey,
           RunnerHostInvoke.authSessionSet,
           RunnerHostInvoke.authSessionRevoke,
           RunnerHostInvoke.authSessionRestoreLocal,
